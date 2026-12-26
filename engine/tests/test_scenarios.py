@@ -25,6 +25,7 @@ from engine import ops
 from engine.factory import flow as factory_flow
 from engine.factory import outputs, runlog, tasks_model, tasks_store
 from engine.factory import lane_queue
+from engine.factory import config as factory_config, tasks_steps
 from tests.repo_fixture import git
 from tests.test_flow_engine import SESSION_ARGS, EngineCase
 
@@ -49,7 +50,7 @@ TRACKER_OPS = ("tasks", "get", "create", "update", "changes", "buckets", "setup"
 #   review the review gate's code lens reports a major finding once: the bar sends it back to the build
 #   same   sent back, the build changes nothing
 #   answer sent back, the build changes no code and answers in its build.md why the finding stands
-# Every build writes work/<task>.txt, and a build sent back adds a line to work/<task>.rounds: it acts on what sent
+# The design step writes a short design that holds (design(): what the design's check reads). Every build writes work/<task>.txt, and a build sent back adds a line to work/<task>.rounds: it acts on what sent
 # it back (the run asks a person when a step comes back to the work unchanged: flow._no_progress); the sync resolves a
 # merge by keeping both sides.
 AGENT = r'''
@@ -75,6 +76,11 @@ def done():
     print('{"status": "done"}')
     sys.exit(0)
 
+if skill == "design-task":  # the quick flow's short design: the one the test made (DESIGN), where the task's design goes
+    where = subprocess.run(["factory", "task", "design-path", task], capture_output=True, text=True, check=True)
+    Path(where.stdout.strip()).parent.mkdir(parents=True, exist_ok=True)
+    Path(where.stdout.strip()).write_text((base / "design.md").read_text().replace("{task}", task))
+    done()
 if skill == "review-code":  # the lenses the factory planned each answer in their file, as their prompts say
     found = [{"severity": "major", "place": "work/x.txt", "finding": "the work is unnamed",
               "fix": "name it"}] if "review" in does and once("review") else []
@@ -124,6 +130,19 @@ if "skill" in does:
 (out / "build.md").write_text(f"Built {task}.\n")
 done()
 '''
+def design(repo: Path) -> str:
+    """A short design of `{task}` that the design's check (`factory task step scope`) holds: every section in order, the
+    status line, an answer to each principle the project's practices name, and the one file the build writes."""
+    ids = tasks_steps.principle_ids(factory_config.load(repo))
+    answers = "".join(f"- {rule}: the change is one file of its own\n" for rule in ids)
+    return ("# {task}: the work\n\n**Design:** drafting\n\n## Description\n\nThe work of {task}.\n\n"
+            "## Files to Create/Modify\n\n| # | File | Action | Description |\n|---|---|---|---|\n"
+            "| 1 | `work/{task}.txt` | Create | the work |\n\n## Technical Design\n\nOne file.\n\n"
+            f"## Principles\n\n{answers}\n## Constraints & Verification\n\nNone.\n\n## Testing Approach\n\n"
+            "The scenario reads the file.\n\n## Implementation Checklist\n\n- [ ] Write `work/{task}.txt`\n\n"
+            "## Acceptance Criteria\n\n- [ ] The work is there.\n\n## Open Questions\n\nNone.\n")
+
+
 def make_scenario_repo(base: Path) -> Path:
     origin, repo = base / "origin.git", base / "demo"
     git("init", "-q", "--bare", "-b", "main", str(origin), cwd=base)
@@ -150,6 +169,7 @@ def make_scenario_repo(base: Path) -> Path:
     git("commit", "-q", "-m", "init", cwd=repo)
     git("remote", "add", "origin", str(origin), cwd=repo)
     git("push", "-q", "origin", "main", cwd=repo)
+    (base / "design.md").write_text(design(repo))  # beside the repo: what the stand-in's design step writes
     return repo
 
 
@@ -325,7 +345,7 @@ class Scenario(EngineCase):
             ran = {e.activity_task_scheduled_event_attributes.activity_type.name for e in history.events} - {""}
             self.assertNotIn("prepare_worktree", ran)
         self.assert_landed(run_id, "T-1")
-        self.assertEqual(self.ran(run_id), ["start", "build", "gate", "bar", "open-pr", "checks", "evals", "name-in-pr",
+        self.assertEqual(self.ran(run_id), ["start", "design", "build", "gate", "bar", "open-pr", "checks", "evals", "name-in-pr",
                                             "unasked", "approve-merge", "queue", "landed"])  # each once
         self.assertNotIn("hold", self.forge.pr(self.pr_of(run_id)).get("labels"))  # the yes released it
 
@@ -351,7 +371,7 @@ class Scenario(EngineCase):
             await self.ended(run_id)
         run = self.assert_landed(run_id, "T-1")
         self.assertEqual(ran.read_text(), "run\nrun\n")  # failed once, then passed: the tier alone, not the gate
-        self.assertEqual(self.ran(run_id)[:11], ["start", "build", "gate", "bar", "open-pr", "checks", "evals", "build",
+        self.assertEqual(self.ran(run_id)[:12], ["start", "design", "build", "gate", "bar", "open-pr", "checks", "evals", "build",
                                                  "gate", "bar", "open-pr"])
         self.assertIn("eval blocked-when-unclear: no result returned", self.calls_of("T-1")[1])  # the log, to the build
         self.assertEqual(run.failures("evals"), 1)
@@ -414,7 +434,7 @@ class Scenario(EngineCase):
         run = self.assert_landed(run_id, "T-1")
         first, fixed = self.calls_of("T-1")
         self.assertIn("FAILED tests/test_work.py::test_it - ci-red is in the tree", fixed)  # the failed jobs' log
-        self.assertEqual(self.ran(run_id)[:8], ["start", "build", "gate", "bar", "open-pr", "checks", "build", "gate"])
+        self.assertEqual(self.ran(run_id)[:9], ["start", "design", "build", "gate", "bar", "open-pr", "checks", "build", "gate"])
         self.assertEqual((run.failures("checks"), self.forge.reruns()), (1, 1))  # re-run once before it counted
         self.assertNotIn("ci-red", self.on_main())
 
@@ -427,7 +447,7 @@ class Scenario(EngineCase):
             await self.land(run_id)
             await self.ended(run_id)
         run = self.assert_landed(run_id, "T-1")  # asked once, on the head the second review and the checks passed
-        self.assertEqual(self.ran(run_id)[:7], ["start", "build", "gate", "bar", "build", "gate", "bar"])
+        self.assertEqual(self.ran(run_id)[:8], ["start", "design", "build", "gate", "bar", "build", "gate", "bar"])
         self.assertIn("`work/x.txt`: the work is unnamed. Fix: name it.", self.calls_of("T-1")[1])  # to the build
         self.assertEqual((run.failures("bar"), run.failures("checks")), (1, 0))
 
@@ -452,7 +472,7 @@ class Scenario(EngineCase):
             await self.land(run_id)
             await self.ended(run_id)
         self.assert_landed(run_id, "T-1")
-        self.assertEqual(self.ran(run_id)[:7], ["start", "build", "gate", "bar", "build", "gate", "bar"])
+        self.assertEqual(self.ran(run_id)[:8], ["start", "design", "build", "gate", "bar", "build", "gate", "bar"])
         self.assertEqual(len(self.calls_of("T-1", "review-code")), 2)
         self.assertIn("The finding stands", (outputs.folder(run_id, "build", 2) / "build.md").read_text())
         self.assertIn(str(outputs.folder(run_id, "build", 2) / "build.md"), self.calls_of("T-1", "review-code")[1])
