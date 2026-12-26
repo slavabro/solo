@@ -33,7 +33,7 @@ ALLOWED = [
     "python3 -m unittest tests.test_name", "python3 -m unittest discover -s tests -p test_x.py",
     "python3 -m unittest discover -s tests -k test_one", "pytest a.py::t", "pytest tests/test_a.py -q 2>&1 | tail -5",
     "pytest -k one_name", "npm test -- a.test.ts", "npx vitest run src/a.spec.ts", "go test ./pkg/one", "cargo test one_name",
-    "factory verify --list", "factory skillcheck . --strict", "factory sdlc check",
+    "factory verify --list", "factory verify --affected", "factory skillcheck . --strict", "factory sdlc check",
     "PYTHONPATH=plugins/factory python3 -m sfactory os check", "cd engine && ../.venv/bin/python -m mypy engine",
     "PYTHONPATH=plugins/factory python3 -m skillcheck . --strict", "ruff check .",
     'git commit -m "Fix the build\n\npytest\nmake ci\n"', "cat > note.md <<'EOF'\npytest\nmake ci\nEOF\ngit status",

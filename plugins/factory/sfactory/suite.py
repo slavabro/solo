@@ -184,7 +184,8 @@ def full_run(command: str, gate: Iterable[str]) -> str:
         args = _factory(words)
         if args is not None:
             if (args[:1] == ["doctor"] or any(tuple(args[:len(g)]) == g for g in _gate_runs())
-                    or args[:1] == ["verify"] and not {"--list", "--help", "-h"} & set(args)):
+                    or args[:1] == ["verify"] and not {"--list", "--help", "-h", "--affected"} & set(args)):
+                # `verify --affected`: the gate and the tests of what the change touched, never the whole suite
                 return " ".join(words)
             continue
         if words[0] in CHECKERS or {"--version", "--help"} & set(words[1:]):
