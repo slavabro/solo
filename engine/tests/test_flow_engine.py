@@ -605,14 +605,14 @@ class FlowEngineTest(EngineCase):
         (folder / "run-9.build.1").touch()
         with factory_locks.held(folder / "run-8.build.1"), \
                 mock.patch.object(upkeep.servers, "sweep", return_value=([], [])):  # a quiet sweep logs nothing
-            self.assertEqual(await upkeep.sweep_test_servers(), SweepResult())
+            self.assertEqual(await ActivityEnvironment(mock.MagicMock()).run(upkeep.sweep_test_servers), SweepResult())
             self.assertEqual(sorted(p.name for p in folder.iterdir()), ["run-8.build.1"])
         self.assertEqual(ops.test_server_sweeps(self.settings), sweeps)
         with mock.patch.object(upkeep.servers, "sweep", return_value=([], ["Temporal dev server (pid 9): did not stop"])):
-            await upkeep.sweep_test_servers()
+            await ActivityEnvironment(mock.MagicMock()).run(upkeep.sweep_test_servers)
         self.assertEqual(ops.test_server_sweeps(self.settings).failed, ("Temporal dev server (pid 9): did not stop",))
         with mock.patch.object(upkeep.servers, "sweep", return_value=([found], [])):  # the next sweep stopped it
-            await upkeep.sweep_test_servers()
+            await ActivityEnvironment(mock.MagicMock()).run(upkeep.sweep_test_servers)
         self.assertEqual(ops.test_server_sweeps(self.settings).failed, ())  # a failure is the latest sweep's, not old
         self.assertEqual(ops.test_server_sweeps(self.settings).stopped, 2)
         failed = ops.TestServerSweeps(failed=("Temporal dev server (pid 9): did not stop",))

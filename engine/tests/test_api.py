@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 import unittest
 from unittest import mock
+from temporalio.testing import ActivityEnvironment
 
 from engine import actions, api, backlog, cli, ops, tokens
 from engine import settings as settings_mod
@@ -634,7 +635,7 @@ class FlowsReadTest(Fixture, unittest.TestCase):
         self.assertEqual(len(walked), 101)  # the 100 newer changes and the sweep: none before it
         with mock.patch.object(upkeep.servers, "sweep", return_value=(["a", "b"], [])), \
                 mock.patch.object(upkeep.settings_mod, "load", return_value=self.settings):
-            asyncio.run(upkeep.sweep_test_servers())
+            asyncio.run(ActivityEnvironment(mock.MagicMock()).run(upkeep.sweep_test_servers))
         self.assertEqual(ops.read_actions(self.settings)[-1].after[ops.SWEEP_TOTAL], 6)  # the next sweep goes on from it
         self.assertEqual(ops.test_server_sweeps(self.settings).stopped, 6)
 
