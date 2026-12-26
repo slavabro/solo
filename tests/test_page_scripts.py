@@ -42,6 +42,8 @@ const MATCH = {
   "details.menu[open]": (el) => el.tag === "details" && cls(el, "menu") && el.open,
   "details > summary": (el) => el.tag === "summary" && el.parentElement?.tag === "details",
   "details.projects:not([open]) ul": (el) => el.tag === "ul" && inside(el, (p) => p.tag === "details" && cls(p, "projects") && !p.open),
+  "table.t td:not(.num):not(.title)": (el) => el.tag === "td" && !cls(el, "num") && !cls(el, "title") && inside(el, (p) => p.tag === "table" && cls(p, "t")),
+  "details, form, button, input, select, textarea, .menu": (el) => ["details", "form", "button", "input", "select", "textarea"].includes(el.tag) || cls(el, "menu"),
   ".drawer.is-open": (el) => cls(el, "drawer") && cls(el, "is-open"),
   ".drawer.is-open [data-close]": (el) => "data-close" in el.attrs && inside(el, (p) => cls(p, "drawer") && cls(p, "is-open")),
 };
