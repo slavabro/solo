@@ -1,9 +1,14 @@
 kind = "agent"
 name = "Build the change"
-does = "Plans, builds, tests and documents a small task in one pass; stops when the task is not small."
+does = "Builds, tests and documents a task by its short design in one pass; then the gate and the tests of what it touched run before its PR."
 skill = "quick-change"
 changes_code = true
 runs_in = ["session", "engine"]
 
 [defaults]
 model = "sonnet"
+# before its PR, the build proves what it touched: the gate and the tests that read it (factory verify --affected), so
+# a test the change breaks goes back to this session, not to a CI round
+after = [
+  { name = "the tests of what the change touched pass", run = "factory verify --affected" },
+]

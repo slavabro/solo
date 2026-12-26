@@ -36,6 +36,11 @@ name = "temporal"
 when = ["common/**", "workflows/**", "tests/temporal/**"]
 commands = ["make test-temporal"]
 # result = "aggregate-result.json"   # its typed result, written in $FACTORY_OUT
+# How to run some of its tests, for the build's proof before its PR (`factory verify --affected`): a command where
+# {modules} stands for the test modules (its `test*.py` under `top`, named from there; {files}: their paths from `top`)
+# that import what the change touched, are touched themselves, or name a file it touched. A tier without it is left to CI.
+# top = "tests"
+# affected = "cd tests && python -m unittest {modules}"   # or "cd tests && python -m pytest {files}"
 
 [tasks]
 system = "factory"            # the factory's task system (docs/tasks.md); "commands" = the two commands below

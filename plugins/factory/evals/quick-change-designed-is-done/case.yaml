@@ -1,4 +1,4 @@
 schema_version: "1.1"
-name: quick-change-not-small-is-blocked
+name: quick-change-designed-is-done
 context:
   scaffold_script: scaffold.sh

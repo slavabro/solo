@@ -251,10 +251,12 @@ factory's.
 | design | `design-to-main` | nothing is built: the design, or a written decision, is what the PR lands |
 
 `quick-change` is listed under Engineering on the Desk but is no kind's default: it is a flow of its own for a small, local task (a colour, a touch-up, a copy
-fix) that a person picks for that task, on the Desk's Run ▸ or `factory task run KEY --flow quick-change`. It has no
-design step and no report: its one agent build is the `quick-change` skill (a plan of a few lines, the change and its tests, the
-docs the change made false; it reports blocked, "needs the full flow", when the task is not small). Then a review gate on `sonnet` and its bar
-(findings at it go back to the build once for each cause), the PR held for you and CI on that head (red checks go back
+fix), or any task a person wants built with no stop before the merge, picked on the Desk's Run ▸ or `factory task run KEY
+--flow quick-change`. Any task can go this way: a short design comes first (`factory:design-task`, checked by its code
+after it, with no design review, no approval and no report), then its one agent build, the `quick-change` skill (the
+change by the design and its tests, the docs the change made false; a bigger task has a longer design and build, never
+a stop to ask for another flow). Then a review gate on `sonnet` and its bar
+(findings in the change go back to the build once since you last answered), the PR held for you and CI on that head (red checks go back
 to the build with the log, once for each cause), your approval of the merge (shown the review first, then the change and its checks),
 and the main flow's tail: the lane lands it and the run waits for its rollout (with the main flow's conflict path). A
 project binds a kind to it in `.factory/actions.toml`. It runs no looks step.
@@ -1187,7 +1189,10 @@ step, `[upgrade] deprecation_check`. They are flows of their own, run by hand or
 step with its time and result, a project changes them once for every caller, and a call is added or removed like any
 step (on the Desk, or with `patch.skip`).
 
-- **CI is the one full test run.** No delivery flow runs the suite on the machine: `feature-delivery`, `quick-change`
+- **CI is the one full test run.** No delivery flow runs the suite on the machine. A build proves what it touched
+  before its PR: after the build step, `factory verify --affected` runs the gate's commands and, for each tier that says
+  how (`affected`, `top` in `[[verify.tier]]`), the test modules that read what the change touched, decided from the
+  code (sfactory/gate.py `affected`); a failure goes back to the same session. `feature-delivery`, `quick-change`
   and `upgrade` open their pull request held once the work is built and reviewed, and wait for the checks on its head
   (`factory:ci-checks`, `factory pr checks`). Red checks go back to the build with the failed jobs' log at the end of
   the step's output, once for each cause (`on_fail`); the same red again asks you on the step. A

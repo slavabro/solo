@@ -1,30 +1,30 @@
 ---
 name: quick-change
-description: Plans, builds, tests and documents a small, local task in one pass, and stops when the task is not small. Use when the quick flow's build step runs.
+description: Builds, tests and documents a task by its short design in one pass. Use when the quick flow's build step runs.
 argument-hint: <task key>
 metadata:
   department: engineering
   needs: shell file-edit
 ---
 
-# Plan, build and document a small change
+# Build and document a change by its short design
 
-The task key is the first word of `$ARGUMENTS` (the `#` is optional). This flow has no design step and nobody reviews a plan: the plan is yours, a few lines in `build.md`.
+The task key is the first word of `$ARGUMENTS` (the `#` is optional). The design step before you wrote the task's short
+design (`factory task design-path KEY`), and nobody reviews or approves it: build what it says. A task of any size may
+come this way; a bigger one has a longer design and a longer build, never a stop to ask for another flow.
 
 The project's guidance, if given below or in `<sdlc dir>/guidance/quick-change.md`, adds its own rules for building.
 Follow it and the repo's CLAUDE.md files for every folder you touch.
 
 1. The task is the task file your step's context names (by hand, `factory task show KEY --json`): the ask and its
    comments are what to build and its acceptance criteria. No key: stop.
-2. **Is it small?** Before you change anything: if the task needs more than a local change (a second area, stored
-   data, an API, a security behaviour, a decision that is the principal's), touch no file and return the step's
-   result as blocked, asking "needs the full flow: <why>". The principal starts the full flow. If it turns out big only once you are
-   in it, stop the same way, and say which files you had already changed.
-3. Write the plan at the top of `build.md`: what changes and where, and how each acceptance criterion will be proved.
-4. Build by the plan, with its tests, in the repo's existing patterns. Run only the tests you name (the ones
-   the plan names, and any you add or touch); the full suite is CI's, never yours, here or in a subagent.
-5. Fix the docs and CLAUDE.md lines the change made false, with minimal edits, and nothing else.
-6. List in `build.md` the acceptance criteria you proved and any you could not. The factory commits what you leave.
+2. Read the design (none, in a run with no design step: the task's ask is the design). When building shows it is wrong (a file it missed, a stored thing it did not name), change the
+   design file first, then build, and say what you changed in `build.md`.
+3. Build by the design, with its tests, in the repo's existing patterns. Run the tests you add or touch as you go;
+   after you, the step runs the gate and every test that reads what you touched (`factory verify --affected`), and a
+   failure comes back to you here. The full suite is CI's, never yours, here or in a subagent.
+4. Fix the docs and CLAUDE.md lines the change made false, with minimal edits, and nothing else.
+5. List in `build.md` the acceptance criteria you proved and any you could not. The factory commits what you leave.
 
 Leave the task's status, labels and milestone alone: a flow moves a task, and closes it once its change
 lands and its rollout is healthy. Never edit the project's rules (its skills folders, `.factory.toml`, the SDLC folder).

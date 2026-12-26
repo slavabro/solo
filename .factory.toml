@@ -13,16 +13,22 @@ commands = [
 name = "tools"
 when = ["**"]
 commands = ["python3 -m unittest discover -s tests"]
+top = "tests"
+affected = "cd tests && python3 -m unittest {modules}"
 
 [[verify.tier]]            # the shared runtime ships apart and depends on nothing else here
 name = "runtime"
 when = ["runtime/**"]
 commands = ["cd runtime && ../.venv/bin/python -m unittest discover -s tests -t ."]
+top = "runtime"
+affected = "cd runtime && ../.venv/bin/python -m unittest {modules}"
 
 [[verify.tier]]            # the engine runs on the runtime and the factory plugin, and its tests run home/bin/factory
 name = "engine"
 when = ["engine/**", "runtime/**", "plugins/factory/**", "home/bin/**"]
 commands = ["cd engine && ../.venv/bin/python -m mypy engine && ../.venv/bin/python -m unittest discover -s tests -t ."]
+top = "engine"
+affected = "cd engine && ../.venv/bin/python -m unittest {modules}"
 
 [[verify.tier]]            # a real agent with the changed skills returns its result and says blocked when it should
 name = "evals"             # (plugins/factory/evals/README.md): paid model calls, so on the engine's machine or by hand only

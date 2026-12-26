@@ -1,6 +1,6 @@
 {
   "name": "Quick change",
-  "description": "A small, local task (a colour, a touch-up, a copy fix): one build that plans, changes, tests and syncs the docs, the PR (opened held) and CI on it, a lighter review, and the reviewed work pushed with CI on it again. No design, no design review, no report. Your approval of the merge stays (or the project's [landing] rules); the lane lands it, and the task closes once its rollout is healthy.",
+  "description": "A small task (a colour, a touch-up, a copy fix), or any task you want built with no stop before the merge: a short design checked by code, one build that changes, tests what it touched and syncs the docs, a lighter review, the PR (opened held) and CI on it, and the reviewed work pushed with CI on it again. No design review and no design approval. Your approval of the merge stays (or the project's [landing] rules); the lane lands it, and the task closes once its rollout is healthy.",
   "simple": true,
   "department": "engineering",
   "runs_in": [
@@ -21,6 +21,19 @@
       "description": "Put the task in progress"
     },
     {
+      "id": "design",
+      "block": "factory:design-task",
+      "description": "A short design, checked by code: what changes and where, what it stores, and how each criterion is proved",
+      "model": "sonnet",
+      "instructions": "This is the quick flow: nobody reviews or approves this design, and the build after you follows it. Keep it short, in the design's own form: what changes and where (its Files table), how each acceptance criterion is proved, and every stored thing it adds (none, for most) with what removes it. Skip the mockup unless the change is a new screen.",
+      "before": [
+        {
+          "name": "the task is on the board",
+          "run": "factory task design-path \"$FACTORY_SUBJECT\" > /dev/null"
+        }
+      ]
+    },
+    {
       "id": "build",
       "block": "factory:quick-change",
       "description": "Build",
@@ -32,6 +45,10 @@
         {
           "name": "skills check",
           "run": "factory skillcheck . --strict"
+        },
+        {
+          "name": "the tests of what the change touched pass",
+          "run": "factory verify --affected"
         }
       ]
     },
