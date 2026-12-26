@@ -54,6 +54,10 @@ TAP = "44px"  # the smallest target a finger hits
 CONTROL = "32px"  # a toolbar control under a mouse; TAP under a finger (ui.CSS)
 SIDE_WIDTH = "208px"  # the sidebar
 TOP_HEIGHT = "48px"  # the top bar
+# source: Bringhurst, The Elements of Typographic Style §2.1.2 — 45 to 75 characters is a satisfactory line, 66 ideal
+PROSE_MEASURE = 62  # characters in a line of running prose (.note, p, .lede): the reading measure
+CELL_MEASURE = f"{PROSE_MEASURE // 2}ch"  # the widest a table cell grows before its text is cut: half the prose measure, so two
+# such columns read in the width one line of prose has
 PANEL_WIDTH = "720px"  # the panel beside a list, at most
 GLANCE_SOURCE = ("Cowan (2001), “The magical number 4 in short-term memory”, Behavioral and Brain Sciences 24(1): "
                  "about four chunks are held at once")
@@ -68,6 +72,6 @@ def css_vars() -> str:
     rest = ";".join([*(f"--{k}:{v}" for k, v in FONTS.items()), *(f"--size-{k}:{v}" for k, v in SIZES.items()),
                      *(f"--space-{k}:{v}" for k, v in SPACE.items()), f"--radius:{RADIUS}", f"--tap:{TAP}",
                      f"--control:{CONTROL}", f"--side-width:{SIDE_WIDTH}", f"--top-height:{TOP_HEIGHT}",
-                     f"--panel-width:{PANEL_WIDTH}"])
+                     f"--panel-width:{PANEL_WIDTH}", f"--prose-measure:{PROSE_MEASURE}ch", f"--cell-measure:{CELL_MEASURE}"])
     return (f":root{{{light};{rest};color-scheme:light dark}}\n"
             f"@media (prefers-color-scheme:dark){{:root{{{dark}}}}}\n")
