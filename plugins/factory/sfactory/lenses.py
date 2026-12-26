@@ -310,14 +310,86 @@ def bar_of(words: str) -> tuple[str, ...]:
     return tuple(s for s in SEVERITIES if s == "blocking" or s in named)
 
 
+def _held(finding: dict[str, Any], bar: tuple[str, ...]) -> bool:
+    return finding.get("scope") == CHANGE or finding.get("severity") in bar
+
+
 def at_bar(report: dict[str, Any], bar: tuple[str, ...]) -> list[dict[str, Any]]:
-    """The report's findings at the bar: what goes back to the build."""
-    return [f for f in report.get("findings", []) if f.get("severity") in bar]
+    """The report's findings at the bar: what goes back to the build. Each one in the change (its `scope`, which code
+    set from the diff: `scope_of`), whatever its severity: the change's own lines are fixed in the change, while its
+    author has them in hand. Anywhere else, those of the bar's severities (blocking always): what the change breaks
+    beyond its own lines."""
+    return [f for f in report.get("findings", []) if _held(f, bar)]
 
 
 def below_bar(report: dict[str, Any], bar: tuple[str, ...]) -> list[dict[str, Any]]:
-    """The report's findings below the bar: what is left for a task."""
-    return [f for f in report.get("findings", []) if f.get("severity") not in bar]
+    """The report's findings below the bar: outside the change and under the bar's severities, what is left for a task."""
+    return [f for f in report.get("findings", []) if not _held(f, bar)]
+
+
+CHANGE, OUTSIDE = "change", "outside"  # a finding's `scope`: on what the change touched, or on code it left alone
+_PLACE = re.compile(r"(?<![\w/.-])((?:[\w.-]+/)*[\w.-]+\.[A-Za-z0-9]{1,8}|(?:[\w.-]+/)+[\w.-]+)(?::~?(\d+)(?:-(\d+))?)?")
+
+
+def places(place: str) -> list[tuple[str, int | None, int | None]]:
+    """The (path, first line, last line) a finding's place names, in the order it names them; a line is None where the
+    place names none. Only candidates: `scope_of` keeps those that are paths of the repo or the change."""
+    found = []
+    for m in _PLACE.finditer(place.replace("`", " ")):
+        first = int(m.group(2)) if m.group(2) else None
+        last = int(m.group(3)) if m.group(3) else first
+        found.append((m.group(1).removeprefix("./"), first, last))
+    return found
+
+
+def touched(root: Path, base: str, head: str) -> dict[str, set[int]] | None:
+    """The lines the change from `base` to `head` touched, by path, on the side of `head`: a new or edited file's added
+    lines, and where a deletion was (the lines on either side of it); a deleted file maps to no line (all of it is the
+    change's). None when git cannot tell."""
+    patch = _git(root, "diff", "-U0", "--no-renames", base, head)
+    if patch is None:
+        return None
+    found: dict[str, set[int]] = {}
+    old, path = "", ""
+    for line in patch.splitlines():
+        if line.startswith("--- "):
+            old = line[4:].removeprefix("a/")
+        elif line.startswith("+++ "):
+            path = old if line[4:] == "/dev/null" else line[4:].removeprefix("b/")
+            found.setdefault(path, set())
+        elif line.startswith("@@") and path:
+            m = re.match(r"@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@", line)
+            if m:
+                start, count = int(m.group(1)), int(m.group(2) or 1)
+                found[path] |= set(range(start, start + count)) if count else {max(start, 1), start + 1}
+    return found
+
+
+def scope_of(finding: dict[str, Any], changed: dict[str, set[int]], known: set[str]) -> str:
+    """CHANGE or OUTSIDE, decided from the diff alone (`changed`: `touched`; `known`: the repo's paths at the head):
+    a finding is outside the change only when its place names paths code can read and none of them is on what the
+    change touched. A place that names no path code can read is about the change, so nothing is left out unread; a
+    path the change touched with no line, or a deleted file, is the change's."""
+    named = [(p, a, b) for p, a, b in places(str(finding.get("place") or "")) if p in changed or p in known]
+    if not named:
+        return CHANGE
+    for path, first, last in named:
+        lines_ = changed.get(path)
+        if lines_ is not None and (first is None or not lines_ or any(first <= n <= (last or first) for n in lines_)):
+            return CHANGE
+    return OUTSIDE
+
+
+def scoped(report: dict[str, Any], root: Path) -> dict[str, Any]:
+    """The report with each finding's `scope` (`scope_of`), from the diff of the base and head it reviewed; as it was
+    when git cannot tell (the bar then holds the severities alone)."""
+    base, head = str(report.get("base") or ""), str(report.get("head") or "")
+    changed = touched(root, base, head) if base and head else None
+    tree = _git(root, "ls-tree", "-r", "--name-only", head) if changed is not None else None
+    if changed is None or tree is None:
+        return report
+    known = set(tree.splitlines())
+    return {**report, "findings": [{**f, "scope": scope_of(f, changed, known)} for f in report.get("findings", [])]}
 
 
 def lines(findings: list[dict[str, Any]]) -> list[str]:
@@ -352,8 +424,8 @@ def ran_at(reports: list[tuple[int, dict[str, Any]]]) -> dict[str, int]:
 def render(report: dict[str, Any], bar: tuple[str, ...], open_at_bar: bool = False,
            ran_at: dict[str, int] | None = None) -> str:
     """The `## Review gate` block the PR's body carries, from the report: what was reviewed, each lens's verdict,
-    the findings at the bar and those left. `open_at_bar`: the same findings at the bar came back after a build and
-    remain, so they lead the block, for the person to decide at the merge question. `ran_at`: the attempt each lens
+    the findings at the bar and those left. `open_at_bar`: findings at the bar remain after the build answered the
+    review, so they lead the block, for the person to decide at the merge question. `ran_at`: the attempt each lens
     ran at, from the run (`ran_at`); without it (outside a run) no attempt is named."""
     at, below = at_bar(report, bar), below_bar(report, bar)
     head, base = report.get("head", "?"), report.get("base", "?")
@@ -363,9 +435,10 @@ def render(report: dict[str, Any], bar: tuple[str, ...], open_at_bar: bool = Fal
     when = ran_at or {}
     out = ["## Review gate", ""]
     if open_at_bar:
-        out += ["**Open at the bar:** these findings came back the same after a build, and remain. You decide at "
+        out += ["**Open at the bar:** these findings remain after the build answered the review. You decide at "
                 "the merge question.", "", *lines(at), ""]
-    out += [f"Reviewed `{head}` against `{base}`.{how} The bar: {', '.join(bar)}.", "", "**Lenses:**"]
+    out += [f"Reviewed `{head}` against `{base}`.{how} The bar: every finding in the change, and "
+            f"{', '.join(bar)} anywhere.", "", "**Lenses:**"]
     for e in report.get("lenses", []):
         ran = "carried forward" if e.get("carried") else "ran"
         if e["name"] in when:
@@ -471,7 +544,10 @@ def _prompt(entry: dict[str, Any], plan: dict[str, Any], rules: list[str], guida
                 f"`{inputs}/log.txt`. Read the diff in full (a very large one file by file) and any repo file you need.")
         scope = ("Do not report what the repo's own gate already enforces (what `factory verify --list` runs: linters, "
                  "formatters, type checks, tests, invariant checks). Report only problems this diff introduces or makes "
-                 "worse, each with a place, and leave out what you are not sure of.")
+                 "worse, each with a place, and leave out what you are not sure of. A place is the repo path and the "
+                 "line or lines it is about, as `path:line` or `path:first-last` (several separated by `;`): code "
+                 "reads it against the diff to decide where the finding goes, so name the lines of the change a "
+                 "problem comes from, and lines elsewhere only when the problem is there.")
     told = [read,
             ("Read these project rules: " + ", ".join(f"`{r}`" for r in rules) + "." if rules else
              "The project has no CLAUDE.md rules for these paths.")
@@ -807,6 +883,8 @@ def build_report(cfg: config_mod.Config, out: Path, save: bool = True) -> dict[s
               "complete": plan["complete"], "summary": summary or str((earlier or {}).get("summary") or ""),
               "lenses": entries, "skipped": [{"name": s["name"], "why": s["why"]} for s in plan["skipped"]],
               "findings": [{**f, **marks.get(f["id"], {})} for f in found]}
+    if plan.get("mode", "code") == "code":  # where each finding is, against the diff the lenses read: the bar's to hold
+        report = scoped(report, root)
     if save:
         (out / REPORT).write_text(json.dumps(report, indent=2) + "\n")
     return report

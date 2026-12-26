@@ -111,10 +111,14 @@ files (`flow.REENTRY_FILES`, named in its prompt: that paragraph, its last attem
 `flow.reentry_files` owns them). The design review (`factory:review-design`) and the review gate (`factory:review-code`)
 re-check only what changed and carry the other lenses forward, as their plan decides from the run's record (below);
 the words “full review” in the note ask for a full pass. The gate only reports, and changes nothing in the work: the bar step after it (`factory:review-bar`)
-holds its report to the bar, the step input `fix` (the block's default `blocking major`). Findings at the bar go back
-to the build through the bar's `on_fail`, and the build fixes each or says in `build.md` why it stands; the next
-review reads that answer. The same findings at the bar after a build (a cause the bar already failed with) are not
-sent back again: the run goes on to the merge question with them shown first, open, and you decide. What is below the bar is filed as one task by the naming step. Every design is
+holds its report to the bar. Where each finding is decides, by code: the gate's report reads each finding's place
+(`path:line`) against the diff it reviewed (`lenses.scope_of`), and every finding on the change's own lines is at the
+bar, whatever its severity; outside them, those of the step input `fix` (the block's default `blocking major`), and a
+place code cannot read counts as the change's, so nothing is left unread. Findings at the bar go back to the build
+through the bar's `on_fail`, and the build fixes each or says in `build.md` why it stands; the next review reads that
+answer. The bar sends back once since you last answered (the run's record: your `changes` or `revise`): what the
+review after the build still holds at the bar goes on to the merge question, shown first, open, and you decide, however
+a reviewer words it. What is outside the change and below `fix` is filed as one task by the naming step. Every design is
 also read against the `principles` practice, the principal's standing principles, which the design answers. A process with `"parallel": true` may start while another
 run of it is open (several drafts waiting for you); a task still takes one run at a time. `limits.budget_usd` caps what a run may spend
 (a failing `after` check goes back to the agent once for each cause, below); the
@@ -260,7 +264,7 @@ landing wait's `factory task step close`; the PR only names the task, it never c
 to the next step, and Drop is the explicit way out. A task left for later takes one path, by a task step: a step keeps what it
 leaves, typed, as `tasks.json` (`{"tasks": [{"title", "body", "priority"}]}`), and a filing step after it, before any
 person is asked (`factory:task-file`; `name-in-pr` in the delivery flows, `file-tasks` elsewhere), outside the agent's box that cannot
-write the task store, files every task the run's steps kept: the bar's (what is below the bar, or at it and still open,
+write the task store, files every task the run's steps kept: the bar's (what is outside the change and below the bar,
 as one task kept current across rounds), the upgrade's and the efficiency review's, and a review's `The bar:` task. Each
 is filed once in the run; one an open task already has the title of is not filed again, and the open one takes the
 higher priority. The PR names them from the run's record ("Left for later"). A later step of the same run whose work
@@ -1065,7 +1069,7 @@ then changes like any flow of its own:
 | `efficiency` | Find the patterns (code, `factory step efficiency-patterns`: the scan's findings grouped by owning department and detector, ranked by machine time at stake (its class of time lost beside it) then recurrence, $ shown but not ranked by, every one with time lost measured, each with its typical fix and its worst session's timeline; none: the run ends without an agent) → Efficiency agent (confirms each cause, states the exact fix, files PRs and `tasks.json`) → File the tasks the review kept |
 
 Flows the factory ships to every project (no copy needed; patch them as above): `doctor`, `test-suite` and `deprecation-check` (Quality's, called by the others, below), `feature-delivery` (start → design →
-design review → **you approve the design** → build → docs → complete → review gate → its bar (findings at it: back to build, once for each cause; the same findings again go on, open, to your merge approval) → PR opened held → wait for the checks (red: back to build with the log, once for each cause; the same cause again asks you) → the looks → the project's `evals` tier when the change touches its paths (tests that never run in CI; red: back to build with the log, once)
+design review → **you approve the design** → build → docs → complete → review gate → its bar (findings in the change, and blocking or major anywhere: back to build once since you last answered; what the next review still holds goes on, open, to your merge approval) → PR opened held → wait for the checks (red: back to build with the log, once for each cause; the same cause again asks you) → the looks → the project's `evals` tier when the change touches its paths (tests that never run in CI; red: back to build with the log, once)
 → name the task → **you approve the merge** → put it in the lane → wait for the landing (the `landing` flow lands it, tested on the default branch as it is, then its rollout); put out of the lane, a conflict takes sync → reviewed, pushed, its checks waited for and named again → **you approve the merge again** (unless the `[landing]` rules say your yes stands: the repair stayed within the conflicting lines), and Build, docs and complete do not run again; red checks on its candidate go back to the build with the log; its stage skills, reviewers and
 hold are the factory's, a project adds guidance and `[[lens]]`), `quality-fix`, `design-to-main`, `quick-change`, `incident`, `task-apply`, `move-tasks`, `settings-change`, and
 `dispatch` (off until turned on from the Backlog: read the approved queue, which ends the run when nothing can start or nothing

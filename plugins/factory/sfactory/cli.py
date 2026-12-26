@@ -318,8 +318,9 @@ def step(cfg: config_mod.Config, args: argparse.Namespace) -> int:
             links = []
     except (delivery.DeliveryError, ValueError) as e:
         if result := os.environ.get("FACTORY_RESULT"):
-            said = getattr(e, "cause", "")
-            Path(result).write_text(json.dumps({"summary": f"Not done: {e}", **({"cause": said} if said else {})}))
+            said, facts = getattr(e, "cause", ""), getattr(e, "facts", {})
+            Path(result).write_text(json.dumps({"summary": f"Not done: {e}", **({"cause": said} if said else {}),
+                                                **({"facts": facts} if facts else {})}))
         print(f"factory step {args.action}: {e}", file=sys.stderr)
         return 1
     if result := os.environ.get("FACTORY_RESULT"):
@@ -345,15 +346,17 @@ def _gate_reports(run: Any, report: Path) -> list[tuple[int, dict[str, Any]]]:
 
 
 def review_bar(cfg: config_mod.Config, run: Any, given: Callable[[str], str]) -> str:
-    """The `bar` step: the review gate's report (input `review`) held to the bar (input `fix`). It renders the
-    `## Review gate` block (review-gate.md) and what is left as one task for later (tasks.json, filed by the step
-    that files what the run kept) into its folder. Findings at the bar
-    fail it, listed, so its `on_fail` sends them back to the build; the same findings again after a build (a cause this
-    step already failed with in the run: flow.seen) are not sent back once more: it passes with them open at the head
-    of the block, and the person decides at the merge question. The summary."""
+    """The `bar` step: the review gate's report (input `review`) held to the bar (input `fix`; `lenses.at_bar`: every
+    finding in the change, and the bar's severities anywhere). It renders the `## Review gate` block (review-gate.md)
+    and what is left outside the change as one task for later (tasks.json, filed by the step that files what the run
+    kept) into its folder. Findings at the bar fail it, listed, so its `on_fail` sends them back to the build, which
+    fixes each or says in build.md why it stands: once since the person last answered (`sent_back`). The review after
+    that build checks the answers; what it still holds at the bar is not sent back again: it passes with them open at
+    the head of the block, and the person decides at the merge question. So the way between review and build ends by
+    the run's record, never by how a reviewer words a finding. The summary."""
     import os
 
-    from . import delivery, flow, lenses, runlog, targets
+    from . import delivery, lenses
     from .tasks import steps as task_steps
 
     if run is None:
@@ -364,23 +367,41 @@ def review_bar(cfg: config_mod.Config, run: Any, given: Callable[[str], str]) ->
         raise delivery.DeliveryError(why)
     bar = lenses.bar_of(given("fix"))
     at = lenses.at_bar(report, bar)
-    cause = "\n".join(sorted(lenses.lines(at)))  # the findings at the bar: what two tries of this step are told by
-    open_at_bar = bool(at) and flow.seen(run.id, os.environ.get("FACTORY_STEP", ""), runlog.CHANGE, cause)
+    step = os.environ.get("FACTORY_STEP", "")
+    answered = answered_at(run)
+    open_at_bar = bool(at) and sent_back(run, step, answered)
     out = Path(os.environ.get("FACTORY_OUT") or Path.cwd())
     (out / "review-gate.md").write_text(lenses.render(report, bar, open_at_bar, lenses.ran_at(
         _gate_reports(run, Path(given("review"))))))
-    left = lenses.lines(lenses.below_bar(report, bar) + (at if open_at_bar else []))
+    left = lenses.lines(lenses.below_bar(report, bar))
     (out / task_steps.KEPT_TASKS).write_text(json.dumps({"tasks": [{
         "title": task_steps.left_title(cfg, run),
         "body": "\n".join(left) + f"\n\n{task_steps.LEFT} run `{run.id}`.\n"}] if left else []}))
     if at and not open_at_bar:
+        # one cause for each answer of the person's (the record's place of it, a fact: never masked like words): this
+        # step fails at most once for it, so the engine's rule for a step that fails the same way twice never asks
         raise delivery.DeliveryError(
-            f"{len(at)} finding{'s' if len(at) != 1 else ''} at the review's bar ({', '.join(bar)}). Fix each, or say in "
-            "build.md why it stands (the next review reads it):\n" + "\n".join(lenses.lines(at)), cause=cause)
+            f"{len(at)} finding{'s' if len(at) != 1 else ''} at the review's bar (in the change, or {', '.join(bar)}). "
+            "Fix each, or say in build.md why it stands (the next review reads it):\n" + "\n".join(lenses.lines(at)),
+            cause="the review's findings at the bar", facts={"answer": str(answered)})
     if open_at_bar:
-        return (f"{len(at)} finding{'s' if len(at) != 1 else ''} at the bar still open, the same after a build: the "
-                "merge question shows them first")
-    return f"Nothing at the review's bar ({', '.join(bar)})"
+        return (f"{len(at)} finding{'s' if len(at) != 1 else ''} at the bar still open after the build answered the "
+                "review: the merge question shows them first")
+    return f"Nothing at the review's bar (in the change, or {', '.join(bar)})"
+
+
+def answered_at(run: Any) -> int:
+    """The record's place (a step row's `seq`) of the person's latest answer that sent the work back (`changes` or
+    `revise`, as `flow.review_plan` reads their words), or 0 when they have sent nothing back."""
+    return max((r.seq for r in run.steps if r.result in ("changes", "revise")), default=0)
+
+
+def sent_back(run: Any, step: str, since: int) -> bool:
+    """Whether the bar `step` already sent findings back to the build after the record's place `since`."""
+    from . import runlog
+
+    return any(r.step == step and r.result == "failed" and r.cause in (runlog.CHANGE, "") and r.seq > since
+               for r in run.steps)
 
 
 def settings_change(cfg: config_mod.Config, run: Any, env: Mapping[str, str]) -> tuple[str, list[dict[str, str]]]:

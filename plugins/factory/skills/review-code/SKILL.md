@@ -72,7 +72,8 @@ with: the author answers it, and the lens that raised it judges the answer at th
   yours, here or in a subagent.
 - **Gate mode: report, and change nothing.** The gate is a judgment of the head it read: no edit, no commit, no test
   run, and never `factory task new`: what is at the bar goes back to the build through the flow, and what is below it
-  is filed by the flow.
+  is filed by the flow. Give each finding's place as `path:line` or `path:first-last`: code reads it against the diff
+  to decide whether it is the change's own.
 
 The `## Review gate` block the pull request carries is rendered from the report by the factory (`factory lenses
 --render review.json`; in a flow, the bar step), never written by hand. Outside a flow, print it with that command and
