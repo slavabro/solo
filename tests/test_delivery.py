@@ -135,14 +135,16 @@ class OneWriterOfTheBody(unittest.TestCase):
 
     def test_a_task_a_step_says_its_work_closes_is_closed_on_merge_not_left_for_later(self):
         """A review files a task; a later step fixes it in the same run and leaves a `Closes KEY` link: the body closes
-        it as the tracker words it, and no longer leaves it for later. The run's own subject stays the flow's to close."""
+        it as the tracker words it, and no longer leaves it for later. The run's own subject stays the flow's to close,
+        and a link naming a task the run did not file, or a wrong url, closes nothing."""
         run = mock.Mock(id="r", process="p", target="task", subject="7",
                         steps=[mock.Mock(seq=1, step="file", attempt=1, result="ok"),
                                mock.Mock(seq=2, step="build", attempt=2, result="ok")])
         found = [{"seq": 1, "summary": "", "links": [{"label": "Task 9", "url": "https://t/9"},
                                                      {"label": "Task 8", "url": "https://t/8"}]},
-                 {"seq": 2, "summary": "", "links": [{"label": "Closes 9", "url": "https://t/9"},
-                                                     {"label": "Closes 7", "url": "https://t/7"}]}]
+                 {"seq": 2, "summary": "", "links": [{"label": "Closes 9", "url": "https://mistyped/9"},
+                                                     {"label": "Closes 7", "url": "https://t/7"},
+                                                     {"label": "Closes 123", "url": "https://t/123"}]}]
         with mock.patch.object(delivery.runlog, "outputs", return_value=found), \
                 mock.patch.object(delivery.targets, "naming", return_value=("#7", "Part of #7")), \
                 mock.patch.object(delivery.targets, "closing", side_effect=lambda cfg, key: f"Closes #{key}") as told:
@@ -150,10 +152,14 @@ class OneWriterOfTheBody(unittest.TestCase):
         self.assertTrue(body.endswith("Part of #7\nCloses #9\nLeft for later: https://t/8\n"), body)
         self.assertNotIn("Left for later: https://t/9", body)
         self.assertEqual([c.args[1] for c in told.call_args_list], ["9"])  # never "Closes #7": the flow closes its own
+        self.assertNotIn("123", body)  # a task the run did not file is never closed by its PR
         with mock.patch.object(delivery.runlog, "outputs", return_value=found), \
                 mock.patch.object(delivery.targets, "naming", return_value=("#7", "Part of #7")), \
                 mock.patch.object(delivery.targets, "closing", return_value=""):  # the tracker cannot be read
-            self.assertIn("\nCloses https://t/9\n", delivery.pr_body(mock.Mock(), run, ""))
+            body = delivery.pr_body(mock.Mock(), run, "")
+        self.assertIn("\nCloses https://t/9\n", body)  # the url the task was filed at, not the one the step wrote
+        self.assertNotIn("mistyped", body)
+        self.assertNotIn("123", body)
 
     def test_only_delivery_writes_a_pull_requests_body(self):
         # One owner renders the body whole from the run's record: no step patches text in it, so two cannot race.

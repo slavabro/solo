@@ -150,9 +150,11 @@ def _linked(run: runlog.Run, label: re.Pattern[str]) -> list[tuple[str, str]]:
 
 
 def closed_tasks(run: runlog.Run) -> list[tuple[str, str]]:
-    """(key, url) of the tasks a step said its work closes (a `Closes KEY` link, `flow.context` says how): the run's PR
-    closes them on merge."""
-    return _linked(run, CLOSES_LINK)
+    """(key, url) of the tasks the run filed that a step said its work closes (a `Closes KEY` link, `flow.context` says
+    how): the run's PR closes them on merge. Only a task the run filed, with the url it was filed at: a link naming any
+    other task, or a wrong url, closes nothing, since the record, not the agent, says which tasks are the run's."""
+    said = {key for key, _ in _linked(run, CLOSES_LINK)}
+    return [(key, url) for key, url in filed_tasks(run) if key in said]
 
 
 def filed_tasks(run: runlog.Run) -> list[tuple[str, str]]:

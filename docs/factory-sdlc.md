@@ -266,7 +266,8 @@ is filed once in the run; one an open task already has the title of is not filed
 higher priority. The PR names them from the run's record ("Left for later"). A later step of the same run whose work
 closes one says so with a `Closes KEY` link in its result file (each agent step is told the tasks the run filed and
 where that file is, `flow.context`): the PR then closes that task on merge, as the tracker words it, and no longer leaves
-it for later; the run's own task is still the landing wait's to close. Filing that fails fails that step, so the run stops there,
+it for later; only a task the run filed is closed so, at the url it was filed at (a link naming any other task closes
+nothing, `delivery.closed_tasks`), and the run's own task is still the landing wait's to close. Filing that fails fails that step, so the run stops there,
 saying where the tasks are kept. A variant is a patch (`extends` + `patch`) of the project's main flow, so a step or stage a project adds there
 is in every variant; a step a variant skips may be gone already, and a variant that no longer fits (the project's main
 flow lacks a step it changes, or a step refers to one it leaves out) runs the main flow, with a warning from
