@@ -16,7 +16,7 @@ from pathlib import Path
 import isolation  # noqa: F401,E402 — the user's state is never touched (tests/isolation.py)
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
 
-from sfactory import costconfig, engine, runlog  # noqa: E402
+from sfactory import costconfig, engine, runlog, stores  # noqa: E402
 from sfactory.tasks import store  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -37,7 +37,7 @@ class Isolation(unittest.TestCase):
 
 
     def test_the_run_log_the_tasks_and_the_engine_state_resolve_outside_the_users_state(self):
-        for path in (runlog.db_path(), store.db_path(), engine.state_dir()):
+        for path in (runlog.db_path(), store.db_path(), stores.state_dir()):
             self.assertFalse(path.resolve().is_relative_to(USERS.resolve()), path)
             self.assertTrue(path.resolve().is_relative_to(Path(isolation.STATE).resolve()), path)
 
@@ -46,7 +46,7 @@ class Isolation(unittest.TestCase):
         import subprocess
         env = {**os.environ, "FACTORY_SUPPORT_DB": str(USERS / "support.db"), "FACTORY_ENGINE_PYTHON": "/a/builds/python"}
         code = ("import sys, os; sys.path[:0] = ['tests', 'plugins/factory']; import isolation; from pathlib import Path; "
-                "from sfactory import engine, stores; found = stores.path(engine.state_dir(), 'support'); "
+                "from sfactory import stores; found = stores.path(stores.state_dir(), 'support'); "
                 "print(found.is_relative_to(isolation.STATE), 'FACTORY_ENGINE_PYTHON' in os.environ)")
         out = subprocess.run([sys.executable, "-c", code], cwd=ROOT, env=env, capture_output=True, text=True)
         self.assertEqual(out.stdout.strip(), "True False", out.stderr)

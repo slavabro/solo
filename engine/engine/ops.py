@@ -94,13 +94,12 @@ from engine.factory import sources as factory_sources
 from engine.factory import starts as factory_starts
 from engine.factory import templates as factory_templates
 from engine.factory import atonce as factory_atonce
-from engine.factory import install, ui_fmt
+from engine.factory import install, stores, ui_fmt
 from engine.models import MACHINE, EmitInput, EmitResult, FlowInput, FlowRef, schedule_of
 from engine.settings import DEPLOYMENT, NAMESPACE, TASK_QUEUE, EngineSettings
 
 Who = str  # a principal: "cli", "desk", "engine" (its own upkeep), "factory" (a schedule or an event it started),
 # "token:<name>" (the API; whether a person holds it is the token's kind, tokens.py)
-ACTIONS_LOG = "actions.jsonl"
 
 
 class OpError(Exception):
@@ -231,20 +230,26 @@ class RepoChange:
 
 # ---- the action log -----------------------------------------------------------------------------------------------
 
+def actions_path(settings: EngineSettings) -> Path:
+    """The action log: every change, one line each, appended."""
+    path: Path = stores.place(settings.state, "actions.jsonl")
+    return path
+
+
 def log_action(settings: EngineSettings, who: Who, action: str, target: str, before: Any, after: Any) -> Change:
     """Append the change to the log; a no-op (before equals after) is returned but not logged."""
     change = Change(datetime.now(timezone.utc).isoformat(timespec="seconds"), who, action, target, before, after)
     if before == after:
         return change
     settings.state.mkdir(parents=True, exist_ok=True)
-    with open(settings.state / ACTIONS_LOG, "a") as log:  # one write per line: appends never interleave
+    with open(actions_path(settings), "a") as log:  # one write per line: appends never interleave
         log.write(json.dumps(asdict(change), default=str) + "\n")
     return change
 
 
 def read_actions(settings: EngineSettings) -> list[Change]:
     """The log's changes, oldest first; a line that isn't a whole change (a torn write, a hand edit) is skipped."""
-    path = settings.state / ACTIONS_LOG
+    path = actions_path(settings)
     if not path.is_file():
         return []
     out = []
@@ -260,7 +265,7 @@ def actions_newest(settings: EngineSettings) -> Iterator[Change]:
     """The log's changes newest first, read backwards from its end a file-system block at a time: a reader that wants
     a recent window stops at its edge and reads that much, however long the log has grown. A line that isn't a whole
     change is skipped, as `read_actions` skips it."""
-    path = settings.state / ACTIONS_LOG
+    path = actions_path(settings)
     try:
         f = open(path, "rb")
     except FileNotFoundError:
@@ -1112,7 +1117,6 @@ async def remove_repo(client: Client, settings: EngineSettings, path: str, who: 
 
 DeployPlan: TypeAlias = enginedeploy.Plan  # what the engine's own deploy is: one module, whoever starts it
 DeployRun: TypeAlias = enginedeploy.Run
-DEPLOYS = enginedeploy.DEPLOYS
 EXIT_MARK = enginedeploy.EXIT_MARK
 
 
@@ -1941,9 +1945,6 @@ def change_flow(settings: EngineSettings, project_id: str, process: str, step: s
 # the flow as merged each time it is shown, so a change merged meanwhile is picked up rather than overwritten. Every
 # change to a draft is validated with all of it, as `check` would; a draft that stops applying says why.
 
-DRAFTS = "drafts"
-
-
 def _draft_path(settings: EngineSettings, project_id: str, process: str) -> Path:
     if not factory_sdlc.ID.fullmatch(process):
         raise OpError(f"{process}: not a flow id")
@@ -1951,7 +1952,8 @@ def _draft_path(settings: EngineSettings, project_id: str, process: str) -> Path
         folder = str(factory_identity.slug(project_id))
     except factory_identity.IdentityError as e:
         raise OpError(str(e)) from e
-    return settings.state / DRAFTS / folder / f"{process}.json"
+    drafts: Path = stores.place(settings.state, "drafts")
+    return drafts / folder / f"{process}.json"
 
 
 def draft_ops(settings: EngineSettings, project_id: str, process: str) -> list[Any]:

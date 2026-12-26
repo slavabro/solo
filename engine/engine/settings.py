@@ -63,7 +63,7 @@ from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from factory_runtime.temporal import TemporalSettings
-from engine.factory import atonce, install, terminals, ui_tokens
+from engine.factory import atonce, install, stores, terminals, ui_tokens
 
 
 
@@ -74,9 +74,9 @@ def config_path() -> Path:
 
 
 def default_state() -> Path:
-    """Logs and worktrees (FACTORY_ENGINE_STATE overrides, read when settings are built); its one
-    owner is `sfactory/engine.py`, which the desk's service writes its log under too."""
-    path: Path = install.state_dir()
+    """The factory's state folder, read when settings are built; its one owner is `sfactory/stores.py`, which
+    declares every entry in it."""
+    path: Path = stores.state_dir()
     return path
 
 

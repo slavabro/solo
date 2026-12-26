@@ -1,4 +1,15 @@
-"""The factory's versioned stores in its state folder: the one owner of their names and versions.
+"""The factory's state folder and every entry in it: the one owner of where the folder is, of each entry's name, and
+of what removes it.
+
+The folder is `state_dir()`: $FACTORY_ENGINE_STATE, else ~/.local/state/solo, read at each call; no other code reads
+the variable or spells the default. Each entry at its top level is declared here once: a versioned store in STORES,
+anything else in PLACES, with the code that owns it and what removes it (`ends`). Code names an entry only through
+`path` (a store) or `place` (any other entry), which refuse a name not declared here, so a new file or folder in the
+state folder is declared, with what removes it, in this one file a reviewer reads (tests/test_stores.py refuses a
+join onto the state folder anywhere else, and the tests' own state folder is checked for undeclared names as they
+end: `undeclared`).
+
+The versioned stores: the one owner of their names and versions.
 
 A store's format (its tables) is never migrated. A change to it is a new version, and the version is in the file's name
 (`<name>.v<N><suffix>`), so code of another version (an older build still finishing the runs pinned to it) keeps its
@@ -14,8 +25,8 @@ store (`env`). A store with `children` (the run log's `outputs/<run>` folders) l
 no remaining file of the store still names. Nothing is backed up and nothing is moved across: in development, a
 session's CLI that isn't upgraded loses its old file at the next upgrade and starts a new one.
 
-Standard library only and imports nothing of the factory: an upgrade loads an installed build's own copy of this file
-by its path to learn which files that build uses.
+Standard library only and imports nothing of the factory: every module can import it, and an upgrade loads an
+installed build's own copy of this file by its path to learn which files that build uses.
 An index that only speeds a read is not format: a store declares its indexes apart from its tables, and `open_db`
 makes them in place (`CREATE INDEX IF NOT EXISTS`), so a store gains one with no new version, an older file keeps its
 rows, and an older build neither sees nor needs it. An index that is a rule (UNIQUE) is format.
@@ -34,6 +45,13 @@ from dataclasses import dataclass
 from pathlib import Path
 
 SIDECARS = ("-wal", "-shm", "-journal")  # SQLite's files beside a database
+STATE_VAR = "FACTORY_ENGINE_STATE"  # names another state folder (tests, a second engine); services get it by name
+
+
+def state_dir() -> Path:
+    """The factory's state folder: $FACTORY_ENGINE_STATE, else ~/.local/state/solo. Read at each call, so a test or
+    a command that points it elsewhere is followed."""
+    return Path(os.environ.get(STATE_VAR, "~/.local/state/solo")).expanduser()
 
 
 @dataclass(frozen=True)
@@ -43,7 +61,7 @@ class Store:
     suffix: str = ""  # ".db": a SQLite database; "": a folder
     owner: str = ""  # the code that reads and writes it
     env: str = ""  # an environment variable that names another file for it (tests, a second log)
-    children: str = ""  # a folder beside it with one entry per row of `ids` (the run log's outputs/<run>)
+    children: str = ""  # a place (PLACES) with one entry per row of `ids` (the run log's outputs/<run>)
     ids: str = ""  # the SQL that lists the ids its children are named by
 
     @property
@@ -69,6 +87,58 @@ STORES = (
     Store("support", 1, ".db", "runtime/factory_runtime/support/bindings/sqlite/store.py", "FACTORY_SUPPORT_DB"),
 )
 BY_NAME = {s.name: s for s in STORES}
+
+
+@dataclass(frozen=True)
+class Place:
+    """An entry of the state folder that is no versioned store: a folder, a log or a file whose form has no version."""
+    name: str
+    owner: str  # the code that makes it: it names it with `place`
+    ends: str  # what removes it, or that nothing does
+
+
+PLACES = (
+    # a run's
+    Place("outputs", "sfactory/outputs.py", "with its run: an upgrade deletes a run's folder once no run log file left "
+          "names the run (STORES, the run log's `children`); kept while one does"),
+    Place("sessions", "sfactory/agentsession.py", "the engine's close of a run removes its folder "
+          "(agentsession.forget); a failed run's is kept so it can be resumed, and nothing removes it later"),
+    Place("locks", "sfactory/flow.py", "each lock goes as its holder ends (locks.held); one a crash left, the engine's "
+          "upkeep pass sweeps (locks.sweep)"),
+    # the guard's hook (plugins/factory/hooks/hooks.json) looks in it by its path too: a shell line can't ask here
+    Place("driven", "sfactory/runlog.py", "a chat's file goes as its run's agent step closes (runlog.undrive)"),
+    Place("worktrees", "sfactory/runner.py", "the end of a run removes its worktree (runner.cleanup, from the engine's "
+          "remove_worktree) unless it holds work on no remote; nothing removes one kept so"),
+    Place("logs", "sfactory/runner.py", "grows: each run's log and report are kept after it; nothing removes them"),
+    # the engine's and the machine's
+    Place("deploys", "sfactory/enginedeploy.py", "grows: one log and one record per engine deploy; nothing removes "
+          "them"),
+    Place("ci", "sfactory/ci/control.py", "each project's memory is rewritten by every tick; its moves log grows: "
+          "nothing trims it"),
+    Place("tasks.db", "sfactory/tasks/store.py", "kept: the projection of each project's tasks, refilled from its "
+          "tracker (FACTORY_TASKS_DB names another file)"),
+    Place("desk.log", "sfactory/engine.py", "grows: the service manager appends the Desk's output; nothing trims it"),
+    Place("agent.log", "sfactory/engine.py", "grows: the service manager appends the agent's output; nothing trims it"),
+    Place("actions.jsonl", "engine/ops.py", "grows: every change is appended; nothing trims it"),
+    Place("drafts", "engine/ops.py", "a flow's draft goes once it is published, discarded or its last change undone"),
+    Place("sleeps.jsonl", "engine/sleeps.py", "kept: a sleep that ended before the run-log retention is dropped as the "
+          "next one is written"),
+    Place("registry.db", "engine/registry.py", "kept: the fleet's machines, one row each, which goes as its machine "
+          "is removed"),
+    Place("builds", "engine/behind.py", "a waiter's record (builds/waiting) goes as a new build is made current or as "
+          "it goes on"),
+    Place("events", "engine/activities/flows.py", "kept: what was seen, one file per project, rewritten by each read; "
+          "news owed (events/owed) goes once sent, or dropped once its repo is no longer served or it can't be read"),
+)
+PLACE = {p.name: p for p in PLACES}
+
+
+def place(state: Path, name: str) -> Path:
+    """The entry `name` of the state folder `state`, as PLACES declares it; a name not declared there is refused."""
+    if name not in PLACE:
+        raise KeyError(f"{name}: no such entry of the state folder; declare it in sfactory/stores.py (PLACES), with "
+                       "what removes it")
+    return state / name
 
 
 def path(state: Path, name: str) -> Path:
@@ -137,6 +207,20 @@ def _family(store: Store) -> re.Pattern[str]:
     `v` its version (none: the name before names carried one)."""
     tail = "(?:" + "|".join(map(re.escape, SIDECARS)) + ")?" if store.suffix == ".db" else ""
     return re.compile(rf"(?P<file>{re.escape(store.name)}(?:\.v(?P<v>\d+))?{re.escape(store.suffix)}){tail}")
+
+
+def undeclared(state: Path) -> list[str]:
+    """The names at the top of the state folder `state` that nothing here declares, sorted: neither a place (with a
+    database's companions) nor any file of a store, whatever its version (`_family`)."""
+    if not state.is_dir():
+        return []
+    families = [_family(s) for s in STORES]
+    out = []
+    for entry in sorted(state.iterdir()):
+        bare = next((entry.name.removesuffix(c) for c in SIDECARS if entry.name.endswith(c)), entry.name)
+        if not (bare in PLACE or any(f.fullmatch(entry.name) for f in families)):
+            out.append(entry.name)
+    return out
 
 
 def _ids(db: Path, sql: str) -> set[str] | None:

@@ -24,7 +24,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-from . import runlog
+from . import runlog, stores
 from .sdlc import FILE_NAME  # noqa: F401  a kept file's name, as `makes` and inputs name it
 
 KINDS = ("code", "tests", "docs", "config", "schema")  # how a changed file is sorted; code is what nothing else claims
@@ -44,7 +44,7 @@ RESULT_NAME = "result.json"  # beside the folder, not in it: kept files are only
 
 def root() -> Path:
     """Where output folders live: beside the run log (so `FACTORY_RUNS_DB` moves both, as tests do)."""
-    return runlog.db_path().parent / "outputs"
+    return stores.place(runlog.db_path().parent, "outputs")
 
 
 def folder(run_id: str, step: str, attempt: int) -> Path:

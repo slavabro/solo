@@ -18,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import isolation  # noqa: F401,E402 — the user's state is never touched (tests/isolation.py)
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
 
-from sfactory import engine, enginedeploy, hostos  # noqa: E402
+from sfactory import engine, enginedeploy, hostos, stores  # noqa: E402
 from sfactory.deploy import model, records  # noqa: E402
 
 RECORD = records.RECORDS["factory-engine"]
@@ -41,7 +41,7 @@ class EngineRecordTest(unittest.TestCase):
         pr = mock.patch.object(records, "pr_of", lambda root, sha: None)  # no GitHub here
         pr.start()
         self.addCleanup(pr.stop)
-        self.state = engine.state_dir()
+        self.state = stores.state_dir()
         self.n = 0
 
     def build(self, name: str, commit: str, current: bool = False) -> None:

@@ -16,8 +16,10 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
+from engine.factory import stores
 from engine.settings import MACHINE_ID, EngineSettings
 
 CONTROL_PLANE = "control-plane"
@@ -65,12 +67,18 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+def path(settings: EngineSettings) -> Path:
+    """The registry's database in the state folder."""
+    found: Path = stores.place(settings.state, "registry.db")
+    return found
+
+
 @contextmanager
 def _db(settings: EngineSettings) -> Iterator[sqlite3.Connection]:
     """One connection holding the registry's write lock from its first read (BEGIN IMMEDIATE): a read that decides
     a write (registering itself, moving a role) never acts on what another thread changed meanwhile."""
     settings.state.mkdir(parents=True, exist_ok=True)
-    con = sqlite3.connect(settings.state / "registry.db", timeout=settings.heartbeat_timeout_seconds,
+    con = sqlite3.connect(path(settings), timeout=settings.heartbeat_timeout_seconds,
                           isolation_level=None)  # a writer holding the lock past the liveness bound is gone
     try:
         con.executescript(SCHEMA)

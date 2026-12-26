@@ -1,12 +1,16 @@
-"""The factory's versioned stores (sfactory/stores.py): one owner of their names, and what an upgrade deletes."""
+"""The factory's state folder and its entries (sfactory/stores.py): one owner of where the folder is and of every
+entry's name, each entry declared with what removes it, and what an upgrade deletes of the versioned stores."""
 
 from __future__ import annotations
 
+import ast
+import io
 import os
 import re
 import sqlite3
 import sys
 import tempfile
+import tokenize
 import unittest
 from contextlib import closing
 from pathlib import Path
@@ -18,7 +22,163 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factor
 from sfactory import runlog, runner, stores  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
+OWN = ROOT / "plugins/factory/sfactory/stores.py"
 VERSIONED = re.compile(r"\.v\{|[\w-]\.v\d+(?:\.db|['\"/])")  # a store's file name with its version in it
+# The state folder, as code holds it: the folder itself, the settings' and any object's `state`, a variable or a
+# parameter named `state`, and the run log's folder (`runlog.db_path().parent`, which FACTORY_RUNS_DB moves)
+STATE = r"(?:\bstate_dir\(\)|\b_state\(\)|\.state\b|(?<![\w.])state\b|\bPath\(state\)|\bdb_path\(\)\.parent\b)"
+JOIN = re.compile(rf"{STATE}(?:/|\.joinpath\()|\bos\.path\.join\([\w.]*{STATE}")  # on code with no spaces
+
+
+def sources() -> list[Path]:
+    """The code of the factory, the engine, the runtime and the user's tools: not tests, nor a hidden folder (.venv)."""
+    found = []
+    for folder in ("plugins", "engine", "runtime", "home"):
+        for path in (ROOT / folder).rglob("*.py"):
+            rel = path.relative_to(ROOT)
+            if "tests" not in rel.parts and not any(p.startswith(".") for p in rel.parts) and path != OWN:
+                found.append(path)
+    return sorted(found)
+
+
+def code_lines(text: str) -> list[tuple[int, str]]:
+    """Each logical line of Python, as (its first line's number, its code): comments dropped, strings emptied, and
+    no space but between two words, so a pattern reads `settings.state/"x"` however it was spaced or wrapped."""
+    blank = {tokenize.COMMENT, tokenize.NL, tokenize.INDENT, tokenize.DEDENT, tokenize.ENDMARKER, tokenize.ENCODING}
+    middles = {getattr(tokenize, n) for n in ("FSTRING_MIDDLE", "TSTRING_MIDDLE") if hasattr(tokenize, n)}
+    lines, line, first = [], "", 0
+    for tok in tokenize.generate_tokens(io.StringIO(text).readline):
+        if tok.type == tokenize.NEWLINE:
+            lines.append((first, line))
+            line = ""
+            continue
+        if tok.type in blank:
+            continue
+        word = '""' if tok.type == tokenize.STRING else "" if tok.type in middles else tok.string
+        if not line:
+            first = tok.start[0]
+        if line and word[:1].isidentifier() and (line[-1].isalnum() or line[-1] == "_"):
+            line += " "
+        line += word
+    return lines
+
+
+def strings(tree: ast.AST) -> list[ast.Constant]:
+    """Every string constant of the code that is not a docstring."""
+    docs = {id(node.body[0].value) for node in ast.walk(tree)
+            if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) and node.body
+            and isinstance(node.body[0], ast.Expr) and isinstance(node.body[0].value, ast.Constant)}
+    return [n for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str) and id(n) not in docs]
+
+
+def named(tree: ast.AST, function: str) -> list[tuple[int, str | None]]:
+    """Each `stores.<function>(folder, name)` call: its line and the name it gives (None: no string written there)."""
+    out = []
+    for node in ast.walk(tree):
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == function
+                and isinstance(node.func.value, ast.Name) and node.func.value.id == "stores"):
+            arg = node.args[1] if len(node.args) > 1 else None
+            out.append((node.lineno, arg.value if isinstance(arg, ast.Constant) and isinstance(arg.value, str)
+                        else None))
+    return out
+
+
+def owner_file(owner: str) -> Path:
+    """A store's or a place's owner, as STORES and PLACES write it, as a file of this checkout."""
+    return ROOT / {"sfactory": "plugins/factory", "engine": "engine"}.get(owner.split("/")[0], "") / owner
+
+
+class StateFolderTest(unittest.TestCase):
+    """Every entry of the state folder is declared once, in sfactory/stores.py, with the code that owns it and what
+    removes it; code names one only through `stores.path` or `stores.place`, and only stores.py knows where the folder
+    is. So a new folder can't be made with a lifecycle of its own without the one file a reviewer reads saying so."""
+
+    def test_only_stores_py_says_where_the_state_folder_is(self):
+        found = []
+        for path in sources():
+            for node in strings(ast.parse(path.read_text())):
+                if node.value == stores.STATE_VAR or "local/state/solo" in node.value:
+                    found.append(f"{path.relative_to(ROOT)}:{node.lineno}: {node.value[:80]}")
+        self.assertEqual(found, [], "the state folder's variable and default belong to sfactory/stores.py "
+                                    "(stores.state_dir; stores.STATE_VAR to pass the variable on)")
+
+    def test_no_code_joins_a_name_onto_the_state_folder_but_through_stores(self):
+        found = [f"{path.relative_to(ROOT)}:{n}: {line[:120]}" for path in sources()
+                 for n, line in code_lines(path.read_text()) if JOIN.search(line)]
+        self.assertEqual(found, [], "name an entry of the state folder with stores.place (or stores.path for a "
+                                    "versioned store), declared in sfactory/stores.py with what removes it")
+
+    def test_the_scan_sees_each_way_code_holds_the_state_folder(self):
+        for code in ('x = settings.state / "logs"', "x = self.settings.state /'events' / name", "p = state/name",
+                     'stores.state_dir() / "ci"', "Path(state) / NAME", 'runlog.db_path().parent / "locks"',
+                     'os.path.join(state, "x")', 'state.joinpath("x")', 'x = (state\n     / "x")',
+                     'f"{state / name}"'):
+            with self.subTest(code):
+                self.assertTrue(any(JOIN.search(line) for _, line in code_lines(code + "\n")))
+        for code in ('stores.place(state, "logs") / slug', 'state = "running"', "# state / x", '"state / x"',
+                     "self.estate / x", "upstate / 2", 'stores.path(stores.state_dir(), "runs")'):
+            with self.subTest(code):
+                self.assertFalse(any(JOIN.search(line) for _, line in code_lines(code + "\n")))
+
+    def test_every_place_is_named_by_its_owner_and_every_name_given_is_declared(self):
+        given: dict[Path, set[str]] = {}
+        found = []
+        for path in sources():
+            tree = ast.parse(path.read_text())
+            for n, name in named(tree, "place"):
+                given.setdefault(path, set()).add(str(name))
+                if name not in stores.PLACE:
+                    found.append(f"{path.relative_to(ROOT)}:{n}: {name!r} is no entry of PLACES (a name written "
+                                 "in the call, declared in sfactory/stores.py)")
+            found += [f"{path.relative_to(ROOT)}:{n}: {name!r} is no store of STORES" for n, name in
+                      named(tree, "path") if name is not None and name not in stores.BY_NAME]
+        for p in stores.PLACES:
+            if p.name not in given.get(owner_file(p.owner), set()):
+                found.append(f"{p.name}: its owner {p.owner} names it with no stores.place call")
+        self.assertEqual(found, [])
+
+    def test_each_entry_is_declared_once_with_what_removes_it(self):
+        names = [p.name for p in stores.PLACES]
+        self.assertEqual(len(names), len(set(names)))
+        files = {s.file for s in stores.STORES} | {s.name for s in stores.STORES}
+        self.assertEqual(files & set(names), set())
+        for p in stores.PLACES:
+            with self.subTest(p.name):
+                self.assertTrue(owner_file(p.owner).is_file(), p.owner)
+                self.assertTrue(p.ends.strip())
+        for s in stores.STORES:
+            if s.children:
+                self.assertIn(s.children, stores.PLACE, "a store's children are a place of their own")
+
+    def test_a_name_not_declared_is_refused(self):
+        self.assertEqual(stores.place(Path("/s"), "logs"), Path("/s/logs"))
+        with self.assertRaisesRegex(KeyError, "declare it in sfactory/stores.py"):
+            stores.place(Path("/s"), "attachments")
+
+    def test_the_state_folder_is_its_variable_else_the_default_read_at_each_call(self):
+        with mock.patch.dict(os.environ):
+            os.environ[stores.STATE_VAR] = "/one"
+            self.assertEqual(stores.state_dir(), Path("/one"))
+            os.environ[stores.STATE_VAR] = "/two"
+            self.assertEqual(stores.state_dir(), Path("/two"))
+            del os.environ[stores.STATE_VAR]
+            self.assertEqual(stores.state_dir(), Path("~/.local/state/solo").expanduser())
+
+    def test_undeclared_lists_what_neither_a_place_nor_any_version_of_a_store_is(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        state = Path(tmp.name)
+        runs = stores.BY_NAME["runs"].version
+        for name in (f"runs.v{runs}.db", f"runs.v{runs}.db-wal", f"runs.v{runs - 1}.db-shm", "runs.db",
+                     "runs.db-journal", f"api.v{stores.BY_NAME['api'].version}.db", "trigger-reads.v1.db",
+                     "agent-proof.v1.json", "tasks.db", "tasks.db-wal", "registry.db-shm", "actions.jsonl",
+                     "attachments.json", "runs.db.bak", "runsx.db"):
+            (state / name).write_text("x")
+        for name in ("logs", "outputs", f"production-events.v{stores.BY_NAME['production-events'].version}",
+                     "attachments"):
+            (state / name).mkdir()
+        self.assertEqual(stores.undeclared(state), ["attachments", "attachments.json", "runs.db.bak", "runsx.db"])
+        self.assertEqual(stores.undeclared(state / "missing"), [])
 
 
 class StoresTest(unittest.TestCase):

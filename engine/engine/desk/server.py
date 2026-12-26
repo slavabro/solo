@@ -65,7 +65,7 @@ from engine.readings import Kept, Reading, Readings, Stamped, Unanswered
 from engine.factory import agent as factory_agent
 from engine.factory import flow as factory_flow
 from engine.factory import usage as factory_usage
-from engine.factory import install, keptpage, outputs, runlog, ui, ui_list
+from engine.factory import install, keptpage, outputs, runlog, stores, ui, ui_list
 from engine.models import FlowRef
 from engine.settings import EngineSettings
 from engine.support import service as support_service
@@ -1646,7 +1646,7 @@ class Desk:
         if run is None or run.executor != "engine":
             return Response(404, pages.message_page(settings, "Not found", "No such engine run."))
         ref = FlowRef(repo=run.root, project_id=run.project, process=run.process)
-        file, within = Path(flow_acts.flow_paths(settings, ref, run.id).log), settings.state / "logs"
+        file, within = Path(flow_acts.flow_paths(settings, ref, run.id).log), stores.place(settings.state, "logs")
         back = pages.run_url_of(run.project, run.process, run.id)
         heading = f"{run.project} · {run.process} · log of {run.subject or run.id}"
         # under the state's logs (a name from a repo's config could hold `..`), and no symlink leading out

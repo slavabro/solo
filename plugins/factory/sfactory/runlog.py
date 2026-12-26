@@ -19,8 +19,9 @@ deterministic commands around its steps. The one record every executor writes (a
     step_times(project, process, since, before) -> {step: [seconds]}   what each step of a flow took, when it passed
     reasons(project, since) -> {(run, seq): note}   the words kept with every step attempt of a window, at once
 
-Store: SQLite `runs.v<N>.db` (sfactory/stores.py owns its name and version) in the factory's state folder (`$FACTORY_ENGINE_STATE`, default ~/.local/state/solo;
-`$FACTORY_RUNS_DB` overrides the file). Not the usage cache, which is rebuilt from transcripts: runs exist only here.
+Store: SQLite `runs.v<N>.db` (sfactory/stores.py owns its name and version) in the factory's state folder
+(`stores.state_dir`; `$FACTORY_RUNS_DB` overrides the file). Not the usage cache, which is rebuilt from transcripts:
+runs exist only here.
 Only names, times, models, results and exit codes are kept, never a command's output; a step's outputs are kept as
 what changed (paths, kinds, line counts), its commit, its kept files' names and hashes, and its result's summary and
 links. The kept files themselves live in the output folders beside this file.
@@ -36,7 +37,6 @@ from __future__ import annotations
 import contextlib
 import datetime as dt
 import json
-import os
 import re
 import sqlite3
 from collections.abc import Iterable, Iterator, Mapping, Sequence
@@ -82,12 +82,8 @@ class RunLogError(ValueError):
     """A record that doesn't fit the run's state (no such run, a step already open, nothing open to end)."""
 
 
-def _state() -> Path:
-    return Path(os.environ.get("FACTORY_ENGINE_STATE", "~/.local/state/solo")).expanduser()
-
-
 def db_path() -> Path:
-    return stores.path(_state(), "runs")  # FACTORY_RUNS_DB names another file
+    return stores.path(stores.state_dir(), "runs")  # FACTORY_RUNS_DB names another file
 
 
 NUMBERS = "CREATE TABLE last(prefix TEXT PRIMARY KEY, n INTEGER NOT NULL);"  # the run-ids store's one table
@@ -376,7 +372,7 @@ def connect() -> sqlite3.Connection:
 
 def beside(name: str) -> Path:
     """The file of the store `name` in the run log's state folder (sfactory/stores.py)."""
-    return stores.path(_state(), name)
+    return stores.path(stores.state_dir(), name)
 
 
 def store(path: Path, schema: str, indexes: str = "") -> sqlite3.Connection:
@@ -875,7 +871,7 @@ def finish(run_id: str, result: str, says: str = "") -> Run:
 def driven_dir() -> Path:
     """One file per chat that has an agent step of a session run open, named by the chat's id and holding the run's:
     the guard's hook looks here before it starts any code. Empty when no chat drives a step."""
-    return Path(os.environ.get("FACTORY_ENGINE_STATE", "~/.local/state/solo")).expanduser() / "driven"
+    return stores.place(stores.state_dir(), "driven")
 
 
 def drive(run_id: str, session: str) -> None:

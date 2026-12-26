@@ -24,7 +24,6 @@ import datetime as dt
 import functools
 import hashlib
 import json
-import os
 import re
 import shlex
 import statistics
@@ -39,13 +38,10 @@ from typing import Any
 
 from . import atonce, display, identity
 from . import runner
-from . import sdlc, usage
+from . import sdlc, stores, usage
 from . import config as config_mod
 from .config import Config, Efficiency
 from .ui import fmt as ui_fmt
-
-# Where unattended runs kept their worktrees: the retired `factory run` (runner.HOME) and the engine (engine/engine/settings.py).
-ENGINE_STATE = Path(os.environ.get("FACTORY_ENGINE_STATE", "~/.local/state/solo")).expanduser()
 
 DETECTORS = (
     "repeat-read", "big-read", "oversized-result", "repeat-call", "retry-unchanged", "polling", "cache-rebuild",
@@ -472,7 +468,8 @@ def _git_roots(cwd: str) -> tuple[str, str]:
 
 
 def run_dirs() -> list[Path]:
-    return [runner.HOME / "runs", ENGINE_STATE / "worktrees"]
+    """Where unattended runs kept their worktrees: the retired `factory run` (runner.HOME) and the engine's."""
+    return [runner.HOME / "runs", stores.place(stores.state_dir(), "worktrees")]
 
 
 def place(s: Session) -> None:

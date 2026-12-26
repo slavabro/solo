@@ -22,9 +22,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from engine import process
-from engine.factory import hostos
+from engine.factory import hostos, stores
 
-NAME = "sleeps.jsonl"
 _writing = threading.Lock()  # one process's readers append one at a time
 
 
@@ -46,7 +45,7 @@ class Sleep:
 
 class Record:
     def __init__(self, state: Path, retention_days: int) -> None:
-        self.path = Path(state) / NAME
+        self.path: Path = stores.place(Path(state), "sleeps.jsonl")
         self.retention = retention_days * 86400  # a sleep is read only for a run Temporal still keeps: no longer kept
         self._seen_at: float | None = None  # this reader's last reading
         self._last: str | None = None  # the mark it last saw (or wrote)

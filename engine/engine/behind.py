@@ -20,14 +20,15 @@ from pathlib import Path
 from temporalio.client import Client, WorkflowExecutionStatus
 from temporalio.service import RPCError, RPCStatusCode
 
-from engine.factory import locks
+from engine.factory import locks, stores
 from engine.settings import EngineSettings
 
 SIGNAL = "build_current"  # what a waiter is told: a new build is current, go on as new on it
 
 
 def folder(settings: EngineSettings) -> Path:
-    return settings.state / "builds" / "waiting"
+    builds: Path = stores.place(settings.state, "builds")
+    return builds / "waiting"
 
 
 def flow_key(project: str, process: str, target: str, subject: str) -> str:

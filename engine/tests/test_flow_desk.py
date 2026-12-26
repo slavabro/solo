@@ -30,7 +30,7 @@ from engine.desk import server as desk_server
 from engine.desk.repos import PR
 from engine.readings import Reading
 from engine.factory import flow as factory_flow
-from engine.factory import display, flowstats, goals, install, runlog, tasks_model, tasks_store
+from engine.factory import display, flowstats, goals, install, runlog, stores, tasks_model, tasks_store
 from engine.factory import usage as usage_mod
 from engine.factory import sdlc as factory_sdlc
 from tests.repo_fixture import git, make_repo
@@ -1579,7 +1579,7 @@ class FlowDeskTest(unittest.TestCase, Isolated, Served):
         shown = json.loads(subprocess.run(["git", "show", f"origin/{branch}:.factory/processes/feature.json"],
                                           cwd=self.repo, capture_output=True, text=True).stdout)
         self.assertEqual((shown["steps"][2]["model"], shown["steps"][2]["instructions"]), ("haiku", "Keep it small."))
-        logged = [json.loads(line) for line in (self.state / ops.ACTIONS_LOG).read_text().splitlines()]
+        logged = [json.loads(line) for line in stores.place(self.state, "actions.jsonl").read_text().splitlines()]
         self.assertEqual((logged[-1]["who"], logged[-1]["action"], logged[-1]["after"]["pr"]),
                          ("desk", "flow-change", "https://github.com/o/demo/pull/7"))
         # a check added and one removed, each through the same confirm page
@@ -1798,7 +1798,7 @@ class FlowDeskTest(unittest.TestCase, Isolated, Served):
         changed = set(subprocess.run(["git", "diff", "--name-only", "origin/main", f"origin/{branch}"], cwd=self.repo,
                                      capture_output=True, text=True).stdout.split())
         self.assertEqual(changed, {".factory/processes/quick.json"})
-        logged = json.loads((self.state / ops.ACTIONS_LOG).read_text().splitlines()[-1])
+        logged = json.loads(stores.place(self.state, "actions.jsonl").read_text().splitlines()[-1])
         self.assertEqual((logged["action"], logged["after"]["steps"]), ("sdlc-init", "write-plan, approve, ship-it:haiku"))
 
 
@@ -1823,8 +1823,8 @@ class FlowDeskTest(unittest.TestCase, Isolated, Served):
         still = runlog.get(run.id)
         assert still is not None and still.open_step is not None
         self.assertEqual((still.open_step.step, still.open_step.result), ("approve", None))
-        self.assertFalse((self.state / ops.ACTIONS_LOG).exists()
-                         and "flow-answer" in (self.state / ops.ACTIONS_LOG).read_text())
+        self.assertFalse(stores.place(self.state, "actions.jsonl").exists()
+                         and "flow-answer" in stores.place(self.state, "actions.jsonl").read_text())
 
     def test_what_discuss_did_is_said_from_its_own_answer_never_from_the_url(self):
         self.desk._discussed["feature-7"] = {"opened": False, "machine": "home-mbp",

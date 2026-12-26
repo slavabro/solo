@@ -44,7 +44,7 @@ CREATE TABLE IF NOT EXISTS feeds(
 def db_path() -> Path:
     if override := os.environ.get("FACTORY_TASKS_DB"):
         return Path(override).expanduser()
-    return Path(os.environ.get("FACTORY_ENGINE_STATE", "~/.local/state/solo")).expanduser() / "tasks.db"
+    return stores.place(stores.state_dir(), "tasks.db")
 
 
 def now() -> str:

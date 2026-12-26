@@ -19,7 +19,7 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import agentresult, agentsandbox, causes, envcache, identity, outputs, pin, runenv
+from . import agentresult, agentsandbox, causes, envcache, identity, outputs, pin, runenv, stores
 from . import config as config_mod
 from .config import CONFIG_NAME, Config
 from .runenv import REPORT_REL, RUN_DIR
@@ -434,8 +434,8 @@ class RunPlace:
 def run_place(state: Path, project: str, process: str, run_id: str) -> RunPlace:
     """The place of run `run_id` of `process` in `project`, under the state directory `state`."""
     kind = f"flow-{process}"
-    logs = state / "logs" / identity.slug(project) / kind
-    return RunPlace(worktree=state / "worktrees" / identity.slug(project) / kind / run_id,
+    logs = stores.place(state, "logs") / identity.slug(project) / kind
+    return RunPlace(worktree=stores.place(state, "worktrees") / identity.slug(project) / kind / run_id,
                     branch=f"factory/{kind}/{run_id}", log=logs / f"{run_id}.log", report=logs / f"{run_id}.report.md")
 
 

@@ -11,7 +11,7 @@ What a tick does, in order:
    from, and runs the CI system refused while CI was somewhere that can't take them.
 
 Its memory between ticks (since when each target has been down), the jobs of the finished runs a usual is read from
-(`held_jobs`) and the moves it made live in the factory's state folder (`$FACTORY_ENGINE_STATE/ci/`), so the history
+(`held_jobs`) and the moves it made live in the factory's state folder (`ci/`, sfactory/stores.py), so the history
 survives restarts and the Desk shows it.
 """
 
@@ -26,7 +26,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .. import config as config_mod
-from .. import display, identity, locks
+from .. import display, identity, locks, stores
 from .. import engine as install
 from ..ui import fmt
 from . import policy
@@ -37,10 +37,8 @@ from .providers import Provider, ProviderError, for_project
 from .settings import CiSettings, CiSettingsError
 
 
-def state_dir() -> Path:
-    from .. import engine  # the one owner of the factory's state folder
-
-    return engine.state_dir() / "ci"
+def folder() -> Path:
+    return stores.place(stores.state_dir(), "ci")
 
 
 @dataclass
@@ -61,7 +59,7 @@ def project(root: Path) -> Project:
 # ---- memory between ticks ------------------------------------------------------------------------------------------
 
 def _memory_path(project: str) -> Path:
-    return state_dir() / f"{identity.slug(project)}.json"
+    return folder() / f"{identity.slug(project)}.json"
 
 
 def moves_path(project: str) -> Path:
@@ -70,7 +68,7 @@ def moves_path(project: str) -> Path:
 
 
 def _moves_path(project: str) -> Path:
-    return state_dir() / f"{identity.slug(project)}.moves.jsonl"
+    return folder() / f"{identity.slug(project)}.moves.jsonl"
 
 
 def read_memory(name: str) -> dict:

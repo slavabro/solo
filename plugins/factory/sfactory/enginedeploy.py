@@ -23,10 +23,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
 
-from . import enginesource, hostos
+from . import enginesource, hostos, stores
 from . import engine as install
 
-DEPLOYS = "deploys"  # <state>/deploys/<ID>.log, and <ID>.json for what it was started with
 DEPLOY_ID = re.compile(r"\d{8}T\d{6}Z")  # its UTC start time; the desk serves a deploy's log by this, never a path
 EXIT_MARK = "factory desk: the upgrade exited with "  # the log's last line once the upgrade has ended
 # The upgrade runs under sh so its log ends with its exit status although nothing waits for it (the desk restarts).
@@ -96,7 +95,8 @@ class Run:
 
 
 def folder(state: Path) -> Path:
-    return state / DEPLOYS
+    """<state>/deploys: <ID>.log for each deploy, and <ID>.json for what it was started with."""
+    return stores.place(state, "deploys")
 
 
 def ids(state: Path) -> list[str]:

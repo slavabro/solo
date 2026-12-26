@@ -15,7 +15,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import runlog
+from . import runlog, stores
 
 # an ask's kind: the step ran past its time budget, and the person says continue or stop. Builds before the budget was
 # dropped asked it; it is still answered, and nothing asks it now
@@ -26,7 +26,7 @@ OVERDUE = "overdue"
 
 
 def folder(run_id: str) -> Path:
-    return runlog.db_path().parent / "sessions" / run_id
+    return stores.place(runlog.db_path().parent, "sessions") / run_id
 
 
 def keep(run_id: str, step: str, client: str, session: str, at: int = 0) -> None:

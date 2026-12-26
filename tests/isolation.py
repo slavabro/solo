@@ -11,6 +11,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 
 # The tests may run inside a flow step (an agent proving its build runs `factory verify`), whose environment names its run: a test
 # that asks "am I inside a flow step?" must get the answer it sets up, not the one it was launched under. What a run's environment
@@ -23,7 +24,27 @@ for name in [*RUN_VARS, *(n for n in os.environ if n.startswith(("FACTORY_IN_", 
     os.environ.pop(name, None)
 
 STATE = tempfile.mkdtemp(prefix="factory-test-state-")
-atexit.register(shutil.rmtree, STATE, True)
+TESTS_OWN = {"cache", "config", "share"}  # FACTORY_HOME and the engine's config and share folders, set below
+
+
+def _end() -> None:
+    """Registered first, so it runs after every other exit handler: the state folder goes, and a name the run left at
+    its top that sfactory/stores.py does not declare (`stores.undeclared`) fails the run, naming it."""
+    try:
+        from sfactory import stores
+        left = [name for name in stores.undeclared(Path(STATE)) if name not in TESTS_OWN]
+    finally:
+        shutil.rmtree(STATE, True)
+    if left:
+        sys.stdout.flush()
+        print(f"tests: the factory's state folder was left holding {', '.join(left)}, which no entry of "
+              "plugins/factory/sfactory/stores.py declares: declare each there (PLACES, or STORES for a versioned "
+              "store) with what removes it, and name it through stores.place or stores.path", file=sys.stderr,
+              flush=True)
+        os._exit(1)  # an exit handler can't change the status any other way
+
+
+atexit.register(_end)
 os.environ["FACTORY_ENGINE_STATE"] = STATE
 os.environ["FACTORY_HOME"] = os.path.join(STATE, "cache")  # the usage store and run logs, not ~/.cache
 # a run pins it to the engine's build: the tests run the code under test. A pin to this checkout's own code is that code

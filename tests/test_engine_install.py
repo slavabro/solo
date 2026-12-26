@@ -480,7 +480,7 @@ class EngineInstallTest(unittest.TestCase):
     def test_an_upgrade_deletes_the_stores_files_no_installed_build_uses_and_says_which(self):
         own = (ROOT / "plugins/factory/sfactory/stores.py").read_text()
         runs = stores.BY_NAME["runs"].version
-        state = engine.state_dir()
+        state = stores.state_dir()
         state.mkdir(parents=True)
         current = {s.name: s.file for s in stores.STORES}
         for name in (f"runs.v{runs - 1}.db", f"runs.v{runs - 1}.db-wal", f"runs.v{runs - 1}.db-shm", current["runs"],
@@ -512,7 +512,7 @@ class EngineInstallTest(unittest.TestCase):
 
     def test_a_store_file_a_services_environment_names_is_never_deleted(self):
         self.build_with_stores("b2", (ROOT / "plugins/factory/sfactory/stores.py").read_text())
-        state = engine.state_dir()
+        state = stores.state_dir()
         state.mkdir(parents=True)
         (state / "runs.db").write_text("x")
         (state / "api.db").write_text("x")

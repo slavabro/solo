@@ -17,7 +17,6 @@ version; FACTORY_LANE_DB names another file). The only code that touches it.
 from __future__ import annotations
 
 import datetime as dt
-import os
 import sqlite3
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
@@ -79,8 +78,7 @@ def now() -> str:
 
 
 def db_path() -> Path:
-    state = Path(os.environ.get("FACTORY_ENGINE_STATE", "~/.local/state/solo")).expanduser()
-    return stores.path(state, "lane")
+    return stores.path(stores.state_dir(), "lane")
 
 
 @contextmanager

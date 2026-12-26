@@ -64,7 +64,7 @@ from engine.activities.repo import gone_on
 from factory_runtime.temporal.liveness import heard
 from engine import settings as settings_mod
 from engine.recorded import confirmed
-from engine.factory import agentsession, config, identity, install
+from engine.factory import agentsession, config, identity, install, stores
 from engine.factory import brief as factory_brief
 from engine.factory import flow as factory_flow
 from engine.factory import events as factory_events
@@ -860,7 +860,7 @@ class FlowActivities:
                 if not wanted:
                     continue
                 branch = config.default_branch(root)
-                seen_path = self.settings.state / "events" / f"{identity.slug(name)}.json"
+                seen_path = events_folder(self.settings) / f"{identity.slug(name)}.json"
                 seen = factory_events.load_seen(seen_path)
                 since = factory_events.since_of(seen)  # each list from where its last read reached
                 try:
@@ -899,9 +899,15 @@ def github_wanted(project: Any) -> set[str]:
         & set(factory_events.GITHUB_EVENTS)
 
 
+def events_folder(settings: EngineSettings) -> Path:
+    """What was seen of each project's events, one file per project, and the news owed (`owed_folder`)."""
+    folder: Path = stores.place(settings.state, "events")
+    return folder
+
+
 def owed_folder(settings: EngineSettings) -> Path:
     """News that could not be sent yet, one file per event id, until a pass sends it (`send_owed`)."""
-    return settings.state / "events" / "owed"
+    return events_folder(settings) / "owed"
 
 
 def owe(settings: EngineSettings, event: EmitInput) -> None:

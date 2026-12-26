@@ -42,7 +42,7 @@ from . import config as config_mod
 from . import gh as gh_mod
 from . import engine as engine_mod
 from . import lenses
-from . import agentsession, callflow, causes, closed, delivery, excerpt, flowstats, locks, outputs, runenv, runlog, runner, sdlc, sources, targets, templates
+from . import agentsession, callflow, causes, closed, delivery, excerpt, flowstats, locks, outputs, runenv, runlog, runner, sdlc, sources, stores, targets, templates
 from .config import Config
 from .merge import queue as lane_queue
 
@@ -611,7 +611,7 @@ def _view(entry: dict[str, Any], attempt: int, opened: bool) -> dict[str, Any]:
 
 def held_folder() -> Path:
     """Where the locks of step attempts are: each goes as its holder ends; one a crash left, the upkeep pass sweeps."""
-    return runlog.db_path().parent / "locks"
+    return stores.place(runlog.db_path().parent, "locks")
 
 
 def _one(run_id: str, step: str = "", attempt: int = 0) -> contextlib.AbstractContextManager[int]:
@@ -900,7 +900,7 @@ def open_place(project: sdlc.Project, run: runlog.Run) -> runlog.Run:
     if not needs_checkout(project, run.process):
         return run
     repo = Path(run.root)
-    place = runner.run_place(engine_mod.state_dir(), run.project, run.process, run.id)
+    place = runner.run_place(stores.state_dir(), run.project, run.process, run.id)
     ref = start_ref(project, run.process, run.data)
     if ref is None:
         said = (f"{run.process} starts at the branch in `{project.processes[run.process]['starts_at']}`, "

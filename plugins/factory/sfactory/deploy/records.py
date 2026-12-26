@@ -25,7 +25,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Protocol
 
-from .. import atonce, gh
+from .. import atonce, gh, stores
 from .inventory import Entry
 from .model import Rollout, Step
 from .settings import Place
@@ -276,10 +276,9 @@ class EngineBuilds:
         """Start the deploy of `version`; the deploy's id is the rollout's. With `wait` (a rollout's request, whose
         activity beats meanwhile), one that runs now is waited for until it ends; else it is refused at once.
         enginedeploy.DeployError says why it could not."""
-        from .. import engine as install
         from .. import enginedeploy
 
-        run = enginedeploy.start(install.state_dir(), version, wait=wait)
+        run = enginedeploy.start(stores.state_dir(), version, wait=wait)
         return {"id": run.deploy_id, "commit": run.commit, "url": ""}
 
     def paused(self, root: Path, record_name: str) -> str | None:
@@ -310,7 +309,7 @@ class EngineBuilds:
         from .. import engine as install
         from .. import enginedeploy
 
-        state = install.state_dir()
+        state = stores.state_dir()
         run = enginedeploy.read(state, rollout_id)
         if run is None:
             return None
@@ -343,7 +342,7 @@ class EngineBuilds:
         from .. import engine as install
         from .. import enginedeploy
 
-        state = install.state_dir()
+        state = stores.state_dir()
         current = install.current_build()
         try:
             running_commit = install.build_commit(current) if current else None

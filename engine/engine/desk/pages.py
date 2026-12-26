@@ -3018,7 +3018,7 @@ def fleet_page(settings: EngineSettings, machines: list[Any], form: str, now: fl
                      f'this control plane ({e(settings.desk_url)}) is your network\'s business: a LAN, Tailscale, a '
                      'VPN or a Cloudflare private network.</p>' + actions(post_form("fleet-code", {}, "New join code",
                                                                                   form, css="secondary")))
-    body += mechanics([("Registry", f"<code>{e(install.home_form(settings.state / 'registry.db'))}</code>"),
+    body += mechanics([("Registry", f"<code>{e(install.home_form(registry.path(settings)))}</code>"),
                        ("Machines report", f"every {ui_fmt.duration(settings.heartbeat_timeout_seconds * factory_agent.THROTTLE)}; "
                                           f"silent after {ui_fmt.duration(readings.READERS['machine.report'].stale)}")])
     return layout("System", "/engine", settings, None, body + yours)

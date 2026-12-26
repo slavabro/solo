@@ -907,7 +907,7 @@ class SafetyTest(unittest.TestCase, Isolated, Served):
     def test_a_deploy_that_died_without_its_exit_status_blocks_nothing(self):
         self.sign_in()
         self.source_checkout("true\n")
-        folder = self.state / ops.DEPLOYS
+        folder = enginedeploy.folder(self.state)
         folder.mkdir(parents=True)
         # Killed (or the machine went down) an hour ago: no exit line, and its pid may belong to anything by now.
         (folder / "20261118T080000Z.log").write_text("factory desk: deploying\nbuilding…\n")

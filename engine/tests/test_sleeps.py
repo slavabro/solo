@@ -12,7 +12,7 @@ from unittest import mock
 
 import isolation
 from engine import sleeps
-from engine.factory import hostos
+from engine.factory import hostos, stores
 
 ENGINE = Path(__file__).resolve().parents[1] / "engine"
 
@@ -34,7 +34,7 @@ class RecordTest(unittest.TestCase):
             self.assertIsNone(two.tick())  # the same sleep: in the record once
             self.assertIsNone(one.tick())
         self.assertEqual((seen.seconds, seen.power), (540, "on battery"))
-        self.assertEqual(len(self.state.joinpath(sleeps.NAME).read_text().splitlines()), 1)
+        self.assertEqual(len(stores.place(self.state, "sleeps.jsonl").read_text().splitlines()), 1)
 
     def test_what_slept_between_two_times_is_read_after_the_os_is_read_again(self) -> None:
         record, now = sleeps.Record(self.state, 30), time.time()
@@ -61,13 +61,13 @@ class RecordTest(unittest.TestCase):
                 mock.patch.object(hostos, "last_sleep", return_value=None):
             self.assertFalse(record.known)
             self.assertEqual(record.slept(time.time() - 3600), 0)
-        self.assertFalse(self.state.joinpath(sleeps.NAME).exists())
+        self.assertFalse(stores.place(self.state, "sleeps.jsonl").exists())
 
     def test_a_line_cut_short_leaves_the_others_standing(self) -> None:
         record, now = sleeps.Record(self.state, 30), time.time()
         isolation.slept(now - 600, now - 60)
         record.tick()
-        with open(self.state / sleeps.NAME, "a") as out:
+        with open(stores.place(self.state, "sleeps.jsonl"), "a") as out:
             out.write('{"mark": "half')
         self.assertAlmostEqual(record.slept(now - 3600, now), 540, places=3)
 
@@ -79,7 +79,7 @@ class RecordTest(unittest.TestCase):
         record.tick()
         isolation.slept(now - 10 * day, now - 10 * day + 60)
         record.tick()
-        self.assertEqual(len(self.state.joinpath(sleeps.NAME).read_text().splitlines()), 1)  # only the newer one
+        self.assertEqual(len(stores.place(self.state, "sleeps.jsonl").read_text().splitlines()), 1)  # only the newer one
         self.assertAlmostEqual(record.slept(now - 11 * day, now), 60, places=3)
 
 

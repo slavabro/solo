@@ -51,7 +51,7 @@ from .runner import HOME
 
 # Where factory runs work (one owner each: sfactory/runner.py `run`, engine/engine/activities/repo.py `resolve`).
 RUNS = HOME / "runs"  # <project slug>/<capability>-<YYYYmmdd>-<HHMM>
-ENGINE_WORKTREES = Path(os.environ.get("FACTORY_ENGINE_STATE", "~/.local/state/solo")).expanduser() / "worktrees"  # <project slug>/<team>/<run>
+ENGINE_WORKTREES = stores.place(stores.state_dir(), "worktrees")  # <project slug>/<team>/<run>
 DB = HOME / "usage.db"
 CACHE = HOME / "usage"  # the page and the saved budget state
 PROJECTS = Path(os.environ.get("CLAUDE_CONFIG_DIR", "~/.claude")).expanduser() / "projects"

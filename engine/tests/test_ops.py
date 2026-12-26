@@ -26,7 +26,7 @@ from engine import cli, ops, schedules, settings as settings_mod
 from engine.activities import upkeep
 from engine.desk import overview, pages
 from engine.factory import flowstats as factory_flowstats
-from engine.factory import install, runlog
+from engine.factory import install, runlog, stores
 from engine.settings import NAMESPACE, EngineSettings
 from engine.worker import make_worker
 from engine.models import FlowRef
@@ -509,7 +509,7 @@ class SpendSwitchCliTest(unittest.TestCase, Isolated):
             self.assertIn("(it already was)", out.getvalue())
             asyncio_run(cli.run(["spend", "on"]))
             self.assertTrue(settings_mod.load().unattended)
-            log = [json.loads(line) for line in (Path(state.name) / ops.ACTIONS_LOG).read_text().splitlines()]
+            log = [json.loads(line) for line in stores.place(Path(state.name), "actions.jsonl").read_text().splitlines()]
         self.assertEqual([(e["who"], e["action"], e["before"], e["after"]) for e in log],
                          [("cli", "spend", True, False), ("cli", "spend", False, True)])  # the no-op is not logged
 
@@ -540,7 +540,7 @@ class ActionsLogTest(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.settings = mock.Mock(state=Path(tmp.name))
-        self.log = Path(tmp.name) / ops.ACTIONS_LOG
+        self.log = ops.actions_path(self.settings)
 
     def write(self, changes: list[ops.Change], torn: bool = False) -> None:
         with open(self.log, "a") as f:
@@ -642,7 +642,7 @@ class SettingsKeysTest(unittest.TestCase):
         self.addCleanup(state.cleanup)
         settings = EngineSettings(state=Path(state.name))
         ops.log_action(settings, "cli", "spend", "unattended", True, False)
-        with open(Path(state.name) / ops.ACTIONS_LOG, "a") as log:
+        with open(ops.actions_path(settings), "a") as log:
             log.write('{"time": "torn\n[1, 2]\n')
         ops.log_action(settings, "desk", "spend", "unattended", False, True)
         self.assertEqual([c.who for c in ops.read_actions(settings)], ["cli", "desk"])

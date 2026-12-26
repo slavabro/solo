@@ -392,6 +392,12 @@ breaks a run in flight and needs no patching. A run that waits for a person has 
   `stores.py` can't be read (one older than that file, another shape), nothing is deleted, it says so, and the
   upgrade goes on. Stores rebuilt in place from their source (the tasks projection, the usage cache) and the
   registry aren't versioned by name.
+- **Every entry of the state folder is declared in `sfactory/stores.py`**, which alone says where the folder is
+  (`state_dir`: `$FACTORY_ENGINE_STATE`, else `~/.local/state/solo`): a versioned store in `STORES`, anything else
+  (the logs, the worktrees, the action log, the registry, ...) in `PLACES`, each with the code that owns it and what
+  removes it, or that nothing does. Code names an entry only through `stores.path` or `stores.place`, which refuse a
+  name not declared there; `tests/test_stores.py` refuses a join onto the state folder anywhere else, and the tests'
+  own state folder fails the run if it ends holding a name nothing declares (`stores.undeclared`).
 - **First install** sets the first version Current; without that, no workflow tasks reach a versioned worker.
 
 ## 7. Observability and failure

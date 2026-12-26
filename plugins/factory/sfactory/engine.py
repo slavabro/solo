@@ -52,7 +52,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import enginesource, hostos, locks, pin
+from . import enginesource, hostos, locks, pin, stores
 
 FACTORY = Path(__file__).resolve().parents[3]  # the checkout this command runs from
 CONFIG_DIR = Path(os.environ.get("FACTORY_ENGINE_CONFIG_DIR", "~/.config/solo")).expanduser()
@@ -75,7 +75,7 @@ DESK = "desk"
 DESK_LABEL = f"{LABEL}.{DESK}"  # the Solo Desk's service: one label, always on the current build
 CODE_VAR = pin.VAR  # the factory code a process tree runs (pin.py)
 # Passed on to every service when set, so the services find the files where this command put them.
-SERVICE_ENV = {"FACTORY_ENGINE_STATE", "FACTORY_ENGINE_HOME", "FACTORY_ENGINE_CONFIG_DIR", "FACTORY_ENGINE_LABEL",
+SERVICE_ENV = {stores.STATE_VAR, "FACTORY_ENGINE_HOME", "FACTORY_ENGINE_CONFIG_DIR", "FACTORY_ENGINE_LABEL",
                "FACTORY_ENGINE_PROJECT", "SSH_AUTH_SOCK"}
 PROJECT = os.environ.get("FACTORY_ENGINE_PROJECT", "solo")  # Docker Compose project
 SNAPSHOT = ("engine", "runtime", "plugins/factory")  # what a build needs at run time
@@ -101,12 +101,6 @@ def build_id(root: Path) -> str:
                 continue
             digest.update(str(rel).encode() + b"\0" + path.read_bytes() + b"\0")
     return digest.hexdigest()[:12]
-
-
-def state_dir() -> Path:
-    """Logs, worktrees, team notebooks, deploy logs (FACTORY_ENGINE_STATE overrides, read at each call); the one
-    owner of its default, engine/settings.py reads it here."""
-    return Path(os.environ.get("FACTORY_ENGINE_STATE", "~/.local/state/solo")).expanduser()
 
 
 @functools.cache
@@ -765,7 +759,7 @@ def desk_service(build_dir: Path, python: Path) -> hostos.Service:
     stopped with it; the upgrade it starts is not its child (hostos.spawn_detached)."""
     return hostos.Service(
         label=DESK_LABEL, description="Solo desk", argv=[str(python), "-m", "engine.desk"],
-        cwd=build_dir, log=state_dir() / "desk.log", env=service_env(), stop_main_only=True,
+        cwd=build_dir, log=stores.place(stores.state_dir(), "desk.log"), env=service_env(), stop_main_only=True,
     )  # fmt: skip
 
 
@@ -776,7 +770,8 @@ def agent_service() -> hostos.Service:
     """The factory agent on a joined machine: `factory fleet agent` from this checkout, restarted when it fails."""
     return hostos.Service(
         label=AGENT_LABEL, description="Solo agent",
-        argv=[str(FACTORY / "home" / "bin" / "factory"), "fleet", "agent"], cwd=FACTORY, log=state_dir() / "agent.log",
+        argv=[str(FACTORY / "home" / "bin" / "factory"), "fleet", "agent"], cwd=FACTORY,
+        log=stores.place(stores.state_dir(), "agent.log"),
         env=service_env(), restart=hostos.Restart.ON_FAILURE, background=True,
     )  # fmt: skip
 
@@ -958,11 +953,11 @@ def prune_stores(keep: str) -> list[str]:
             return [f"store files kept: build {build} can't say which it uses"]
     try:
         protect = current.named([os.environ, *(_service_env(label) for label in _engine_labels())])
-        gone = current.prune(state_dir(), used, protect)
+        gone = current.prune(stores.state_dir(), used, protect)
         current.delete(gone)
     except Exception as e:  # noqa: BLE001 — the upgrade itself is done: say it, never fail it here
         return [f"store files kept: pruning them failed ({e})"]
-    state = state_dir()
+    state = stores.state_dir()
     return [f"deleted old store files: {', '.join(str(p.relative_to(state)) for p in gone)}"] if gone else []
 
 
@@ -1116,9 +1111,9 @@ def backup(to: Path | None = None) -> tuple[Path, list[str]]:
         dump = root / "temporal.sql"
         if dump.exists() and not dump.stat().st_size:
             dump.unlink()
-        if state_dir().is_dir():
-            _copy_state(state_dir(), root / "state")
-            said.append(f"the state directory {home_form(state_dir())} (without worktrees)")
+        if (state := stores.state_dir()).is_dir():
+            _copy_state(state, root / "state")
+            said.append(f"the state directory {home_form(state)} (without worktrees)")
         if (SHARE / "logs").is_dir():
             shutil.copytree(SHARE / "logs", root / "logs")
             said.append("the workers' logs")
@@ -1141,7 +1136,7 @@ def backup(to: Path | None = None) -> tuple[Path, list[str]]:
 def unsaved_worktrees() -> list[str]:
     """The engine's worktrees with work that exists nowhere else: uncommitted changes, or commits on no remote. A
     directory git no longer knows as a worktree (its repository moved or pruned it) has nothing git could keep."""
-    root = state_dir() / "worktrees"
+    root = stores.place(stores.state_dir(), "worktrees")
     found = []
     for git_file in sorted(root.glob("**/.git")) if root.is_dir() else []:
         tree = git_file.parent
@@ -1168,8 +1163,8 @@ def _uninstall_plan() -> list[tuple[str, Path | None]]:
     plan: list[tuple[str, Path | None]] = [(f"service {label}", None) for label in _engine_labels()]
     if hostos.find_tool("docker") and compose("ps", "-a", "--quiet", check=False).stdout.strip():
         plan.append((f"Docker Compose project {PROJECT}: its containers and volumes (Temporal's history)", None))
-    for path, what in ((SHARE, "builds, their virtualenvs and logs"), (state_dir(), "state: action log, registry, "
-                       "runs, readings, worktrees")):
+    for path, what in ((SHARE, "builds, their virtualenvs and logs"),
+                       (stores.state_dir(), "state: action log, registry, runs, readings, worktrees")):
         if path.exists():
             plan.append((f"{home_form(path)} ({what})", path))
     # Only the engine's own files: the config folder also holds this machine's record (machine.toml), the person's
