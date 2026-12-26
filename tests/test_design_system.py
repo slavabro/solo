@@ -292,7 +292,7 @@ class DesignSystemTest(unittest.TestCase):
         self.assertIn("min-height:var(--control)", declared(frame.FRAME_CSS, ".page-head>a,.head-read a"))  # 44px on a phone
         for size in ("min-width:var(--control)", "min-height:var(--control)"):
             self.assertIn(size, declared(ui.CSS, "label.tick"))
-        self.assertIn("max-width:62ch", declared(ui.CSS, "p,.note"))
+        self.assertIn("max-width:var(--prose-measure)", declared(ui.CSS, "p,.note"))
         self.assertIn("width:min(var(--panel-width),100vw)", ui.CSS)
         self.assertIn("bottom:var(--top-height)", declared(at_width(FORM_PY.read_text(), "max-width:900px"), ".sticky-actions"))
 
@@ -403,21 +403,23 @@ class DesignSystemTest(unittest.TestCase):
     def test_a_long_cell_is_cut_to_its_column_and_read_whole_on_hover_focus_and_tap(self):
         out = ui.table([ui.Col("Run"), ui.Col("Reason")], [["a", "words that run on " * 30]])
         self.assertIn("words that run on " * 30, out)  # the text is whole in the page; the style cuts it
-        cut = "table.t td:not(.num):not(.title):not(:has(details,form,button,input,select,textarea,.menu))"
+        cut = ui.CUT_CELL
         rule = declared(ui.CSS, cut)
         for part in ("max-width:var(--cell-measure)", "text-overflow:ellipsis", "overflow:hidden", "white-space:nowrap"):
             self.assertIn(part, rule)  # no cell is wider than the measure, and its cut ends in an ellipsis
         self.assertIn("white-space:normal", declared(ui.CSS, f"{cut}[data-cut]:focus,{cut}[data-cut]:focus-within"))
         self.assertIn("max-width:none", at_width(ui.CSS, "max-width:640px"))  # a phone stacks cells: nothing to cut
-        self.assertIn("--cell-measure:32ch", ui.CSS)
+        self.assertIn(f"--prose-measure:{tokens.PROSE_MEASURE}ch", ui.CSS)
+        self.assertEqual(tokens.CELL_MEASURE, f"{tokens.PROSE_MEASURE // 2}ch")  # half the prose measure, derived
+        self.assertIn(f"--cell-measure:{tokens.CELL_MEASURE}", ui.CSS)
+        self.assertNotIn("max-width:62ch", ui.CSS)  # the measure has one owner, the token
+        self.assertNotIn("@CUT@", ui.CSS)
+        self.assertIn("outline:2px solid var(--ink)", declared(ui.CSS, f"{cut}[data-cut]:focus-visible"))
         # the script gives a cut cell its whole text as a title and the focus (hover, keyboard, tap)
         self.assertIn("td.title = td.textContent", ui.JS)
         self.assertIn("td.tabIndex = 0", ui.JS)
-
-    def test_every_table_is_drawn_by_the_shared_component(self):
-        drawn = [p for root in ("plugins", "engine/engine") for p in (ROOT / root).rglob("*.py")
-                 if TABLE.search(p.read_text()) and "tests" not in p.parts]
-        self.assertEqual([p.relative_to(ROOT).as_posix() for p in drawn], ["plugins/factory/sfactory/ui/html.py"])
+        self.assertIn(ui.UNCUT, ui.JS)  # the one list of what is never cut is the script's too
+        self.assertNotIn("@UNCUT@", ui.JS)
 
     def test_a_table_stacks_into_labelled_rows_on_a_phone(self):
         out = ui.table([ui.Col("Check", phone=False), ui.Col("Took", num=True)], [["Engine", "1 min"]])

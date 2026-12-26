@@ -761,6 +761,9 @@ def flow_cards(cards: Sequence[FlowCard]) -> str:
     return f'<ul class="flow-cards">{items}</ul>'
 
 
+UNCUT = "details, form, button, input, select, textarea, .menu"  # what a table cell holds that is never cut: its own controls
+CUT_CELL = f"table.t td:not(.num):not(.title):not(:has({UNCUT.replace(', ', ',')}))"  # a cell whose text is cut to the measure
+
 JS = r"""// panels and queues (sfactory/ui/html.py): every page works without this; it adds keys, focus and search.
 // Esc closes the open panel; j and k move through a queue, or through the panel's Previous and Next.
 document.addEventListener("keydown", (ev) => {
@@ -795,7 +798,7 @@ document.addEventListener("click", (ev) => {
 // a table cell cut to its column (CSS: table.t td) says all of its text as a title and takes focus, so a hover, the
 // keyboard and a tap read it whole; a cell that fits has neither. Checked again when the page changes size or is updated.
 const fits = () => document.querySelectorAll("table.t td:not(.num):not(.title)").forEach((td) => {
-  if (td.querySelector("details, form, button, input, select, textarea, .menu")) return;
+  if (td.querySelector("@UNCUT@") || td.contains(document.activeElement)) return; // controls are never cut; the cell being read stays as it is
   const cut = td.scrollWidth > td.clientWidth;
   const mine = td.hasAttribute("data-cut");
   if (cut && !mine) {
@@ -850,7 +853,7 @@ document.addEventListener("factory:updated", () => searches().forEach((box) => {
   box.hidden = false;
   if (box.value) narrow(box);
 }));
-"""
+""".replace("@UNCUT@", UNCUT)
 
 
 # ---- the stylesheet ----------------------------------------------------------------------------------------------
@@ -867,19 +870,17 @@ code{font:var(--size-note) var(--mono);overflow-wrap:anywhere}
 CSS: str = tokens.css_vars() + BASE_CSS + """
 html{scrollbar-gutter:stable}
 .clamp{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2;overflow:hidden}
-table.t td:not(.num):not(.title):not(:has(details,form,button,input,select,textarea,.menu)){max-width:var(--cell-measure);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-table.t td:not(.num):not(.title):not(:has(details,form,button,input,select,textarea,.menu))[data-cut]:focus,table.t td:not(.num):not(.title):not(:has(details,form,button,input,select,textarea,.menu))[data-cut]:focus-within{white-space:normal;overflow-wrap:anywhere}
 .clamp:focus{display:inline;-webkit-line-clamp:unset;line-clamp:none;overflow:visible}
 .wrap{padding:var(--space-m) var(--space-l)}
 h1{font-size:var(--size-title);font-weight:600;margin:12px 0 8px;text-wrap:balance}
 h2{font-size:var(--size-body);margin:0 0 8px;display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 h3{font-size:var(--size-body);margin:14px 0 4px}
 .note{color:var(--muted);font-size:var(--size-note)}
-p,.note{max-width:62ch}
+p,.note{max-width:var(--prose-measure)}
 .reading{white-space:normal}
 .as-of{margin:-6px 0 12px}
 .scroll+.as-of{margin-top:8px}
-.lede{font-size:var(--size-finding);line-height:1.45;max-width:62ch;margin:4px 0 18px;
+.lede{font-size:var(--size-finding);line-height:1.45;max-width:var(--prose-measure);margin:4px 0 18px;
 text-wrap:pretty}
 section.part{margin:var(--space-l) 0;padding-top:var(--space-m);border-top:1px solid var(--border)}
 section.part:first-of-type{border-top:0;padding-top:0}
@@ -1128,7 +1129,6 @@ table.t{min-width:0}
 table.t thead{display:none}
 table.t tr{display:block;padding:10px var(--space-s);border-bottom:1px solid var(--border)}
 table.t td{display:block;border:0;padding:2px 0;text-align:left}
-table.t td:not(.num):not(.title):not(:has(details,form,button,input,select,textarea,.menu)){max-width:none;overflow:visible;white-space:normal;overflow-wrap:anywhere}
 table.t td[data-label]::before{content:attr(data-label) ": ";color:var(--muted);font-size:var(--size-label)}
 table.t tr.wide{padding-top:0}
 }
@@ -1661,3 +1661,9 @@ GOAL_CSS = (".goal{display:grid;gap:var(--space-xs);padding:var(--space-s) 0;bor
             ".goal p{margin:0}.goal-words{font-weight:600}"
             ".goal-bar{width:100%;height:8px}.goal-bar rect{fill:var(--fg)}.goal-bar .track{fill:var(--track)}\n")
 CSS += GOAL_CSS
+
+CUT_CSS = (f"{CUT_CELL}{{max-width:var(--cell-measure);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}}\n"
+           f"{CUT_CELL}[data-cut]:focus,{CUT_CELL}[data-cut]:focus-within{{white-space:normal;overflow-wrap:anywhere}}\n"
+           f"{CUT_CELL}[data-cut]:focus-visible{{outline:2px solid var(--ink);outline-offset:-2px}}\n"
+           f"@media (max-width:640px){{{CUT_CELL}{{max-width:none;overflow:visible;white-space:normal;overflow-wrap:anywhere}}}}\n")
+CSS += CUT_CSS  # a phone stacks cells: nothing to cut

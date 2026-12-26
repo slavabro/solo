@@ -43,7 +43,9 @@ const MATCH = {
   "details > summary": (el) => el.tag === "summary" && el.parentElement?.tag === "details",
   "details.projects:not([open]) ul": (el) => el.tag === "ul" && inside(el, (p) => p.tag === "details" && cls(p, "projects") && !p.open),
   "table.t td:not(.num):not(.title)": (el) => el.tag === "td" && !cls(el, "num") && !cls(el, "title") && inside(el, (p) => p.tag === "table" && cls(p, "t")),
-  "details, form, button, input, select, textarea, .menu": (el) => ["details", "form", "button", "input", "select", "textarea"].includes(el.tag) || cls(el, "menu"),
+  "a": (el) => el.tag === "a", "details": (el) => el.tag === "details", "form": (el) => el.tag === "form",
+  "button": (el) => el.tag === "button", "input": (el) => el.tag === "input", "select": (el) => el.tag === "select",
+  "textarea": (el) => el.tag === "textarea", ".menu": (el) => cls(el, "menu"),
   ".drawer.is-open": (el) => cls(el, "drawer") && cls(el, "is-open"),
   ".drawer.is-open [data-close]": (el) => "data-close" in el.attrs && inside(el, (p) => cls(p, "drawer") && cls(p, "is-open")),
 };
@@ -68,6 +70,13 @@ class Element {
   }
   get id() { return this.attrs.id || ""; }
   get title() { return this.attrs.title || ""; }
+  set title(t) { this.attrs.title = t; }
+  get tabIndex() { return "tabindex" in this.attrs ? Number(this.attrs.tabindex) : -1; }
+  set tabIndex(n) { this.attrs.tabindex = String(n); }
+  get scrollWidth() { return Number(this.attrs["data-text-width"] || 0); }  // the text's width, set by the scenario's page
+  get clientWidth() { return Number(this.attrs["data-box-width"] || 0); }  // the room the column gives it
+  setAttribute(k, v) { this.attrs[k] = v; }
+  removeAttribute(k) { delete this.attrs[k]; }
   get hidden() { return "hidden" in this.attrs; }
   set hidden(on) { this.toggleAttribute("hidden", on); }
   get open() { return "open" in this.attrs; }
@@ -97,7 +106,7 @@ const document = make(given.tree, null);
 Object.assign(document, {activeElement: null, hidden: false,
   addEventListener: (kind, f) => { (heard[kind] ||= []).push(f); },
   dispatchEvent: (ev) => { (heard[ev.type] || []).forEach((f) => f(ev)); }});
-const window = {addEventListener() {}};
+const window = {addEventListener: (kind, f) => { (heard[kind] ||= []).push(f); }};
 const location = {hash: "", href: "http://desk/flows"};
 const fire = (type, more) => document.dispatchEvent({type, preventDefault() {}, ...more});
 const out = {};
@@ -249,6 +258,41 @@ class ListScriptTest(unittest.TestCase):
   out.outside = menu.open;
 """)
         self.assertEqual(got, {"esc": [False, True, 0], "panel": 1, "inside": True, "outside": False})
+
+
+class CellScriptTest(unittest.TestCase):
+    def test_a_cut_cell_says_all_its_text_and_takes_focus_and_a_cell_that_fits_or_holds_controls_does_not(self):
+        wide = 'data-text-width="400" data-box-width="100"'
+        fits = 'data-text-width="50" data-box-width="100"'
+        html = (f'<table class="t"><tbody><tr><td {wide}>a   long\n reason</td><td {fits}>short</td>'
+                f'<td {wide}><a href="/x">a linked reason</a></td><td {wide}><button>Stop it, all of it</button></td>'
+                f'<td {wide}><details class="menu"><summary>m</summary>x</details></td>'
+                f'<td class="num" {wide}>12345678</td></tr></tbody></table>')
+        got = run(html, ui.JS, r"""
+  const cells = document.querySelectorAll("table.t td:not(.num):not(.title)");
+  const read = () => cells.map((td) => [td.title, td.tabIndex, td.hasAttribute("data-cut")]);
+  out.first = read();
+  cells[1].attrs["data-text-width"] = "500";  // the page was narrowed: the short one no longer fits
+  cells[0].attrs["data-text-width"] = "50";   // and the long one now does
+  fire("resize"); out.narrowed = read();
+  const [long] = cells;
+  cells[0].attrs["data-text-width"] = "900"; fire("resize");
+  long.focus(); cells[0].attrs["data-text-width"] = "50"; fire("factory:updated");  // being read: left as it was
+  out.focused = read()[0];
+  document.activeElement = null; fire("resize");
+  out.left = read()[0];
+""")
+        self.assertEqual(got["first"], [["a long reason", 0, True], ["", -1, False], ["a linked reason", -1, True],
+                                        ["", -1, False], ["", -1, False]])  # a link is already focusable
+        self.assertEqual(got["narrowed"][:2], [["", -1, False], ["short", 0, True]])
+        self.assertEqual(got["narrowed"][2:], [["a linked reason", -1, True], ["", -1, False], ["", -1, False]])
+        self.assertEqual(got["focused"], ["a long reason", 0, True])  # the cell in focus keeps title, state and focus
+        self.assertEqual(got["left"], ["", -1, False])  # and is measured again once the reader leaves it
+
+    def test_the_cut_never_touches_what_the_one_list_of_controls_holds(self):
+        for control in ui.UNCUT.split(", "):
+            self.assertIn(control, ui.CUT_CELL)  # the style's exclusion is that list
+            self.assertIn(control, ui.JS)
 
 
 def live_script() -> str:
