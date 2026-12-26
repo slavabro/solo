@@ -655,7 +655,8 @@ Fixtures reused: `RescueTest`'s patched `schedules.desired`, `deploy_source`, `m
   in three files outside the Files table:
   - `plugins/factory/sfactory/delivery.py`: a step's `Closes KEY` link (`CLOSES_LINK`) records that its work closes a
     task. `pr_body` names each such task as the tracker closes it on merge, and `left_links` leaves it out of "Left for
-    later". The run's own task stays the landing wait's to close.
+    later". Only a task the run filed counts, at the url it was filed at (`closed_tasks` reads `filed_tasks`): a link
+    naming any other task closes nothing. The run's own task stays the landing wait's to close.
   - `plugins/factory/sfactory/targets.py`: `closing(cfg, key)`, the tracker's closing reference. `_task_mention` and
     it share one `_task_reference`.
   - `plugins/factory/sfactory/flow.py`: `context` tells each agent step the tasks the run filed, and the result file
