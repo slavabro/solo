@@ -8,7 +8,7 @@ each instance against what it saw before:
     production.down       its health became down (from anything better), and stayed so for two reads in a row
     production.degraded   its health became degraded (from healthy or unknown), and stayed so for two reads
     production.recovered  its health is healthy again after it was degraded or down, for two reads (unknown is none)
-    rollout.failed        a rollout its record says failed, not told before
+    rollout.failed        a rollout its record says failed (failed, or rolled back), not told before
     rollout.succeeded     a rollout its record says went out healthy (deployed, or superseded since), not told before
     release.paused        its releases became paused (by a person, a flow or its deployer)
 
@@ -59,7 +59,7 @@ from temporalio.service import RPCError, RPCStatusCode
 
 from engine import ops, production, schedules
 from engine.factory import events as factory_events
-from engine.factory import identity, runlog, stores
+from engine.factory import identity, merge_rollouts, runlog, stores
 from engine.models import RolloutCheck
 from engine.readings import Readings
 from engine.settings import EngineSettings
@@ -67,8 +67,10 @@ from engine.support import catalog
 
 EVENTS = factory_events.PRODUCTION_EVENTS
 WORSE = {"degraded": 1, "down": 2}  # health, by how bad: an event fires on getting worse into one of these
-HEALTHY = ("deployed", "superseded")  # the outcomes of a rollout that went out healthy (merge/rollouts.py OUTCOMES)
-ENDED = ("failed", *HEALTHY)  # the outcomes of a rollout that has ended: told once; a running one is not yet news
+# A rollout's outcomes by their class, from their one owner (merge/rollouts.py OUTCOMES): those that went out healthy,
+# and those that have ended (told once; a running one is not yet news).
+HEALTHY = tuple(o for o, c in merge_rollouts.OUTCOMES.items() if c == merge_rollouts.HEALTHY)
+ENDED = tuple(o for o, c in merge_rollouts.OUTCOMES.items() if c in merge_rollouts.FINAL)
 HELD = ("health", "paused", "outcomes")  # what a rollout reads of an instance: a change to it is a look
 
 
@@ -189,7 +191,7 @@ def changes(views: Iterable[Any], state: dict[str, Any], now: datetime, kept: ti
         rollouts = v.rollouts.value if not v.rollouts.error else None
         if rollouts is not None:
             cutoff = now - kept
-            failed = [r for r in rollouts if r.outcome == "failed"]
+            failed = [r for r in rollouts if r.outcome in ENDED and r.outcome not in HEALTHY]
             healthy = [r for r in rollouts if r.outcome in HEALTHY]
             told: dict[str, str] | None = mine.get("told")  # id -> start, of each ended rollout sent or taken stock of
             if told is None and ("failed" in mine or "healthy" in mine):  # a file from before `told`: what it already told
@@ -200,7 +202,7 @@ def changes(views: Iterable[Any], state: dict[str, Any], now: datetime, kept: ti
             have = {k: s for k, s in (told or {}).items() if k in listed or not _gone(s, reach)}
             for r in (*reversed(failed), *reversed(healthy)):
                 if told is not None and _key(r) not in have and _recent(str(r.started), cutoff):
-                    if r.outcome == "failed":
+                    if r.outcome not in HEALTHY:
                         send(inst.key, "rollout.failed", _key(r),
                              {**base, "release": r.release, "version": r.version, "says": r.says, "url": r.url})
                     else:

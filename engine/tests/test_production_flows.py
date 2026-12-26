@@ -263,6 +263,13 @@ class WatchTest(WithRecord):
                           ["rollout.succeeded"]])
         self.assertEqual(self.turns([view(eu, rollouts=[good[0]])]), [[]])  # the first read takes stock
 
+    def test_a_rolled_back_rollout_is_told_once(self):
+        # Every outcome merge/rollouts.py holds final is news: one rolled back failed, and is told as that once.
+        eu = "production/eu"
+        back = replace(failed("46"), outcome="rolled-back")
+        self.assertEqual(self.turns([view(eu, rollouts=[])], [view(eu, rollouts=[back])], [view(eu, rollouts=[back])]),
+                         [[], ["rollout.failed"], []])
+
     def test_what_it_remembers_is_every_rollout_the_record_still_holds_however_old(self):
         # Each failed rollout is told once, however many come; what is kept to tell that is every rollout told that the
         # record still holds: not the last read's window, not a count and not the retention (`retention_days`).
