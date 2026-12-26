@@ -54,6 +54,7 @@ TAP = "44px"  # the smallest target a finger hits
 CONTROL = "32px"  # a toolbar control under a mouse; TAP under a finger (ui.CSS)
 SIDE_WIDTH = "208px"  # the sidebar
 TOP_HEIGHT = "48px"  # the top bar
+# source: Bringhurst, The Elements of Typographic Style §2.1.2 — 45 to 75 characters is a satisfactory line, 66 ideal
 PROSE_MEASURE = 62  # characters in a line of running prose (.note, p, .lede): the reading measure
 CELL_MEASURE = f"{PROSE_MEASURE // 2}ch"  # the widest a table cell grows before its text is cut: half the prose measure, so two
 # such columns read in the width one line of prose has
