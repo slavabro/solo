@@ -39,7 +39,8 @@ def call(sid, target, **over):
 
 # a project's own flow that proves its change with the full suite, and again after a later step that changed files
 PROVED = flow_of(
-    {"id": "build", "block": "factory:implement-feature", "description": "Build"},
+    # a flow that proves the whole in a step of its own: its build leaves its own proof (the gate, before) to it
+    {"id": "build", "block": "factory:implement-feature", "description": "Build", "after": []},
     call("verify", "test-suite", description="Tests on the finished work", on_fail={"back_to": "build"}),
     {"id": "docs", "block": "factory:sync-docs", "description": "Docs"},
     {"id": "docs-changed", "block": "factory:changed-since", "description": "Did the docs change files?",

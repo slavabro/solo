@@ -404,13 +404,15 @@ class QuickChange(unittest.TestCase):
         self.assertNotIn("extends", sdlc.shipped("quick-change"))
         self.assertEqual(sdlc.check(config.load(ROOT)).errors, [])
 
-    def test_it_has_no_design_review_report_or_approval_of_one(self):
-        for gone in ("design", "review", "look-plan", "report", "report-merge", "approve", "look", "docs", "complete"):
+    def test_it_designs_short_with_no_design_review_report_or_approval_of_one(self):
+        for gone in ("review", "look-plan", "report", "report-merge", "approve", "look", "docs", "complete"):
             self.assertNotIn(gone, self.ids)
-        self.assertEqual(self.ids[:2], ["start", "build"])
+        self.assertEqual(self.ids[:3], ["start", "design", "build"])
+        design = next(s for s in self.flow["steps"] if s["id"] == "design")
+        self.assertEqual(design["block"], "factory:design-task")  # the main flow's design, with its code checks after it
 
     def test_it_keeps_every_gate_to_the_merge(self):
-        self.assertEqual(self.ids, ["start", "build", "gate", "bar", "open-pr", "checks", "evals", "name-in-pr",
+        self.assertEqual(self.ids, ["start", "design", "build", "gate", "bar", "open-pr", "checks", "evals", "name-in-pr",
                                     "sync", "unasked", "approve-merge", "revise-merge", "queue", "landed"])
         main = next(s for s in self.project.processes["feature-delivery"]["steps"] if s["id"] == "approve-merge")
         mine = next(s for s in self.flow["steps"] if s["id"] == "approve-merge")
@@ -437,7 +439,7 @@ class QuickChange(unittest.TestCase):
         the two in step is this: each shared step is the same, unless it names a step or a file this flow leaves out."""
         by = {s["id"]: s for s in self.flow["steps"]}
         main = {s["id"]: s for s in self.project.processes["feature-delivery"]["steps"]}
-        differ = {"start": "its stage", "build": "its block", "revise-merge": "its block, as build's",
+        differ = {"start": "its stage", "design": "its instructions: short, for no review", "build": "its block", "revise-merge": "its block, as build's",
                   "sync": "its block and input", "gate": "its model and looks input", "approve-merge": "no report to show"}
         for sid in by:
             if sid in differ:

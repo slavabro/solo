@@ -44,8 +44,8 @@ class ReportSteps(unittest.TestCase):
         self.assertIn("factory:merge-brief", pages)  # the merge's page is made by code (engineering rules §7)
         for name, flow in self.flows().items():
             blocks = [s["block"] for s in flow["steps"]]
-            if not DELIVERS & set(blocks):
-                continue
+            if not DELIVERS & set(blocks) or not pages & set(blocks):
+                continue  # a flow that shows no page asks by the review alone (quick-change: test_delivery_flow.py)
             wrote = False
             for step in flow["steps"]:
                 if step["block"] in pages:

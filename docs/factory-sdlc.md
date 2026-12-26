@@ -1192,7 +1192,8 @@ step (on the Desk, or with `patch.skip`).
 - **CI is the one full test run.** No delivery flow runs the suite on the machine. A build proves what it touched
   before its PR: after the build step, `factory verify --affected` runs the gate's commands and, for each tier that says
   how (`affected`, `top` in `[[verify.tier]]`), the test modules that read what the change touched, decided from the
-  code (sfactory/gate.py `affected`); a failure goes back to the same session. `feature-delivery`, `quick-change`
+  code (sfactory/gate.py `affected`); a failure goes back to the same session. A flow that runs the whole suite in a
+  step of its own right after (`test-suite`) sets the build's own `after`, which replaces the block's. `feature-delivery`, `quick-change`
   and `upgrade` open their pull request held once the work is built and reviewed, and wait for the checks on its head
   (`factory:ci-checks`, `factory pr checks`). Red checks go back to the build with the failed jobs' log at the end of
   the step's output, once for each cause (`on_fail`); the same red again asks you on the step. A
