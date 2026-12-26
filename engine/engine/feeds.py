@@ -167,6 +167,30 @@ class FeedView:
     push: bool  # a webhook tells it of changes, besides the pull
     why_not_push: str  # when it is pull only: why
     verdict: str = ""  # what its last read holds of its subject, apart from its news (FeedResult.verdict)
+    reason: str = ""  # that verdict's kind, as data (FeedResult.reason)
+
+
+async def status(client: Client, kind: str, subject: str) -> dict[str, Any]:
+    """One feed's `status` query (FeedWorkflow.status): what its last read said; {} when it runs no more or the server
+    can't be asked."""
+    try:
+        got: dict[str, Any] = await client.get_workflow_handle(f"feed/{subject}/{kind}").query("status")
+    except RPCError:
+        return {}
+    return got
+
+
+def view_of(kind_name: str, subject: str, got: Mapping[str, Any], push: tuple[bool, str]) -> FeedView:
+    """A feed as a face shows it, from its `status` query's answer (`got`; {} before its first answer)."""
+    kind = kinds().get(kind_name)
+    on, why = push
+    has_hook = kind is not None and bool(kind.hooks)
+    return FeedView(
+        kind=kind_name, subject=subject, says=kind.says if kind else "", pull_seconds=int(got.get("pull_seconds", 0)),
+        reconcile_seconds=int(got.get("reconcile_seconds", 0)), ok=got.get("ok"), message=str(got.get("message", "")),
+        changed=int(got.get("changed", 0) or 0), read_at=got.get("read_at"),
+        push=on and has_hook, why_not_push=("" if on and has_hook else why if not on else "no webhook concerns it"),
+        verdict=str(got.get("verdict", "")), reason=str(got.get("reason", "")))
 
 
 async def views(client: Client, settings: EngineSettings, push: tuple[bool, str]) -> list[FeedView]:
@@ -177,17 +201,5 @@ async def views(client: Client, settings: EngineSettings, push: tuple[bool, str]
             continue
         _, _, rest = wf.id.partition("/")
         subject, _, kind_name = rest.rpartition("/")
-        kind = kinds().get(kind_name)
-        try:
-            got: dict[str, Any] = await client.get_workflow_handle(wf.id).query("status")
-        except RPCError:
-            got = {}
-        on, why = push
-        has_hook = kind is not None and bool(kind.hooks)
-        out.append(FeedView(
-            kind=kind_name, subject=subject, says=kind.says if kind else "", pull_seconds=int(got.get("pull_seconds", 0)),
-            reconcile_seconds=int(got.get("reconcile_seconds", 0)), ok=got.get("ok"), message=str(got.get("message", "")),
-            changed=int(got.get("changed", 0) or 0), read_at=got.get("read_at"),
-            push=on and has_hook, why_not_push=("" if on and has_hook else why if not on else "no webhook concerns it"),
-            verdict=str(got.get("verdict", ""))))
+        out.append(view_of(kind_name, subject, await status(client, kind_name, subject), push))
     return sorted(out, key=lambda v: (v.kind, v.subject))

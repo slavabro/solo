@@ -14,7 +14,9 @@ from types import SimpleNamespace
 from typing import Any
 from unittest import mock
 
-from engine import feeds, ops, rescue, schedules
+from temporalio.service import RPCError, RPCStatusCode
+
+from engine import ops, rescue, schedules
 from engine.desk import pages
 from engine.factory import deploy_releases, enginedeploy, enginesource, install
 from engine.factory import merge_github, merge_settings
@@ -43,7 +45,6 @@ class Facts(unittest.TestCase):
 
     def setUp(self):
         self.started: list[str] = []
-        self.logged: list[Any] = []
         self.refreshed = 0
         self.tried: list[Any] = []
         self.behind = True
@@ -95,7 +96,6 @@ class Facts(unittest.TestCase):
             mock.patch.object(deploy_releases, "merges", merges),
             mock.patch.object(enginedeploy, "newest", lambda state: iter(case.tried)),
             mock.patch.object(enginedeploy, "start", start),
-            mock.patch.object(ops, "log_action", lambda *a: case.logged.append(a)),
             mock.patch.object(enginesource, "git", lambda root, *a, **k: mock.Mock(returncode=0 if case.descends else 1)),
         ]
         for p in patches:
@@ -114,29 +114,43 @@ class Facts(unittest.TestCase):
         self.on_the_desk(verdict)
         return verdict
 
-    def snapshot(self, verdict: str, problem: schedules.Problem, news: str = "") -> ops.EngineSnapshot:
-        """`ops.snapshot` with one repo that has `problem` and the delivery feed's last read having held `verdict`
-        (`FeedResult.verdict`), its message being the verdict and then `news`."""
+    def snapshot(self, verdict: str, problem: schedules.Problem, news: str = "", reason: str = "",
+                 fails: RPCError | None = None) -> ops.EngineSnapshot:
+        """`ops.snapshot` with one repo that has `problem` and the delivery feed's last read having held `verdict` of
+        `reason` (`FeedResult.verdict`, `FeedResult.reason`, as its `status` query answers), its message being the
+        verdict and then `news`; `fails`: the query raises it."""
         async def none(client: Any) -> list[Any]:
             return []
+        asked: list[str] = []
 
-        async def views(client: Any, settings: Any) -> list[feeds.FeedView]:
-            said = "; ".join(x for x in (verdict, news) if x)
-            return [feeds.FeedView("delivery", MACHINE, "", 60, 600, True, said, 1, None, False, "", verdict)]
+        class Handle:
+            def __init__(self, wid: str) -> None:
+                asked.append(wid)
+
+            async def query(self, name: str) -> Any:
+                if fails is not None:
+                    raise fails
+                return {"ok": True, "message": "; ".join(x for x in (verdict, news) if x), "verdict": verdict,
+                        "reason": reason}
+        client = SimpleNamespace(get_workflow_handle=Handle)
         with mock.patch.object(ops, "schedule_views", none), mock.patch.object(ops, "builds", none), \
-                mock.patch.object(ops, "feed_views", views), mock.patch.object(ops, "_departments", lambda: ()), \
+                mock.patch.object(ops, "_departments", lambda: ()), \
                 mock.patch.object(ops, "_repo_view", lambda settings, entry, by_id, known: ops.RepoView(
                     entry, entry, "x/y", problem)):
-            return asyncio.run(ops.snapshot(None, self.settings))  # type: ignore[arg-type]
+            got = asyncio.run(ops.snapshot(client, self.settings))  # type: ignore[arg-type]
+        self.assertEqual(asked, [f"feed/{MACHINE}/delivery"])  # the delivery feed alone is asked
+        return got
 
     def on_the_desk(self, verdict: Verdict) -> None:
-        (repo,) = self.snapshot(verdict.line, schedules.behind("a key it predates")).repos
+        (repo,) = self.snapshot(verdict.line, schedules.behind("a key it predates"), reason=verdict.reason.value).repos
         assert repo.problem is not None
         if verdict.reason is Reason.LEVEL:
             self.assertEqual(repo.problem, schedules.behind("a key it predates"))  # nothing is ahead: nothing added
             return
         self.assertIn(verdict.line, repo.problem.detail)
-        self.assertIn(verdict.line, repo.problem.fix)
+        said = "What is happening" if verdict.reason in (Reason.SHIPPING, Reason.BUSY) else "Why it has not shipped"
+        self.assertIn(f"{said}: {verdict.line}", repo.problem.fix)  # its words follow the reason
+        self.assertNotIn("has not shipped" if said == "What is happening" else "What is happening", repo.problem.fix)
         self.assertIn(html.escape(verdict.line), pages.problem_html(repo.problem))  # the engine page says it
 
 
@@ -214,13 +228,13 @@ class ReasonTest(Facts):
 
     def test_reason_busy(self):
         with mock.patch.object(enginedeploy, "start", side_effect=enginedeploy.DeployError("a deploy is running")):
-            self.judged(Reason.BUSY, "a deploy is running")
-        self.assertEqual(self.logged, [])  # nothing started, nothing logged
+            self.assertIsNone(self.judged(Reason.BUSY, "a deploy is running").run)  # nothing started: nothing to log
 
     def test_reason_shipping(self):
         verdict = self.judged(Reason.SHIPPING, "x/y is ahead of the engine", NEWER[:7], "20261216T200000Z")
         self.assertEqual((self.started, verdict.commit), ([NEWER], NEWER))
-        self.assertEqual((self.refreshed, self.logged[0][2]), (1, "deploy"))  # fetched first; logged as the engine's own
+        self.assertEqual((self.refreshed, verdict.run.deploy_id), (1, "20261216T200000Z"))  # fetched first; the run, for
+        # the feed to log (test_feeds: test_the_deploy_the_rescue_starts_is_logged_by_the_feed_as_every_deploy_is)
         self.tried = [mock.Mock(commit=NEWER, deploy_id="20261216T200000Z", state="running")]  # that deploy runs now
         self.assertIs(rescue.judge(self.settings).reason, Reason.BUSY)
         self.tried = [mock.Mock(commit=NEWER, deploy_id="20261216T200000Z", state="failed")]  # and failed
@@ -254,11 +268,22 @@ class ReasonTest(Facts):
 
     def test_any_other_finding_and_a_feed_that_said_nothing_are_left_as_they_are(self):
         refused = schedules.Problem("settings", "its settings are refused", "bad", "fix it")
-        (repo,) = self.snapshot("engine rescue unpassed: no commit past aaaaaaa has passed its checks", refused).repos
+        (repo,) = self.snapshot("engine rescue unpassed: no commit past aaaaaaa has passed its checks", refused,
+                                reason="unpassed").repos
         self.assertEqual(repo.problem, refused)  # the repo's own mistake: the rescue says nothing of it
         (repo,) = self.snapshot("", schedules.behind("a key it predates")).repos
         self.assertEqual(repo.problem, schedules.behind("a key it predates"))
-        self.assertIsNone(rescue.explain(None, "engine rescue busy: x"))
+        self.assertIsNone(rescue.explain(None, "busy", "engine rescue busy: x"))
+
+    def test_a_delivery_feed_that_cannot_be_asked_leaves_the_finding_as_it_is(self):
+        # No delivery feed (not running: the query is NOT_FOUND) or a server away: the snapshot still builds, and the
+        # "engine behind" finding is the plain one, never a guess at a reason.
+        for fails in (RPCError("no such workflow", RPCStatusCode.NOT_FOUND, b""),
+                      RPCError("the server is away", RPCStatusCode.UNAVAILABLE, b"")):
+            with self.subTest(fails.status):
+                (repo,) = self.snapshot("engine rescue unpassed: x", schedules.behind("a key it predates"),
+                                        reason="unpassed", fails=fails).repos
+                self.assertEqual(repo.problem, schedules.behind("a key it predates"))
 
     def test_the_finding_shows_the_verdict_and_never_the_feeds_other_news(self):
         # The feed's message also carries other products' delivery: none of it is the reason the engine has not shipped.
@@ -266,7 +291,7 @@ class ReasonTest(Facts):
         (repo,) = self.snapshot("", schedules.behind("a key it predates"), news).repos  # a read with no verdict
         self.assertEqual(repo.problem, schedules.behind("a key it predates"))
         line = "engine rescue unpassed: no commit past aaaaaaa has passed its checks"
-        (repo,) = self.snapshot(line, schedules.behind("a key it predates"), news).repos
+        (repo,) = self.snapshot(line, schedules.behind("a key it predates"), news, "unpassed").repos
         assert repo.problem is not None
         self.assertIn(line, repo.problem.fix)
         self.assertNotIn(news, repo.problem.detail + repo.problem.fix)

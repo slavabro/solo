@@ -629,3 +629,29 @@ Fixtures reused: `RescueTest`'s patched `schedules.desired`, `deploy_source`, `m
   - `engine/engine/feeds.py`: `FeedView.verdict`.
 
   The rescue's verdict then reaches the finding as data, not inside the joined message. A running deploy of the passed commit is `busy`, not `tried`. Recommended: keep these.
+- [ ] (build, after the merge review: the review's open findings, fixed here so nothing is left as #764) Where the
+  build now differs from the Code Examples, all within the Files table:
+  - `ops._rescue_verdict` asks the delivery feed alone (`feeds.status` of `feed/machine/delivery`, made into a view by
+    `feeds.view_of`, the one converter `feeds.views` also uses), never every feed.
+  - The verdict's kind travels as data: `FeedResult.reason`, the `status` query's `reason`, `FeedView.reason`.
+    `rescue.explain(problem, reason, line)` words a deploy under way (`shipping`, `busy`: `rescue.UNDER_WAY`) as "What is
+    happening", any other as "Why it has not shipped".
+  - `judge` no longer imports `ops`: a `shipping` verdict carries the started run (`Verdict.run`), and
+    `feedkinds._delivery_read` logs it. `ops` imports `rescue` at the top. No function-local import is left between them.
+  - `install.prune_retired_logs(retention_days, now)`: the upkeep pass reads its time once and passes it.
+  - `watch._seed` marks only rollouts that have ended (`watch.ENDED`) as told. A rollout running at the upgrade is sent
+    once, when it ends. An old id the read does not list is seeded with no start (""), not `now`.
+  - `told` is kept by the record's state, not by `retention_days`. Every ended rollout of a read goes into it: sent
+    when news, else taken stock of. An id leaves it only when the record's listing reaches back past its start and does
+    not list it. A rollout `_with_asked` read by its id is not the listing (`changes(..., unlisted=)`), so it never
+    moves that reach. The retention still decides what can be news.
+
+  Recommended: keep these.
+- [ ] (build) With this change, `told` grows with the record. An id is dropped only when a read proves it gone. A
+  record that never deletes (the engine's deploy folder, GitHub Deployments as the factory uses them) keeps every
+  ended rollout's id, about 60 bytes each. Recommended: accept, since the memory is no larger than the record it
+  mirrors.
+- [ ] (build) "Closes #764" in the PR body: the factory alone writes the body (`delivery.pr_body`). It renders the
+  body from the run's record and rewrites it at each step's end, and it lists #764 as "Left for later" from the
+  review's filed task. This step cannot add the line so that it stays. Recommended: the merge approval or the person
+  adds it, or closes #764 when #762 merges. Every finding it lists is fixed here (build.md, "Answers to the review").

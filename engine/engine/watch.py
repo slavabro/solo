@@ -25,11 +25,15 @@ held back by its debounce and by the open run, not by a timer:
   folder a run's news uses too) before what was seen moves (`<state>/production-events.v<N>/<project>.json`, the
   folder named by sfactory/stores.py, written whole and atomically), then sent (`flows.send_owed`). An event that
   couldn't be sent is sent again next turn, or by the upkeep pass, under the same id, which starts each listening
-  flow at most once (flows.emit with an `id`). A rollout is news by its id: every rollout told (or taken stock of)
-  is kept in `told` with its start, for the run-log retention (`retention_days`), so a read that widens (a record
-  that lists its whole history when it can't find where to stop) sends none twice; an older engine's memory of the
-  last window (`failed`, `healthy`) seeds it once, with every rollout that ended before that window's newest
-  started. An older engine's `unsent` list is moved into the outbox once. A file that can't be read is set aside and
+  flow at most once (flows.emit with an `id`). A rollout is news by its id, once it has ended: every ended rollout
+  told (or taken stock of) is kept in `told` with its start for as long as the record holds it, so a read that widens
+  (a record that lists its whole history when it can't find where to stop) sends none twice, whatever the retention
+  was or becomes. An id leaves `told` only when the record's listing reaches back past its start and no longer lists
+  it (it is gone from the record), never by age. Only a rollout that started inside the run-log retention
+  (`retention_days`) is news; an older one is taken stock of. An older engine's memory of the last window (`failed`,
+  `healthy`) seeds `told` once, with every rollout of that read that had ended before that window's newest started;
+  one still running is not told, and is sent once when it ends. An older engine's `unsent` list is moved into the
+  outbox once. A file that can't be read is set aside and
   the next turn takes stock again: said once in the action log, and a finding on the product's Production page.
 Every event names its `environment` and `instance`, so a trigger `"on": "environment"` runs on it.
 
@@ -45,7 +49,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Collection, Iterable
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -64,6 +68,7 @@ from engine.support import catalog
 EVENTS = factory_events.PRODUCTION_EVENTS
 WORSE = {"degraded": 1, "down": 2}  # health, by how bad: an event fires on getting worse into one of these
 HEALTHY = ("deployed", "superseded")  # the outcomes of a rollout that went out healthy (merge/rollouts.py OUTCOMES)
+ENDED = ("failed", *HEALTHY)  # the outcomes of a rollout that has ended: told once; a running one is not yet news
 HELD = ("health", "paused", "outcomes")  # what a rollout reads of an instance: a change to it is a look
 
 
@@ -97,36 +102,49 @@ def _at(when: Any) -> datetime | None:
 
 
 def _recent(started: str, cutoff: datetime) -> bool:
-    """A rollout that started inside the retention: older is neither news nor kept, so the two never disagree."""
+    """A rollout that started inside the retention: what can be news (an older one is taken stock of)."""
     at = _at(started)
-    return at is None or at >= cutoff  # a time that can't be read is kept, never dropped
+    return at is None or at >= cutoff  # a time that can't be read is news once, never skipped
 
 
-def _seed(rollouts: list[Any], window: list[str], now: datetime) -> dict[str, str]:
+def _gone(started: str, reach: datetime | None) -> bool:
+    """Whether a told rollout is gone from the record: the read's listing (newest first) reaches back past its start
+    and does not list it. A start that can't be read (an older engine's id the read has not listed yet) and a listing
+    of nothing prove nothing: kept."""
+    at = _at(started)
+    return at is not None and reach is not None and at > reach
+
+
+def _seed(rollouts: list[Any], window: list[str]) -> dict[str, str]:
     """`told` for a file from before it: what an older engine's last window (`failed`, `healthy`) already told, each with
-    its start from the read (else `now`), and every rollout of the read that ended before the newest of that window
-    started: it was past when the window was written (the read widens at an engine switch, the upgrade among them, and
-    lists the whole history), so it is not news. A rollout that ends after that start is news, sent once."""
+    its start from the read (else "": not known until the read lists it), and every rollout of the read that had ended
+    before the newest of that window started: it was past when the window was written (the read widens at an engine
+    switch, the upgrade among them, and lists the whole history), so it is not news. A rollout that ended after that
+    start, or that runs still (no outcome yet, whatever its start), is not told: it is news once, when it has ended."""
     here = {_key(r): r for r in rollouts}
-    told = {i: str(here[i].started) if i in here else now.isoformat() for i in window}
+    told = {i: str(here[i].started) if i in here else "" for i in window}
     newest = max((at for i in window if i in here and (at := _at(here[i].started)) is not None), default=None)
     if newest is None:
         return told
     for r in rollouts:
-        ended = _at(getattr(r, "ended", None) or r.started)
+        if r.outcome not in ENDED:
+            continue  # it has not ended: nothing about it was told
+        ended = _at(getattr(r, "ended", None) or r.started)  # a record that keeps one time: it ended as it started
         if ended is not None and ended < newest:
             told.setdefault(_key(r), str(r.started))
     return told
 
 
 def changes(views: Iterable[Any], state: dict[str, Any], now: datetime, kept: timedelta,
-            quiet: Callable[[str, str], bool] = lambda event, environment: False
-            ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+            quiet: Callable[[str, str], bool] = lambda event, environment: False,
+            unlisted: Collection[str] = frozenset()) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """(the events to send, each with its id, `"flows": False` on one that starts none; the state after) for a
     product's instances (production.InstanceView) against the state before ({"seen": by instance key}); the state's
     `looks` gains each environment where what a rollout reads changed (HELD). `kept` is the retention
-    (`settings.retention_days`): how far back a rollout can be news and a told id is remembered.
-    `quiet(event, environment)`: an earlier event's run is still open there. Pure: nothing is read or written here."""
+    (`settings.retention_days`): how far back a rollout can be news; what was told is kept by the record's state, not
+    by it. `quiet(event, environment)`: an earlier event's run is still open there. `unlisted`: the rollouts read by
+    their id (`_with_asked`), not in the record's listing, so they say nothing of how far back it reaches. Pure:
+    nothing is read or written here."""
     seen = dict(state.get("seen", {}))
     out: list[dict[str, Any]] = []
     at = now.isoformat(timespec="seconds")
@@ -171,21 +189,24 @@ def changes(views: Iterable[Any], state: dict[str, Any], now: datetime, kept: ti
         rollouts = v.rollouts.value if not v.rollouts.error else None
         if rollouts is not None:
             cutoff = now - kept
-            failed = [r for r in rollouts if r.outcome == "failed" and _recent(str(r.started), cutoff)]
-            healthy = [r for r in rollouts if r.outcome in HEALTHY and _recent(str(r.started), cutoff)]
-            told: dict[str, str] | None = mine.get("told")  # id -> start, of each rollout sent or taken stock of
+            failed = [r for r in rollouts if r.outcome == "failed"]
+            healthy = [r for r in rollouts if r.outcome in HEALTHY]
+            told: dict[str, str] | None = mine.get("told")  # id -> start, of each ended rollout sent or taken stock of
             if told is None and ("failed" in mine or "healthy" in mine):  # a file from before `told`: what it already told
-                told = _seed(list(rollouts), [*mine.get("failed", ()), *mine.get("healthy", ())], now)
-            have = {k: s for k, s in (told or {}).items() if _recent(s, cutoff)}
+                told = _seed(list(rollouts), [*mine.get("failed", ()), *mine.get("healthy", ())])
+            listed = {_key(r) for r in rollouts}
+            reach = min((t for r in rollouts if _key(r) not in unlisted and (t := _at(r.started)) is not None),
+                        default=None)  # how far back the record's listing goes in this read
+            have = {k: s for k, s in (told or {}).items() if k in listed or not _gone(s, reach)}
             for r in (*reversed(failed), *reversed(healthy)):
-                if told is not None and _key(r) not in have:
+                if told is not None and _key(r) not in have and _recent(str(r.started), cutoff):
                     if r.outcome == "failed":
                         send(inst.key, "rollout.failed", _key(r),
                              {**base, "release": r.release, "version": r.version, "says": r.says, "url": r.url})
                     else:
                         send(inst.key, "rollout.succeeded", _key(r),
                              {**base, "release": r.release, "version": r.version, "url": r.url})
-                have[_key(r)] = str(r.started)  # a duplicate in this very read is told once too
+                have[_key(r)] = str(r.started)  # told or taken stock of; a duplicate in this very read is told once too
             mine["told"] = have
             for old in ("failed", "healthy", "succeeded"):  # an older engine's memory of the last window
                 mine.pop(old, None)
@@ -196,13 +217,14 @@ def changes(views: Iterable[Any], state: dict[str, Any], now: datetime, kept: ti
     return out, {"seen": seen, "looks": looks}
 
 
-async def _with_asked(client: Any, root: Path, p: Any, said: list[str]) -> list[Any]:
+async def _with_asked(client: Any, root: Path, p: Any, said: list[str]) -> tuple[list[Any], set[str]]:
     """The product's instance views, each holding every rollout its environment's running rollout asked of it: one
-    the record's listing no longer holds (newer deployments came since) is read by its id. What can't be read is said;
-    the rollout waits, and the next turn reads it again."""
+    the record's listing no longer holds (newer deployments came since) is read by its id; and those read so (by
+    `_key`), which are not the listing. What can't be read is said; the rollout waits, and the next turn reads it
+    again."""
     record = production.RECORDS[p.deploy.record]
     if "request" not in record.can:
-        return list(p.instances)
+        return list(p.instances), set()
     asked: dict[str, str] = {}
     for env in p.deploy.environments:
         try:
@@ -213,6 +235,7 @@ async def _with_asked(client: Any, root: Path, p: Any, said: list[str]) -> list[
         if run is not None and run.outcome == "running":
             asked.update(run.asked)
     views = []
+    by_id: set[str] = set()
     for v in p.instances:
         rid = asked.get(v.instance.key)
         listed = v.rollouts.value if not v.rollouts.error else None
@@ -224,8 +247,9 @@ async def _with_asked(client: Any, root: Path, p: Any, said: list[str]) -> list[
                 found = None
             if found is not None:
                 v = replace(v, rollouts=replace(v.rollouts, value=[*listed, found]))
+                by_id.add(_key(found))
         views.append(v)
-    return views
+    return views, by_id
 
 
 def held(settings: EngineSettings, project: str, key: str, rollout: str) -> RolloutCheck:
@@ -325,9 +349,9 @@ async def watch(client: Any, settings: EngineSettings, readings: Readings) -> li
             path = state_path(settings, p.project)
             before = await asyncio.to_thread(_read, settings, path, p.project)
             quiet = await asyncio.to_thread(_open_runs_of, p.project)
-            views = await _with_asked(client, root, p, said)
+            views, by_id = await _with_asked(client, root, p, said)
             events, state = changes(views, before, datetime.now(timezone.utc), timedelta(days=settings.retention_days),
-                                    quiet)
+                                    quiet, by_id)
             events = events if listens else []  # held for its rollouts only: no flow takes them
             for ev in [*before.get("unsent", []), *events]:  # an older engine's unsent news, moved once, and the new
                 where = f"{p.project}/{ev['data']['environment']}/{ev['data']['instance']}"

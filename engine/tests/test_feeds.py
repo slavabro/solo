@@ -346,6 +346,80 @@ class DeliveryKindTest(unittest.IsolatedAsyncioTestCase):
                 result, _ = await feeds.kinds()["delivery"].read(ctx, FeedRef(kind="delivery"), False)
             self.assertEqual(result.message, message, verdict.reason)
             self.assertEqual(result.verdict, verdict.line)  # kept apart from the news: what the finding shows
+            self.assertEqual(result.reason, verdict.reason.value)  # and its kind, as data: what the finding words it by
+
+    async def test_the_deploy_the_rescue_starts_is_logged_by_the_feed_as_every_deploy_is(self):
+        from engine import rescue
+
+        async def nothing(client: Any, settings: Any, readings: Any) -> list[str]:
+            return []
+        logged: list[tuple[Any, ...]] = []
+        run = mock.Mock(deploy_id="20261216T200000Z", meta={"source": "~/clone", "commit": "a" * 40})
+        for verdict, log in ((rescue.Verdict(rescue.Reason.SHIPPING, "b" * 40, "x/y is ahead", run),
+                              [("engine", "deploy", "~/clone", "a" * 40, "b" * 40)]),
+                             (rescue.Verdict(rescue.Reason.BUSY, "b" * 40, "a deploy is running"), [])):
+            logged.clear()
+            with mock.patch.object(feedkinds.delivery, "deliver", nothing), mock.patch.object(feedkinds.watch, "watch", nothing), \
+                    mock.patch.object(rescue, "judge", lambda settings, verdict=verdict: verdict), \
+                    mock.patch.object(ops, "log_action", lambda settings, *a: logged.append(a)):
+                ctx = feeds.Context(None, EngineSettings(), None)  # type: ignore[arg-type]
+                await feeds.kinds()["delivery"].read(ctx, FeedRef(kind="delivery"), False)
+            self.assertEqual(logged, log, verdict.reason)  # only a deploy started is logged
+
+
+class FeedVerdictToViewTest(unittest.IsolatedAsyncioTestCase):
+    """The rescue's verdict as data, through the real hops: the feed workflow's `status` query, the view every face
+    reads (`feeds.views`), and the one query the engine snapshot makes (`ops._rescue_verdict`)."""
+
+    def workflow(self) -> Any:
+        from engine.models import FeedResult, FeedState
+        from engine.workflows.feed import FeedWorkflow
+
+        wf = FeedWorkflow(FeedState(ref=FeedRef(kind="delivery")))
+        wf.last = FeedResult(ok=True, changed=2, message="engine rescue unpassed: none passed; x/y: started #3",
+                             verdict="engine rescue unpassed: none passed", reason="unpassed")
+        return wf
+
+    def client(self, answer: Any) -> Any:
+        asked: list[str] = []
+
+        class Handle:
+            def __init__(self, wid: str) -> None:
+                self.wid = wid
+
+            async def query(self, name: str) -> Any:
+                asked.append(self.wid)
+                if isinstance(answer, Exception):
+                    raise answer
+                return answer
+
+        class Client:
+            asked_ids = asked
+
+            async def list_workflows(self, query: str) -> Any:
+                for wid in (f"feed/{MACHINE}/delivery",):
+                    yield mock.Mock(id=wid)
+
+            def get_workflow_handle(self, wid: str) -> Handle:
+                return Handle(wid)
+        return Client()
+
+    async def test_the_workflows_verdict_and_reason_reach_the_view(self):
+        status = self.workflow().status()
+        (view,) = await feeds.views(self.client(status), EngineSettings(), (False, "off"))
+        self.assertEqual((view.kind, view.subject, view.verdict, view.reason),
+                         ("delivery", MACHINE, "engine rescue unpassed: none passed", "unpassed"))
+        self.assertIn("x/y: started #3", view.message)  # the news stays in the message, apart
+
+    async def test_the_snapshot_asks_the_delivery_feed_alone_and_nothing_when_it_cannot(self):
+        client = self.client(self.workflow().status())
+        said = await ops._rescue_verdict(client)
+        self.assertEqual((said.reason, said.verdict), ("unpassed", "engine rescue unpassed: none passed"))
+        self.assertEqual(client.asked_ids, [f"feed/{MACHINE}/delivery"])  # one query, never every feed's
+        for gone in (RPCError("no such workflow", RPCStatusCode.NOT_FOUND, b""),
+                     RPCError("the server is away", RPCStatusCode.UNAVAILABLE, b"")):
+            said = await ops._rescue_verdict(self.client(gone))
+            self.assertEqual((said.reason, said.verdict), ("", ""), gone)
 
 
 class TasksReadTest(unittest.TestCase):

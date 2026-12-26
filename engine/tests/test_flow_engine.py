@@ -623,13 +623,16 @@ class FlowEngineTest(EngineCase):
         from engine.activities import upkeep
 
         share = Path(tempfile.mkdtemp())
-        with mock.patch.object(install, "SHARE", share), mock.patch.object(upkeep.servers, "sweep", return_value=([], [])):
+        now = 1_800_000_000.0  # the pass's time, as the test sets it
+        with mock.patch.object(install, "SHARE", share), mock.patch.object(upkeep.servers, "sweep", return_value=([], [])), \
+                mock.patch.object(upkeep.time, "time", return_value=now):
             install.retired_logs().mkdir(parents=True)
             old, young = install.retired_logs() / "worker-b1.log", install.retired_logs() / "worker-b2.log"
             old.write_text("the stall, as it ran")
             young.write_text("the build before")
-            past = time.time() - (self.settings.retention_days * 86400 + 60)
-            os.utime(old, (past, past))
+            cutoff = now - self.settings.retention_days * 86400
+            os.utime(old, (cutoff - 1, cutoff - 1))
+            os.utime(young, (cutoff, cutoff))  # exactly at the cutoff: not yet past it
             await upkeep.sweep_test_servers()
             self.assertEqual(sorted(p.name for p in install.retired_logs().iterdir()), ["worker-b2.log"])
 

@@ -220,12 +220,15 @@ and their data: [factory-sdlc.md](../factory-sdlc.md).
 reads the products whose flows listen to production, or whose support is on, and sends `production.down`, `production.degraded`,
 `rollout.failed` and `release.paused` once per change, with what it saw and what it hasn't sent yet kept in
 `<state>/production-events.v<N>/`, named by `sfactory/stores.py` (at least once, deduplicated by each event's id: `emit` starts a listening flow once
-per id), so neither the next turn nor a restart sends one twice (`engine/watch.py`). A rollout is news by its id: every
-rollout told, or taken stock of, is kept (`told`, its id and start) for the run-log retention (`retention_days`), so a
-read that widens (a record that lists its whole history when it cannot find where to stop, as at an engine switch) sends
-none twice; an older engine's memory of the last read (`failed`, `healthy`) seeds it once, with every rollout that
-ended before the newest of that read started (already past when it was written). Delivery control runs while a
-project's [deploy] takes requests or such a flow listens.
+per id), so neither the next turn nor a restart sends one twice (`engine/watch.py`). A rollout is news by its id, once
+it has ended: every ended rollout told, or taken stock of, is kept (`told`, its id and start) for as long as the record
+holds it, so a read that widens (a record that lists its whole history when it cannot find where to stop, as at an
+engine switch) sends none twice, whatever the retention was or becomes. An id leaves `told` only when the record's
+listing reaches back past its start and no longer lists it (a rollout read by its id is not the listing), never by age.
+Only a rollout that started inside the run-log retention (`retention_days`) is news; an older one is taken stock of. An
+older engine's memory of the last read (`failed`, `healthy`) seeds `told` once, with every rollout of that read that had
+ended before the newest of that read started (already past when it was written); one still running is not told, and is
+sent once when it ends. Delivery control runs while a project's [deploy] takes requests or such a flow listens.
 
 **CI control** is the schedule `ci/control`, running `CiControl` every `poll_seconds` (engine.toml) while some served project declares
 `[ci]` (kept when a project can't be read, deleted when none declares it): for each such project it routes CI by its
@@ -308,10 +311,12 @@ breaks a run in flight and needs no patching. A run that waits for a person has 
   naming the gate and the newest verdicts, `tried` that commit was deployed once (failed, unknown or done) and a person
   decides, `history` the running commit is not in its history, `busy` a deploy of it runs or cannot start; `level` when
   every repo reads, which says nothing). The reason's line (`engine rescue <reason>: ...`) is the delivery feed's
-  `FeedResult.verdict`, kept apart from its news (and leading its message), which `factory engine feeds`, the API and
-  the Desk show; `ops.snapshot` puts that verdict alone on the repo's "engine is older" finding
-  (the Desk's engine page, the API's repo read, `factory engine status`) for as long as the state holds, rewritten at
-  every read. A rollout is pinned to the build it started on,
+  `FeedResult.verdict`, and the reason itself its `FeedResult.reason`, kept apart from its news (the line also leads its
+  message), which `factory engine feeds`, the API and the Desk show; `ops.snapshot` asks the delivery feed alone (its
+  `status` query) and puts that verdict on the repo's "engine is older" finding (the Desk's engine page, the API's repo
+  read, `factory engine status`) for as long as the state holds, rewritten at every read. Its words follow the reason:
+  a deploy under way (`shipping`, `busy`) is what is happening, any other is why it has not shipped. The rescue reads
+  no service: the deploy it starts comes back on its verdict, and the feed logs it as every deploy is. A rollout is pinned to the build it started on,
   so the old build is retired by the first upgrade after the rollout ends. A product's `[ci] gate` decides which merges
   count as releases, so no engine setting says it.
 - **The deploy source** (`sfactory/enginesource.py`; `factory engine deploy-source`; the API action
@@ -353,7 +358,7 @@ breaks a run in flight and needs no patching. A run that waits for a person has 
   that moment from the server's visibility in every open status (Running, Paused, and any other that isn't closed:
   `ops.pinned_query`). Its worker is stopped and its directory deleted; its worker log moves to `logs/retired/`, kept
   for the run-log retention (`retention_days`) so a stall can still be read, and the upkeep pass
-  (`TestServerSweep`, `install.prune_retired_logs`) removes it after. Each old build is read once
+  (`TestServerSweep`, `install.prune_retired_logs`, at the pass's own time) removes it after. Each old build is read once
   (`drained`): one not drained yet, including the build the deploy just replaced, stays up, idle, and is retired at
   the first upgrade that finds it drained; nothing waits for it. `factory engine status` and the System page say
   which are kept ("kept: N builds draining (oldest since T)").

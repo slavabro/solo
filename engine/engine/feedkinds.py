@@ -15,7 +15,7 @@ import asyncio
 from pathlib import Path
 from typing import Any
 
-from engine import backlog, delivery, rescue, schedules, watch
+from engine import backlog, delivery, ops, rescue, schedules, watch
 from engine.activities.flows import merged, repo_refs
 from engine.factory import config, tasks_port, tasks_settings, tasks_store
 from engine.feeds import Context, Kind, Subject, register
@@ -100,12 +100,17 @@ async def _delivery_read(ctx: Context, ref: FeedRef, full_read: bool) -> tuple[F
     """Each environment whose next release ships by itself starts its rollout, then production's changes are sent as
     events (watch.py). A pull, a push and a full read are the same read: what each product is now. A product ahead of
     the engine is shipped to it first (`rescue`), or the reason it is not is the read's message, first; the verdict is
-    also kept apart from the news (`FeedResult.verdict`), which the "engine behind" finding shows."""
+    also kept apart from the news (`FeedResult.verdict`, its `reason`), which the "engine behind" finding shows. A
+    deploy the rescue starts is in the action log, as every deploy is."""
     verdict = await asyncio.to_thread(rescue.judge, ctx.settings)
+    if (run := verdict.run) is not None:
+        await asyncio.to_thread(ops.log_action, ctx.settings, "engine", "deploy", str(run.meta.get("source", "")),
+                                run.meta.get("commit"), verdict.commit)
     said = [verdict.line] if verdict.line else []
     said += await delivery.deliver(ctx.client, ctx.settings, ctx.readings)
     said += await watch.watch(ctx.client, ctx.settings, ctx.readings)
-    return FeedResult(ok=True, changed=len(said), message="; ".join(said[:3]), verdict=verdict.line), []
+    return FeedResult(ok=True, changed=len(said), message="; ".join(said[:3]), verdict=verdict.line,
+                       reason=verdict.reason.value), []
 
 
 DELIVERY_PUSH = ("push", "check_suite", "workflow_run", "deployment_status", "status")

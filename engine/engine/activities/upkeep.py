@@ -9,6 +9,7 @@ stopped, or could not be, goes to the action log, where `factory engine status` 
 from __future__ import annotations
 
 import asyncio
+import time
 
 from temporalio import activity
 
@@ -27,9 +28,10 @@ async def sweep_test_servers() -> SweepResult:
     def run() -> SweepResult:
         from engine import ops  # ops imports the activities package: imported here, not at module load
 
+        now = time.time()  # the pass's one time: what is past the retention is judged by it
         if went := locks.sweep(factory_flow.held_folder()):
             activity.logger.info(f"locks: removed {len(went)} left by step attempts that ended")
-        if gone := install.prune_retired_logs(settings_mod.load().retention_days):
+        if gone := install.prune_retired_logs(settings_mod.load().retention_days, now):
             activity.logger.info(f"logs: removed {len(gone)} retired worker logs past the retention")
         stopped, failed = servers.sweep()
         result = SweepResult(stopped=[str(s) for s in stopped], failed=failed)

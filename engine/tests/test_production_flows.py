@@ -263,9 +263,9 @@ class WatchTest(WithRecord):
                           ["rollout.succeeded"]])
         self.assertEqual(self.turns([view(eu, rollouts=[good[0]])]), [[]])  # the first read takes stock
 
-    def test_what_it_remembers_is_every_rollout_told_inside_the_retention_however_many_go_by(self):
-        # Each failed rollout is told once, however many come; what is kept to tell that is every rollout told that
-        # started inside the retention (`retention_days`), not the last read's window and not a count.
+    def test_what_it_remembers_is_every_rollout_the_record_still_holds_however_old(self):
+        # Each failed rollout is told once, however many come; what is kept to tell that is every rollout told that the
+        # record still holds: not the last read's window, not a count and not the retention (`retention_days`).
         eu = "production/eu"
         days = KEPT.days
         many = [replace(failed(str(n)), started=(T0 + timedelta(days=n - 2 * days)).isoformat()) for n in range(1, 2 * days + 1)]
@@ -277,9 +277,41 @@ class WatchTest(WithRecord):
             events, state = watch.changes([view(eu, rollouts=shown)], state, now, KEPT, lambda e, env: False)
             told += [e["event"] for e in events]
         self.assertEqual(told, ["rollout.failed"] * len(many))
-        inside = {watch._key(r) for r in many if datetime.fromisoformat(r.started) >= T0 - KEPT}
-        self.assertEqual(set(state["seen"][eu]["told"]), inside)  # bounded by the retention
+        self.assertEqual(set(state["seen"][eu]["told"]), {watch._key(r) for r in many})  # older than the retention too
         self.assertNotIn("failed", state["seen"][eu])  # the last window is no longer what it remembers
+
+    def test_a_told_id_leaves_only_once_the_record_no_longer_holds_it(self):
+        # Gone from the record is a state the read shows: its listing (newest first) reaches back past the rollout's
+        # start and does not list it. A read that stops short of it, however long ago it started, proves nothing.
+        eu = "production/eu"
+        three = [deployed(str(n), minutes(n * 10 - 100)) for n in range(3)]  # 0, 1, 2: oldest first
+        events, state = watch.changes([view(eu, rollouts=three[::-1])], {}, minutes(0), KEPT)  # taking stock
+        far = minutes(0) + 10 * KEPT
+        events, state = watch.changes([view(eu, rollouts=[three[2]])], state, far, KEPT)  # a read that stops short
+        self.assertEqual((events, set(state["seen"][eu]["told"])), ([], {"0", "1", "2"}))  # kept, past any retention
+        events, state = watch.changes([view(eu, rollouts=[three[2], three[0]])], state, far, KEPT)  # 1 deleted
+        self.assertEqual((events, set(state["seen"][eu]["told"])), ([], {"0", "2"}))
+        # A rollout read by its id (an asked one the listing no longer holds) says nothing of how far the listing goes.
+        asked = deployed("asked", minutes(-200))
+        events, state = watch.changes([view(eu, rollouts=[three[2], asked])], state, far, KEPT, unlisted={"asked"})
+        self.assertEqual(set(state["seen"][eu]["told"]), {"0", "2", "asked"})
+
+    def test_raising_the_retention_and_then_a_wide_read_sends_nothing_told_or_taken_stock_of(self):
+        # Told ids are not trimmed by the retention, so raising it later finds every one: a read that widens to the
+        # whole history (an engine switch) sends none again, the old ones never news, and those past the old retention
+        # (taken stock of, not sent) not news under the new one either.
+        eu = "production/eu"
+        history = [deployed(str(n), T0 - timedelta(days=2 * KEPT.days - n)) for n in range(2 * KEPT.days)]
+        events, state = watch.changes([view(eu, rollouts=[])], {}, minutes(0), KEPT)  # taking stock
+        events, state = watch.changes([view(eu, rollouts=history[::-1])], state, minutes(1), KEPT)
+        inside = [r for r in history if datetime.fromisoformat(r.started) >= minutes(1) - KEPT]
+        self.assertEqual(len(events), len(inside))  # news once: those that started inside the retention
+        events, state = watch.changes([view(eu, rollouts=history[::-1][:3])], state, minutes(2), KEPT)  # as it was
+        self.assertEqual(len(state["seen"][eu]["told"]), len(history))  # nothing trimmed by age
+        for read in (history[::-1][:3], history[::-1]):  # narrow, then widened, under a retention raised to three times
+            events, state = watch.changes([view(eu, rollouts=read)], state, minutes(3), 3 * KEPT)
+            self.assertEqual(events, [])
+        self.assertEqual(len(state["seen"][eu]["told"]), len(history))
 
     def test_the_same_rollout_read_twice_or_twice_in_one_read_is_one_event(self):
         eu = "production/eu"
@@ -327,6 +359,23 @@ class WatchTest(WithRecord):
         self.assertEqual(events, [])  # an instance with neither memory never read rollouts: it takes stock
         self.assertEqual(set(state["seen"][eu]["told"]), {"41", "42"})
 
+    def test_a_rollout_running_at_the_upgrade_is_not_told_and_is_sent_once_when_it_ends(self):
+        # The older engine's window is in the read, and a rollout that started before the window's newest still runs
+        # (no `ended`, no outcome yet): nothing about it was told, so it is not seeded as told. It is news once it ends.
+        eu = "production/eu"
+        window = [replace(deployed(str(n), minutes(n * 10 - 100)), ended=minutes(n * 10 - 95).isoformat())
+                  for n in (7, 8, 9)]
+        slow = deploy_model.Rollout("b" * 40, minutes(-60).isoformat(), "running", id="slow")
+        older = {"seen": {eu: {"healthy": ["7", "8", "9"], "failed": [], "outcomes": {}}}, "looks": []}
+        events, state = watch.changes([view(eu, rollouts=[*window[::-1], slow])], older, minutes(0), KEPT)
+        self.assertEqual(events, [])  # running: nothing to tell yet
+        self.assertNotIn("slow", state["seen"][eu]["told"])
+        done = replace(slow, outcome="deployed", ended=minutes(1).isoformat())
+        events, state = watch.changes([view(eu, rollouts=[*window[::-1], done])], state, minutes(1), KEPT)
+        self.assertEqual([e["id"] for e in events], ["rollout.succeeded:production/eu:slow"])  # once it has ended
+        events, _ = watch.changes([view(eu, rollouts=[*window[::-1], done])], state, minutes(2), KEPT)
+        self.assertEqual(events, [])  # once
+
     def test_the_read_at_the_upgrade_sends_none_of_the_history_an_older_engine_had_passed(self):
         # The upgrade to this build is itself an engine switch: the record's read widens to the whole history while the
         # older engine's memory holds its last window (3 ids). What ended before that window's newest started was past
@@ -342,16 +391,19 @@ class WatchTest(WithRecord):
         events, _ = watch.changes([view(eu, rollouts=[*history[::-1], late])], state, minutes(1), KEPT)
         self.assertEqual(events, [])
 
-    def test_a_start_with_no_zone_is_utc_and_ages_out_like_any_other(self):
+    def test_a_start_with_no_zone_is_utc_like_any_other(self):
         eu = "production/eu"
         naive = deploy_model.Rollout("a" * 40, minutes(-1).replace(tzinfo=None).isoformat(), "deployed", id="41")
+        old = deploy_model.Rollout("a" * 40, (T0 - KEPT - timedelta(minutes=1)).replace(tzinfo=None).isoformat(),
+                                   "deployed", id="40")
         events, state = watch.changes([view(eu, rollouts=[])], {}, minutes(0), KEPT)
-        events, state = watch.changes([view(eu, rollouts=[naive])], state, minutes(1), KEPT)
-        self.assertEqual([e["id"] for e in events], ["rollout.succeeded:production/eu:41"])  # sent once
-        events, state = watch.changes([view(eu, rollouts=[naive])], state, minutes(2), KEPT)
-        self.assertEqual(events, [])
-        events, state = watch.changes([view(eu, rollouts=[naive])], state, minutes(0) + KEPT, KEPT)
-        self.assertEqual((events, state["seen"][eu]["told"]), ([], {}))  # past the retention: not news, not kept
+        events, state = watch.changes([view(eu, rollouts=[naive, old])], state, minutes(1), KEPT)
+        self.assertEqual([e["id"] for e in events], ["rollout.succeeded:production/eu:41"])  # the old one is past
+        events, state = watch.changes([view(eu, rollouts=[naive, old])], state, minutes(2), KEPT)
+        self.assertEqual((events, set(state["seen"][eu]["told"])), ([], {"40", "41"}))
+        ancient = deploy_model.Rollout("a" * 40, (T0 - 2 * KEPT).replace(tzinfo=None).isoformat(), "deployed", id="39")
+        events, state = watch.changes([view(eu, rollouts=[naive, ancient])], state, minutes(3), KEPT)  # reaches past 40
+        self.assertEqual((events, set(state["seen"][eu]["told"])), ([], {"39", "41"}))  # 40 is gone from the record
 
     def test_a_start_that_cannot_be_read_is_kept_never_dropped(self):
         eu = "production/eu"
@@ -363,26 +415,28 @@ class WatchTest(WithRecord):
         events, state = watch.changes([view(eu, rollouts=[unread])], state, far, KEPT)
         self.assertEqual((events, list(state["seen"][eu]["told"])), ([], ["41"]))  # kept: never sent twice
 
-    def test_an_older_engines_told_id_gone_from_the_read_is_kept_from_now_then_dropped(self):
+    def test_an_older_engines_told_id_the_read_does_not_list_is_kept_until_the_record_shows_it(self):
         eu = "production/eu"
         older = {"seen": {eu: {"healthy": ["40"], "failed": ["39"], "outcomes": {}}}, "looks": []}
-        events, state = watch.changes([view(eu, rollouts=[])], older, minutes(0), KEPT)
-        self.assertEqual(events, [])  # seeded, not sent
-        self.assertEqual(state["seen"][eu]["told"], {"39": minutes(0).isoformat(), "40": minutes(0).isoformat()})
-        events, state = watch.changes([view(eu, rollouts=[])], state, minutes(0) + KEPT - timedelta(minutes=1), KEPT)
-        self.assertEqual(set(state["seen"][eu]["told"]), {"39", "40"})
-        events, state = watch.changes([view(eu, rollouts=[])], state, minutes(1) + KEPT, KEPT)
-        self.assertEqual(state["seen"][eu]["told"], {})  # dropped after the retention, counted from when it was seeded
+        newer = deployed("41", minutes(-1))
+        events, state = watch.changes([view(eu, rollouts=[newer])], older, minutes(0), KEPT)
+        self.assertEqual([e["id"] for e in events], ["rollout.succeeded:production/eu:41"])  # seeded ones not sent
+        self.assertEqual(state["seen"][eu]["told"], {"39": "", "40": "", "41": newer.started})  # starts not known yet
+        events, state = watch.changes([view(eu, rollouts=[newer])], state, minutes(0) + 10 * KEPT, KEPT)
+        self.assertEqual(set(state["seen"][eu]["told"]), {"39", "40", "41"})  # nothing proves them gone: kept
+        forty = deployed("40", minutes(-30))
+        events, state = watch.changes([view(eu, rollouts=[newer, forty])], state, minutes(1), KEPT)
+        self.assertEqual((events, state["seen"][eu]["told"]["40"]), ([], forty.started))  # listed: its start learned
 
-    def test_a_rollout_older_than_the_retention_is_not_news_and_is_dropped(self):
+    def test_a_rollout_older_than_the_retention_is_not_news_and_is_taken_stock_of(self):
         eu = "production/eu"
         recent, old = deployed("41", minutes(-1)), deployed("40", T0 - KEPT - timedelta(minutes=1))
         events, state = watch.changes([view(eu, rollouts=[recent])], {}, minutes(0), KEPT)
         events, state = watch.changes([view(eu, rollouts=[recent, old])], state, minutes(1), KEPT)
         self.assertEqual(events, [])  # older than the retention: not news
-        self.assertEqual(set(state["seen"][eu]["told"]), {"41"})  # nor kept
+        self.assertEqual(set(state["seen"][eu]["told"]), {"40", "41"})  # taken stock of: never news later
         events, state = watch.changes([view(eu, rollouts=[recent])], state, minutes(0) + KEPT + timedelta(minutes=1), KEPT)
-        self.assertEqual((events, state["seen"][eu]["told"]), ([], {}))  # a told id past the retention is dropped
+        self.assertEqual((events, set(state["seen"][eu]["told"])), ([], {"40", "41"}))  # the record may hold it: kept
         self.assertEqual(watch.stores.path(Path("/s"), "production-events").name, "production-events.v2")  # no new version
 
     def test_no_new_event_while_the_last_ones_run_is_open_there(self):

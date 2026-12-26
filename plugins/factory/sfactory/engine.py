@@ -725,13 +725,14 @@ def keep_worker_log(build: str) -> None:
         os.replace(log, retired_logs() / log.name)
 
 
-def prune_retired_logs(retention_days: int) -> list[str]:
+def prune_retired_logs(retention_days: int, now: float) -> list[str]:
     """Remove retired worker logs older than the run-log retention (`EngineSettings.retention_days`, by the file's
-    modification time); the upkeep pass calls it. The names removed."""
+    modification time) at `now` (epoch seconds: the upkeep pass's own time, never a clock read here). The names
+    removed."""
     folder = retired_logs()
     if not folder.is_dir():
         return []
-    cutoff = time.time() - retention_days * 86400
+    cutoff = now - retention_days * 86400
     gone = []
     for old in sorted(folder.glob("worker-*.log")):
         if old.stat().st_mtime < cutoff:

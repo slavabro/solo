@@ -51,7 +51,7 @@ from temporalio.service import RPCError, RPCStatusCode
 
 from factory_runtime import fanout
 
-from engine import attributes, behind, discuss, feeds, registry, schedules, sleeps
+from engine import attributes, behind, discuss, feeds, registry, rescue, schedules, sleeps
 from engine.recorded import confirmed
 from engine import settings as settings_mod
 from engine.activities import flows as flow_acts
@@ -866,30 +866,25 @@ async def builds(client: Client) -> list[BuildView]:
     return out
 
 
-async def _rescue_verdict(client: Client, settings: EngineSettings) -> str:
-    """The engine rescue's last verdict, as the delivery feed keeps it apart from its news (`FeedResult.verdict`); ""
-    when it has none (every repo read) or the server cannot be asked."""
-    try:
-        views = await feed_views(client, settings)
-    except RPCError:
-        return ""
-    return next((v.verdict for v in views if v.kind == "delivery" and v.subject == MACHINE), "")
+async def _rescue_verdict(client: Client) -> feeds.FeedView:
+    """The engine rescue's last verdict, as the delivery feed keeps it apart from its news (`FeedResult.verdict` and
+    its `reason`): that one feed is asked, no other. Its verdict is "" when it has none (every repo read), when the feed
+    runs no more or when the server cannot be asked."""
+    return feeds.view_of("delivery", MACHINE, await feeds.status(client, "delivery", MACHINE), (False, ""))
 
 
 async def snapshot(client: Client, settings: EngineSettings) -> EngineSnapshot:
     """Everything the engine is now: schedules, each repo and its flows' schedules, builds, settings (runs are in the
     run log: factory runlog). A repo the engine is behind says the rescue's last verdict (`rescue`).
     Only Temporal calls run on the event loop; git and file reads run in a thread."""
-    from engine import rescue  # it builds on this module
-
     scheduled = await schedule_views(client)
     by_id = {s.schedule_id: s for s in scheduled}
     names = await asyncio.to_thread(_departments)
     known = frozenset(d for d, _ in names)
     repos = await asyncio.to_thread(lambda: tuple(_repo_view(settings, entry, by_id, known)
                                                   for entry in settings.repos))
-    verdict = await _rescue_verdict(client, settings)
-    repos = tuple(replace(r, problem=rescue.explain(r.problem, verdict)) for r in repos)
+    said = await _rescue_verdict(client)
+    repos = tuple(replace(r, problem=rescue.explain(r.problem, said.reason, said.verdict)) for r in repos)
     built = await builds(client)
     return EngineSnapshot(
         settings=settings,

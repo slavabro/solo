@@ -2,12 +2,14 @@
 ship, though the deploy source's code can. `judge` ships the deploy source's newest commit whose checks passed by the
 repo's own CI gate, or says the one reason it does not (`Reason`). The reason is the delivery feed's message (the feed's
 result, which every face reads); `explain` puts it on the finding that says the engine is older. Nothing here is
-silent: every exit is a reason."""
+silent: every exit is a reason. The deploy it starts is logged by the feed that asked (`Verdict.run`): this module
+reads no service, so the service (ops) imports it, never the other way."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from enum import StrEnum
+from typing import Any
 
 from engine import schedules
 from engine.factory import deploy_releases, enginedeploy, enginesource, install, merge_settings
@@ -29,11 +31,15 @@ class Reason(StrEnum):
     SHIPPING = "shipping"
 
 
+UNDER_WAY = frozenset({Reason.SHIPPING, Reason.BUSY})  # a deploy of it runs or is being started: what is happening
+
+
 @dataclass(frozen=True)
 class Verdict:
     reason: Reason
     commit: str = ""  # the commit the reason is about, when it has one
     detail: str = ""  # the reason in words, with the facts it rests on
+    run: Any = None  # `shipping`: the deploy it started (enginedeploy.Run), for the feed to log as every deploy is
 
     @property
     def line(self) -> str:
@@ -87,11 +93,8 @@ def judge(settings: EngineSettings) -> Verdict:
         run = enginedeploy.start(settings.state, passed)
     except enginedeploy.DeployError as e:
         return Verdict(Reason.BUSY, passed, f"a deploy of {passed[:7]} cannot start: {str(e)[:300]}")
-    from engine import ops  # ops builds the snapshot with this module: imported here, as the file does for its other cycles
-
-    ops.log_action(settings, "engine", "deploy", str(run.meta.get("source", "")), run.meta.get("commit"), passed)
     return Verdict(Reason.SHIPPING, passed,
-                   f"{', '.join(behind)} is ahead of the engine: deploying {passed[:7]} ({run.deploy_id})")
+                   f"{', '.join(behind)} is ahead of the engine: deploying {passed[:7]} ({run.deploy_id})", run)
 
 
 def _policy(own: schedules.Committed) -> deploy_releases.Policy | str:
@@ -110,9 +113,12 @@ def _policy(own: schedules.Committed) -> deploy_releases.Policy | str:
         return f"the deploy source's CI policy has a field this build cannot judge by: {e}"
 
 
-def explain(problem: schedules.Problem | None, verdict: str) -> schedules.Problem | None:
-    """An "engine behind" finding with the rescue's last verdict (`Verdict.line`, kept by the delivery feed apart from
-    its news: `FeedResult.verdict`); any other finding, and no verdict, are unchanged."""
-    if problem is None or problem.kind != schedules.BEHIND or not verdict:
+def explain(problem: schedules.Problem | None, reason: str, line: str) -> schedules.Problem | None:
+    """An "engine behind" finding with the rescue's last verdict: its `reason` and `line` (`Verdict.line`), kept by the
+    delivery feed apart from its news (`FeedResult.reason`, `FeedResult.verdict`). Its words follow the reason: a deploy
+    under way (`UNDER_WAY`) is what is happening, any other is why it has not shipped. Any other finding, and no
+    verdict, are unchanged."""
+    if problem is None or problem.kind != schedules.BEHIND or not line:
         return problem
-    return replace(problem, detail=f"{problem.detail} | {verdict}", fix=f"{problem.fix} Why it has not shipped: {verdict}")
+    said = "What is happening" if reason in UNDER_WAY else "Why it has not shipped"
+    return replace(problem, detail=f"{problem.detail} | {line}", fix=f"{problem.fix} {said}: {line}")

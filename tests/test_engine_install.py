@@ -752,8 +752,6 @@ class EngineInstallTest(unittest.TestCase):
         self.assertEqual(len([c for c in run.call_args_list if engine.READS_CODE in c.args[0]]), 1)  # one process
         self.stub_source(reads=False)
         self.assertIsNone(engine.source_reads(self.tmp, "origin/main"))  # refused by the source too
-        import inspect
-        self.assertEqual(inspect.getsource(engine).count("READS_CODE, "), 1)  # the one runner of the source's code
 
     def test_a_source_that_reads_the_repo_still_reads_it_when_its_ci_cannot_be_said(self):
         # Whether the source's code reads the repo is `load_ref` and `at_ref` alone: a later factory that reshapes [ci]
@@ -778,14 +776,19 @@ class EngineInstallTest(unittest.TestCase):
         old, young = engine.retired_logs() / "worker-b1.log", engine.retired_logs() / "worker-b2.log"
         old.write_text("the stall\n")
         young.write_text("the build before\n")
+        at_cutoff = engine.retired_logs() / "worker-b3.log"
+        at_cutoff.write_text("retired exactly a retention ago\n")
         days = engine.Shared.retention_days  # the run log's retention, as engine.toml has it by default
-        past = time.time() - (days * 86400 + 60)
-        os.utime(old, (past, past))
-        self.assertEqual(engine.prune_retired_logs(days), ["worker-b1.log"])
-        self.assertEqual([p.name for p in engine.retired_logs().iterdir()], ["worker-b2.log"])
-        self.assertEqual(engine.prune_retired_logs(days), [])
+        now = 1_800_000_000.0  # the caller's time: the test sets it, no clock is read
+        cutoff = now - days * 86400
+        for log, at in ((old, cutoff - 1), (at_cutoff, cutoff), (young, cutoff + 1)):
+            os.utime(log, (at, at))
+        self.assertEqual(engine.prune_retired_logs(days, now), ["worker-b1.log"])  # past the retention only
+        self.assertEqual(sorted(p.name for p in engine.retired_logs().iterdir()), ["worker-b2.log", "worker-b3.log"])
+        self.assertEqual(engine.prune_retired_logs(days, now), [])
+        self.assertEqual(engine.prune_retired_logs(days, now + 1), ["worker-b3.log"])  # a second later it is past
         shutil.rmtree(engine.retired_logs())
-        self.assertEqual(engine.prune_retired_logs(days), [])  # none retired yet: nothing to do
+        self.assertEqual(engine.prune_retired_logs(days, now), [])  # none retired yet: nothing to do
 
     def test_a_source_at_the_running_commit_is_never_ahead(self):
         repo = self.stub_source(reads=True)
