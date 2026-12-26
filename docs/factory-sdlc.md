@@ -263,7 +263,10 @@ person is asked (`factory:task-file`; `name-in-pr` in the delivery flows, `file-
 write the task store, files every task the run's steps kept: the bar's (what is below the bar, or at it and still open,
 as one task kept current across rounds), the upgrade's and the efficiency review's, and a review's `The bar:` task. Each
 is filed once in the run; one an open task already has the title of is not filed again, and the open one takes the
-higher priority. The PR names them from the run's record. Filing that fails fails that step, so the run stops there,
+higher priority. The PR names them from the run's record ("Left for later"). A later step of the same run whose work
+closes one says so with a `Closes KEY` link in its result file (each agent step is told the tasks the run filed and
+where that file is, `flow.context`): the PR then closes that task on merge, as the tracker words it, and no longer leaves
+it for later; the run's own task is still the landing wait's to close. Filing that fails fails that step, so the run stops there,
 saying where the tasks are kept. A variant is a patch (`extends` + `patch`) of the project's main flow, so a step or stage a project adds there
 is in every variant; a step a variant skips may be gone already, and a variant that no longer fits (the project's main
 flow lacks a step it changes, or a step refers to one it leaves out) runs the main flow, with a warning from

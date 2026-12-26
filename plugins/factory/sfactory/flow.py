@@ -1122,6 +1122,11 @@ def context(project: sdlc.Project, entry: dict[str, Any], run: runlog.Run, attem
     lines.append(f"Save any file worth keeping (for a later step, or for the person who decides) in {out}; repo "
                  "changes stay in the repo, where the factory commits them after this step: never save a copy of a "
                  "repo file there, the commit is its record.")
+    if filed := delivery.filed_tasks(run):
+        lines.append("This run filed " + ", ".join(f"task {key} ({url})" for key, url in filed) + ". When your work "
+                     "closes one, write this JSON to " + str(outputs.result_path(out)) + ': {"links": [{"label": '
+                     '"Closes <key>", "url": "<its url>"}]}, one link per task; its pull request then closes it on '
+                     "merge instead of leaving it for later.")
     from_repo = sdlc.made_from_repo(entry.get("makes", []), entry.get("inputs", {}))
     if own := [m for m in entry.get("makes", []) if m not in from_repo]:
         lines.append("This step must save there: " + ", ".join(own) + ".")

@@ -18,7 +18,7 @@ import isolation  # noqa: F401,E402 — the user's state is never touched (tests
 sys.path.insert(0, str(ROOT / "plugins" / "factory"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from sfactory import config, delivery, flow, gh, runlog, sdlc  # noqa: E402
+from sfactory import config, delivery, flow, gh, outputs, runlog, sdlc  # noqa: E402
 from test_flow import git, make_project  # noqa: E402
 
 # A stand-in gh: logs each call; `pr list` answers from $GH_PRS (a JSON file holding a list of answers, the last one
@@ -133,6 +133,28 @@ class OneWriterOfTheBody(unittest.TestCase):
         self.assertTrue(body.endswith("## Review gate\nok\n\nPart of #7\nLeft for later: https://t/9\n"), body)
         self.assertNotIn("Left for later: https://t/7", body)  # the run's own subject is named, not left
 
+    def test_a_task_a_step_says_its_work_closes_is_closed_on_merge_not_left_for_later(self):
+        """A review files a task; a later step fixes it in the same run and leaves a `Closes KEY` link: the body closes
+        it as the tracker words it, and no longer leaves it for later. The run's own subject stays the flow's to close."""
+        run = mock.Mock(id="r", process="p", target="task", subject="7",
+                        steps=[mock.Mock(seq=1, step="file", attempt=1, result="ok"),
+                               mock.Mock(seq=2, step="build", attempt=2, result="ok")])
+        found = [{"seq": 1, "summary": "", "links": [{"label": "Task 9", "url": "https://t/9"},
+                                                     {"label": "Task 8", "url": "https://t/8"}]},
+                 {"seq": 2, "summary": "", "links": [{"label": "Closes 9", "url": "https://t/9"},
+                                                     {"label": "Closes 7", "url": "https://t/7"}]}]
+        with mock.patch.object(delivery.runlog, "outputs", return_value=found), \
+                mock.patch.object(delivery.targets, "naming", return_value=("#7", "Part of #7")), \
+                mock.patch.object(delivery.targets, "closing", side_effect=lambda cfg, key: f"Closes #{key}") as told:
+            body = delivery.pr_body(mock.Mock(), run, "")
+        self.assertTrue(body.endswith("Part of #7\nCloses #9\nLeft for later: https://t/8\n"), body)
+        self.assertNotIn("Left for later: https://t/9", body)
+        self.assertEqual([c.args[1] for c in told.call_args_list], ["9"])  # never "Closes #7": the flow closes its own
+        with mock.patch.object(delivery.runlog, "outputs", return_value=found), \
+                mock.patch.object(delivery.targets, "naming", return_value=("#7", "Part of #7")), \
+                mock.patch.object(delivery.targets, "closing", return_value=""):  # the tracker cannot be read
+            self.assertIn("\nCloses https://t/9\n", delivery.pr_body(mock.Mock(), run, ""))
+
     def test_only_delivery_writes_a_pull_requests_body(self):
         # One owner renders the body whole from the run's record: no step patches text in it, so two cannot race.
         writers = []
@@ -235,6 +257,36 @@ class Delivery(unittest.TestCase):
         self.assertTrue(again["updated"])
         edit = self.calls()[-1]
         self.assertEqual((edit[:3], edit[-2:]), (["pr", "edit", "12"], ["--title", "Better title"]))
+
+    def test_a_step_told_of_a_task_the_run_filed_closes_it_by_the_link_it_is_told_to_leave(self):
+        """The class behind a review's filed task the same run then fixes: every later agent step is told the tasks the
+        run filed and where to say its work closes one; what it leaves there, as told, is the run's record and the PR's
+        body closes the task instead of leaving it for later."""
+        two = {"name": "Fix", "description": "File, then fix.", "runs_in": ["session"], "triggers": [{"manual": True}],
+               "steps": [{"id": "review", "block": "repo:design", "stage": "Review"},
+                         {"id": "build", "block": "repo:design", "stage": "Build"}]}
+        repo = make_project(self.base / "fix", {"fix": two})
+        run = runlog.start("shop", str(repo), "fix")
+        with flow.at_ref(repo, "origin/main") as p:
+            began = flow.begin(p, run.id, "review")
+            self.assertNotIn("This run filed", began["context"])
+            outputs.result_path(Path(began["out"])).write_text(
+                json.dumps({"links": [{"label": "Task 9", "url": "https://t/9"}]}))  # as a task step leaves it
+            flow.end(p, run.id, "review", "ok")
+            self.assertIn("Left for later: https://t/9", delivery.pr_body(config.load(repo), runlog.get(run.id), ""))
+            began = flow.begin(p, run.id, "build")
+            told = next(line for line in began["context"].splitlines() if line.startswith("This run filed"))
+            result = outputs.result_path(Path(began["out"]))
+            self.assertIn("task 9 (https://t/9)", told)
+            self.assertIn(f"write this JSON to {result}: ", told)
+            shape = json.loads(told.split(f"{result}: ", 1)[1].split("}]}", 1)[0] + "}]}")
+            link = {k: v.replace("<key>", "9").replace("<its url>", "https://t/9") for k, v in shape["links"][0].items()}
+            result.write_text(json.dumps({"links": [link]}))
+            ended = flow.end(p, run.id, "build", "ok")
+        self.assertEqual(ended["outputs"]["links"], [{"label": "Closes 9", "url": "https://t/9"}])
+        body = delivery.pr_body(config.load(repo), runlog.get(run.id), "")
+        self.assertTrue(body.endswith("\nCloses https://t/9\n"), body)  # no tracker here: named by its address
+        self.assertNotIn("Left for later", body)
 
     def test_every_step_after_the_pr_is_open_renders_its_body_again_from_the_run(self):
         run = runlog.start("shop", str(self.repo), "notes", data={"tag": "v1.2.0"})

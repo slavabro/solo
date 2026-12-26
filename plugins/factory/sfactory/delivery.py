@@ -82,6 +82,7 @@ def _branch(cfg: Config, branch: str) -> str:
 
 PR_LINK = re.compile(r"PR #\d+$")  # the label of the link Open the PR leaves: the run's PR
 TASK_LINK = re.compile(r"Task (\S+)$")  # the label of the link a task step leaves (`tasks.steps.record`)
+CLOSES_LINK = re.compile(r"Closes (\S+)$")  # the label of the link a step leaves for a task its work closes
 
 
 def fit_body(record: str, extra: str, limit: int = gh_mod.BODY_CHARS) -> str:
@@ -136,24 +137,44 @@ def record_body(run: runlog.Run) -> str:
     return "\n".join(lines) + "\n"
 
 
-def left_links(run: runlog.Run) -> list[str]:
-    """The tasks the run's steps linked, other than its own subject (a task a step filed), in the order they were."""
-    seen: list[str] = []
+def _linked(run: runlog.Run, label: re.Pattern[str]) -> list[tuple[str, str]]:
+    """(key, url) of each task the run's steps linked with a `label` link, other than its own subject (whose closing is
+    the flow's, once its change lands), once each, in the order they were."""
+    seen: dict[str, str] = {}
     for o in runlog.outputs(run.id):
         for link in o.get("links") or []:
-            m = TASK_LINK.match(str(link.get("label", "")))
-            if m and link.get("url") and not (run.target == "task" and m.group(1) == run.subject) \
-                    and link["url"] not in seen:
-                seen.append(str(link["url"]))
-    return seen
+            m = label.match(str(link.get("label", "")))
+            if m and link.get("url") and not (run.target == "task" and m.group(1) == run.subject):
+                seen.setdefault(m.group(1), str(link["url"]))
+    return list(seen.items())
+
+
+def closed_tasks(run: runlog.Run) -> list[tuple[str, str]]:
+    """(key, url) of the tasks a step said its work closes (a `Closes KEY` link, `flow.context` says how): the run's PR
+    closes them on merge."""
+    return _linked(run, CLOSES_LINK)
+
+
+def filed_tasks(run: runlog.Run) -> list[tuple[str, str]]:
+    """(key, url) of the tasks the run's steps linked (a task a step filed), other than its own subject."""
+    return _linked(run, TASK_LINK)
+
+
+def left_links(run: runlog.Run) -> list[str]:
+    """The tasks the run filed and no step closed, in the order they were: what its PR leaves for later."""
+    closed = {key for key, _ in closed_tasks(run)}
+    return [url for key, url in filed_tasks(run) if key not in closed]
 
 
 def pr_body(cfg: Config, run: runlog.Run, extra: str) -> str:
     """The run's PR body, whole: its record, then `extra` (the open-pr step's `body` input, a review block), then its
-    subject's reference as a PR names it (`targets.naming`) and the tasks it left. The one writer of the body: it is
-    rendered from what the run recorded, never patched, so the steps that change it cannot race."""
+    subject's reference as a PR names it (`targets.naming`), the tasks its work closes (as the tracker closes them on
+    merge, `targets.closing`) and the tasks it left. The one writer of the body: it is rendered from what the run
+    recorded, never patched, so the steps that change it cannot race."""
     _, mention = targets.naming(cfg, run.target, run.subject)
-    named = "\n".join([*([mention] if mention else []), *(f"Left for later: {url}" for url in left_links(run))])
+    named = "\n".join([*([mention] if mention else []),
+                       *(targets.closing(cfg, key) or f"Closes {url}" for key, url in closed_tasks(run)),
+                       *(f"Left for later: {url}" for url in left_links(run))])
     return fit_body(record_body(run), "\n\n".join(p for p in (extra.strip(), named) if p))
 
 

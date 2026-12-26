@@ -651,7 +651,16 @@ Fixtures reused: `RescueTest`'s patched `schedules.desired`, `deploy_source`, `m
   record that never deletes (the engine's deploy folder, GitHub Deployments as the factory uses them) keeps every
   ended rollout's id, about 60 bytes each. Recommended: accept, since the memory is no larger than the record it
   mirrors.
-- [ ] (build) "Closes #764" in the PR body: the factory alone writes the body (`delivery.pr_body`). It renders the
-  body from the run's record and rewrites it at each step's end, and it lists #764 as "Left for later" from the
-  review's filed task. This step cannot add the line so that it stays. Recommended: the merge approval or the person
-  adds it, or closes #764 when #762 merges. Every finding it lists is fixed here (build.md, "Answers to the review").
+- [x] (build) "Closes #764" in the PR body. Settled (build, after the bar): fixed for the class, through the system,
+  in three files outside the Files table:
+  - `plugins/factory/sfactory/delivery.py`: a step's `Closes KEY` link (`CLOSES_LINK`) records that its work closes a
+    task. `pr_body` names each such task as the tracker closes it on merge, and `left_links` leaves it out of "Left for
+    later". The run's own task stays the landing wait's to close.
+  - `plugins/factory/sfactory/targets.py`: `closing(cfg, key)`, the tracker's closing reference. `_task_mention` and
+    it share one `_task_reference`.
+  - `plugins/factory/sfactory/flow.py`: `context` tells each agent step the tasks the run filed, and the result file
+    where it leaves that link.
+
+  This build left `Closes 764` in its result file. The engine that renders #762's body runs the build before this
+  change, which does not read that link. So until this change is deployed, close #764 through the tracker when #762
+  merges. Do not hand-edit the body.

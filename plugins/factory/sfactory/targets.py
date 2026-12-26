@@ -179,17 +179,22 @@ def _task_refuses(cfg: Config, action: str, found: Subject) -> str:
     return ""
 
 
-def _task_mention(cfg: Config, key: str) -> str:
-    """The tracker's reference to a task that a change only takes part in: merging it never closes the task."""
+def _task_reference(cfg: Config, key: str, closing: bool) -> str:
+    """The tracker's reference to a task in a PR's body: closing it on merge, or only mentioning it."""
     from .tasks import port, settings
 
     try:
         found = settings.load(cfg)
         if found is None:
             raise TargetError(f"{cfg.project} keeps no tasks in a tracker ({cfg.sdlc.dir}/{settings.FILE})")
-        return port.open_tracker(found, cfg.root, cfg.project).reference(key, closing=False)
+        return port.open_tracker(found, cfg.root, cfg.project).reference(key, closing=closing)
     except (settings.SettingsError, port.TrackerError) as e:
         raise TargetError(str(e)) from None
+
+
+def _task_mention(cfg: Config, key: str) -> str:
+    """The tracker's reference to a task that a change only takes part in: merging it never closes the task."""
+    return _task_reference(cfg, key, closing=False)
 
 
 def _env_subject(cfg: Config, name: str) -> Subject:
@@ -243,6 +248,14 @@ def naming(cfg: Config, target: str, subject: str) -> tuple[str, str]:
     with contextlib.suppress(*UNREAD):
         mention = found.mention(cfg, subject) if found.mention else ""
     return found.display(subject), mention
+
+
+def closing(cfg: Config, key: str) -> str:
+    """The tracker's reference to a task a change closes on merge ("Closes #12"), "" when it cannot be read: a body is
+    never refused for it."""
+    with contextlib.suppress(*UNREAD):
+        return _task_reference(cfg, key, closing=True)
+    return ""
 
 
 def found(cfg: Config, target: str, subject: str) -> Subject | None:
