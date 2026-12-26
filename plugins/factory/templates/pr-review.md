@@ -22,8 +22,8 @@ re-review found nothing it judges had moved; and those skipped, with why.
 
 ## Left (optional)
 
-Findings below the review's bar, and the task they were filed in. Findings at the bar still open once the work's
-sends back are used up are shown first instead, for the person who decides the merge.
+Findings outside the change and below the review's bar, and the task they were filed in. Findings at the bar still
+open after the build answered the review are shown first instead, for the person who decides the merge.
 
 ## Tests
 

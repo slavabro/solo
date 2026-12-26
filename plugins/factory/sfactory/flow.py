@@ -397,12 +397,6 @@ def cause_key(cls: str, text: str, facts: Mapping[str, str] | None = None) -> st
     return f"{cls}\n{said_digest(text)}" + "".join(f"\n{name}: {value}" for name, value in sorted((facts or {}).items()))
 
 
-def seen(run_id: str, step: str, cls: str, text: str) -> bool:
-    """Whether `step` already failed with this cause in this run, since a person last said it goes on."""
-    key = cause_key(cls, text)
-    return any(c.get("cause") == key for c in _since_go_on(run_id, step))
-
-
 def run_cause(run: runlog.Run) -> str:
     """A failed run's cause, as two runs are told apart: its class (flowstats.failure_class) and why it ended
     (runlog.why), normalised as a step's are (`cause_key`)."""

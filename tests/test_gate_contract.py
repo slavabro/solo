@@ -66,7 +66,8 @@ class Contract(unittest.TestCase):
     def test_the_block_is_rendered_from_the_report_alone(self):
         block = lenses.render(REPORTED, ("blocking", "major"), ran_at={"code": 1, "architect": 1})
         self.assertTrue(block.startswith("## Review gate\n\nReviewed `abc1234` against `def5678`. Full, because this is "
-                                         "the first review. The bar: blocking, major."), block)
+                                         "the first review. The bar: every finding in the change, and blocking, "
+                                         "major anywhere."), block)
         for line in ("- code: ran at attempt 1: 1 finding (0 blocking, 1 major, 0 minor)",
                      "- architect: carried forward from attempt 1: no findings",
                      "Request changes: findings at the bar remain.", "### At the bar", "### Left, filed",
@@ -89,6 +90,38 @@ class Contract(unittest.TestCase):
     def test_a_reason_that_ends_its_sentence_is_not_given_a_second_period(self):
         block = lenses.render({**REPORTED, "review": "incremental", "why": "the build moved forward."}, ("blocking",))
         self.assertIn("Incremental, because the build moved forward. The bar", block)
+
+    def test_a_finding_in_the_change_is_at_the_bar_whatever_its_severity(self):
+        # the change's own lines are fixed in the change; outside it, the bar's severities still go back
+        ours = {**MINOR, "scope": lenses.CHANGE}
+        theirs = {**MINOR, "place": "tests/y.py", "scope": lenses.OUTSIDE}
+        broken = {**FINDING, "scope": lenses.OUTSIDE}
+        report = {**REPORTED, "findings": [ours, theirs, broken]}
+        self.assertEqual(lenses.at_bar(report, ("blocking", "major")), [ours, broken])
+        self.assertEqual(lenses.below_bar(report, ("blocking", "major")), [theirs])
+
+    def test_a_place_is_read_as_paths_and_lines_whatever_the_reviewer_wrote_around_them(self):
+        self.assertEqual(lenses.places("engine/a.py:512 versus engine/b.py:283-290"),
+                         [("engine/a.py", 512, 512), ("engine/b.py", 283, 290)])
+        self.assertEqual(lenses.places("`engine/a.py` sweep (may_begin)"), [("engine/a.py", None, None)])
+        self.assertEqual(lenses.places("tests/t.py:~401"), [("tests/t.py", 401, 401)])
+        self.assertEqual(lenses.places("the whole design"), [])
+
+    def test_where_a_finding_is_decides_its_scope_from_the_diff(self):
+        changed = {"a.py": {10, 11, 12}, "new.py": {1, 2}, "gone.py": set()}
+        known = {"a.py", "new.py", "old.py"}
+
+        def scope(place: str) -> str:
+            return lenses.scope_of({"place": place}, changed, known)
+        self.assertEqual(scope("a.py:11"), lenses.CHANGE)  # on a touched line
+        self.assertEqual(scope("a.py:5-10"), lenses.CHANGE)  # a range that reaches one
+        self.assertEqual(scope("a.py:40"), lenses.OUTSIDE)  # a line the change left alone
+        self.assertEqual(scope("a.py"), lenses.CHANGE)  # a touched file, no line: the change's
+        self.assertEqual(scope("gone.py:3"), lenses.CHANGE)  # a deleted file is all the change's
+        self.assertEqual(scope("old.py:3"), lenses.OUTSIDE)  # a file the change did not touch
+        self.assertEqual(scope("old.py:3; a.py:12"), lenses.CHANGE)  # any place on the change is enough
+        self.assertEqual(scope("the error handling"), lenses.CHANGE)  # no path code can read: never left unread
+        self.assertEqual(scope("nothere.py:3"), lenses.CHANGE)  # a path the repo does not hold: no reading
 
     def test_findings_left_open_at_the_bar_lead_the_block(self):
         block = lenses.render(REPORTED, ("blocking", "major"), open_at_bar=True)
@@ -148,6 +181,24 @@ class GateStep(WithFactory):
         self.assertEqual([e["name"] for e in report["lenses"]], [e["name"] for e in plan["lenses"]])
         self.assertEqual([(f["lenses"], f["place"]) for f in report["findings"]], [(["code"], FINDING["place"])])
 
+    def test_the_report_says_where_each_finding_is_from_the_diff_the_lenses_read(self):
+        run_id = self.start("gate")
+        self.agent(run_id, "build", **{"code.py": "x = 1\ny = 2\n"})
+        began = flow.begin(self.p, run_id, "gate")
+        out = Path(began["out"])
+        (out / "review-gate.md").write_text("## Review gate\n")
+        said = [{**FINDING, "place": "code.py:2", "finding": "on the change"},
+                {**FINDING, "place": ".factory.toml:1", "finding": "on a file the change left alone"},
+                {**FINDING, "place": "the whole change", "finding": "no place code can read"}]
+        for e in json.loads((out / lenses.PLAN).read_text())["lenses"]:
+            Path(e["answer"]).write_text(json.dumps({"findings": said if e["name"] == "code" else [],
+                                                     "looked_at": "the diff"}))
+        self.assertTrue(flow.check(self.p, run_id, "gate")["ok"])
+        report = json.loads((out / lenses.REPORT).read_text())
+        self.assertEqual({f["finding"]: f["scope"] for f in report["findings"]},
+                         {"on the change": lenses.CHANGE, "on a file the change left alone": lenses.OUTSIDE,
+                          "no place code can read": lenses.CHANGE})
+
 
 class Bar(WithFactory):
     """Through the real flow: the bar step holds the gate's report to the bar. Findings at it fail it, and its `on_fail`
@@ -184,25 +235,52 @@ class Bar(WithFactory):
         self.assertEqual(self.left(run_id), [lenses.lines([MINOR])])
         self.assertEqual(flow.advance(self.p, runlog.get(run_id))["step"]["id"], "approve-merge")
 
-    def test_findings_at_the_bar_go_back_to_the_build_once_and_the_same_again_go_to_the_person(self):
+    def test_findings_at_the_bar_go_back_to_the_build_once_and_what_the_next_review_holds_goes_to_the_person(self):
         run_id = self.start("gate")
         self.agent(run_id, "build", **{"code.py": "x = 1\n"})
-        for n in (1,):  # the first time: the send back names the findings for the build
-            done = self.reviewed(run_id, REPORTED)
-            self.assertFalse(done["ok"])
-            said = done["hooks"][-1]["excerpt"]
-            self.assertIn("1 finding at the review's bar (blocking, major)", said)
-            self.assertIn("`engine/flows.py`: a hang could end interrupted", said)
-            nxt = flow.advance(self.p, runlog.get(run_id))
-            self.assertEqual(nxt["step"]["id"], "build", n)
-            self.agent(run_id, "build", **{"code.py": f"x = {n + 1}\n"})
-        done = self.reviewed(run_id, REPORTED)  # the same, after a build: the person decides at the merge question
+        done = self.reviewed(run_id, REPORTED)  # the first time: the send back names the findings for the build
+        self.assertFalse(done["ok"])
+        said = done["hooks"][-1]["excerpt"]
+        self.assertIn("1 finding at the review's bar (in the change, or blocking, major)", said)
+        self.assertIn("`engine/flows.py`: a hang could end interrupted", said)
+        self.assertEqual(flow.advance(self.p, runlog.get(run_id))["step"]["id"], "build")
+        self.agent(run_id, "build", **{"code.py": "x = 2\n"})
+        # the next review words it otherwise and finds one more: the build has answered once, so the person decides
+        reworded = {**FINDING, "finding": "an interrupted end can follow a hang", "place": "engine/flows.py:3"}
+        more = {**REPORTED, "findings": [reworded, {**FINDING, "place": "engine/other.py", "finding": "new"}, MINOR]}
+        done = self.reviewed(run_id, more)
         self.assertTrue(done["ok"], done)
-        self.assertIn("still open", done["outputs"]["summary"])
+        self.assertIn("still open after the build answered the review", done["outputs"]["summary"])
         self.assertTrue(self.kept(run_id, "review-gate.md").startswith("## Review gate\n\n**Open at the bar:**"))
-        self.assertEqual(self.left(run_id), [lenses.lines([MINOR, FINDING])])
+        self.assertEqual(self.left(run_id), [lenses.lines([MINOR])])  # only what is outside the change and below
         self.assertEqual(flow.advance(self.p, runlog.get(run_id))["step"]["id"], "approve-merge")
         self.assertNotEqual(runlog.get(run_id).steps[-1].result, "failed")
+
+    def test_after_the_person_sends_the_work_back_the_bar_may_send_back_once_more(self):
+        run_id = self.start("gate")
+        self.agent(run_id, "build", **{"code.py": "x = 1\n"})
+        self.assertFalse(self.reviewed(run_id, REPORTED)["ok"])  # once, back to the build
+        self.agent(run_id, "build", **{"code.py": "x = 2\n"})
+        self.assertTrue(self.reviewed(run_id, REPORTED)["ok"])  # open, to the person
+        self.assertEqual(flow.advance(self.p, runlog.get(run_id))["step"]["id"], "approve-merge")
+        flow.answer(self.p, run_id, "approve-merge", "changes", who="p", person=True, note="handle the hang")
+        self.agent(run_id, "build", **{"code.py": "x = 3\n"})
+        done = self.reviewed(run_id, REPORTED)  # new work since the person's answer: one way back again
+        self.assertFalse(done["ok"])
+        self.assertEqual(flow.advance(self.p, runlog.get(run_id))["step"]["id"], "build")  # not a question to the person
+        self.agent(run_id, "build", **{"code.py": "x = 4\n"})
+        self.assertTrue(self.reviewed(run_id, REPORTED)["ok"])
+        self.assertEqual(flow.advance(self.p, runlog.get(run_id))["step"]["id"], "approve-merge")
+
+    def test_a_minor_finding_on_the_changes_own_lines_goes_back_and_one_elsewhere_is_left(self):
+        run_id = self.start("gate")
+        self.agent(run_id, "build", **{"code.py": "x = 1\n"})
+        ours = {**MINOR, "place": "code.py:1", "finding": "name x for what it holds", "scope": lenses.CHANGE}
+        theirs = {**MINOR, "scope": lenses.OUTSIDE}
+        done = self.reviewed(run_id, {**CLEAN, "findings": [ours, theirs]})
+        self.assertFalse(done["ok"])
+        self.assertIn("`code.py:1`: name x for what it holds", done["hooks"][-1]["excerpt"])
+        self.assertEqual(self.left(run_id), [lenses.lines([theirs])])
 
     def test_the_block_names_the_attempt_each_lens_ran_at_from_the_runs_record(self):
         run_id = self.start("gate")
