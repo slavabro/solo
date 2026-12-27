@@ -1,43 +1,71 @@
 <!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Mockup: live state</title>
 <style>
-:root{--bg:#fff;--card:#fbfbfa;--fg:#1e1d1b;--muted:#544e4c;--border:#1e1d1b1f;--ink:#3a5bc7;--warn:#8f5300;--pill-info:#e6edfe;--pill-neutral:#efeeec;--pill-attention:#fff1c2;--radius:4px}
+:root{--bg:#fff;--card:#fbfbfa;--fg:#1e1d1b;--muted:#544e4c;--border:#1e1d1b1f;--ink:#3a5bc7;--warn:#8f5300;--pill-info:#e6edfe;--pill-neutral:#efeeec;--pill-attention:#fff1c2;--radius:4px;--tap:44px}
 @media (prefers-color-scheme:dark){:root{--bg:#111;--card:#191919;--fg:#fbfbfa;--muted:#c3c2bb;--border:#fbfbfa24;--ink:#9eb1ff;--warn:#ffca16;--pill-info:#182449;--pill-neutral:#2a2a28;--pill-attention:#302008}}
 body{margin:0;font:14px system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--fg)}
 .banner{background:var(--pill-attention);padding:6px 14px;font-weight:600}
 .frames{display:flex;flex-wrap:wrap;gap:22px;padding:14px}
 .frame{border:1px solid var(--border);border-radius:var(--radius);background:var(--bg);overflow:hidden}
 .desk{width:640px}.phone{width:390px}
-.top{display:flex;justify-content:space-between;align-items:center;gap:8px;height:48px;padding:0 14px;background:var(--card);border-bottom:1px solid var(--border)}
+.top{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:6px 8px;min-height:48px;padding:6px 14px;background:var(--card);border-bottom:1px solid var(--border)}
+.marks{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
 .pill{display:inline-flex;gap:6px;align-items:center;border-radius:12px;padding:2px 10px;font-size:12px}
 .info{background:var(--pill-info)}.neutral{background:var(--pill-neutral)}.attention{background:var(--pill-attention)}
 .body{padding:14px}h2{font-size:12px;color:var(--muted);margin:14px 0 6px;font-weight:600}
 table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:6px 8px;border-bottom:1px solid var(--border)}
+td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}
 .part{border:1px solid var(--border);border-radius:var(--radius);padding:8px}
 .note{font-size:12px;color:var(--muted)}.updated{outline:2px solid var(--warn);outline-offset:-2px}
-button.link{background:none;border:0;color:var(--ink);text-decoration:underline;font:inherit;min-height:32px;cursor:pointer}
-input{font-size:16px;padding:4px 8px;width:60%}
+.as-of{font-size:12px;color:var(--muted);margin:0 0 6px}
+button.quiet{background:transparent;color:var(--ink);border:1px solid var(--border);border-radius:var(--radius);font:inherit;font-weight:500;padding:0 12px;min-height:var(--tap);cursor:pointer}
+a{color:var(--ink)}
+.menu{display:inline-block;border:1px solid var(--border);border-radius:var(--radius);padding:4px 8px;background:var(--card);font-size:12px}
 </style></head><body>
 <div class="banner">MOCKUP: not production code</div>
 <div class="frames">
-<div class="frame desk"><div class="top"><strong>Overview</strong><span class="pill info">● Live</span></div>
-<div class="body"><h2>Runs open now</h2><div class="part"><table><tr><th>Flow</th><th>Step</th><th>State</th></tr>
+
+<div class="frame desk"><div class="top"><strong>Overview</strong><span class="pill neutral">⧗ Connecting…</span></div>
+<div class="body"><h2>Runs open now</h2><div class="part"><p class="as-of">Read from the run log at <time>14:03</time></p>
+<table><tr><th>Flow</th><th>Step</th><th>State</th></tr>
 <tr><td>feature-delivery</td><td>Build</td><td>▶ Running</td></tr><tr><td>quick</td><td>Design</td><td>◷ Queued</td></tr></table></div>
-<p class="note">Changes appear here as they are made; nothing reloads.</p></div></div>
+<p class="note">Just opened: "Live" shows only once the stream has been heard.</p></div></div>
 
-<div class="frame desk"><div class="top"><strong>CI</strong><span class="pill neutral">◷ As of 14:03</span></div>
-<div class="body"><h2>Main's latest CI run (GitHub, read 14:03: stale)</h2><div class="part"><table><tr><th>Project</th><th>Result</th></tr>
-<tr><td>local/demo</td><td>✓ Passed</td></tr></table></div>
-<p class="note">GitHub sends no change; it is read again at its declared freshness while you look.</p></div></div>
+<div class="frame desk"><div class="top"><strong>Overview</strong><span class="pill info">● Live</span></div>
+<div class="body"><h2>Runs open now</h2><div class="part"><p class="as-of">Read from the run log at <time>14:05</time></p>
+<table><tr><th>Flow</th><th>Step</th><th>State</th></tr>
+<tr><td>feature-delivery</td><td>Review</td><td>▶ Running</td></tr><tr><td>quick</td><td>Design</td><td>▶ Running</td></tr></table></div>
+<p class="note">A worker moved both runs on; the part changed in place, nothing reloaded.</p></div></div>
 
-<div class="frame desk"><div class="top"><strong>Inbox</strong><span class="pill attention">▲ Connection lost, showing values from 14:03</span></div>
-<div class="body"><h2>Waiting for you</h2><div class="part"><table><tr><th>Task</th><th>Waits for</th></tr>
-<tr><td>Approve the design of "Live reads"</td><td>You</td></tr></table></div>
-<p class="note">The browser retries by itself; on return only what changed is redrawn.</p></div></div>
+<div class="frame desk"><div class="top"><strong>CI</strong><span class="pill attention">! Stale · as of <time>14:03</time></span></div>
+<div class="body"><h2>Main's latest CI run</h2><div class="part"><p class="as-of">! Stale · read from GitHub at <time>14:03</time></p>
+<table><tr><th>Project</th><th>Result</th></tr><tr><td>local/demo</td><td>✓ Passed</td></tr></table></div>
+<p class="note">GitHub sends no change; it is read again at its declared freshness while you look, and turns stale on its own if that read hangs.</p></div></div>
 
-<div class="frame phone"><div class="top"><strong>Inbox</strong><span class="pill info">● Live</span></div>
-<div class="body"><h2>Answer the question</h2><div class="part updated" role="status">
-<p class="note">Updated <button class="link" type="button">Show</button></p>
-<label>Your answer <input value="Use the shorter name"></label>
-<p class="note">You are typing: the new version waits until you choose Show.</p></div></div></div>
+<div class="frame desk"><div class="top"><strong>Deploy</strong><span class="pill neutral">? Not current · as of <time>13:58</time></span></div>
+<div class="body"><h2>What can ship</h2><div class="part"><p class="as-of">? Not current · read from GitHub at <time>13:58</time>; the last try failed: 502 from api.github.com</p>
+<table><tr><th>Release</th><th>CI</th></tr><tr><td>v0.42.1</td><td>✓ Passed</td></tr></table></div></div></div>
+
+<div class="frame desk"><div class="top"><strong>System</strong><span class="pill info">● Live</span></div>
+<div class="body"><h2>Live pages</h2><div class="part">
+<p>3 streams watch 7 reads; the last push came 0.4 s after its change.</p>
+<table><tr><th>Measure</th><th class="n">Now</th></tr>
+<tr><td>Streams open</td><td class="n">3</td></tr><tr><td>Reads watched</td><td class="n">7</td></tr>
+<tr><td>Reads checked on a timer</td><td class="n">2</td></tr><tr><td>Changes heard</td><td class="n">41</td></tr>
+<tr><td>Pushes</td><td class="n">12</td></tr><tr><td>From change to page, last / worst</td><td class="n">0.4 s / 2.1 s</td></tr>
+<tr><td>Reconnects</td><td class="n">1</td></tr></table></div>
+<p class="note">Before any push the sentence ends "no push yet" and the lag row says "no push yet", never 0.</p></div></div>
+
+<div class="frame phone"><div class="top"><strong>Runs</strong><span class="marks"><span class="pill attention">! 2 waiting</span><span class="pill info">● Healthy</span><span class="pill neutral">⏸ Runs off</span><span class="pill attention">▲ Connection lost, showing values from <time>14:03</time> <a href="">Reload</a></span></span></div>
+<div class="body"><h2>Runs open now</h2><div class="part"><p class="as-of">Read from the run log at <time>14:03</time></p>
+<table><tr><th>Flow</th><th>Step</th></tr><tr><td>feature-delivery</td><td>Review</td></tr></table></div>
+<p class="note">390 px: the top bar's marks wrap onto a second line. "Reload" shows only when the browser will not reconnect by itself (sign-in lapsed).</p></div></div>
+
+<div class="frame phone"><div class="top"><strong>Runs</strong><span class="pill info">● Live</span></div>
+<div class="body"><h2>Runs open now</h2><div class="part updated">
+<p class="note" role="status">Updated <button class="quiet" type="button">Show</button></p>
+<p class="as-of">Read from the run log at <time>14:03</time></p>
+<table><tr><th>Flow</th><th>Step</th><th></th></tr><tr><td>feature-delivery</td><td>Review</td><td><span class="menu">Stop · Pause · Open</span></td></tr></table></div>
+<p class="note">Its row menu is open: the newer version waits until you choose Show, which puts in the newest one and moves focus to the part.</p></div></div>
+
 </div></body></html>

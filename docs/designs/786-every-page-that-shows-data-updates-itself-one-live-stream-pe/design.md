@@ -4,59 +4,69 @@
 
 ## Description
 
-Pages that show data are drawn once and then go stale: the Desk reloads a region on a page timer (`data-every`, a `setTimeout` in its one script) and waits on `/settled` for a value being read; FamilyOffice has a good hub for three topics but each producer polls on an interval and other pages still poll on their own. This adds one runtime module, `factory_runtime.live` (framework-free core, ports, a threaded stream binding, a browser client and a React hook, one conformance suite), that pushes a read's new version to every tab that shows it, from the write when the factory holds the write and from a probe at the read's own declared freshness when it cannot tell. The Desk moves onto it (its page timer and `/settled` go), the API and CLI offer the same stream, the hub's measures are shown, and a project check refuses a page that polls on its own timer or opens a stream of its own. FamilyOffice's move is its own task in its repo (Open Questions).
+Pages that show data are drawn once and then go stale: the Desk reloads a region on a page timer (`data-every`, a `setTimeout` in its one script) and waits on `/settled` for a value being read; FamilyOffice has a good hub for three topics but each producer polls on an interval and other pages still poll on their own. This adds one runtime module, `factory_runtime.live` (framework-free core, ports, a threaded stream binding, a browser client, a server-rendered regions binding and a React hook, one conformance suite), that pushes a read's new version to every tab that shows it, from the write when the factory holds the write and from a probe at the read's own declared freshness when it cannot tell. Writes to the factory's own record happen in other processes (the worker's activities, a step's CLI), so each announces itself to the Desk on this machine: a store's commit and an activity's end send a change notice the Desk's hub hears. The Desk moves onto it (its page timer and `/settled` go), the API and CLI offer the same stream through one entry of the table, the hub's measures are shown, and a project check refuses a page that polls on its own timer or opens a stream of its own. FamilyOffice's move is its own task in its repo (Open Questions).
 
 ## Files to Create/Modify
 
 | # | File | Action | Description |
 |---|---|---|---|
-| 1 | `runtime/factory_runtime/live/__init__.py` | Create | The module's public names: `Hub`, `ReadSpec`, `ReadKey`, `Answer`, `Push`, `Beat`, ports. |
+| 1 | `runtime/factory_runtime/live/__init__.py` | Create | The module's public names: `Hub`, `ReadSpec`, `ReadKey`, `Answer`, `Push`, `Beat`, `Scope`, ports. |
 | 2 | `runtime/factory_runtime/live/core/__init__.py` | Create | Marks the core (the module contract's `core/`); re-exports model and hub. |
-| 3 | `runtime/factory_runtime/live/core/model.py` | Create | Read keys, specs, answers, pushes, beats and the version (the change test without clock fields). |
-| 4 | `runtime/factory_runtime/live/core/hub.py` | Create | The hub: one channel per key, one producer per key, latest-wins subscriptions, heartbeat derived from the liveness bound, resume by versions, measures. |
-| 5 | `runtime/factory_runtime/live/ports.py` | Create | `Clock`, `Producer`, `Ticker`: what the core needs. |
+| 3 | `runtime/factory_runtime/live/core/model.py` | Create | Read keys, the scope rule (none, needed, optional), specs, answers, pushes, beats and the version (the change test without clock fields). |
+| 4 | `runtime/factory_runtime/live/core/hub.py` | Create | The hub: one channel per key, one producer per key, latest-wins subscriptions, heartbeat derived from the liveness bound read at each use, resume by versions, measures. |
+| 5 | `runtime/factory_runtime/live/ports.py` | Create | `Clock`, `Producer`, `Ticker`, `ChangeSource`: what the core needs and what tells it. |
 | 6 | `runtime/factory_runtime/live/events.py` | Create | The wire's event names (`read`, `beat`) the stream and the clients share. |
 | 7 | `runtime/factory_runtime/live/bindings/__init__.py` | Create | Package marker for the bindings. |
 | 8 | `runtime/factory_runtime/live/bindings/sse.py` | Create | Server-Sent Events framing of a push or beat, and parsing of the `seen` versions a client resumes with. |
-| 9 | `runtime/factory_runtime/live/bindings/threaded.py` | Create | The threaded binding: system clock, a thread ticker and `stream()`, one blocking frame iterator per connection (the Desk's server is threaded). |
-| 10 | `runtime/factory_runtime/live/bindings/web/client.js` | Create | The browser client every page binding uses: one stream, closed while hidden, resumed from the versions seen, the page's live/as-of/lost state, and `holds` (never swap under a person's input). |
-| 11 | `runtime/factory_runtime/live/bindings/web/react.js` | Create | The component binding: `useLive(reads)` returns the latest values and the state, applied through `holds`. |
-| 12 | `runtime/factory_runtime/live/testing/__init__.py` | Create | Package marker for the test kit. |
-| 13 | `runtime/factory_runtime/live/testing/fakes.py` | Create | `FakeClock`, `FakeTicker`, `FakeProducer`: drive time and answers by hand. |
-| 14 | `runtime/factory_runtime/live/testing/conformance.py` | Create | `HubContract`: the cases every hub wiring must pass (one producer per key, no push without a change, latest wins, heartbeat, resume, stop at the last viewer). |
-| 15 | `runtime/factory_runtime/live/testing/client_conformance.js` | Create | The browser cases every page binding must pass, run by node over fake `EventSource`, timers and visibility. |
-| 16 | `runtime/pyproject.toml` | Modify | Ship the `.js` files of `live/bindings/web` and `live/testing` as package data. |
-| 17 | `runtime/tests/test_live_hub.py` | Create | Runs `HubContract` on the fakes, plus the core's own edge cases. |
-| 18 | `runtime/tests/test_live_stream.py` | Create | The SSE framing and the threaded `stream()` through a real hub. |
-| 19 | `runtime/tests/test_live_client.py` | Create | Runs the client conformance under node for the Desk's binding and the React hook. |
-| 20 | `engine/engine/live.py` | Create | The Desk's composition root for the module: its specs from the readers, its producer over `Kept`, the one hub, the measures. |
-| 21 | `engine/engine/readings.py` | Modify | A kept read says where it ended and what it is called on the wire; `Kept` remembers each key's fetch; `every`, `settle` and the ended-counter go. |
-| 22 | `engine/engine/desk/server.py` | Modify | `GET /live` streams the hub to the page and to API clients; `/settled` and the page-level reading wait go; changes tell the hub. |
-| 23 | `engine/engine/desk/pages.py` | Modify | The one script's live block is the push client plus the swap; `live_region` names the readings it draws; the page's state word; the hub's measures part. |
-| 24 | `engine/engine/desk/assets.py` | Modify | Serve the runtime's `client.js` inside the one script. |
-| 25 | `engine/engine/desk/ci_pages.py` | Modify | Its live regions name their readings instead of an interval. |
-| 26 | `engine/engine/desk/flows_pages.py` | Modify | Same. |
-| 27 | `engine/engine/desk/inbox_pages.py` | Modify | Same. |
-| 28 | `engine/engine/desk/overview.py` | Modify | Same. |
-| 29 | `engine/engine/desk/repos.py` | Modify | Same. |
-| 30 | `engine/engine/desk/samples.py` | Modify | A sample of the state word in its three states and of an "Updated" part on `/design`. |
-| 31 | `plugins/factory/sfactory/ui/html.py` | Modify | `live(region, reads, body)` replaces `live(region, every, body)`; `live_state()` draws the state word in its three shapes; `updated_note()`. |
-| 32 | `plugins/factory/sfactory/status.py` | Modify | Three states, `live`, `asof` and `lost`, each with a word and a shape. |
-| 33 | `engine/engine/api.py` | Modify | The one table declares the stream and the `live` read (the hub's measures). |
-| 34 | `engine/engine/cli.py` | Modify | `factory engine live` (the measures) and `factory engine watch READ` (the stream). |
-| 35 | `plugins/factory/sfactory/livecheck.py` | Create | `factory live check`: no page polls on its own timer or opens a stream of its own. |
-| 36 | `plugins/factory/sfactory/config.py` | Modify | Parse `[live]` in `.factory.toml`, as `[os]` is. |
-| 37 | `plugins/factory/sfactory/cli.py` | Modify | Register `factory live check`. |
-| 38 | `.factory.toml` | Modify | Rules file: adds `[live]` (the page code the check scans, and each exempt file with why). It grants the check its scope; no tool, permission or lens. |
-| 39 | `CLAUDE.md` | Modify | Rules file: the self-checks list gains `factory live check`. |
-| 40 | `tests/test_livecheck.py` | Create | The check's findings, its exemptions and a run on this repo. |
-| 41 | `engine/tests/test_live_desk.py` | Create | The Desk's producer, its stream route, event-first and probed pushes, the measures. |
-| 42 | `engine/tests/test_readings.py` | Modify | Drop the `every`/`settle` cases; add the kept-read hook and stored fetch. |
-| 43 | `engine/tests/test_live_reads.py` | Modify | A push-driven redraw reads only what the Desk keeps (its walk uses `data-reads`). |
-| 44 | `tests/test_page_scripts.py` | Modify | The page script test follows the new live block under node. |
-| 45 | `docs/designs/modules.md` | Modify | Section 9 table: the `live` module; the shape of a client-side binding. |
-| 46 | `docs/designs/desk.md` | Modify | How a Desk page stays current: pushes, the state word, "Updated" parts. |
-| 47 | `docs/designs/design-system.md` | Modify | The state word and the "Updated" marker as parts of the design system. |
+| 9 | `runtime/factory_runtime/live/bindings/threaded.py` | Create | The threaded binding: system clock, a thread ticker and `stream()`, which subscribes before it returns (an unknown read raises at once) and then yields one connection's frames. |
+| 10 | `runtime/factory_runtime/live/bindings/web/client.js` | Create | The browser client every page binding uses: one stream (it opens the `EventSource` itself), closed while hidden, resumed from the versions seen, the page's state, and `holds` (never swap under a person's input). |
+| 11 | `runtime/factory_runtime/live/bindings/web/regions.js` | Create | The server-rendered binding: a push makes the page fetch itself once and swap its named regions, holding one the person is using with the "Updated · Show" note. |
+| 12 | `runtime/factory_runtime/live/bindings/web/react.js` | Create | The component binding: `useLive(reads)` returns the latest values and the state, applied through `holds`. |
+| 13 | `runtime/factory_runtime/live/testing/__init__.py` | Create | Package marker for the test kit. |
+| 14 | `runtime/factory_runtime/live/testing/fakes.py` | Create | `FakeClock`, `FakeTicker`, `FakeProducer`: drive time and answers by hand. |
+| 15 | `runtime/factory_runtime/live/testing/conformance.py` | Create | `HubContract` (one producer per key, no push without a change, latest wins, heartbeat, resume, stop at the last viewer) and `TickerContract` (calls again and again, stops at its cancel), each run on the fakes and on the threaded binding. |
+| 16 | `runtime/factory_runtime/live/testing/client_conformance.js` | Create | The browser cases every page binding must pass, run by node over fake `EventSource`, timers, visibility and document, on `regions.js` and on `react.js`. |
+| 17 | `runtime/factory_runtime/live/testing/react_stub.js` | Create | The stand-in `react` module (`useState`, `useEffect`, `useRef`) node maps in when it runs `react.js` under the client conformance: no npm dependency. |
+| 18 | `runtime/pyproject.toml` | Modify | Ship the `.js` files of `live/bindings/web` and `live/testing` as package data. |
+| 19 | `runtime/tests/node.py` | Create | The runtime tests' own node guard: skipped where node is missing, a failure when `CI` is set (the runtime job cannot import the repo's `tests/isolation`). |
+| 20 | `runtime/tests/test_live_hub.py` | Create | Runs `HubContract` and `TickerContract` on the fakes, plus the core's own edge cases. |
+| 21 | `runtime/tests/test_live_stream.py` | Create | The SSE framing, the threaded `stream()` through a real hub, and `TickerContract` on `ThreadTicker`. |
+| 22 | `runtime/tests/test_live_client.py` | Create | Runs the client conformance under node on `regions.js` and `react.js`, loaded from the installed package (`importlib.resources`), so it also proves the package data ships. |
+| 23 | `.github/workflows/ci.yml` | Modify | The runtime job sets up node, so `test_live_client` runs there and is never skipped. |
+| 24 | `engine/engine/live.py` | Create | The engine's wiring of the module: its specs from the readers, its producer over `Kept`, the one hub, the measures, the Desk's listener for change notices (its `ChangeSource`) and the worker's activity interceptor that announces an activity's end. |
+| 25 | `engine/engine/readings.py` | Modify | A `Reader` declares its scope and whether it is local; each kind's fetch is declared once and takes the wire scope; a kept read names its wire key and says when it is kept and when it turns stale; `every`, `settle` and the ended-counter go. |
+| 26 | `plugins/factory/sfactory/stores.py` | Modify | `announce(kind, subject)`: a change notice to the Desk on this machine, never waiting and silent when no Desk listens; `open_db`'s connections announce on a commit that changed rows; the notice socket is a declared `Place`. |
+| 27 | `engine/engine/worker.py` | Modify | Registers the activity interceptor from `engine/engine/live.py`: every activity's end announces a change. |
+| 28 | `engine/engine/activities/feeds.py` | Modify | Announces each `(kind, subject)` the feed's events said changed, beside expiring its own reads. |
+| 29 | `engine/engine/desk/server.py` | Modify | `GET /live` streams the hub to the page through the table's stream handler; `/settled` and the page-level reading wait go; the Desk's own changes tell the hub; the Desk's settings read through each kind's declared fetch. |
+| 30 | `engine/engine/desk/pages.py` | Modify | The one script's live block is one wiring call of `regions.js`; `live_region` names the readings it draws; the page's state word (drawn when the page has a live part); the hub's measures part on the System page. |
+| 31 | `engine/engine/desk/assets.py` | Modify | Serve the runtime's `client.js` and `regions.js` inside the one script, their `export` keywords and `regions.js`'s import line dropped. |
+| 32 | `engine/engine/desk/ci_pages.py` | Modify | Its live regions name their readings instead of an interval, and read through the kind's declared fetch. |
+| 33 | `engine/engine/desk/flows_pages.py` | Modify | Same. |
+| 34 | `engine/engine/desk/inbox_pages.py` | Modify | Same. |
+| 35 | `engine/engine/desk/overview.py` | Modify | Same. |
+| 36 | `engine/engine/desk/repos.py` | Modify | Same. |
+| 37 | `engine/engine/desk/samples.py` | Modify | A sample of the state word in its five states and of an "Updated" part on `/design`. |
+| 38 | `plugins/factory/sfactory/ui/html.py` | Modify | `live(region, reads, body)` replaces `live(region, every, body)`; `live_state()` draws the state word; `updated_note()`; `as_of` says the read's time of day in a `<time>` the one script formats, not an age. |
+| 39 | `plugins/factory/sfactory/ui/fmt.py` | Modify | `clock(at)`: a time of day (HH:MM, 24-hour; the date too when it is not today) and `iso(at)`, what `ui.clock` writes. |
+| 40 | `plugins/factory/sfactory/status.py` | Modify | Three states, `connecting`, `live` and `lost`, each with a word and a shape; stale and failed reuse `degraded` and `unknown`, as `ui.as_of` does. |
+| 41 | `engine/engine/api.py` | Modify | The one table gains a `Stream` entry kind: the `live` stream at `/api/v1/live` (scope `read`), served by one handler the Desk's `/live` also calls; and the `live` read (the hub's measures). |
+| 42 | `engine/engine/cli.py` | Modify | `factory engine live` (the measures) and `factory engine watch READ` (the table's stream, with the CLI's token). |
+| 43 | `plugins/factory/sfactory/livecheck.py` | Create | `factory live check`: no page polls on its own timer or opens a stream of its own. |
+| 44 | `plugins/factory/sfactory/config.py` | Modify | Register `[live]` in `SECTIONS`, as `[os]` is, so `declared()` lists it and the faces show it. |
+| 45 | `plugins/factory/sfactory/cli.py` | Modify | Register `factory live check`. |
+| 46 | `.factory.toml` | Modify | Rules file: adds `[live]` (the Desk's page modules by name, no exemption). It grants the check its scope; no tool, permission or lens. |
+| 47 | `CLAUDE.md` | Modify | Rules file: the self-checks list gains `factory live check`. |
+| 48 | `tests/test_livecheck.py` | Create | The check's findings, its exemptions and settings over a made repo; and a run on this repo. |
+| 49 | `tests/test_stores.py` | Modify | A commit that changed rows announces its store once; one that changed none announces nothing; with no listener `announce` returns at once and says nothing. |
+| 50 | `engine/tests/test_live_desk.py` | Create | The Desk's producer, declared scopes and fetches, change notices, the stream route and the API stream, the measures. |
+| 51 | `engine/tests/test_readings.py` | Modify | Drop the `every`/`settle` cases; add the declared scope and fetch, the kept-read hook and `stale_at`. |
+| 52 | `engine/tests/test_live_reads.py` | Modify | A push-driven redraw reads only what the Desk keeps (its walk uses `data-reads`). |
+| 53 | `engine/tests/test_desk_samples.py` | Modify | The `/design` sample's five states, their words and times, and the updated note. |
+| 54 | `tests/test_page_scripts.py` | Modify | The page script test runs the assembled script under node. |
+| 55 | `docs/designs/modules.md` | Modify | Section 9 table: the `live` module; the shape of a client-side binding. |
+| 56 | `docs/designs/desk.md` | Modify | How a Desk page stays current: notices, pushes, the state word, "Updated" parts. |
+| 57 | `docs/designs/design-system.md` | Modify | The state word, the "Updated" marker and times of day as parts of the design system. |
 
 ## Technical Design
 
@@ -72,39 +82,44 @@ Pages that show data are drawn once and then go stale: the Desk reloads a region
 ### The picture
 
 ```
- write in this process ─ Readings.changed / stale ─┐
- probe at declared fresh (while viewed) ───────────┤
-                                                   v
-   Producer.produce(key) ──► Kept re-reads ──► hub.publish(key, Answer)
-                                                   │ version = hash(value minus clock fields)
+ the Desk's own change ── Readings.changed / stale ─────────────────┐
+ another process on this machine (an activity's end, a store's      │
+   commit, a feed's stale pairs) ── stores.announce ─► live.sock ───┤ Desk's listener: hub.changed(kind, subject)
+ a source that cannot tell: probe at the reader's fresh (viewed) ───┤
+                                                                     v
+   Producer.produce(key) ──► kept and fresh? publish it : read again via the kind's declared fetch ──► hub.publish
+                                                                     │ version = hash(value minus clock fields)
                                   same version ──► nothing        new version ──► latest per key, per subscription
                                                                                       │
    tab: ONE EventSource /live?read=a&read=b:scope&seen=a@v1 ◄── stream(): beat, read, read …
         │ client.js: closed while hidden · reopened with seen · silence > bound = lost
-        └─ Desk binding: push → fetch the page once → swap regions (never one under input)
-           React binding: push → state (never over a dirty field)
+        └─ regions.js (the Desk): push → fetch the page once → swap regions (never one under input)
+           react.js: push → state (never over a dirty field)
 ```
 
-- **A read is the unit, declared once.** `ReadSpec(kind, scoped, clock_fields, probe_every, send_value)`. The Desk's specs are derived from the `READERS` it already has: `kind`, `probe_every` = the reader's declared (or `engine.toml`-tuned) `fresh`, `clock_fields` = the reading's own clock (`read_at`, `tried_at`, which are not in the pushed value), `send_value=False` (the Desk redraws on the server). A page part names the reads it draws by the `Reading` objects it was given (`Reading.wire`): `live_region` derives `data-reads` from them, so no page writes code to be live.
-- **Change comes from events first.** `Readings.changed` and `Readings.stale` (called by the one place a change is made, `server.py`, and by the API's acting path) call `hub.changed(kind, scope)`; the producer re-reads the viewed keys at once. A read whose source cannot tell (`local=False` readers: GitHub, CI, health checks) and a local read whose record another process also writes (a worker's run-log writes are not heard by the Desk process today: Open Questions) is probed by one ticker per viewed key at `probe_every`, started with the first viewer and cancelled with the last. No page has an interval.
-- **One stream per tab; latest only.** A subscription holds the latest `Push` per key, never a queue. A new viewer gets the key's latest at once if its version differs from the `seen` version it sends; a key with no value yet is produced, and its end is the push that replaces `/settled`. A channel with no viewer is dropped with its ticker and its latest value (a stopped producer's value is history).
-- **Heartbeat from the liveness bound.** The hub is built with `bound`, the engine's `heartbeat_timeout_seconds`, and beats every `bound / 2` while nothing changed: with one beat lost on the way the next still lands inside the bound, so a client calls the connection lost only after `bound` of silence. The first frame is a beat carrying `bound` and `every`, so a client holds no number of its own.
-- **State is a word and a shape.** `live`: connected and every shown read is current. `asof`: connected, but a shown read is stale or failed: "As of 14:03", the read's own `as_of`. `lost`: nothing heard for `bound`, or the connection dropped: "Connection lost, showing values from 14:03". Each is a `status.py` entry with a shape (● ◷ ▲) and a word; the server draws all three hidden in the top bar and the client unhides one.
-- **It never disturbs the person.** `holds(region, active)` is true when the region holds the focus, an open popover, or a field whose value differs from its default (an unsent answer). A held region is not swapped: the client shows the "Updated · Show" note on it, announced politely (`role="status"`, `aria-live="polite"`); "Show" swaps it and clears the note. Scroll positions of the swapped region's scroll containers are restored; disclosures, folded groups and ticks keep their existing treatment.
-- **Both bindings share the client.** `client.js` is one ES module (`connect`, `stateOf`, `holds`). The Desk inlines it into its one script (`assets.py` strips the `export ` keyword; a test pins that it is the only use of it); `react.js` imports it. The Desk binding swaps server-rendered regions; the React binding keeps `values` in state.
+- **A read is the unit, declared once.** `ReadSpec(kind, scope, clock_fields, probe_every, send_value)`. The Desk's specs are derived from the `READERS` it already has: `kind`; `scope` from the reader's own declaration (`Reader.scope`: `none`, `needed` for a read per project or per run, `optional` for one read both ways, as `flows.figures` is, overall and by days); `probe_every` = the reader's declared (or `engine.toml`-tuned) `fresh` for a reader that is not `local`, none for a local one; `clock_fields` = the reading's own clock (`read_at`, `tried_at`, which are not in the pushed value); `send_value=False` (the Desk redraws on the server). How a key is read is declared once too: each kind's fetch is registered with `Readings.declare(kind, fetch)`, taking the wire scope (a string, or none), and pages read with `readings.read(kind, scope)`; the producer calls the same fetch, so a key no page has drawn since the Desk started (a tab reconnecting after a restart, a CLI `watch`) is read like any other. A kind's keys are its wire scopes: a key that was a tuple is one string its fetch parses (`project|days`), and a key that was the Desk's `settings.repos` is no scope (the fetch reads the settings as loaded now). A page part names the reads it draws by the `Reading` objects it was given (`Reading.wire`): `live_region` derives `data-reads` from them, so no page writes code to be live.
+- **Change comes from events first.** Three sources tell the hub, and none is a timer. (1) The Desk's own change: `Readings.changed` and `Readings.stale` take an `on_change=` callable that calls `hub.changed(kind, subject)` after expiring. (2) A write in another process on this machine: every write to the factory's own record is a flow's (rule 9), so it happens in a worker's activity or a step's CLI, which the Desk process does not hear. Each announces itself with `stores.announce(kind, subject)`, a datagram to the Desk's notice socket (`live.sock`, a declared `Place` in the state folder): `open_db`'s connections announce on every commit that changed rows, the worker's activity interceptor announces every activity's end, and the feed activity announces each `(kind, subject)` its events said changed (what it already passes to its own `Readings.stale`). A notice with no kind means every local kind, as `Readings.stale()` with no kind does. The Desk's listener thread (`engine/engine/live.py`, the `ChangeSource` port) calls `hub.changed`; only viewed keys are read again, `Kept` makes calls during a read into one more read after it, and the change test drops a re-read that found nothing new. (3) A read whose source cannot tell (a reader that is not `local`: GitHub, CI, health checks) is probed by one ticker per viewed key at `probe_every`, started with the first viewer and cancelled with the last. No page has an interval, and no local reader is probed.
+- **One stream per tab; latest only.** A subscription holds the latest `Push` per key, never a queue. A new viewer gets the key's latest at once if its version differs from the `seen` version it sends; a key with no value yet is produced: the producer publishes what `Kept` holds when it is fresh and reads again only when it is old, expired or announced changed, and a first read's end is the push that replaces `/settled`. A channel with no viewer is dropped with its ticker and its latest value (a stopped producer's value is history).
+- **Heartbeat from the liveness bound.** The hub is given `bound`, a callable that returns the engine's `heartbeat_timeout_seconds` as it is set now (`runner.liveness_bound`, read at each use), and beats every `bound / 2` while nothing changed: with one beat lost on the way the next still lands inside the bound, so a client calls the connection lost only after `bound` of silence. Every beat carries `bound`, `every` and the server's wall time `at`, so a client holds no number of its own and follows a retuned bound at the next beat.
+- **State is a word and a shape.** `connecting`: drawn by the server, until the first beat is heard. `live`: a beat was heard and every shown read is current. `stale`: a shown read is past its `stale_at` (its `read_at` plus the reader's `fresh` and `bound`), judged on every frame against the frame's server time, so a read whose refresh hangs turns stale without a new answer and with no timer of the client's own: "Stale · as of 14:03". `failed`: a shown read's last try failed: "Not current · as of 14:03", or "Not current" alone when it was never read. `lost`: nothing heard for `bound`, or the stream closed for good: "Connection lost, showing values from 14:03", the time of the last frame heard (every change until then was pushed); when the browser will not reconnect by itself (`readyState` closed, as after a 401), a "Reload" link follows. A transient error the browser is retrying keeps the word until `bound` of silence passes. `stale` and `failed` reuse the `degraded` and `unknown` statuses and words `ui.as_of` uses for one part; `connecting`, `live` and `lost` are new `status.py` entries with a shape (⧗ ● ▲) and a word. The frame draws the five entries, `connecting` shown, only on a page that has a live part; the client unhides one and fills the time inside the entry it shows.
+- **Times are times of day.** A part's own line (`ui.as_of`) says when it was read as a time of day ("Read from GitHub at 14:03"), not an age: an unchanged re-read pushes nothing (the read time is a clock field), so an age would go untrue with no timer to redraw it, and a time of day never does. The server writes each time as `<time datetime="…" data-clock>` with its own text as the fallback; the one script formats every `time[data-clock]` in the browser's zone (HH:MM, 24-hour; the date too when it is not today) on load and after each swap, and the top bar's time through the same function: one formatter on the page.
+- **It never disturbs the person.** `holds(region, active)` is true when the region holds the focus, an open popover, or a field whose value differs from its default (an unsent answer). A held region is not swapped: `regions.js` keeps the latest fetched version on the region and shows the "Updated · Show" note on it, the note alone announced politely (`role="status"`); "Show" swaps in the latest version, clears the note and moves focus to the region (`tabindex="-1"`). Scroll positions of the swapped region's `[data-scroll]` containers and `details` open states are restored; the Desk's folded groups and ticks (`data-band`, `data-keep`) are restored by a `keep` hook its wiring call passes.
+- **Three bindings share the client.** `client.js` is one ES module (`connect`, `stateOf`, `holds`); `connect` opens the `EventSource` itself (a test passes a stand-in `open`). `regions.js` and `react.js` import it. The Desk inlines `client.js` then `regions.js` into its one script (`assets.py` drops their `export ` keywords and `regions.js`'s one `import` line; a test pins that nothing else is changed), and its page script is one wiring call; a React product imports the files from its pinned runtime package through its bundler's path alias, never a copy.
+- **Every face (rule 12).** The stream is a `Stream` entry of `engine/api.py`'s one table: `/api/v1/live`, scope `read`, served by one handler (`api.stream(ctx, reads, seen)`) that the Desk's `/live` route (its cookie) and the API's route (a bearer token) both call; `factory engine watch READ` reads it with the CLI's token. The `live` read gives the hub's measures to the Desk, the API and `factory engine live`.
 
 ### Decisions
 
 | Decision | Choice | Rationale |
 |---|---|---|
 | Transport | one `EventSource` per tab; versions of what the tab holds in the URL (`seen=key@version`) | One-way, browser reconnect, plain HTTP; `Last-Event-ID` carries one id and a page has many keys. A version is a hash, so a restarted engine (counter reset) still compares by equality. |
-| What a push carries | key, version, error, stale, as_of, and the value only when `send_value` | The Desk redraws on the server, so it never ships data it does not use; a React page gets the value. |
-| Change test | hash of the answer's value without its `clock_fields` (dotted paths), plus error and stale | FamilyOffice's rule, kept: a clock field never makes a push. |
+| Change notices across processes | a datagram to a Unix socket in the state folder, sent without waiting; no data in it, only a kind and a subject | Every writer is a process on this machine (rule 9 puts them in activities and steps). A datagram costs a writer nothing and needs no listener; a lost one is healed by the next notice of the same kind, since a notice re-reads every viewed key it names and the version decides. Unix datagram sockets behave the same on macOS and Linux, so nothing is added to `hostos.py`. |
+| What a push carries | key, version, error, stale, as_of, stale_at, and the value only when `send_value` | The Desk redraws on the server, so it never ships data it does not use; a React page gets the value. |
+| Change test | the full SHA-256 of the answer's value without its `clock_fields` (dotted paths), plus error and stale | FamilyOffice's rule, kept: a clock field never makes a push. The whole digest: a page's `seen` list is a few dozen keys, so its length costs nothing, and a cut digest would open a missed push. |
 | Core is synchronous and thread-safe; waiting is the binding's | `Subscription.take()` returns frames and `next_beat_in()` says how long to wait; the binding waits on its own primitive | One core serves the Desk's threads now and an asyncio server later without a second core. |
 | Desk redraw | a push makes the page fetch itself once (the existing ETag fetch) and swap named regions | One render path (the page function); the swap code already exists. A regions-only endpoint is not needed for the ask (Open Questions). |
-| Probe interval | the reader's declared `fresh` (engine.toml tunes it), read at the time a viewer arrives | Existing owner; no number per page. A retune applies from the next viewing of that key. |
-| Beat every `bound / 2` | derived from the liveness bound | A lost beat still leaves the next inside the bound. |
-| Silence timer in the client | one timer of `bound` re-armed on every frame | A half-open connection sends no event; the bound is the one signal there is, and it comes from the server's own first beat. |
+| Probe interval | the reader's declared `fresh` (engine.toml tunes it), for a reader that is not local, read at the time a viewer arrives | Existing owner; no number per page. A retune applies from the next viewing of that key. |
+| Beat every `bound / 2` | derived from the liveness bound, read at each use | A lost beat still leaves the next inside the bound. |
+| Silence timer in the client | one timer of `bound` re-armed on every frame | A half-open connection sends no event; the bound is the one signal there is, and it comes from the server's beats. |
 | Transport for FamilyOffice (ASGI) | not built here | A second binding is written when a product needs it (modules.md section 4); it is the FamilyOffice task and passes the same `HubContract`. |
 
 ### Agent steps
@@ -133,6 +148,15 @@ class UnknownRead(ValueError):
     """A key naming no declared read, a scope a read does not take, or a scope it needs and has none."""
 
 
+class Scope:
+    """Whether a read's key takes a scope: declared by the read, never guessed from the keys it happens to hold."""
+
+    NONE = "none"  # one key: `kind`
+    NEEDED = "needed"  # one key per scope: `kind:scope` (a project, a run)
+    OPTIONAL = "optional"  # both: `kind` and `kind:scope` (a figure overall and by days)
+    ALL = (NONE, NEEDED, OPTIONAL)
+
+
 @dataclass(frozen=True, order=True)
 class ReadKey:
     """A read and its scope (one run, one project): `kind` or `kind:scope` on the wire."""
@@ -155,7 +179,7 @@ class ReadKey:
 class ReadSpec:
     """One kind of read, declared once.
 
-    - `scoped`: the key needs a scope (`kind:scope`); an unscoped read refuses one
+    - `scope`: a `Scope` value: whether the key takes a scope
     - `clock_fields`: dotted paths of fields stamped with a clock on every answer, left out of the change test
     - `probe_every`: seconds between probes while viewed, the reader's own declared freshness; None when the
       source tells (events) and nothing is probed
@@ -163,7 +187,7 @@ class ReadSpec:
     """
 
     kind: str
-    scoped: bool = False
+    scope: str = Scope.NONE
     clock_fields: frozenset[str] = frozenset()
     probe_every: float | None = None
     send_value: bool = True
@@ -176,7 +200,8 @@ class Answer:
     value: Any = None
     error: str = ""
     stale: bool = False
-    as_of: float | None = None  # when the source was last read, as the page says it; never part of the version
+    as_of: float | None = None  # wall time the source was last read, as the page says it; never part of the version
+    stale_at: float | None = None  # wall time the value turns stale with no new answer; never part of the version
 
 
 @dataclass(frozen=True)
@@ -187,15 +212,18 @@ class Push:
     error: str = ""
     stale: bool = False
     as_of: float | None = None
+    stale_at: float | None = None
 
 
 @dataclass(frozen=True)
 class Beat:
     """Nothing changed and the stream is alive; `bound` is how long silence may last before a client calls the
-    connection lost, `every` how often a beat comes."""
+    connection lost, `every` how often a beat comes, `at` the server's wall time (what a client compares `stale_at`
+    with, so its own clock never decides)."""
 
     bound: float
     every: float
+    at: float
 
 
 def strip(value: Any, paths: frozenset[str]) -> Any:
@@ -217,7 +245,7 @@ def version_of(answer: Answer, clock_fields: frozenset[str]) -> str:
     """The change test: equal versions mean nothing a person reads changed."""
     body = {"v": strip(answer.value, clock_fields), "e": answer.error, "s": answer.stale}
     text = json.dumps(body, sort_keys=True, separators=(",", ":"), default=str)
-    return hashlib.sha256(text.encode()).hexdigest()[:16]
+    return hashlib.sha256(text.encode()).hexdigest()  # whole: a cut digest could hide a change
 ```
 
 ```python
@@ -236,6 +264,9 @@ class Clock(Protocol):
     def now(self) -> float:
         """Seconds on a monotonic clock."""
 
+    def wall(self) -> float:
+        """Seconds since the epoch: the time `as_of` and `stale_at` are in, carried by each beat."""
+
 
 class Producer(Protocol):
     def produce(self, key: ReadKey) -> None:
@@ -246,6 +277,12 @@ class Producer(Protocol):
 class Ticker(Protocol):
     def every(self, seconds: float, fn: Callable[[], None]) -> Callable[[], None]:
         """Call `fn` every `seconds` until the returned cancel is called."""
+
+
+class ChangeSource(Protocol):
+    def listen(self, changed: Callable[[str, str | None], None]) -> Callable[[], None]:
+        """Call `changed(kind, subject)` for each change it hears (`kind` "" for every kind it covers) until the
+        returned stop is called. The Desk's is the notice socket; a product's may be its database's notifications."""
 ```
 
 ```python
@@ -263,7 +300,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 
 from ..ports import Clock, Producer, Ticker
-from .model import Answer, Beat, Push, ReadKey, ReadSpec, UnknownRead, version_of
+from .model import Answer, Beat, Push, ReadKey, ReadSpec, Scope, UnknownRead, version_of
 
 Frame = Push | Beat
 
@@ -272,11 +309,12 @@ Frame = Push | Beat
 class Measures:
     """What the hub shows about itself (the `live` read, in every face)."""
 
-    viewers: int
-    keys: int
-    producers: int  # tickers running: one per probed key
+    viewers: int  # streams open: a tab, an API client or a CLI watch each
+    keys: int  # reads watched
+    probed: int  # reads checked on a timer: one ticker per viewed key whose source cannot tell
+    changes: int  # changes announced (`changed`)
     pushes: int
-    lag_last: float | None  # seconds from a change to its push being taken by a viewer
+    lag_last: float | None  # seconds from a change to its push being taken by a viewer; None: no push yet
     lag_max: float | None
     reconnects: int  # subscriptions that came with versions already seen
 
@@ -315,13 +353,14 @@ class Subscription:
 
 class Hub:
     def __init__(self, spec_of: Callable[[str], ReadSpec], producer: Producer, ticker: Ticker, clock: Clock,
-                 bound: float) -> None:
-        """`spec_of(kind)` raises UnknownRead for a kind nobody declared; `bound` is the liveness bound."""
+                 bound: Callable[[], float]) -> None:
+        """`spec_of(kind)` raises UnknownRead for a kind nobody declared; `bound()` is the liveness bound as it is set
+        now (its owner reads it at each use, so a change from any face applies at the next beat)."""
         self._spec_of, self._producer, self._ticker, self._clock = spec_of, producer, ticker, clock
-        self.bound = bound
-        self.every = bound / 2
+        self._bound = bound
         self._lock = threading.RLock()
         self._channels: dict[ReadKey, _Channel] = {}
+        self._changes = 0
         self._pushes = 0
         self._reconnects = 0
         self._lag: tuple[float | None, float | None] = (None, None)
@@ -329,9 +368,9 @@ class Hub:
     def key(self, raw: str) -> ReadKey:
         key = ReadKey.parse(raw)
         spec = self._spec_of(key.kind)
-        if spec.scoped and not key.scope:
+        if spec.scope == Scope.NEEDED and not key.scope:
             raise UnknownRead(f"{key.kind} needs a scope ({key.kind}{':'}<scope>)")
-        if key.scope and not spec.scoped:
+        if key.scope and spec.scope == Scope.NONE:
             raise UnknownRead(f"{key.kind} takes no scope")
         return key
 
@@ -365,6 +404,7 @@ class Hub:
         """An event said `kind` changed (only `scope` when given): every viewed key of it is read again now."""
         now = self._clock.now()
         with self._lock:
+            self._changes += 1
             hit = [c.key for c in self._channels.values()
                    if c.key.kind == kind and (scope is None or c.key.scope == scope)]
             for key in hit:
@@ -380,7 +420,8 @@ class Hub:
             if channel is None:
                 return
             push = Push(str(key), version_of(answer, channel.spec.clock_fields),
-                        answer.value if channel.spec.send_value else None, answer.error, answer.stale, answer.as_of)
+                        answer.value if channel.spec.send_value else None, answer.error, answer.stale, answer.as_of,
+                        answer.stale_at)
             same = channel.latest is not None and channel.latest.version == push.version
             channel.latest = push
             woken = [] if same else list(channel.viewers)
@@ -392,15 +433,20 @@ class Hub:
     def measures(self) -> Measures:
         with self._lock:
             return Measures(len({s for c in self._channels.values() for s in c.viewers}), len(self._channels),
-                            sum(1 for c in self._channels.values() if c.cancel is not None), self._pushes,
-                            self._lag[0], self._lag[1], self._reconnects)
+                            sum(1 for c in self._channels.values() if c.cancel is not None), self._changes,
+                            self._pushes, self._lag[0], self._lag[1], self._reconnects)
+
+    def _every(self) -> tuple[float, float]:
+        bound = self._bound()
+        return bound, bound / 2
 
     def _take(self, sub: Subscription) -> list[Frame]:
         with self._lock:
             now = self._clock.now()
+            bound, every = self._every()
             frames: list[Frame] = []
-            if sub.sent is None or (not sub.pending and now - sub.sent >= self.every):
-                frames.append(Beat(self.bound, self.every))
+            if sub.sent is None or (not sub.pending and now - sub.sent >= every):
+                frames.append(Beat(bound, every, self._clock.wall()))
             for push in sub.pending.values():
                 frames.append(push)
                 self._pushes += 1
@@ -418,7 +464,7 @@ class Hub:
         with self._lock:
             if sub.sent is None or sub.pending:
                 return 0.0
-            return max(0.0, sub.sent + self.every - self._clock.now())
+            return max(0.0, sub.sent + self._every()[1] - self._clock.now())
 
     def _leave(self, sub: Subscription) -> None:
         cancels: list[Callable[[], None]] = []
@@ -487,13 +533,16 @@ import threading
 import time
 from collections.abc import Callable, Iterator, Mapping
 
-from ..core.hub import Hub
+from ..core.hub import Hub, Subscription
 from . import sse
 
 
 class SystemClock:
     def now(self) -> float:
         return time.monotonic()
+
+    def wall(self) -> float:
+        return time.time()
 
 
 class ThreadTicker:
@@ -511,8 +560,8 @@ class ThreadTicker:
 
 
 def stream(hub: Hub, keys: list[str], seen: Mapping[str, str]) -> Iterator[bytes]:
-    """The SSE bytes of one connection until the caller closes the iterator (the client went away: a write failed).
-    It waits at most until the next beat is due, which the hub derives from the liveness bound."""
+    """Subscribe now, so an unknown read raises UnknownRead here, before a route has sent any header; then the SSE
+    bytes of one connection until the caller closes the iterator (the client went away: a write failed)."""
     cond = threading.Condition()
     woke = [False]
 
@@ -521,7 +570,12 @@ def stream(hub: Hub, keys: list[str], seen: Mapping[str, str]) -> Iterator[bytes
             woke[0] = True
             cond.notify_all()
 
-    sub = hub.subscribe(keys, seen, wake)
+    sub = hub.subscribe(keys, seen, wake)  # not inside the generator: a generator's body runs at its first next()
+    return _frames(sub, cond, woke)
+
+
+def _frames(sub: Subscription, cond: threading.Condition, woke: list[bool]) -> Iterator[bytes]:
+    """It waits at most until the next beat is due, which the hub derives from the liveness bound."""
     try:
         while True:
             for item in sub.take():
@@ -537,17 +591,24 @@ def stream(hub: Hub, keys: list[str], seen: Mapping[str, str]) -> Iterator[bytes
 ```javascript
 // runtime/factory_runtime/live/bindings/web/client.js
 // The browser client of the live module: ONE stream for the page's reads, closed while the tab is hidden and
-// reopened with the versions it holds, and the page's state as a word. Both page bindings (the Desk's regions, React)
-// use it; neither opens a stream of its own.
+// reopened with the versions it holds, and the page's state. Both page bindings (regions.js, react.js) use it; neither
+// opens a stream of its own.
 
-// The page's state from what the client knows: lost, as of a read that is stale or failed, or live.
-export function stateOf({ lost, reads, heardAt }) {
-  if (lost) return { state: "lost", at: heardAt };
-  const behind = Object.values(reads).filter((r) => r.stale || r.error);
-  if (behind.length) {
-    const times = behind.map((r) => r.as_of).filter((t) => t !== null && t !== undefined);
-    return { state: "asof", at: times.length ? Math.min(...times) : null };
-  }
+// The page's state from what the client knows. `now` is the server's time from the last frame, so the browser's
+// clock never decides. connecting (no beat yet) · lost · failed (a read's last try failed) · stale (a read is past
+// its stale_at) · live.
+export function stateOf({ heard, lost, closed, reads, heardAt, now }) {
+  if (lost) return { state: "lost", at: heardAt, closed };
+  if (!heard) return { state: "connecting", at: null };
+  const all = Object.values(reads);
+  const earliest = (rs) => {
+    const times = rs.map((r) => r.as_of).filter((t) => t !== null && t !== undefined);
+    return times.length ? Math.min(...times) : null;
+  };
+  const failed = all.filter((r) => r.error);
+  if (failed.length) return { state: "failed", at: earliest(failed) };
+  const stale = all.filter((r) => r.stale || (r.stale_at !== null && r.stale_at !== undefined && now >= r.stale_at));
+  if (stale.length) return { state: "stale", at: earliest(stale) };
   return { state: "live", at: heardAt };
 }
 
@@ -560,32 +621,39 @@ export function holds(region, active) {
     (f) => f.type !== "hidden" && f.type !== "checkbox" && f.value !== f.defaultValue);
 }
 
-// Connect the page's reads. `env` carries what the page gives: open(url) -> EventSource-like, now(), timer(fn, ms) ->
-// handle, clear(handle), onPush(push), onState({state, at}). Returns {visible(bool), close()}.
+// Connect the page's reads. `env` carries what the page gives: timer(fn, ms) -> handle, clear(handle), onPush(push),
+// onState({state, at, closed}); `open(url)` only in a test (the client opens the one EventSource itself).
+// Returns {visible(bool), close()}.
 export function connect({ url, reads, env, visible = true }) {
+  const open = env.open || ((u) => new EventSource(u));
   const seen = {};
   const meta = {};
-  let source = null, silence = null, bound = null, heardAt = null, lost = false;
-  const report = () => env.onState(stateOf({ lost, reads: meta, heardAt }));
+  let source = null, silence = null, bound = null, heardAt = null, now = null;
+  let heard = false, lost = false, closed = false;
+  const report = () => env.onState(stateOf({ heard, lost, closed, reads: meta, heardAt, now }));
   const arm = () => {
     if (silence !== null) env.clear(silence);
     silence = bound === null ? null : env.timer(() => { lost = true; report(); }, bound * 1000);
   };
-  const heard = () => { heardAt = env.now(); lost = false; arm(); report(); };
+  const frame = (at) => { heard = true; heardAt = now = at; lost = false; closed = false; arm(); report(); };
   const start = () => {
     if (source !== null || !visible) return;
     const query = reads.map((r) => "read=" + encodeURIComponent(r))
       .concat(Object.entries(seen).map(([k, v]) => "seen=" + encodeURIComponent(k + "@" + v)));
-    source = env.open(url + "?" + query.join("&"));
-    source.addEventListener("beat", (e) => { bound = JSON.parse(e.data).bound; heard(); });
+    source = open(url + "?" + query.join("&"));
+    source.addEventListener("beat", (e) => { const b = JSON.parse(e.data); bound = b.bound; frame(b.at); });
     source.addEventListener("read", (e) => {
       const push = JSON.parse(e.data);
       seen[push.key] = push.version;
       meta[push.key] = push;
-      heard();
+      frame(now);  // a push carries no time of its own: the last beat's stands
       env.onPush(push);
     });
-    source.onerror = () => { lost = true; report(); };  // the browser reconnects by itself
+    source.onerror = () => {
+      // The browser retries by itself, and silence past `bound` says lost. It never retries a refused stream (a 401
+      // after the sign-in lapsed, a 422): that is lost at once, with a way out.
+      if (source && source.readyState === 2) { lost = true; closed = true; report(); }
+    };
   };
   const stop = () => {
     if (source !== null) { source.close(); source = null; }
@@ -593,221 +661,51 @@ export function connect({ url, reads, env, visible = true }) {
   };
   start();
   return {
-    visible(now) { visible = now; if (now) start(); else stop(); },
+    visible(shown) { visible = shown; if (shown) start(); else stop(); },
     close() { visible = false; stop(); },
   };
 }
 ```
 
 ```javascript
-// runtime/factory_runtime/live/bindings/web/react.js
-// The component binding: `useLive(reads)` gives a component the latest value of each read and the page's state.
-// A value that arrives while the person has an unsent edit in the part is held back and offered (`pending`).
-import { useEffect, useRef, useState } from "react";
+// runtime/factory_runtime/live/bindings/web/regions.js
+// The server-rendered binding: the page's parts marked `data-live` name their reads (`data-reads`); a push makes the
+// page fetch itself once and swap each part's new HTML in, unless the person is using it.
 import { connect, holds } from "./client.js";
 
-export function useLive(reads, { url = "/live", part = null } = {}) {
-  const [values, setValues] = useState({});
-  const [pending, setPending] = useState({});
-  const [state, setState] = useState({ state: "live", at: null });
-  const held = useRef({});
-  useEffect(() => {
-    const link = connect({
-      url, reads, visible: !document.hidden,
-      env: {
-        open: (u) => new EventSource(u),
-        now: () => Date.now() / 1000,
-        timer: (fn, ms) => setTimeout(fn, ms),
-        clear: (h) => clearTimeout(h),
-        onState: setState,
-        onPush: (push) => {
-          const busy = part && part.current && holds(part.current, document.activeElement);
-          if (busy) { held.current[push.key] = push.value; setPending({ ...held.current }); return; }
-          setValues((v) => ({ ...v, [push.key]: push.value }));
-        },
-      },
-    });
-    const onVisible = () => link.visible(!document.hidden);
-    document.addEventListener("visibilitychange", onVisible);
-    return () => { document.removeEventListener("visibilitychange", onVisible); link.close(); };
-  }, [url, reads.join("|")]);
-  const show = () => { setValues((v) => ({ ...v, ...held.current })); held.current = {}; setPending({}); };
-  return { values, state, updated: Object.keys(pending).length > 0, show };
-}
-```
-
-```python
-# engine/engine/readings.py  (changes: Reading names its wire key; Kept keeps each key's fetch and says when a read
-# is kept; `every`, `settle`, `_ends`, `_a_read_ended` and Kept's `ended` argument are deleted)
-@dataclass(frozen=True)
-class Reading(Generic[T]):
-    value: T | None = None
-    read_at: float | None = None
-    error: str = ""
-    tried_at: float = 0.0
-    reader: Reader | None = None
-    rereading: bool = False
-    wire: str = ""  # "kind" or "kind:scope": the live key a page part subscribes to (Kept.wire)
-
-class Kept(Generic[T]):
-    def __init__(self, reader: Reader, background: bool = True, heavy: AbstractContextManager[Any] | None = None,
-                 kept: Callable[[Hashable, "Reading[T]"], None] = lambda key, reading: None) -> None:
-        self.reader, self.background, self._kept = reader, background, kept
-        self.declared, self.fresh = reader, reader.fresh
-        self._heavy = heavy if reader.heavy else None
-        self._lock = threading.Lock()
-        self._settled = threading.Condition(self._lock)
-        self._reads: dict[Hashable, Reading[T]] = {}
-        self._fetches: dict[Hashable, Callable[[], T | Stamped[T]]] = {}  # each key's last fetch: what a push re-reads
-        self._key_locks: dict[Hashable, threading.Lock] = {}
-        self._refreshing: set[Hashable] = set()
-        self._expired: set[Hashable] = set()
-        self._dirty: set[Hashable] = set()
-
-    def wire(self, key: Hashable) -> str:
-        """The key as a page names it: the reader's kind, and the key's parts after a colon."""
-        parts = key if isinstance(key, tuple) else (key,)
-        scope = "|".join(str(p) for p in parts if p not in ("", None))
-        return f"{self.reader.kind}:{scope}" if scope else self.reader.kind
-
-    def again_now(self, scope: str) -> bool:
-        """Read the key whose wire scope is `scope` again from its last fetch (what the hub's producer calls); False
-        when no fetch is known (nobody asked for it yet)."""
-        with self._lock:
-            found = next(((k, f) for k, f in self._fetches.items() if self.wire(k) == f"{self.reader.kind}:{scope}"
-                          or (not scope and self.wire(k) == self.reader.kind)), None)
-        if found is None:
-            return False
-        self.refresh(*found)
-        return True
-
-    def _read(self, key: Hashable, fetch: Callable[[], T | Stamped[T]]) -> Reading[T]:
-        now = time.time()
-        with self._lock:
-            self._fetches[key] = fetch
-            have = self._reads.get(key, Reading(reader=self.reader, wire=self.wire(key)))
-        try:
-            value = fetch()
-            got: Reading[T] = (Reading(value.value, value.read_at, value.error, now, self.reader, wire=self.wire(key))
-                               if isinstance(value, Stamped)
-                               else Reading(value, time.time(), "", now, self.reader, wire=self.wire(key)))
-        except Unanswered:
-            return have
-        except Exception as e:  # noqa: BLE001 — a read that fails keeps the last good value, with why
-            got = Reading(have.value, have.read_at, _reason(e), now, self.reader, wire=self.wire(key))
-        with self._lock:
-            self._reads[key] = got
-        self._kept(key, got)  # the hub is told a read of this key is kept: a change or its end is a push
-        return got
-```
-
-```python
-# engine/engine/live.py
-"""The Desk's wiring of the live module (factory_runtime.live): its reads from the readers it has, its producer over
-the kept readings, and the one hub every tab shares (docs/designs/modules.md, the live module)."""
-
-from __future__ import annotations
-
-from collections.abc import Hashable
-from typing import Any
-
-from factory_runtime.live.bindings.threaded import SystemClock, ThreadTicker
-from factory_runtime.live.core.hub import Hub
-from factory_runtime.live.core.model import Answer, ReadKey, ReadSpec, UnknownRead
-
-from engine import api
-from engine.readings import Kept, Reading, Readings
-
-CLOCK_FIELDS = frozenset({"read_at", "tried_at"})
-
-
-class DeskProducer:
-    """Produces a viewed key by reading it again behind the page (`Kept.refresh`, one at a time per key); the end of
-    that read reaches the hub through `Readings`' kept hook, which calls `answer`."""
-
-    def __init__(self, readings: Readings) -> None:
-        self.readings = readings
-        self.hub: Hub | None = None
-
-    def produce(self, key: ReadKey) -> None:
-        kept = self.readings.of(key.kind)
-        if not kept.again_now(key.scope):
-            # nobody has asked the Desk for this key yet: there is nothing to re-read, and its first look reads it
-            return
-
-    def answer(self, kind: str, reading: Reading[Any]) -> None:
-        """A read of `kind` was kept: the hub gets it as an answer, its clock fields apart."""
-        assert self.hub is not None
-        self.hub.publish(ReadKey.parse(reading.wire),
-                         Answer(api.encode(reading.value), reading.error, reading.stale(), reading.read_at))
-
-
-def specs(readings: Readings) -> "Specs":
-    return Specs(readings)
-
-
-class Specs:
-    """`spec_of(kind)` for the hub, derived from the readers as they are tuned now: the reader's own freshness is the
-    probe interval, and nothing is a number of this module's."""
-
-    def __init__(self, readings: Readings) -> None:
-        self.readings = readings
-
-    def __call__(self, kind: str) -> ReadSpec:
-        try:
-            kept = self.readings.of(kind)
-        except KeyError:
-            raise UnknownRead(f"no read named {kind}") from None
-        return ReadSpec(kind, scoped=False, clock_fields=CLOCK_FIELDS, probe_every=kept.fresh, send_value=False)
-
-
-def build(readings: Readings, bound: float) -> tuple[Hub, DeskProducer]:
-    producer = DeskProducer(readings)
-    hub = Hub(Specs(readings), producer, ThreadTicker(), SystemClock(), bound)
-    producer.hub = hub
-    return hub, producer
-```
-
-The build agent finishes `engine/engine/live.py` on these lines: `Readings.__init__` passes `kept=` a function that calls `DeskProducer.answer`; `Readings.changed` and `Readings.stale` call `hub.changed(kind, subject)` after expiring (the hook is a `Readings(on_change=...)` argument, so `Readings` imports no hub); a reader whose keys take a scope declares `scoped=True` in `Specs` from whether its kept keys are tuples (the reader kinds already say it: `flow.runs` per project, `ci.snapshot` per project). The `Specs` above sets `scoped=False` for the unscoped kinds and the build derives it from `Kept.keys()`; a key that is not yet kept is accepted as a scope of a kind that has any scoped key. This is the only judgment left in the file and `test_live_desk` pins it.
-
-```javascript
-// engine/engine/desk/pages.py: SCRIPT — the live block, replacing "live regions" (the page timer, /settled and the
-// backoff go). `connect` and `holds` are client.js, inlined before this by assets.py.
-(() => {
+// `keep(region)` (optional) saves what the page wants kept across a swap and returns the function that restores it.
+// `onState(state)` draws the page's state. Returns the client's link, or null on a page with no live part.
+export function liveRegions({ url, keep = () => () => {}, onState, env = {} }) {
   const regions = () => [...document.querySelectorAll("[data-live]")];
-  if (!regions().length) return;
+  if (!regions().length) return null;
   const reads = [...new Set(regions().flatMap((r) => (r.dataset.reads || "").split(" ").filter(Boolean)))];
-  const words = {live: document.getElementById("live-live"), asof: document.getElementById("live-asof"), lost: document.getElementById("live-lost")};
-  const clock = (t) => new Date(t * 1000).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"});
-  const show = (s) => {
-    for (const [k, el] of Object.entries(words)) if (el) el.hidden = k !== s.state;
-    const at = document.querySelector("[data-live-at]");
-    if (at) at.textContent = s.at ? clock(s.at) : "";
-  };
   let busy = false, again = false, tag = null;
-  const swap = (region, next, shown) => {
+  const latest = new WeakMap();  // a held region's newest version: what "Show" puts in
+  const swap = (region, next) => {
     const was = new Map([...region.querySelectorAll("details > summary")].map((s) => [s.textContent, s.parentElement.open]));
-    const folded = [...region.querySelectorAll("input[data-band]")].filter((b) => !b.checked).map((b) => b.dataset.band);
-    const ticked = new Map([...region.querySelectorAll("input[data-keep]")].map((b) => [b.dataset.keep, b.checked]));
     const scrolls = [...region.querySelectorAll("[data-scroll]")].map((s) => s.scrollTop);
+    const restore = keep(region);
     region.innerHTML = next.innerHTML;
     region.dataset.reads = next.dataset.reads;
     region.querySelectorAll("details > summary").forEach((s) => {
       if (was.has(s.textContent)) s.parentElement.open = was.get(s.textContent);
     });
-    region.querySelectorAll("input[data-band]").forEach((b) => { if (folded.includes(b.dataset.band)) b.checked = false; });
-    region.querySelectorAll("input[data-keep]").forEach((b) => {
-      if (ticked.has(b.dataset.keep)) b.checked = ticked.get(b.dataset.keep);
-    });
     region.querySelectorAll("[data-scroll]").forEach((s, i) => { s.scrollTop = scrolls[i] || 0; });
+    restore();
     region.classList.remove("updated");
-    region.querySelector("[data-updated]")?.remove();
+    latest.delete(region);
   };
-  const hold = (region, next) => {  // the person is using it: say it was updated, and offer it
+  const hold = (region, next) => {  // the person is using it: keep the newest version and say it was updated
+    latest.set(region, next);
     region.classList.add("updated");
     if (region.querySelector("[data-updated]")) return;
     const note = document.getElementById("live-updated").content.firstElementChild.cloneNode(true);
-    note.querySelector("button").addEventListener("click", () => swap(region, next));
+    note.querySelector("button").addEventListener("click", () => {
+      swap(region, latest.get(region));
+      region.tabIndex = -1;
+      region.focus();
+      document.dispatchEvent(new Event("factory:updated"));
+    });
     region.prepend(note);
   };
   const redraw = async () => {  // one page fetch at a time; a push that comes meanwhile asks for one more
@@ -833,53 +731,342 @@ The build agent finishes `engine/engine/live.py` on these lines: `Readings.__ini
     } finally { busy = false; }
   };
   const link = connect({
-    url: "/live", reads, visible: !document.hidden,
-    env: {open: (u) => new EventSource(u), now: () => Date.now() / 1000, timer: (f, ms) => setTimeout(f, ms),
-          clear: (h) => clearTimeout(h), onState: show, onPush: () => { redraw(); }},
+    url, reads, visible: !document.hidden,
+    env: {timer: (f, ms) => setTimeout(f, ms), clear: (h) => clearTimeout(h), onState, onPush: () => { redraw(); },
+          ...env},
   });
   document.addEventListener("visibilitychange", () => link.visible(!document.hidden));
+  return link;
+}
+```
+
+```javascript
+// runtime/factory_runtime/live/bindings/web/react.js
+// The component binding: `useLive(reads)` gives a component the latest value of each read and the page's state.
+// A value that arrives while the person has an unsent edit in the part is held back and offered (`pending`).
+import { useEffect, useRef, useState } from "react";
+import { connect, holds } from "./client.js";
+
+export function useLive(reads, { url = "/live", part = null } = {}) {
+  const [values, setValues] = useState({});
+  const [pending, setPending] = useState({});
+  const [state, setState] = useState({ state: "connecting", at: null });
+  const held = useRef({});
+  useEffect(() => {
+    const link = connect({
+      url, reads, visible: !document.hidden,
+      env: {
+        timer: (fn, ms) => setTimeout(fn, ms),
+        clear: (h) => clearTimeout(h),
+        onState: setState,
+        onPush: (push) => {
+          const busy = part && part.current && holds(part.current, document.activeElement);
+          if (busy) { held.current[push.key] = push.value; setPending({ ...held.current }); return; }
+          setValues((v) => ({ ...v, [push.key]: push.value }));
+        },
+      },
+    });
+    const onVisible = () => link.visible(!document.hidden);
+    document.addEventListener("visibilitychange", onVisible);
+    return () => { document.removeEventListener("visibilitychange", onVisible); link.close(); };
+  }, [url, reads.join("|")]);
+  const show = () => { setValues((v) => ({ ...v, ...held.current })); held.current = {}; setPending({}); };
+  return { values, state, updated: Object.keys(pending).length > 0, show };
+}
+```
+
+```python
+# engine/engine/readings.py  (changes: a Reader declares its scope; each kind's fetch is declared once and takes the
+# wire scope; a kept read names its wire key, says when it turns stale and tells the hub it is kept; `every`, `settle`,
+# `_ends`, `_a_read_ended` and Kept's `ended` argument are deleted)
+@dataclass(frozen=True)
+class Reader:
+    ...  # kind, source, fresh, bound, local, heavy: as now
+    scope: str = Scope.NONE  # factory_runtime.live Scope: NEEDED for a read per project or per run, OPTIONAL for both
+
+@dataclass(frozen=True)
+class Reading(Generic[T]):
+    value: T | None = None
+    read_at: float | None = None
+    error: str = ""
+    tried_at: float = 0.0
+    reader: Reader | None = None
+    rereading: bool = False
+    wire: str = ""  # "kind" or "kind:scope": the live key a page part subscribes to
+
+    def stale_at(self) -> float | None:
+        """When this value turns stale with no new answer: what `stale(now)` compares, as a time."""
+        return None if self.read_at is None or self.reader is None else self.read_at + self.reader.fresh + self.reader.bound
+
+Fetch = Callable[[str | None], Any]  # a kind's one way to read a key: its wire scope (None for none) to the value
+
+class Kept(Generic[T]):
+    def __init__(self, reader: Reader, background: bool = True, heavy: AbstractContextManager[Any] | None = None,
+                 kept: Callable[[str, "Reading[T]"], None] = lambda kind, reading: None) -> None:
+        ...  # as now, less `ended`; keys are wire scopes (str | None)
+        self._fetch: Fetch | None = None  # declared once by the house that reads it (Readings.declare)
+
+    @property
+    def declared_fetch(self) -> bool:
+        return self._fetch is not None
+
+    def behind(self, scope: str | None) -> bool:
+        """Expired, announced changed, failed or older than `fresh`: what a look would read again."""
+
+    def wire(self, scope: str | None) -> str:
+        return str(ReadKey(self.reader.kind, scope or ""))
+
+    def produce(self, scope: str | None) -> None:
+        """What the hub's producer calls: a fresh kept value is told to the hub as it is; an old, expired or announced
+        one is read again behind the page. UnknownRead when the kind has no declared fetch."""
+        if self._fetch is None:
+            raise UnknownRead(f"no fetch is declared for {self.reader.kind}")
+        have = self.peek(scope)
+        if have.read_at is not None and not self.behind(scope):
+            self._kept(self.reader.kind, have)
+            return
+        self.refresh(scope, lambda: self._fetch(scope))
+
+    def _read(self, key: str | None, fetch: Callable[[], T | Stamped[T]]) -> Reading[T]:
+        ...  # as now, every Reading made with wire=self.wire(key); then:
+        self._kept(self.reader.kind, got)  # the hub is told a read of this key is kept: a change or its end is a push
+        return got
+
+class Readings:
+    def __init__(self, background: bool = True, readers: dict[str, Reader] | None = None,
+                 kept: Callable[[str, Reading[Any]], None] = lambda kind, reading: None,
+                 on_change: Callable[[str, str | None], None] = lambda kind, subject: None) -> None: ...
+
+    def declare(self, kind: str, fetch: Fetch) -> None:
+        """How `kind` is read, once: the Desk declares every kind it shows when it starts (its fetches read its
+        settings as loaded at the call), and pages, the API and the producer all read through it."""
+
+    def read(self, kind: str, scope: str | None = None) -> Reading[Any]: ...  # get() through the declared fetch
+    def ask(self, kind: str, scope: str | None = None) -> Reading[Any]: ...   # ask() through the declared fetch
+    # changed() and stale() call on_change(kind, subject) for each kind they expire
+```
+
+```python
+# engine/engine/live.py
+"""The engine's wiring of the live module (factory_runtime.live): its reads from the readers it has, its producer over
+the kept readings, the one hub every tab shares, and the change notices that tell it what other processes on this
+machine wrote (docs/designs/modules.md, the live module)."""
+
+from __future__ import annotations
+
+import socket
+import threading
+from collections.abc import Callable
+from typing import Any
+
+from temporalio import worker as temporal_worker
+
+from factory_runtime.live.core.hub import Hub
+from factory_runtime.live.core.model import Answer, ReadKey, ReadSpec, UnknownRead
+from factory_runtime.live.ports import Clock, Ticker
+
+from engine import api
+from engine.factory import stores
+from engine.readings import Reading, Readings
+
+CLOCK_FIELDS = frozenset({"read_at", "tried_at"})
+
+
+class DeskProducer:
+    """Produces a viewed key through its kind's declared fetch (`Kept.produce`): a fresh kept value at once, else a
+    read behind the page; the read's end reaches the hub through `Readings`' kept hook, which calls `answer`."""
+
+    def __init__(self, readings: Readings) -> None:
+        self.readings = readings
+        self.hub: Hub | None = None
+
+    def produce(self, key: ReadKey) -> None:
+        self.readings.of(key.kind).produce(key.scope or None)
+
+    def answer(self, kind: str, reading: Reading[Any]) -> None:
+        """A read of `kind` was kept: the hub gets it as an answer, its clock fields apart."""
+        assert self.hub is not None
+        self.hub.publish(ReadKey.parse(reading.wire),
+                         Answer(api.encode(reading.value), reading.error, reading.stale(), reading.read_at,
+                                reading.stale_at()))
+
+
+class Specs:
+    """`spec_of(kind)` for the hub, from the readers as they are declared and tuned now: the scope is the reader's
+    own; a reader that is not local is probed at its own freshness; a local one is told by notices and never probed."""
+
+    def __init__(self, readings: Readings) -> None:
+        self.readings = readings
+
+    def __call__(self, kind: str) -> ReadSpec:
+        try:
+            kept = self.readings.of(kind)
+        except KeyError:
+            raise UnknownRead(f"no read named {kind}") from None
+        if not kept.declared_fetch:
+            raise UnknownRead(f"{kind} is not read by this Desk")
+        return ReadSpec(kind, scope=kept.reader.scope, clock_fields=CLOCK_FIELDS,
+                        probe_every=None if kept.reader.local else kept.fresh, send_value=False)
+
+
+class Notices:
+    """The Desk's ChangeSource: the datagrams `stores.announce` sends to the notice socket, one thread reading them.
+    A notice with no kind is every local kind."""
+
+    def __init__(self, readings: Readings) -> None:
+        self.readings = readings
+
+    def listen(self, changed: Callable[[str, str | None], None]) -> Callable[[], None]:
+        ...  # bind stores.notice_path() (removing a stale file first), read each datagram, `stores.parse_notice`, and
+        #     call changed(kind, subject) for its kind, or for every local reader's kind when it names none;
+        #     the returned stop closes the socket and joins the thread
+
+
+class Announcing(temporal_worker.Interceptor):
+    """The worker's: every activity's end announces a change (rule 9 puts every write of the factory's record in an
+    activity or a step, so this tells the Desk of each by construction)."""
+    ...  # an ActivityInboundInterceptor whose execute_activity awaits the activity and, in `finally`,
+    #     calls stores.announce() (no kind: every local kind)
+
+
+def build(readings: Readings, bound: Callable[[], float], ticker: Ticker, clock: Clock) -> tuple[Hub, DeskProducer]:
+    """The Desk passes `ThreadTicker()` and `SystemClock()`; a test passes the fakes."""
+    producer = DeskProducer(readings)
+    hub = Hub(Specs(readings), producer, ticker, clock, bound)
+    producer.hub = hub
+    return hub, producer
+```
+
+The Desk builds its `Readings` with `kept=producer.answer` and `on_change=hub.changed` (so `Readings` imports no hub), declares every kind's fetch when it starts, starts `Notices(readings).listen(hub.changed)` and stops it on shutdown. `bound` is `runner.liveness_bound` (the setting's owner, read at each use).
+
+```python
+# plugins/factory/sfactory/stores.py  (added)
+PLACES += (Place("live.sock", "sfactory/stores.py", "the Desk's change-notice socket: made when the Desk starts"),)
+
+def notice_path() -> Path:
+    return place(state_dir(), "live.sock")
+
+def announce(kind: str = "", subject: str = "") -> None:
+    """Tell a Desk on this machine that `kind` (every local kind when empty) changed for `subject`. Never waits and
+    never fails: no Desk listening, a full queue or a refused path are all nothing (a later notice heals a lost one)."""
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as s:
+            s.setblocking(False)
+            s.sendto(f"{kind}\t{subject}".encode(), str(notice_path()))
+    except OSError:
+        pass
+
+# open_db(...) makes its connection with `factory=NoticingConnection`: a sqlite3.Connection whose commit (explicit, or at the
+# end of a `with con:` block) announces the store's readers (`announce()`) when `total_changes` moved.
+```
+
+```javascript
+// engine/engine/desk/pages.py: SCRIPT — the live block, replacing "live regions" (the page timer, /settled and the
+// backoff go). `liveRegions` is regions.js, inlined before this by assets.py. The block names no stream and sets no
+// timer.
+(() => {
+  // The Desk's one time-of-day formatter in the browser: the form of `fmt.clock` (HH:MM, 24-hour; the date too when
+  // it is not today), in the browser's zone.
+  const clockText = (at) => { /* … */ };
+  const keep = (region) => {  // the Desk's folded groups and ticks survive a swap
+    const folded = [...region.querySelectorAll("input[data-band]")].filter((b) => !b.checked).map((b) => b.dataset.band);
+    const ticked = new Map([...region.querySelectorAll("input[data-keep]")].map((b) => [b.dataset.keep, b.checked]));
+    return () => {
+      region.querySelectorAll("input[data-band]").forEach((b) => { if (folded.includes(b.dataset.band)) b.checked = false; });
+      region.querySelectorAll("input[data-keep]").forEach((b) => { if (ticked.has(b.dataset.keep)) b.checked = ticked.get(b.dataset.keep); });
+    };
+  };
+  const show = (s) => {  // unhide the one entry, and fill the time inside it
+    for (const el of document.querySelectorAll(".live-state > [data-state]")) {
+      el.hidden = el.dataset.state !== s.state;
+      if (el.hidden) continue;
+      const at = el.querySelector("time[data-live-at]");
+      if (at) { at.hidden = !s.at; if (s.at) at.textContent = clockText(s.at); }
+      const again = el.querySelector("[data-reload]");
+      if (again) again.hidden = !s.closed;
+    }
+  };
+  liveRegions({url: "/live", keep, onState: show});
+  document.addEventListener("factory:updated", () => document.querySelectorAll("time[data-clock]").forEach(
+    (t) => { t.textContent = clockText(Date.parse(t.dateTime) / 1000); }));
 })();
 ```
 
 ```python
-# plugins/factory/sfactory/ui/html.py  (replaces `live`; adds the state word and the updated note)
+# plugins/factory/sfactory/ui/html.py  (replaces `live`; adds the state word and the updated note; `as_of` says a time)
 def live(region: str, reads: Sequence[str], body: str) -> str:
     """A part of a page kept current while it is open: it names the reads it draws (`Reading.wire`), the page
     subscribes to the union of every part's reads over one stream, and a push of one of them swaps this part's new HTML
-    in place (desk.js). A part the person is using is left as it is and says it was updated. Read-only parts only."""
+    in place (regions.js). A part the person is using is left as it is and says it was updated. Read-only parts only."""
     names = " ".join(dict.fromkeys(reads))
     return f'<div class="live" id="live-{e(region)}" data-live data-reads="{e(names)}">{body}</div>'
 
 
+STATES = (("connecting", "connecting", "Connecting…"), ("live", "live", "Live"), ("stale", "degraded", "Stale"),
+          ("failed", "unknown", "Not current"), ("lost", "lost", "Connection lost"))
+
+
 def live_state() -> str:
-    """The page's state as a word and a shape, in the top bar: all three drawn, one shown by the client. Never colour
-    alone: each is a status of status.py."""
-    one = lambda key, hidden: (f'<span id="live-{key}"{" hidden" if hidden else ""}>{mark(key, status.status(key).word)}'
-                               f'{" <span data-live-at></span>" if key != "live" else ""}</span>')
+    """The page's state as a word and a shape, in the top bar of a page with a live part: all five drawn, `connecting`
+    shown until the client hears the first beat. Never colour alone: each is a status of status.py, and `stale` and
+    `failed` are the words `as_of` uses for one part."""
+    def one(state: str, key: str, word: str) -> str:
+        after = {"stale": " · as of", "failed": " · as of", "lost": ", showing values from"}.get(state)
+        time = f'{e(after)} <time data-live-at hidden></time>' if after else ""
+        reload = ' <a href="" data-reload hidden>Reload</a>' if state == "lost" else ""
+        return (f'<span data-state="{state}"{"" if state == "connecting" else " hidden"}>'
+                f'{mark(key, word)}{time}{reload}</span>')
     return ('<span class="live-state" role="status" aria-live="polite">'
-            + one("live", False) + one("asof", True) + one("lost", True) + "</span>")
+            + "".join(one(*s) for s in STATES) + "</span>")
 
 
 def updated_note() -> str:
-    """The note a held part shows: it was updated, and a way to show it (a template the client copies)."""
+    """The note a held part shows: it was updated, and a way to show it (a template the client copies). The note alone
+    is announced; the button is the design system's quiet button (its tap target at phone width)."""
     return ('<template id="live-updated"><p class="note updated-note" data-updated role="status">Updated '
-            '<button type="button" class="link">Show</button></p></template>')
+            '<button type="button" class="quiet">Show</button></p></template>')
+
+
+def clock(at: float) -> str:
+    """A time of day the one script formats in the browser's zone (`clockText`); the server's own text is the
+    fallback. What `as_of` and every live time use: one formatter on the page."""
+    return f'<time datetime="{e(fmt.iso(at))}" data-clock>{e(fmt.clock(at))}</time>'
+
+# as_of(read_at, source, error, stale): "Read from GitHub at <clock>", "Stale · read from GitHub at <clock>",
+# "Not current · read from GitHub at <clock>; the last try failed: …": a time of day, never an age.
 ```
 
 ```python
 # plugins/factory/sfactory/status.py  (three entries added to STATUSES, after "reading")
+    Status("connecting", "Connecting…", "⧗", NEUTRAL, _HOURGLASS),  # the page has not yet heard its stream
     Status("live", "Live", "●", INFO, _DOT),  # the page hears every change as it is made
-    Status("asof", "As of", "◷", NEUTRAL, _CLOCK),  # a read the page shows is stale or failed: its time is said
     Status("lost", "Connection lost", "▲", ATTENTION, _TRIANGLE),  # nothing heard for the liveness bound: last values
 ```
 
 ```python
-# engine/engine/desk/server.py  (inside Desk.handle, replacing the `/settled` branch; the Handler streams a Stream)
-        if parts.path == "/live":  # one stream per tab (and the API's): a person's own token or cookie, as any read
+# engine/engine/api.py  (the table gains a stream kind; one handler serves the Desk's and the API's routes)
+@dataclass(frozen=True)
+class Stream:
+    """An open stream of the one table: its path under /api/v1, the scope a token needs, and the handler that
+    subscribes (raising UnknownRead before any byte is sent) and returns the stream's bytes."""
+    name: str
+    path: str
+    scope: str
+    open: Callable[[Ctx, list[str], dict[str, str]], Iterator[bytes]]
+
+# `Ctx` gains `hub`: the Desk's one hub, which both routes hand the handler.
+STREAMS = (Stream("live", "/api/v1/live", "read",
+                  lambda ctx, reads, seen: threaded.stream(ctx.hub, reads, seen)),)
+```
+
+```python
+# engine/engine/desk/server.py  (inside Desk.handle, replacing the `/settled` branch; the API route at /api/v1/live,
+# after the bearer token is checked, calls the same `open`)
+        if parts.path == "/live":  # one stream per tab: the person's cookie, as any page
             query = parse_qs(parts.query, keep_blank_values=True)
             try:
-                chunks = threaded.stream(self.hub, query.get("read", []), sse.parse_seen(query.get("seen", [])))
-            except UnknownRead as e:
+                chunks = api.STREAMS[0].open(ctx, query.get("read", []), sse.parse_seen(query.get("seen", [])))
+            except UnknownRead as e:  # raised by the subscribe, before any header is sent
                 return refused(422, f"Solo Desk: {e}\n")
             return Response(200, b"", "text/event-stream", {"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
                             stream=chunks)
@@ -1000,59 +1187,68 @@ def check(root: Path, settings: LiveSettings) -> int:
     return 1 if found else 0
 ```
 
-`engine/engine/desk/pages.py` is page code that holds the Desk's one script, and the Desk's script is where `EventSource` now lives (through `connect`). The `[live]` table therefore lists the Desk's page modules in `pages` and puts `engine/engine/desk/pages.py` under `[live.exempt]` with the reason "the one script holds the Desk's single `EventSource`, through the module's client"; `engine/engine/desk/server.py` and `engine/engine/live.py` are not page code and are not in `pages`.
+This repo's `[live]` lists the Desk's page modules by name (`engine/engine/desk/pages.py`, `ci_pages.py`, `flows_pages.py`, `inbox_pages.py`, `overview.py`, `repos.py`, `samples.py` and `plugins/factory/sfactory/ui/html.py`), with no exemption: the Desk's one script names no `EventSource` (the module's client opens it) and sets no self-timed poll. `engine/engine/desk/server.py`, `engine/engine/live.py` and `engine/engine/api.py` serve the stream and are not page code, so they are not listed. `[live]` is a project setting like `[os]`: `config.SECTIONS` registers its keys (`livecheck.KEYS`), so `config.declared()` lists them, the project settings read shows them, and `engine/tests/test_every_face.py` holds them to its faces unchanged.
 
 ## Principles
 
-- principles.reuse: Weighed and reused: FamilyOffice's hub (its rules are the contract; its enum-of-topics, per-topic interval and asyncio core are not taken), the Desk's `Readings`/`Kept` (the producer, the dirty re-read and `Readings.changed/stale` are the change source; `/settled` and `every()` are deleted, since a kept read's end is now the push), `ui.live` and the one script's swap, `status.py` for the three states, the `[os]` check's shape for `[live]`, the API table for the read and stream. New only where none fits: a hub (nothing keeps viewers per key), a client (nothing opens one stream per tab).
+- principles.reuse: Weighed and reused: FamilyOffice's hub (its rules are the contract; its enum-of-topics, per-topic interval and asyncio core are not taken), the Desk's `Readings`/`Kept` (the producer, the dirty re-read and `Readings.changed/stale` are the Desk's own change source; `/settled` and `every()` are deleted, since a kept read's end is now the push), `stores.open_db` (the one opener of the factory's record, so its commits announce themselves), the worker's interceptor chain (an activity's end), the feed's stale pairs, `ui.live` and the one script's swap, `status.py` for the states (`degraded` and `unknown` as `ui.as_of` uses them), the `[os]` check's shape for `[live]`, the API table for the read and the stream. New only where none fits: a hub (nothing keeps viewers per key), a client (nothing opens one stream per tab), a notice socket (nothing tells the Desk process of another process's write).
 - principles.a-flow: A change is made through the existing actions and flows (rule 9); the hub only announces what already changed. No process is hard-coded: which page shows which read is the page's declaration.
 - principles.generic: The module names no project, page or domain: reads are keys, specs are data, bindings are per framework. The Desk is one house using it; the React hook and the project check serve any house; FamilyOffice is named only here as an example, never in code.
-- principles.root-cause: The root cause of stale pages is that no mechanism connects a write to a drawn page, so each page invented a timer. The fix is the connection (one hub, versions, one stream) and the project check that refuses a new page's own timer or stream, so the next page is live by construction.
-- principles.simple: Each part has a stated case: hub (one producer per key), versions (no push without a change), beats (true "as of"), client (hidden close, resume), holds (never disturb), state word, check. No regions-only endpoint, no second transport, no new setting.
+- principles.root-cause: The root cause of stale pages is that no mechanism connects a write to a drawn page, so each page invented a timer. Two links were missing: from a write in another process to the Desk, and from the Desk to a drawn page. The fix is both connections (notices from every writer by construction: the store opener and the activity interceptor; one hub, versions, one stream) and the project check, which scans every Desk page module with no exemption and refuses a new page's own timer or stream, so the next page is live by construction.
+- principles.simple: Each part has a stated case: notices (a write in another process), hub (one producer per key), versions (no push without a change), beats (true "as of"), client (hidden close, resume), holds (never disturb), state word, check. Notices are coarse on purpose (a kind and a subject, often only "something local changed"): the version drops a re-read that found nothing, so no writer has to know which page reads it. No regions-only endpoint, no second transport, no new engine setting.
 - principles.prior-art: FamilyOffice's hub, Phoenix LiveView / HTMX SSE, Postgres `LISTEN/NOTIFY` and Firestore listeners, and `EventSource` itself were read: what is taken and left is in the table in Technical Design.
-- principles.scales: A new read is one `READERS` entry (data) and a part naming it; a hundred scopes are a hundred channels, each with one producer, cost only while viewed. Viewers cost a subscription and a thread each; the latest-per-key hold bounds memory.
-- principles.a-setting: No new setting. Freshness is the existing `[readings."<kind>"] fresh_seconds`, the bound is the existing `heartbeat_timeout_seconds`, the beat is derived from it; nothing tunable is left.
-- principles.one-owner: Versions and change tests: the core's `version_of`. The wire names: `events.py`. A read's freshness: `READERS`. The page's state words: `status.py`. Where pages may not poll: `[live]`. The client: `client.js`, inlined by the Desk and imported by React, never copied.
+- principles.scales: A new read is one `READERS` entry (data), its declared fetch and a part naming it; a hundred scopes are a hundred channels, each with one producer, cost only while viewed. Viewers cost a subscription and a thread each; the latest-per-key hold bounds memory. A burst of notices costs at most one read in flight and one after it per viewed key (`Kept` coalesces), whatever the number of writes.
+- principles.a-setting: One new project setting, `[live]` (`pages`, `exempt`) in `.factory.toml`: which files are page code is a fact of each project, so it cannot be derived; it is registered in `config.SECTIONS` like `[os]`, shown by the faces that show the project's settings and held by `engine/tests/test_every_face.py`. No new engine setting: freshness is the existing `[readings."<kind>"] fresh_seconds`, the bound is the existing `heartbeat_timeout_seconds` read at each use, the beat is derived from it.
+- principles.one-owner: Versions and change tests: the core's `version_of`. The wire names: `events.py`. A read's freshness, scope and locality: its `Reader` in `READERS`; how it is read: its one declared fetch. The liveness bound: `runner.liveness_bound`, read at each use. The notice: `stores.announce`. The page's state words: `status.py`. A time of day on a page: `fmt.clock` on the server, `clockText` in the browser, the same form. Where pages may not poll: `[live]`. The client: `client.js`, inlined by the Desk and imported by React from the pinned package, never copied.
 - principles.one-pattern: The state word, its shapes and the "Updated" note are added to the design system (`design-system.md`) with a sample on `/design`; no page draws its own.
 - principles.decision-first: The state word sits in the top bar of every page, first thing read, before the page's data; a held part says "Updated" where the person is looking.
-- principles.no-magic-values: No poll or interval is chosen here. Change: an event first (`Readings.changed`, `stale`), else the reader's declared freshness while viewed. The beat is `bound / 2` (derived, and why: one lost beat still lands inside the bound). Lost: `bound` of silence, the server's own number carried by its first beat; written reason for the one timer: a half-open connection sends no event. Tests drive a `FakeClock` and `FakeTicker`; none sleeps.
+- principles.no-magic-values: No poll or interval is chosen here. Change: an event first (the Desk's own `Readings.changed` and `stale`; another process's write through its notice: a store's commit, an activity's end, a feed's stale pairs), and only a source that cannot tell (a reader that is not local) is probed, at its declared freshness while viewed. The beat is `bound / 2` (derived, and why: one lost beat still lands inside the bound). Lost: `bound` of silence, the server's own number carried by every beat; written reason for the one timer: a half-open connection sends no event. Stale: `read_at + fresh + bound`, the reader's own numbers, judged on each frame. The digest is whole. Tests drive a `FakeClock` and `FakeTicker`; none sleeps.
 - principles.code-over-agent: No agent step; the module, the check and the wiring are code. The check is run by `factory live check` and a test, not by an agent's reading.
 
 ## Constraints & Verification
 
-- Names: package `factory_runtime.live` (`core/`, `ports.py`, `events.py`, `bindings/`, `testing/`), the Desk's wiring `engine/engine/live.py`, the check `sfactory/livecheck.py`, the CLI `factory live check`, `factory engine live`, `factory engine watch`.
-- The core (`live/core`, `ports.py`, `events.py`) imports only the standard library and itself and reads no environment (the module contract); the bindings import the core, never the reverse; `engine/engine/readings.py` imports no hub (it takes `kept=` and `on_change=` callables).
-- Errors: an unknown read or a scope mismatch is `UnknownRead`, and `/live` answers 422 with its words before streaming. A producer failure is an `Answer(error=...)` pushed as data, never a dropped stream. A write to a closed stream ends the connection and the generator's `finally` leaves the hub. `Hub.publish` for a key nobody views is dropped. `hub.changed` for a kind nobody views does nothing.
-- A push carries no data a person may not read: `/live` is served only after the Desk's own auth (cookie or token), as every route; the API's stream takes the bearer token the API takes.
-- Delete, do not keep: `every()`, `Readings.settle`, `Readings._ends`, `/settled`, `data-every`, `Reader`'s "asks again" wording; no alias of `ui.live(region, every, body)`.
-- A part is `live` only if read-only (as before). No new `setInterval`/`EventSource` outside the client, the Desk's one script (exempt, with why) and the tests' stand-ins.
+- Names: package `factory_runtime.live` (`core/`, `ports.py`, `events.py`, `bindings/`, `testing/`), the engine's wiring `engine/engine/live.py`, the notice `sfactory.stores.announce` and its socket `live.sock` (a declared `Place`), the check `sfactory/livecheck.py`, the CLI `factory live check`, `factory engine live`, `factory engine watch`, the API stream `/api/v1/live`.
+- The core (`live/core`, `ports.py`, `events.py`) imports only the standard library and itself and reads no environment (the module contract); the bindings import the core, never the reverse; `engine/engine/readings.py` imports no hub (it takes `kept=` and `on_change=` callables) and only `Scope` and `ReadKey` from the module's model.
+- Errors: an unknown read, a kind with no declared fetch or a scope mismatch is `UnknownRead`, raised by `stream()` itself, so `/live` and `/api/v1/live` answer 422 with its words before any header of the stream is sent. A producer failure is an `Answer(error=...)` pushed as data, never a dropped stream. A write to a closed stream ends the connection and the stream's `finally` leaves the hub. `Hub.publish` for a key nobody views is dropped. `hub.changed` for a kind nobody views does nothing.
+- Notices: `stores.announce` never waits and never raises (no Desk listening, a full queue or a path the OS refuses are each nothing), so a writer is never slowed or failed by the Desk; it is silent when healthy. The Desk's listener removes a stale socket file before it binds and closes it on shutdown. A notice carries a kind and a subject, never data a person reads.
+- A push carries no data a person may not read: the Desk's `/live` is served after the Desk's own cookie check, as every page; `/api/v1/live` after the bearer token, with scope `read`, as every read of the table.
+- Delete, do not keep: `every()`, `Readings.settle`, `Readings._ends`, `Kept`'s captured fetches by key, `/settled`, `data-every`, `Reader`'s "asks again" wording, `ui.as_of`'s ages; no alias of `ui.live(region, every, body)`.
+- A part is `live` only if read-only (as before). No `setInterval` or self-timed `fetch`, and no `EventSource` outside the module's `client.js` and the tests' stand-ins; `[live]` has no exemption in this repo.
 - Not done: no change to a flow, block or skill; no FamilyOffice file changes; no ASGI binding; nothing sleeps in a test.
 
 ## Testing Approach
 
 | # | Test | File | Kind or tier | Description |
 |---|---|---|---|---|
-| 1 | `HubContract` on fakes: one producer and one ticker per key for any viewers, stopped with the last | `runtime/tests/test_live_hub.py` | unit | Two subscriptions to one key start one ticker and one first produce; closing both cancels the ticker and drops the channel. |
-| 2 | No push without a change | same | unit | An answer whose only difference is a clock field is kept for new viewers and pushed to none; a changed value, error or stale flag is pushed. |
+| 1 | `HubContract`: one producer and one ticker per key for any viewers, stopped with the last | `runtime/tests/test_live_hub.py` | unit | Two subscriptions to one key start one ticker and one first produce; closing both cancels the ticker and drops the channel. A spec with `probe_every=None` starts no ticker. |
+| 2 | No push without a change | same | unit | An answer whose only difference is a clock field, `as_of` or `stale_at` is kept for new viewers and pushed to none; a changed value, error or stale flag is pushed; the version is the whole 64-character digest. |
 | 3 | Latest wins | same | unit | Three answers before a take leave one pending push per key: the last. |
-| 4 | Heartbeat from the bound | same | unit | The first take is a beat carrying `bound` and `bound/2`; none is due before `every` on the fake clock, one is due at it. |
-| 5 | Resume by versions | same | unit | A subscription whose `seen` equals the latest version is owed nothing; a different one is owed that push. |
-| 6 | Unknown and scope errors | same | unit | An undeclared kind, a scope on an unscoped read and a missing scope raise `UnknownRead` before anything starts. |
-| 7 | Measures and lag | same | unit | Viewers, keys, producers, pushes, reconnects and lag (change announced → taken) on the fake clock. |
-| 8 | The core imports no framework | `runtime/tests/test_module_contract.py` (existing check, now covering `live/`) | unit | Run unchanged: `live/core`, `ports.py`, `events.py` stay clean. |
-| 9 | SSE framing and `seen` parsing | `runtime/tests/test_live_stream.py` | unit | `frame` for a push and a beat; `parse_seen` keeps keys containing `:` and ignores an entry with no version. |
-| 10 | `stream()` through a real hub | same | integration | A thread-driven hub and a fake producer: a publish yields a frame, a close ends the generator and removes the viewer. |
-| 11 | Client conformance (Desk binding adapter and React hook) | `runtime/tests/test_live_client.py` | integration | Under node with fake `EventSource`, timers and visibility: one stream per page; closed while hidden and reopened with `seen`; `lost` after `bound` of silence and on error; `asof` for a stale read; `holds` true for focus, open popover and an edited field, false otherwise; the React hook holds a push while the part is held. |
-| 12 | The Desk's producer | `engine/tests/test_live_desk.py` | integration | A kept read changed by `Readings.changed` re-reads from its stored fetch and the hub pushes once; an unchanged re-read pushes nothing; a probed kind's ticker uses the reader's tuned `fresh`. |
-| 13 | `/live` route | same | integration | Served after auth; a bad read is 422; a first read's end arrives as a push (the `/settled` replacement); the client leaving frees its viewer. |
-| 14 | Measures in every face | same | integration | The `live` read returns the hub's measures; `factory engine live` and the Desk's part show them. |
-| 15 | A push-driven redraw reads only what is kept | `engine/tests/test_live_reads.py` | integration | The existing walk, over `data-reads` pages. |
-| 16 | Readings after the change | `engine/tests/test_readings.py` | unit | `every`/`settle` cases gone; `Kept` hook called per kept read; `again_now` re-reads from the stored fetch. |
-| 17 | The page script | `tests/test_page_scripts.py` | integration | Node runs the new live block over the stand-in document: a push redraws once, a held region gets the note, no timer is set. |
-| 18 | The check | `tests/test_livecheck.py` | unit | A timer and a stream in a page file are found; an exempt file and a non-page file are not; settings errors; the repo itself is clean. |
-| 19 | Samples | `engine/tests/test_desk_samples.py` (existing) | integration | The `/design` sample draws the three states and the updated note. |
+| 4 | Heartbeat from the bound, read at each use | same | unit | The first take is a beat carrying `bound`, `bound/2` and the fake clock's wall time; none is due before `every` on the fake clock, one is due at it; after the fake bound changes between two takes, the next beat carries the new bound and comes at its `every`. |
+| 5 | Resume by versions | same | unit | A subscription whose `seen` equals the latest version is owed nothing; a different one is owed that push; a fresh hub (an engine restart) given an old `seen` version pushes the current value once, and nothing when the version is equal. |
+| 6 | Scopes and unknown reads | same | unit | An undeclared kind, a scope on a `none` read and no scope on a `needed` read raise `UnknownRead` before anything starts; an `optional` read accepts `kind` and `kind:scope` as two keys. |
+| 7 | Measures and lag | same | unit | Viewers, keys, probed, changes, pushes, reconnects and lag (change announced → taken) on the fake clock; lag is None before any push. |
+| 8 | Nobody viewing | same | unit | `publish` to an unviewed key and `changed` on an unviewed kind leave `measures()` as they were (but `changes`) and owe no subscription anything. |
+| 9 | `TickerContract` on `FakeTicker` | same | unit | `fn` is called at each interval the test advances and never after its cancel. |
+| 10 | The core imports no framework | `runtime/tests/test_module_contract.py` (existing check, now covering `live/`) | unit | Run unchanged: `live/core`, `ports.py`, `events.py` stay clean. |
+| 11 | SSE framing and `seen` parsing | `runtime/tests/test_live_stream.py` | unit | `frame` for a push and a beat; `parse_seen` keeps keys containing `:` and ignores an entry with no version. |
+| 12 | `stream()` through a real hub | same | integration | A fake producer and fake ticker: an unknown read raises `UnknownRead` from `stream()` itself, before the first `next()`; a publish yields a frame; closing the iterator ends it and `measures().viewers` is 0. |
+| 13 | `TickerContract` on `ThreadTicker` | same | integration | `fn` sets a `threading.Event` the test waits on (with the test's own bound as its limit), twice; after the cancel the test joins the ticker's thread and sees no further call. No sleep. |
+| 14 | Client conformance | `runtime/tests/test_live_client.py` | integration | Node runs `client_conformance.js` on `regions.js` (over a stand-in document) and on `react.js` (with `react_stub.js` mapped in as `react`), all loaded from the installed package through `importlib.resources`, under `runtime/tests/node.py`'s guard (skipped without node, a failure in CI), with fake `EventSource`, timers and visibility: one stream per page; `connecting` until the first beat; closed while hidden and reopened with `seen`; a transient error keeps the word until `bound` of silence, then `lost`; a closed stream (`readyState` 2) is `lost` at once with `closed`; `stale` once a beat's `at` passes a read's `stale_at` with no new push; `failed` for a read with `error`; `at` worked out from the inputs (two behind reads with `as_of` 100 and 160 give 100; `lost` gives the last frame's time; a failed read never read gives null); `holds` true for focus, open popover and an edited field, false otherwise; a held region gets one note, two pushes while held then "Show" puts in the second, and focus moves to the region; the React hook holds a push while the part is held. |
+| 15 | The Desk's producer | `engine/tests/test_live_desk.py` | integration | Built with `FakeTicker` and `FakeClock`: a key changed by `Readings.changed` is read again through the kind's declared fetch and the hub pushes once; an unchanged re-read pushes nothing; subscribing to a fresh kept key publishes it with the fetch not called; a probed kind's `FakeTicker` interval is the reader's tuned `fresh`, and a local kind has no ticker; a fetch that raises gives one push whose `error` is the reason, keeps the last good value, and the subscription stays open. |
+| 16 | Declared scopes and fetches | same | integration | Every reader declares a scope from `Scope.ALL`; a `needed` kind with no kept key yet (a fresh Desk) accepts `kind:scope` and produces it; `flows.figures` is accepted with and without a scope; every read a live region names has a declared fetch; a kind with none is refused with 422. |
+| 17 | Notices reach the hub | same | integration | Over a socket in a temporary state folder: `stores.announce("flow.runs", "p")` makes the listener call `hub.changed("flow.runs", "p")`; a notice with no kind calls it for every local kind; the worker's interceptor announces once when an activity ends, raising or not; the feed activity announces each stale pair. The test waits on the fake hub's event, never a sleep. |
+| 18 | A store's commit announces | `tests/test_stores.py` | integration | A test binds the notice socket in a temporary state folder: a commit through `open_db` that changed rows sends one notice (explicit `commit()` and `with con:` alike); one that changed none sends none; with no socket bound, `announce` returns at once and prints nothing. |
+| 19 | `/live` route | `engine/tests/test_live_desk.py` | integration | Over `Served`, with the hub's fakes: the Desk's cookie is accepted; an unknown read answers 422 with no stream; a first read's end arrives as a push (the `/settled` replacement); closing the stream iterator brings `measures().viewers` to 0. |
+| 20 | The API stream and `watch` | same | integration | Over `Served`: `/api/v1/live` with a `read` bearer token gets the first beat; with no token it is refused (401); an unknown read is 422; `factory engine watch <kind>` with the CLI's token prints the first beat and then a push after `Readings.changed`. |
+| 21 | Measures in every face | same | integration | The `live` read returns the hub's measures; `factory engine live` and the System page's part show them with their units; with no push yet the part says "no push yet", never 0. |
+| 22 | A push-driven redraw reads only what is kept | `engine/tests/test_live_reads.py` | integration | The existing walk, over `data-reads` pages. |
+| 23 | Readings after the change | `engine/tests/test_readings.py` | unit | `every`/`settle` cases gone; `read` and `ask` go through the declared fetch, and a kind with none raises; the kept hook is called per kept read with its wire key; `stale_at` is `read_at + fresh + bound`; `changed` and `stale` call `on_change` per expired kind. |
+| 24 | The page script | `tests/test_page_scripts.py` | integration | Node, with `TZ=UTC`, runs the assembled script (`assets.py`'s output) over the stand-in document; the test delivers a beat and a push: a push redraws once; a held region gets the note; the only `EventSource` is the one in `client.js`'s `connect`; no `setInterval` and no timer whose callback calls `fetch`; exactly one pending timer, of `bound * 1000` from the beat; the inlined script holds no `export ` and no `import ` line and is otherwise `client.js` and `regions.js` as shipped; the top bar reads "Stale · as of 14:03" for a stale read at 14:03 UTC, and `clockText` gives `fmt.clock`'s text for the same instant. |
+| 25 | The check | `tests/test_livecheck.py` | unit | Over a `repo_fixture.make_repo` tree with the file list given: a timer and a stream in a page file are found; an exempt file and a non-page file are not; each settings error. |
+| 26 | The check on this repo | same | integration | `factory live check` on this checkout is clean, with no exemption in `[live]`. |
+| 27 | Samples | `engine/tests/test_desk_samples.py` | integration | The `/design` sample draws the five states with their words and times and the updated note. |
 
-Reuse: `FakeClock`/`FakeTicker`/`FakeProducer` (new, in the module's test kit), `tests/isolation.need_node`, the Desk's `Isolated`/`Served` fixtures and `desk_branches()` from `test_desk_samples`, `repo_fixture.make_repo`.
+Reuse: `FakeClock`/`FakeTicker`/`FakeProducer` (new, in the module's test kit), `runtime/tests/node.py` (new, the runtime's own guard) and `tests/isolation.need_node`, the Desk's `Isolated`/`Served` fixtures and `desk_branches()` from `test_desk_samples`, `repo_fixture.make_repo`.
 
 ## Looks
 
@@ -1068,44 +1264,68 @@ id = "overview"
 page = "/"
 widths = [390, 1280]
 schemes = ["light", "dark"]
+
+[[look]]
+id = "measures"
+page = "/engine"
+widths = [390, 1280]
+schemes = ["light", "dark"]
 ```
+
+### The hub's measures part (System page, beside the readings table)
+
+A finding first, then the figures: "3 streams watch 7 reads; the last push came 0.4 s after its change." With no push yet: "3 streams watch 7 reads; no push yet." Then a short table, one row each, every number with its unit:
+
+| Label | Value | Precision |
+|---|---|---|
+| Streams open | `viewers` (tabs, API clients, CLI watches) | whole |
+| Reads watched | `keys` | whole |
+| Reads checked on a timer | `probed` | whole |
+| Changes heard | `changes` | whole |
+| Pushes | `pushes` | whole |
+| From change to page, last / worst | `lag_last`, `lag_max` | seconds to 0.1 s; "no push yet" when None, never 0 or blank |
+| Reconnects | `reconnects` | whole |
 
 ## Implementation Checklist
 
 1. Create `runtime/factory_runtime/live/core/model.py`, `runtime/factory_runtime/live/core/__init__.py` and `runtime/factory_runtime/live/ports.py` as in Code Examples.
 2. Create `runtime/factory_runtime/live/core/hub.py`, `runtime/factory_runtime/live/events.py` and `runtime/factory_runtime/live/__init__.py`.
-3. Create `runtime/factory_runtime/live/testing/fakes.py`, `runtime/factory_runtime/live/testing/__init__.py` and `runtime/factory_runtime/live/testing/conformance.py` (`HubContract`, the cases of Testing rows 1 to 7).
-4. Create `runtime/tests/test_live_hub.py` running `HubContract` on the fakes and see it pass.
-5. Create `runtime/factory_runtime/live/bindings/__init__.py`, `runtime/factory_runtime/live/bindings/sse.py` and `runtime/factory_runtime/live/bindings/threaded.py`, and `runtime/tests/test_live_stream.py`.
-6. Create `runtime/factory_runtime/live/bindings/web/client.js`, `runtime/factory_runtime/live/bindings/web/react.js` and `runtime/factory_runtime/live/testing/client_conformance.js`; modify `runtime/pyproject.toml` to ship the `.js` files; create `runtime/tests/test_live_client.py`.
-7. Modify `engine/engine/readings.py`: `Reading.wire`, `Kept.wire`, the stored fetches, `again_now`, the `kept=` hook and an `on_change=` argument that `Readings.changed` and `Readings.stale` call; delete `every`, `settle` and the ended-counter.
-8. Create `engine/engine/live.py` (producer, specs, `build`) and modify `engine/engine/desk/server.py`: build the hub from `heartbeat_timeout_seconds`, serve `GET /live`, add `Response.stream`, the Handler's stream write and the announcing of changes to the hub; delete `/settled`.
-9. Modify `plugins/factory/sfactory/status.py` (the three states) and `plugins/factory/sfactory/ui/html.py` (`live`, `live_state`, `updated_note`).
-10. Modify `engine/engine/desk/assets.py` to inline `runtime/factory_runtime/live/bindings/web/client.js` ahead of the pages' script, and `engine/engine/desk/pages.py`: the new live block, `live_region` over readings, the state word and the `<template>` in the frame, the hub's measures part beside the readings table.
-11. Modify `engine/engine/desk/ci_pages.py`, `engine/engine/desk/flows_pages.py`, `engine/engine/desk/inbox_pages.py`, `engine/engine/desk/overview.py` and `engine/engine/desk/repos.py` so each live region names the readings it draws.
-12. Modify `engine/engine/desk/samples.py` with the state sample and the updated-note sample.
-13. Modify `engine/engine/api.py` (the `live` read and the stream declared in the table) and `engine/engine/cli.py` (`factory engine live`, `factory engine watch READ`, authenticating the way the CLI's other desk calls do).
-14. Create `plugins/factory/sfactory/livecheck.py`; modify `plugins/factory/sfactory/config.py` and `plugins/factory/sfactory/cli.py`; modify `.factory.toml` (`[live]`) and `CLAUDE.md` (the self-check line); create `tests/test_livecheck.py`.
-15. Create `engine/tests/test_live_desk.py`; modify `engine/tests/test_readings.py`, `engine/tests/test_live_reads.py` and `tests/test_page_scripts.py`.
-16. Modify `docs/designs/modules.md`, `docs/designs/desk.md` and `docs/designs/design-system.md` to say what is true now.
-17. Run the tests named in Testing Approach and fix what they report.
+3. Create `runtime/factory_runtime/live/testing/fakes.py`, `runtime/factory_runtime/live/testing/__init__.py` and `runtime/factory_runtime/live/testing/conformance.py` (`HubContract` and `TickerContract`, the cases of Testing rows 1 to 9).
+4. Create `runtime/tests/test_live_hub.py` running both contracts on the fakes and see it pass.
+5. Create `runtime/factory_runtime/live/bindings/__init__.py`, `runtime/factory_runtime/live/bindings/sse.py` and `runtime/factory_runtime/live/bindings/threaded.py` (`stream()` subscribing before it returns), and `runtime/tests/test_live_stream.py` (rows 11 to 13).
+6. Create `runtime/factory_runtime/live/bindings/web/client.js`, `runtime/factory_runtime/live/bindings/web/regions.js`, `runtime/factory_runtime/live/bindings/web/react.js`, `runtime/factory_runtime/live/testing/client_conformance.js` and `runtime/factory_runtime/live/testing/react_stub.js`; modify `runtime/pyproject.toml` to ship the `.js` files; create `runtime/tests/node.py` and `runtime/tests/test_live_client.py`; modify `.github/workflows/ci.yml` so the runtime job sets up node.
+7. Modify `plugins/factory/sfactory/stores.py`: the `live.sock` place, `notice_path`, `announce` and `open_db`'s announcing connection; modify `tests/test_stores.py`.
+8. Modify `engine/engine/readings.py`: `Reader.scope`, `Readings.declare`, `read` and `ask` through the declared fetch, keys as wire scopes, `Kept.produce`, `Reading.wire` and `stale_at`, the `kept=` hook and the `on_change=` argument that `Readings.changed` and `Readings.stale` call; delete `every`, `settle`, the ended-counter and the captured fetches; declare each reader's scope in `READERS`.
+9. Create `engine/engine/live.py` (producer, specs, `Notices`, `Announcing`, `build`); modify `engine/engine/worker.py` to register `Announcing` and `engine/engine/activities/feeds.py` to announce its stale pairs.
+10. Modify `engine/engine/api.py` (the `Stream` kind with the `live` stream, and the `live` read) and `engine/engine/desk/server.py`: build the hub with `runner.liveness_bound`, the threaded ticker and the system clock; declare every kind's fetch; start and stop the notice listener; serve `GET /live` through the table's stream and `/api/v1/live` after the token; add `Response.stream` and the Handler's stream write; delete `/settled`.
+11. Modify `plugins/factory/sfactory/status.py` (the three states), `plugins/factory/sfactory/ui/fmt.py` (`clock`, `iso`) and `plugins/factory/sfactory/ui/html.py` (`live`, `live_state`, `updated_note`, `clock`, `as_of` as a time of day).
+12. Modify `engine/engine/desk/assets.py` to inline `runtime/factory_runtime/live/bindings/web/client.js` and `runtime/factory_runtime/live/bindings/web/regions.js` ahead of the pages' script, and `engine/engine/desk/pages.py`: the live block as one wiring call with `clockText`, `live_region` over readings, the state word and the `<template>` in the frame of a page with a live part, the hub's measures part on the System page as Looks specifies.
+13. Modify `engine/engine/desk/ci_pages.py`, `engine/engine/desk/flows_pages.py`, `engine/engine/desk/inbox_pages.py`, `engine/engine/desk/overview.py` and `engine/engine/desk/repos.py` so each live region names the readings it draws and reads through the declared fetch.
+14. Modify `engine/engine/desk/samples.py` with the five-state sample and the updated-note sample.
+15. Modify `engine/engine/cli.py` (`factory engine live`, `factory engine watch READ` over `/api/v1/live` with the CLI's token).
+16. Create `plugins/factory/sfactory/livecheck.py`; modify `plugins/factory/sfactory/config.py` (`[live]` in `SECTIONS`) and `plugins/factory/sfactory/cli.py`; modify `.factory.toml` (`[live]`, the page modules by name) and `CLAUDE.md` (the self-check line); create `tests/test_livecheck.py`.
+17. Create `engine/tests/test_live_desk.py`; modify `engine/tests/test_readings.py`, `engine/tests/test_live_reads.py` and `tests/test_page_scripts.py`.
+18. Modify `docs/designs/modules.md`, `docs/designs/desk.md` and `docs/designs/design-system.md` to say what is true now.
+19. Run the tests named in Testing Approach and fix what they report.
 
 ## Acceptance Criteria
 
-- [ ] `runtime/factory_runtime/live/` holds a core, ports, a threaded binding, a browser client and a React hook, and `HubContract` plus the client conformance pass on both page bindings (tests 1 to 7, 11).
-- [ ] The core imports only the standard library and itself, and `Readings` imports no hub (the module contract check; `engine/engine/readings.py`).
-- [ ] A change announced by `Readings.changed` reaches a viewing tab as one push and a re-read with an unchanged payload reaches none (`test_live_desk`).
-- [ ] No Desk page sets a timer to redraw: `data-every`, `every()`, `Readings.settle` and `/settled` are gone (`tests/test_page_scripts.py`, `factory live check` clean on this repo).
-- [ ] A held part (focus, open popover, an unsent edit) is not swapped and shows "Updated" with a way to show it (test 11, 17).
-- [ ] Every page's top bar shows live, as-of or connection-lost as a word and a shape, never colour alone, at phone and desk width and in both themes (look:state, look:overview).
-- [ ] `GET /live` and `factory engine watch` carry the same stream; the `live` read, `factory engine live` and the Desk show viewers, keys, producers, pushes, lag and reconnects (test 13, 14).
-- [ ] `factory live check` finds a page's own timer or stream, takes `[live.exempt]` with why, and `tests/test_livecheck.py` runs it on this repo clean.
+- [ ] `runtime/factory_runtime/live/` holds a core, ports, a threaded binding, a browser client, a regions binding and a React hook; `HubContract` and `TickerContract` pass on the fakes and the threaded binding, and the client conformance passes on both page bindings, in CI with node (tests 1 to 9, 12, 13, 14).
+- [ ] The core imports only the standard library and itself, and `Readings` imports no hub (test 10; `engine/engine/readings.py`).
+- [ ] A change made in the Desk, a commit to a store in another process, an activity's end and a feed's stale pair each reach a viewing tab as one push, and a re-read with an unchanged payload reaches none; no local reader is probed (tests 15, 17, 18).
+- [ ] A tab that reconnects after a Desk restart, and a `watch` of a read no page has drawn, are produced like any other key (tests 5, 16).
+- [ ] No Desk page sets a timer to redraw or opens a stream of its own: `data-every`, `every()`, `Readings.settle` and `/settled` are gone, and the assembled script holds one `EventSource`, in the module's client (tests 24, 26).
+- [ ] A held part (focus, open popover, an unsent edit) is not swapped and shows "Updated" with a way to show its newest version (tests 14, 24).
+- [ ] Every page with a live part shows connecting, live, stale, not current or connection lost in its top bar as a word and a shape with its time, never colour alone, and a read whose refresh hangs turns stale on its own, at phone and desk width and in both themes (tests 14, 24, 27; look:state, look:overview).
+- [ ] `/live`, `/api/v1/live` and `factory engine watch` carry the same stream through the table's one entry; the `live` read, `factory engine live` and the System page show streams, reads watched, reads checked on a timer, changes, pushes, lag and reconnects with their units (tests 19, 20, 21; look:measures).
+- [ ] `factory live check` finds a page's own timer or stream, takes `[live.exempt]` with why, and is clean on this repo with no exemption (tests 25, 26).
 - [ ] `docs/designs/modules.md`, `docs/designs/desk.md` and `docs/designs/design-system.md` say what is true now.
 
 ## Open Questions
 
-- [ ] Split? About 47 files, but the Desk and its tests cannot ship before the module, and a half-live Desk keeps two mechanisms. Recommended: one task, built in the checklist's order; if it must split, cut after item 6 (the module, with its suite and both bindings, usable on its own) and after item 16 (the Desk, API, CLI, measures and check).
-- [ ] FamilyOffice's move (its three topics, its polling hooks, an asyncio transport binding passing `HubContract`, its hub removed) is in its repo, through its flow. Recommended: a separate task there, blocked by this one and its pin move; this design ships the React hook and the contract it needs.
-- [ ] A worker process's writes to the run log are not heard by the Desk process, so a local reader is also probed at its declared `fresh` while viewed. Recommended: keep that, and file a follow-up for the run log's one writer to announce a change to a running Desk (then those reads drop their probe).
+- [ ] Split? About 57 files, but the Desk and its tests cannot ship before the module, and a half-live Desk keeps two mechanisms. Recommended: one task, built in the checklist's order; if it must split, cut after item 6 (the module, with its suite and its three bindings, usable on its own) and after item 18 (the notices, the Desk, API, CLI, measures and check).
+- [ ] FamilyOffice's move (its three topics, its polling hooks, an asyncio transport binding passing `HubContract`, its own `ChangeSource`, its hub removed) is in its repo, through its flow. Recommended: a separate task there, blocked by this one and its pin move; this design ships the React hook and the contract it needs.
 - [ ] A push makes a page fetch itself once, the existing path. Recommended: keep, and add a regions-only fragment endpoint only if a measure shows the fetch costing something.
-- [ ] The React binding ships as source in the runtime package and the product copies it at its pin move. Recommended: keep until a second JS product exists.
+- [ ] A React product imports `client.js` and `react.js` from its pinned runtime package through its bundler's path alias, never a copy. Recommended: keep; the FamilyOffice task wires the alias, and if its bundler cannot reach the installed package it ships a check that the file it builds from has the pin's hash.
+- [ ] Parts say when they were read as a time of day ("Read from GitHub at 14:03") instead of an age ("2 min ago"), on every Desk page. Recommended: yes, because an unchanged re-read pushes nothing, so an age would go untrue with no timer to redraw it, and a time of day stays true with none.
+- [ ] Notices are coarse: an activity's end and a store's commit say "something local changed", so every viewed local key is read again (at most one read in flight and one after it per key). Recommended: keep, because a writer then needs to know nothing of pages and the version drops re-reads that found nothing; narrow a notice to its kind and subject only if the measures show the re-reads costing something.
