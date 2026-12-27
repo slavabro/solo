@@ -28,6 +28,7 @@ class Isolation(unittest.TestCase):
         import os
         import subprocess
         env = {**os.environ, "FACTORY_RUN": "a-run", "FACTORY_SUBJECT": "7", "FACTORY_IN_BODY": "x", "FACTORY_DATA_TASK": "7",
+               "FACTORY_RESULT": "/a/run/result.json",
                "FACTORY_ENGINE_PYTHON": "/a/builds/python"}
         code = ("import sys, os; sys.path.insert(0, 'tests'); import isolation; "
                 "print(isolation.IN_A_RUN, [k for k in os.environ if k.startswith('FACTORY_') and k in isolation.RUN_VARS "
