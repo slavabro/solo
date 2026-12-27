@@ -59,15 +59,18 @@ cause again asking a person (docs/factory-sdlc.md). Nothing is added there. A ca
 skills runs when either changes.
 
 **`sfactory evals run -- CMD...`**: reads the cases, takes the diff against `cfg.default_branch`, selects, then: None →
-runs CMD as is; [] → prints `evals: no skill a case reads changed: no case runs` and exits 0; tags → runs CMD plus
-`--tag skill:a --tag skill:b`, exit code passed through. The plugin and the paths come from the module's own location
-and `cfg.root`; no path is written in the code. The tier's `when` keeps selecting by path, so a flow or block change
+runs CMD as is; [] → prints why no case runs, tells the step (`gate.ran_nothing`) and exits 0; tags → runs CMD plus
+`--tag skill:a --tag skill:b`, exit code passed through. **Departures built (review round 1):** the plugin is the folder
+CMD evaluates (`claude plugin eval <folder>`) under `cfg.root`, not the module's own place (`PLUGIN` below is not built);
+`agentresult.py` is a shared input only when it is one of the root's files; a CMD that names its own cases (`--case`,
+`--tag`) runs as it says; by hand (no `FACTORY_RUN`) the diff includes work not yet committed; no stand-in result is
+written (the sketch's `run` shows the first design, `evalselect.py` the built one). The tier's `when` keeps selecting by path, so a flow or block change
 reaches the command, which finds no skill touched and passes: flows and blocks are not inputs any case reads.
 
 | Decision | Choice | Rationale |
 |----------|--------|-----------|
 | Where selection lives | `sfactory/evalselect.py`, run by the tier's command | The tier's command is the one owner of the flags; code decides, no agent |
-| Shared inputs | Derived (`agentresult.__file__`, non-case files under `evals/`) | No second list to keep in step |
+| Shared inputs | Derived (`agentresult.__file__` when under the root, non-case files under `evals/`) | No second list to keep in step |
 | Case folder changed | Runs that case's skill tags | No per-case tag needed beyond `skill:` |
 | Failure | Existing `back_to build` once-per-cause | The ask: no threshold, no retry, no store |
 
@@ -191,7 +194,7 @@ No agent step changes: the selection is code (`principles.code-over-agent`).
 - principles.prior-art: test-impact selection as in Bazel/Nx affected targets and pytest markers; taken: select by declared inputs against the diff; left: a dependency graph, as cases read only skills.
 - principles.scales: a new skill or case is a folder and a tag, no code; the guard test fails a missing tag.
 - principles.a-setting: no new value a person tunes; `--runs 1` and the cost cap stay as they are.
-- principles.one-owner: tags own what a case reads (checked by the guard test); the shared input is derived from `agentresult.__file__`; the tier command owns the flags.
+- principles.one-owner: tags own what a case reads (checked by the guard test); the shared input is derived from `agentresult.__file__` (when under the root) and the plugin from the tier's command; the tier command owns the flags.
 - principles.one-pattern: no page.
 - principles.decision-first: no page.
 - principles.no-magic-values: what runs follows the diff and the tags; no threshold, retry count or timeout is added.

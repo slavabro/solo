@@ -9,6 +9,7 @@ A change to one skill no longer re-runs the paid evals of every other skill.
 - Each eval case is tagged with the skills it reads, and a test keeps that true for every new case.
 - Code works out, from the branch's diff, which skills changed and runs only those cases; a change to what every case reads (the result schema, the evals README) runs all of them; a docs-only change runs none and says so.
 - A failing case goes back to the build once for each cause, then asks the person: the flow's existing rule, unchanged.
+- By hand the same command runs the cases your uncommitted work reads, and `--case` or `--tag` on it runs the ones you name; when no case runs, the step's record says why instead of showing a result.
 - No pass threshold, no extra runs, no retries, no new store.
 
 ## New Files, Modified Files, Deleted Files and Totals
