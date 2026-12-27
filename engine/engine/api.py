@@ -13,7 +13,7 @@ import dataclasses
 import itertools
 import json
 import re
-from collections.abc import Callable, Coroutine, Iterable
+from collections.abc import Callable, Coroutine, Iterable, Iterator
 from dataclasses import dataclass, field
 from functools import partial
 from datetime import datetime
@@ -22,6 +22,10 @@ from typing import Any, Literal, TypeVar
 
 from pydantic import BaseModel
 from temporalio.client import Client
+
+from factory_runtime.live.bindings import threaded
+from factory_runtime.live.core.hub import Hub
+from factory_runtime.live.core.model import UnknownRead
 
 from engine import actions, backlog, discuss, feeds, ops, production, registry, tokens
 from engine.factory import atonce as factory_atonce
@@ -32,6 +36,7 @@ from engine.factory import config as factory_config
 from engine.factory import deploy_policy
 from engine.factory import flow as factory_flow
 from engine.factory import gh as factory_gh
+from engine import readings as readings_mod
 from engine.readings import Readings
 from engine.factory import identity as factory_identity
 from engine.factory import install
@@ -97,6 +102,7 @@ class Ctx:
     readings: Readings = field(default_factory=lambda: Readings(background=False))
     person: bool = True  # a person asks (the Desk, the CLI, a person's token), not a script's or a machine's token
     local: bool = False  # the person is at this machine (`factory engine do`, the Desk on loopback): a window may open here
+    hub: Hub | None = None  # the Desk's one live hub (engine/live.py): what its streams and the `live` read show
 
 
 class Refused(Exception):
@@ -135,6 +141,37 @@ class Read:
     run: Callable[[Ctx, dict[str, str]], Any]
     scope: Scope = "read"
     settings: tuple[str, ...] = ()  # the settings it shows with their values, by name (above P)
+
+
+@dataclass(frozen=True)
+class Stream:
+    """An open stream of the one table: its path under /api/v1, the scope a token needs, and the handler that
+    subscribes (raising UnknownRead before any byte is sent) and returns the stream's bytes."""
+
+    name: str
+    path: str  # the whole path: the Desk's own route (/live) calls the same `open`
+    says: str
+    scope: Scope
+    open: Callable[[Ctx, list[str], dict[str, str]], Iterator[bytes]]
+
+
+def _stream(ctx: Ctx, reads: list[str], seen: dict[str, str]) -> Iterator[bytes]:
+    if ctx.hub is None:
+        raise UnknownRead("no live hub here: the Desk serves the stream")
+    return threaded.stream(ctx.hub, reads, seen)
+
+
+def _live(ctx: Ctx, p: dict[str, str]) -> Any:
+    """The live hub's own measures: streams open, reads watched and checked on a timer, changes heard, pushes, the lag
+    from a change to a page (None before any push, never 0) and reconnects."""
+    if ctx.hub is None:
+        raise Refused("no live hub here: the Desk keeps it (factory engine live asks the Desk)", 503, "no-hub")
+    return ctx.hub.measures()
+
+
+STREAMS = (Stream("live", "/api/v1/live", "the live stream of the reads named (read=kind or kind:scope, repeated; "
+                  "seen=key@version for what is held): a beat while nothing changes, a read's new version as it "
+                  "changes (Server-Sent Events)", "read", _stream),)
 
 
 def _work_report(ctx: Ctx, p: dict[str, str]) -> Any:
@@ -1004,7 +1041,7 @@ def _flows(ctx: Ctx, p: dict[str, str]) -> Any:
     never zeros."""
     view = ops.flows_view(ctx.settings)
     days = _window(p)
-    figures = ctx.readings.ask("flows.figures", days, partial(_flows_figures, ctx, view, days))
+    figures = ctx.readings.ask("flows.figures", readings_mod.scope(days), partial(_flows_figures, ctx, view, days))
     read = figures.value
     out = encode(view)
     for entry, x in zip(out["entries"], view.entries):
@@ -1196,6 +1233,9 @@ READS: dict[str, Read] = {r.name: r for r in (
     Read("user-settings", "/user/settings", "your own settings in ~/.config/solo/factory.toml: spend, budgets, "
          "the org and this machine's [machine], each with what the file says (null: the default holds) and a "
          "table's TOML; user-set changes them", lambda ctx, p: ops.user_settings(), settings=("factory.toml:*",)),
+    Read("live", "/engine/live", "the live hub's measures: streams open, reads watched, reads checked on a timer, "
+         "changes heard, pushes, the seconds from a change to its push (last and worst; null before any) and "
+         "reconnects", _live),
     Read("routes", "/", "this table: every read and action", lambda ctx, p: describe()),
 )}
 
@@ -1208,7 +1248,9 @@ def describe() -> dict[str, Any]:
             "actions": [{"name": a.name, "method": "POST", "path": "/api/v1" + a.path, "says": a.says,
                          "scope": a.scope, "preview": a.preview is not None,
                          "fields": [{"name": f.name, "says": f.says, "required": f.required} for f in a.fields]}
-                        for a in ACTIONS.values()]}
+                        for a in ACTIONS.values()],
+            "streams": [{"name": x.name, "method": "GET", "path": x.path, "says": x.says, "scope": x.scope}
+                        for x in STREAMS]}
 
 
 # ---- matching a path ------------------------------------------------------------------------------------------------

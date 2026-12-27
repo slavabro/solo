@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import statistics
 from dataclasses import dataclass
+from datetime import datetime, timezone
 
 DASH = "—"
 # A figure is outside its usual when it lies past the upper quartile by this many times the spread between the quartiles
@@ -100,6 +101,24 @@ def ago(seconds: float | None) -> str:
     if seconds < MINUTE:
         return "just now"
     return f"{age(seconds)} ago"
+
+
+MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")  # the date's month
+
+
+def clock(at: float, now: float | None = None) -> str:
+    """A time of day, 24-hour: `14:03`; the date before it when it is not today: `26 Dec 14:03`. What a part says
+    when it was read: an age would go untrue with no timer to redraw it, a time of day never does. In this machine's
+    zone; the page's one script writes the same form in the browser's (`clockText`)."""
+    when = datetime.fromtimestamp(at)
+    today = datetime.fromtimestamp(now) if now is not None else datetime.now()
+    hm = f"{when.hour:02d}:{when.minute:02d}"
+    return hm if when.date() == today.date() else f"{when.day} {MONTHS[when.month - 1]} {hm}"
+
+
+def iso(at: float) -> str:
+    """An instant as ISO 8601 in UTC, to the second: what a page's `<time datetime>` carries for its script."""
+    return datetime.fromtimestamp(at, timezone.utc).isoformat(timespec="seconds")
 
 
 def plural(n: int, word: str, many: str | None = None) -> str:

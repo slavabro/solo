@@ -497,10 +497,14 @@ class RunCountTest(unittest.TestCase):
         unread = overview.waiting_part(reads(waiting=[item]), SETTINGS, "f")
         self.assertIn("Approve the design: #7", unread)  # the title not read yet: the step and the task's number
 
-    def test_a_sections_age_is_taken_at_the_pages_moment_never_from_the_epoch(self):
+    def test_a_sections_time_is_its_reads_own_never_from_the_epoch(self):
+        """A section says when it was read as that read's time of day (`ui.clock`), never an age, which would go untrue
+        with no redraw, and never a time worked out from the epoch."""
         html = overview.projects_html(reads(github={"/r/demo": gh("passing")}), SETTINGS)
-        self.assertIn("2 min ago", html)
-        self.assertNotIn("days ago", html)
+        read_at = NOW - timedelta(seconds=120)  # gh()'s reading
+        self.assertIn(f'<time datetime="{read_at.isoformat()}" data-clock>', html)
+        self.assertNotIn("1970", html)
+        self.assertNotIn(" ago", html)
 
     def test_the_day_charts_label_today_and_the_peak(self):
         runs_ = [run("ok", 1)] + [run("ok", 48 + i, id=f"p{i}") for i in range(3)]

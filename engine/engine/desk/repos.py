@@ -14,6 +14,7 @@ import re
 import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Any, TypeVar
 
@@ -133,37 +134,41 @@ def factory_pins(root: Path) -> tuple[str, ...] | None:
     return tuple(sorted({m.group(1) for m in re.finditer(rf"{named}(?:\.git)?(?:@|/archive/)({sha})", out.stdout)}))
 
 
+# github.<kind>: how each is read, the module's function looked up at the call (one patched or replaced is the one used)
+READS: dict[str, Callable[[Path], Any]] = {"ci": lambda root: read_ci(root), "prs": lambda root: read_prs(root)}
+
+
+def _guarded(fetch: Callable[[Path], T], root: str | None) -> T:
+    """One repo's `gh` read: a failure of any kind is the read's error, never a failed page."""
+    try:
+        return fetch(Path(root or ""))
+    except GhError:
+        raise
+    except Exception as e:  # never fail the page over one repo's read
+        raise GhError(f"could not read: {e}"[:200]) from e
+
+
 class GitHub:
     """The per-repo `gh` reads, kept and refreshed behind the pages (engine/readings.py: `github.ci`, `github.prs`),
     shared by the desk's request threads."""
 
     def __init__(self, readings: Readings | None = None, background: bool = True) -> None:
         self._readings = readings or Readings(background)
-        self._fetchers: dict[tuple[str, str], Callable[[], Any]] = {}
+        for kind, fetch in READS.items():  # each kind's one fetch, its key the checkout's path
+            self._readings.declare(f"github.{kind}", partial(_guarded, fetch))
 
-    def _get(self, root: Path, kind: str, fetch: Callable[[Path], T]) -> Reading[T]:
-        key = (str(root), kind)
-
-        def read() -> T:
-            try:
-                return fetch(root)
-            except GhError:
-                raise
-            except Exception as e:  # never fail the page over one repo's read
-                raise GhError(f"could not read: {e}"[:200]) from e
-
-        self._fetchers[key] = read
-        got: Reading[T] = self._readings.get(f"github.{kind}", key, read)
-        return got
+    def _get(self, root: Path, kind: str) -> Reading[Any]:
+        return self._readings.read(f"github.{kind}", str(root))
 
     def forget(self, root: Path) -> None:
         """Read a repo's GitHub again behind the pages (after a change opened a PR there)."""
-        for key, read in list(self._fetchers.items()):
-            if key[0] == str(root):
-                self._readings.of(f"github.{key[1]}").refresh(key, read)
+        for kind in READS:
+            kept = self._readings.of(f"github.{kind}")
+            if str(root) in kept.keys():
+                kept.refresh(str(root), kept.fetch_of(str(root)))
 
     def repo(self, root: Path) -> RepoGitHub:
-        return RepoGitHub(self._get(root, "ci", read_ci), self._get(root, "prs", read_prs))
+        return RepoGitHub(self._get(root, "ci"), self._get(root, "prs"))
 
     def repos(self, roots: list[Path]) -> dict[str, RepoGitHub]:
         """Every repo's reads at once, so a page waits for the slowest repo, not the sum."""

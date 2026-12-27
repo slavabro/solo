@@ -559,20 +559,28 @@ def reading(value_html: str, age: float | None, error: str = "", stale: bool = F
     return value_html if quiet else f'{value_html} <span class="reading note">read {e(when)}{src}</span>'
 
 
-def as_of(age: float | None, source: str, error: str = "", stale: bool = False) -> str:
-    """When a section's live values were read, once, under its heading (the oldest of them): "Read from GitHub 2 min
-    ago." A failed or stale read says so in words and a shape."""
-    if age is None and not error:
+def clock(at: float) -> str:
+    """A time of day the page's one script writes in the browser's zone (`clockText`); the server's own text is the
+    fallback. What `as_of` and every live time use: one formatter on the page."""
+    return f'<time datetime="{e(fmt.iso(at))}" data-clock>{e(fmt.clock(at))}</time>'
+
+
+def as_of(read_at: float | None, source: str, error: str = "", stale: bool = False) -> str:
+    """When a section's live values were read, once, under its heading (the oldest of them), as a time of day: "Read
+    from GitHub at 14:03." A failed or stale read says so in words and a shape. Never an age: an unchanged read again
+    pushes nothing, so an age would go untrue with no timer to redraw it."""
+    if read_at is None and not error:
         return f'<p class="as-of">{mark("reading", "Reading…")} <span class="note">from {e(source)}</span></p>'
-    if age is None:
+    if read_at is None:
         return f'<p class="as-of">{mark("unknown", "Couldn’t read")} <span class="note">{e(source)}: {e(error)}</span></p>'
-    when = fmt.ago(age)
+    at = clock(read_at)
+    src = f"from {e(source)} " if source else ""
     if error:
-        return (f'<p class="as-of">{mark("unknown", "Not current")} <span class="note">read from {e(source)} {e(when)}; '
+        return (f'<p class="as-of">{mark("unknown", "Not current")} <span class="note">read {src}at {at}; '
                 f'the last try failed: {e(error)}</span></p>')
     if stale:
-        return f'<p class="as-of">{mark("degraded", "Stale")} <span class="note">read from {e(source)} {e(when)}</span></p>'
-    return f'<p class="as-of note">Read {"from " + e(source) + " " if source else ""}{e(when)}.</p>'
+        return f'<p class="as-of">{mark("degraded", "Stale")} <span class="note">read {src}at {at}</span></p>'
+    return f'<p class="as-of note">Read {src}at {at}.</p>'
 
 
 def read_note(what: str, age: float | None, source: str, error: str = "", stale: bool = False) -> str:
@@ -607,11 +615,41 @@ def progress(steps: Sequence[tuple[str, str, bool]]) -> str:
     return '<span class="progress">' + '<span class="arrow" aria-hidden="true">→</span>'.join(out) + "</span>"
 
 
-def live(region: str, every: float, body: str) -> str:
-    """A part of a page kept current while it is open: desk.js reads the page again every `every` seconds (while the
-    tab is visible) and puts this region's new HTML in place. Read-only parts only: never a form being filled. View-only
-    state (disclosures, folded groups) is kept as the reader left it; ticks and folded rows by their key (`data-keep`)."""
-    return f'<div class="live" id="live-{e(region)}" data-live data-every="{int(every)}">{body}</div>'
+def live(region: str, reads: Sequence[str], body: str) -> str:
+    """A part of a page kept current while it is open: it names the reads it draws (`Reading.wire`), the page
+    subscribes to the union of every part's reads over one stream, and a push of one of them swaps this part's new HTML
+    in place (the live module's regions.js). A part the person is using is left as it is and says it was updated.
+    Read-only parts only. View-only state (disclosures, folded groups) is kept as the reader left it; ticks and folded
+    rows by their key (`data-keep`)."""
+    names = " ".join(dict.fromkeys(r for r in reads if r))
+    return f'<div class="live" id="live-{e(region)}" data-live data-reads="{e(names)}">{body}</div>'
+
+
+# the page's state: (state, its status in status.py, its word); `stale` and `failed` are the words `as_of` uses
+STATES = (("connecting", "connecting", "Connecting…"), ("live", "live", "Live"), ("stale", "degraded", "Stale"),
+          ("failed", "unknown", "Not current"), ("lost", "lost", "Connection lost"))
+STATE_TIME = {"stale": " · as of", "failed": " · as of", "lost": ", showing values from"}  # the words before its time
+
+
+def live_state() -> str:
+    """The page's state as a word and a shape, in the top bar of a page with a live part: all five drawn, `connecting`
+    shown until the client hears the first beat; the client unhides the one that holds and fills in its time. Never
+    colour alone: each is a status of status.py."""
+    def one(state: str, key: str, word: str) -> str:
+        after = STATE_TIME.get(state)
+        time = f'{e(after)} <time data-live-at hidden></time>' if after else ""
+        again = ' <a href="" data-reload hidden>Reload</a>' if state == "lost" else ""
+        return (f'<span data-state="{state}"{"" if state == "connecting" else " hidden"}>'
+                f'{mark(key, word)}{time}{again}</span>')
+    return ('<span class="live-state" role="status" aria-live="polite">'
+            + "".join(one(*x) for x in STATES) + "</span>")
+
+
+def updated_note() -> str:
+    """The note a held part shows: it was updated, and a way to show it (a template the client copies). The note alone
+    is announced; the button is the design system's quiet button (its tap target at phone width)."""
+    return ('<template id="live-updated"><p class="note updated-note" data-updated role="status">Updated '
+            '<button type="button" class="quiet">Show</button></p></template>')
 
 
 # ---- a flow drawn ----------------------------------------------------------------------------------------------
@@ -879,6 +917,8 @@ h3{font-size:var(--size-body);margin:14px 0 4px}
 p,.note{max-width:var(--prose-measure)}
 .reading{white-space:normal}
 .as-of{margin:-6px 0 12px}
+.live-state{display:inline-flex;align-items:center;gap:4px}.live-state [hidden]{display:none}
+.updated-note{display:flex;align-items:center;gap:8px;margin:0 0 8px}
 .scroll+.as-of{margin-top:8px}
 .lede{font-size:var(--size-finding);line-height:1.45;max-width:var(--prose-measure);margin:4px 0 18px;
 text-wrap:pretty}

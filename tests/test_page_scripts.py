@@ -1,26 +1,34 @@
 """The pages' scripts run by node over the components' own HTML: the list's search and menus (`ui.JS`) and the Desk's
-live refresh (cut from the text of engine/engine/desk/pages.py: this suite has no engine dependencies). The document is
-a stand-in that answers only the selectors the scripts use and throws on any other, so a script that starts to read
-something else says so here."""
+live parts (the script assets.py assembles: `ui.JS`, the live module's client and regions binding as the runtime ships
+them, and the Desk's live block, cut from the text of engine/engine/desk/pages.py: this suite has no engine
+dependencies). The document is a stand-in that answers only the selectors the scripts use and throws on any other, so a
+script that starts to read something else says so here."""
 
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
+from datetime import datetime, timezone
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 import isolation  # noqa: F401,E402 — the user's state is never touched (tests/isolation.py)
 from isolation import need_node  # noqa: E402
 sys.path.insert(0, str(ROOT / "plugins" / "factory"))
+sys.path.insert(0, str(ROOT / "runtime"))  # the live module's bindings: standard library only
 
-from sfactory.ui import html as ui  # noqa: E402
+from factory_runtime.live.bindings import web  # noqa: E402
+from sfactory import livecheck  # noqa: E402
+from sfactory.ui import fmt, html as ui  # noqa: E402
 from sfactory.ui.listview import ONE_LIST, Band, Choice, Facet, Grouping, Sort, Spec, State  # noqa: E402
 
 VOID = {"input", "br", "hr", "img", "meta", "link"}
@@ -34,6 +42,10 @@ const MATCH = {
   "[data-row]": has("data-row"), "[data-why]": has("data-why"), "[data-list]": has("data-list"),
   "[data-group]": has("data-group"), "[data-nomatch]": has("data-nomatch"), "[data-found]": has("data-found"),
   "[data-live]": has("data-live"), "[data-close]": has("data-close"), "summary": (el) => el.tag === "summary",
+  "[data-scroll]": has("data-scroll"), "[data-updated]": has("data-updated"), "[data-reload]": has("data-reload"),
+  "time[data-clock]": (el) => el.tag === "time" && "data-clock" in el.attrs,
+  "time[data-live-at]": (el) => el.tag === "time" && "data-live-at" in el.attrs,
+  ".live-state > [data-state]": (el) => "data-state" in el.attrs && cls(el.parentElement || {attrs: {}}, "live-state"),
   ".row-panel": (el) => cls(el, "row-panel"), ".toolbar": (el) => cls(el, "toolbar"),
   ":popover-open": (el) => el.popped, "input[data-keep]": (el) => el.tag === "input" && "data-keep" in el.attrs,
   "input:checked": (el) => el.tag === "input" && el.checked,
@@ -96,7 +108,20 @@ class Element {
   getElementById(id) { return this.all().find((el) => el.id === id) || null; }
   contains(other) { for (let p = other; p; p = p.parentElement) if (p === this) return true; return false; }
   focus() { document.activeElement = this; }
-  click() { this.clicked += 1; }
+  click() { this.clicked += 1; (this.heard?.click || []).forEach((f) => f({type: "click"})); }
+  addEventListener(kind, f) { ((this.heard ||= {})[kind] ||= []).push(f); }
+  get classList() {
+    const el = this, list = () => (el.attrs.class || "").split(/\s+/).filter(Boolean);
+    return {contains: (c) => list().includes(c), add: (c) => { if (!list().includes(c)) el.attrs.class = [...list(), c].join(" "); },
+            remove: (c) => { el.attrs.class = list().filter((x) => x !== c).join(" "); }};
+  }
+  get type() { return this.attrs.type || "text"; }
+  get defaultValue() { return this.attrs.value || ""; }
+  get dateTime() { return this.attrs.datetime || ""; }
+  get firstElementChild() { return this.nodes.find((n) => typeof n !== "string") || null; }
+  get content() { return this; }  // a <template>'s: its own children, never drawn
+  cloneNode() { return make(this, null); }
+  prepend(node) { node.parentElement = this; this.nodes.unshift(node); }
 }
 class HTMLInputElement extends Element {}
 const make = (node, parent) => new (node.tag === "input" ? HTMLInputElement : Element)(node, parent);
@@ -107,7 +132,7 @@ Object.assign(document, {activeElement: null, hidden: false,
   addEventListener: (kind, f) => { (heard[kind] ||= []).push(f); },
   dispatchEvent: (ev) => { (heard[ev.type] || []).forEach((f) => f(ev)); }});
 const window = {addEventListener: (kind, f) => { (heard[kind] ||= []).push(f); }};
-const location = {hash: "", href: "http://desk/flows"};
+const location = {hash: "", href: "http://desk/flows", reloaded: 0, reload() { this.reloaded += 1; }};
 const fire = (type, more) => document.dispatchEvent({type, preventDefault() {}, ...more});
 const out = {};
 (async () => {
@@ -153,7 +178,8 @@ def run(html: str, script: str, scenario: str, **given: Any) -> dict[str, Any]:
         code, data = Path(tmp) / "run.js", Path(tmp) / "given.json"
         code.write_text(DOM.replace("%s", script + "\n" + scenario))
         data.write_text(json.dumps({"tree": Tree(html).root, **given}))
-        done = subprocess.run(["node", str(code), "", str(data)], capture_output=True, text=True, timeout=60)
+        done = subprocess.run(["node", str(code), "", str(data)], capture_output=True, text=True, timeout=60,
+                              env={**os.environ, "TZ": "UTC"})  # the browser's zone, as the test reads its times
     if done.returncode:
         raise AssertionError(done.stderr)
     return json.loads(done.stdout)
@@ -295,8 +321,8 @@ class CellScriptTest(unittest.TestCase):
             self.assertIn(control, ui.JS)
 
 
-def live_script() -> str:
-    """The Desk's live-regions block, from the text of the module that serves it."""
+def live_block() -> str:
+    """The Desk's live block, from the text of the module that serves it."""
     desk = (ROOT / "engine" / "engine" / "desk" / "pages.py").read_text()
     found = re.search(r"^// live regions \(ui\.live\).*?^\}\)\(\);$", desk, re.S | re.M)
     if not found:
@@ -304,10 +330,16 @@ def live_script() -> str:
     return found.group()
 
 
+def assembled() -> str:
+    """The Desk's one script as assets.py puts it together (its backlog part apart: it draws no live part)."""
+    return str(ui.JS) + web.script(web.REGIONS) + live_block()
+
+
 STUBS = r"""
-  const timers = [], asked = [], answers = [];
+  const timers = [], asked = [], answers = [], sources = [];
   let updates = 0;
-  const setTimeout = (f, ms) => timers.push({f, ms}), clearTimeout = () => {};
+  const setTimeout = (f, ms) => { const t = {f, ms, live: true}; timers.push(t); return t; };
+  const clearTimeout = (t) => { if (t) t.live = false; };
   const fetch = async (url, opts) => {
     asked.push(opts.headers["If-None-Match"] || "");
     const a = answers.shift();
@@ -315,80 +347,105 @@ STUBS = r"""
     return {status: a.status, ok: a.status === 200, headers: {get: () => a.tag}, text: async () => a.tree};
   };
   class DOMParser { parseFromString(tree) { return make(tree, null); } }
+  class Event { constructor(type) { this.type = type; } preventDefault() {} }
+  class EventSource {
+    constructor(url) { this.url = url; this.readyState = 1; this.heard = {}; sources.push(this); }
+    addEventListener(kind, f) { (this.heard[kind] ||= []).push(f); }
+    close() { this.readyState = 2; }
+    emit(kind, data) { (this.heard[kind] || []).forEach((f) => f({data: JSON.stringify(data)})); }
+  }
   document.addEventListener("factory:updated", () => { updates += 1; });
+  const settle = async () => { for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r)); };
+  const page = (tree, tag) => ({status: 200, tag, tree});
+  const push = async (version, more) => {
+    sources[0].emit("read", {key: "costs", version, error: "", stale: false, as_of: given.at, stale_at: null, ...more});
+    await settle();
+  };
+  const word = () => document.querySelectorAll(".live-state > [data-state]").find((e) => !e.hidden)
+    .textContent.replace(/\s+/g, " ").trim();
 """
+AT = datetime(2026, 11, 20, 14, 3, tzinfo=timezone.utc).timestamp()  # a read of a day before the test's: its time says the date too
 
 
 class LiveScriptTest(unittest.TestCase):
-    def test_the_live_refresh_keeps_what_the_reader_did(self):
-        """Test 24b."""
-        def desk(every: int, age: str) -> str:
-            state = State.read(SPEC, {})
-            cols = [ui.ListCol("Flow", lambda x: f'<a href="/f">{x[0]} {age}</a>')]
-            return (ui.live("as-of", every, f"<p>{age}</p><details open><summary>How</summary>x</details>")
-                    + ui.live("list", every, ui.list_table(state, state.arranged(ITEMS), cols, "flow")))
+    def test_the_assembled_script_opens_one_stream_and_sets_no_timer_of_its_own(self):
+        """Test 24: the module's client opens the page's one stream; no page code polls."""
+        script = assembled()
+        self.assertEqual(script.count("new EventSource"), 1)
+        client = web.source("client.js")
+        connect = client[client.index("export function connect"):]
+        self.assertIn("new EventSource", connect)  # the one: in the client's connect
+        self.assertNotIn("setInterval", script)
+        timer = dict(livecheck.MARKERS)["a timer"]
+        self.assertEqual([line for line in script.splitlines() if timer.search(line)], [])
+        inlined = web.script(web.REGIONS)
+        self.assertFalse(re.search(r"^(export|import) ", inlined, re.M))
+        shipped = [line.removeprefix("export ") for name in web.REGIONS for line in web.source(name).splitlines()
+                   if not line.startswith("import ")]
+        self.assertEqual(inlined.splitlines(), shipped)  # otherwise the files as the runtime ships them
 
-        got = run(desk(5, "old"), STUBS + live_script(), r"""
-  const tick = async (answer) => { if (answer) answers.push(answer); await timers.at(-1).f(); };
-  const page = (tree, tag) => ({status: 200, tag, tree});
-  const row = () => document.querySelector("[data-row]").textContent.trim();
-  const folds = () => document.querySelectorAll("input[data-band]");
-  const snap = () => ({row: row(), wait: timers.at(-1).ms, asked: asked.at(-1), updates,
-    open: document.querySelector("details > summary").parentElement.open, folds: folds().map((b) => b.checked)});
-  out.first = timers.at(-1).ms;
-  document.querySelector("details > summary").parentElement.open = false;  // it was drawn open; the reader closed it
-  folds()[0].checked = false;
-  await tick(page(given.next, "t1")); out.read = snap();
-  document.querySelector("[data-row]").querySelector("[data-why]").focus();
-  await tick(page(given.last, "t2")); out.focused = snap();
-  const fold = folds()[1];
-  fold.focus();
-  await tick(page(given.last, "t3"));
-  out.fold = {...snap(), again: document.activeElement !== fold && document.activeElement === folds()[1]};
-  await tick({status: 304}); out.same = snap();
-  await tick(null); out.offline = snap();
-  await tick({status: 502}); out.failed = snap();
-  await tick({status: 304}); out.back = snap();
-""", next=Tree(desk(120, "new")).root, last=Tree(desk(60, "newer")).root)
-        self.assertEqual(got["first"], 5000)
-        kept = {"open": False, "folds": [False, True]}
-        self.assertEqual(got["read"], {"row": "Deliver new", "wait": 120_000, "asked": "", "updates": 1, **kept})
-        # the focus is in the list: that region is left, the page is not taken as read (no tag next time)
-        self.assertEqual((got["focused"]["row"], got["focused"]["asked"]), ("Deliver new", "t1"))
-        self.assertEqual((got["fold"]["row"], got["fold"]["asked"], got["fold"]["again"]), ("Deliver newer", "", True))
-        self.assertEqual({k: got["fold"][k] for k in kept}, kept)
-        self.assertEqual((got["same"]["asked"], got["same"]["wait"], got["same"]["updates"]), ("t3", 60_000, 3))
-        self.assertEqual([got[k]["wait"] for k in ("offline", "failed", "back")], [120_000, 240_000, 60_000])
+    def desk(self, age: str, names: tuple[str, ...] = ("A", "B", "C")) -> str:
+        """A page with two live parts drawing the `costs` read, the top bar's state and the held part's note."""
+        items = [(n, "ops", "web-app") for n in names]
+        state = State.read(SPEC, {"group": "none"})
+        listed = ui.list_table(state, state.arranged(items), [ui.ListCol("Flow", lambda x: f'<a href="/f">{x[0]} {age}</a>')],
+                               "flow", select=lambda x: x[0], bulk=ui.Bulk("/confirm", {}, (("Stop", "stop", "danger"),)),
+                               actions=lambda x: ['<a href="/s">Stop</a>'])
+        return (f'<div class="top-right">{ui.live_state()}</div>' + ui.updated_note()
+                + ui.live("as-of", ["costs"], f"<p>{age}</p><p>Read at {ui.clock(AT)}</p>"
+                          "<details open><summary>How</summary>x</details>")
+                + ui.live("list", ["costs", "costs"], listed))
 
-    def test_a_refresh_keeps_folds_and_ticks_by_their_row_and_waits_for_an_open_menu(self):
-        """Test 14."""
-        def desk(age: str, names: tuple[str, ...]) -> str:
-            items = [(n, "ops", "web-app") for n in names]
-            state = State.read(SPEC, {"group": "none"})
-            listed = ui.list_table(state, state.arranged(items), [ui.ListCol("Flow", lambda x: f"{x[0]} {age}")], "flow",
-                                   select=lambda x: x[0], bulk=ui.Bulk("/confirm", {}, (("Stop", "stop", "danger"),)),
-                                   actions=lambda x: ['<a href="/s">Stop</a>'])
-            steps = ui.table([ui.Col("Step")], [ui.Fold([f"Step {n} {age}"], "x", n) for n in names])
-            return ui.live("list", 5, listed) + ui.live("steps", 5, steps)
-
-        got = run(desk("old", ("A", "B", "C")), STUBS + live_script(), r"""
-  const tick = async (answer) => { answers.push(answer); await timers.at(-1).f(); };
-  const page = (tree, tag) => ({status: 200, tag, tree});
+    def test_a_push_redraws_the_page_once_and_a_part_in_use_is_held_with_its_note(self):
+        """Test 24: a beat, then pushes; the state word and its time; a held part; ticks and folds kept by their row."""
+        got = run(self.desk("old"), STUBS + assembled(), r"""
+  const text = (id) => document.getElementById(id).textContent.replace(/\s+/g, " ");
   const kept = () => Object.fromEntries(document.querySelectorAll("input[data-keep]").map((b) => [b.dataset.keep, b.checked]));
-  const set = (key) => { document.querySelectorAll("input[data-keep]").find((b) => b.dataset.keep === key).checked = true; };
-  const text = () => document.getElementById("live-list").querySelector("[data-row]").textContent;
-  set("pick:A"); set("pick:B"); set("fold:C");
-  const menu = document.querySelector(".row-panel");
-  menu.popped = true;
-  await tick(page(given.next, "t1"));
-  out.menu = [text().includes("old"), document.getElementById("live-steps").textContent.includes("new"), kept()];
-  menu.popped = false;
-  await tick(page(given.next, "t2")); out.asked = asked.at(-1); out.read = [text().includes("new"), kept()];
-""", next=Tree(desk("new", ("D", "B", "C"))).root)
-        folds = {"fold:B": False, "fold:C": True, "fold:D": False}
-        self.assertEqual(got["menu"], [True, True, {"pick:A": True, "pick:B": True, "pick:C": False, **folds}])
-        self.assertEqual(got["asked"], "")  # that page was not taken as read
-        self.assertEqual(got["read"], [True, {"pick:B": True, "pick:C": False, "pick:D": False, **folds}])
+  out.opened = sources.map((s) => s.url);
+  out.connecting = word();
+  sources[0].emit("beat", {bound: 60, every: 30, at: given.at + 30});
+  out.live = word();
+  out.timers = timers.filter((t) => t.live).map((t) => t.ms);
+  document.querySelector("details > summary").parentElement.open = false;  // drawn open; the reader closed it
+  document.querySelectorAll("input[data-keep]").find((b) => b.dataset.keep === "pick:A").checked = true;
+  answers.push(page(given.next, "t1"));
+  await push("v1", {stale: true});
+  out.pushed = {fetched: asked.length, asOf: text("live-as-of").includes("new"), updates, word: word(),
+    open: document.querySelector("details > summary").parentElement.open, kept: kept(),
+    clock: document.querySelector("time[data-clock]").textContent};
+  document.getElementById("live-list").querySelector("a").focus();
+  answers.push(page(given.last, "t2"));
+  await push("v2");
+  const list = document.getElementById("live-list");
+  out.held = {fetched: asked.length, asOf: text("live-as-of").includes("newer"), list: text("live-list").includes("newer"),
+    notes: list.querySelectorAll("[data-updated]").length, asked: asked.at(-1), word: word()};
+  answers.push(page(given.last, "t3"));
+  await push("v3");
+  out.twice = list.querySelectorAll("[data-updated]").length;
+  list.querySelector("[data-updated]").querySelector("button").click();
+  out.shown = {list: text("live-list").includes("newer"), notes: list.querySelectorAll("[data-updated]").length,
+    focus: document.activeElement === list};
+  out.timers_after = timers.filter((t) => t.live).length;
+""", next=Tree(self.desk("new", ("D", "A", "C"))).root, last=Tree(self.desk("newer", ("D", "A", "C"))).root, at=AT)
+        self.assertEqual(got["opened"], ["/live?read=costs"])  # one stream for the page's reads, each named once
+        self.assertEqual((got["connecting"], got["live"]), ("Connecting…", "Live"))
+        self.assertEqual(got["timers"], [60_000])  # one: the silence past the beat's bound
+        with mock.patch.dict(os.environ, {"TZ": "UTC"}):
+            time.tzset()
+            try:
+                said = fmt.clock(AT)
+            finally:
+                os.environ.pop("TZ")
+                time.tzset()
+        self.assertEqual(said, "20 Nov 14:03")
+        self.assertEqual(got["pushed"], {"fetched": 1, "asOf": True, "updates": 1, "word": f"Stale · as of {said}",
+                                         "open": False, "kept": {"pick:A": True, "pick:C": False, "pick:D": False},
+                                         "clock": said})  # clockText writes fmt.clock's text
+        self.assertEqual(got["held"], {"fetched": 2, "asOf": True, "list": False, "notes": 1, "asked": "t1",
+                                       "word": "Live"})  # held: the next look is not taken as read
+        self.assertEqual(got["twice"], 1)  # one note however many pushes come while it is held
+        self.assertEqual(got["shown"], {"list": True, "notes": 0, "focus": True})
+        self.assertEqual(got["timers_after"], 1)
 
 
 if __name__ == "__main__":

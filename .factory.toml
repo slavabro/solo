@@ -133,3 +133,10 @@ owners = ["plugins/factory/sfactory/hostos.py", "runtime/factory_runtime/host.py
 "plugins/factory/sfactory/oscheck.py" = "the check itself names what it looks for"
 "tests/**" = "tests run each OS's path through stand-ins (the owner's contract tests are tests/test_hostos.py)"
 "runtime/tests/test_host.py" = "the runtime owner's contract tests, per OS"
+
+# the page code `factory live check` reads (sfactory/livecheck.py): the Desk's page modules, by name, with no exemption;
+# its live parts stay current through the live module's one stream, never a timer or a stream of their own
+[live]
+pages = ["engine/engine/desk/pages.py", "engine/engine/desk/ci_pages.py", "engine/engine/desk/flows_pages.py",
+         "engine/engine/desk/inbox_pages.py", "engine/engine/desk/overview.py", "engine/engine/desk/repos.py",
+         "engine/engine/desk/samples.py", "plugins/factory/sfactory/ui/html.py"]

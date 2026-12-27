@@ -35,7 +35,7 @@ import re
 import sys
 import threading
 import time
-from collections.abc import Callable, Coroutine, Hashable
+from collections.abc import Callable, Coroutine, Hashable, Iterator
 from concurrent.futures import Future
 from concurrent.futures import TimeoutError as FutureTimeout
 from dataclasses import dataclass, field, replace
@@ -49,8 +49,11 @@ from urllib.parse import unquote, parse_qs, parse_qsl, urlencode, urlsplit
 from temporalio.client import Client
 from temporalio.service import RPCError
 
+from factory_runtime.live.bindings import sse
+from factory_runtime.live.bindings.threaded import SystemClock, ThreadTicker
+from factory_runtime.live.core.model import UnknownRead
 from factory_runtime.temporal import get_client
-from engine import actions, api, backlog, hooks, ops, production, registry, reports, schedules, tokens
+from engine import actions, api, backlog, hooks, live as live_mod, ops, production, registry, reports, schedules, tokens
 from engine import health as engine_health
 from engine import settings as settings_mod
 from engine.activities import flows as flow_acts
@@ -61,11 +64,11 @@ from engine.factory import board as factory_board
 from engine.factory import brief as factory_brief
 from engine.factory import report_page as factory_report_page
 from engine.factory import targets as factory_targets
-from engine.readings import Kept, Reading, Readings, Stamped, Unanswered
+from engine.readings import Kept, Reading, Readings, Stamped, Unanswered, days_of, parts, scope
 from engine.factory import agent as factory_agent
 from engine.factory import flow as factory_flow
 from engine.factory import usage as factory_usage
-from engine.factory import install, keptpage, outputs, runlog, stores, ui, ui_list
+from engine.factory import install, keptpage, outputs, runlog, runner, stores, ui, ui_list
 from engine.models import FlowRef
 from engine.settings import EngineSettings
 from engine.support import service as support_service
@@ -230,11 +233,12 @@ class EngineDown(Exception):
 
 
 class BeingRead(Exception):
-    """A page's slow read has no value yet and none failed: the page says so and asks again when it ends."""
+    """A page's slow read has no value yet and none failed: the page says so, and its end is pushed (`read`: the
+    reading being read, which the page's live part names)."""
 
-    def __init__(self, title: str, what: str, back: str = "") -> None:
+    def __init__(self, title: str, what: str, back: str = "", read: Reading[Any] | None = None) -> None:
         super().__init__(what)
-        self.title, self.what, self.back = title, what, back
+        self.title, self.what, self.back, self.read = title, what, back, read
 
 
 def transcripts_read() -> str:
@@ -254,6 +258,7 @@ class Response:
     body: str | bytes
     content_type: str = "text/html; charset=utf-8"
     headers: dict[str, str] = field(default_factory=dict)
+    stream: Iterator[bytes] | None = None  # an open stream (/live): written chunk by chunk, closed when a write fails
 
 
 def refused(status: int, text: str) -> Response:
@@ -286,8 +291,14 @@ class Desk:
     def __init__(self, load_settings: Callable[[], EngineSettings] = settings_mod.load,
                  github: repos.GitHub | None = None, background: bool = True) -> None:
         self.load_settings = load_settings
-        self.readings = Readings(background)  # every live read, kept and refreshed behind the pages (readings.py)
+        # every live read, kept and refreshed behind the pages (readings.py); each read kept and each change told to the
+        # live hub, which pushes it to the pages that show it (engine/live.py)
+        self.readings = Readings(background, kept=lambda kind, reading: self.producer.answer(kind, reading),
+                                 on_change=lambda kind, subject: self.hub.changed(kind, subject))
+        self.hub, self.producer = live_mod.build(self.readings, runner.liveness_bound, ThreadTicker(), SystemClock())
         self.github = github or repos.GitHub(self.readings)
+        self.declare_reads()
+        self._stop_notices: Callable[[], None] | None = None
         self._flows_lock = threading.Lock()
         self._refused: dict[tuple[str, str, str], str] = {}  # a draft change refused: shown once, in its panel
         self._discussed: dict[str, dict[str, Any]] = {}  # run -> what Discuss answered: its notice, never from a URL
@@ -299,9 +310,53 @@ class Desk:
         self._thread = threading.Thread(target=self.loop.run_forever, name="desk-temporal", daemon=True)
         self._thread.start()
 
+    def declare_reads(self) -> None:
+        """How each kind the Desk shows is read, once: pages, the API and the live producer read a key through it, so a
+        key no page has drawn since the Desk started (a tab reconnecting after a restart, a CLI watch) is read like any
+        other. Each fetch reads the settings as loaded at the call."""
+        now, declare = self.load_settings, self.readings.declare
+        declare("engine.state", lambda key: self._live_read(now()))
+        declare("flows.catalogue", lambda key: ops.flows_view(now()))
+        declare("engine.feeds", lambda key: self._feeds_read(now()))
+        declare("flow.usage", lambda key: self._usage_read(now(), key))
+        declare("fleet", lambda key: ops.fleet(now()))
+        declare("costs", lambda key: ops.costs_view(now(), days=days_of(key), kept=self.usage_kept("costs", key)))
+        declare("ci.snapshot", lambda key: ops.ci_snapshot(now(), key or ""))
+        declare("backlog.counts", lambda key: counted(now(), key or ""))
+        declare("flow.steps", lambda key: ops.flow_step_names(now(), key or ""))
+        declare("flow.runs", lambda key: ops.open_flow_runs(now(), key or ""))
+        declare("production", lambda key: self.production_read(now()))
+        declare("inbox", lambda key: self._inbox_read(now()))
+        declare("answered", lambda key: ops.answered(now(), days=days_of(key)))
+        declare("overview.runs", lambda key: self._runs_read(now().retention_days))
+        declare("overview.plan", lambda key: ops.deploy_plan(now()))
+        declare("flows.figures", lambda key: self.flows_figures(now(), self.catalogue(now())[0], days_of(key)))
+        declare("frame", lambda key: ops.frame_state(now()))
+        declare("frame.health", lambda key: self._frame_health(now()))
+
+    def _usage_read(self, settings: EngineSettings, key: str | None) -> Any:
+        """A project's spend over a window (`flow.usage`, keyed `project|days`)."""
+        project, days = parts(key, 2)
+        return ops.flow_usage(settings, project or "", days_of(days), self.usage_kept("flow.usage", key))
+
+    def listen(self) -> None:
+        """Hear the change notices other processes on this machine send (engine/live.py, `Notices`): each expires
+        what it names, behind the next look, and the hub reads again the keys a page views. A notice socket that can't
+        be made is said once; the pages still follow their own changes and their probes."""
+        def heard(kind: str, subject: str | None) -> None:
+            self.readings.stale(kind, subject or "", wait=False)
+        try:
+            self._stop_notices = live_mod.Notices(self.readings).listen(heard)
+        except OSError as e:
+            sys.stderr.write(f"factory desk: can't hear other processes' changes ({_short(e)}): a page shows them "
+                             "after the Desk's own next change or read\n")
+
     def close(self) -> None:
         """Stop the engine loop and return once its thread has ended (the loop's own stop, waited for)."""
         self._closing.set()
+        if self._stop_notices is not None:
+            self._stop_notices()
+            self._stop_notices = None
         if self.loop.is_closed():
             return
         self.loop.call_soon_threadsafe(self.loop.stop)
@@ -383,10 +438,9 @@ class Desk:
         """What the engine is now, kept behind the pages (`engine.state`): a look takes the last answer at once and a
         refresh runs behind it. A down engine is kept too, with why, and asked again at its `fresh` (or Try again): a look
         never waits for a connect that is known to fail. One not read yet is being read behind the page: neither up nor
-        down, and the page asks again when a read ends (readings.every, Readings.settle).
+        down, and its read's end is pushed to the page.
         Every answer carries the reading it came from: its age, and why it failed."""
-        kept: Kept[pages.Live] = self.readings.of("engine.state")
-        got = kept.get(settings.repos, partial(self._live_read, settings))
+        got: Reading[pages.Live] = self.readings.read("engine.state")
         if got.value is None and not got.error:
             return pages.Live(None, reading=True, read=got)
         return replace(got.value or pages.Live(None, got.error), read=got)  # the pages say how old it is (pages.as_of)
@@ -396,10 +450,9 @@ class Desk:
         action (a flow edited or published) makes the next look read it again. Read-only for the callers, who share it.
         With the reading, so the pages say how old it is and why a refresh failed (pages.as_of). A read that failed
         with nothing kept raises and is not kept, as `live` does: the next look asks again."""
-        kept = self.readings.of("flows.catalogue")
-        got = kept.get(settings.repos, partial(ops.flows_view, settings))
+        got = self.readings.read("flows.catalogue")
         if got.value is None:
-            kept.forget(settings.repos)
+            self.readings.of("flows.catalogue").forget(None)
             raise ops.OpError(got.error or "the flows were not read")
         return got.value, got
 
@@ -410,10 +463,9 @@ class Desk:
         """Every running feed, kept behind the pages (`engine.feeds`), as `live` keeps the engine's state: the reading,
         so the page says how old it is. A read that failed is shown and not kept: its value None and its error the
         reason, which the page puts where the feeds would be; the next look asks again."""
-        kept = self.readings.of("engine.feeds")
-        got: Reading[list[Any]] = kept.get(settings.repos, partial(self._feeds_read, settings))
+        got: Reading[list[Any]] = self.readings.read("engine.feeds")
         if got.error or got.value is None:
-            kept.forget(settings.repos)
+            self.readings.of("engine.feeds").forget(None)
             return replace(got, value=None, error=got.error or "the feeds were not read")
         return got
 
@@ -445,22 +497,22 @@ class Desk:
         """A process as merged, with its draft, and its spend worked out from its kept usage, every run's or over the
         `days` the person picked: one read per project and window, shared by all its flows (only a flow's first page
         waits for its transcripts; a change to the draft never reads them again)."""
-        got = self.readings.get("flow.usage", (project_id, days), lambda: ops.flow_usage(
-            settings, project_id, days, self.usage_kept("flow.usage", (project_id, days))))
+        got = self.readings.read("flow.usage", scope(project_id, days))
         if got.value is None:
             if got.error:
                 raise ops.OpError(got.error)
-            raise BeingRead("Flow", transcripts_read(), pages.flow_url(project_id, process))
+            raise BeingRead("Flow", transcripts_read(), pages.flow_url(project_id, process), got)
         view = ops.flow_view(settings, project_id, process, usage=got.value, days=days)
         if not view.trigger_read:
             return view
         # what its reads at the trigger found, counted by the engine (`flow.reads`): a look within its freshness asks
         # nothing again; a read that fails leaves the figure out, and the next look asks again
         kept = self.readings.of("flow.reads")
-        reads = kept.get((project_id, process, days), lambda: self.on_engine(
+        key = scope(project_id, process, days)
+        reads = kept.get(key, lambda: self.on_engine(
             settings, lambda c: ops.trigger_reads_figure(c, project_id, process, days)))
         if reads.error:
-            kept.forget((project_id, process, days))
+            kept.forget(key)
         return replace(view, trigger_reads=reads.value)
 
     def flows_figures(self, settings: EngineSettings, catalogue: ops.FlowsView,
@@ -479,23 +531,27 @@ class Desk:
     def fleet(self, settings: EngineSettings) -> list[Any]:
         """Every machine, kept behind the pages (`fleet`), so a live page's refresh does not read the registry again;
         a change the Desk makes reads it afresh (Readings.changed). OpError says why it couldn't be read."""
-        got = self.readings.get("fleet", settings.repos, partial(ops.fleet, settings))
+        got = self.readings.read("fleet")
         if got.value is None:
             raise ops.OpError(got.error or "the machines were not read")
         return list(got.value)
 
+    def fleet_reading(self) -> Reading[Any]:
+        """The machines' kept read itself, for the page part that names it."""
+        return self.readings.read("fleet")
+
     def costs(self, settings: EngineSettings, days: int | None) -> ops.CostsView:
         """Agent spend, every day or the person's window (`days`), kept and read again behind the pages."""
-        got = self.readings.get("costs", days, lambda: ops.costs_view(settings, days=days, kept=self.usage_kept("costs", days)))
+        got = self.readings.read("costs", scope(days))
         if got.value is None:
             if got.error:
                 raise ops.OpError(got.error)
-            raise BeingRead("Costs", transcripts_read(), "/costs")
-        return got.value
+            raise BeingRead("Costs", transcripts_read(), "/costs", got)
+        return cast(ops.CostsView, got.value)
 
     def ci(self, settings: EngineSettings, project_id: str) -> Any:
         """A project's CI, kept and read again behind the pages."""
-        return self.readings.get("ci.snapshot", project_id, partial(ops.ci_snapshot, settings, project_id))
+        return self.readings.read("ci.snapshot", project_id)
 
     def ci_all(self, settings: EngineSettings) -> list[tuple[str, Any]]:
         """Every project's CI at once, so the page waits for the slowest project, not the sum."""
@@ -522,30 +578,19 @@ class Desk:
             settings = self.load_settings()
         except Exception:  # noqa: BLE001 — a broken engine.toml is the pages' to say
             return
-        self.readings.of("costs").refresh(None, lambda: ops.costs_view(settings, kept=self.usage_kept("costs", None)))
-        self.readings.of("costs").refresh(settings.retention_days, lambda: ops.costs_view(settings, days=settings.retention_days, kept=self.usage_kept("costs", settings.retention_days)))
+        warm = [("costs", None), ("costs", scope(settings.retention_days)), ("production", None),
+                ("engine.state", None), ("inbox", None), ("answered", scope(1)), ("answered", None),
+                ("overview.runs", None), ("fleet", None), ("overview.plan", None)]
         for _, name in ops.ci_projects(settings):
-            self.readings.of("ci.snapshot").refresh(name, partial(ops.ci_snapshot, settings, name))
-            self.readings.of("backlog.counts").refresh(name, partial(counted, settings, name))
-            self.readings.of("flow.steps").refresh(name, partial(ops.flow_step_names, settings, name))
-        self.readings.of("production").refresh("all", partial(self.production_read, settings))
-        self.readings.of("engine.state").refresh(settings.repos, partial(self._live_read, settings))
-        self.readings.of("inbox").refresh(settings.repos, partial(self._inbox_read, settings))
-        self.readings.of("answered").refresh(1, lambda: ops.answered(settings, days=1))
-        self.readings.of("answered").refresh(None, lambda: ops.answered(settings))
-        self.readings.of("overview.runs").refresh(settings.repos, partial(self._runs_read, settings.retention_days))
-        self.readings.of("fleet").refresh(settings.repos, partial(ops.fleet, settings))
-        self.readings.of("overview.plan").refresh(settings.repos, partial(ops.deploy_plan, settings))
-        self.readings.ask("flows.figures", None,  # the catalogue read behind the pages too: the start never waits
-                          lambda: self.flows_figures(settings, self.catalogue(settings)[0]))
+            warm += [("ci.snapshot", name), ("backlog.counts", name), ("flow.steps", name)]
         for entry in settings.repos:
             repo = schedules.read_committed(Path(entry))  # a repo that can't be read: its card says why
             if repo.processes:  # one read per project, whatever its number of flows
-                self.readings.of("flow.usage").refresh((repo.project, None),
-                                                       partial(ops.flow_usage, settings, repo.project, None,
-                                                               self.usage_kept("flow.usage", (repo.project, None))))
-
-
+                warm.append(("flow.usage", scope(repo.project, None)))
+        for kind, key in warm:
+            kept = self.readings.of(kind)
+            kept.refresh(key, kept.fetch_of(key))
+        self.readings.ask("flows.figures")  # the catalogue read behind the pages too: the start never waits
 
     def usage_kept(self, kind: str, key: Hashable) -> factory_usage.Kept:
         """What the reading `kind` read last for `key`, kept beside it: the readings run one read of a key at a time,
@@ -565,16 +610,16 @@ class Desk:
     def answered(self, settings: EngineSettings, days: int | None) -> Reading[list[dict[str, Any]]]:
         """Decisions answered, every one or those in the last `days`, kept behind the pages (`answered`): with no value
         yet, a page says they are being read or why they couldn't be, never that nothing was answered."""
-        return self.readings.ask("answered", days, lambda: ops.answered(settings, days=days))
+        return self.readings.ask("answered", scope(days))
 
     def overview_reads(self, settings: EngineSettings) -> overview.Reads:
         """Everything the Overview shows, each slow read kept behind the page (readings)."""
         live = self.live(settings)
         github = self.github.repos(self.repo_roots(live))  # not the pins: the Overview doesn't show them
         projects = [r.project for r in live.snap.repos if r.project] if live.snap else []
-        runs = self.readings.ask("overview.runs", settings.repos, partial(self._runs_read, settings.retention_days))
-        machines = self.readings.ask("fleet", settings.repos, partial(ops.fleet, settings))
-        plan = self.readings.ask("overview.plan", settings.repos, partial(ops.deploy_plan, settings))
+        runs = self.readings.ask("overview.runs")
+        machines = self.readings.ask("fleet")
+        plan = self.readings.ask("overview.plan")
         answered = self.answered(settings, 1)
         inbox = self.inbox_reading(settings)
         return overview.Reads(  # the queue not read yet is `inbox`'s to say (overview.waits_unknown), never none
@@ -583,15 +628,15 @@ class Desk:
             runs_read=runs, machines_read=machines, plan_read=plan, answered=answered,
             answered_today=overview.answered_today(answered.value or [], settings),
             runs=runs.value or [],
-            running={name: self.readings.ask("flow.runs", name, partial(ops.open_flow_runs, settings, name))
+            running={name: self.readings.ask("flow.runs", name)
                      for name in projects},  # each project's open runs, named, as the production console reads them
-            steps={name: self.readings.ask("flow.steps", name, partial(ops.flow_step_names, settings, name))
+            steps={name: self.readings.ask("flow.steps", name)
                    for name in projects},  # each flow's step names, read behind the page
-            ci={name: self.readings.ask("ci.snapshot", name, partial(ops.ci_snapshot, settings, name))
+            ci={name: self.readings.ask("ci.snapshot", name)
                 for name in projects},  # the engine's projects (ops.ci_projects, without reading each repo again)
-            costs=self.readings.ask("costs", settings.retention_days, lambda: ops.costs_view(settings, days=settings.retention_days, kept=self.usage_kept("costs", settings.retention_days))),
-            production=self.readings.ask("production", "all", partial(self.production_read, settings)),
-            backlog={name: self.readings.ask("backlog.counts", name, partial(counted, settings, name))
+            costs=self.readings.ask("costs", scope(settings.retention_days)),
+            production=self.readings.ask("production"),
+            backlog={name: self.readings.ask("backlog.counts", name)
                      for name in projects},
             machines=machines.value or [], plan=plan.value, now=time.time())
 
@@ -621,7 +666,7 @@ class Desk:
                 notice += pages.notice("unknown", "Couldn’t read", f"the run’s files: {_short(e)}")
         titles: dict[tuple[str, str], str] = {}
         for name in {i["project"] for i in items if not i.get("title")}:
-            read = self.readings.ask("backlog.counts", name, partial(counted, settings, name))
+            read = self.readings.ask("backlog.counts", name)
             if isinstance(read.value, overview.Tasks):
                 titles |= {(name, k): t for k, t in read.value.titles.items()}
         days = ui_list.window(args.get("days"))  # what was answered: every one until the person picks a window
@@ -653,10 +698,10 @@ class Desk:
         """The kept read of what waits for a person and every project's support (`inbox`), as `Reading`: the value is
         (items, boards), the error says why the latest read failed. `want`: the one item a page opened; missing from
         what is kept (asked since the last read), it is read again."""
-        kept, fetch = self.readings.of("inbox"), partial(self._inbox_read, settings)
-        read = kept.get(settings.repos, fetch)
+        read = self.readings.read("inbox")
         if want is not None and read.value is not None and not any(want(i) for i in read.value[0]):
-            read = kept.reread(settings.repos, fetch)
+            kept = self.readings.of("inbox")
+            read = kept.reread(None, kept.fetch_of(None))
         return read
 
     def inboxed(self, settings: EngineSettings, want: Callable[[dict[str, Any]], bool] | None = None,
@@ -727,15 +772,14 @@ class Desk:
         if method == "POST":
             return self.post(parts.path, form, settings, came_from(req.referer, scheme, host), on_this_machine(
                 settings, host or "", port))
-        if parts.path == "/settled":  # a page showing a value being read asks again once a read ends (readings.settle)
-            self.readings.settle()
-            return Response(204, b"")
+        if parts.path == "/live":  # one stream per tab, for every read its parts name: the person's cookie, as any page
+            return self.stream(settings, "desk", query)
         args = {k: v[-1] for k, v in query.items()}
         framed = self.framed(settings, form_token(token))
         try:
             return self.page(parts.path, args, framed, form_token(token))
         except BeingRead as reading:  # a slow read's first answer is not in yet: said, and asked again when it is
-            return Response(200, pages.reading_page(framed, reading.title, reading.what, reading.back))
+            return Response(200, pages.reading_page(framed, reading.title, reading.what, reading.back, reading.read))
 
     def _frame_health(self, settings: EngineSettings) -> tuple[str, str]:
         """The engine's health as the top bar shows it: (key, word). While its first read is under way there is no
@@ -750,9 +794,10 @@ class Desk:
         an answered decision leaves the count at once. A read that fails keeps the projects last read, so they can still
         be opened, and says the count is not read instead of showing the old one."""
         # no live region keeps the frame current, so a first read of it is waited for (the run log and the repos' files)
-        read = self.readings.of("frame").get(settings.repos, partial(ops.frame_state, settings), until_read=True)
+        frame = self.readings.of("frame")
+        read = frame.get(None, frame.fetch_of(None), until_read=True)
         # never waits: a page that reads the engine itself passes `live`, the others show what was last read
-        health = self.readings.ask("frame.health", "engine", partial(self._frame_health, settings))
+        health = self.readings.ask("frame.health")
         reading = (engine_health.READING.key, engine_health.READING.word)  # neither up nor down: never "degraded"
         shell = read.value or ops.FrameState(read=False)
         if read.error:
@@ -831,7 +876,7 @@ class Desk:
             if path == "/flows":
                 # never waits: the first read starts behind the page, an old one refreshes (as the Overview's costs)
                 days = ui_list.window(args.get("days"))  # every run until the person picks a window
-                figures = self.readings.ask("flows.figures", days,
+                figures = self.readings.ask("flows.figures", scope(days),
                                             partial(self.flows_figures, settings, catalogue, days))
                 return Response(200, flows_pages.flows_page(settings, catalogue, github, args, form, figures, flows_read))
             entry = next((x for x in catalogue.entries if x.id == args.get("id") and x.home == args.get("home", "")), None)
@@ -914,7 +959,8 @@ class Desk:
             return Response(200, pages.run_page(settings, view, run, ops.run_actions(run["id"], woke.value or []),
                                                 ops.run_plan(settings, runlog.get(run["id"])),
                                                 ops.run_slept(settings, run["id"]),
-                                                self._heard(settings, runlog.get(run["id"]))))
+                                                self._heard(settings, runlog.get(run["id"])),
+                                                self.readings.ask("flow.runs", view.project_id)))
         if path == "/flow":
             try:
                 view = self.flow(settings, args.get("project", ""), args.get("process", ""), ui_list.window(args.get("days")))
@@ -939,12 +985,12 @@ class Desk:
                     refused = self._refused.pop((view.project_id, view.process, args.get("step", "")), "")
                 if refused and not args.get("step"):
                     notice = pages.notice("failed", "Not added", refused)
-            read = self.readings.of("flow.usage").peek((view.project_id, view.days))
+            read = self.readings.of("flow.usage").peek(scope(view.project_id, view.days))
             return Response(200, pages.flow_page(settings, view, prs, form, notice, scheduled, just_added,
                                                  (args.get("step", ""), refused) if refused else None, read,
                                                  ops.flow_goals(settings, view)))
         if path in ("/production", "/production/project"):
-            read = self.readings.get("production", "all", partial(self.production_read, settings))
+            read = self.readings.read("production")
             if read.value is None:
                 return Response(500, pages.error_page(settings, "Production", read.error or "not read"))
             prod = read.value
@@ -954,7 +1000,7 @@ class Desk:
                 return Response(500, pages.error_page(settings, "Production", str(e)))
             machines = {m.id: m.label for m in fleet}
             if path == "/production":
-                return Response(200, pages.production_page(settings, prod, machines))
+                return Response(200, pages.production_page(settings, prod, machines, read))
             chosen = next((p for p in prod.products if p.project == args.get("project", "")), None)
             if chosen is None:
                 if args.get("project", "") in settings.shell.projects:
@@ -968,8 +1014,7 @@ class Desk:
                     "production-resume": "Resumed.",
                     "production-retire": "Retired: nothing ships to it again; its history stays.",
                     }.get(args.get("done", ""), "")
-            costs = self.readings.ask("costs", settings.retention_days,  # never waits for it
-                                      lambda: ops.costs_view(settings, days=settings.retention_days, kept=self.usage_kept("costs", settings.retention_days)))
+            costs = self.readings.ask("costs", scope(settings.retention_days))  # never waits for it
             started = (pages.notice("running", "Started", f"{args.get('what', '')}: {args.get('flow_name', '')} runs "
                                     "now; Running now shows where it is.") if args.get("done") == "act" else "")
             if args.get("done") == "production-settings":  # its settings.change run opens the PR: not Done
@@ -977,8 +1022,7 @@ class Desk:
             return Response(200, pages.product_production_page(
                 settings, chosen, machines, control, form, pages.notice("done", "Done", said) if said else started,
                 fleet=fleet, spend=costs,
-                runs_now=self.readings.ask("flow.runs", chosen.project,
-                                           partial(ops.open_flow_runs, settings, chosen.project))))
+                runs_now=self.readings.ask("flow.runs", chosen.project), read=read))
         if path == "/fleet":
             done = args.get("done", "")
             said = {"fleet-set": "The machine is changed.", "fleet-remove": "The machine left the fleet; its token "
@@ -989,7 +1033,8 @@ class Desk:
                 return Response(500, pages.error_page(settings, "Machines", str(e)))
             return Response(200, pages.fleet_page(settings, every, form, time.time(), None,
                                                   pages.notice("done", "Done", said) if said else "",
-                                                  self.yours(settings, ("machine",), form, "fleet", done)))
+                                                  self.yours(settings, ("machine",), form, "fleet", done),
+                                                  self.fleet_reading()))
         if path == "/costs":
             try:
                 days = ui_list.window(args.get("days"))  # every day until the person picks a window
@@ -998,7 +1043,7 @@ class Desk:
                 raise
             except Exception as e:  # noqa: BLE001 — the reason, never a traceback
                 return Response(500, pages.error_page(settings, "Costs", _short(e)))
-            return Response(200, pages.costs_page(settings, spend, self.readings.of("costs").peek(days), args,
+            return Response(200, pages.costs_page(settings, spend, self.readings.of("costs").peek(scope(days)), args,
                                                   self.yours(settings, ("cost", "budgets", "org"), form, "costs",
                                                              args.get("done", ""))))
         if path in ("/ci", "/ci/project", "/ci/pipeline"):
@@ -1018,7 +1063,7 @@ class Desk:
             return Response(200, pages.engine_page(settings, live, ops.deploy_plan(settings),
                                                    ops.recent_deploys(settings), form, running.value, running,
                                                    readers=self.readings.overview(), changeable=api.ENGINE_SET,
-                                                   notice_html=said))
+                                                   notice_html=said, measures=self.hub.measures()))
         if path == "/deploy":
             run = ops.read_deploy(settings, args.get("id", ""))
             if run is None:
@@ -1393,7 +1438,7 @@ class Desk:
         if action == "answer":
             given = answer_words(given)
         ctx = api.Ctx(settings, "desk", lambda op: self.on_engine(settings, op), readings=self.readings.answering(),
-                      local=local)
+                      local=local, hub=self.hub)
         try:
             result = api.perform(entry, ctx, given)
         except api.Refused as e:
@@ -1440,7 +1485,7 @@ class Desk:
             return ci_pages.ci_url(project) + "&" + urlencode({"done": "ci-settings", "workflow": result["workflow"]}) \
                 + "#settings"
         if action in ("ci-use", "ci-tick"):
-            self.readings.of("ci.snapshot").reread(project, partial(ops.ci_snapshot, settings, project))
+            self.readings.of("ci.snapshot").reread(project, self.readings.of("ci.snapshot").fetch_of(project))
             return ci_pages.ci_url(project) + "&" + urlencode({"done": action})
         if action == "deploy":
             return pages.deploy_url(result.deploy_id)
@@ -1495,14 +1540,26 @@ class Desk:
                                                                           "workflow": result["workflow"]})
         if action.startswith("production-"):
             for kind in ("deploy.record", "deploy.paused", "rollout.run"):
-                for key in [k for k in self.readings.of(kind).keys() if isinstance(k, tuple) and k[0] == project]:
+                for key in [k for k in self.readings.of(kind).keys() if parts(k, 1)[0] == project]:
                     self.readings.of(kind).forget(key)  # read again: the next page shows what it did
-            self.readings.of("production").forget("all")  # the next page composes the view again, from what it changed
+            self.readings.of("production").forget(None)  # the next page composes the view again, from what it changed
             done = {"done": action} | ({"workflow": result["workflow"]} if action == "production-settings" else {})
             return pages.production_url(project) + "&" + urlencode(done)
         if action in ("fleet-set", "fleet-remove"):
             return "/fleet?" + urlencode({"done": action})
         return back
+
+    def stream(self, settings: EngineSettings, who: str, query: dict[str, list[str]]) -> Response:
+        """The live stream of the reads `query` names (`read=`, with the versions held as `seen=key@version`), through
+        the table's one stream entry (api.STREAMS): what the Desk's /live and the API's /api/v1/live both serve. An
+        unknown read is refused (422) before any byte of the stream is sent."""
+        ctx = api.Ctx(settings, who, lambda op: self.on_engine(settings, op), readings=self.readings, hub=self.hub)
+        try:
+            chunks = api.STREAMS[0].open(ctx, query.get("read", []), sse.parse_seen(query.get("seen", [])))
+        except UnknownRead as e:  # raised by the subscribe, before any header is sent
+            return refused(422, f"Solo Desk: {e}\n")
+        return Response(200, b"", "text/event-stream", {"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+                        stream=chunks)
 
     def api(self, req: Request, settings: EngineSettings) -> Response:
         """/api/v1: the reads and actions of engine/api.py, JSON in and out, with a bearer token's scope."""
@@ -1551,6 +1608,15 @@ class Desk:
                                                           "(factory engine token new NAME)", 401, "unauthorized")),
                           {"WWW-Authenticate": "Bearer"})
         parts = urlsplit(req.target)
+        stream = next((x for x in api.STREAMS if x.path == parts.path.rstrip("/")), None)
+        if stream is not None and req.method == "GET":  # the table's stream: the same handler as the Desk's /live
+            if not api.allowed(who.scope, stream.scope):  # type: ignore[arg-type]
+                return refused_json(api.Refused(f"this token may {who.scope}; this needs {stream.scope}", 403,
+                                                "forbidden"))
+            streamed = self.stream(settings, f"token:{who.name}", parse_qs(parts.query, keep_blank_values=True))
+            if streamed.stream is None:
+                return refused_json(api.Refused(str(streamed.body).strip(), 422, "unknown-read"))
+            return streamed
         found = api.match(req.method, unquote(parts.path[len(API_ROOT):]) or "/")
         if found is None:
             return refused_json(api.Refused(f"no {req.method} {parts.path} here (GET {API_ROOT}/ lists them)", 404,
@@ -1585,7 +1651,7 @@ class Desk:
             if before is not None:
                 return answer(before[0], before[1], {"Idempotent-Replay": "true"})
         ctx = api.Ctx(settings, f"token:{who.name}", lambda op: self.on_engine(settings, op), sent, self.readings.answering(),
-                      person=who.person)
+                      person=who.person, hub=self.hub)
         try:
             status, text = 200, api.body_json(api.run(entry, ctx, fields, preview))
             if acting:
@@ -1683,6 +1749,9 @@ class Handler(BaseHTTPRequestHandler):
                 resp = self.desk.handle(req)
             except Exception as e:  # noqa: BLE001 — a bug in a page: a short error, never a dead server
                 resp = refused(500, f"Solo Desk: this page failed: {_short(e)}\n")
+        if resp.stream is not None:
+            self._stream(resp)
+            return
         body = resp.body if isinstance(resp.body, bytes) else resp.body.encode()
         if self.command == "GET" and resp.status == HTTPStatus.OK and resp.content_type.startswith("text/html"):
             tag = '"' + hashlib.sha256(body).hexdigest()[:20] + '"'  # a live region asks again: unchanged costs nothing
@@ -1699,6 +1768,26 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(body)
         except (BrokenPipeError, ConnectionResetError):
             pass  # the browser went elsewhere before the page arrived: nothing to tell anyone
+
+    def _stream(self, resp: Response) -> None:
+        """An open stream (/live): its headers, then each chunk as it comes, until the client goes (a write fails);
+        closing the stream leaves the hub."""
+        assert resp.stream is not None
+        self.send_response(resp.status)
+        for key, value in {**HEADERS, **resp.headers, "Content-Type": resp.content_type}.items():
+            self.send_header(key, value)
+        self.end_headers()
+        try:
+            for chunk in resp.stream:
+                self.wfile.write(chunk)
+                self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, TimeoutError):
+            pass  # the tab closed or went hidden: its viewer leaves the hub below
+        finally:
+            close = getattr(resp.stream, "close", None)
+            if close is not None:
+                close()
+        self.close_connection = True
 
     do_GET = do_POST = do_PUT = do_DELETE = do_PATCH = _serve
 

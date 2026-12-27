@@ -17,7 +17,7 @@ from enum import Enum
 from typing import Any
 from pathlib import Path
 
-from . import agentclients, costconfig, envcache, identity, oscheck, supportsettings, tomledit
+from . import agentclients, costconfig, envcache, identity, livecheck, oscheck, supportsettings, tomledit
 from .branches import settings as branches_settings
 from .ci import settings as ci_settings
 from .deploy import settings as deploy_settings
@@ -364,6 +364,7 @@ class Config:
     deploy: deploy_settings.DeploySettings = field(default_factory=deploy_settings.DeploySettings)  # [deploy]
     machine: machine_settings.MachineSettings = field(default_factory=machine_settings.MachineSettings)  # [machine]
     os: oscheck.OsSettings = field(default_factory=oscheck.OsSettings)  # [os]: where OS-specific code lives
+    live: livecheck.LiveSettings = field(default_factory=livecheck.LiveSettings)  # [live]: the page code that stays live
     branches: branches_settings.BranchSettings = field(default_factory=branches_settings.BranchSettings)  # [branches]
     look: look_settings.LookSettings = field(default_factory=look_settings.LookSettings)  # [look]: sfactory/look/settings.py
     support: supportsettings.SupportSettings = field(default_factory=supportsettings.SupportSettings)  # [support]
@@ -418,7 +419,7 @@ SECTIONS = {
 COST_SECTIONS = costconfig.SECTIONS  # [cost], [departments.*], [[budgets]]: sfactory/costconfig.py checks them
 # Sections with a reader of their own, which refuses a key it doesn't know: each one's keys, from that reader.
 APART = {"ci": ci_settings.KEYS, "deploy": deploy_settings.KEYS, "machine": (*MACHINE_ROLES, *machine_settings.SHARED),
-         "os": oscheck.KEYS, "branches": branches_settings.KEYS, "look": look_settings.KEYS,
+         "os": oscheck.KEYS, "live": livecheck.KEYS, "branches": branches_settings.KEYS, "look": look_settings.KEYS,
          "support": supportsettings.KEYS}
 
 
@@ -1078,6 +1079,10 @@ def parse(root: Path, text: str | None, path: Path, project: str | None = None) 
     try:
         cfg.os = oscheck.parse(raw.get("os"), path)
     except oscheck.OsSettingsError as exc:
+        raise ConfigError(str(exc)) from None
+    try:
+        cfg.live = livecheck.parse(raw.get("live"), path)
+    except livecheck.LiveSettingsError as exc:
         raise ConfigError(str(exc)) from None
     try:
         cfg.branches = branches_settings.parse(raw.get("branches"), path)

@@ -18,7 +18,7 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Any, NamedTuple
 from urllib.parse import urlencode
 
-from engine import ops, readings, schedules
+from engine import ops, schedules
 from engine.factory import targets as factory_targets
 from engine.desk import pages
 from engine.desk.inbox_pages import inbox_html
@@ -902,7 +902,7 @@ def projects_html(r: Reads, settings: EngineSettings) -> str:
                         Col("Release"), Col("Production"), Col("Flows"), Col("Tasks")], rows,
                        empty_text="No repos yet: add one on Projects.", foot=foot if rows else None))
     return (f'<section class="part"><h2>{link("/projects", "Projects")}</h2><p class="note">{e(census(r))}</p>'
-            + live_region("projects", readings.every(*reads), (as_of(*reads, now=r.now) if reads else "") + tbl) + "</section>")
+            + live_region("projects", reads, (as_of(*reads, now=r.now) if reads else "") + tbl) + "</section>")
 
 
 # ---- the trends: small charts of the last 14 days -----------------------------------------------------------------
@@ -1159,12 +1159,11 @@ def page(settings: EngineSettings, r: Reads, form: str = "", notice: str = "") -
     slow = [x for x in (r.costs, r.production, *r.ci.values(), *r.backlog.values(), *r.running.values(),
                         *r.steps.values(), r.runs_read, r.machines_read, r.plan_read, r.answered, r.inbox,
                         r.live.read) if x]
-    every = readings.every(*slow)
-    head = live_region("now", every, lede(e(finding(r, settings, broken))) + vitals(r, settings, broken, form))
-    flow = live_region("flow", every, flow_html(r))
+    head = live_region("now", slow, lede(e(finding(r, settings, broken))) + vitals(r, settings, broken, form))
+    flow = live_region("flow", slow, flow_html(r))
     main = waiting_part(r, settings, form) + needs_html(broken)
     side = quick_actions(r, settings, form) + coming_html(r, settings)
-    trends = live_region("trends", every, '<section class="part" id="trends"><h2>Last 14 days</h2>' + str(ui.tiles(
+    trends = live_region("trends", slow, '<section class="part" id="trends"><h2>Last 14 days</h2>' + str(ui.tiles(
         runs_trend(r, settings), spend_trend(r), ci_trend(r), steps_trend(r), two=True)) + "</section>")
     windows = str(ui.tiles(engine_window(r, settings), machines_window(r, settings), *planned_windows(r)))
     body = (notice + head + flow + str(ui.split(main, side)) + trends + projects_html(r, settings) + windows)

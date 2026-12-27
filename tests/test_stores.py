@@ -302,6 +302,66 @@ class BusyWaitTest(unittest.TestCase):
                 self.assertEqual(con.execute("PRAGMA busy_timeout").fetchone()[0], 7000)
 
 
+class NoticeTest(unittest.TestCase):
+    """A commit that changed rows tells a Desk on this machine (`announce` to its notice socket); one that changed none
+    says nothing, and with no Desk listening `announce` returns at once and prints nothing."""
+
+    LIMIT = 10.0  # the test's own bound on a wait for a datagram: a lost one fails the test, it never decides it
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.state = Path(tmp.name)
+        patch = mock.patch.dict(os.environ, {stores.STATE_VAR: str(self.state)})
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def listen(self):
+        import socket
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+        self.addCleanup(sock.close)
+        sock.bind(str(stores.notice_path()))
+        return sock
+
+    def heard(self, sock) -> list[tuple[str, str]]:
+        """Every notice waiting now, after one more the test sends as a marker (datagrams keep their order)."""
+        stores.announce("marker")
+        sock.settimeout(self.LIMIT)
+        got = []
+        while (notice := stores.parse_notice(sock.recv(4096))) != ("marker", ""):
+            got.append(notice)
+        return got
+
+    def test_a_commit_that_changed_rows_announces_once(self):
+        sock = self.listen()
+        with closing(stores.open_db(self.state / "a.db", "CREATE TABLE t(x);")) as con:
+            self.assertEqual(self.heard(sock), [])  # making the file is no change of the record
+            con.execute("INSERT INTO t VALUES (1)")
+            con.execute("INSERT INTO t VALUES (2)")
+            con.commit()
+            self.assertEqual(self.heard(sock), [("", "")])
+            with con:
+                con.execute("UPDATE t SET x = 3")
+            self.assertEqual(self.heard(sock), [("", "")])
+            con.commit()
+            with con:
+                con.execute("SELECT * FROM t").fetchall()
+            self.assertEqual(self.heard(sock), [])
+
+    def test_a_notice_names_its_kind_and_subject(self):
+        sock = self.listen()
+        stores.announce("flow.runs", "p")
+        self.assertEqual(self.heard(sock), [("flow.runs", "p")])
+
+    def test_with_no_desk_listening_announce_returns_and_says_nothing(self):
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(sys, "stdout", out), mock.patch.object(sys, "stderr", err):
+            stores.announce("flow.runs", "p")
+            with closing(stores.open_db(self.state / "a.db", "CREATE TABLE t(x);")) as con, con:
+                con.execute("INSERT INTO t VALUES (1)")
+        self.assertEqual((out.getvalue(), err.getvalue()), ("", ""))
+
+
 class IndexesTest(unittest.TestCase):
     """A store's tables are its format (part of its version); its indexes are access aids, made in place when it opens,
     with no new version: an older file gains them and keeps every row, and an older build neither sees nor needs them.

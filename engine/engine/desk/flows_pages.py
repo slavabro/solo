@@ -7,7 +7,7 @@ from collections.abc import Callable, Mapping
 from typing import Any
 from urllib.parse import urlencode
 
-from engine import ops, readings
+from engine import ops
 from engine.desk.pages import (PROJECT_HOW, as_of, base_flow_url, cron_words, e, empty, facts, flow_body, flow_url, layout, lede, link,
                                live_region, mark, part, plural, project_label, project_links, read_note)
 from engine.desk import figures as fig_words
@@ -318,10 +318,9 @@ def flows_page(settings: EngineSettings, view: ops.FlowsView, github: dict[str, 
                   f"more in the library, {own} a project’s own.")
     fresh = read_note(figures, "Spend " + (f"on {project_label(project)} " if project else "")
                       + f"at list rates {ui_list.window_words(window)}")
-    every = readings.every(*([figures] if figures is not None else []))
     body = notices(args, open_changes(view, github)) + (as_of(kept) if kept is not None else "")
     body += str(ui.summary(e(finding), "".join(f"<p>{e(line)}</p>" for line in method) if view.entries else "",
-                           live_region("flows-as-of", every, fresh) if view.entries else ""))
+                           live_region("flows-as-of", [figures], fresh) if view.entries else ""))
     if view.unreadable:
         body += f'<p class="note">{mark("unknown")} Not listed: {e("; ".join(view.unreadable))}</p>'
     if view.entries:
@@ -359,7 +358,7 @@ def flows_page(settings: EngineSettings, view: ops.FlowsView, github: dict[str, 
                                   figures_columns(fig, window, len(view.projects), billed, names, href, looks),
                                   "flow", page))
     if view.entries:
-        body += live_region("flows-list", every, live)
+        body += live_region("flows-list", [figures, kept], live)
     if form and view.projects:
         options = "".join(f'<option value="{e(p)}"{" selected" if p == project else ""}>{e(project_label(p))}</option>'
                           for p in view.projects)

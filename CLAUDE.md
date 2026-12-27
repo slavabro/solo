@@ -47,6 +47,7 @@ quick self-checks. CI (`.github/workflows/ci.yml`) is the one full test run: nev
 python3 -m unittest tests.test_x tests.test_y     # the tests you name; `factory verify --list` says which suites your paths select
 PYTHONPATH=plugins/factory python3 -m skillcheck . --strict
 PYTHONPATH=plugins/factory python3 -m sfactory os check
+PYTHONPATH=plugins/factory python3 -m sfactory live check   # no page polls on its own timer or opens a stream
 PYTHONPATH=plugins/factory python3 -m sfactory sdlc check   # a flow or a block changed
 claude plugin validate --strict . && claude plugin validate --strict plugins/factory
 # a skill, flow or block changed: its eval cases with a real agent (paid, never in CI; the `evals` tier's command,

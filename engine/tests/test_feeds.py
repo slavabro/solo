@@ -20,6 +20,7 @@ from temporalio.service import RPCError, RPCStatusCode
 from engine import feedkinds, feeds, hooks, ops
 from engine.factory import install
 from engine.models import MACHINE, FeedRef
+from engine.readings import scope
 from engine.settings import EngineSettings
 from tests import STATE
 
@@ -130,7 +131,7 @@ class StaleReadTest(unittest.IsolatedAsyncioTestCase):
         settings, n = EngineSettings(), {"v": 1}
 
         async def read(ctx: Any, ref: Any, full: bool) -> tuple[FeedResult, list[Any]]:
-            got = ctx.readings.get("deploy.record", ("o/f", "production/eu"), lambda: n["v"]).value
+            got = ctx.readings.read("deploy.record", scope("o/f", "production/eu"), lambda: n["v"]).value
             return FeedResult(ok=True, message=str(got)), []
 
         kind = feeds.Kind("fake", "a stand-in", subjects=None, read=read)  # type: ignore[arg-type]

@@ -12,7 +12,8 @@ import unittest
 from typing import Any
 
 from engine.desk import flows_pages, pages, preview, samples, server
-from engine.factory import report_page
+from engine.factory import report_page, ui
+from engine.settings import EngineSettings
 
 KEYS = ("run", "run-going", "flow", "add-step", "skill", "setup", "templates", "overview", "flows", "ci", "ci-pipeline",
         "engine", "deploy", "production", "fleet", "costs", "confirm", "confirm-settings", "message", "error", "act",
@@ -108,6 +109,22 @@ class EverySamplePageTest(unittest.TestCase):
         page = samples.PAGES["flow"]()
         self.assertRegex(page, r'data-state="draft"><svg[^>]*>.*?</svg><span>(?:new|changed|moved)</span>')
         self.assertNotIn("Unknown", page.split('data-state="draft"', 1)[1][:400])
+
+
+class LiveStatesSampleTest(unittest.TestCase):
+    def test_the_design_page_draws_the_five_states_with_their_words_and_times_and_the_updated_note(self):
+        """Test 27: each state a word and a shape (never colour alone), the ones with a time say it as a time of day."""
+        drawn = samples.live_states()
+        at = re.search(r'<time datetime="[^"]+" data-clock>([^<]+)</time>', drawn)
+        assert at is not None
+        for state, key, word in ui.STATES:
+            entry = drawn.split(f'<span data-state="{state}">', 1)[1].split("</span></span></p>", 1)[0]
+            self.assertIn(f'data-state="{key}"><svg', entry, state)
+            self.assertIn(f"<span>{word}</span>", entry, state)
+            self.assertEqual(at.group(0) in entry, state in ui.STATE_TIME, state)
+        self.assertIn("Reload", drawn.split('<span data-state="lost">', 1)[1])
+        self.assertIn('data-updated role="status">Updated <button type="button" class="quiet">Show</button>', drawn)
+        self.assertIn(drawn, pages.design_page(EngineSettings(), {}))  # on /design
 
 
 class NoticesStayAnnouncedTest(unittest.TestCase):

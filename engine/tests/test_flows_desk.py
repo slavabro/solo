@@ -677,14 +677,16 @@ class FlowsFiguresPageTest(Fixture, unittest.TestCase):
             self.assertNotIn(gone, empty)
 
     def test_the_list_and_its_age_are_live(self):
-        """#398 test 16: both regions asked for again when a first read ends; the toolbar in neither."""
+        """#398 test 16: both regions name the figures they draw, so a read's end or a change is pushed to them; the
+        toolbar in neither."""
         reader = READERS["flows.figures"]
-        for figures, every in ((Reading(reader=reader), 0), (replace(figures_of({}), reader=reader), int(reader.fresh))):
+        for figures in (Reading(reader=reader, wire="flows.figures:7"),
+                        replace(figures_of({}), reader=reader, wire="flows.figures:7")):
             for view in ("cards", "table"):
                 page = self.page_of({"view": view}, figures)
                 age, bar, flows = (page.index(x) for x in ('<div class="live" id="live-flows-as-of"', '<div class="toolbar">',
                                                            '<div class="live" id="live-flows-list"'))
-                self.assertEqual(page.count(f'data-live data-every="{every}"'), 2)
+                self.assertEqual(page.count('data-live data-reads="flows.figures:7"'), 2)
                 self.assertLess(page.index("</div>", age), bar)  # its region is closed before the toolbar
                 self.assertLess(bar, flows)
                 self.assertEqual(len(items(page[flows:])), len(self.view.entries))

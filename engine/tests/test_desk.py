@@ -43,8 +43,10 @@ from engine.desk import inbox_pages, overview, pages, repos
 from engine import cli
 from engine.desk import server as desk_server
 from engine.desk.server import Desk, EngineDown, make_server
-from engine.readings import READERS, Kept, Reader, Readings, every
-from engine.factory import enginedeploy, install, runlog
+from engine.readings import READERS, Kept, Reader, Readings
+from engine import live as live_mod
+from factory_runtime.live.testing.fakes import FakeClock, FakeTicker
+from engine.factory import enginedeploy, install, runlog, runner, ui
 from engine.settings import NAMESPACE, EngineSettings
 from engine.support import service
 from engine.worker import make_worker
@@ -223,6 +225,15 @@ class RenderTest(unittest.TestCase):
                                                     EngineSettings(time_zone="Asia/Jerusalem")))
 
 
+def behind_pages(desk: Desk, background: bool = True) -> None:
+    """The Desk's readings made again (behind its pages, as the running Desk reads, or inline), wired as the Desk wires
+    them: each read kept and each change told to its hub (here on fakes), every kind's fetch declared."""
+    desk.readings = Readings(background, kept=lambda kind, reading: desk.producer.answer(kind, reading),
+                             on_change=lambda kind, subject: desk.hub.changed(kind, subject))
+    desk.hub, desk.producer = live_mod.build(desk.readings, runner.liveness_bound, FakeTicker(), FakeClock())
+    desk.declare_reads()
+
+
 class KeptTest(unittest.TestCase):
     """A page waits only for a read it has never made; after that it gets the last answer at once."""
 
@@ -320,18 +331,21 @@ class GitHubReadTest(unittest.TestCase):
         self.assertEqual(call.call_args.kwargs["timeout"], runner.liveness_bound())  # the one liveness bound
 
     def test_pages_loading_at_once_run_gh_once(self):
-        gh, calls = repos.GitHub(), []
+        calls: list[Path] = []
 
         def slow(root: Path) -> repos.CI:
             calls.append(root)
             time.sleep(0.2)
             return repos.CI("passing")
 
-        threads = [threading.Thread(target=gh._get, args=(self.root, "ci", slow)) for _ in range(5)]
+        with mock.patch.dict(repos.READS, {"ci": slow}):
+            gh = repos.GitHub()  # its fetch declared from READS
+        threads = [threading.Thread(target=gh._get, args=(self.root, "ci")) for _ in range(5)]
         for t in threads:
             t.start()
         for t in threads:
             t.join()
+        gh._readings.of("github.ci")._wait(str(self.root), 10)  # the one read, behind the pages
         self.assertEqual(len(calls), 1)
 
     def test_the_pins_read_are_of_the_repository_the_factorys_manifest_names(self):
@@ -760,7 +774,8 @@ class SafetyTest(unittest.TestCase, Isolated, Served):
         overview = self.follow("spend-off")
         self.assertFalse(settings_mod.load().unattended)
         self.assertIn('role="status"', overview)  # announced (#434: a live callout)
-        self.assertIn('data-state="paused"><svg', overview.split('role="status"')[1])  # a shape and a word
+        notice = overview.split("<main", 1)[1].split('role="status"')[1]  # the page's own, not the top bar's state
+        self.assertIn('data-state="paused"><svg', notice)  # a shape and a word
         self.assertIn("Unattended agent runs are off", overview)
 
         status, headers, _ = self.post("spend-on")  # not confirmed: to the confirm page, nothing changed
@@ -1072,7 +1087,7 @@ class KeptReadsTest(unittest.TestCase, Isolated, Served):
             status, _, body = self.get("/costs")
         self.assertEqual(status, 200, body[-600:])
         self.assertIn("being rebuilt from the session transcripts", body)
-        self.assertIn('data-every="0" data-reload', body)
+        self.assertIn('data-live data-reload data-reads="costs"', body)  # the read's end is pushed: the page comes back
         with mock.patch.object(ops, "costs_view", side_effect=Unanswered()), \
                 mock.patch.object(factory_usage, "rebuilding", return_value=False):
             body = self.get("/costs?days=7")[2]
@@ -1124,7 +1139,7 @@ class KeptReadsTest(unittest.TestCase, Isolated, Served):
 
     def background(self) -> threading.Event:
         """The Desk reads behind its pages, as the running Desk does; returns the event that lets blocked reads end."""
-        self.desk.readings = Readings()
+        behind_pages(self.desk)
         go = threading.Event()
         self.addCleanup(go.set)
         return go
@@ -1144,16 +1159,18 @@ class KeptReadsTest(unittest.TestCase, Isolated, Served):
         for body in self.look("/", "/engine", times=1):
             self.assertIn("Engine being read", body)
             self.assertNotIn("Engine degraded", body)
-        self.assertIn('data-every="0"', self.look("/", times=1)[0])  # the Overview asks again when a read ends
+        reads = re.search(r'data-reads="([^"]*)"', self.look("/", times=1)[0])
+        assert reads is not None
+        self.assertIn("engine.state", reads.group(1).split())  # the Overview is pushed the read's end
         self.look("/inbox", times=1)  # the top bar's own read of the engine
-        self.settled("frame.health", "engine")
+        self.settled("frame.health", None)
         body = self.look("/inbox", times=1)[0]
         self.assertIn("Engine being read", body)
         self.assertNotIn("Engine degraded", body)
         go.set()
-        self.settled("engine.state", self.settings.repos)
+        self.settled("engine.state", None)
         self.look("/inbox", times=1)  # being read was not kept: this look asks again
-        self.settled("frame.health", "engine")
+        self.settled("frame.health", None)
         self.assertNotIn("Engine being read", self.look("/inbox", times=1)[0])
 
     def slow_engine(self, go: threading.Event) -> None:
@@ -1173,7 +1190,7 @@ class KeptReadsTest(unittest.TestCase, Isolated, Served):
         for wrong in ("Reachable", "No build is installed", "build <code>"):
             self.assertNotIn(wrong, body)  # nothing known yet: neither reachable nor without a build
         go.set()
-        self.settled("engine.state", self.settings.repos)
+        self.settled("engine.state", None)
         self.assertIn("Reachable", self.look("/engine", times=1)[0])  # once read, it says so
 
     def test_the_overview_never_says_nothing_is_broken_before_its_first_reads(self):
@@ -1185,9 +1202,9 @@ class KeptReadsTest(unittest.TestCase, Isolated, Served):
         for wrong in ("Nothing is broken.", "nothing broken"):
             self.assertNotIn(wrong, body)
         go.set()
-        self.settled("engine.state", self.settings.repos)
+        self.settled("engine.state", None)
         for kind in ("overview.runs", "fleet", "overview.plan"):
-            self.settled(kind, self.settings.repos)
+            self.settled(kind, None)
         deadline = time.monotonic() + 10  # the other reads problems uses (CI, production, costs) land behind the page
         while "What is broken is being read." in (body := self.look("/", times=1)[0]) and time.monotonic() < deadline:
             time.sleep(0.05)
@@ -1209,7 +1226,7 @@ class KeptReadsTest(unittest.TestCase, Isolated, Served):
             self.assertIn("the queue: its first read is under way", body)  # the Waiting for you figure
             self.assertNotIn("Nothing waits for you.", body)
             go.set()
-            self.settled("inbox", self.settings.repos)
+            self.settled("inbox", None)
             self.assertIn("Nothing waits for you.", self.look("/", times=1)[0])  # read, and nothing waits
 
     def test_the_overview_and_inbox_say_what_is_still_being_read(self):
@@ -1227,7 +1244,7 @@ class KeptReadsTest(unittest.TestCase, Isolated, Served):
                 mock.patch.object(ops, "fleet", blocked(ops.fleet)), \
                 mock.patch.object(ops, "deploy_plan", blocked(ops.deploy_plan)):
             self.look("/", "/inbox", times=1)
-            self.settled("inbox", self.settings.repos)  # not held: read behind the first look, and kept
+            self.settled("inbox", None)  # not held: read behind the first look, and kept
             overview_page, inbox = self.look("/", "/inbox", times=1)
             self.assertIn("The runs are being read.", overview_page)
             self.assertIn('<div class="note">answers being read</div>', overview_page)  # the vitals' waiting figure
@@ -1239,9 +1256,9 @@ class KeptReadsTest(unittest.TestCase, Isolated, Served):
             self.assertNotIn("Nothing answered", inbox)
             go.set()
             for kind in ("overview.runs", "fleet", "overview.plan"):
-                self.settled(kind, self.settings.repos)
+                self.settled(kind, None)
             self.settled("answered", None)
-            self.settled("answered", 1)
+            self.settled("answered", "1")
             overview_page, inbox = self.look("/", "/inbox", times=1)
         self.assertIn("No run in the last 24 h", overview_page)
         self.assertIn('<div class="value">0</div><div class="note">nothing to answer</div>', overview_page)
@@ -1280,28 +1297,13 @@ class KeptReadsTest(unittest.TestCase, Isolated, Served):
         self.assertEqual(calls, {"runs": 1, "fleet": 1, "plan": 1})
         self.assertEqual(sorted(answered, key=str), [1, None])  # one read for each look-back, shared
 
-    def test_a_page_being_read_hears_from_the_desk_when_a_read_ends(self):
-        self.engine(pages.Live(snapshot(settings=self.settings)))
-        self.desk.readings = Readings()
-        go = threading.Event()
-        self.addCleanup(go.set)
-        self.assertEqual(self.get("/settled")[0], 204)  # nothing being read: at once
-        self.desk.readings.of("costs").refresh("k", lambda: (go.wait(5), 1)[1])
-        answered: list[int] = []
-        asking = threading.Thread(target=lambda: answered.append(self.get("/settled")[0]))
-        asking.start()
-        go.set()
-        asking.join(10)
-        self.assertEqual((answered, self.desk.readings.of("costs").peek("k").value), ([204], 1))
-        self.assertNotEqual(self.get("/settled", cookie="")[0], 204)  # the Desk's own pages only
-
     def test_an_api_change_does_not_make_a_page_wait(self):
         self.engine(pages.Live(snapshot(settings=self.settings)))
         os.environ["FACTORY_ENGINE_STATE"] = str(self.base / "state")
         self.addCleanup(os.environ.__setitem__, "FACTORY_ENGINE_STATE", STATE)
         act = tokens.make(settings_mod.load(), "script", "act", "script")  # in the state the Desk now reads
         # behind the pages, as the running Desk reads; the inbox's read is held, so a wait would show
-        self.desk.readings = Readings()
+        behind_pages(self.desk)
         slow, said = threading.Event(), ["first"]
         self.addCleanup(slow.set)
 
@@ -1468,7 +1470,7 @@ class KeptReadsTest(unittest.TestCase, Isolated, Served):
         self.engine(pages.Live(None, "the engine is down", reachable=False), pages.Live(snapshot(settings=self.settings)))
         live = self.desk.live(self.settings)
         assert live.read is not None
-        self.assertEqual(every(live.read), READERS["engine.state"].fresh)  # its `fresh`, like any reading
+        self.assertEqual(live.read.stale_at(), live.read.read_at + READERS["engine.state"].stale)  # like any reading
         body = self.look("/engine", times=1)[0]
         self.assertIn('form="read-again"', body)  # the as-of line's Try again, posting to the one action
         self.assertIn('<form id="read-again" method="post" action="/act/reading-again"', body)
@@ -1512,7 +1514,7 @@ class KeptReadsTest(unittest.TestCase, Isolated, Served):
                    "runs": "the run log is locked"}
         for failing in parts:
             with self.subTest(failing=failing):
-                self.desk.readings = Readings(background=False)  # each case reads afresh
+                behind_pages(self.desk, background=False)  # each case reads afresh
                 with contextlib.ExitStack() as stack:
                     for name, (owner, attr, value, _, _) in parts.items():
                         def read(*args: Any, _value: Any = value, _name: str = name, **kwargs: Any) -> Any:
@@ -1550,7 +1552,7 @@ class KeptReadsTest(unittest.TestCase, Isolated, Served):
             return found.group(0)
         with mock.patch.object(ops, "answered", blocked):
             reading = region(self.look("/inbox", times=1)[0])
-            self.assertIn('data-every="0"', reading)  # asked again when a read ends while it is being read
+            self.assertIn('data-reads="answered', reading)  # pushed the read's end while it is being read
             self.assertIn("the action log: its first read is under way", reading)
             go.set()
             self.settled("answered", None)
@@ -1562,12 +1564,12 @@ class KeptReadsTest(unittest.TestCase, Isolated, Served):
         self.engine(pages.Live(snapshot(settings=self.settings)))
         self.look("/inbox", times=1)
         kept = self.desk.readings.of("frame.health")
-        answer = kept.peek("engine")
+        answer = kept.peek(None)
         self.assertIsNotNone(answer.value)  # a real answer, kept
         kept.fresh = 0  # old: the next look reads again
         with mock.patch.object(Desk, "live", lambda desk, settings: pages.Live(None, reading=True)):
             shell = self.desk.framed(self.settings).shell
-        self.assertEqual(kept.peek("engine"), answer)  # "being read" is not an answer: nothing dropped or stored
+        self.assertEqual(kept.peek(None), answer)  # "being read" is not an answer: nothing dropped or stored
         self.assertEqual(shell.health, answer.value)
 
     def test_pages_answer_within_a_bound_while_the_engine_is_down(self):
@@ -1585,7 +1587,7 @@ class KeptReadsTest(unittest.TestCase, Isolated, Served):
         patch.start()
         self.addCleanup(patch.stop)
         self.desk.live(self.settings)
-        self.settled("engine.state", self.settings.repos)  # the down answer is kept
+        self.settled("engine.state", None)  # the down answer is kept
         kept = self.desk.readings.of("engine.state")
         kept.fresh = 0  # every look now starts a read that hangs
         for target in ("/", "/engine", "/projects", "/inbox"):
@@ -1608,8 +1610,9 @@ class KeptReadsTest(unittest.TestCase, Isolated, Served):
         for name, found in (("top bar", top), ("Engine tile", tile), ("engine window", window),
                             ("the engine page's top bar", engine_top)):
             assert found is not None, name
-            self.assertIn('data-state="reading"', found.group(1), name)
-            self.assertNotIn('data-state="unknown"', found.group(1), name)
+            shown = found.group(1).replace(ui.live_state(), "")  # the page's own state: every word drawn, one shown
+            self.assertIn('data-state="reading"', shown, name)
+            self.assertNotIn('data-state="unknown"', shown, name)
 
     def test_the_overview_and_inbox_share_one_read_of_the_queue(self):
         self.engine(pages.Live(snapshot(settings=self.settings)))
@@ -1715,7 +1718,7 @@ class DeskServerTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
         page = await asyncio.to_thread(self.follow, "resume", schedule=SID, note="first run was good")
         s = await self.scheduled()
         self.assertEqual((s.paused, s.note), (False, "first run was good"))
-        notice = page.split('role="status"')[1].split("</div>")[0]
+        notice = page.split("<main", 1)[1].split('role="status"')[1].split("</div>")[0]  # the page's, not the top bar's
         self.assertIn('data-state="active"><svg', notice)
         self.assertIn("Resumed", notice)
         self.assertIn('action="/act/pause"', page)  # the flow's page now offers the opposite

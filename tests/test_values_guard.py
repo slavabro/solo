@@ -60,6 +60,10 @@ CLOSED = {"caps-and-views": "Caps, sizes and what a view shows", "test-support":
 ILLUSTRATION = {
     "engine/engine/desk/samples.py": "the sample data a page is opened with to look at it (desk/preview.py) or test it: "
                                      "its ages show a page's states, and no run, wait or limit reads them",
+    "runtime/factory_runtime/live/testing/conformance.py": "the live module's contract cases: the bound, the probe "
+                                                           "intervals and the times they hand a hub on fake clocks are "
+                                                           "inputs whose results the cases check; no running hub reads "
+                                                           "them (a hub's bound and intervals come from its owner)",
 }
 
 # Where a person's settings are declared: a field there may be a chosen value, with its reason.

@@ -37,6 +37,7 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import socket
 import sqlite3
 import tempfile
 from collections.abc import Iterable, Mapping
@@ -129,6 +130,8 @@ PLACES = (
           "it goes on"),
     Place("events", "engine/activities/flows.py", "kept: what was seen, one file per project, rewritten by each read; "
           "news owed (events/owed) goes once sent, or dropped once its repo is no longer served or it can't be read"),
+    Place("live.sock", "engine/live.py", "the Desk's change-notice socket: made when the Desk starts, removed as it "
+          "stops; one a crash left, the next Desk's start replaces"),
 )
 PLACE = {p.name: p for p in PLACES}
 
@@ -160,6 +163,56 @@ def busy() -> float:
     return runner.liveness_bound()
 
 
+NOTICE_SEPARATOR = "\t"
+
+
+def notice_path() -> Path:
+    """The Desk's change-notice socket in the state folder: a writer on this machine tells the Desk through it."""
+    return place(state_dir(), "live.sock")
+
+
+def announce(kind: str = "", subject: str = "") -> None:
+    """Tell a Desk on this machine that `kind` (every local kind when empty) changed for `subject`, so the pages that
+    show it are pushed its new version (docs/designs/modules.md, the live module). Never waits and never fails: no Desk
+    listening, a full queue or a refused path are all nothing (a later notice heals a lost one). A notice carries a
+    kind and a subject, never data a person reads."""
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as s:
+            s.setblocking(False)
+            s.sendto(f"{kind}{NOTICE_SEPARATOR}{subject}".encode(), str(notice_path()))
+    except OSError:
+        pass
+
+
+def parse_notice(data: bytes) -> tuple[str, str]:
+    """A notice as `announce` sent it: (kind, subject), each "" when it names none."""
+    kind, _, subject = data.decode(errors="replace").partition(NOTICE_SEPARATOR)
+    return kind.strip(), subject.strip()
+
+
+class NoticingConnection(sqlite3.Connection):
+    """A store's connection that tells the Desk when a commit changed rows (`announce`, every local kind): every write
+    to the factory's own record goes through `open_db`, so each is heard by construction. A commit that changed
+    nothing says nothing."""
+
+    _told = 0
+
+    def _changed(self) -> None:
+        if self.total_changes != self._told:
+            self._told = self.total_changes
+            announce()
+
+    def commit(self) -> None:
+        super().commit()
+        self._changed()
+
+    def __exit__(self, *exc: object) -> bool:  # type: ignore[override]
+        out = super().__exit__(*exc)  # type: ignore[arg-type]
+        if exc[0] is None:
+            self._changed()
+        return bool(out)
+
+
 def open_db(path: Path, schema: str, indexes: str = "") -> sqlite3.Connection:
     """A connection to the SQLite store at `path`. A new file is made whole before anyone can open it: built under a
     name of its own (WAL journal, then `schema`), then linked into place, which fails when another process got there
@@ -169,7 +222,7 @@ def open_db(path: Path, schema: str, indexes: str = "") -> sqlite3.Connection:
     `schema` is the store's format, its tables (and any index that is a rule, a UNIQUE one): a change to it is a new
     version. `indexes` are access aids (`CREATE INDEX IF NOT EXISTS`): made in place the first time this process opens
     the file, with no new version, so an older file gains them and keeps every row, and an older build neither sees nor
-    needs them."""
+    needs them. A commit that changed rows tells the Desk (`NoticingConnection`)."""
     if not path.exists():
         path.parent.mkdir(parents=True, exist_ok=True)
         fd, made = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".new")
@@ -185,7 +238,7 @@ def open_db(path: Path, schema: str, indexes: str = "") -> sqlite3.Connection:
         finally:
             for name in (made, *(made + s for s in SIDECARS)):
                 Path(name).unlink(missing_ok=True)
-    con = sqlite3.connect(path, timeout=busy())
+    con = sqlite3.connect(path, timeout=busy(), factory=NoticingConnection)
     if indexes and (key := (str(path), os.stat(path).st_ino, indexes)) not in _INDEXED:
         con.executescript(indexes)
         _INDEXED.add(key)

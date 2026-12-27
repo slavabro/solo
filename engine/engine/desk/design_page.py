@@ -185,8 +185,12 @@ def kept() -> str:
     waits = [ui.QueueRow("Approve the merge", "#sample", "2 h ago", "Ship it?", ("feature-delivery",))]
     side = ui.bars([3, 5, 2, 6], "Runs a day", "6 today")
     shares = ui.shares([("feature-delivery", 8.0, "80%"), ("upgrade", 2.0, "20%")], "Spend by flow")
-    return str(ui.section("Nothing, old and failed", ui.empty("No runs yet.") + ui.as_of(40, "GitHub")
-                       + ui.as_of(7200, "GitHub", stale=True) + ui.as_of(7200, "GitHub", error="timed out"))
+    from engine.desk import samples  # the samples import the pages, which import this module when drawn
+
+    read = samples.NOW.timestamp()  # a fixed moment: the look draws the same times on any day
+    return str(ui.section("Nothing, old and failed", ui.empty("No runs yet.") + ui.as_of(read, "GitHub")
+                       + ui.as_of(read, "GitHub", stale=True) + ui.as_of(read, "GitHub", error="timed out"))
+            + ui.section("A page that stays current", samples.live_states())
             + ui.section("Figures", ui.strip([("Runs", "16", "this week"), ("Spend", "$42", "of $100")]))
             + ui.section("Windows", ui.tiles(ui.tile("Runs", "/design", side, "6"), ui.tile("Spend", "/design", shares)))
             + ui.section("Work moving", ui.rail([ui.Stage("Backlog", "/design", "9"), ui.Stage("Runs", "/design", "2")],

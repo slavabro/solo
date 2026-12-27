@@ -7,9 +7,11 @@ stale once its refresh has not come back within the liveness bound after that (e
 
 No page waits a set time for a read. A key a person's change expired (`Readings.changed`) is read before the next
 page, to the read's end: they see what they did. Any other key with no value, or an old one, is read behind the
-page, which shows what is kept (none: being read) and asks again when a read ends (`Readings.settle`, the Desk's
-/settled), never on a timer. After that a face gets the last answer at once; one older than `fresh` starts a single
-refresh in the background, and the page shows its answer when it ends. A failed read
+page, which shows what is kept (none: being read); the read's end is kept (the `kept` hook), and the live hub pushes it
+to every page that shows it (engine/live.py), never a timer of the page's. After that a face gets the last answer at
+once; one older than `fresh` starts a single refresh in the background, and its end is pushed the same way. A key is
+its wire scope (`scope`): a string, or None for a kind read once, and each kind's fetch is declared once
+(`Readings.declare`), so the pages, the API and the live producer read a key the same way. A failed read
 keeps the last good value with the reason it failed, and is tried again after `fresh`, as any read is, or at once
 when a person asks (`Readings.again`, the reading-again action). How fresh is engine.toml's
 `[readings."<kind>"] fresh_seconds` when set (`Readings.tune`), else the reader's own.
@@ -20,14 +22,37 @@ from __future__ import annotations
 import copy
 import threading
 import time
-from collections.abc import Callable, Hashable, Mapping
+from collections.abc import Callable, Mapping
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, replace
 from typing import Any, Generic, TypeVar
 
+from factory_runtime.live.core.model import ReadKey, Scope, UnknownRead
+
 from engine.factory import atonce, install
 
 T = TypeVar("T")
+SCOPE_PARTS = "|"  # the parts of a compound scope: `project|days`
+
+
+def scope(*parts: object) -> str | None:
+    """A key's wire scope from its parts (`project`, `project|days`): None parts are written empty, and a key with no
+    part at all, or only None, is no scope (a kind read once)."""
+    if not parts or all(p is None for p in parts):
+        return None
+    return SCOPE_PARTS.join("" if p is None else str(p) for p in parts)
+
+
+def parts(scope: str | None, n: int) -> list[str | None]:
+    """A compound scope's `n` parts, an empty one None: what a declared fetch reads its key from."""
+    got: list[str | None] = [p or None for p in (scope or "").split(SCOPE_PARTS)]
+    return (got + [None] * n)[:n]
+
+
+def days_of(scope: str | None) -> int | None:
+    """A window in days from its scope: none, every day."""
+    return int(scope) if scope else None
+
 
 @dataclass(frozen=True)
 class Reader:
@@ -39,6 +64,7 @@ class Reader:
     local: bool = False  # read from the factory's own record: a change makes the next look read it again
     heavy: bool = False  # parses every transcript: shares the machine's `at_once.local` slots with the others
     bound: float = install.Shared.heartbeat_timeout_seconds  # the liveness bound (`Readings.tune` gives engine.toml's)
+    scope: str = Scope.NONE  # factory_runtime.live Scope: NEEDED for a read per project or per run, OPTIONAL for both
 
     @property
     def stale(self) -> float:
@@ -52,47 +78,47 @@ ENGINE = Reader("engine.state", "the engine",
                 fresh=60,  # chosen: the Desk hears its own writes, not a worker's: how old one may look is a person's
                 local=True)
 READERS: dict[str, Reader] = {r.kind: r for r in (
-    replace(ENGINE, kind="flow.reads", local=False),  # a flow's reads at its trigger, counted: kept as the engine's state
-    replace(ENGINE, kind="run.woke", local=False),  # the events that woke a run's waits, from its history: the same
-    replace(ENGINE, kind="run.heard", local=False),  # what a run's running step was last heard doing: the same
-    Reader("github.ci", "GitHub",  # main's latest CI run, per project
+    replace(ENGINE, kind="flow.reads", local=False, scope=Scope.NEEDED),  # a flow's reads at its trigger, counted: kept as the engine's state
+    replace(ENGINE, kind="run.woke", local=False, scope=Scope.NEEDED),  # the events that woke a run's waits, from its history: the same
+    replace(ENGINE, kind="run.heard", local=False, scope=Scope.NEEDED),  # what a run's running step was last heard doing: the same
+    Reader("github.ci", scope=Scope.NEEDED, source="GitHub",  # main's latest CI run, per project
            fresh=600),  # chosen: GitHub sends no change: its calls against a value's age are a person's
-    Reader("github.prs", "GitHub",  # the factory's open PRs, per project
+    Reader("github.prs", scope=Scope.NEEDED, source="GitHub",  # the factory's open PRs, per project
            fresh=600),  # chosen: GitHub sends no change: its calls against a value's age are a person's
-    Reader("ci.snapshot", "GitHub Actions",  # a project's CI: targets, runs, runners
+    Reader("ci.snapshot", scope=Scope.NEEDED, source="GitHub Actions",  # a project's CI: targets, runs, runners
            fresh=30),  # chosen: GitHub Actions sends no change: its calls against a value's age are a person's
-    Reader("flow.usage", "the session transcripts", heavy=True,  # a project's spend, every flow's part
+    Reader("flow.usage", scope=Scope.NEEDED, source="the session transcripts", heavy=True,  # a project's spend, every flow's part
            fresh=120),  # chosen: no event says new spend, and a read parses every transcript: a person's
-    Reader("costs", "the session transcripts", heavy=True,  # the costs page
+    Reader("costs", scope=Scope.OPTIONAL, source="the session transcripts", heavy=True,  # the costs page
            fresh=120),  # chosen: no event says new spend, and a read parses every transcript: a person's
-    Reader("flows.figures", "the session transcripts and the run log", heavy=True,  # every flow's runs and spend
+    Reader("flows.figures", scope=Scope.OPTIONAL, source="the session transcripts and the run log", heavy=True,  # every flow's runs and spend
            fresh=120),  # chosen: no event says new spend, and a read parses every transcript: a person's
     Reader("flows.catalogue", "the repos' flows", local=True,  # every flow, at its merge
            fresh=30),  # chosen: the Desk hears its own writes, not a worker's: how old one may look is a person's
     ENGINE,
     Reader("engine.feeds", "the engine", local=True,  # every running feed and what it last read
            fresh=60),  # chosen: the Desk hears its own writes, not a worker's: how old one may look is a person's
-    Reader("deploy.record", "the deploy record", local=True,  # an instance's rollouts
+    Reader("deploy.record", scope=Scope.NEEDED, source="the deploy record", local=True,  # an instance's rollouts
            fresh=120),  # chosen: the Desk hears its own writes, not a worker's: how old one may look is a person's
-    Reader("rollout.run", "the engine", local=True,  # an environment's rollout, as it goes
+    Reader("rollout.run", scope=Scope.NEEDED, source="the engine", local=True,  # an environment's rollout, as it goes
            fresh=15),  # chosen: the Desk hears its own writes, not a worker's: how old one may look is a person's
-    Reader("deploy.releases", "GitHub",  # what can ship, with CI's verdict on each
+    Reader("deploy.releases", scope=Scope.NEEDED, source="GitHub",  # what can ship, with CI's verdict on each
            fresh=60),  # chosen: GitHub sends no change: its calls against a value's age are a person's
-    Reader("deploy.paused", "the deploy record", local=True,  # an instance paused, and why
+    Reader("deploy.paused", scope=Scope.NEEDED, source="the deploy record", local=True,  # an instance paused, and why
            fresh=60),  # chosen: the Desk hears its own writes, not a worker's: how old one may look is a person's
-    Reader("deploy.inventory", "the deploy record",  # the instances that joined
+    Reader("deploy.inventory", scope=Scope.NEEDED, source="the deploy record",  # the instances that joined
            fresh=60),  # chosen: a joining machine sends no change: its calls against a value's age are a person's
-    Reader("instance.health", "its health check",  # an instance's health, from outside
+    Reader("instance.health", scope=Scope.NEEDED, source="its health check",  # an instance's health, from outside
            fresh=30),  # chosen: a health check sends no change: its calls against a value's age are a person's
-    Reader("flow.runs", "the run log", local=True,  # a project's open flow runs, named
+    Reader("flow.runs", scope=Scope.NEEDED, source="the run log", local=True,  # a project's open flow runs, named
            fresh=15),  # chosen: the Desk hears its own writes, not a worker's: how old one may look is a person's
-    Reader("flow.steps", "the project's flows",  # each flow's step names, by id
+    Reader("flow.steps", scope=Scope.NEEDED, source="the project's flows",  # each flow's step names, by id
            fresh=300),  # chosen: a project's repo sends no change: its calls against a value's age are a person's
-    Reader("environment.flows", "the project's flows and the run log", local=True,  # Start… on one
+    Reader("environment.flows", scope=Scope.NEEDED, source="the project's flows and the run log", local=True,  # Start… on one
            fresh=30),  # chosen: the Desk hears its own writes, not a worker's: how old one may look is a person's
-    Reader("machine.report", "each machine's own report",  # silent past `stale`: said so
+    Reader("machine.report", scope=Scope.NEEDED, source="each machine's own report",  # silent past `stale`: said so
            fresh=30),  # chosen: a machine sends no change: its calls against a value's age are a person's
-    Reader("backlog.counts", "the tracker", local=True,  # a project's tasks: open, waiting, blocked
+    Reader("backlog.counts", scope=Scope.NEEDED, source="the tracker", local=True,  # a project's tasks: open, waiting, blocked
            fresh=60),  # chosen: the Desk hears its own writes, not a worker's: how old one may look is a person's
     Reader("production", "each product's record and health check",  # every product, at once
            fresh=30),  # chosen: a health check sends no change: its calls against a value's age are a person's
@@ -101,7 +127,7 @@ READERS: dict[str, Reader] = {r.kind: r for r in (
     Reader("inbox", "the run log, the repos and the case logs",  # what waits for you, and every project's support
            local=True,
            fresh=15),  # chosen: the Desk hears its own writes, not a worker's: how old one may look is a person's
-    Reader("answered", "the action log", local=True,  # decisions answered, by days back
+    Reader("answered", scope=Scope.OPTIONAL, source="the action log", local=True,  # decisions answered, by days back
            fresh=15),  # chosen: the Desk hears its own writes, not a worker's: how old one may look is a person's
     Reader("overview.runs", "the run log", local=True,  # the Overview's run trend
            fresh=15),  # chosen: the Desk hears its own writes, not a worker's: how old one may look is a person's
@@ -115,18 +141,6 @@ READERS: dict[str, Reader] = {r.kind: r for r in (
 )}
 
 
-def every(*reads: "Reading[Any]") -> float:
-    """How often a page showing these readings asks again while it is open: as often as its freshest reader, sooner
-    failed or not; 0 while one is being read for the first time: the page
-    asks again when a read ends (`Readings.settle`), not on a timer. The engine's own state when it shows none."""
-    def wait(r: "Reading[Any]") -> float:
-        assert r.reader is not None
-        if r.under_way or r.rereading:
-            return 0.0
-        return r.reader.fresh
-    return min((wait(r) for r in reads if r.reader), default=READERS["engine.state"].fresh)
-
-
 @dataclass(frozen=True)
 class Reading(Generic[T]):
     """One kept read: the last good value and when it was read, why the latest try failed ("" if it didn't), and the
@@ -137,7 +151,8 @@ class Reading(Generic[T]):
     error: str = ""
     tried_at: float = 0.0
     reader: Reader | None = None
-    rereading: bool = False  # what a face was given while a read of it runs behind the page: it asks again at its end
+    rereading: bool = False  # what a face was given while a read of it runs behind the page: its end is pushed
+    wire: str = ""  # "kind" or "kind:scope": the live key a page part subscribes to
 
     def age(self, now: float | None = None) -> float | None:
         return None if self.read_at is None else (time.time() if now is None else now) - self.read_at
@@ -146,6 +161,10 @@ class Reading(Generic[T]):
         """Older than its reader allows: a page says so rather than show it as current."""
         age = self.age(now)
         return age is not None and self.reader is not None and age > self.reader.stale
+
+    def stale_at(self) -> float | None:
+        """When this value turns stale with no new answer: what `stale(now)` compares, as a time."""
+        return None if self.read_at is None or self.reader is None else self.read_at + self.reader.stale
 
     @property
     def source(self) -> str:
@@ -177,43 +196,73 @@ class Unanswered(Exception):
     stays, so the next look asks again."""
 
 
+Fetch = Callable[[str | None], Any]  # a kind's one way to read a key: its wire scope (None for none) to the value
+Key = str | None  # a kept key is its wire scope (`scope`)
+
+
 class Kept(Generic[T]):
-    """Reads of one reader by key, shared by request threads; at most one read of a key runs at a time."""
+    """Reads of one reader by key (its wire scope), shared by request threads; at most one read of a key runs at a
+    time. Each read kept is told to `kept(kind, reading)`: the live hub's producer, so its end is a push."""
 
     def __init__(self, reader: Reader, background: bool = True, heavy: AbstractContextManager[Any] | None = None,
-                 ended: Callable[[], None] = lambda: None) -> None:
-        self.reader, self.background, self._ended = reader, background, ended
+                 kept: Callable[[str, "Reading[Any]"], None] = lambda kind, reading: None) -> None:
+        self.reader, self.background, self._kept = reader, background, kept
         self.declared, self.fresh = reader, reader.fresh
         self._heavy = heavy if reader.heavy else None  # slots shared by every heavy reader (Readings makes them)
+        self._fetch: Fetch | None = None  # declared once by the house that reads it (Readings.declare)
         self._lock = threading.Lock()  # guards the dicts
         self._settled = threading.Condition(self._lock)  # a refresh ended: pages waiting on it look again
-        self._reads: dict[Hashable, Reading[T]] = {}
-        self._key_locks: dict[Hashable, threading.Lock] = {}
-        self._refreshing: set[Hashable] = set()
-        self._expired: set[Hashable] = set()  # changed since it was read: the next look reads it again (a local one waits for it)
-        self._dirty: set[Hashable] = set()  # changed while its read ran: that read may be from before, so it reads again
+        self._reads: dict[Key, Reading[T]] = {}
+        self._key_locks: dict[Key, threading.Lock] = {}
+        self._refreshing: set[Key] = set()
+        self._expired: set[Key] = set()  # changed since it was read: the next look reads it again (a local one waits for it)
+        self._dirty: set[Key] = set()  # changed while its read ran: that read may be from before, so it reads again
 
-    def _key_lock(self, key: Hashable) -> threading.Lock:
+    @property
+    def declared_fetch(self) -> bool:
+        return self._fetch is not None
+
+    def declare(self, fetch: Fetch) -> None:
+        self._fetch = fetch
+
+    def fetch_of(self, key: Key) -> Callable[[], T | Stamped[T]]:
+        """The declared fetch for `key`; UnknownRead when the kind has none."""
+        fetch = self._fetch
+        if fetch is None:
+            raise UnknownRead(f"no fetch is declared for {self.reader.kind}")
+        return lambda: fetch(key)
+
+    def wire(self, key: Key) -> str:
+        return str(ReadKey(self.reader.kind, key or ""))
+
+    def _none(self, key: Key) -> Reading[T]:
+        """What is kept for a key never read: nothing, under its wire key (a page part names it while it is read)."""
+        return Reading(reader=self.reader, wire=self.wire(key))
+
+    def _key_lock(self, key: Key) -> threading.Lock:
         with self._lock:
             return self._key_locks.setdefault(key, threading.Lock())
 
-    def _read(self, key: Hashable, fetch: Callable[[], T | Stamped[T]]) -> Reading[T]:
+    def _read(self, key: Key, fetch: Callable[[], T | Stamped[T]]) -> Reading[T]:
         now = time.time()
         with self._lock:
-            have = self._reads.get(key, Reading(reader=self.reader))
+            have = self._reads.get(key, self._none(key))
+        wire = self.wire(key)
         try:
             value = fetch()
-            got: Reading[T] = (Reading(value.value, value.read_at, value.error, now, self.reader)
-                               if isinstance(value, Stamped) else Reading(value, time.time(), "", now, self.reader))
+            got: Reading[T] = (Reading(value.value, value.read_at, value.error, now, self.reader, wire=wire)
+                               if isinstance(value, Stamped) else
+                               Reading(value, time.time(), "", now, self.reader, wire=wire))
         except Unanswered:
             return have
         except Exception as e:  # noqa: BLE001 — a read that fails keeps the last good value, with why
-            got = Reading(have.value, have.read_at, _reason(e), now, self.reader)
+            got = Reading(have.value, have.read_at, _reason(e), now, self.reader, wire=wire)
         with self._lock:
             self._reads[key] = got
+        self._kept(self.reader.kind, got)  # the hub is told a read of this key is kept: a change or its end is a push
         return got
 
-    def _refresh(self, key: Hashable, fetch: Callable[[], T | Stamped[T]]) -> None:
+    def _refresh(self, key: Key, fetch: Callable[[], T | Stamped[T]]) -> None:
         """Read `key`, and again while a change came in during the read: what a read that began before a change
         returns may be from before it, and must not be kept as the answer to it. Pages waiting on it are told once
         the last read is kept."""
@@ -235,26 +284,26 @@ class Kept(Generic[T]):
                     self._refreshing.discard(key)
                     self._dirty.discard(key)
                     self._settled.notify_all()
-            self._ended()  # pages that asked to hear of it (Readings.settle)
 
     def under_way(self) -> bool:
         """A read of some key is running."""
         with self._lock:
             return bool(self._refreshing)
 
-    def _wait(self, key: Hashable, seconds: float | None) -> None:
+    def _wait(self, key: Key, seconds: float | None) -> None:
         """Wait for the refresh of `key` that is under way: to its end, or at most `seconds` (a test's bound)."""
         with self._settled:
             self._settled.wait_for(lambda: key not in self._refreshing, seconds)
 
-    def get(self, key: Hashable, fetch: Callable[[], T | Stamped[T]], until_read: bool = False) -> Reading[T]:
+    def get(self, key: Key, fetch: Callable[[], T | Stamped[T]], until_read: bool = False) -> Reading[T]:
         """What is kept for `key`. Current or merely old: at once (an old one starts a refresh behind the page). Nothing
-        kept: the read is started behind the page, which gets what is kept (none: being read) and asks again when a
-        read ends. Changed by a person since (`expire`): the page waits for the read to end, so they see what they
-        did. `until_read`: a cold key is waited for too, to its read's end (a part of every page that no live region
-        keeps current: the frame). A key whose last try failed is not tried again before `fresh` is over, unless a person asked (`again`)."""
+        kept: the read is started behind the page, which gets what is kept (none: being read) and is pushed its end.
+        Changed by a person since (`expire`): the page waits for the read to end, so they see what they did.
+        `until_read`: a cold key is waited for too, to its read's end (a part of every page that no live region keeps
+        current: the frame). A key whose last try failed is not tried again before `fresh` is over, unless a person
+        asked (`again`)."""
         with self._lock:
-            have = self._reads.get(key, Reading(reader=self.reader))
+            have = self._reads.get(key, self._none(key))
             expired = key in self._expired
             self._expired.discard(key)
         now = time.time()
@@ -275,13 +324,13 @@ class Kept(Generic[T]):
             return self.peek(key)
         return replace(self.peek(key), rereading=True)
 
-    def ask(self, key: Hashable, fetch: Callable[[], T | Stamped[T]]) -> Reading[T]:
+    def ask(self, key: Key, fetch: Callable[[], T | Stamped[T]]) -> Reading[T]:
         """What is kept for `key`, at once: an old value starts a refresh (as `get`), and a key with no value starts its
         read behind the page, which shows it as being read, or why the last try failed (a page of many slow reads, like
         the Overview, never waits for the slowest). Only a key expired by a change, whether its last try failed or not,
         is read again first: a person sees what they just did."""
         with self._lock:
-            have = self._reads.get(key, Reading(reader=self.reader))
+            have = self._reads.get(key, self._none(key))
             changed = key in self._expired  # only a key tried before is ever expired
         if have.read_at is not None or changed:
             return self.get(key, fetch)
@@ -289,7 +338,7 @@ class Kept(Generic[T]):
             self.refresh(key, fetch)
         return self.peek(key)
 
-    def refresh(self, key: Hashable, fetch: Callable[[], T | Stamped[T]]) -> None:
+    def refresh(self, key: Key, fetch: Callable[[], T | Stamped[T]]) -> None:
         """Read `key` again behind the pages (inline when `background` is off, as in tests); one at a time."""
         with self._lock:
             if key in self._refreshing:
@@ -300,20 +349,39 @@ class Kept(Generic[T]):
         else:
             self._refresh(key, fetch)
 
-    def reread(self, key: Hashable, fetch: Callable[[], T | Stamped[T]]) -> Reading[T]:
+    def behind(self, key: Key) -> bool:
+        """Expired, announced changed, failed or older than `fresh`: what a look would read again."""
+        with self._lock:
+            have = self._reads.get(key)
+            expired = key in self._expired
+        return (expired or have is None or have.read_at is None or bool(have.error)
+                or time.time() - have.tried_at >= self.fresh)
+
+    def produce(self, key: Key) -> None:
+        """What the hub's producer calls: a fresh kept value is told to the hub as it is; an old, expired or announced
+        one is read again behind the page. UnknownRead when the kind has no declared fetch."""
+        fetch = self.fetch_of(key)
+        if not self.behind(key):
+            self._kept(self.reader.kind, self.peek(key))
+            return
+        with self._lock:
+            self._expired.discard(key)  # read now: the next look takes this read, as `get` does after its own
+        self.refresh(key, fetch)
+
+    def reread(self, key: Key, fetch: Callable[[], T | Stamped[T]]) -> Reading[T]:
         """Read `key` now and keep it, waiting for it (after a change: the next page shows what it did)."""
         with self._key_lock(key):
             return self._read(key, fetch)
 
-    def peek(self, key: Hashable) -> Reading[T]:
+    def peek(self, key: Key) -> Reading[T]:
         with self._lock:
-            return self._reads.get(key, Reading(reader=self.reader))
+            return self._reads.get(key, self._none(key))
 
-    def keys(self) -> list[Hashable]:
+    def keys(self) -> list[Key]:
         with self._lock:
             return list(self._reads)
 
-    def expire(self, wait: bool = True, of: Callable[[Hashable], bool] = lambda key: True) -> None:
+    def expire(self, wait: bool = True, of: Callable[[Key], bool] = lambda key: True) -> None:
         """Changed (the keys `of` picks; every key by default): `wait`, the next look reads again and waits `first`
         for it (a person sees what they did); not, the reads count as old, and the next look refreshes them behind the
         page. A read under way reads again once it ends, either way."""
@@ -336,20 +404,23 @@ class Kept(Generic[T]):
         called stale `bound` seconds after that (the liveness bound)."""
         self.reader, self.fresh = replace(self.declared, fresh=fresh, bound=bound), fresh
 
-    def forget(self, key: Hashable) -> None:
+    def forget(self, key: Key) -> None:
         with self._lock:
             self._reads.pop(key, None)
 
 
 class Readings:
-    """Every reader's kept reads, by kind: what the Desk's request threads share."""
+    """Every reader's kept reads, by kind: what the Desk's request threads share. `kept(kind, reading)` hears each read
+    kept and `on_change(kind, subject)` each kind a change expired: the live hub's producer and its `changed`, given as
+    callables so this imports no hub."""
 
-    def __init__(self, background: bool = True, readers: dict[str, Reader] | None = None) -> None:
+    def __init__(self, background: bool = True, readers: dict[str, Reader] | None = None,
+                 kept: Callable[[str, Reading[Any]], None] = lambda kind, reading: None,
+                 on_change: Callable[[str, str | None], None] = lambda kind, subject: None) -> None:
         heavy = atonce.slots(atonce.machine().local)  # the heavy readers' reads of every transcript at once
-        self._ends = threading.Condition()  # a read ended: pages that asked to hear of it look again
-        self._ended = 0  # reads ended, counted: what a waiting page compares
-        self._kept: dict[str, Kept[Any]] = {k: Kept(r, background, heavy, self._a_read_ended)
+        self._kept: dict[str, Kept[Any]] = {k: Kept(r, background, heavy, kept)
                                             for k, r in (readers or READERS).items()}
+        self._on_change = on_change
         self._until_read = False
 
     def answering(self) -> "Readings":
@@ -359,24 +430,19 @@ class Readings:
         view._until_read = True
         return view
 
-    def _a_read_ended(self) -> None:
-        with self._ends:
-            self._ended += 1
-            self._ends.notify_all()
-
-    def settle(self) -> None:
-        """Return when a read ends, or at once when none is under way: what a page showing a value being read waits on
-        before it asks again (the Desk's /settled). A read ends by its source's own bound, so this needs none."""
-        with self._ends:
-            seen = self._ended
-            self._ends.wait_for(lambda: self._ended != seen or not any(k.under_way() for k in self._kept.values()))
+    def declare(self, kind: str, fetch: Fetch) -> None:
+        """How `kind` is read, once: the Desk declares every kind it shows when it starts (its fetches read its
+        settings as loaded at the call), and pages, the API and the live producer all read through it."""
+        self._kept[kind].declare(fetch)
 
     def changed(self, wait: bool = True) -> None:
         """A change was made: what is read from the factory's own record is read again. `wait`: before it is next
-        shown (a person's own change); not: behind the next look (a flow's step, an agent's call)."""
-        for kept in self._kept.values():
+        shown (a person's own change); not: behind the next look (a flow's step, an agent's call). Each kind expired
+        is told to `on_change`, so the pages that show it are pushed its new version."""
+        for kind, kept in self._kept.items():
             if kept.reader.local:
                 kept.expire(wait)
+                self._on_change(kind, None)
 
     def again(self, kind: str = "") -> int:
         """A person asked to try again (the reading-again action): every failed read of `kind`, or of every kind, is
@@ -405,23 +471,30 @@ class Readings:
                         "kept": len(reads), "failed": sum(1 for x in reads if x.error)})
         return out
 
-    def stale(self, kind: str = "", subject: str = "") -> None:
-        """An event said these changed: each key of `kind` whose subject is `subject` (the key itself, or a tuple's
-        first part) is read again before it is next used. No subject: every key of the kind; no kind: every key kept
-        (a full read)."""
-        def of(key: Hashable) -> bool:
-            return not subject or key == subject or (isinstance(key, tuple) and bool(key) and key[0] == subject)
+    def stale(self, kind: str = "", subject: str = "", wait: bool = True) -> None:
+        """An event said these changed: each key of `kind` whose subject is `subject` (the key itself, or a compound
+        key's first part) is read again before it is next used. No subject: every key of the kind; no kind: every key
+        kept (a full read). `wait` as `changed` says (a notice from another process: not). Each kind expired is told
+        to `on_change`."""
+        def of(key: Key) -> bool:
+            return not subject or key == subject or (key or "").split(SCOPE_PARTS)[0] == subject
         for name, kept in self._kept.items():
             if not kind or name == kind:
-                kept.expire(True, of)
+                kept.expire(wait, of)
+                self._on_change(name, None)
 
     def of(self, kind: str) -> Kept[Any]:
         return self._kept[kind]
 
-    def get(self, kind: str, key: Hashable, fetch: Callable[[], T]) -> Reading[T]:
-        return self._kept[kind].get(key, fetch, until_read=self._until_read)
+    def read(self, kind: str, key: Key = None, fetch: Callable[[], Any] | None = None) -> Reading[Any]:
+        """What is kept for `key`, read through the kind's declared fetch (`Kept.get`); a house whose read needs its own
+        context (production's, in the feed's activity) passes `fetch`. UnknownRead for a kind with neither."""
+        kept: Kept[Any] = self._kept[kind]
+        return kept.get(key, fetch or kept.fetch_of(key), until_read=self._until_read)
 
-    def ask(self, kind: str, key: Hashable, fetch: Callable[[], T]) -> Reading[T]:
+    def ask(self, kind: str, key: Key = None, fetch: Callable[[], Any] | None = None) -> Reading[Any]:
+        """What is kept for `key`, at once (`Kept.ask`), through the declared fetch or the one given."""
+        kept: Kept[Any] = self._kept[kind]
         if self._until_read:
-            return self._kept[kind].get(key, fetch, until_read=True)
-        return self._kept[kind].ask(key, fetch)
+            return kept.get(key, fetch or kept.fetch_of(key), until_read=True)
+        return kept.ask(key, fetch or kept.fetch_of(key))

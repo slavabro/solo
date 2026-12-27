@@ -17,7 +17,7 @@ from datetime import datetime, timezone
 from factory_runtime.support.core import model
 
 from engine.factory import keptpage, ui, ui_detail, ui_form, ui_list
-from engine.readings import Reading, every
+from engine.readings import Reading
 from engine.settings import EngineSettings
 from engine.support import service
 
@@ -385,8 +385,8 @@ def support_html(boards: Sequence[service.Board], settings: EngineSettings, chos
 def answered_part(got: Reading[list[dict[str, Any]]], settings: EngineSettings, days: int | None = None,
                   chosen: dict[str, str] | None = None) -> str:
     """What was answered, every one or in the window the person picked (`days`), folded and open once they picked one;
-    before its first read comes back, being read or why it couldn't be. A live region: the page asks again while it is
-    being read, so "Reading…" never stays until a reload."""
+    before its first read comes back, being read or why it couldn't be. A live region naming the reading: its read's
+    end is pushed, so "Reading…" never stays until a reload."""
     title = "Answered" if days is None else f"Answered {ui_list.window_words(days)}"
     pick = ui.windows(INBOX, {**(chosen or {}), **({"days": str(days)} if days else {})}, days)
     if got.value is not None:
@@ -394,7 +394,7 @@ def answered_part(got: Reading[list[dict[str, Any]]], settings: EngineSettings, 
     else:
         said = unread_html(got.error) if got.error else being_read("the action log")
         fold = details(title, f"{pick}<p>{said}</p>", "—", open_=days is not None)
-    return live_region("answered", every(got), fold)
+    return live_region("answered", [got], fold)
 
 
 def inbox_page(settings: EngineSettings, items: list[dict[str, Any]],

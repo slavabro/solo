@@ -1,0 +1,219 @@
+"""The conformance cases every runner of the live hub passes (docs/designs/modules.md §4).
+
+`HubContract`: one producer and one ticker per key whatever the viewers, stopped with the last; no push without a
+change; the latest wins; the heartbeat from the bound, read at each use; resume by versions; scopes; measures; nobody
+viewing. `TickerContract`: a ticker calls again and again and never after its cancel. Each is a mixin: a TestCase
+supplies the factories and runs the cases on its own binding."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from typing import Any
+
+from ..core.hub import Hub, Subscription
+from ..core.model import Answer, Beat, Push, ReadKey, ReadSpec, Scope, UnknownRead
+from .fakes import FakeClock, FakeProducer, FakeTicker
+
+SPECS = {
+    "plain": ReadSpec("plain", Scope.NONE, frozenset({"read_at", "rows.at"})),
+    "probed": ReadSpec("probed", Scope.NONE, probe_every=30.0),
+    "per": ReadSpec("per", Scope.NEEDED),
+    "both": ReadSpec("both", Scope.OPTIONAL),
+}
+
+
+def spec_of(kind: str) -> ReadSpec:
+    try:
+        return SPECS[kind]
+    except KeyError:
+        raise UnknownRead(f"no read named {kind}") from None
+
+
+class HubContract:
+    """The hub's rules. A TestCase mixes this in and gives `make_hub(producer, ticker, clock, bound)`."""
+
+    BOUND = 60.0
+
+    assertEqual: Callable[..., Any]
+    assertIsNone: Callable[..., Any]
+    assertIsInstance: Callable[..., Any]
+    assertRaises: Callable[..., Any]
+    assertTrue: Callable[..., Any]
+    assertFalse: Callable[..., Any]
+
+    def make_hub(self, producer: FakeProducer, ticker: FakeTicker, clock: FakeClock,
+                 bound: Callable[[], float]) -> Hub:
+        return Hub(spec_of, producer, ticker, clock, bound)
+
+    def setUp(self) -> None:
+        self.producer, self.ticker, self.clock = FakeProducer(), FakeTicker(), FakeClock()
+        self.bound = [self.BOUND]
+        self.hub = self.make_hub(self.producer, self.ticker, self.clock, lambda: self.bound[0])
+        self.producer.hub = self.hub
+
+    def sub(self, *keys: str, seen: dict[str, str] | None = None) -> Subscription:
+        return self.hub.subscribe(list(keys), seen or {}, lambda: None)
+
+    def pushes(self, sub: Subscription) -> list[Push]:
+        return [f for f in sub.take() if isinstance(f, Push)]
+
+    # row 1
+    def test_one_producer_and_one_ticker_per_key_for_any_viewers_stopped_with_the_last(self) -> None:
+        a, b = self.sub("probed"), self.sub("probed")
+        self.assertEqual((self.producer.asked, len(self.ticker.running)), ([ReadKey("probed")], 1))
+        self.assertEqual(self.ticker.running[0].seconds, 30.0)
+        a.close()
+        self.assertEqual((len(self.ticker.running), self.hub.measures().keys), (1, 1))
+        b.close()
+        self.assertEqual((len(self.ticker.running), self.hub.measures().keys), (0, 0))
+
+    def test_a_read_that_tells_starts_no_ticker(self) -> None:
+        self.sub("plain")
+        self.assertEqual(self.ticker.running, [])
+
+    def test_a_probe_produces_the_key_at_its_interval(self) -> None:
+        self.sub("probed")
+        self.ticker.advance(60.0)
+        self.assertEqual(self.producer.asked, [ReadKey("probed")] * 3)
+
+    # row 2
+    def test_no_push_without_a_change(self) -> None:
+        sub = self.sub("plain")
+        sub.take()
+        key = ReadKey("plain")
+        self.hub.publish(key, Answer({"n": 1, "read_at": 1, "rows": [{"v": 1, "at": 1}]}, as_of=1, stale_at=5))
+        [first] = self.pushes(sub)
+        self.assertEqual(len(first.version), 64)
+        self.hub.publish(key, Answer({"n": 1, "read_at": 2, "rows": [{"v": 1, "at": 2}]}, as_of=2, stale_at=9))
+        self.assertEqual(self.pushes(sub), [])
+        late = self.sub("plain")
+        self.assertEqual([p.as_of for p in self.pushes(late)], [2])  # kept for a new viewer
+        for changed in (Answer({"n": 2}), Answer({"n": 2}, error="down"), Answer({"n": 2}, error="down", stale=True)):
+            self.hub.publish(key, changed)
+            self.assertEqual(len(self.pushes(sub)), 1)
+
+    # row 3
+    def test_latest_wins(self) -> None:
+        sub = self.sub("plain", "per:a")
+        sub.take()
+        for n in (1, 2, 3):
+            self.hub.publish(ReadKey("plain"), Answer(n))
+        self.hub.publish(ReadKey("per", "a"), Answer("x"))
+        self.assertEqual(sorted((p.key, p.value) for p in self.pushes(sub)), [("per:a", "x"), ("plain", 3)])
+
+    # row 4
+    def test_the_heartbeat_follows_the_bound_read_at_each_use(self) -> None:
+        sub = self.sub("plain")
+        [beat] = sub.take()
+        assert isinstance(beat, Beat)
+        self.assertEqual((beat.bound, beat.every, beat.at), (60.0, 30.0, self.clock.wall()))
+        self.clock.advance(29.0)
+        self.assertEqual((sub.take(), sub.next_beat_in()), ([], 1.0))
+        self.clock.advance(1.0)
+        [again] = sub.take()
+        self.assertIsInstance(again, Beat)
+        self.bound[0] = 20.0
+        self.clock.advance(9.0)
+        self.assertEqual(sub.take(), [])
+        self.clock.advance(1.0)
+        [retuned] = sub.take()
+        assert isinstance(retuned, Beat)
+        self.assertEqual((retuned.bound, retuned.every), (20.0, 10.0))
+
+    # row 5
+    def test_resume_by_versions(self) -> None:
+        first = self.sub("plain")
+        self.hub.publish(ReadKey("plain"), Answer(1))
+        [push] = self.pushes(first)
+        self.assertEqual(self.pushes(self.sub("plain", seen={"plain": push.version})), [])
+        self.assertEqual(len(self.pushes(self.sub("plain", seen={"plain": "old"}))), 1)
+        restarted = self.make_hub(FakeProducer(), FakeTicker(), FakeClock(), lambda: self.BOUND)
+        same = restarted.subscribe(["plain"], {"plain": push.version}, lambda: None)
+        other = restarted.subscribe(["plain"], {"plain": "before"}, lambda: None)
+        restarted.publish(ReadKey("plain"), Answer(1))
+        self.assertEqual(([f for f in same.take() if isinstance(f, Push)],
+                          len([f for f in other.take() if isinstance(f, Push)])), ([], 1))
+
+    def test_an_equal_version_after_a_restart_is_not_pushed_again(self) -> None:
+        first = self.sub("plain")
+        self.hub.publish(ReadKey("plain"), Answer(1))
+        [push] = self.pushes(first)
+        restarted = self.make_hub(FakeProducer(), FakeTicker(), FakeClock(), lambda: self.BOUND)
+        restarted.publish(ReadKey("plain"), Answer(1))  # nobody views it yet: dropped
+        sub = restarted.subscribe(["plain"], {"plain": push.version}, lambda: None)
+        restarted.publish(ReadKey("plain"), Answer(1))
+        self.assertEqual([f for f in sub.take() if isinstance(f, Push)], [])
+
+    # row 6
+    def test_scopes_and_unknown_reads_are_refused_before_anything_starts(self) -> None:
+        for keys in (["nothing"], ["plain:x"], ["per"], ["plain", "nothing"]):
+            with self.assertRaises(UnknownRead):
+                self.sub(*keys)
+        self.assertEqual((self.producer.asked, self.hub.measures().keys), ([], 0))
+        self.sub("both", "both:7")
+        self.assertEqual(self.hub.measures().keys, 2)
+
+    # row 7
+    def test_measures_and_lag(self) -> None:
+        m = self.hub.measures()
+        self.assertEqual((m.viewers, m.pushes, m.lag_last, m.lag_max), (0, 0, None, None))
+        a = self.sub("probed", "plain")
+        self.sub("plain", seen={"plain": "v"})
+        a.take()
+        self.hub.changed("plain")
+        self.clock.advance(0.5)
+        self.hub.publish(ReadKey("plain"), Answer(1))
+        self.clock.advance(0.25)
+        a.take()
+        self.clock.advance(1.0)
+        self.hub.changed("plain")
+        self.hub.publish(ReadKey("plain"), Answer(2))
+        self.clock.advance(2.0)
+        a.take()
+        m = self.hub.measures()
+        self.assertEqual((m.viewers, m.keys, m.probed, m.changes, m.pushes, m.reconnects), (2, 2, 1, 2, 2, 1))
+        self.assertEqual((m.lag_last, m.lag_max), (2.0, 2.0))
+
+    # row 8
+    def test_nobody_viewing(self) -> None:
+        before = self.hub.measures()
+        self.hub.publish(ReadKey("plain"), Answer(1))
+        self.hub.changed("plain")
+        after = self.hub.measures()
+        self.assertEqual(after, type(before)(**{**before.__dict__, "changes": before.changes + 1}))
+        self.assertEqual(self.producer.asked, [])
+
+
+class TickerContract:
+    """A ticker calls `fn` at each interval and never after its cancel. A TestCase mixes this in and gives
+    `make_ticker()`, `interval` and `run_until(ticker, calls)` (drives or waits until `fn` was called `calls` times),
+    and `after_cancel(ticker)` (proves no call comes after the cancel)."""
+
+    assertEqual: Callable[..., Any]
+    assertTrue: Callable[..., Any]
+
+    def make_ticker(self) -> Any:
+        raise NotImplementedError
+
+    def run_until(self, ticker: Any, calls: list[int], want: int) -> None:
+        raise NotImplementedError
+
+    def after_cancel(self, ticker: Any, calls: list[int]) -> None:
+        raise NotImplementedError
+
+    interval = 30.0
+
+    def test_a_ticker_calls_again_and_again_and_stops_at_its_cancel(self) -> None:
+        ticker, calls = self.make_ticker(), [0]
+
+        def fn() -> None:
+            calls[0] += 1
+            self.called()
+        self.cancel = ticker.every(self.interval, fn)
+        self.run_until(ticker, calls, 2)
+        self.assertTrue(calls[0] >= 2)
+        self.cancel()
+        self.after_cancel(ticker, calls)
+
+    def called(self) -> None:
+        """Each call of `fn` (a threaded runner sets an event here)."""

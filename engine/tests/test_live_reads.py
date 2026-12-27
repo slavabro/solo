@@ -1,11 +1,13 @@
-"""A live region's refresh reads only what the Desk keeps (engine/readings.py), never what grows with history (audit
-generic §4.10): every page of the Desk that draws a live region (`ui.live`) asks for the whole page again every few
-seconds per open tab, so a read made per request is made per refresh. The walk is over every path the Desk answers
-(test_desk_samples.desk_branches), with and without a project, so a page added later is held to the same rule."""
+"""A push-driven redraw reads only what the Desk keeps (engine/readings.py), never what grows with history (audit
+generic §4.10): every page of the Desk that draws a live region (`ui.live`, naming its reads in `data-reads`) asks for
+the whole page again on each push of a read it names, per open tab, so a read made per request is made per push. The
+walk is over every path the Desk answers (test_desk_samples.desk_branches), with and without a project, so a page added
+later is held to the same rule."""
 
 from __future__ import annotations
 
 import collections
+import re
 import unittest
 from typing import Any
 from unittest import mock
@@ -20,7 +22,7 @@ from tests.test_desk_samples import desk_branches
 
 PROJECT = "local/demo"
 # The reads behind the pages: the run log (every read of it opens it), the actions log, the lane and the machine
-# registry, each of which grows with history or the fleet. A refresh takes them only through its reading.
+# registry, each of which grows with history or the fleet. A redraw takes them only through its reading.
 KEPT = ((runlog, ("connect",)), (ops, ("read_actions", "fleet")), (lane_queue, ("entries",)))
 
 
@@ -37,12 +39,12 @@ class ARefreshReadsOnlyWhatIsKept(unittest.TestCase, Isolated, Served):
             runlog.finish(run.id, "ok")
 
     def live_pages(self) -> list[str]:
-        """Every address of the Desk whose page holds a live region, as a person would open it."""
+        """Every address of the Desk whose page holds a live region naming its reads, as a person would open it."""
         found = []
         for path in sorted(desk_branches()):
             for target in (path, f"{path}?project={PROJECT}"):
                 status, _, page = self.get(target)
-                if status == 200 and 'class="live"' in page:  # a region ui.live drew
+                if status == 200 and re.search(r"data-live[^>]*data-reads=", page):  # a region ui.live drew
                     found.append(target)
         return found
 

@@ -6,8 +6,9 @@ terminal. The day-to-day work (tasks in flight, PRs waiting, agents' questions) 
 it in their own tool (D-13). Mockup (interactive, sample data marked): https://claude.ai/artifact/DEoZ3SSHqqgNo5y21Ur5Vc
 
 Not real time: pages read fresh on load and the principal reloads; nothing polls or streams. *(Superseded by
-[platform.md](platform.md) §5: readings with their age, and live regions; and by [fleet.md](fleet.md) §4 for where
-the Desk listens and which Host it accepts.)*
+[platform.md](platform.md) §5: readings with their age, and live regions; by "A page that stays current" below: one
+stream per tab, pushed on change; and by [fleet.md](fleet.md) §4 for where the Desk listens and which Host it
+accepts.)*
 
 ## What it shows and does
 
@@ -164,13 +165,41 @@ Windows: Engine › │ Machines › │ Not built yet: Incidents (#135) │ Ide
 - **Reads**: every slow read is a reading (platform.md §5) kept behind the page and made as the Desk starts (`warm`):
   CI and PRs, each project's CI snapshot (its queue, stuck jobs, runners), production with each environment's next
   release decided (its rollout runs read from the engine, behind the page), the costs, each project's backlog counts (with its tasks' titles, which name a run on a task), each project's flows' step names (`flow.steps`: Time per step names steps, never ids; "—" with why while they can't be read). The Overview never waits for one it has not got
-  yet (`Kept.ask`): that window says "Reading…" and fills in when its live region is read again; each project's open
+  yet (`Kept.ask`): that window says "Reading…" and fills in when its read's end is pushed ("A page that stays current"); each project's open
   runs are a reading too. The run log's 14 days and the action log are local files. A read that fails says "Couldn't
   read" with its reason where its figure would be, never a zero; a part read from only some projects says "N of M
   read". A run log that can't be read is said in the finding, the vitals, Running and the run trends; the rest of
   the page stands. The engine's state (`engine.state`), its running feeds (`engine.feeds`), every flow at its merge (`flows.catalogue`), the inbox with every project's support (`inbox`) and the Production page's view (`production`) are readings too: a page takes the last answer at once and a read that failed is not kept, so the next look asks again.
 - **Live**: the finding, the vitals and the windows' read-only parts are live regions; forms never move under a
-  click.
+  click. How every page stays current is "A page that stays current" below.
+
+### A page that stays current
+
+Every page that shows data updates itself while it is open, through the live module (modules.md, `factory_runtime.live`)
+and nothing of its own: no page sets a timer or opens a stream (`factory live check`, `[live]` in .factory.toml).
+
+- **Parts name their reads.** A live part (`ui.live`) names the readings it draws in `data-reads` (`kind` or
+  `kind:scope`, a reading's `wire`). The page's script (assets.py: the module's `client.js` and `regions.js`, then the
+  Desk's block) opens one stream for the union of them, `GET /live` with the Desk's cookie; the API serves the same
+  stream at `/api/v1/live` to a token of scope read, and `factory engine watch READ` prints it.
+- **Pushed on change.** Each kind is read one way, declared once (`Readings.declare`); the hub keeps one producer per
+  viewed key. A read kept is told to it (`Readings`' `kept` hook) and becomes a push only when its version changed
+  (the value, its error or stale flag; never its clock). A change the Desk makes itself (`Readings.changed`, `stale`)
+  reads the viewed keys again; a change another process makes is announced on the notice socket (`live.sock` in the
+  state folder): every store commit that changed rows (`stores.open_db`), every worker activity's end
+  (`live.Announcing`) and each pair a feed is told is stale. A source that sends no change (GitHub, a health probe)
+  is probed at its reader's own `fresh` while someone views it, and never when nobody does.
+- **A push redraws the page once.** The page fetches itself and swaps each part's new HTML in place, keeping what the
+  reader opened, folded or ticked. A part the person is using (focus, an open menu, a field they changed) is held:
+  it says "Updated · Show", and Show puts the newest version in. A part whose first read was under way
+  (`data-reload`) brings the whole page back.
+- **The page says whether it is current**, in the top bar: Connecting… until the first beat, Live, Stale · as of
+  14:03 (a read past its `stale_at`), Not current · as of 14:03 (a read's last try failed), Connection lost (silence
+  past the liveness bound, or a refused stream, with Reload). Times are times of day (`ui.clock`), never an age,
+  so a page that is not redrawn never goes untrue.
+- **Measured**: the hub's streams, reads watched, reads probed, changes, pushes, reconnects and the lag from a change
+  to its push are the `live` read: the System page's "Live pages" part, `GET /api/v1/engine/live` and
+  `factory engine live`.
 
 ### Topology to come
 

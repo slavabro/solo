@@ -19,7 +19,7 @@ from engine import ops, schedules
 from engine.factory import (config as config_mod, deploy_health, deploy_inventory, deploy_policy, deploy_model,
                             deploy_records, deploy_releases, deploy_settings, deploy_write, identity,
                             install, merge_settings)
-from engine.readings import Reading, Readings
+from engine.readings import Reading, Readings, scope
 from engine.recorded import confirmed
 from engine.settings import EngineSettings
 
@@ -76,7 +76,7 @@ def environment_flows(settings: EngineSettings, readings: Readings, root: Path, 
                       environment: str) -> Reading[tuple[EnvironmentFlow, ...]]:
     """The flows a person may run on an environment, kept as a reading: read behind the page (it never waits for
     them), and a read that fails is said, never a page that fails."""
-    return readings.ask("environment.flows", (project, environment),
+    return readings.ask("environment.flows", scope(project, environment),
                         partial(flows_on, settings, root, project, environment))
 
 
@@ -181,22 +181,22 @@ def read(settings: EngineSettings, readings: Readings, runs: Callable[[str, str]
             undeclared.append(project)
             continue
         record = RECORDS[deploy.record]
-        inv = readings.get("deploy.inventory", project,
+        inv = readings.read("deploy.inventory", project,
                            partial(deploy_inventory.instances, deploy, root, record, with_silent=True))
         views = []
         for inst in [i for i in inv.value or [] if not i.silent]:
-            rollouts = readings.get("deploy.record", (project, inst.record_name), partial(record.rollouts, root, inst.record_name, deploy_model.through_previous))
-            health = (readings.get("instance.health", (project, inst.key), partial(deploy_health.probe, inst.health))
+            rollouts = readings.read("deploy.record", scope(project, inst.record_name), partial(record.rollouts, root, inst.record_name, deploy_model.through_previous))
+            health = (readings.read("instance.health", scope(project, inst.key), partial(deploy_health.probe, inst.health))
                       if inst.health else None)
-            paused = (readings.get("deploy.paused", (project, inst.record_name),
+            paused = (readings.read("deploy.paused", scope(project, inst.record_name),
                                    partial(lambda r, n: record.paused(r, n) or "", root, inst.record_name))
                       if "pause" in record.can else None)
             views.append(InstanceView(inst, rollouts, health, paused))
-        runs_of = ({env.name: readings.get("rollout.run", (project, env.name), partial(runs, project, env.name))
+        runs_of = ({env.name: readings.read("rollout.run", scope(project, env.name), partial(runs, project, env.name))
                     for env in deploy.environments} if runs and "request" in record.can else {})
         on_now = tuple(sorted({r.version for v in views if v.rollouts.value  # read down to these: never back past one
                                and (r := deploy_model.running(v.rollouts.value))}))
-        releases = (readings.get("deploy.releases", project, partial(deploy_releases.SOURCES[deploy.release], root,
+        releases = (readings.read("deploy.releases", project, partial(deploy_releases.SOURCES[deploy.release], root,
                                                                      repo.cfg.default_branch, merge_settings.policy(repo.cfg),
                                                                      running=on_now))
                     if "request" in record.can else None)

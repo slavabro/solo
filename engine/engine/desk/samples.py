@@ -22,7 +22,7 @@ from engine.factory import flow as factory_flow
 from engine.factory import limits as factory_limits
 from engine.factory import report_layout, report_page
 from engine.factory import templates as factory_templates
-from engine.factory import tasks_model, tasks_port, tasks_settings, tasks_store
+from engine.factory import tasks_model, tasks_port, tasks_settings, tasks_store, ui
 from engine.readings import Reading
 from engine.settings import EngineSettings
 
@@ -705,6 +705,22 @@ def decide() -> str:
          "form": {"template": "pr-review", "sections": [{"title": "Verdict", "answer": "Approve."}],
                   "boxes": ["Tests cover the change", "The release note says it"]}}
     return inbox_pages.decide_page(settings(), b, TOKEN, waiting=True)
+
+
+def live_states() -> str:
+    """A live page's state word in each of its five states, each with its time, and a part held under a person's edit
+    with its "Updated" note: the design system's samples of a page that stays current (/design)."""
+    at = ui.clock(_T)
+    def one(state: str, key: str, word: str) -> str:
+        after = ui.STATE_TIME.get(state)
+        again = ' <a href="">Reload</a>' if state == "lost" else ""
+        return (f'<p><span class="live-state"><span data-state="{state}">{ui.mark(key, word)}'
+                f'{f"{ui.e(after)} {at}" if after else ""}{again}</span></span></p>')
+    note = ('<p class="note updated-note" data-updated role="status">Updated '
+            '<button type="button" class="quiet">Show</button></p>')
+    held = (f'<div class="live updated">{note}<p>A part someone is typing in keeps what they see; its newest version '
+            'waits behind Show.</p></div>')
+    return "".join(one(*x) for x in ui.STATES) + held
 
 
 # one entry per moved page; the build adds each as its page moves. A page that reads the clock takes NOW.

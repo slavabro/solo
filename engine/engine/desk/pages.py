@@ -136,7 +136,7 @@ def as_of(*reads: Reading[Any], now: float | None = None) -> str:
     if not reads:
         return ""
     worst = max(reads, key=lambda r: (r.read_at is None, bool(r.error), r.stale(now), r.age(now) or 0.0))
-    said = str(ui.as_of(worst.age(now), worst.source, worst.error, worst.stale(now)))
+    said = str(ui.as_of(worst.read_at, worst.source, worst.error, worst.stale(now)))
     return said.replace("</p>", try_again(worst) + "</p>", 1) if worst.error else said
 
 
@@ -146,9 +146,10 @@ def read_note(read: Reading[Any] | None, what: str) -> str:
     return str(ui.read_note(what, read.age(), read.source, read.error, read.stale()))
 
 
-def live_region(region: str, every: float, body: str) -> str:
-    """A part of a page kept current while it is open (ui.live)."""
-    return str(ui.live(region, every, body))
+def live_region(region: str, reads: Iterable[Reading[Any] | None], body: str) -> str:
+    """A part of a page kept current while it is open (ui.live): it names the readings it draws, by their live keys
+    (`Reading.wire`), and a push of any of them redraws it. Each one named is a kind the Desk declares a fetch for."""
+    return str(ui.live(region, [r.wire for r in reads if r is not None and r.wire], body))
 
 
 def zone(settings: EngineSettings) -> ZoneInfo:
@@ -387,16 +388,32 @@ def sections(shell: ops.FrameState) -> list[ui_frame.NavSection]:
     return out
 
 
+def measures_html(m: Any) -> str:
+    """The live hub's own numbers (factory_runtime.live Measures): a finding first, then each figure with its unit; the
+    lag "no push yet" before any push, never 0."""
+    lag = (f"the last push came {m.lag_last:.1f} s after its change" if m.lag_last is not None else "no push yet")
+    finding = f"{plural(m.viewers, 'stream')} watch {plural(m.keys, 'read')}; {lag}."
+    seconds = (f"{m.lag_last:.1f} s / {m.lag_max:.1f} s" if m.lag_last is not None and m.lag_max is not None
+               else "no push yet")
+    rows = [["Streams open", f"{m.viewers}"], ["Reads watched", f"{m.keys}"], ["Reads checked on a timer", f"{m.probed}"],
+            ["Changes heard", f"{m.changes}"], ["Pushes", f"{m.pushes}"],
+            ["From change to page, last / worst", seconds], ["Reconnects", f"{m.reconnects}"]]
+    return f"<p>{e(finding)}</p>" + table([Col("Measure"), Col("Value", num=True)], [[e(a), e(b)] for a, b in rows])
+
+
 def system_tabs(here: str) -> str:
     return str(ui.tabs("System", [ui.Tab(label, href, current=href == here) for label, href in SYSTEM_TABS]))
 
 
-def document(title: str, here: str, main: str, nav: Sequence[ui_frame.NavSection], status: str = "") -> str:
-    """The one HTML document every page is, the preview's included (desk/preview.py)."""
+def document(title: str, here: str, main: str, nav: Sequence[ui_frame.NavSection], status: str = "",
+             templates: str = "") -> str:
+    """The one HTML document every page is, the preview's included (desk/preview.py). `templates`: the `<template>`s
+    the page's script copies (the held part's "Updated" note), in the head, so no page's body carries a control it is
+    not showing."""
     return ('<!doctype html><html lang="en"><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1">'
             f'<title>{e(title)} · Solo Desk</title><link rel="stylesheet" href="/desk.css">'
-            '<script src="/desk.js" defer></script></head><body>'
+            f'<script src="/desk.js" defer></script>{templates}</head><body>'
             f'{ui_frame.frame("Solo Desk", nav, here, main, status)}</body></html>')
 
 
@@ -437,7 +454,12 @@ def layout(title: str, here: str, settings: EngineSettings, live: Live | None, b
     again = (f'<form id="{READ_AGAIN}" method="post" action="/act/reading-again" hidden>'
              f'<input type="hidden" name="form" value="{e(settings.form)}"></form>'
              if isinstance(settings, DeskSettings) and settings.form else "")
-    return document(title, here, (top or str(head(title, back=back))) + body + again, sections(shell), status)
+    templates = ""
+    if "data-live" in body:  # a page with a live part says first whether it is current, and holds the "Updated" note
+        status = str(ui.live_state()) + status
+        templates = str(ui.updated_note())
+    return document(title, here, (top or str(head(title, back=back))) + body + again, sections(shell), status,
+                    templates)
 
 
 def tab_back(project: str, tab: str) -> tuple[str, str]:
@@ -1192,7 +1214,7 @@ def at_once_html(counts: list[Any], form: str) -> str:
 def engine_page(settings: EngineSettings, live: Live, plan: ops.DeployPlan | None, deploys: list[ops.DeployRun],
                 form: str = "", feeds: list[Any] | None = None, feeds_read: Reading[list[Any]] | None = None,
                 readers: list[dict[str, Any]] | None = None, changeable: tuple[str, ...] = (),
-                notice_html: str = "") -> str:
+                notice_html: str = "", measures: Any = None) -> str:
     """`feeds`: every running feed, or None when there is no table; `feeds_read`: the kept read they came from (its age
     joins the page's "as of"), or the failed one, whose reason the Feeds part says in their place. `readers`: every
     reading the Desk keeps, as it is in force. `changeable`: the engine settings the engine-set action changes
@@ -1238,6 +1260,7 @@ def engine_page(settings: EngineSettings, live: Live, plan: ops.DeployPlan | Non
         feeds_part = ""
     body = (system_tabs("/engine") + notice_html + lede(finding) + (as_of(*kept) if kept else "") + part("Builds", build_rows(live)) + part("Deploying new code", source_section(plan, deploys, form, settings.glance))
             + feeds_part + (part("Readings", readings_html(readers, form)) if readers else "")
+            + (part("Live pages", measures_html(measures), anchor="live") if measures is not None else "")
             + part("Upkeep", upkeep) + part("How many at once", at_once_html(ops.at_once(settings), form), anchor="at-once")
             + part("Settings", settings_facts + engine_settings_form(settings, changeable, form) + plumbing))
     return layout("System", "/engine", settings, live, body)
@@ -2105,7 +2128,10 @@ def hook_line(a: dict[str, Any], settings: EngineSettings) -> str:
 
 
 def run_page(settings: EngineSettings, view: ops.FlowView, run: dict[str, Any], actions_done: list[dict[str, Any]],
-             plan: ops.EntryPlan | None = None, slept: ops.Slept | None = None, heard: ops.Heard | None = None) -> str:
+             plan: ops.EntryPlan | None = None, slept: ops.Slept | None = None, heard: ops.Heard | None = None,
+             runs_now: Reading[Any] | None = None) -> str:
+    """One run: its facts and its steps. `runs_now`: the project's open runs (`flow.runs`), which its live part names,
+    so a step begun or ended, or the run's end, redraws it."""
     by_id = {x["id"]: x for x in view.plan}
     acts: dict[int, list[dict[str, Any]]] = {}
     for a in actions_done:
@@ -2156,7 +2182,7 @@ def run_page(settings: EngineSettings, view: ops.FlowView, run: dict[str, Any], 
                    Col("Took", num=True), Col("Model"), Col("Tokens", num=True), Col("Cost", num=True),
                    Col("Result")], rows)
     lost = figures.lost_words(run.get("lost"))
-    body = live_region("run", readings.every(), (lede(e(lost)) if lost else "") + ui.facts(facts_, grid=True) + because + why
+    body = live_region("run", [runs_now], (lede(e(lost)) if lost else "") + ui.facts(facts_, grid=True) + because + why
                        + part("Steps", (run_picture(plan, run["steps"]) if plan else "") + steps,
                               ui_detail.info(RUN_EXPLAINED.format(id=e(run["id"])))))
     menu_items = []
@@ -2574,66 +2600,43 @@ document.querySelectorAll("form[data-dirty]").forEach((f) => {
   f.addEventListener("input", () => { save.disabled = !changed(); });
   f.addEventListener("change", () => { save.disabled = !changed(); });
 });
-// live regions (ui.live): read-only parts of a page, read again while the page is visible; each region's new HTML is
-// put in place. A region holding the focus is left alone (and the page is asked for again next time, not as
-// unchanged), unless the focus is on a group's fold, which gets it back;
-// disclosures, folded groups, ticks and folded rows (data-keep) stay; a region with an open row menu waits; each region's new interval applies, and
-// "factory:updated" tells the other scripts. A region whose value is being read (data-every 0) is asked for again
-// when a read ends (/settled answers then), not on a timer; one marked data-reload that the page no longer has (a
-// page that was being read) brings the whole page back. One refresh at a time; it backs off when the Desk doesn't answer.
+// live regions (ui.live): read-only parts of a page that name the reads they draw; the live module's regions.js (inlined
+// before this script by assets.py) keeps one stream for the page, and a push redraws the parts in place, never one a
+// person is using. This block names no stream and sets no timer: it formats times of day, keeps the Desk's folded
+// groups and ticks across a redraw, and draws the page's state word in the top bar.
 (() => {
-  const regions = () => [...document.querySelectorAll("[data-live]")];
-  if (!regions().length) return;
-  const reading = () => regions().some((r) => r.dataset.every === "0");
-  const interval = () => Math.max(5, Math.min(...regions().map((r) => +r.dataset.every || 60))) * 1000;
-  let wait = interval(), tag = null, timer = 0, busy = false;
-  const schedule = (ms) => { clearTimeout(timer); timer = setTimeout(tick, ms); };
-  const settled = async () => {  // the Desk answers once a read ends: then the page is asked for again
-    try {
-      const res = await fetch("/settled", {credentials: "same-origin"});
-      schedule(res.ok ? 0 : wait);
-    } catch { schedule(wait); }
+  // the Desk's one time-of-day formatter in the browser: the form of `fmt.clock` (HH:MM, 24-hour; the date too when it
+  // is not today), in the browser's zone
+  const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  const two = (n) => String(n).padStart(2, "0");
+  const clockText = (at) => {
+    const d = new Date(at * 1000), today = new Date();
+    const hm = two(d.getHours()) + ":" + two(d.getMinutes());
+    return d.toDateString() === today.toDateString() ? hm : d.getDate() + " " + MONTHS[d.getMonth()] + " " + hm;
   };
-  const tick = async () => {
-    if (busy) return;
-    if (document.hidden) { schedule(interval()); return; }
-    busy = true;
-    try {
-      const res = await fetch(location.href, {credentials: "same-origin", headers: tag ? {"If-None-Match": tag} : {}});
-      if (res.status === 200) {
-        const fresh = new DOMParser().parseFromString(await res.text(), "text/html");
-        let all = true;
-        for (const region of regions()) {
-          const next = fresh.getElementById(region.id);
-          if (!next && "reload" in region.dataset) { location.reload(); return; }  // a page whose read came back
-          if (!next) continue;
-          const at = region.contains(document.activeElement) ? document.activeElement : null;
-          if (at && !at.dataset.band) { all = false; continue; }
-          const was = new Map([...region.querySelectorAll("details > summary")].map((s) => [s.textContent, s.parentElement.open]));
-          const folded = [...region.querySelectorAll("input[data-band]")].filter((b) => !b.checked).map((b) => b.dataset.band);
-          if (region.querySelector(":popover-open")) { all = false; continue; }  // a row's menu is being used
-          const ticked = new Map([...region.querySelectorAll("input[data-keep]")].map((b) => [b.dataset.keep, b.checked]));
-          region.innerHTML = next.innerHTML;
-          region.dataset.every = next.dataset.every;
-          region.querySelectorAll("details > summary").forEach((s) => {
-            if (was.has(s.textContent)) s.parentElement.open = was.get(s.textContent);
-          });
-          region.querySelectorAll("input[data-band]").forEach((b) => { if (folded.includes(b.dataset.band)) b.checked = false; });
-          region.querySelectorAll("input[data-keep]").forEach((b) => {
-            if (ticked.has(b.dataset.keep)) b.checked = ticked.get(b.dataset.keep);
-          });
-          if (at) [...region.querySelectorAll("input[data-band]")].find((b) => b.dataset.band === at.dataset.band)?.focus({preventScroll: true});
-        }
-        tag = all ? res.headers.get("ETag") : null;
-        document.dispatchEvent(new Event("factory:updated"));
-      }
-      wait = res.ok || res.status === 304 ? interval() : Math.min(wait * 2, 600000);
-    } catch { wait = Math.min(wait * 2, 600000); }
-    busy = false;
-    if (wait === interval() && reading()) settled(); else schedule(wait);
+  const clocks = () => document.querySelectorAll("time[data-clock]").forEach(
+    (t) => { t.textContent = clockText(Date.parse(t.dateTime) / 1000); });
+  const keep = (region) => {  // the Desk's folded groups and ticks survive a redraw
+    const folded = [...region.querySelectorAll("input[data-band]")].filter((b) => !b.checked).map((b) => b.dataset.band);
+    const ticked = new Map([...region.querySelectorAll("input[data-keep]")].map((b) => [b.dataset.keep, b.checked]));
+    return () => {
+      region.querySelectorAll("input[data-band]").forEach((b) => { if (folded.includes(b.dataset.band)) b.checked = false; });
+      region.querySelectorAll("input[data-keep]").forEach((b) => { if (ticked.has(b.dataset.keep)) b.checked = ticked.get(b.dataset.keep); });
+    };
   };
-  if (reading()) settled(); else schedule(wait);
-  document.addEventListener("visibilitychange", () => { if (!document.hidden) schedule(0); });
+  const show = (s) => {  // unhide the one entry, and fill in the time inside it
+    for (const el of document.querySelectorAll(".live-state > [data-state]")) {
+      el.hidden = el.dataset.state !== s.state;
+      if (el.hidden) continue;
+      const at = el.querySelector("time[data-live-at]");
+      if (at) { at.hidden = !s.at; if (s.at) at.textContent = clockText(s.at); }
+      const again = el.querySelector("[data-reload]");
+      if (again) again.hidden = !s.closed;
+    }
+  };
+  clocks();
+  liveRegions({url: "/live", keep, onState: show});
+  document.addEventListener("factory:updated", clocks);
 })();
 """
 
@@ -2769,12 +2772,13 @@ def message_page(settings: EngineSettings, title: str, text: str, back: str = ""
     return layout(title, here, settings, None, f"<p>{e(text)}</p>", project=project)
 
 
-def reading_page(settings: EngineSettings, title: str, what: str, back: str = "") -> str:
-    """A page whose slow read has not come back yet: it says what is read and asks again when a read ends (a live
-    region being read, data-every 0), never waits for it."""
+def reading_page(settings: EngineSettings, title: str, what: str, back: str = "",
+                 read: Reading[Any] | None = None) -> str:
+    """A page whose slow read has not come back yet: it says what is read, never waits for it, and its live part
+    names the reading, so the read's end is pushed and the page itself comes back (`data-reload`)."""
     here, project = place_of(back) if back else ("", "")
-    region = f'<div class="live" id="live-reading" data-live data-every="0" data-reload><p>{being_read(what)}</p></div>'
-    return layout(title, here, settings, None, region, project=project)  # once read, the page itself comes back
+    region = live_region("reading", [read], f"<p>{being_read(what)}</p>").replace(" data-live ", " data-live data-reload ", 1)
+    return layout(title, here, settings, None, region, project=project)
 
 
 def error_page(settings: EngineSettings, what: str, reason: str, back: str = "/") -> str:
@@ -2978,7 +2982,7 @@ def change_machine(m: Any, form: str) -> str:
 
 
 def fleet_page(settings: EngineSettings, machines: list[Any], form: str, now: float, code: dict[str, Any] | None = None,
-               notice_html: str = "", yours: str = "") -> str:
+               notice_html: str = "", yours: str = "", read: Reading[Any] | None = None) -> str:
     """Every machine: what it is for (its roles), what it says about itself and how long ago; silent ones say so."""
     rows, silent = [], []
     for m in machines:
@@ -3006,8 +3010,7 @@ def fleet_page(settings: EngineSettings, machines: list[Any], form: str, now: fl
     table_html = table([Col("Machine", phone=False), Col("Roles"), Col("Load (last minute)"), Col("Factory version"),
                         Col("Reported"),
                         Col("")], rows)
-    every = readings.READERS["machine.report"].fresh
-    body = system_tabs("/fleet") + notice_html + live_region("fleet-now", every, lede(e(finding))) + part("Machines", table_html)
+    body = system_tabs("/fleet") + notice_html + live_region("fleet-now", [read], lede(e(finding))) + part("Machines", table_html)
     if code:
         body += part("Join a machine", f'<p>On the new machine, within {code["valid_minutes"]} minutes:</p>'
                                        + ui_detail.codeblock(code["command"]) +
@@ -3146,7 +3149,7 @@ def rollout_progress(r: Any, project: str, labels: Labels, replaced_by: str = ""
     return head + deployer_note(r, project, labels)
 
 
-def production_page(settings: EngineSettings, prod: Any, machines: dict[str, str]) -> str:
+def production_page(settings: EngineSettings, prod: Any, machines: dict[str, str], read: Reading[Any] | None = None) -> str:
     """Every product's production in one table: where each instance runs, what it runs, and whether it is healthy."""
     rows: list[Any] = []
     reads: list[Any] = []
@@ -3185,7 +3188,7 @@ def production_page(settings: EngineSettings, prod: Any, machines: dict[str, str
                                               and len(healthy) == n else "; ".join(finding_parts) + "."))
     tbl = table([Col("Product", phone=False), Col("Environment"), Col("Runs on"), Col("Release"), Col("Health"),
                  Col("Next release")], rows, empty_text="No product declares [deploy] yet.")
-    body = live_region("production", readings.every(*reads), lede(e(finding)) + (as_of(*reads) if reads else "") + tbl)
+    body = live_region("production", [read], lede(e(finding)) + (as_of(*reads) if reads else "") + tbl)
     if prod.undeclared:
         body += part("Not declared yet", empty(", ".join(e(identity.label(x)) for x in prod.undeclared)
                                            + " have no <code>[deploy]</code> in .factory.toml, so their production "
@@ -3561,11 +3564,12 @@ def replacements(rollouts: list[Any]) -> dict[int, str]:
 
 def product_production_page(settings: EngineSettings, p: Any, machines: dict[str, str], control_plane: str,
                             form: str, notice_html: str, fleet: Iterable[Any], spend: Reading[Any] | None,
-                            runs_now: Reading[Any] | None, now: float | None = None) -> str:
+                            runs_now: Reading[Any] | None, now: float | None = None, read: Reading[Any] | None = None) -> str:
     """One product's production as a console, an environment at a time: the finding; a strip of where it stands
     (serving, releases, running, machine, agent spend); its actions, one primary by its state; what runs now; the
     flows that run on it; its instances when it has several. Then the rollouts, how releases reach each environment,
-    the findings, and the mechanics folded."""
+    the findings, and the mechanics folded. `read`: every product's production (`production`), which its live parts
+    name: a change to any of its reads redraws them."""
     reads = [x for v in p.instances for x in ([v.rollouts] + ([v.health] if v.health else []))]
     if not p.instances:
         why = p.problem or (f"its instances can't be read from the record: {p.inventory.error}"
@@ -3578,7 +3582,7 @@ def product_production_page(settings: EngineSettings, p: Any, machines: dict[str
     at = time.time() if now is None else now
     fleet = list(fleet)
     labels = delivery.names(p)  # how each release is named, once for the page
-    body = notice_html + live_region("product-now", readings.every(*reads),
+    body = notice_html + live_region("product-now", [read, runs_now],
                                      lede(product_finding(p, machines, labels)) + as_of(*reads))
     for i, env in enumerate(p.deploy.environments):
         views = p.environment(env.name)
@@ -3590,8 +3594,6 @@ def product_production_page(settings: EngineSettings, p: Any, machines: dict[str
         now_html = (env_strip(p, env, views, labels, fleet, spend if first else None, at)
                     + env_actions(p, env, views, form, at) + last
                     + running_now_html(p, env, settings, form, labels, runs_now if first else None))
-        every = readings.every(*[x for v in views for x in ([v.rollouts] + ([v.health] if v.health else []))],
-                               *([run] if run is not None else []))
         other = ""  # a form being filled: outside the live part, which is redrawn
         n = next_of(p, env.name)
         if form and p.releases is not None and not (n is not None and n.state == "rolling"):
@@ -3602,7 +3604,7 @@ def product_production_page(settings: EngineSettings, p: Any, machines: dict[str
                             + actions(confirm_button("production-deploy", {"project": p.project,
                                                                            "environment": env.name},
                                                      "Review the release…", quiet=True, inputs=field_html)))
-        body += part(env.name.capitalize(), live_region(f"env-{env.name}", every, now_html) + other
+        body += part(env.name.capitalize(), live_region(f"env-{env.name}", [read, runs_now], now_html) + other
                      + flows_on_html(p.project, env.name, p.flows.get(env.name), form)
                      + (instances_html(p, views, machines, form, labels) if len(views) > 1 else "")
                      + silent_html(p, env.name, machines),
@@ -3617,7 +3619,7 @@ def product_production_page(settings: EngineSettings, p: Any, machines: dict[str
                             rollout_progress(r, p.project, labels, replaced.get(j, "")), took(r.took())])
     cols = [Col("Started"), Col("Release", phone=False)] + ([Col("Instance")] if len(p.instances) > 1 else []) + \
         [Col("Outcome"), Col("Took", num=True)]
-    body += part("Rollouts", live_region("rollouts", readings.every(*reads),
+    body += part("Rollouts", live_region("rollouts", [read],
                                          table(cols, history, empty_text="The record has no rollout yet.")))
     for i, env in enumerate(p.deploy.environments):
         before = p.deploy.environments[i - 1] if i else None
