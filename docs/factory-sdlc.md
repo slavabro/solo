@@ -900,7 +900,9 @@ looks again, so that approval shows the looks of the merged head). Complete read
 it leaves a criterion citing `look:ID` unticked for the principal to judge at the merge approval. Every step that writes the design (the
 design, its revision and its review: the `design-task` and `review-design` blocks' default `after`) runs `factory task
 step scope`: the task's design is there, its looks block and citations hold (the rule `factory look --check` applies,
-nothing about the project or the machine), and its `## Scope` holds. It judges from the run: a run on no task, or in
+nothing about the project or the machine), each look names a page the look server serves (the checkout's app is served
+and each page requested, as `factory look --plan` does; an app that will not start is no verdict here and is the plan
+step's to say), and its `## Scope` holds. It judges from the run: a run on no task, or in
 a project whose tasks live in no tracker, has no task's design and nothing to check, so a flow never turns it off. Then `factory task step
 review-files` draws REVIEW.md's file lists from the design's Files table, so the person approving reads the files
 the build will change and no agent's copy of them (`factory task review-files DESIGN` prints them). A citation is a
