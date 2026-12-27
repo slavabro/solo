@@ -15,17 +15,20 @@ h1{font-size:20px;margin:var(--space-l) var(--space-m) 0}h2{font-size:14px;margi
 .col>h3{margin:0 0 var(--space-s);font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.04em}
 .row{display:flex;gap:var(--space-s);align-items:baseline;flex-wrap:wrap}.row strong{min-width:0}
 .pill{display:inline-block;padding:0 8px;border-radius:999px;font-size:12px;background:var(--pill-negative)}
-.note{color:var(--muted);font-size:12px;max-width:var(--prose);overflow-wrap:anywhere}code{font:12px ui-monospace,Menlo,monospace;overflow-wrap:anywhere}
-.ending{border:1px solid var(--border);border-left:4px solid var(--danger);border-radius:var(--radius);padding:var(--space-s) var(--space-m);margin:var(--space-s) 0;background:var(--bg)}
-.ending.again{border-left-color:var(--warn)}.ending.person{border-left-color:var(--ink)}
-.ending .sentence{font-weight:600;max-width:var(--prose)}.ending .mark{font-weight:700;color:var(--danger)}.ending.again .mark{color:var(--warn)}.ending.person .mark{color:var(--ink)}
-.ending .next{margin:4px 0;max-width:var(--prose)}
+.pill.stopped,.pill.cut{background:var(--pill-attention)}.pill.note{background:var(--pill-info)}
+.note{color:var(--muted);font-size:12px;max-width:var(--prose);overflow-wrap:anywhere}code,pre{font:12px ui-monospace,Menlo,monospace;overflow-wrap:anywhere;white-space:pre-wrap;margin:0}
+.ending{border:1px solid var(--border);border-left:4px solid var(--danger);border-radius:var(--radius);padding:var(--space-s) var(--space-m);margin:var(--space-s) 0;background:var(--bg);overflow-wrap:anywhere}
+.ending.stopped,.ending.cut{border-left-color:var(--warn)}.ending.note{border-left-color:var(--ink)}
+.ending .sentence{font-weight:600;max-width:var(--prose)}.ending .mark{font-weight:700;color:var(--danger)}.ending.stopped .mark,.ending.cut .mark{color:var(--warn)}.ending.note .mark{color:var(--ink)}
+.ending .said{margin:4px 0;max-width:var(--prose)}.ending .said .by{color:var(--muted)}
+.ending .next{margin:4px 0;max-width:var(--prose)}.ending .also{margin:4px 0;max-width:var(--prose)}
 .ending button.act{min-height:44px;padding:0 var(--space-m);border:1px solid var(--ink);background:transparent;color:var(--ink);border-radius:var(--radius);font:inherit;font-weight:600;margin:4px 0}
 details{margin:4px 0}summary{min-height:32px;cursor:pointer;color:var(--ink)}blockquote{margin:4px 0;padding-left:var(--space-s);border-left:2px solid var(--border);max-width:var(--prose);overflow-wrap:anywhere}
-.cause{color:var(--danger)}.table{width:100%;border-collapse:collapse}.table td,.table th{padding:4px var(--space-s);text-align:left;border-bottom:1px solid var(--border);vertical-align:top}.table th{background:var(--head);font-size:12px}
-.scroll{overflow-x:auto}
+.table{width:100%;border-collapse:collapse}.table td,.table th{padding:4px var(--space-s);text-align:left;border-bottom:1px solid var(--border);vertical-align:top}.table th{background:var(--head);font-size:12px}
+.scroll{overflow-x:auto}.finding{font-weight:600;max-width:var(--prose)}
+.term{background:var(--head);border-radius:var(--radius);padding:var(--space-s) var(--space-m)}
 </style></head><body>
-<div class="banner">MOCKUP: not production code. Real shapes from the run page's step row and the overview's problem row; sample data.</div>
+<div class="banner">MOCKUP: not production code. Real shapes from the run page's step row, the task page's steps, the overview and the CLI; sample data. Every mark, word and label comes from the catalogue (Told: tone, mark, word, quote_head, by, evidence_label).</div>
 <h1>#792 Every ending says what happened, in plain words</h1>
 <div class="toggle" role="group" aria-label="Width"><button aria-pressed="true" data-w="desk">Desk width</button> <button aria-pressed="false" data-w="phone">Phone width (390 px)</button></div>
 
@@ -39,55 +42,100 @@ details{margin:4px 0}summary{min-height:32px;cursor:pointer;color:var(--ink)}blo
 <p class="note">Why: AgentFailed: the agent exited with 1; output /Users/…/feature-delivery-20261227-150913-macbook-pro-m4-0000.agent.md</p>
 <p class="note">AgentFailed: the agent exited with 1; output /Users/…/feature-delivery-20261227-150913-macbook-pro-m4-0000.agent.md</p></div>
 <div class="col"><h3>After</h3>
-<div class="row"><strong>8 Build</strong><span class="pill">✕ failed</span></div>
-<div class="ending again"><div class="sentence"><span class="mark">▲ Stopped</span> Build stopped by something outside the change.</div>
+<div class="row"><strong>8 Build</strong><span class="pill stopped">▲ Stopped</span></div>
+<div class="ending stopped"><div class="sentence"><span class="mark">▲ Stopped</span> Build stopped by something outside the change.</div>
+<p class="said"><span class="by">The agent's last words:</span> “You've hit your weekly limit · resets Dec 29 at 11am (Asia/Jerusalem)”</p>
 <p class="next">Started again at 17:28; it is running. Nothing for you to do.</p>
-<details><summary>The agent's last words</summary><blockquote>You've hit your weekly limit · resets Dec 29 at 11am (Asia/Jerusalem)</blockquote></details>
-<a href="#">Open the agent's whole output</a></div></div>
+<a href="#">Open the agent's whole output</a></div>
+<p class="note">The step's pill and the callout carry the same mark (one tone). The quote is one line, so it is shown whole and there is no fold.</p></div>
 </div>
 
-<h2>2. A check that was not met (run page)</h2>
+<h2>2. A check that was not met (run page; the block declares no name for its check)</h2>
 <div class="pair">
 <div class="col"><h3>Before</h3><p class="note">Why: `factory step bar` failed (exit 1): factory step bar: 2 findings at the review's bar (blocking, major). Fix each, or say in build.md why it stands</p></div>
 <div class="col"><h3>After</h3>
-<div class="ending"><div class="sentence"><span class="mark">✕ Not met</span> At Review bar, this check was not met: the review's findings are within the bar.</div>
-<p class="next">The run stopped here. You can: Resume from this step.</p>
+<div class="row"><strong>6 Review bar</strong><span class="pill">✕ Not met</span></div>
+<div class="ending"><div class="sentence"><span class="mark">✕ Not met</span> At Review bar, its check was not met.</div>
+<p class="said"><span class="by">What the command said:</span> “2 findings at the review's bar (blocking, major).”</p>
+<p class="next">The run stopped here. You can: Resume from this step</p>
 <button class="act">Resume from this step</button>
-<details><summary>What the command said</summary><blockquote>2 findings at the review's bar (blocking, major)</blockquote></details>
-<a href="#">Open the whole output</a></div></div>
+<details><summary>What the command said (all of it)</summary><blockquote>2 findings at the review's bar (blocking, major).<br>Fix each, or say in build.md why it stands.<br>· blocking: design.md, Files table: row 9 cannot be a byte-identical copy<br>· major: runlog.why never passes the SDLC folder</blockquote></details>
+<a href="#">Open the whole output</a></div>
+<p class="note">Where the flow declares the check's name: “At Review bar, the check “the review's findings are within the bar” was not met.”</p></div>
 </div>
 
-<h2>3. A step cut by the machine's sleep</h2>
+<h2>3. A step cut by the machine's sleep (a later attempt passed)</h2>
 <div class="pair">
 <div class="col"><h3>Before</h3><p class="note">Why: no reason recorded</p></div>
 <div class="col"><h3>After</h3>
-<div class="ending again"><div class="sentence"><span class="mark">▲ Cut short</span> The machine slept from 02:10 to 07:40 while Build ran, so it was cut short.</div>
-<p class="next">Tried again at 07:41 and it passed. Nothing for you to do.</p></div></div>
+<div class="row"><strong>8 Build</strong><span class="pill cut">◐ Cut short</span></div>
+<div class="ending cut"><div class="sentence"><span class="mark">◐ Cut short</span> The machine slept from yesterday 02:10 to today 07:40 while Build ran, so it was cut short.</div>
+<p class="next">Tried again at 07:41 and it passed. Nothing for you to do.</p></div>
+<p class="note">No resume button: this step's later attempt passed. Times are in your time zone, with the day when it is not today.</p></div>
 </div>
 
 <h2>4. A step that did not make its file</h2>
 <div class="pair">
 <div class="col"><h3>Before</h3><p class="note">Why: did not make build.md</p></div>
 <div class="col"><h3>After</h3>
+<div class="row"><strong>8 Build</strong><span class="pill">✕ Failed</span></div>
 <div class="ending"><div class="sentence"><span class="mark">✕ Failed</span> Build did not leave build.md, which it must make.</div>
-<p class="next">The run stopped here. You can: Resume from this step.</p>
+<p class="next">The run stopped here. You can: Resume from this step</p>
 <button class="act">Resume from this step</button></div></div>
 </div>
 
-<h2>5. A support case's evidence</h2>
+<h2>5. A flow step whose inner run failed, with a second fact (also)</h2>
+<div class="pair">
+<div class="col"><h3>Before</h3><p class="note">Why: the inner run feature-delivery-20261226-… failed; `git commit` failed (exit 1)</p></div>
+<div class="col"><h3>After</h3>
+<div class="row"><strong>3 Deliver</strong><span class="pill">✕ Failed</span></div>
+<div class="ending"><div class="sentence"><span class="mark">✕ Failed</span> Deliver ran Feature delivery, and that run did not finish: the change itself.</div>
+<p class="also">Also: Build did not leave build.md, which it must make.</p>
+<p class="next">The run failed. Start a new run of the flow if it is still wanted.</p>
+<button class="act">Start a new run</button></div></div>
+</div>
+
+<h2>6. You asked for changes (a person's note, no failure)</h2>
+<div class="pair">
+<div class="col"><h3>Before</h3><p class="note">changes: Split it in two, and keep the store change on its own</p></div>
+<div class="col"><h3>After</h3>
+<div class="ending note"><div class="sentence"><span class="mark">● Noted</span> You asked for changes at Approve the design.</div>
+<p class="said"><span class="by">Your words:</span> “Split it in two, and keep the store change on its own”</p>
+<p class="next">Started again at 10:02; it is running. Nothing for you to do.</p></div></div>
+</div>
+
+<h2>7. The run waits for you (task page, step rows)</h2>
+<div class="scroll"><table class="table">
+<tr><th>Step</th><th>Status</th><th>What happened</th></tr>
+<tr><td>Design</td><td>✓ done</td><td></td></tr>
+<tr><td>Build</td><td><span class="pill">✕ Not met</span></td><td><div class="ending"><div class="sentence"><span class="mark">✕ Not met</span> At Verify, the check “the tests of what the change touched pass” was not met.</div>
+<p class="said"><span class="by">What the command said:</span> “FAIL: test_runlog.TestEnd.test_refuses_a_failed_step_without_a_record”</p>
+<p class="next">The run waits for you: continue or stop after the same failure again.</p>
+<button class="act">Answer</button></div></td></tr>
+</table></div>
+
+<h2>8. A support case's evidence</h2>
 <div class="pair">
 <div class="col"><h3>Before</h3><p class="note"><code>run feature-delivery-20261227-150913: step `build` failed outside the change; resume the run once what failed it is back: AgentFailed: the agent exited with 1; output /Users/…</code></p></div>
 <div class="col"><h3>After</h3>
-<p class="note"><strong>Feature delivery failed on #784.</strong></p>
-<div class="ending"><div class="sentence"><span class="mark">▲ Stopped</span> Build stopped by something outside the change.</div>
-<p class="next">The run stopped here. You can: Resume from this step.</p>
-<details><summary>The agent's last words</summary><blockquote>You've hit your weekly limit · resets Dec 29 at 11am (Asia/Jerusalem)</blockquote></details></div>
+<p class="note"><strong>Feature delivery failed on #784</strong></p>
+<div class="ending stopped"><div class="sentence"><span class="mark">▲ Stopped</span> Build stopped by something outside the change.</div>
+<p class="said"><span class="by">The agent's last words:</span> “You've hit your weekly limit · resets Dec 29 at 11am (Asia/Jerusalem)”</p>
+<p class="next">The run stopped here. You can: Resume from this step</p></div>
 <p class="note">Support still chooses what to try from the class; it reads the same record the person does.</p></div>
 </div>
 
-<h2>6. The measure (overview figure)</h2>
-<div class="scroll"><table class="table"><tr><th>Ended badly, last 7 days</th><th>With a complete record</th><th>Fell back to the plain sentence</th><th>Written before records</th></tr>
-<tr><td>12</td><td>9 of 12 (75%)</td><td>1 (<code>agent.exited</code>)</td><td>2</td></tr></table></div>
+<h2>9. The CLI (factory task show, factory engine get run)</h2>
+<div class="term"><pre>8 Build  ▲ Stopped
+▲ Stopped: Build stopped by something outside the change.
+The agent's last words: “You've hit your weekly limit · resets Dec 29 at 11am (Asia/Jerusalem)”
+Started again at 17:28; it is running. Nothing for you to do.</pre></div>
+
+<h2>10. The measure (overview figure, in the overview's window: the history the record keeps)</h2>
+<p class="finding">9 of 12 steps that ended badly had a complete record; 1 fell back (Build: the agent exited); 2 were from before.</p>
+<div class="scroll"><table class="table"><tr><th>Ended badly</th><th>With a complete record</th><th>Fell back</th><th>Written before</th></tr>
+<tr><td>12</td><td>9 of 12</td><td>1: Build, “Build ended badly, and how was not recorded.”</td><td>2</td></tr></table></div>
+<p class="note">When none ended badly: “No step ended badly in the window.”</p>
 </div>
 <script>
 document.querySelectorAll('.toggle button').forEach(b=>b.onclick=()=>{document.querySelectorAll('.toggle button').forEach(x=>x.setAttribute('aria-pressed',x===b));document.getElementById('frame').className='frame'+(b.dataset.w==='phone'?' phone':'')});
