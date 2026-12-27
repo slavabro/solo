@@ -5,6 +5,7 @@ plan starts nothing."""
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import subprocess
@@ -373,6 +374,117 @@ class ActionPlanTest(Base):
     def test_the_workflow_key_is_the_subject(self):
         p = actions.plan(self.settings(), PROJECT, "env.restart", "production")
         self.assertEqual(actions.workflow_key(p), "environment-production")
+
+
+PNG = b"\x89PNG\r\n\x1a\n" + b"p" * 40
+PICTURE = {"name": "Picture", "does": "looks at pictures", "on": "project", "flow": "tidy",
+           "inputs": [{"name": "note", "label": "Note", "type": "long"},
+                      {"name": "shots", "label": "Screenshots", "type": "images"}]}
+
+
+def shots(*items: tuple[str, bytes]) -> str:
+    return json.dumps([{"name": n, "data": base64.b64encode(raw).decode()} for n, raw in items])
+
+
+class ImagesTravelInTheStart(Base):
+    """An action's `images` input: `plan` checks it and says the room a start has; `act` puts the bytes in the start's
+    input (FlowInput.images), only names, types and sizes in the run's data and the action log, and refuses a start
+    over the server's payload limit before Temporal sees it. The same on the API's face."""
+
+    def setUp(self):
+        super().setUp()
+        patch = mock.patch.dict(ACTIONS, {"proj.picture": PICTURE})
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def limit(self, error_bytes: int) -> Any:
+        """The server's error size the engine is told (TemporalSettings.error_bytes), for one test."""
+        from factory_runtime.temporal import TemporalSettings
+        return mock.patch.object(EngineSettings, "temporal", new_callable=mock.PropertyMock,
+                                 return_value=TemporalSettings(task_queue="factory", error_bytes=error_bytes))
+
+    def act(self, settings: EngineSettings, given: dict[str, str]) -> Engine:
+        engine = Engine()
+        asyncio.run(actions.act(engine, settings, PROJECT, "proj.picture", given=given, who="desk"))  # type: ignore[arg-type]
+        return engine
+
+    def test_a_bad_image_is_refused_by_the_plan_naming_the_input_and_the_image(self):
+        settings = self.settings()
+        checked = actions.plan(settings, PROJECT, "proj.picture",
+                               given={"shots": shots(("shot.png", PNG), ("notes.txt", b"plain words"))})
+        self.assertIn("Screenshots: notes.txt: only PNG, JPEG, GIF and WebP", checked.refused)
+        self.assertEqual(actions.plan(settings, PROJECT, "proj.tidy").image_room, 0)  # it takes none
+
+    def test_the_plan_says_the_room_and_the_refusal_and_the_desks_help_say_it_in_mb(self):
+        settings = self.settings()
+        with self.limit(10 ** 7):
+            rest = 10 ** 7 - actions.plan(settings, PROJECT, "proj.picture").image_room
+        self.assertGreater(rest, 0)
+        # error_bytes = rest + 1,398,102 leaves 1,398,102 bytes of base64: * 3 // 4 = 1,048,576 raw bytes = "1.0 MB"
+        with self.limit(rest + 1_398_102):
+            checked = actions.plan(settings, PROJECT, "proj.picture")
+            self.assertEqual(checked.image_room, 1_398_102)
+            from engine.desk import act_pages
+            [field] = [act_pages.input_html(i, "", checked.image_room) for i in checked.inputs if i.type == "images"]
+            self.assertIn("Up to about 1.0 MB in all.", field)
+            self.assertIn('data-room="1398102"', field)
+            big = os.urandom(1_400_000)  # no compression shrinks it under the room
+            with self.assertRaises(ops.OpError) as caught:
+                self.act(settings, {"shots": shots(("Screenshot 09.14.png", b"\x89PNG\r\n\x1a\n" + big))})
+        self.assertEqual(str(caught.exception), "Screenshot 09.14.png does not fit: a new task carries about 1.0 MB of "
+                                                "images with its words. Use a smaller or cropped screenshot.")
+
+    def test_the_bytes_go_in_the_start_and_the_record_holds_names_types_and_sizes(self):
+        settings = self.settings()
+        [(_, inp)] = self.act(settings, {"note": "like this", "shots": shots(("shot.png", PNG), ("b.png", PNG))}).started
+        self.assertEqual([(i.name, i.type, base64.b64decode(i.data)) for i in inp.images],
+                         [("shot.png", "image/png", PNG), ("b.png", "image/png", PNG)])
+        said = [{"name": "shot.png", "type": "image/png", "size": len(PNG)},
+                {"name": "b.png", "type": "image/png", "size": len(PNG)}]
+        self.assertEqual(json.loads(inp.data["shots"]), said)
+        self.assertEqual(inp.data["note"], "like this")
+        [logged] = [c for c in ops.read_actions(settings) if c.action == actions.ACTIONS_LOG]
+        self.assertEqual(json.loads(logged.after["given"]["shots"]), said)
+        self.assertNotIn(base64.b64encode(PNG).decode(), json.dumps(logged.after))
+
+    def test_words_alone_start_with_no_images_and_no_images_in_the_data(self):
+        [(_, inp)] = self.act(self.settings(), {"note": "just words"}).started
+        self.assertEqual(inp.images, [])
+        self.assertNotIn("shots", inp.data)
+
+    def test_a_start_just_over_the_servers_error_size_is_refused_before_temporal_and_one_at_it_starts(self):
+        settings = self.settings()
+        given = {"note": "x", "shots": shots(("shot.png", PNG))}
+        [(_, sent)] = self.act(settings, given).started
+        size = asyncio.run(flow_acts_converter_size(sent))
+        with self.limit(size - 1):
+            with mock.patch.object(flow_acts, "start_flow", side_effect=AssertionError("started")) as start:
+                with self.assertRaisesRegex(ops.OpError, "shot.png does not fit"):
+                    self.act(settings, given)
+            start.assert_not_called()
+        with self.limit(size):
+            self.assertEqual(len(self.act(settings, given).started), 1)
+
+    def test_the_api_starts_the_same_run(self):
+        settings = self.settings()
+        engine = Engine()
+        ctx = api.Ctx(settings, "api", lambda op: asyncio.run(op(engine)))
+        values = {"project": PROJECT, "act": "proj.picture", "in.note": "like this", "in.shots": shots(("shot.png", PNG))}
+        shown = api.encode(api.perform(api.ACTIONS["act"], ctx, values, preview=True))
+        self.assertGreater(shown["image_room"], 0)
+        api.perform(api.ACTIONS["act"], ctx, values)
+        [(_, inp)] = engine.started
+        self.assertEqual([(i.name, base64.b64decode(i.data)) for i in inp.images], [("shot.png", PNG)])
+        self.assertEqual(json.loads(inp.data["shots"]), [{"name": "shot.png", "type": "image/png", "size": len(PNG)}])
+        with self.assertRaises(api.Refused):
+            api.perform(api.ACTIONS["act"], ctx, {**values, "in.shots": "not images"})
+
+
+async def flow_acts_converter_size(start: FlowInput) -> int:
+    """The start's size as the client sends it (the runtime's converter, compressed when large)."""
+    from factory_runtime.temporal import TemporalSettings
+    from engine import attachments
+    return await attachments.over(start, TemporalSettings(task_queue="factory", error_bytes=1)) + 1
 
 
 class StartTest(Base):

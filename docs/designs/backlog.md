@@ -357,7 +357,7 @@ and its default flow. The first ones:
 | Action | Acts on | Asks for | Default flow |
 |---|---|---|---|
 | `task.create` | a project | title, kind, bucket, priority, size, body | `task-apply`: one step that creates it |
-| `task.capture` | a project | your words | `task-intake` (below) |
+| `task.capture` | a project | your words, and images if you add any | `task-intake` (below) |
 | `task.update` | a task | the fields to change | `task-apply` |
 | `task.start` | a task | — | `review`: Start the task → **Review** (a human step: approved → done, changes → back to open, rejected → dropped) |
 | `task.drop` | a task | a reason | `task-apply` |
@@ -389,7 +389,14 @@ other drafts waiting) → **draft** (an agent writes `draft.json`: the fields, p
 questions; it changes nothing) → **check** (a script: the fields fit the project and every task named exists; it
 writes the draft as you read it, and sends a bad one back once) → **you decide** in the Inbox → **create**. Approve
 makes the task. Ask for changes, with a note, drafts again from your words and the note. Reject makes nothing. The
-flow is `"parallel": true`, so several drafts may wait at once. A project replaces it by binding its own flow to
+flow is `"parallel": true`, so several drafts may wait at once.
+
+Images go with the words: a small "+" under the box picks one, and a file dropped on the box or pasted into it is
+added too (`factory task new --ask "…" --image shot.png`; the API's `in.images`). Each shows as a thumbnail with its
+name and Remove before you send; the form says how much room the words leave for them (Temporal's payload limit) and
+refuses one that does not fit. They travel in the run's start, are written into the run's own outputs folder
+(`given/images/`) and copied into the inputs of the draft step (and of a revision), whose agent reads them with the
+words; the run's record keeps only their names, types and sizes, and nothing outside the run keeps the images. A project replaces it by binding its own flow to
 `task.capture`.
 
 A change form is filled with what the task holds, and only the boxes you change are sent.

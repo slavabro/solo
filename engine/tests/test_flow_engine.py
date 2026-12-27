@@ -7,6 +7,7 @@ Schedules, the spend switch, a flow that runs one at a time, work a step hands o
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
 import dataclasses
 import io
@@ -854,6 +855,89 @@ class FlowEngineTest(EngineCase):
         self.assertEqual((self.session(first)[0], self.session(second)[0]), ("new", "new"))
         self.assertTrue(second.startswith("/write-plan"), second)  # the step's prompt again
         self.assertIn("The check `gate` ran after you said you were done and failed (exit 3)", second)
+
+
+PICTURES = {  # a draft that reads the images the run was started with, and its revision; "changes" drafts again
+    "name": "Pictures", "runs_in": ["engine"], "triggers": [{"manual": True}],
+    "steps": [{"id": "draft", "block": "repo:plan", "inputs": {"shots": {"images": True}}},
+              {"id": "approve", "block": "factory:approve", "exits": {"revise": "revise-draft", "changes": "draft"}},
+              {"id": "revise-draft", "block": "repo:plan", "side": True, "resume": "draft",
+               "inputs": {"shots": {"images": True}}, "exits": {"ok": "approve"}}]}
+SHOT = b"\x89PNG\r\n\x1a\n" + b"images-754-" * 8  # a marker no other file holds
+
+
+class ImagesReachEveryStepThatTakesThem(EngineCase):
+    """#754: the images travel in the start's input; `flow_start` keeps them in the run's own folder, and every step
+    that declares `{"images": true}` finds a copy in its inputs folder: the first draft, a revision after a person's
+    answer, a draft again after "changes", a step of a resumed run. Nothing outside the run's folder holds them."""
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.commit({".factory/processes/pictures.json": json.dumps(PICTURES)})
+
+    async def start(self, images: list[Any]) -> dict:
+        from engine.models import Image
+        inp = FlowInput(ref=FlowRef(repo=str(self.repo), project_id="local/demo", process="pictures"),
+                        target="project", trigger="manual", person=True,
+                        images=[Image(name=n, type="image/png", data=base64.b64encode(raw).decode()) for n, raw in images])
+        return await self.result(await flow_acts.start_flow(self.client, inp, f"pictures-{uuid.uuid4().hex[:6]}"))
+
+    @staticmethod
+    def given(run_id: str, step: str, attempt: int) -> dict[str, bytes]:
+        folder = factory_flow.inputs_folder(run_id, step, attempt) / "images"
+        return {f.name: f.read_bytes() for f in folder.iterdir()}
+
+    async def test_the_draft_its_revision_a_redraft_and_a_resumed_step_each_have_them(self):
+        two = {"shot.png": SHOT, "shot-2.png": SHOT + b"2"}  # one name given twice: kept as two files
+        async with self.worker:
+            await self.current()
+            first = await self.start([("shot.png", SHOT), ("shot.png", SHOT + b"2")])
+            self.assertEqual(first["state"], "waiting", first)
+            run_id = first["run_id"]
+            self.assertEqual(self.given(run_id, "draft", 1), two)
+            again = await self.result(await ops.answer_flow(self.client, self.settings, run_id, "approve", "revise",
+                                                            note="smaller"))
+            self.assertEqual(again["state"], "waiting", again)
+            self.assertEqual(self.given(run_id, "revise-draft", 1), two)  # an answer's execution has no images itself
+            with mock.patch.object(factory_flow, "advance", side_effect=factory_flow.FlowError("the flow cannot be read")):
+                ended = await self.result(await ops.answer_flow(self.client, self.settings, run_id, "approve", "changes",
+                                                                note="redo"))
+            self.assertEqual(ended["state"], "failed", ended)
+            await ops.resume_run(self.client, self.settings, run_id)
+            await self.until(lambda: (factory_flow.inputs_folder(run_id, "draft", 2) / "images").is_dir(),
+                             "the resumed run's draft to start")
+            self.assertEqual(self.given(run_id, "draft", 2), two)
+        self.assertIn("shots: ", self.prompts()[0])
+        held = [f for f in self.base.rglob("*") if f.is_file() and SHOT in f.read_bytes()]
+        self.assertTrue(held)
+        for f in held:  # the run's own folder only: its `given` and its steps' inputs
+            self.assertTrue(f.is_relative_to(outputs.root() / run_id), f)
+
+    async def test_a_run_given_no_images_gives_its_step_an_empty_folder_and_says_so(self):
+        async with self.worker:
+            await self.current()
+            first = await self.start([])
+        self.assertEqual(first["state"], "waiting", first)
+        self.assertEqual(self.given(first["run_id"], "draft", 1), {})
+        self.assertFalse(outputs.given(first["run_id"]).exists())
+        self.assertIn("an empty folder when none were given", self.prompts()[0])
+
+    async def test_a_history_recorded_before_images_replays_and_its_start_carries_none(self):
+        from temporalio.client import WorkflowHistory
+        from temporalio.worker import Replayer
+        from factory_runtime.temporal import build_workflow_runner
+        from factory_runtime.temporal.liveness import Liveness
+        from engine.worker import PASSTHROUGH
+        kept = json.loads((Path(__file__).parent / "histories" / "flow-417.json").read_text())
+        history = WorkflowHistory.from_json(kept["workflow_id"], {"events": kept["events"]})
+        replayer = Replayer(workflows=[flow_wf.FlowWorkflow], data_converter=data_converter(),
+                            workflow_runner=build_workflow_runner(PASSTHROUGH),
+                            interceptors=[Liveness.of(EngineSettings())])
+        got = await replayer.replay_workflow(history, raise_on_replay_failure=False)
+        self.assertIsNone(got.replay_failure)
+        started = history.events[0].workflow_execution_started_event_attributes.input.payloads
+        [inp] = await data_converter().decode(started, [FlowInput])
+        self.assertEqual(inp.images, [])
 
 
 class StepResultTest(EngineCase):

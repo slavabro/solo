@@ -8,6 +8,7 @@ settings, all from the same service."""
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
 import dataclasses
 import datetime as dt
@@ -375,7 +376,8 @@ class BacklogEngineTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
             self.sign_in()
             page = self.get(f"/backlog/new?project={PROJECT}")[2]
             fields = dict(re.findall(r'<input type="hidden" name="([^"]+)" value="([^"]*)">', page))
-            page = await self.posted(**{k: html.unescape(v) for k, v in fields.items() if k not in ("form", "open")},  # `open`: the draft form's
+            page = await self.posted(**{k: html.unescape(v) for k, v in fields.items()  # `open`, `in.images`: the draft form's
+                                        if k not in ("form", "open", "in.images")},
                                      **{"in.title": "One press"})
             self.assertIn("runs now. The board shows it as it moves.", page)
             [task] = tasks_store.TaskStore().tasks(PROJECT)
@@ -383,6 +385,54 @@ class BacklogEngineTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
             self.assertEqual(status, 200, page)
             self.assertIn('class="drawer is-open', page)
             self.assertIn("One press", page)
+
+    async def test_the_new_task_page_takes_images_with_the_words_and_the_draft_step_gets_them(self):
+        """The Desk's face of an `images` input (#754): the served page gains only the images control, says the room
+        the plan gives, allows a blob thumbnail; a post with the hidden field's value starts task.capture with the
+        images, and the draft step's inputs folder holds them; a post with words only starts as before."""
+        from engine.desk import act_pages, backlog_pages
+        from engine.factory import flow as factory_flow, outputs as factory_outputs
+        shot = b"\x89PNG\r\n\x1a\n" + b"s" * 64
+        async with self.worker:
+            await self.current()
+            await self.tracker_has_the_plan()
+            self.serve(self, self.settings)
+            self.sign_in()
+            status, headers, page = self.get(f"/backlog/new?project={PROJECT}")
+            self.assertEqual(status, 200, page)
+            self.assertIn("img-src 'self' blob:", headers["content-security-policy"])
+            words = actions.plan(self.settings, PROJECT, "task.capture")
+            [images] = [i for i in words.inputs if i.type == "images"]
+            self.assertGreater(words.image_room, 0)
+            draft = re.search(r'<form class="settings-form" method="post" action="/act/act">.*?</form>', page, re.S).group()
+            self.assertIn("task.capture", draft)
+            for part in ('data-images', f'data-room="{words.image_room}"', 'aria-label="Add an image"',
+                         'name="in.images"', 'role="status"', '<template>', "Images (optional)",
+                         html.escape(images.help), "Add one with +, or drop or paste it on the box."):
+                self.assertIn(part, draft)
+            # without the control, the form is today's: the words box, the note and the buttons as they were
+            token = dict(re.findall(r'<input type="hidden" name="([^"]+)" value="([^"]*)">', draft))["form"]
+            control = act_pages.input_html(images, "", words.image_room)
+            self.assertEqual(draft.count(control), 1)
+            today = backlog_pages.words_form(dataclasses.replace(words, inputs=tuple(
+                i for i in words.inputs if i.type != "images")), html.unescape(token), backlog_pages.backlog_url(PROJECT))
+            self.assertEqual(draft.replace(control, ""), today)
+            sent = {k: html.unescape(v) for k, v in re.findall(r'<input type="hidden" name="([^"]+)" value="([^"]*)">',
+                                                                draft) if k not in ("form", "in.images")}
+            value = json.dumps([{"name": "Screenshot 09.14.png", "data": base64.b64encode(shot).decode()}])
+            await self.posted(**sent, **{"in.ask": "make it look like this", "in.images": value})
+            [run] = [r for r in runlog.runs(PROJECT) if r.process == "task-intake"]
+            self.assertEqual(json.loads(runlog.get(run.id).data["images"]),
+                             [{"name": "Screenshot 09.14.png", "type": "image/png", "size": len(shot)}])
+            given = factory_outputs.given(run.id) / "images"
+            self.assertEqual([(f.name, f.read_bytes()) for f in given.iterdir()], [("Screenshot 09.14.png", shot)])
+            inputs = factory_flow.inputs_folder(run.id, "draft", 1) / "images"
+            self.assertEqual([(f.name, f.read_bytes()) for f in inputs.iterdir()], [("Screenshot 09.14.png", shot)])
+            await self.posted(**sent, **{"in.ask": "words only", "in.images": ""})  # a second draft may wait beside it
+            [plain] = [r for r in runlog.runs(PROJECT) if r.process == "task-intake" and r.id != run.id]
+            self.assertNotIn("images", runlog.get(plain.id).data)
+            self.assertFalse(factory_outputs.given(plain.id).exists())
+            self.assertEqual(list((factory_flow.inputs_folder(plain.id, "draft", 1) / "images").iterdir()), [])
 
     async def test_a_task_from_your_words_is_drafted_redrafted_on_your_note_and_made_when_you_approve(self):
         async with self.worker:

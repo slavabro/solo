@@ -975,6 +975,7 @@ _VALUE = closed.covering("flow._VALUE", sdlc.INPUT_FORMS, {
     "decision": _given_decision,
     "data": lambda project, run, folder, item: str(run.data.get(item["data"]) or item.get("default", "")),
     "path": lambda project, run, folder, item: str(Path(run.root) / item["path"]),
+    "images": lambda project, run, folder, item: str(folder / "images"),
 })
 
 
@@ -1045,10 +1046,20 @@ def _nothing(project: sdlc.Project, run: runlog.Run, item: Any, name: str, targe
     return ""
 
 
+def _copy_images(project: sdlc.Project, run: runlog.Run, item: Any, name: str, target: Path) -> str:
+    """The images the run was started with (`outputs.given`), copied into the step's inputs folder; an empty folder when
+    none were given. Every execution of the run and a person's own session find the same ones."""
+    target.mkdir(parents=True, exist_ok=True)
+    kept = outputs.given(run.id) / "images"
+    for file in sorted(kept.iterdir()) if kept.is_dir() else ():
+        shutil.copyfile(file, target / file.name)
+    return ""
+
+
 # What starting a step does to make each input form real (a problem, or ""); keyed by `sdlc.INPUT_FORMS` (`closed.covering`).
 _PREPARE = closed.covering("flow._PREPARE", sdlc.INPUT_FORMS, {
     "text": _nothing, "data": _nothing, "decision": _nothing, "path": _nothing,
-    "from": _kept_file, "template": _write_template, "source": _make_source,
+    "from": _kept_file, "template": _write_template, "source": _make_source, "images": _copy_images,
 })
 
 
@@ -1073,6 +1084,8 @@ _ABOUT = closed.covering("flow._ABOUT", sdlc.INPUT_FORMS, {
     "data": lambda item: f" (the run's {item['data']})",
     "decision": lambda item: " (the person's decision there)",
     "path": lambda item: " (a path in the repo)",
+    "images": lambda item: (" (the pictures the person added with the ask: open each file; an empty folder when none "
+                            "were given)"),
 })
 
 

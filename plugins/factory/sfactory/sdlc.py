@@ -72,7 +72,7 @@ BLOCK_KEYS = frozenset({"kind", "name", "does", "skill", "run", "run_from", "run
 INPUT = re.compile(r"[a-z][a-z0-9_]*")  # an input's name: $FACTORY_IN_<NAME> for a script
 # Words a script block may not report as an outcome: a step's results and the run log's own causes
 NOT_OUTCOMES = ("ok", "failed", *causes.CLASSES, causes.ENGINE, causes.RESUMED)
-INPUT_KINDS = ("from", "template", "source", "path", "data", "decision")  # besides plain text
+INPUT_KINDS = ("from", "template", "source", "path", "data", "decision", "images")  # besides plain text
 INPUT_FORMS = ("text", *INPUT_KINDS)  # every form an input takes: what each layer's table of them must cover
 
 
@@ -117,7 +117,7 @@ NEEDS_UNSET = "set in .factory.toml"  # how a block's unmet need reads: a flow t
 PATCH_KEYS = frozenset({"set", "skip", "insert"})  # a patch flow: change a step, drop a step, add a step to a shipped flow
 ACTION_KEYS = frozenset({"name", "does", "on", "flow", "needs", "inputs", "by_department"})
 ACTION_TARGETS = targets.KEYS  # what an action acts on (sfactory/targets.py)
-ACTION_INPUT_TYPES = ("text", "long", "choice", "flag")  # flag: ticked ("yes") or not ("")
+ACTION_INPUT_TYPES = ("text", "long", "choice", "flag", "images")  # flag: ticked ("yes") or not (""); images: pictures sent with the action (engine/attachments.py), at most one per action
 ACTION_CHOICES = tuple(c.of for c in targets.CHOICES)  # where a choice's options come from
 ACTION_DATA = frozenset({"action", "target"}) | targets.DATA_NAMES  # what a run's data holds besides its inputs
 TRIGGER_KINDS = ("event", "schedule", "manual")
@@ -338,7 +338,8 @@ def action_problems(action: Any) -> list[str]:
             offered = [target.port] if target is not None and target.port else list(targets.PORTS)
             found.append("`needs`: a capability of " + "; ".join(
                 f"{p.label} ({', '.join(p.capabilities)})" for p in offered))
-    names = []
+    names: list[str] = []
+    images: list[str] = []  # the inputs of type `images`
     for n, item in enumerate(action.get("inputs", []) if isinstance(action.get("inputs", []), list) else [None], 1):
         ok = (isinstance(item, dict) and set(item) <= {"name", "label", "type", "of", "required", "help"}
               and isinstance(item.get("name"), str) and INPUT.fullmatch(item["name"])
@@ -356,7 +357,12 @@ def action_problems(action: Any) -> list[str]:
         if choice is not None and choice.target and target is not None and target.key != choice.target:
             found.append(f"inputs[{n}]: a choice of {choice.of} is for an action on {choice.target}")
         names.append(item["name"])
+        if item["type"] == "images":
+            images.append(item["name"])
     found += [f"input `{x}` is named twice" for x in sorted({x for x in names if names.count(x) > 1})]
+    if len(images) > 1:
+        found.append(f"inputs {', '.join(f'`{k}`' for k in images)}: at most one input of type `images`, as an action's "
+                     "start carries one set of images")
     return found
 
 
@@ -1261,7 +1267,8 @@ def cron_problem(cron: Any) -> str | None:
 def input_shape_problems(value: Any) -> list[str]:
     """`inputs`: {name: an input}. An input is plain text, or exactly one of {"from": an earlier step, "file": a file
     it makes}, {"template": a name}, {"source": a name}, {"path": a repo path}, {"data": a name of the run's data,
-    "default": text when the run has none}, {"decision": an earlier human step}. Shape only: that a step is earlier,
+    "default": text when the run has none}, {"decision": an earlier human step}, {"images": true} (the images the run
+    was started with). Shape only: that a step is earlier,
     and human, is `input_problems`'s."""
     if not isinstance(value, dict):
         return ['inputs: {name: input}, e.g. {"notes": {"from": "write", "file": "notes.md"}}']
@@ -1287,6 +1294,9 @@ def input_shape_problems(value: Any) -> list[str]:
                     and INPUT.fullmatch(given["data"])):
                 found.append(f"inputs.{name}: the run's data is {{\"data\": a name, \"default\": text when it has "
                              "none}")
+        elif "images" in given:
+            if given != {"images": True}:
+                found.append(f"inputs.{name}: the images the run was started with are {{\"images\": true}}")
         elif len(given) != 1 or not isinstance(next(iter(given.values())), str):
             found.append(f"inputs.{name}: {{\"{next(iter(set(given) & set(INPUT_KINDS)))}\": text}}")
         elif "path" in given:

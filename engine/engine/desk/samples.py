@@ -13,14 +13,14 @@ from typing import Any
 from engine import ops
 from engine.actions import Input, Plan
 from engine.backlog import SettingsView
-from engine.desk import act_pages, backlog_pages, ci_pages, flows_pages, inbox_pages, pages, review_pages
+from engine.desk import act_pages, backlog_pages, ci_pages, design_page, flows_pages, inbox_pages, pages, review_pages
 from engine.desk import overview as overview_page
 from engine.desk.repos import CI, PR, RepoGitHub
 from engine.factory import ci_model, ci_settings, ci_view, ci_write, flowlib, flowstats, runlog
 from engine.factory import config as factory_config
 from engine.factory import flow as factory_flow
 from engine.factory import limits as factory_limits
-from engine.factory import report_layout, report_page
+from engine.factory import report_layout, report_page, ui_form
 from engine.factory import templates as factory_templates
 from engine.factory import tasks_model, tasks_port, tasks_settings, tasks_store
 from engine.readings import Reading
@@ -551,9 +551,13 @@ def new_task() -> str:
                                                          (("feature", "Feature"), ("bug", "Bug"))),
         Input("body", "What it asks", "long", False, "")))
     words = _plan("task.capture", "Draft a task", "draft a task from your words", (
-        Input("words", "In your own words", "long", True, "What you want, as you would say it."),),
-        flow="task-draft", flow_name="Draft the task", light=False, spends=True)
-    return backlog_pages.new_task_page(settings(), made, TOKEN, words)
+        Input("words", "In your own words", "long", True, "What you want, as you would say it."),
+        Input("images", "Images", "images", False,
+              "screenshots or pictures the drafting agent reads with your words; they are not added to the task itself")),
+        flow="task-draft", flow_name="Draft the task", light=False, spends=True, image_room=design_page.ROOM)
+    # two images added (one with a screenshot's long name) and a file dragged over the box: what the script draws
+    shown = ui_form.ImagesState(added=design_page.ADDED, dropping=True)
+    return backlog_pages.new_task_page(settings(), made, TOKEN, words, shown)
 
 
 def tasks_view() -> SettingsView:

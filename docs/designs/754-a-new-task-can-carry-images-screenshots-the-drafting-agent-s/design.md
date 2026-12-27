@@ -1,6 +1,6 @@
 # #754: A new task can carry images (screenshots) the drafting agent sees, added in the new-task box
 
-**Design:** drafting
+**Design:** approved
 
 ## Description
 
@@ -485,24 +485,24 @@ the part is added).
 
 ## Implementation Checklist
 
-1. Modify `runtime/factory_runtime/temporal/settings.py`: `BLOB_SIZE_ERROR` and `TemporalSettings.error_bytes`.
-2. Modify `engine/engine/models.py`: `Image` and `FlowInput.images`.
-3. Modify `plugins/factory/sfactory/outputs.py`: `given`.
-4. Create `engine/engine/attachments.py` as specified.
-5. Modify `plugins/factory/sfactory/sdlc.py`: the action input type, the input kind and the one-per-action check.
-6. Modify `plugins/factory/sfactory/flow.py`: `_copy_images` and the three table rows.
-7. Modify `engine/engine/activities/flows.py`: `flow_start` keeps the images right after the run is recorded.
-8. Modify `engine/engine/ops.py`: the `images` row of `_WORDS`.
-9. Modify `engine/engine/actions.py`: plan check and `image_room`, act with images and the size probe, log the summary.
-10. Modify `plugins/factory/sdlc/catalog.toml` and `plugins/factory/sdlc/flows/task-intake.json`.
-11. Modify `plugins/factory/skills/draft-task/SKILL.md`: open the images in the inputs.
-12. Modify `engine/engine/cli.py` and `plugins/factory/sfactory/tasks/cli.py`: `--image`, paths passed on.
-13. Modify `plugins/factory/sfactory/ui/form.py` and `plugins/factory/sfactory/ui/html.py`: the `images_field` part with `ImagesState` and its `<template>` row, its styles and its script (pick, drop, paste, rows cloned from the template, the `dropping` class, remove, room check, drops elsewhere), reusing the first build's script with `data-room` in place of the body limit.
-14. Modify `engine/engine/desk/assets.py`, `engine/engine/desk/act_pages.py`, `engine/engine/desk/backlog_pages.py`, `engine/engine/desk/server.py` and `engine/engine/desk/preview.py`: the sample picture, the part on every `images` input with the room and an optional `ImagesState`, the Desk's CSP, `/sample-picture.svg` served by both, and the preview sending the Desk's CSP.
-15. Modify `engine/engine/desk/samples.py` and `engine/engine/desk/design_page.py`: `/sample/new-task` with two images added (one with a long screenshot name) and the drop target shown, and the `images` part on `/design` (empty, two images, dropping).
-16. Modify `docs/factory-sdlc.md` and `docs/designs/backlog.md`.
-17. Create `engine/tests/test_attachments.py` and `engine/tests/test_images_browser.py`; modify the other test files of the Files table.
-18. Run the tests named in Testing Approach and fix what they report.
+1. [x] Modify `runtime/factory_runtime/temporal/settings.py`: `BLOB_SIZE_ERROR` and `TemporalSettings.error_bytes`.
+2. [x] Modify `engine/engine/models.py`: `Image` and `FlowInput.images`.
+3. [x] Modify `plugins/factory/sfactory/outputs.py`: `given`.
+4. [x] Create `engine/engine/attachments.py` as specified.
+5. [x] Modify `plugins/factory/sfactory/sdlc.py`: the action input type, the input kind and the one-per-action check.
+6. [x] Modify `plugins/factory/sfactory/flow.py`: `_copy_images` and the three table rows.
+7. [x] Modify `engine/engine/activities/flows.py`: `flow_start` keeps the images right after the run is recorded.
+8. [x] Modify `engine/engine/ops.py`: the `images` row of `_WORDS`.
+9. [x] Modify `engine/engine/actions.py`: plan check and `image_room`, act with images and the size probe, log the summary.
+10. [x] Modify `plugins/factory/sdlc/catalog.toml` and `plugins/factory/sdlc/flows/task-intake.json`.
+11. [x] Modify `plugins/factory/skills/draft-task/SKILL.md`: open the images in the inputs.
+12. [x] Modify `engine/engine/cli.py` and `plugins/factory/sfactory/tasks/cli.py`: `--image`, paths passed on.
+13. [x] Modify `plugins/factory/sfactory/ui/form.py` and `plugins/factory/sfactory/ui/html.py`: the `images_field` part with `ImagesState` and its `<template>` row, its styles and its script (pick, drop, paste, rows cloned from the template, the `dropping` class, remove, room check, drops elsewhere), reusing the first build's script with `data-room` in place of the body limit.
+14. [x] Modify `engine/engine/desk/assets.py`, `engine/engine/desk/act_pages.py`, `engine/engine/desk/backlog_pages.py`, `engine/engine/desk/server.py` and `engine/engine/desk/preview.py`: the sample picture, the part on every `images` input with the room and an optional `ImagesState`, the Desk's CSP, `/sample-picture.svg` served by both, and the preview sending the Desk's CSP.
+15. [x] Modify `engine/engine/desk/samples.py` and `engine/engine/desk/design_page.py`: `/sample/new-task` with two images added (one with a long screenshot name) and the drop target shown, and the `images` part on `/design` (empty, two images, dropping).
+16. [x] Modify `docs/factory-sdlc.md` and `docs/designs/backlog.md`.
+17. [x] Create `engine/tests/test_attachments.py` and `engine/tests/test_images_browser.py`; modify the other test files of the Files table.
+18. [x] Run the tests named in Testing Approach and fix what they report.
 
 ## Acceptance Criteria
 
@@ -520,3 +520,4 @@ the part is added).
 - [ ] Screenshots can be larger than the room (about 1.5 MB of images in all, less with long words; a full-screen screenshot is often larger). Recommended: refuse on the screen when the image is added, naming it and the room, and decide later whether the screen should shrink large ones before sending, because a size change on the client is a second owner of what the agent sees.
 - [ ] The images rest in the run's own outputs folder (`given/images/`) as well as in each reading step's inputs folder, not only in the draft step's, so that a revise, a "changes" answer, a resume and a discussion find them. Recommended: yes, because only the first execution of a run has the start's input, and the run's folder goes with its run, so nothing outside the run keeps them and nothing removes them.
 - [x] Plugin code only copies what the engine wrote: `plugins/` stays free of `engine` imports.
+- [ ] Details the build filled in where the design was silent, each in the repo's own pattern: `sdlc.input_shape_problems` accepts exactly `{"images": true}`; the part's markup carries `data-room-says` (the room as `fmt.size` says it, so the script's refusal uses the server's one formatter), its "+" is a `quiet` button and the field is `wide`; the part is hidden until its script marks it `ready` (FORM_CSS), so a page without script shows no control; `assets.SAMPLE_PICTURE_PATH` names `/sample-picture.svg` once; the engine CLI's plan lines name the images (never their base64) and the room; `factory task new --image` without `--ask` is refused; the `/design` sample's room is worked out by `attachments.room` (rule 10). Recommended: keep them.

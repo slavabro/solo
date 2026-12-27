@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 from temporalio.client import Client
 from temporalio.service import RPCError, RPCStatusCode
 
-from engine import ops
+from engine import attachments, ops
 from engine.activities import flows as flow_acts
 from engine.factory import bindings as factory_bindings
 from engine.factory import delivery as factory_delivery
@@ -33,7 +33,7 @@ from engine.factory import runlog as factory_runlog
 from engine.factory import sdlc as factory_sdlc
 from engine.factory import starts as factory_starts
 from engine.factory import targets as factory_targets
-from engine.models import FlowInput, FlowRef
+from engine.models import FlowInput, FlowRef, Image
 from engine.settings import EngineSettings
 
 Who = ops.Who
@@ -44,7 +44,7 @@ ACTIONS_LOG = "act"
 class Input:
     name: str
     label: str
-    type: str  # text, long, choice
+    type: str  # text, long, choice, flag, images (sdlc.ACTION_INPUT_TYPES)
     required: bool
     help: str
     options: tuple[tuple[str, str], ...] = ()  # (value, label) for a choice
@@ -77,6 +77,9 @@ class Plan:
     running: Any = None  # the open run that keeps it back (runlog.Run): a page links it rather than name its id
     running_name: str = ""  # that run's flow, by its name
     fillable: bool = False  # refused only for an input not yet given: a form still shows the box to give it in
+    # bytes of base64 images its start may still carry (attachments.room), 0 when it takes none: a safe lower bound,
+    # read before the words are typed; `act`'s check is the exact one
+    image_room: int = 0
 
     @property
     def ok(self) -> bool:
@@ -195,6 +198,11 @@ def plan(settings: EngineSettings, project_id: str, action: str, subject: str = 
                 refused = f"{i.label}: one of {', '.join(v for v, _ in i.options) or 'nothing yet'}"
             elif value_in and i.type == "flag" and value_in != "yes":
                 refused = f"{i.label}: ticked (yes) or left out"
+            elif value_in and i.type == attachments.KIND:
+                try:
+                    attachments.parse(value_in)
+                except ValueError as e:
+                    refused = f"{i.label}: {e}"
         if not refused and needs_port is not None and needs_port.key in opened:
             port_now = opened[needs_port.key]
             if needs not in port_now.can:
@@ -218,6 +226,13 @@ def plan(settings: EngineSettings, project_id: str, action: str, subject: str = 
             running = holder
             running_name = str(project.processes.get(holder.process, {}).get("name", holder.process))
             refused = f"{running_name} is running on {target.display(subject) or 'the project'}; it finishes first"
+        image_room = 0
+        if process is not None and any(i.type == attachments.KIND for i in inputs):
+            words = {i.name: v for i in inputs if i.type != attachments.KIND and (v := given.get(i.name, ""))}
+            image_room = attachments.room(FlowInput(
+                ref=ref.model_copy(update={"process": chosen}), target=target.key, subject=subject, trigger="manual",
+                data={"action": action, "target": target.key, **({target.data: subject} if subject else {}), **words}),
+                settings.temporal)
         names = {d.id: d.name for d in factory_org.load().departments}  # the confirm page's department, as /flows shows it
         return Plan(
             project=project_id, action=action, action_name=spec["name"], does=spec["does"], target=target.key,
@@ -226,7 +241,7 @@ def plan(settings: EngineSettings, project_id: str, action: str, subject: str = 
             flow_department=names.get(factory_flowlib.department(chosen, process or {}, frozenset(names)), ""),
             flow_factory=chosen in project.factory_flows, steps=steps, light=light, spends=spends,
             spend_switch=settings.unattended, inputs=tuple(inputs), given=given, refused=refused, production=touching,
-            running=running, running_name=running_name, fillable=fillable)
+            running=running, running_name=running_name, fillable=fillable, image_room=image_room)
 
 
 def _takes(cfg: object, process: dict[str, object], name: str, target: str, subject: str) -> str:
@@ -260,20 +275,26 @@ async def act(client: Client, settings: EngineSettings, project_id: str, action:
         raise ops.OpError(checked.refused)
     ref = _project(settings, project_id)
     target = factory_targets.BY_KEY[checked.target]
+    images: list[Image] = []
+    given = dict(checked.given)
+    for i in checked.inputs:  # the bytes go in the start's input; the run's data holds names, types and sizes
+        if i.type == attachments.KIND and given.get(i.name):
+            images = attachments.parse(given[i.name])
+            given[i.name] = attachments.summary(images)
     data = {**(extra or {}), "action": action, "target": target.key, **({target.data: subject} if subject else {}),
-            **{k: v for k, v in checked.given.items() if v}}
+            **{k: v for k, v in given.items() if v}}
+    start = FlowInput(ref=ref.model_copy(update={"process": checked.flow}), target=target.key, subject=subject,
+                      who=who, person=person, trigger="manual", data=data, depth=depth, images=images)
+    if images and await attachments.over(start, settings.temporal) > 0:
+        raise ops.OpError(attachments.too_big(images, checked.image_room))
     try:
-        workflow_id = await flow_acts.start_flow(
-            client, FlowInput(ref=ref.model_copy(update={"process": checked.flow}), target=target.key,
-                              subject=subject, who=who, person=person, trigger="manual", data=data,
-                              depth=depth),
-            key or workflow_key(checked), once=bool(key))
+        workflow_id = await flow_acts.start_flow(client, start, key or workflow_key(checked), once=bool(key))
     except RPCError as e:
         if e.status == RPCStatusCode.ALREADY_EXISTS:
             raise ops.OpError(f"a run of {checked.flow} on {subject} is already starting") from None
         raise
     ops.log_action(settings, who, ACTIONS_LOG, f"{project_id}/{action}" + (f"/{subject}" if subject else ""), None,
-                   {"flow": checked.flow, "workflow": workflow_id, "given": checked.given})
+                   {"flow": checked.flow, "workflow": workflow_id, "given": given})
     if refused := await flow_acts.started(client, workflow_id):
         raise ops.OpError(f"{checked.flow} did not start: {refused}")
     made = await asyncio.to_thread(factory_runlog.of_workflow, workflow_id)

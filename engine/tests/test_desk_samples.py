@@ -46,7 +46,43 @@ class EverySamplePageTest(unittest.TestCase):
         for address in ("/sample/report", "/kept"):
             with self.subTest(address):
                 self.assertEqual(preview.policy(address), report_page.HOST_CSP)
-        self.assertEqual(preview.policy("/design"), "default-src 'self'")
+        for address in ("/design", "/design?part=images", "/sample/new-task", "/"):  # every other page: the Desk's own
+            self.assertEqual(preview.policy(address), server.HEADERS["Content-Security-Policy"])
+
+    def test_a_samples_added_images_are_drawn_by_the_part_from_its_own_row(self):
+        from engine.factory import ui_form
+        row = re.search(r"<template>(.*?)</template>", ui_form.images_field("in.x", "X", "", 1000, ["image/png"]),
+                        re.S).group(1)
+        empty_row = re.sub(r'(src|class)="[^"]*"', "", row)
+        for address, dropping in (("/sample/new-task", 1), ("/design?part=images", 1)):
+            with self.subTest(address):
+                page = preview.answer(address)[0]
+                drawn = re.sub(r"<template>.*?</template>", "", page, flags=re.S)
+                rows = re.findall(r'<li class="images-row">.*?</li>', drawn, re.S)
+                self.assertEqual(len(rows), 2)
+                for r in rows:  # the template's row, filled: the same markup but for its name and picture
+                    self.assertEqual(re.sub(r'(src|class)="[^"]*"', "", re.sub(r'(<span[^>]*>)[^<]*', r"\1", r)),
+                                     empty_row)
+                self.assertEqual(drawn.count('class="images-field dropping"'), dropping)
+                self.assertIn("Drop the image here to add it.", drawn)
+
+    def test_every_picture_a_sample_draws_is_served_and_allowed_by_the_policy_it_is_sent_with(self):
+        addresses = [f"/sample/{k}" for k in samples.PAGES] + ["/design", "/design?part=images"]
+        seen = 0
+        for address in addresses:
+            page = re.sub(r"<template>.*?</template>", "", preview.answer(address)[0], flags=re.S)  # rows not drawn yet
+            policy = dict(d.strip().split(" ", 1) for d in preview.policy(address).split(";") if " " in d.strip())
+            sources = policy.get("img-src", policy.get("default-src", "")).split()
+            for src in re.findall(r'<img[^>]* src="([^"]*)"', page):
+                seen += 1
+                with self.subTest(address, src=src):
+                    if src.startswith("data:"):
+                        self.assertIn("data:", sources)
+                        continue
+                    self.assertTrue(src.startswith("/"), src)  # from 'self', so the policy's 'self' allows it
+                    self.assertIn("'self'", sources)
+                    self.assertIsNotNone(preview.answer(src.replace("&amp;", "&")))
+        self.assertGreaterEqual(seen, 2)  # the new-task sample's thumbnails at least
 
     def test_every_page_a_sample_frames_is_served_too(self):
         # a look fails a page when a frame in it answers 404, so the preview serves each frame's address
@@ -120,7 +156,7 @@ class NoticesStayAnnouncedTest(unittest.TestCase):
         self.assertIn('role="status"', pages.change_started("Tracker"))
 
 
-ASSETS = {"/desk.js", "/desk.css", "/design"}  # served by the Desk and the preview alike, not a sample
+ASSETS = {"/desk.js", "/desk.css", "/design", "/sample-picture.svg"}  # served by the Desk and the preview alike, not a sample
 PREVIEW_OWN = {"/inbox"}  # drawn by preview._inbox, not a PAGES sample
 
 

@@ -6,8 +6,10 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from typing import Any
 
-from engine import ops
-from engine.desk import figures, inbox_pages, pages
+from engine import attachments, ops
+from engine.models import FlowInput, FlowRef
+from engine.settings import EngineSettings
+from engine.desk import assets, figures, inbox_pages, pages
 from engine.factory import flowgraph, flowstats, goals, ui, ui_detail as detail, ui_fmt, ui_form as form, ui_frame, ui_list as listview
 
 PLAN: list[dict[str, Any]] = [
@@ -115,7 +117,8 @@ def body(args: Mapping[str, str]) -> str:
     return str(ui.lede(f"{ui.mark('failed', '1 sample run failed')} and 1 waits for you.") + listed + ui.section("Pills", f"<p>{states}</p>{counts}")
             + ui.section("Buttons", controls) + ui.section("A detail page", detail)
             + ui.section("A long cell", long_cell())
-            + ui.card("The part you act from", "<p>One box on a page.</p>") + kept() + forms() + details() + timing() + answering())
+            + ui.card("The part you act from", "<p>One box on a page.</p>") + kept() + forms() + images() + details()
+            + timing() + answering())
 
 
 def long_cell() -> str:
@@ -221,6 +224,26 @@ def forms() -> str:
                             + form.danger_zone('<button type="button" class="danger">✕ Remove the step</button>')))
 
 
+# Two images a person added: a screenshot's long name (cut to its room, whole on hover) and a short one.
+ADDED = (("Screenshot 2026-12-27 at 09.14.52 – the checkout total after a refund.png", assets.SAMPLE_PICTURE_PATH),
+         ("basket.png", assets.SAMPLE_PICTURE_PATH))
+# the room a new task's start leaves for images, worked out as `actions.plan` does (attachments.room), in base64 bytes
+ROOM = attachments.room(FlowInput(ref=FlowRef(repo="", project_id="acme/shop", process="task-intake"), target="project",
+                                  data={"action": "task.capture", "target": "project"}), EngineSettings().temporal)
+
+
+def images() -> str:
+    """An `images` input (ui/form.py images_field): empty, with two images added, and while a file is dragged over it;
+    drawn on the server from the part's own markup (`ImagesState`), as the script draws them in the browser."""
+    def part(shown: form.ImagesState) -> str:
+        return str(form.form_grid([form.images_field(
+            "in.images", "Images (optional)", "screenshots or pictures the drafting agent reads with your words", ROOM,
+            sorted(attachments.SIGNATURES), shown)]))
+    return str(ui.section("Images added to a form", part(form.ImagesState()))
+               + ui.section("Two images added", part(form.ImagesState(added=ADDED)))
+               + ui.section("A file dragged over it", part(form.ImagesState(dropping=True))))
+
+
 def details() -> str:
     """What a detail page shows beside facts and tables (sfactory/ui/detail.py)."""
     bars = [detail.Bar("lint", 0.0, 0.0, 0.15, "1 min"), detail.Bar("unit tests", 0.0, 0.2, 0.7, "5 min", "2 min"),
@@ -240,3 +263,4 @@ def details() -> str:
 
 
 PARTS["answering"] = answering
+PARTS["images"] = images
