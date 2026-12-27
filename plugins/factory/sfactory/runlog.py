@@ -927,6 +927,12 @@ def resumable(run: Run) -> bool:
     return run.result == "failed"
 
 
+def engine_resumable(run: Run) -> bool:
+    """Whether a face may offer Resume on `run`: the engine ran it (a developer's session resumes in the session) and
+    it can go on (`resumable`). The one owner of that pair; every face asks it."""
+    return run.executor == "engine" and resumable(run)
+
+
 def reruns(run: Run) -> str:
     """The step that runs again when `run` is resumed; "" when it goes on with the next one."""
     last = run.steps[-1] if run.steps else None

@@ -512,7 +512,7 @@ def drawer_html(view: BoardView, b: Board, c: Card, project_id: str, expanded: b
                            {"ok": "Done", "approved": "Approved"}.get(m.result, m.result.capitalize() or "Ended")))
         resume = confirm_button("flow-resume", {"run": m.run}, "Resume…", quiet=True) if m.resumable else ""
         runs_rows.append([link(flow_url(project_id, m.flow), m.flow_name), e(m.stage or "—"), state,
-                          _when(m.started), link(run_url(project_id, m.flow, m.run), "Open") + resume])
+                          _when(m.started), actions(link(run_url(project_id, m.flow, m.run), "Open"), resume)])
     runs = table([Col("Flow", phone=False), Col("Stage"), Col("Result"), Col("Started"), Col("")], runs_rows,
                  empty_text="No flow has run on this task yet.")
     start = ""

@@ -22,21 +22,22 @@ Reuse: `confirm_button("flow-resume", {"run": id}, "Resume…", quiet=True)` (`p
 
 | Decision | Choice | Rationale |
 |---|---|---|
-| Which step row | the last step, when the run is resumable | `resumable` means the last step ran again or the next one runs; a run failed between steps has no failed step, its last step is where it stopped |
-| Test | `run["resumable"]` (run page) and a new `RunMark.resumable` (task page), both from `run.executor == "engine" and runlog.resumable(run)` | one test, as `flow.py:2355`; `resumable` is a fact of the run, so the card reads it rather than deriving it from `result` |
+| Which step row | the last step, when the run is resumable and `runlog.reruns` names a step (`run["reruns"]`) | the button sits where the rerun happens. A run the engine failed between steps, or one with no steps, reruns no step: its Resume stays in "More actions" (accepted, not a gap) |
+| Test | `run["resumable"]` (run page) and a new `RunMark.resumable` (task page), both from the one helper `runlog.engine_resumable(run)` (`executor == "engine" and resumable`), called by `flow.py` and `board.py` | one owner of the pair; `resumable` is a fact of the run, so the card reads it rather than deriving it from `result` |
 | Phone width | the button goes in the step's name cell (shown at phone width) and the task page's last cell, which the table already keeps | the `#` and `Step` columns are `phone=False`; the name cell is not. The word "Resume…" is the state, no colour |
+| Superseded run | the task page shows Resume on the task's newest run only (`mark(r, latest=i == 0)`) | an older failed run beside a newer one would start a second run on the task; the overview already drops such runs |
 | Open run | `resumable` is false while it runs (`runlog.resumable` needs `ended`) | no button on a running run |
 
 ```python
 # plugins/factory/sfactory/board.py — RunMark: one field added after `ended`
     started: str
     ended: str
-    resumable: bool = False  # ended in a way it can go on from (runlog.resumable), on the engine
+    resumable: bool = False  # the task's newest run, ended in a way it can go on from (runlog.engine_resumable)
 ```
 
 ```python
 # plugins/factory/sfactory/board.py — build(): mark() returns it (the lazy `runlog` import the file already uses at its other site)
-    def mark(run: Any) -> RunMark:
+    def mark(run: Any, latest: bool = False) -> RunMark:  # called as mark(r, latest=i == 0) over the task's runs, newest first
         from . import runlog
         info = flows.get(run.process)
         step = run.steps[-1].step if run.steps else ""
@@ -46,30 +47,30 @@ Reuse: `confirm_button("flow-resume", {"run": id}, "Resume…", quiet=True)` (`p
         return RunMark(run=run.id, flow=run.process, flow_name=info.name if info else run.process, step=step,
                        stage=info.stages[stage_i][0] if info and info.stages else "", waits=waits,
                        result=run.result or "", started=run.started, ended=run.ended or "",
-                       resumable=run.executor == "engine" and runlog.resumable(run))
+                       resumable=latest and runlog.engine_resumable(run))
 ```
 
 ```python
 # engine/engine/desk/pages.py — run_page(): after `rows.append([...])` for a step, the name cell gains the button on the last step.
 # Replace the `rows.append([...])` call's second cell:
-        resume = (confirm_button("flow-resume", {"run": run["id"]}, "Resume…", quiet=True)
-                  if run.get("resumable") and s is run["steps"][-1] else "")
+        resume = (actions(confirm_button("flow-resume", {"run": run["id"]}, "Resume…", quiet=True))
+                  if run.get("resumable") and run.get("reruns") and s is run["steps"][-1] else "")
         rows.append([f'<a id="step-{e(s["seq"])}"></a>{e(s["seq"])}',
-                     f'<strong>{e(entry["name"])}</strong>{attempt}{did_html}{resume}', face(entry),
+                     f'<strong>{e(entry["name"])}</strong>{attempt}{resume}{did_html}', face(entry),
                      when(datetime.fromisoformat(s["begun"]), settings), took(s["seconds"]),
                      e(model_word(s["model"])) if s["model"] else "—", count(s["tokens"]), usd(s["cost"]),
                      result_mark(s["result"], bool(s.get("auto")))])
 ```
 
 ```python
-# engine/engine/desk/backlog_pages.py — drawer_html(): the runs loop; the last cell holds Open and, when resumable, Resume…
+# engine/engine/desk/backlog_pages.py — drawer_html(): the runs loop; the last cell holds Open and, when resumable, Resume…, in one actions row
     for m in c.runs:
         state = (mark("waiting", "Waits for you") if m.waits else mark("running", "Running") if not m.ended
                  else mark({"ok": "done"}.get(m.result, m.result if m.result in ("failed", "interrupted") else "done"),
                            {"ok": "Done", "approved": "Approved"}.get(m.result, m.result.capitalize() or "Ended")))
         resume = confirm_button("flow-resume", {"run": m.run}, "Resume…", quiet=True) if m.resumable else ""
         runs_rows.append([link(flow_url(project_id, m.flow), m.flow_name), e(m.stage or "—"), state,
-                          _when(m.started), link(run_url(project_id, m.flow, m.run), "Open") + resume])
+                          _when(m.started), actions(link(run_url(project_id, m.flow, m.run), "Open"), resume)])
 ```
 
 `backlog_pages.py` imports `confirm_button` from `engine.desk.pages` beside `flow_url` (line 28).
@@ -104,6 +105,8 @@ Reuse: `confirm_button("flow-resume", {"run": id}, "Resume…", quiet=True)` (`p
 |---|------|------|------|-------------|
 | 1 | run page shows Resume on the last step's row only when resumable | `engine/tests/test_flow_desk.py` | unit (served page html) | failed + `resumable`: one `flow-resume` button inside the last step's row; ended ok and failed non-resumable: none in the steps table |
 | 2 | task page shows Resume beside a resumable run | `engine/tests/test_backlog_engine.py` | unit (`drawer_html`) | `RunMark` resumable: button with `action=flow-resume` and `run=`; ok and non-resumable: none |
+| 3a | the card carries the answer | `tests/test_backlog.py` | unit (`board.build` with real run records) | engine failed newest run: `resumable`; ok, open, non-engine failed, and an older failed run under a newer one: not |
+| 3b | run page edge cases | `engine/tests/test_flow_desk.py` | unit | resumable with no steps, or `reruns` empty: no step button, no error |
 | 3 | pressing it reaches the existing confirm page | `engine/tests/test_flow_desk.py` | unit | the button's form is `GET /confirm` with `action=flow-resume`; `confirm_resume_run` renders for that run |
 
 Reuse the `view()` fixture and `v.spend["runs"][0]` (set `resumable`, `result`, `steps[-1].result`) and `BoardView` built as in the drawer tests.
@@ -118,8 +121,17 @@ widths = [390, 1280]
 schemes = ["light", "dark"]
 ```
 
+```toml
+[[look]]
+id = "task-drawer-resume"
+page = "/backlog?project=demo&task=1"
+widths = [390, 1280]
+schemes = ["light", "dark"]
+```
+
 ## Implementation Checklist
 
+0. Add `runlog.engine_resumable`; `flow.py` supplies `reruns` beside `resumable`.
 1. Modify `plugins/factory/sfactory/board.py`: add `RunMark.resumable` and set it in `mark()`.
 2. Modify `engine/engine/desk/pages.py`: put the Resume button in the last step's name cell when the run is resumable.
 3. Modify `engine/engine/desk/backlog_pages.py`: import `confirm_button`; add Resume to the run row.

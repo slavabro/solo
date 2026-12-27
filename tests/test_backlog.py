@@ -7,6 +7,7 @@ Run: python3 -m unittest discover -s tests"""
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import datetime as dt
 import io
 import json
@@ -325,6 +326,26 @@ class Board(unittest.TestCase):
                 runlog.finish(r.id, result)
                 card = self.make([task("1", status="in_progress")], [runlog.get(r.id)]).card("1")
                 self.assertEqual((card.column, card.stopped and card.stopped.result), ("stage:Build", stopped))
+
+    def test_only_the_newest_ended_engine_run_that_can_go_on_is_resumable(self):
+        def run(result: str | None, executor: str = "engine", started: str = "2026-12-01T00:00:00+00:00"):
+            r = runlog.start("o/r", "/x", "feature-delivery", target="task", subject="1", executor=executor)
+            runlog.begin(r.id, "build")
+            if result:
+                runlog.finish(r.id, result)
+            return dataclasses.replace(runlog.get(r.id), started=started)
+
+        for name, result, executor, want in (("failed on the engine", "failed", "engine", True),
+                                             ("ok", "ok", "engine", False), ("still open", None, "engine", False),
+                                             ("failed in a session", "failed", "session", False)):
+            with self.subTest(name), runs_db():
+                got = self.make([task("1", status="in_progress")], [run(result, executor)]).card("1").runs
+                self.assertEqual([m.resumable for m in got], [want])
+        with runs_db():  # an older failed run under a newer one is superseded: only the newest may resume
+            old = run("failed")
+            new = run("failed", started="2026-12-02T00:00:00+00:00")
+            got = self.make([task("1", status="in_progress")], [old, new]).card("1").runs
+        self.assertEqual([(m.run, m.resumable) for m in got], [(new.id, True), (old.id, False)])
 
     def test_a_failed_run_marks_an_open_task_stopped(self):
         with runs_db():
