@@ -272,7 +272,7 @@ Reuse the repo-less pattern of `tests/test_verify_gate.py` (temp repo, `config`)
 - [x] Review round 1: the plugin came from the module's own place (`Path(__file__).parents[1]`), so another project's
   tier, or sfactory run from an engine build, got a traceback. Built: the plugin is the folder the wrapped command
   evaluates (`claude plugin eval <folder>`), under `cfg.root`, refused with a plain message otherwise; `agentresult.py`
-  is a shared input only when it is one of the root's files. By hand (no `FACTORY_RUN`), the work not yet committed
+  is a shared input only when it is one of the root's files. The work not yet committed (in a flow too, from round 2)
   counts (`lenses.diff(..., work_tree=True)`), and a command that names its own cases (`--case`, `--tag`) runs as it says.
 - [x] ~~Not built, recommended as is: the full test suite and the health check (`tiers: all`) now run the cases their
   change reads, so on the default branch none.~~ **Superseded in review round 2** (the person asked for one decider of
