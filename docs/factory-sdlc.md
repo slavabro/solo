@@ -111,10 +111,11 @@ files (`flow.REENTRY_FILES`, named in its prompt: that paragraph, its last attem
 `flow.reentry_files` owns them). The design review (`factory:review-design`) and the review gate (`factory:review-code`)
 re-check only what changed and carry the other lenses forward, as their plan decides from the run's record (below);
 the words “full review” in the note ask for a full pass. The gate only reports, and changes nothing in the work: the bar step after it (`factory:review-bar`)
-holds its report to the bar. Where each finding is decides, by code: the gate's report reads each finding's place
-(`path:line`) against the diff it reviewed (`lenses.scope_of`), and every finding on the change's own lines is at the
-bar, whatever its severity; outside them, those of the step input `fix` (the block's default `blocking major`), and a
-place code cannot read counts as the change's, so nothing is left unread. Findings at the bar go back to the build
+holds its report to the bar. Where each finding is decides, by code: the gate's report reads the files each finding's
+place names against the diff it reviewed (`lenses.scope_of`), and every finding on a file the change touched is at the
+bar, whatever its severity; on other files only, those of the step input `fix` (the block's default `blocking major`), and a
+place code cannot read counts as the change's, so nothing is left unread. The line a place names decides nothing: a
+reviewer counts lines in whatever it read, the diff's own text as often as the file. Findings at the bar go back to the build
 through the bar's `on_fail`, and the build fixes each or says in `build.md` why it stands; the next review reads that
 answer. The bar sends back once since you last answered (the run's record: your `changes` or `revise`): what the
 review after the build still holds at the bar goes on to the merge question, shown first, open, and you decide, however
@@ -909,7 +910,9 @@ looks again, so that approval shows the looks of the merged head). Complete read
 it leaves a criterion citing `look:ID` unticked for the principal to judge at the merge approval. Every step that writes the design (the
 design, its revision and its review: the `design-task` and `review-design` blocks' default `after`) runs `factory task
 step scope`: the task's design is there, its looks block and citations hold (the rule `factory look --check` applies,
-nothing about the project or the machine), and its `## Scope` holds. It judges from the run: a run on no task, or in
+nothing about the project or the machine), each look names a page the look server serves (the checkout's app is served
+and each page requested, as `factory look --plan` does; an app that will not start is no verdict here and is the plan
+step's to say), and its `## Scope` holds. It judges from the run: a run on no task, or in
 a project whose tasks live in no tracker, has no task's design and nothing to check, so a flow never turns it off. Then `factory task step
 review-files` draws REVIEW.md's file lists from the design's Files table, so the person approving reads the files
 the build will change and no agent's copy of them (`factory task review-files DESIGN` prints them). A citation is a
@@ -1198,11 +1201,12 @@ step, `[upgrade] deprecation_check`. They are flows of their own, run by hand or
 step with its time and result, a project changes them once for every caller, and a call is added or removed like any
 step (on the Desk, or with `patch.skip`).
 
-- **CI is the one full test run.** No delivery flow runs the suite on the machine. A build proves what it touched
-  before its PR: after the build step, `factory verify --affected` runs the gate's commands and, for each tier that says
-  how (`affected`, `top` in `[[verify.tier]]`), the test modules that read what the change touched, decided from the
-  code (sfactory/gate.py `affected`); a failure goes back to the same session. A flow that runs the whole suite in a
-  step of its own right after (`test-suite`) sets the build's own `after`, which replaces the block's. `feature-delivery`, `quick-change`
+- **CI is the one full test run.** No delivery flow runs the tiers' tests on the machine. What a build hears before
+  its PR is the project's gate: after the build step, `factory verify --no-tiers` runs `[verify] commands` (here, in
+  seconds: the skills check, the OS check and the guard tests, the ones that read the whole repo), and a failure
+  goes back to the same session. A tier's tests are never run there: on one machine a real change's tests took 15 to
+  70 minutes a build (measured 27 Dec) and failed for reasons that were not the change's. A flow that sets a build's own `after` (as one that runs the whole suite in a step of its own right
+  after, `test-suite`, does) replaces the block's. `feature-delivery`, `quick-change`
   and `upgrade` open their pull request held once the work is built and reviewed, and wait for the checks on its head
   (`factory:ci-checks`, `factory pr checks`). Red checks go back to the build with the failed jobs' log at the end of
   the step's output, once for each cause (`on_fail`); the same red again asks you on the step. A

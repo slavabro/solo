@@ -11,7 +11,9 @@ Run: python3 -m unittest discover -s tests -p 'test_gate_contract.py'"""
 
 import json
 import os
+import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -92,7 +94,7 @@ class Contract(unittest.TestCase):
         self.assertIn("Incremental, because the build moved forward. The bar", block)
 
     def test_a_finding_in_the_change_is_at_the_bar_whatever_its_severity(self):
-        # the change's own lines are fixed in the change; outside it, the bar's severities still go back
+        # the files the change touched are fixed in the change; outside them, the bar's severities still go back
         ours = {**MINOR, "scope": lenses.CHANGE}
         theirs = {**MINOR, "place": "tests/y.py", "scope": lenses.OUTSIDE}
         broken = {**FINDING, "scope": lenses.OUTSIDE}
@@ -100,28 +102,49 @@ class Contract(unittest.TestCase):
         self.assertEqual(lenses.at_bar(report, ("blocking", "major")), [ours, broken])
         self.assertEqual(lenses.below_bar(report, ("blocking", "major")), [theirs])
 
-    def test_a_place_is_read_as_paths_and_lines_whatever_the_reviewer_wrote_around_them(self):
-        self.assertEqual(lenses.places("engine/a.py:512 versus engine/b.py:283-290"),
-                         [("engine/a.py", 512, 512), ("engine/b.py", 283, 290)])
-        self.assertEqual(lenses.places("`engine/a.py` sweep (may_begin)"), [("engine/a.py", None, None)])
-        self.assertEqual(lenses.places("tests/t.py:~401"), [("tests/t.py", 401, 401)])
+    def test_a_place_is_read_as_paths_whatever_the_reviewer_wrote_around_them(self):
+        self.assertEqual(lenses.places("engine/a.py:512 versus engine/b.py:283-290"), ["engine/a.py", "engine/b.py"])
+        self.assertEqual(lenses.places("`engine/a.py` sweep (may_begin)"), ["engine/a.py"])
+        self.assertEqual(lenses.places("./tests/t.py:~401"), ["tests/t.py"])
         self.assertEqual(lenses.places("the whole design"), [])
 
-    def test_where_a_finding_is_decides_its_scope_from_the_diff(self):
-        changed = {"a.py": {10, 11, 12}, "new.py": {1, 2}, "gone.py": set()}
+    def test_the_files_a_finding_names_decide_its_scope_from_the_diff(self):
+        changed = {"a.py", "new.py", "gone.py"}
         known = {"a.py", "new.py", "old.py"}
 
         def scope(place: str) -> str:
             return lenses.scope_of({"place": place}, changed, known)
-        self.assertEqual(scope("a.py:11"), lenses.CHANGE)  # on a touched line
-        self.assertEqual(scope("a.py:5-10"), lenses.CHANGE)  # a range that reaches one
-        self.assertEqual(scope("a.py:40"), lenses.OUTSIDE)  # a line the change left alone
-        self.assertEqual(scope("a.py"), lenses.CHANGE)  # a touched file, no line: the change's
-        self.assertEqual(scope("gone.py:3"), lenses.CHANGE)  # a deleted file is all the change's
+        self.assertEqual(scope("a.py:11"), lenses.CHANGE)  # a file the change touched
+        self.assertEqual(scope("a.py"), lenses.CHANGE)  # with no line
+        # a line decides nothing: reviewers count lines in the diff's own text as often as in the file (seen live, 27
+        # Dec: `evalselect.py:604-613` for a new file of 86 lines, sent outside the change that wrote it)
+        self.assertEqual(scope("new.py:604-613"), lenses.CHANGE)
+        self.assertEqual(scope("a.py:40"), lenses.CHANGE)
+        self.assertEqual(scope("gone.py:3"), lenses.CHANGE)  # a deleted file is the change's
         self.assertEqual(scope("old.py:3"), lenses.OUTSIDE)  # a file the change did not touch
-        self.assertEqual(scope("old.py:3; a.py:12"), lenses.CHANGE)  # any place on the change is enough
+        self.assertEqual(scope("old.py:3; a.py:12"), lenses.CHANGE)  # any file of the change is enough
         self.assertEqual(scope("the error handling"), lenses.CHANGE)  # no path code can read: never left unread
         self.assertEqual(scope("nothere.py:3"), lenses.CHANGE)  # a path the repo does not hold: no reading
+
+    def test_the_change_is_read_from_git_as_the_paths_it_touched(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+
+            def git(*args: str) -> str:
+                return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args], cwd=root,
+                                      check=True, capture_output=True, text=True).stdout.strip()
+            git("init", "-q", "-b", "main")
+            for name in ("kept.py", "edited.py", "gone.py"):
+                (root / name).write_text("one\n")
+            git("add", "."), git("commit", "-qm", "base")
+            base = git("rev-parse", "HEAD")
+            (root / "edited.py").write_text("two\n"), (root / "new.py").write_text("x\n"), (root / "gone.py").unlink()
+            git("add", "-A"), git("commit", "-qm", "change")
+            head = git("rev-parse", "HEAD")
+            self.assertEqual(lenses.touched(root, base, head), {"edited.py", "new.py", "gone.py"})
+            self.assertIsNone(lenses.touched(root, "no-such-commit", head))
+            report = {"base": base, "head": head, "findings": [{"place": "new.py:900"}, {"place": "kept.py:1"}]}
+            self.assertEqual([f["scope"] for f in lenses.scoped(report, root)["findings"]], [lenses.CHANGE, lenses.OUTSIDE])
 
     def test_findings_left_open_at_the_bar_lead_the_block(self):
         block = lenses.render(REPORTED, ("blocking", "major"), open_at_bar=True)
