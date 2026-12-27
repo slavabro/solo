@@ -43,21 +43,41 @@ input{font:inherit;font-size:16px;min-height:var(--tap);padding:0 var(--s);borde
 <div class="frames">
 <section class="frame desk"><div class="cap">Desk · Settings tab · slavabro/solo · 1280</div><div class="pane">
 
-<h2>Limits</h2>
+<p class="note">Settings on <code>origin/main</code> and <code>factory/config</code>: one form per section; a section that splits is one form per home.</p>
+<h2>[limits] <span class="pill live">● live: config branch</span></h2>
 <div class="form">
-  <div class="row"><code>limits.window</code> <span class="pill live">● live: config branch</span></div>
-  <div class="row"><input value="20" aria-label="limits.window"> <button>Change it live</button></div>
-  <div class="why">Set by slavab, 27 Dec 10:42 · “fewer tasks in the window”. Read by every run that starts after the change; runs already open keep what they started with.</div>
-</div>
-<div class="form">
-  <div class="row"><code>dispatch.max_parallel</code> <span class="pill live">● live: config branch</span></div>
-  <div class="row"><input value="3" aria-label="dispatch.max_parallel"> <button>Change it live</button></div>
+  <div class="row"><code>limits.window</code> <input value="20" aria-label="limits.window"></div>
+  <div class="why">Set by slavab, 27 Dec 10:42 · “fewer tasks in the window”.</div>
+  <div class="row"><code>limits.at_once</code> <input value="3" aria-label="limits.at_once"></div>
   <div class="why">Carried over by the move, 26 Dec.</div>
+  <div class="row"><button>Review changes…</button></div>
+  <div class="why">A change here is read by every run that starts after it; runs already open keep what they started with.</div>
 </div>
+<h2>[sdlc] <span class="pill live">● live: config branch</span></h2>
 <div class="form">
-  <div class="row"><code>verify.commands</code> <span class="pill code">▲ with the code: by PR</span></div>
-  <div class="row"><input value="2 commands" aria-label="verify.commands"> <button>Open the PR</button></div>
+  <div class="row"><code>sdlc.model</code> <input value="opus" aria-label="sdlc.model"></div>
+  <div class="why">Default: no change names it.</div>
+  <div class="row"><button>Review changes…</button></div>
+</div>
+<h2>[sdlc] <span class="pill code">▲ with the code: by PR</span></h2>
+<div class="form">
+  <div class="row"><code>sdlc.dir</code> <input value=".factory" aria-label="sdlc.dir"></div>
+  <div class="row"><code>sdlc.skills_dirs</code> <input value="skills" aria-label="sdlc.skills_dirs"></div>
+  <div class="row"><button>Review changes…</button></div>
   <div class="why">What the code needs: the change opens a PR to the default branch and applies once it merges.</div>
+</div>
+<h2>[verify] <span class="pill code">▲ with the code: by PR</span></h2>
+<div class="form">
+  <div class="row"><code>verify.commands</code> <input value="2 commands" aria-label="verify.commands"></div>
+  <div class="row"><button>Review changes…</button></div>
+</div>
+
+<h2>Change it live? · the [limits] confirm</h2>
+<div class="form">
+  <div class="wrap"><table class="diff"><tr><th>Setting</th><th>Now</th><th>After</th></tr>
+  <tr><td><code>limits.window</code></td><td>30</td><td>20</td></tr></table></div>
+  <div class="why">One commit on factory/config, read by every run that starts after it.</div>
+  <div class="row"><input value="fewer tasks in the window" aria-label="why" style="width:280px"> <button>Change it live</button> <button class="quiet">Cancel</button></div>
 </div>
 
 <div class="callout ok"><b>✓ Committed: limits.window: 30 → 20</b>
@@ -105,11 +125,17 @@ input{font:inherit;font-size:16px;min-height:var(--tap);padding:0 var(--s);borde
 </div></section>
 
 <section class="frame phone"><div class="cap">Desk · Settings tab · 390</div><div class="pane">
+<h2>[sdlc] <span class="pill live">● live: config branch</span></h2>
 <div class="form">
-  <div class="row"><code>limits.window</code></div>
-  <div class="row"><span class="pill live">● live: config branch</span></div>
-  <div class="row"><input value="20" aria-label="limits.window"> <button>Change it live</button></div>
-  <div class="why">Set by slavab, 27 Dec · “fewer tasks in the window”</div>
+  <div class="row"><code>sdlc.model</code></div>
+  <div class="row"><input value="opus" aria-label="sdlc.model"></div>
+  <div class="row"><button>Review changes…</button></div>
+</div>
+<h2>[sdlc] <span class="pill code">▲ with the code: by PR</span></h2>
+<div class="form">
+  <div class="row"><code>sdlc.dir</code></div>
+  <div class="row"><input value=".factory" aria-label="sdlc.dir"></div>
+  <div class="row"><button>Review changes…</button></div>
 </div>
 <div class="callout ok"><b>✓ Committed: limits.window: 30 → 20</b><span class="why">read by every run that starts now</span></div>
 <h2>History of changes</h2>

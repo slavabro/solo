@@ -6,11 +6,14 @@
 
 Lets the factory's own settings and flows change in seconds instead of hours, with every change checked by code, recorded and undoable.
 
-- How the factory works on a repo (a step's model, a route, a limit, the delivery gate, attaching or detaching a flow) moves to a branch of its own, `factory/config`. A change is one checked commit there, read by every run that starts after it, with no pull request, CI run or deploy. Runs already open keep what they started with until #695 makes them follow.
-- What the code needs to be built, tested, run or shipped (`[verify]`, `[ci]`, `[repo]` and the rest) stays on the default branch and still changes by pull request, from the same forms.
+- How the factory works on a repo (a step's model, a route, a limit, the delivery gate, adding, attaching or detaching a flow) moves to a branch of its own, `factory/config`. A change is one checked commit there, read by every run that starts after it, with no pull request, CI run or deploy. Runs already open keep what they started with until #695 makes them follow.
+- What the code needs to be built, tested, run or shipped (`[verify]`, `[ci]`, `[repo]` and the rest) stays on the default branch and still changes by pull request, from the same Settings tab. A section holding both kinds (`[sdlc]`, `[deploy]`) shows as two forms, one per home.
+- Every page that today says "Open the PR" for a live setting (Settings, Tasks settings, practices, the delivery policy, the flow editor, Add a flow) says "Change it live" instead; only changes to what the code needs keep the pull-request words.
 - Every change records who made it, why, which run and which settings; one action undoes it, after a preview of what it writes back. The history is shown on the Desk, in the API and in the CLI, and each setting says who set it last.
 - Every place that reads settings today reads both homes, and fetches both, so no setting falls back to its default after the move and a change pushed from another machine is seen by the next run.
 - A code change that would break the live config is stopped in every project, by `factory sdlc check` and by the merge lane at the moment it lands.
+- A change made from a session is checked by the engine's own running build before it lands, so a change the engine cannot read is refused with "deploy the engine first".
+- A push that fails is told apart: another change landed first, the forge refused it, or the network failed (retried once on its own).
 - No agent step can write the config: a guard rule and a test hold it.
 
 ## Data Changes
@@ -28,7 +31,7 @@ Lets the factory's own settings and flows change in seconds instead of hours, wi
 - `plugins/factory/sfactory/confighome.py`
   The registry of homes: each key's home (code or factory) and each home's label for people, the branch and file names, which paths the branch holds, and the check that a file holds only its own keys
 - `plugins/factory/sfactory/configbranch.py`
-  The one writer and the history: a checked fast-forward commit on `factory/config` with its error classes, its log, which changes can still be undone, the inverse of a commit, and creating the branch (asking the forge for its ruleset)
+  The one writer and the history: a checked fast-forward commit on `factory/config` with its error classes, its log, which changes can still be undone, the inverse of a commit, `files` (the branch's files in a tree, as text, for the engine's `config-check`), and creating the branch (asking the forge for its ruleset)
 - `tests/test_confighome.py`
   The registry: every key has a home, the reference matches the registry, wrong-home refusals word for word, the split sections
 - `tests/test_configbranch.py`
@@ -43,7 +46,7 @@ Lets the factory's own settings and flows change in seconds instead of hours, wi
 - `plugins/factory/sfactory/config.py`
   `Revision` (the code commit and the config commit), the one reader `revision` / `load_at`, the one fetch of the pair `fetch`, `parse` reading two files; `governing`, `trusted`, `load_committed`, `governing_ref` and `load` read the pair, `load_ref` goes; `declared()` gains each key's home
 - `plugins/factory/sfactory/flow.py`
-  `at_ref`, `_extract`, `_pinned`, `pin_run`, `unpin_run` take the pair, and a moved project's flows come from the config tree alone; `commit_change`, the seam a factory-home change ends in; the flow edit publishers end in a commit; its fetch fetches the pair
+  `at_ref`, `_extract`, `_pinned`, `pin_run`, `unpin_run` take the pair, and a moved project's flows come from the config tree alone; `commit_change`, the seam a factory-home change ends in; the flow edit publishers end in a commit (`publish_init` too, once the project has moved); its fetch fetches the pair
 - `plugins/factory/sfactory/settingskinds.py`
   A kind's home is asked of `confighome` (from the settings it names or the files it writes); factory-home kinds write `<dir>/settings.toml`, are checked, and commit; code-home kinds still open a PR; each kind's commit title; the `revert` and `move` kinds
 - `plugins/factory/sfactory/sdlc.py`
@@ -53,25 +56,25 @@ Lets the factory's own settings and flows change in seconds instead of hours, wi
 - `plugins/factory/sfactory/guard.py`
   An agent step may never push, delete or write `factory/config`; the agent's sandbox is read through the pair
 - `plugins/factory/sfactory/engine.py`
-  `newer_reads` asks about the pair; the writer's check asks it whether the engine's build reads the changed pair
+  `newer_reads` asks about the pair; `reads_change`, which asks the engine that serves the project, through the table's `config-check` read, whether its running build reads a change (None when no engine serves it)
 - `plugins/factory/sdlc/catalog.toml`
-  `settings.change` says a factory-home change commits live and a code-home change opens a PR (and takes the `revert` and `move` kinds); the new `flow.change` action on the `flow-apply` flow; `flow.attach`, `flow.detach`, `flow.configure` say they are live, not a PR
+  `settings.change` says a factory-home change commits live and a code-home change opens a PR (and takes the `revert` and `move` kinds); the new `flow.change` and `flow.add` actions on the `flow-apply` flow; `flow.attach`, `flow.detach`, `flow.configure` say they are live, not a PR
 - `plugins/factory/sdlc/blocks/settings-change.toml`
   The step's words: commits or opens a PR by the kind's home; a refusal or a conflict is the change's failure, a git or network failure exits 75
 - `plugins/factory/sdlc/blocks/flow-apply.toml`
-  `factory flows step`: an attach, a detach, a flow's setting or a flow's ops as one checked commit on the config branch (a code-home key still a PR); the same exits as row 11
+  `factory flows step`: an attach, a detach, an added flow, a flow's setting or a flow's ops as one checked commit on the config branch (a code-home key still a PR); the same exits as row 11
 - `plugins/factory/sdlc/flows/settings-change.json`
   The flow's description: live for the next run, no PR for a factory-home kind
 - `plugins/factory/sdlc/flows/flow-apply.json`
-  The one flow every flow edit runs (`flow.change`, `flow.attach`, `flow.detach`, `flow.configure`): its description says it commits live
+  The one flow every flow edit runs (`flow.change`, `flow.add`, `flow.attach`, `flow.detach`, `flow.configure`): its description says it commits live
 - `engine/engine/api.py`
-  The `config-history` read; the `config-revert` action with its preview; `flow-change` and `draft-publish` start `flow.change`; each setting's read carries its home's label, its file drawn from `confighome`, and who, when and why; each action's words by home
+  The `config-history` read; the `config-check` read, answered by the engine's own build; the `config-revert` action with its preview; `flow-change` and `draft-publish` start `flow.change`; `sdlc-init` starts `flow.add` for a moved project; each setting's read carries its home's label, its file drawn from `confighome`, and who, when and why; each action's words by home
 - `engine/engine/ops.py`
-  Its fifteen `at_ref(root, f"origin/{default}")` calls become `config.revision`; `publish_draft` and `flow-change` start the action; the history read with each change's undo state; `reconcile` reads the flows through the pair
+  Its fifteen `at_ref(root, f"origin/{default}")` calls become `config.revision`; `publish_draft` and `flow-change` start the action; `add_flow` starts `flow.add` once the project has moved; `project_settings_preview`'s "nothing to change" names the file the setting's home says; the history read with each change's undo state; the `config-check` read; `reconcile` reads the flows through the pair
 - `engine/engine/settings_change.py`
   `flow_change` beside `change`: starts `flow.change` and returns once the run is recorded
 - `engine/engine/desk/pages.py`
-  The history section of the Settings tab (paged, with its empty states), each row's undo button through the preview or the reason it cannot; the result notice; every form's home label; the confirm, draft and notice words chosen by the change's home
+  The words it owns, chosen by the change's home: `CONFIRM_TITLES`/`CONFIRM_LABELS`, `confirm_flow_change`, `draft_bar`, `draft_strip`, `flow_notice` (also the result notice of a settings change), `change_started`, `policy_form`'s note, the add-a-flow confirm and `setup_notice`; the undo confirm through `confirm_preview`
 - `engine/engine/desk/server.py`
   Posts of the revert form and its confirm
 - `engine/engine/activities/flows.py`
@@ -161,11 +164,19 @@ Lets the factory's own settings and flows change in seconds instead of hours, wi
 - `engine/tests/test_feeds.py`
   A push to `factory/config` is read and starts the project's schedules reconcile
 - `engine/tests/test_desk.py`
-  The history's pages and empty states, the undo preview, a row that cannot be undone with its reason, the result notice, the settings forms' words by home
+  The history's pages and empty states, the undo preview, a row that cannot be undone with its reason, the result notice, the settings forms by section and home (a split section as two forms), the words by home on the Settings, Tasks settings, practice and add-a-flow pages
 - `engine/engine/desk/samples.py`
-  The `project-settings` sample shows the history (a few changes, one that cannot be undone, with its reason) and each form's home label; the `flow` sample's draft bar says the change is live: the look server serves samples only (`/sample/<page>`), so a look names them
+  The `project-settings` sample feeds `settings_pages.settings_page` a moved project's view: the pair, the history (a few changes, one that cannot be undone, with its reason), each form's home label, `[sdlc]` drawn as two forms, a refusal's result notice; the `flow` sample's draft bar says the change is live; the `confirm-settings` sample (the Tasks settings, a factory-home file) carries the live words; new samples `confirm-revert`, `confirm-flow-live` and `project-settings-unmoved`. The look server serves samples only (`/sample/<page>`), so a look names them
+- `engine/engine/desk/settings_pages.py`
+  The Settings tab: the history section (paged, empty states, blocked rows), forms by section and home (a section that splits is one form per home, each headed by its label, with its home's words), `SETTINGS_INFO` and the lede worded by home, the pair in place of the one ref
+- `engine/engine/desk/backlog_pages.py`
+  The Tasks settings (`tasks.toml`, factory-home): `confirm_settings` and the page's notes worded by home ("Change it live?", not "Open the PR")
+- `engine/engine/desk/review_pages.py`
+  `PRACTICE_INFO` worded by home (practices are factory-home: live, not a PR)
+- `engine/tests/test_desk_samples.py`
+  `KEYS` gains `project-settings`, `confirm-revert`, `confirm-flow-live`, `project-settings-unmoved`; the samples hold what the looks need
 
-Totals: 6 new, 62 modified, 0 deleted
+Totals: 6 new, 66 modified, 0 deleted
 
 ## Key Decisions
 
@@ -181,7 +192,8 @@ Totals: 6 new, 62 modified, 0 deleted
 - Who may push the branch. Recommended: the ruleset and the agent guard now; restricting pushes to the factory waits for #444.
 - A form mixing settings from both homes. Recommended: refused, naming both.
 - The move's pull request. Recommended: keep it as the one D-11 approval per project.
-- Which build checks a change made in a session. Recommended: the session's check plus asking whether the engine's running build can read it.
+- Which build checks a change made in a session. Recommended: the session's check plus the engine's own answer, through a read it serves with its running build; with no engine, the session's check alone.
+- Screenshots of the undo confirm, the flow change confirm, the result notices and the not-yet-moved Settings tab. Recommended: the build adds their sample pages and a follow-up names them for screenshots once they are served.
 - Undoing the move. Recommended: not by revert, since that would empty the branch every reader reads.
 
 ## Approval
