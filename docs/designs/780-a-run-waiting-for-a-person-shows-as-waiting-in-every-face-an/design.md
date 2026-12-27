@@ -28,6 +28,9 @@ inbox gap is reproduced first by a failing test through the real reader and fixe
 | 11 | `engine/engine/cli.py` | Modify | `factory engine inbox` prints an agent step's question and how to answer it (the gap checklist 1 found) |
 | 12 | `tests/test_backlog.py` | Modify | its board builds pass `waits` (now required); a run waits at a human step when the reader says so |
 | 13 | `engine/tests/test_backlog_engine.py` | Modify | its board builds pass `waits` (now required) |
+| 14 | `engine/engine/desk/server.py` | Modify | the Desk's board builds pass the request's one read of `ops.waits` (the review's finding) |
+| 15 | `engine/engine/api.py` | Modify | the API's board and task reads pass `ops.waits` (the review's finding) |
+| 16 | `engine/tests/test_deploy_source.py` | Modify | its stand-in `factory` records only the upgrade: the deploy's later call wrote into the test's folder while it was removed, failing the after-build test run at random |
 
 ## Technical Design
 
@@ -156,7 +159,13 @@ Reuse the fixtures of `engine/tests/test_flow_engine.py` (a blocked agent step) 
 ```toml
 [[look]]
 id = "board-waits"
-page = "/"
+page = "/sample/backlog-board"
+widths = [1280, 390]
+schemes = ["light", "dark"]
+
+[[look]]
+id = "task-waits"
+page = "/sample/backlog-task"
 widths = [1280, 390]
 schemes = ["light", "dark"]
 ```
@@ -181,7 +190,7 @@ schemes = ["light", "dark"]
 - [x] `factory task show` prints "waits for you" with the step and the question for a run blocked on an agent's question.
 - [x] The task page and board card show the same in words; `board_json` and the API board read carry `asks`.
 - [x] `ops.inbox`, `factory engine inbox`, the Desk inbox and the API inbox list an agent step's question while it waits and drop it once answered.
-- [ ] The backlog board shows a run waiting on a question with its words, no sideways scroll at phone width, in both themes (look:board-waits, the Overview, the one served page that counts waits; the board has no page to look at until the sample of item 8 exists).
+- [ ] The backlog board and the task page show a run waiting on a question with its words, no sideways scroll at phone width, in both themes (look:board-waits on `/sample/backlog-board`, look:task-waits on `/sample/backlog-task`).
 - [x] Tests 1–4 pass.
 
 ## Open Questions
@@ -206,3 +215,14 @@ schemes = ["light", "dark"]
   cache of its own); if the page is slow, read `ops.waits` once per page and pass it to both builds.
 - [x] The build added rows 11–13 to the Files table: `engine/engine/cli.py` (checklist 1's gap, as it asks), and the two
   test files whose board builds had to pass the now-required `waits`. Recommended: keep them in scope.
+- [x] The review asked the look to point at the screens the change draws, not the Overview. Built: look:board-waits
+  points at `/sample/backlog-board`, and a second sample, `backlog-task` (`/sample/backlog-task`, task 7's details
+  open), carries look:task-waits for the task page's run note and runs table; the acceptance criterion names both.
+  The criterion stays unticked for the look step.
+- [x] The review found that a wait support's case asks about (`handled`) was marked "Waits for you" on the board while
+  the inbox leaves it out and the Overview says "Support case N". Built, as the Technical Design's "same as
+  `ops.waits`" row asks: the board takes only the runs that wait for the person (`Waits.for_you_marks()` in the
+  engine; the inbox's own items, `brief.waiting()`, in `task show`/`task board`). `Waits` keeps one record of the
+  waiting runs (`asks`; `ids` derived from it), and `backlog.board`/`board_if_any` take the request's one read of
+  `ops.waits` (the Desk's `/backlog` page and its index read it once), which settles the earlier question about the
+  cost of a read per build. Dispatch keeps every wait (its run places), as before.

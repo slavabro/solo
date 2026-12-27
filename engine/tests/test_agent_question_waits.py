@@ -20,7 +20,7 @@ from unittest import mock
 from engine import ops, tokens
 from engine.activities import flows as flow_acts
 from engine.cli import cmd_inbox
-from engine.factory import agentsession, install, runlog, tasks_model, tasks_store
+from engine.factory import agentsession, install, runlog, supportsettings, tasks_model, tasks_store
 from engine.factory import config as factory_config
 from engine.factory import flow as factory_flow
 from engine.factory import starts as factory_starts
@@ -33,7 +33,8 @@ from tests.test_flow_engine import as_workflow, make_flow_repo
 
 PROJECT = "local/demo"
 KEY = "T-1"
-QUESTION = "Orders & refunds: which table is the source?"
+QUESTION = "Orders & refunds:\nwhich table is the source?"  # an agent's question may run over lines
+LINE = "Orders & refunds: which table is the source?"  # what a terminal prints of it: one line
 TASKS = ('[tracker]\nkind = "memory"\nboard = "waits"\n[buckets]\norder = ["Now"]\n'
          '[[kinds]]\nid = "feature"\ndepartment = "engineering"\n')
 
@@ -97,6 +98,12 @@ class AnAgentsQuestionWaitsOnEveryFace(unittest.TestCase, Isolated, Served):
         self.assertEqual(code, 0, err.getvalue())
         return out.getvalue()
 
+    def runs_table(self, page: str) -> str:
+        """The task page's table of runs: after its run note."""
+        found = re.search(r"<table.*?</table>", page.split('class="runnow"', 1)[-1], re.S)
+        self.assertIsNotNone(found, page[-2000:])
+        return found.group() if found else ""
+
     def card(self, page: str) -> str:
         found = re.search(rf'<article class="tcard[^"]*"[^>]*>(?:(?!</article>).)*?{re.escape(KEY)}.*?</article>', page,
                           re.S)
@@ -108,7 +115,10 @@ class AnAgentsQuestionWaitsOnEveryFace(unittest.TestCase, Isolated, Served):
         asked = html.escape(QUESTION)
         [item] = [i for i in ops.inbox(self.settings) if i["run"] == self.run_id]
         self.assertEqual((item["step"], item["question"], item["case"]["headline"]), ("plan", QUESTION, QUESTION))
-        self.assertIn(QUESTION, self.engine_inbox())
+        lines = self.engine_inbox().splitlines()
+        self.assertTrue(any(line.endswith(f"asks: {LINE}") for line in lines), lines)  # the question, on one line
+        self.assertIn(f"  factory brief {self.run_id}", lines)  # where to read it first
+        self.assertIn(f"  factory engine flow answer {self.run_id} plan answered --note 'your answer'", lines)
         self.assertIn(asked, self.get("/inbox")[2])
         [listed] = [i for i in self.api("/api/v1/decisions") if i["run"] == self.run_id]  # type: ignore[union-attr]
         self.assertEqual(listed["question"], QUESTION)
@@ -119,18 +129,33 @@ class AnAgentsQuestionWaitsOnEveryFace(unittest.TestCase, Isolated, Served):
         self.assertNotIn(asked, self.get("/inbox")[2])
         self.assertEqual([i for i in self.api("/api/v1/decisions") if i["run"] == self.run_id], [])  # type: ignore[union-attr]
 
+    def test_a_question_answered_continue_or_stop_lists_its_choices_and_a_command_to_copy(self):
+        """Past a bound it was given (failed again, over budget, overdue) the asked step takes continue or stop: the
+        choices are listed beside the question, and the command takes one of them, as a human step's does."""
+        self.ask()
+        [item] = [i for i in ops.inbox(self.settings) if i["run"] == self.run_id]
+        bounded = {**item, "outcomes": [factory_flow.CONTINUE, factory_flow.STOP]}
+        with mock.patch.object(ops, "inbox", return_value=[bounded]):
+            lines = self.engine_inbox().splitlines()
+        self.assertTrue(any(line.endswith(f"asks: {LINE} — continue / stop") for line in lines), lines)
+        self.assertIn(f"  factory brief {self.run_id}", lines)
+        self.assertIn(f"  factory engine flow answer {self.run_id} plan OUTCOME", lines)
+
     def test_the_task_shows_its_run_waiting_on_the_question_on_every_face_and_running_once_answered(self):
         self.ask()
         asked = html.escape(QUESTION)
-        self.assertIn(f"waits for you at plan: {QUESTION}", self.task_show())
+        self.assertIn(f"waits for you at plan: {LINE}", self.task_show())
         shown = json.loads(self.task_show("--json"))
         self.assertEqual((shown["waits_for_you"], shown["run"]["waits_for_you"], shown["run"]["asks"]),
                          (True, True, QUESTION))
         card = self.card(self.get(f"/backlog?project={PROJECT}")[2])
         self.assertIn("Waits for you at plan", card)
-        self.assertIn(asked, card)
+        self.assertIn(f'<span class="pclamp" title="{asked}">{asked}</span>', card)  # two lines at most, whole on hover
         page = self.get(f"/backlog?project={PROJECT}&task={KEY}")[2]
-        self.assertIn(asked, page.split('class="runnow"', 1)[-1].split("</p>", 1)[0])  # the task page says it first
+        self.assertIn(f"<q>{asked}</q>. ", page.split('class="runnow"', 1)[-1].split("</p>", 1)[0])  # it says it first
+        table = self.runs_table(page)
+        self.assertIn(">State<", table)
+        self.assertIn(f"<span>Waits for you</span></span>: {asked}</td>", table)  # the words, then the question
         board = self.api(f"/api/v1/projects/{PROJECT}/backlog")
         [task] = [t for t in board["tasks"] if t["key"] == KEY]  # type: ignore[index]
         self.assertEqual((task["waits_for_you"], task["run"]["asks"]), (True, QUESTION))
@@ -140,15 +165,42 @@ class AnAgentsQuestionWaitsOnEveryFace(unittest.TestCase, Isolated, Served):
 
         self.answer()
         self.assertIn("· running ·", self.task_show())
-        self.assertNotIn(QUESTION, self.task_show())
+        self.assertNotIn(LINE, self.task_show())
         shown = json.loads(self.task_show("--json"))
         self.assertEqual((shown["waits_for_you"], shown["run"]["asks"]), (False, ""))
         card = self.card(self.get(f"/backlog?project={PROJECT}")[2])
         self.assertNotIn("Waits for you", card)
         self.assertNotIn(asked, card)
+        page = self.get(f"/backlog?project={PROJECT}&task={KEY}")[2]
+        self.assertNotIn(asked, self.runs_table(page))
+        self.assertNotIn("Answer it in the inbox", page)
         board = self.api(f"/api/v1/projects/{PROJECT}/backlog")
         [task] = [t for t in board["tasks"] if t["key"] == KEY]  # type: ignore[index]
         self.assertEqual((task["waits_for_you"], task["run"]["asks"]), (False, ""))
+
+    def test_a_question_supports_case_asks_about_is_not_shown_waiting_for_you_on_any_face(self):
+        """It failed the same way again and support takes the run (flow.waiting `handled`): support's case asks the
+        person, so the inbox leaves it out, the run's mark names support (Waits.mark), and the board, the task page and
+        `task show` do not say the person is waited on either."""
+        with mock.patch.object(factory_flow, "asks_again", lambda run: "plan" if run.id == self.run_id else ""), \
+                mock.patch.object(supportsettings.SupportSettings, "takes", return_value=True):
+            self.ask()
+            asked = html.escape(QUESTION)
+            self.assertEqual([i for i in ops.inbox(self.settings) if i["run"] == self.run_id], [])
+            waits = ops.waits(self.settings)
+            self.assertEqual((waits.mark(self.run_id), waits.for_you(self.run_id), waits.for_you_marks()),
+                             ("With support", False, {}))
+            self.assertNotIn("waits for you", self.task_show())
+            shown = json.loads(self.task_show("--json"))
+            self.assertEqual((shown["waits_for_you"], shown["run"]["asks"]), (False, ""))
+            card = self.card(self.get(f"/backlog?project={PROJECT}")[2])
+            self.assertNotIn("Waits for you", card)
+            page = self.get(f"/backlog?project={PROJECT}&task={KEY}")[2]
+            self.assertNotIn("Answer it in the inbox", page)
+            self.assertNotIn(asked, page)
+            board = self.api(f"/api/v1/projects/{PROJECT}/backlog")
+            [task] = [t for t in board["tasks"] if t["key"] == KEY]  # type: ignore[index]
+            self.assertEqual((task["waits_for_you"], board["counts"]["waits"]), (False, 0))  # type: ignore[index]
 
 
 if __name__ == "__main__":

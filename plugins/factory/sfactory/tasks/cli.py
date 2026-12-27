@@ -328,7 +328,7 @@ def main(argv: list[str], cfg: Config) -> int:
 
     filters = _filters(a) if a.cmd == "board" else board_mod.Filters(days=None)  # show: the task wherever it sits
     runs = None if a.cmd == "board" else board_mod.runs_of(cfg.project, board_mod.Filters().days, [a.key.lstrip("#")])
-    waits = brief.wait_marks(brief.waiting(handled=True))
+    waits = brief.wait_marks(brief.waiting())  # the inbox's items: a wait support's case asks about is support's
     try:
         with at_ref(cfg.root, f"origin/{cfg.default_branch}") as project:
             built, settings, bindings = board_mod.load(project, filters, runs=runs, designs_root=cfg.root, waits=waits)

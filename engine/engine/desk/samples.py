@@ -613,6 +613,13 @@ def backlog_board() -> str:
     return backlog_pages.backlog_page(settings(), view, PROJECT, {}, TOKEN, whole=view.board)
 
 
+def backlog_task() -> str:
+    """The same board with task 7's details open (`?task=7`): its run note and runs table say the run waits for you,
+    with the question its build agent asks."""
+    view = backlog_view()
+    return backlog_pages.backlog_page(settings(), view, PROJECT, {"task": "7"}, TOKEN, whole=view.board)
+
+
 def tasks_settings_page() -> str:
     """The Tasks settings: the source as a choice, the fields beside what the tasks hold, kinds, the plan."""
     return backlog_pages.settings_page(settings(), tasks_view(), None, TOKEN, {})
@@ -757,7 +764,7 @@ PAGES: dict[str, Callable[[], str]] = {"run": run, "run-going": run_going, "flow
                                        "production-list": production_list, "costs": costs, "confirm": confirm,
                                        "message": message, "error": error,
                                        "act": act, "new-task": new_task, "settings": tasks_settings_page,
-                                       "backlog-board": backlog_board,
+                                       "backlog-board": backlog_board, "backlog-task": backlog_task,
                                        "confirm-settings": confirm_settings, "decide": decide,
                                        "project-settings": project_settings, "review": review, "rules": rules,
                                        "line": line}
@@ -786,7 +793,7 @@ UNSAMPLED: dict[str, str] = {
     "/ci/pipeline": "needs ?project and ?id: under /sample/ci-pipeline",
     "/runs": "no sample yet: the page reads the run log",
     "/backlog": "with no ?project the index of every repo's backlog (no sample yet); with one its board, under "
-                "/sample/backlog-board",
+                "/sample/backlog-board, and a task's details under /sample/backlog-task",
     "/backlog/new": "needs ?project: under /sample/new-task",
     "/backlog/settings": "needs ?project: under /sample/settings",
     "/settings": "needs ?project: under /sample/project-settings",

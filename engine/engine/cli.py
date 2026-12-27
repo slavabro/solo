@@ -347,15 +347,15 @@ async def cmd_inbox(client: Client, settings: EngineSettings, a: argparse.Namesp
                   f"you is unknown: {i['unread']}")
             continue
         where = "" if i["executor"] == "engine" else " (in a developer's session: answer it there)"
-        if i.get("question"):  # an agent step is blocked on it: the question is the decision, the answer your words
-            words = i["outcomes"] == [factory_flow.ANSWERED]  # else: continue or stop (past a bound it was given)
-            print(f"{i['project']} · {i['name']} · {i['subject'] or i['run']}: {i['step_name']} asks: "
-                  f"{' '.join(str(i['question']).split())}{where}\n  factory engine flow answer {i['run']} {i['step']} "
-                  + (f"{factory_flow.ANSWERED} --note 'your answer'" if words else f"{' / '.join(i['outcomes'])}"))
-            continue
-        print(f"{i['project']} · {i['name']} · {i['subject'] or i['run']}: {i['step_name']} — "
-              f"{' / '.join(i['outcomes'])}{where}\n  factory brief {i['run']}\n"
-              f"  factory engine flow answer {i['run']} {i['step']} OUTCOME"
+        # an agent step blocked on a question: the question on one line; when your words are the only answer, the
+        # command takes them, else its choices are listed (continue or stop, past a bound it was given) as a human
+        # step's are
+        asks = f" asks: {' '.join(str(i['question']).split())}" if i.get("question") else ""
+        words = bool(asks) and i["outcomes"] == [factory_flow.ANSWERED]
+        print(f"{i['project']} · {i['name']} · {i['subject'] or i['run']}: {i['step_name']}{asks}"
+              + ("" if words else f" — {' / '.join(i['outcomes'])}") + f"{where}\n  factory brief {i['run']}\n"
+              f"  factory engine flow answer {i['run']} {i['step']} "
+              + (f"{factory_flow.ANSWERED} --note 'your answer'" if words else "OUTCOME")
               + (" (approving: --ticked, once every box of its form is)" if i.get("boxes") else ""))
     return 0
 

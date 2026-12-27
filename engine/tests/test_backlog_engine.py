@@ -221,7 +221,8 @@ class BacklogEngineTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
         self.fail("the tracker's buckets were never read")
 
     def card(self, key: str):
-        return backlog.board(self.settings, PROJECT, factory_board.Filters(days=365)).board.card(key)
+        return backlog.board(self.settings, PROJECT, factory_board.Filters(days=365),
+                             waits=ops.waits(self.settings)).board.card(key)
 
     async def test_a_task_is_created_approved_by_flows_and_stays_open_and_the_desk_shows_each_step(self):
         refused = actions.plan(self.settings, PROJECT, "task.create", given={"kind": "feature"})

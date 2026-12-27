@@ -221,7 +221,7 @@ def counted(settings: EngineSettings, project_id: str) -> overview.Tasks | None:
     tracker."""
     if not backlog.has_tracker(settings, project_id):
         return None
-    board = backlog.board(settings, project_id, factory_board.Filters()).board
+    board = backlog.board(settings, project_id, factory_board.Filters(), waits=ops.waits(settings)).board
     return overview.Tasks(dict(board.counts), {c.task.key: c.task.title for c in board.cards})
 
 
@@ -1035,17 +1035,19 @@ class Desk:
         return Response(404, pages.message_page(settings, "Not found", "The desk has no such page."))
 
     @staticmethod
-    def project_backlog(settings: EngineSettings, project_id: str) -> backlog_pages.ProjectBacklog:
+    def project_backlog(settings: EngineSettings, project_id: str, waits: ops.Waits) -> backlog_pages.ProjectBacklog:
         try:
             return backlog_pages.ProjectBacklog(project_id, backlog.board_if_any(settings, project_id,
-                                                                                 factory_board.Filters()))
+                                                                                 factory_board.Filters(), waits=waits))
         except Exception as err:  # noqa: BLE001 — one project that can't be read shows why; the others still show
             return backlog_pages.ProjectBacklog(project_id, None, str(err) or type(err).__name__)
 
     def backlogs(self, settings: EngineSettings, names: list[str]) -> list[backlog_pages.ProjectBacklog]:
-        """Every project's backlog at once, so the page waits for the slowest project, not the sum."""
-        found: list[backlog_pages.ProjectBacklog] = atonce.run(lambda n: self.project_backlog(settings, n), names,
-                                                               settings.at_once.remote)
+        """Every project's backlog at once, so the page waits for the slowest project, not the sum; who waits on what
+        read once for them all."""
+        waits = ops.waits(settings)
+        found: list[backlog_pages.ProjectBacklog] = atonce.run(lambda n: self.project_backlog(settings, n, waits),
+                                                               names, settings.at_once.remote)
         return found
 
     def backlog_page(self, path: str, args: dict[str, str], settings: EngineSettings, form: str) -> Response:
@@ -1064,7 +1066,7 @@ class Desk:
                 view = backlog.settings_view(settings, project_id)
                 board = None
                 if view.settings is not None and not view.problems:
-                    board = backlog.board(settings, project_id, factory_board.Filters())
+                    board = backlog.board(settings, project_id, factory_board.Filters(), waits=ops.waits(settings))
                 return Response(200, backlog_pages.settings_page(settings, view, board, form, args))
             if path == "/backlog/new":
                 made = actions.plan(settings, project_id, "task.create", given={
@@ -1076,8 +1078,10 @@ class Desk:
                 runs = factory_board.runs_of(project_id, filters.days, [args["task"]] if args.get("task") else [])
                 # read once for the page's three builds: the whole board places a task closed before the window by
                 # its open runs, and the card a link opens (`task`) is whole wherever it sits
-                shown = backlog.board(settings, project_id, filters, runs)
-                whole = backlog.board(settings, project_id, backlog_pages.whole_filters(filters), runs).board  # counts
+                waits = ops.waits(settings)  # who waits on what, read once for both builds
+                shown = backlog.board(settings, project_id, filters, runs, waits=waits)
+                whole = backlog.board(settings, project_id, backlog_pages.whole_filters(filters), runs,  # counts
+                                      waits=waits).board
                 snap = self.live(settings).snap
                 dispatch = backlog.dispatch_flow(settings, project_id)
                 schedule = next((s for s in (snap.schedules if snap else []) if dispatch and s.project_id == project_id
