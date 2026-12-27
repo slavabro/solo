@@ -1,6 +1,6 @@
 # #786: Every page that shows data updates itself: one live stream per tab, pushed on change, the same module in the Desk and every project
 
-**Design:** drafting
+**Design:** approved
 
 ## Description
 
