@@ -1507,8 +1507,8 @@ def settings_form(view: ops.FlowView, entry: dict[str, Any] | None, form: str,
         return str(ui_form.form_grid([rows])) + note
     where = {"project": view.project_id, "process": view.process, "step": entry["id"] if entry else ""}
     return draft_form(where, rows, "Add to the draft", form,
-                      note="Nothing is published yet: the draft gathers changes, you review them, then "
-                           + ("one change goes live." if view.live else "one PR opens."))
+                      note="Nothing is published yet: the draft gathers changes, you review them, "
+                           + ("then one change goes live." if view.live else "one PR opens."))
 
 
 def settings_fact(view: ops.FlowView, entry: dict[str, Any]) -> str:
