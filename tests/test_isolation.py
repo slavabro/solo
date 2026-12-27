@@ -27,11 +27,13 @@ class Isolation(unittest.TestCase):
     def test_tests_launched_inside_a_flow_step_do_not_inherit_its_run(self):
         import os
         import subprocess
-        env = {**os.environ, "FACTORY_RUN": "a-run", "FACTORY_SUBJECT": "7", "FACTORY_IN_BODY": "x", "FACTORY_DATA_TASK": "7",
+        run = {"FACTORY_RUN": "a-run", "FACTORY_SUBJECT": "7", "FACTORY_IN_BODY": "x", "FACTORY_DATA_TASK": "7",
                "FACTORY_RESULT": "/a/run/result.json",
-               "FACTORY_ENGINE_PYTHON": "/a/builds/python"}
+               "FACTORY_ENGINE_PYTHON": "/a/builds/python",
+               "FACTORY_TIER": "evals", "FACTORY_EVERY_TIER": "1"}  # a gate step tells a tier's command (sfactory/gate.py)
+        env = {**os.environ, **run}
         code = ("import sys, os; sys.path.insert(0, 'tests'); import isolation; "
-                "print(isolation.IN_A_RUN, [k for k in os.environ if k.startswith('FACTORY_') and k in isolation.RUN_VARS "
+                f"print(isolation.IN_A_RUN, [k for k in os.environ if k in {sorted(run)!r} or k in isolation.RUN_VARS "
                 "or k.startswith(('FACTORY_IN_', 'FACTORY_DATA_'))])")
         out = subprocess.run([sys.executable, "-c", code], cwd=ROOT, env=env, capture_output=True, text=True).stdout.strip()
         self.assertEqual(out, "True []")  # it knows it was launched from a run, and hands every test a clean environment

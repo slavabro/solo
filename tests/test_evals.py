@@ -149,14 +149,15 @@ class TheTier(unittest.TestCase):
     def names(self, *paths: str) -> list[str]:
         return [t.name for t in config.tiers_for(self.cfg, list(paths))]
 
-    def test_a_change_to_a_skill_a_flow_or_a_block_runs_the_evals(self):
-        for path in ("plugins/factory/skills/quick-change/SKILL.md", "plugins/factory/sdlc/flows/quick-change.json",
-                     "plugins/factory/sdlc/blocks/quick-change.toml", "plugins/factory/evals/x/prompt.md"):
+    def test_a_change_to_what_its_cases_read_runs_the_evals(self):  # as the selection reads them (sfactory/evalselect.py)
+        for path in ("plugins/factory/skills/quick-change/SKILL.md", "plugins/factory/evals/x/prompt.md",
+                     "plugins/factory/evals/README.md", "plugins/factory/sfactory/agentresult.py"):
             with self.subTest(path):
                 self.assertIn("evals", self.names(path))
 
-    def test_a_change_elsewhere_does_not(self):
-        for path in ("engine/engine/ops.py", "plugins/factory/sfactory/flow.py", "docs/factory-toml.md"):
+    def test_a_change_elsewhere_does_not(self):  # a flow or a block is read by no case
+        for path in ("engine/engine/ops.py", "plugins/factory/sfactory/flow.py", "docs/factory-toml.md",
+                     "plugins/factory/sdlc/flows/quick-change.json", "plugins/factory/sdlc/blocks/quick-change.toml"):
             with self.subTest(path):
                 self.assertNotIn("evals", self.names(path))
 

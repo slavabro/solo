@@ -17,6 +17,7 @@
     factory flows step                     the factory:flow-apply block: a run's attach, detach or setting as one PR
     factory spec check                     every capability spec ([specs] dir) is well formed and each cited test exists
     factory os check                       OS-specific code only in the repo's owners of it ([os] in .factory.toml)
+    factory evals run -- CMD...            the evals tier's command over the cases the change reads (sfactory/evalselect.py)
     factory notify TITLE MESSAGE           a desktop notification on this machine (printed where it can show none)
     factory page check PATH                a page made for a person draws as written where it is shown (keptpage.py)
     factory page style                     the Desk's look as CSS, to paste into such a page
@@ -610,6 +611,7 @@ def main(argv: list[str] | None = None) -> int:
     ag.add_parser("check", help="the probes evaluated from the config, no model: what the settings and rules make of each")
     sub.add_parser("skillcheck", help="lint the repo's skills, commands, subagents and CLAUDE.md files: factory skillcheck --help")  # parsed by skillcheck.cli above
     sub.add_parser("verify", help="run the project's own gate for this branch's change ([verify] commands and the tiers it touches): factory verify --help")  # parsed by gate.main above
+    sub.add_parser("evals", help="run the evals tier's command over the cases the change reads: factory evals run -- CMD...")  # parsed by evalselect.main above
     sub.add_parser("look", help="look at the pages a design declares, at its widths and colour schemes: factory look --help")  # parsed by look.cli.main above
     sub.add_parser("practices", help="the practices (best practice for builders and reviewers) and which apply here: factory practices --help")  # parsed by practices.main
     sub.add_parser("lenses", help="which of the project's reviewers a change or a design calls for: factory lenses --help")  # parsed by lenses.main

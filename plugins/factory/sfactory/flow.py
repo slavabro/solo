@@ -1895,8 +1895,9 @@ def _execute(project: sdlc.Project, run_id: str, step: str, act: Act | None,
         from . import gate
 
         names = named_tiers(entry)
-        tiers = gate.tier_of(project.cfg, names)  # each command of a named tier is told it: it may say it ran nothing
-        actions = [{"run": c, "name": c, **({"env": {gate.TIER: tiers[c]}} if c in tiers else {})}
+        # each command of a named tier is told it (it may say it ran nothing), each of every tier asked whatever changed so
+        told = gate.told(project.cfg, names, every_tier(entry))
+        actions = [{"run": c, "name": c, **({"env": told[c]} if c in told else {})}
                    for c in step_commands(project, run, entry)]
         outputs.result_path(outputs.folder(run.id, step, row.attempt)).unlink(missing_ok=True)  # each read says anew
         ok, results = (False, []) if problem else _actions(run, row.seq, row.attempt, step, "run", actions, given,
@@ -2020,6 +2021,12 @@ def branch_changed(project: sdlc.Project, run: runlog.Run) -> bool:
     return bool(got[0])
 
 
+def every_tier(entry: dict[str, Any]) -> bool:
+    """Whether a step of the project's gate asks every tier whatever changed (its input `tiers: all`, a health check or the
+    full test suite): the one decider of it, which `gate.commands` and `gate.told` take."""
+    return entry.get("run_from") == "verify" and str(entry.get("inputs", {}).get("tiers") or "") == "all"
+
+
 def named_tiers(entry: dict[str, Any]) -> list[str]:
     """The tiers a step of the project's gate names by its input `tiers` (`tiers: evals`), [] when it names none (or
     `all`): such a step runs only those (`gate.named`) and keeps a record of them (`gate.record`)."""
@@ -2044,7 +2051,7 @@ def step_commands(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any])
         if names := named_tiers(entry):
             return gate.named(project.cfg, got[0] if got else None, names)
         # a step may ask for every tier, change or not (a health check)
-        return gate.commands(project.cfg, got[0] if got else None, asked == "all", base=commands)
+        return gate.commands(project.cfg, got[0] if got else None, every_tier(entry), base=commands)
     return commands
 
 

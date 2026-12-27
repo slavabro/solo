@@ -11,10 +11,11 @@ says blocked when it should, instead of guessing or leaving a file unwritten. Th
 polls where an event exists, and flags no magic value in the one that waits on the event.
 
 Every case is a paid run of `claude plugin eval` (docs: code.claude.com/docs/en/plugin-evals), so none runs in CI.
-They are the `evals` test tier in `.factory.toml`: a change to a skill, a flow or a block reaches it on the engine's
-machine, and the full test suite flow runs it with every tier. By hand, run that tier's command from the repo root
-(it is the one owner of the flags): it runs the cases your work reads, committed or not, and `--case '<glob>'` (or
-`--tag`) added to it runs the ones you name instead.
+They are the `evals` test tier in `.factory.toml`: a change to what its cases read (a skill, a case, `agentresult.py`)
+reaches it on the engine's machine. The full test suite and the health check ask every tier whatever changed
+(`tiers: all`): the step tells the tier's command so (`gate.EVERY`) and it runs every case. Elsewhere, by hand or in a
+flow's agent step, run that tier's command from the repo root (it is the one owner of the flags): it runs the cases
+the work in hand reads, committed or not, and `--case '<glob>'` (or `--tag`) added to it runs the ones you name instead.
 
 Which cases a change runs (`sfactory/evalselect.py`, through which the tier's command runs: `factory evals run --`):
 - Every case is tagged with the skills it reads, as `skill:<name>` in its `tags`: the skill its prompt calls
@@ -25,8 +26,8 @@ Which cases a change runs (`sfactory/evalselect.py`, through which the tier's co
   runs when either changes), and a case whose own folder it touched with the cases that read the same skills.
 - A change to what every case reads runs every case: `sfactory/agentresult.py` (the `SCHEMA` each prompt repeats) or a
   file directly in this folder (this contract, a shared scaffold). So does a change git cannot tell.
-- Anything else (a flow, a block, a doc, a skill no case reads) runs none: the step passes, and its record says why in
-  place of the tier's result (`gate.ran_nothing`, docs/factory-toml.md).
+- Anything else (a doc, a skill no case reads; a flow or a block, which the tier's `when` leaves out too) runs none:
+  the step passes, and its record says why in place of the tier's result (`gate.ran_nothing`, docs/factory-toml.md).
 - The plugin is the folder the command evaluates (`claude plugin eval <folder>`), which must be the project's own.
 
 A case that ran and failed follows the flow's once-per-cause rule (the `evals` step's `on_fail: back_to build`): back to

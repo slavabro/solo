@@ -4,11 +4,13 @@ input every case reads. Standard library only.
 
     factory evals run -- CMD...   CMD (a tier's `claude plugin eval <plugin> ...`) with `--tag skill:<name>` for each
                                   touched skill, as is when a shared input changed or CMD names its own cases (`--case`,
-                                  `--tag`), nothing run when no skill a case reads changed
+                                  `--tag`) or the step asks every tier (`gate.EVERY`), nothing run when no skill a
+                                  case reads changed
 
-The plugin is the one CMD evaluates, under the project's root. In a flow step the change is the branch's commits against
-the default branch; by hand, what is not committed yet counts too. When no case runs, the step is told so
-(`gate.ran_nothing`), and its record shows why in place of the tier's result.
+The plugin is the one CMD evaluates, under the project's root. The change is the work in hand against the default
+branch, committed or not: an agent step's edits are not committed until its step ends, and a tier step's worktree is
+clean, so both are measured alike. When no case runs, the step is told so (`gate.ran_nothing`), and its record shows
+why in place of the tier's result.
 """
 
 from __future__ import annotations
@@ -26,11 +28,18 @@ OWN = ("--case", "--tag")  # CMD's own filters: a command that names its cases r
 
 
 def case_tags(plugin: Path) -> dict[str, list[str]]:
-    """Each case's name -> its `skill:` tags, from the frontmatter of its prompt.md."""
+    """Each case's name -> its `skill:` tags, from the frontmatter of its prompt.md. A prompt whose tags cannot be read
+    (no front matter, a line that is not `key: value`, `tags` not a list) raises `FrontMatterError`: an unreadable case
+    stops the selection, it never selects nothing."""
     found: dict[str, list[str]] = {}
     for prompt in sorted((plugin / "evals").glob("*/prompt.md")):
-        block = prompt.read_text().split("---\n")[1]
+        lines = prompt.read_text().split("\n")
+        if lines[0] != "---" or "---" not in lines[1:]:
+            raise frontmatter.FrontMatterError(f"{prompt}: no front matter (between `---` lines) to read its tags from")
+        block = "\n".join(lines[1:lines.index("---", 1)])
         tags = frontmatter.load(block, str(prompt), sequences=True).get("tags") or []
+        if not isinstance(tags, list):
+            raise frontmatter.FrontMatterError(f"{prompt}: `tags` is not a list (`tags: [a, b]`): {tags!r}")
         found[prompt.parent.name] = [t for t in tags if str(t).startswith(PREFIX)]
     return found
 
@@ -65,8 +74,7 @@ def select(changed: list[str] | None, plugin: Path, root: Path) -> list[str] | N
             below = parts[depth + 1:]
             if len(below) < 2:
                 return None  # a file of evals/ itself: the README, a shared scaffold
-            if below[0] != "results":
-                tags.update(cases.get(below[0], []))
+            tags.update(cases.get(below[0], []))
     return sorted(tags & {t for read in cases.values() for t in read})  # a skill no case reads selects no case
 
 
@@ -86,7 +94,7 @@ def names_its_cases(command: list[str]) -> bool:
 def run(command: list[str], cfg: config_mod.Config, out=print, env: dict[str, str] | None = None) -> int:
     env = dict(os.environ) if env is None else env
     root = cfg.root.resolve()
-    if names_its_cases(command):
+    if names_its_cases(command) or env.get(gate.EVERY):  # the gate asked for every tier whatever changed: all of it
         return subprocess.run(command, cwd=root).returncode
     named = plugin_of(command)
     plugin = (root / named).resolve() if named else None
@@ -94,11 +102,8 @@ def run(command: list[str], cfg: config_mod.Config, out=print, env: dict[str, st
         out("factory evals run: the command must name a plugin folder of this project: "
             f"`claude plugin eval <folder> ...` (it names {named or 'none'})")
         return 2
-    if env.get(config_mod.FLOW_RUN):  # a flow step proves the branch's commits
-        tags = select(gate.changed(cfg, cfg.default_branch), plugin, root)
-    else:  # by hand: the work in hand, committed or not
-        got = lenses.diff(root, cfg.default_branch, work_tree=True)
-        tags = select(got[0] if got else None, plugin, root)
+    got = lenses.diff(root, cfg.default_branch, work_tree=True)  # the work in hand, committed or not
+    tags = select(got[0] if got else None, plugin, root)
     if tags is None:
         return subprocess.run(command, cwd=root).returncode
     if not tags:

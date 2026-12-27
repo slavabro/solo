@@ -247,6 +247,19 @@ class TierTests(Cases):
         self.assertFalse(done["ok"])
         self.assertEqual([h["name"] for h in done["hooks"]], ["true", "exit 9"])
 
+    def test_a_step_that_asks_every_tier_tells_each_tiers_command_so(self):
+        # the one decider (flow.every_tier): a tier's command that narrows what it runs runs all it has (gate.EVERY)
+        told = f'test "${gate.EVERY}" = 1 && test -z "${gate.TIER}"'
+        tier = f"[[verify.tier]]\nname = \"slow\"\nwhen = [\"slow/**\"]\ncommands = [{json.dumps(told)}]\n"
+        repo = self.project(process(verify={"inputs": {"tiers": "all"}}), f"test -z ${gate.EVERY}", tier + DOCS)
+        run = runlog.start(SHOP, str(repo), "feature")
+        with self.merged(repo) as p:
+            (Path(run.root) / "docs").mkdir()
+            self.to_verify(p, run, "docs/a.md")
+            done = flow.execute(p, run.id, "verify")
+        self.assertTrue(done["ok"], done)  # the gate's own command is told nothing
+        self.assertEqual([h["name"] for h in done["hooks"]], [f"test -z ${gate.EVERY}", told])
+
     def named(self, work: str) -> dict:
         """The verify step asked for the tier `slow` by name, on a change to `work`."""
         repo = self.project(process(verify={"inputs": {"tiers": "slow"}}), "exit 7", TIER + DOCS)

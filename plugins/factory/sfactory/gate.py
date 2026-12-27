@@ -30,7 +30,8 @@ from . import causes, lenses, runenv
 def commands(cfg: config_mod.Config, changed: list[str] | None, every: bool = False,
              base: list[str] | None = None) -> list[str]:
     """The gate's commands (`base`, else `[verify] commands`), then those of each tier the change touches, each once. `changed`
-    None means unknown: every tier. `every`: every tier whatever changed (a health check)."""
+    None means unknown: every tier. `every`: every tier whatever changed (a health check), and all of each: its commands are
+    told so (`told`), so one that narrows what it runs from the change (the evals tier's) runs all it has."""
     found = list(cfg.verify if base is None else base)
     tiers = cfg.verify_tiers if (every or changed is None) else config_mod.tiers_for(cfg, changed)
     for tier in tiers:
@@ -55,6 +56,7 @@ def _touched(cfg: config_mod.Config, changed: list[str] | None, names: list[str]
 
 KEPT = "tiers.md"  # what a step that names its tiers keeps: which ran and how they ended, or why none did
 TIER = "FACTORY_TIER"  # set for each command of a tier a step names: the tier it is one of
+EVERY = "FACTORY_EVERY_TIER"  # set for each tier's command when a step asks every tier whatever changed: run all it has
 NOTHING = "ran-nothing"  # `<tier>.ran-nothing` in the step's folder: the tier's command found nothing of its own to run
 
 
@@ -67,12 +69,17 @@ def ran_nothing(why: str, env: dict[str, str] | None = None) -> None:
         (Path(env["FACTORY_OUT"]) / f"{env[TIER]}.{NOTHING}").write_text(why.strip() + "\n")
 
 
-def tier_of(cfg: config_mod.Config, names: list[str]) -> dict[str, str]:
-    """Each command of the tiers `names` -> the first of them it belongs to: what `TIER` says to it."""
-    found: dict[str, str] = {}
-    for tier in (t for t in cfg.verify_tiers if t.name in names):
+def told(cfg: config_mod.Config, names: list[str], every: bool) -> dict[str, dict[str, str]]:
+    """What a step tells each tier's command, as its environment: for the tiers it names (`names`), the first of them the
+    command belongs to (`TIER`); when it asks every tier whatever changed (`every`, as `commands` takes it), that it is
+    asked for all it has (`EVERY`). A command it tells nothing is not in it."""
+    found: dict[str, dict[str, str]] = {}
+    for tier in cfg.verify_tiers:
         for command in tier.commands:
-            found.setdefault(command, tier.name)
+            if tier.name in names:
+                found.setdefault(command, {TIER: tier.name})
+            elif every:
+                found.setdefault(command, {EVERY: "1"})
     return found
 
 

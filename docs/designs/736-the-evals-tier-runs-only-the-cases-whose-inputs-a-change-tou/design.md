@@ -35,6 +35,8 @@ command passes them to `claude plugin eval --tag`. No touched skill: no case run
 | 19 | `plugins/factory/sfactory/gate.py` | Modify | A tier's command may say it found nothing to run (`ran_nothing`, `TIER`, `tier_of`); `unwritten` and `record` read it (added by the build, review round 1) |
 | 20 | `plugins/factory/sfactory/flow.py` | Modify | Each command of a named tier is told its tier (`FACTORY_TIER`) (added by the build, review round 1) |
 | 21 | `tests/test_flow_causes.py` | Modify | A tier that says it ran nothing passes without its result and its record says why (added by the build, review round 1) |
+| 22 | `tests/isolation.py` | Modify | `FACTORY_TIER` and `FACTORY_EVERY_TIER` in `RUN_VARS`: what a run sets is cleared before a test reads it (added by the build, review round 2) |
+| 23 | `tests/test_isolation.py` | Modify | The run's environment the test sets includes both (added by the build, review round 2) |
 
 ## Technical Design
 
@@ -269,6 +271,17 @@ Reuse the repo-less pattern of `tests/test_verify_gate.py` (temp repo, `config`)
   evaluates (`claude plugin eval <folder>`), under `cfg.root`, refused with a plain message otherwise; `agentresult.py`
   is a shared input only when it is one of the root's files. By hand (no `FACTORY_RUN`), the work not yet committed
   counts (`lenses.diff(..., work_tree=True)`), and a command that names its own cases (`--case`, `--tag`) runs as it says.
-- [ ] Not built, recommended as is: the full test suite and the health check (`tiers: all`) now run the cases their
-  change reads, so on the default branch none. Running every paid case on each health check is a spending choice for the
-  person; by hand, `--case '*'` runs them all.
+- [x] ~~Not built, recommended as is: the full test suite and the health check (`tiers: all`) now run the cases their
+  change reads, so on the default branch none.~~ **Superseded in review round 2** (the person asked for one decider of
+  "every tier"): `flow.every_tier(entry)` is the one decider of a step's `tiers: all`; `gate.commands` takes it, and
+  `gate.told` (in place of `tier_of`) tells each tier's command `FACTORY_EVERY_TIER=1`, on which `evalselect.run` runs
+  the command as is, every case. The README says so. Tested in `tests/test_flow_causes.py` and `tests/test_evalselect.py`.
+- [x] Review round 2, built as the person asked: (1) the change is always the work in hand (`lenses.diff(...,
+  work_tree=True)`), in a flow too: an agent step's edits are committed only after its step ends, and a tier step's
+  worktree is clean, so both are measured alike (this supersedes "by hand (no `FACTORY_RUN`)" in the Technical
+  Design); tested through `cli.main` and a real git repo, an agent step's edit not yet committed included. (2) The
+  tier's `when` is what the cases read: `skills/**`, `evals/**` and `sfactory/agentresult.py` (the shared input the
+  selection reads, so the two agree); flows and blocks are out (this supersedes the first Open Question and "The
+  tier's `when` keeps selecting by path" above). (3) `case_tags` refuses a prompt with no front matter or a `tags` that
+  is not a list (`FrontMatterError`), as "an unreadable `tags` line fails loudly" says; the dead `results` branch is
+  gone; `factory evals` is in the CLI's docstring and help.
