@@ -146,7 +146,9 @@ flow.at_ref(root, rev) -> Project         the code tree, with the branch's paths
 ```
 
 `config.config == ""` is the probe "this project has not moved": every key is read from `.factory.toml` and every flow
-from the code tree, as today. Once the branch exists the factory column and every `FACTORY_PATHS` entry come from it
+from the code tree, as today. (Built differently from the first design: a code commit that says `[repo] config =
+"factory/config"`, which the move's PR writes, has moved; with no config commit found, `revision` and `load_at` refuse,
+naming the restoring push, rather than read `.factory.toml` alone.) Once the branch exists the factory column and every `FACTORY_PATHS` entry come from it
 alone: a factory key still in `.factory.toml`, or a flow, guidance or task file still on the default branch, is ignored
 and named by `factory sdlc check` (the way `RETIRED_KEYS` is), so every moment of the move reads one value. A key in the
 wrong *branch file* is refused by the loader and names its home.
@@ -217,7 +219,7 @@ check is code, the commit is code. The Desk's draft-to-ops path stays a person's
 | A kind's home | Asked of `confighome`: the homes of the settings its fields name, or of the files the kind writes (the paths its allowed-paths guard already names) | No kind records a home of its own beside the registry |
 | Reader signature | `Revision` pair, not a string | The code commit and the config commit move on their own; a pin must hold both, and #695 repins only the second |
 | Pins | `refs/factory/flows/<run>` (code, as today) and `refs/factory/config-pins/<run>` | Git refs cannot nest under a ref of the same name; two namespaces keep today's pin untouched |
-| Not yet moved | `config == ""` reads one file and one tree | A probe of the system (the branch exists or not); the move is a state a project is in, and every project passes through it once |
+| Not yet moved | `config == ""` reads one file and one tree | The code commit's `[repo] config` marker says whether the project has moved (a fact of the commit, not of this clone); the branch existing is the probe only while the marker is absent; every project passes through the move once |
 | Stray factory key or branch file on the default branch after the move | Ignored, named by `sdlc check` | Reuses the `RETIRED_KEYS` pattern; the copy-then-remove move is safe between its two commits, and a later PR cannot give a flow a second home |
 | A form mixing homes | The Settings tab draws a section that splits (`sdlc`, `deploy`) as one form per home, so a form never mixes; a form posted with both is refused, naming both homes by their labels | One change is one commit; a PR and a commit cannot be one change |
 | One flow for flow edits | `flow.change`, `flow.add`, `flow.attach`, `flow.detach`, `flow.configure` all run `flow-apply`, whose one step commits | Two flows editing flows would be two writers; an added flow merged on the default branch after the move would be a stray nobody reads |
