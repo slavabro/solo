@@ -84,6 +84,7 @@ through the one table.
 | 65 | `tests/test_flowlib.py` | Modify | An attach, a detach and a flow's setting each commit on the branch; a code-home setting opens a PR |
 | 66 | `engine/tests/test_feeds.py` | Modify | A push to `factory/config` is read and starts the project's schedules reconcile |
 | 67 | `engine/tests/test_desk.py` | Modify | The history's pages and empty states, the undo preview, a row that cannot be undone with its reason, the result notice, the settings forms' words by home |
+| 68 | `engine/engine/desk/samples.py` | Modify | The `project-settings` sample shows the history (a few changes, one that cannot be undone, with its reason) and each form's home label; the `flow` sample's draft bar says the change is live: the look server serves samples only (`/sample/<page>`), so a look names them |
 
 Rows 12 and 14 were the new `flow-change` block and flow; the architect lens found that `flow-apply` already edits
 flows (`flow.attach`, `flow.detach`, `flow.configure`), so one flow with one block now serves every flow edit, and the
@@ -963,19 +964,19 @@ Fixtures to reuse: the local bare-remote repo helpers of `tests/test_flow_pin.py
 ```toml
 [[look]]
 id = "history"
-page = "/settings"
+page = "/sample/project-settings"
 widths = [390, 1280]
 schemes = ["light", "dark"]
 
 [[look]]
 id = "settings-forms"
-page = "/settings"
+page = "/sample/project-settings"
 widths = [390, 1280]
 schemes = ["light", "dark"]
 
 [[look]]
 id = "flow-draft"
-page = "/flows/one"
+page = "/sample/flow"
 widths = [390, 1280]
 schemes = ["light", "dark"]
 ```
@@ -1009,9 +1010,10 @@ schemes = ["light", "dark"]
 25. Modify the remaining callers to read through `config.revision`: `engine/engine/activities/repo.py`, `engine/engine/activities/support.py`, `engine/engine/production.py`, `engine/engine/steps.py`, `engine/engine/support/adapters.py`, `engine/engine/support/cli.py`, `engine/engine/support/service.py`, `engine/engine/discuss.py`, `plugins/factory/sfactory/brief.py`, `plugins/factory/sfactory/ci/control.py`, `plugins/factory/sfactory/designscope.py`, `plugins/factory/sfactory/dispatch_steps.py`, `plugins/factory/sfactory/lenses.py`, `plugins/factory/sfactory/runner.py`, `plugins/factory/sfactory/tasks/cli.py`, `plugins/factory/sfactory/tasks/steps.py`, `plugins/factory/sfactory/machine/plan.py`, `plugins/factory/sfactory/cost.py`, `plugins/factory/sfactory/branches/tidy.py`, `plugins/factory/sfactory/agentprobe.py`, `plugins/factory/sfactory/sources.py`.
 26. Modify `engine/tests/test_flows_desk.py`, `engine/tests/test_support.py`, `engine/tests/test_api.py`, `engine/tests/test_every_face.py` and `engine/tests/test_desk.py` (tests 23, 24, 26).
 27. Create `engine/tests/test_config_live.py` (test 27).
-28. Modify `.github/workflows/ci.yml`: fetch the config branch when it exists and run `factory sdlc check`.
-29. Modify `docs/BACKLOG.md`, `docs/factory-toml.md`, `docs/factory-sdlc.md`.
-30. Run the tests named in Testing Approach and fix what they report.
+28. Modify `engine/engine/desk/samples.py`: the `project-settings` and `flow` samples show the history, the home labels and the live draft bar the looks name; the keep-in-step test of the samples reads them.
+29. Modify `.github/workflows/ci.yml`: fetch the config branch when it exists and run `factory sdlc check`.
+30. Modify `docs/BACKLOG.md`, `docs/factory-toml.md`, `docs/factory-sdlc.md`.
+31. Run the tests named in Testing Approach and fix what they report.
 
 ## Acceptance Criteria
 

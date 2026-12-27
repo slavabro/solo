@@ -162,8 +162,10 @@ Lets the factory's own settings and flows change in seconds instead of hours, wi
   A push to `factory/config` is read and starts the project's schedules reconcile
 - `engine/tests/test_desk.py`
   The history's pages and empty states, the undo preview, a row that cannot be undone with its reason, the result notice, the settings forms' words by home
+- `engine/engine/desk/samples.py`
+  The `project-settings` sample shows the history (a few changes, one that cannot be undone, with its reason) and each form's home label; the `flow` sample's draft bar says the change is live: the look server serves samples only (`/sample/<page>`), so a look names them
 
-Totals: 6 new, 61 modified, 0 deleted
+Totals: 6 new, 62 modified, 0 deleted
 
 ## Key Decisions
 
