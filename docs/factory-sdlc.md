@@ -1189,11 +1189,12 @@ step, `[upgrade] deprecation_check`. They are flows of their own, run by hand or
 step with its time and result, a project changes them once for every caller, and a call is added or removed like any
 step (on the Desk, or with `patch.skip`).
 
-- **CI is the one full test run.** No delivery flow runs the suite on the machine. A build proves what it touched
-  before its PR: after the build step, `factory verify --affected` runs the gate's commands and, for each tier that says
-  how (`affected`, `top` in `[[verify.tier]]`), the test modules that read what the change touched, decided from the
-  code (sfactory/gate.py `affected`); a failure goes back to the same session. A flow that runs the whole suite in a
-  step of its own right after (`test-suite`) sets the build's own `after`, which replaces the block's. `feature-delivery`, `quick-change`
+- **CI is the one full test run.** No delivery flow runs the tiers' tests on the machine. What a build hears before
+  its PR is the project's gate: after the build step, `factory verify --no-tiers` runs `[verify] commands` (here, in
+  seconds: the skills check, the OS check and the guard tests, the ones that read the whole repo), and a failure
+  goes back to the same session. A tier's tests are never run there: on one machine a real change's tests took 15 to
+  70 minutes a build (measured 27 Dec) and failed for reasons that were not the change's. A flow that sets a build's own `after` (as one that runs the whole suite in a step of its own right
+  after, `test-suite`, does) replaces the block's. `feature-delivery`, `quick-change`
   and `upgrade` open their pull request held once the work is built and reviewed, and wait for the checks on its head
   (`factory:ci-checks`, `factory pr checks`). Red checks go back to the build with the failed jobs' log at the end of
   the step's output, once for each cause (`on_fail`); the same red again asks you on the step. A
