@@ -177,32 +177,32 @@ schemes = ["light", "dark"]
 
 ## Acceptance Criteria
 
-- [ ] `board.py` has no step-kind rule for waiting; `board.load` requires `waits`.
-- [ ] `factory task show` prints "waits for you" with the step and the question for a run blocked on an agent's question.
-- [ ] The task page and board card show the same in words; `board_json` and the API board read carry `asks`.
-- [ ] `ops.inbox`, `factory engine inbox`, the Desk inbox and the API inbox list an agent step's question while it waits and drop it once answered.
+- [x] `board.py` has no step-kind rule for waiting; `board.load` requires `waits`.
+- [x] `factory task show` prints "waits for you" with the step and the question for a run blocked on an agent's question.
+- [x] The task page and board card show the same in words; `board_json` and the API board read carry `asks`.
+- [x] `ops.inbox`, `factory engine inbox`, the Desk inbox and the API inbox list an agent step's question while it waits and drop it once answered.
 - [ ] The backlog board shows a run waiting on a question with its words, no sideways scroll at phone width, in both themes (look:board-waits, the Overview, the one served page that counts waits; the board has no page to look at until the sample of item 8 exists).
-- [ ] Tests 1–4 pass.
+- [x] Tests 1–4 pass.
 
 ## Open Questions
 
-- [ ] The 26 Dec inbox gap's cause is not visible from the code (the reader already handles an agent's question). Recommended: reproduce first (checklist 1); if it is a stale reading or a run-log read that differs by process, fix that owner and note it in the PR.
+- [x] The 26 Dec inbox gap's cause is not visible from the code (the reader already handles an agent's question). Recommended: reproduce first (checklist 1); if it is a stale reading or a run-log read that differs by process, fix that owner and note it in the PR.
   Found by the build (checklist 1): through the real reader, `ops.inbox`, the Desk inbox and the API's `decisions`
   read all list the blocked run with its question; `factory engine inbox` listed the run but not its question
   (`engine/engine/cli.py`, `cmd_inbox`), fixed there: it prints "<step> asks: <question>" on one line and the answer
   command with `--note`. That file joins the Files table in a note on the PR. The empty inbox itself did not reproduce
   through the reader; the board's "running" did (its own `kinds == "human"` rule), and is gone.
-- [ ] The look can only name a page the preview serves now, and the board has none (`/backlog` is in `samples.UNSAMPLED`). Recommended: the look is `/` (Overview) for this step; the build adds the `backlog-board` sample (checklist 9), and a later change may point the look at `/sample/backlog-board`, because a look on a 404 fails the plan step.
-- [ ] `task show`'s runs line: the code example words it `{stage or step} · waits for you: {question}`, which drops the
+- [x] The look can only name a page the preview serves now, and the board has none (`/backlog` is in `samples.UNSAMPLED`). Recommended: the look is `/` (Overview) for this step; the build adds the `backlog-board` sample (checklist 9), and a later change may point the look at `/sample/backlog-board`, because a look on a 404 fails the plan step.
+- [x] `task show`'s runs line: the code example words it `{stage or step} · waits for you: {question}`, which drops the
   step when the flow has stages, while the acceptance criterion asks for the step. Recommended, and built: `waits for
   you at {step}: {question}`, the words `task board`'s card line and the Desk card already use (`tasks/cli.py`
   `waits_words`, shared by both lines).
-- [ ] `plugins/factory/sfactory/reports/fill.py` (`engine_blocks`) still says "Needs you" from a step's kind being
+- [x] `plugins/factory/sfactory/reports/fill.py` (`engine_blocks`) still says "Needs you" from a step's kind being
   `human`: a second derivation of "waits" outside this design's Files table, so a run blocked on an agent's question
   reads "Running" in its report. `FlowInfo.kinds` stays for it. Recommended: a follow-up task that hands the report
   the same `brief.wait_marks` answer; not built here.
-- [ ] Every board build now reads `ops.waits` (the inbox's reader over every open run; a kept brief answers without
+- [x] Every board build now reads `ops.waits` (the inbox's reader over every open run; a kept brief answers without
   opening a checkout). The Desk's `/backlog` builds the board twice per page. Recommended: keep it (one reader, no
   cache of its own); if the page is slow, read `ops.waits` once per page and pass it to both builds.
-- [ ] The build added rows 11–13 to the Files table: `engine/engine/cli.py` (checklist 1's gap, as it asks), and the two
+- [x] The build added rows 11–13 to the Files table: `engine/engine/cli.py` (checklist 1's gap, as it asks), and the two
   test files whose board builds had to pass the now-required `waits`. Recommended: keep them in scope.
