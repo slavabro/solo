@@ -1071,24 +1071,24 @@ served (Open Questions).
 
 ## Acceptance Criteria
 
-- [ ] `confighome.home` answers for every name in `config.declared()`, and a test fails for one that has none (`tests/test_confighome.py`).
-- [ ] `[verify]` written in `<dir>/settings.toml` is refused, naming `.factory.toml` and a PR to the default branch as its home; `[verify]` still changes only by PR (`tests/test_confighome.py`, `tests/test_settings_kinds.py`).
-- [ ] `docs/factory-toml.md` names each key's home, and a test fails when it names a key the registry lacks or omits one it has (`tests/test_confighome.py`).
-- [ ] Every reader in `config.py` reads the pair: after the move no factory key (the agent's sandbox, the gate, the lenses) falls back to its default (`tests/test_confighome.py`, `tests/test_flow_pin.py`).
-- [ ] A step's model change (`flow.change`) and a `[limits]` value change (`settings.change`), pushed from another clone, are each commits on `factory/config` that the next run reads, with no PR, CI run or deploy (`engine/tests/test_config_live.py`).
-- [ ] A change with an exit to a missing step, or one that removes a floor, is refused, and the refusal names the step or the floor; nothing is committed (`tests/test_configbranch.py`).
-- [ ] Two concurrent changes: one lands, the other is told it conflicts; a push refused for another reason is not called a conflict; a retried step commits once (`tests/test_configbranch.py`).
-- [ ] A revert is one `settings.change` run and live the same way; it refuses, naming the path, when a later change touched it, and the Desk shows that row's reason in place of its button (`tests/test_configbranch.py`, `engine/tests/test_config_live.py`, `engine/tests/test_desk.py`).
-- [ ] Each change is one commit carrying who, why, the run, its kind and the settings it changed, shown by the `config-history` read on the Desk, the API and the CLI, and each factory-home setting's read shows who set it last (`engine/tests/test_api.py`).
-- [ ] An open run keeps the pair of commits it started on while the branch moves (`tests/test_flow_pin.py`).
-- [ ] The move carries every factory key and branch file in one commit and one PR, reads the same settings before and after, and run twice makes one branch, one ruleset, one commit and one PR (`tests/test_settings_kinds.py`).
-- [ ] Every flow edit (`flow.change`, `flow.add`, `flow.attach`, `flow.detach`, `flow.configure`) commits on the branch through the one `flow-apply` flow, and the Desk's "Add a flow" on a moved project starts `flow.add` (`tests/test_flowlib.py`, `engine/tests/test_api.py`).
-- [ ] A change made in a session is checked by the engine's own build through `config-check`, and refused with its words when that build cannot read it (`tests/test_flowlib.py`, `engine/tests/test_api.py`).
-- [ ] A schedule changed on the branch is in the engine's schedules with no deploy (`engine/tests/test_feeds.py`, `engine/tests/test_config_live.py`).
-- [ ] No agent step can push, delete or write `factory/config`, proved by `tests/test_config_fence.py`.
-- [ ] Every setting's read shows its home and its file as the registry says, and `test_every_face` holds each key to a read and an action (`engine/tests/test_every_face.py`).
-- [ ] A code change that would break the live config is refused by `factory sdlc check` and does not land through the lane, in any project (`tests/test_sdlc.py`, `tests/test_lane.py`).
-- [ ] D-11 and D-14 in `docs/BACKLOG.md` say where each now lives.
+- [x] `confighome.home` answers for every name in `config.declared()`, and a test fails for one that has none (`tests/test_confighome.py`).
+- [x] `[verify]` written in `<dir>/settings.toml` is refused, naming `.factory.toml` and a PR to the default branch as its home; `[verify]` still changes only by PR (`tests/test_confighome.py`, `tests/test_settings_kinds.py`).
+- [x] `docs/factory-toml.md` names each key's home, and a test fails when it names a key the registry lacks or omits one it has (`tests/test_confighome.py`).
+- [x] Every reader in `config.py` reads the pair: after the move no factory key (the agent's sandbox, the gate, the lenses) falls back to its default (`tests/test_confighome.py`, `tests/test_flow_pin.py`).
+- [x] A step's model change (`flow.change`) and a `[limits]` value change (`settings.change`), pushed from another clone, are each commits on `factory/config` that the next run reads, with no PR, CI run or deploy (`engine/tests/test_config_live.py`).
+- [x] A change with an exit to a missing step, or one that removes a floor, is refused, and the refusal names the step or the floor; nothing is committed (`tests/test_configbranch.py`).
+- [x] Two concurrent changes: one lands, the other is told it conflicts; a push refused for another reason is not called a conflict; a retried step commits once (`tests/test_configbranch.py`).
+- [x] A revert is one `settings.change` run and live the same way; it refuses, naming the path, when a later change touched it, and the Desk shows that row's reason in place of its button (`tests/test_configbranch.py`, `engine/tests/test_config_live.py`, `engine/tests/test_desk.py`).
+- [x] Each change is one commit carrying who, why, the run, its kind and the settings it changed, shown by the `config-history` read on the Desk, the API and the CLI, and each factory-home setting's read shows who set it last (`engine/tests/test_api.py`).
+- [x] An open run keeps the pair of commits it started on while the branch moves (`tests/test_flow_pin.py`).
+- [x] The move carries every factory key and branch file in one commit and one PR, reads the same settings before and after, and run twice makes one branch, one ruleset, one commit and one PR (`tests/test_settings_kinds.py`).
+- [x] Every flow edit (`flow.change`, `flow.add`, `flow.attach`, `flow.detach`, `flow.configure`) commits on the branch through the one `flow-apply` flow, and the Desk's "Add a flow" on a moved project starts `flow.add` (`tests/test_flowlib.py`, `engine/tests/test_api.py`).
+- [x] A change made in a session is checked by the engine's own build through `config-check`, and refused with its words when that build cannot read it (`tests/test_flowlib.py`, `engine/tests/test_api.py`).
+- [x] A schedule changed on the branch is in the engine's schedules with no deploy (`engine/tests/test_feeds.py`, `engine/tests/test_config_live.py`).
+- [x] No agent step can push, delete or write `factory/config`, proved by `tests/test_config_fence.py`.
+- [x] Every setting's read shows its home and its file as the registry says, and `test_every_face` holds each key to a read and an action (`engine/tests/test_every_face.py`).
+- [x] A code change that would break the live config is refused by `factory sdlc check` and does not land through the lane, in any project (`tests/test_sdlc.py`, `tests/test_lane.py`).
+- [x] D-11 and D-14 in `docs/BACKLOG.md` say where each now lives.
 - [ ] The history on the Settings tab has no sideways scroll at phone width and reads in both themes (look:history).
 - [ ] Each Settings form shows its home's label and the words its home calls for, at phone width and in both themes (look:settings-forms).
 - [ ] The flow editor's draft bar says the change is live, not a PR, at phone width and in both themes (look:flow-draft).
