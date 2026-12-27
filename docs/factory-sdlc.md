@@ -699,7 +699,9 @@ asks: each sleep is a new one. A run whose every try fails some new way goes on 
 (the ruler shows the machine time spent on repeated steps); when it comes back to an agent step that would read
 exactly what that step's last attempt read (the same tree, by the outputs record, and each of its `inputs` the same:
 an earlier step's kept file such as the author's answer the review gate judges, a source, a template) and nobody has
-answered since, it asks you, once per such return: continue runs the step, stop stops the run. A failure whose
+answered since, it asks you, once per such return: continue runs the step, stop stops the run. It asks before the
+attempt runs, so continue starts the step as any attempt starts, its own prompt with your words added, and what it
+makes lands in that attempt's folder. A failure whose
 route (`on_fail`, `exits`) aims at the step is an input it has not read until its first return there, so that return
 runs, as any changed input does; once read, the step has it: a new failure each round on unchanged work is still no
 progress. Beyond that, the run's cost cap

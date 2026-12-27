@@ -2213,6 +2213,18 @@ def _answer_again(project: sdlc.Project, run: runlog.Run, step: str, outcome: st
     return {"step": step, "ok": True, "result": outcome}
 
 
+def asked_before_it_ran(run_id: str, step: str) -> bool:
+    """Whether the question `step` last asked was asked as its attempt began, before any session of that attempt ran
+    (`_no_progress`). Its answer then goes with the step's own prompt, as any attempt begins: no session holds this
+    attempt's context (where it keeps what it makes), and a session of an earlier attempt, told only the answer, makes
+    nothing where this attempt is read."""
+    found = agentsession.asks(run_id, step)
+    if not found or found[-1]["kind"] != AGAIN:
+        return False
+    kept = next((item for item in reversed(_cause_lines(run_id, step)) if not item.get("go_on")), None)
+    return kept is not None and kept.get("cause") == NO_PROGRESS and kept.get("why") == found[-1]["question"].split("\n")[0]
+
+
 def answer_prompt(run_id: str, step: str) -> str:
     """What an agent step's session is told when it goes on after a person answered its question; "" when its last
     question has no answer yet, or it asked none."""
@@ -2221,8 +2233,10 @@ def answer_prompt(run_id: str, step: str) -> str:
         return ""
     if found[-1]["kind"] == AGAIN:
         said = found[-1]["answer"]
-        return (f"{found[-1]['question'].rsplit(chr(10), 1)[0]}\n\nThe person says go on: fix what failed, then say you "
-                "are done." + (f"\n\nThey added:\n\n{said}" if said != CONTINUE else ""))
+        does = ("do the step again on the work as it stands, and make what it makes in this attempt's folder"
+                if asked_before_it_ran(run_id, step) else "fix what failed, then say you are done")
+        return (f"{found[-1]['question'].rsplit(chr(10), 1)[0]}\n\nThe person says go on: {does}."
+                + (f"\n\nThey added:\n\n{said}" if said != CONTINUE else ""))
     if found[-1]["kind"] == agentsession.OVER_BUDGET:
         said = found[-1]["answer"]
         return ("You were stopped where you were. The person says go on: continue the step from where you stopped."
