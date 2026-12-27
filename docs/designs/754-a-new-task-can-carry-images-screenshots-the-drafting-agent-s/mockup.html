@@ -1,43 +1,90 @@
 <!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>MOCKUP #754 new task with images</title>
 <style>
-:root{--bg:#fff;--card:#fbfbfa;--fg:#1e1d1b;--muted:#544e4c;--border:#1e1d1b1f;--accent:#3e63dd;--on-accent:#fff;--ink:#3a5bc7;--radius:4px;--tap:44px}
-@media (prefers-color-scheme:dark){:root{--bg:#111;--card:#191919;--fg:#fbfbfa;--muted:#c3c2bb;--border:#fbfbfa24;--ink:#9eb1ff}}
-body{margin:0;font:15px system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--fg)}
-.banner{background:#fff1c2;color:#302008;padding:6px 14px;font-weight:600}
-.frames{display:flex;flex-wrap:wrap;gap:22px;padding:14px;align-items:flex-start}
-.frame{border:1px solid var(--border);border-radius:var(--radius);padding:14px;background:var(--card)}
-.desk{width:560px;max-width:100%}.phone{width:390px;max-width:100%}
-h1{font-size:18px;margin:0 0 8px}
-label{display:block;margin:10px 0 4px}
-.box{position:relative}
-textarea{width:100%;box-sizing:border-box;min-height:110px;font:16px inherit;font-family:inherit;padding:8px;border:1px solid var(--border);border-radius:var(--radius);background:var(--bg);color:var(--fg)}
-.dropping textarea{outline:2px dashed var(--ink);outline-offset:2px}
-.dropword{display:none;font-weight:600;margin:4px 0}.dropping .dropword{display:block}
-.bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:6px}
-.add{min-width:var(--tap);min-height:var(--tap);border:1px solid var(--border);border-radius:var(--radius);background:var(--bg);color:var(--fg);font-size:20px}
-ul{list-style:none;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:8px}
-li{display:flex;align-items:center;gap:6px;border:1px solid var(--border);border-radius:var(--radius);padding:4px 6px;max-width:100%}
-li .t{width:32px;height:32px;background:var(--border);border-radius:2px}
-li .n{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:12em}
-li button{min-height:var(--tap);min-width:var(--tap);background:none;border:0;color:var(--ink);text-decoration:underline}
-.go{margin-top:12px;min-height:var(--tap);padding:0 16px;background:var(--accent);color:var(--on-accent);border:0;border-radius:var(--radius);font-size:15px}
-.note{color:var(--muted);font-size:13px}
+/* tokens copied from plugins/factory/sfactory/ui/tokens.py (COLOURS, SIZES, SPACE, RADIUS, TAP) */
+:root{--bg:#ffffff;--card:#fbfbfa;--fg:#1e1d1b;--muted:#544e4c;--border:#1e1d1b1f;--track:#efeeec;--accent:#3e63dd;--on-accent:#ffffff;--ink:#3a5bc7;--attention:#fff1c2;--radius:4px;--tap:44px;--s:8px;--m:14px;--l:22px}
+@media (prefers-color-scheme:dark){:root{--bg:#111111;--card:#191919;--fg:#fbfbfa;--muted:#c3c2bb;--border:#fbfbfa24;--track:#2a2a28;--ink:#9eb1ff;--attention:#302008}}
+body{margin:0;font:14px system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--fg)}
+.banner{background:#fff1c2;color:#302008;padding:6px var(--m);font-weight:600}
+.frames{display:flex;flex-wrap:wrap;gap:var(--l);padding:var(--m);align-items:flex-start}
+.frame{border:1px solid var(--border);border-radius:var(--radius);background:var(--bg);display:flex;flex-direction:column}
+.desk{width:760px;max-width:100%}.phone{width:390px;max-width:100%;height:760px;overflow:auto;position:relative}
+.cap{font-size:12px;color:var(--muted);padding:6px var(--m);border-bottom:1px solid var(--border);background:var(--card)}
+.page{padding:var(--m)}
+h1{font-size:24px;margin:0 0 var(--s)}h2{font-size:14px;margin:var(--l) 0 var(--s)}
+.lede{color:var(--muted);margin:0 0 var(--m)}
+.label{display:block;font-size:12px;color:var(--muted);margin:var(--m) 0 4px}
+.help{font-size:12px;color:var(--muted);margin:4px 0 0}
+textarea{width:100%;box-sizing:border-box;min-height:120px;font:16px system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;padding:var(--s);border:1px solid var(--border);border-radius:var(--radius);background:var(--bg);color:var(--fg)}
+.over textarea{outline:2px dashed var(--ink);outline-offset:2px}
+.bar{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s);margin-top:var(--s)}
+.add{min-width:var(--tap);min-height:var(--tap);border:1px solid var(--border);border-radius:var(--radius);background:var(--bg);color:var(--fg);font-size:20px;line-height:1}
+.say{font-size:12px;color:var(--muted)}.say.strong{color:var(--fg);font-weight:600}
+.say.refused{background:var(--attention);color:var(--fg);padding:2px 6px;border-radius:var(--radius)}
+ul{list-style:none;margin:var(--s) 0 0;padding:0;display:flex;flex-wrap:wrap;gap:var(--s)}
+li{display:flex;align-items:center;gap:6px;border:1px solid var(--border);border-radius:var(--radius);padding:2px 2px 2px 6px;max-width:100%;min-width:0}
+li .t{width:32px;height:32px;flex:none;background:var(--track);border-radius:2px}
+li .n{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;max-width:14em}
+li button{min-height:var(--tap);min-width:var(--tap);background:none;border:0;color:var(--ink);text-decoration:underline;font:inherit}
+.note{font-size:12px;color:var(--muted);margin:var(--m) 0 0}
+.note a{color:var(--ink)}
+.actions{display:flex;gap:var(--m);align-items:center;margin-top:var(--m);padding:var(--s) 0;background:var(--bg)}
+.phone .actions{position:sticky;bottom:0;border-top:1px solid var(--border);padding:var(--s) 0}
+.go{min-height:var(--tap);padding:0 16px;background:var(--accent);color:var(--on-accent);border:0;border-radius:var(--radius);font-size:14px}
+.actions a{color:var(--ink)}
+.fields{border-top:1px solid var(--border);margin-top:var(--l);padding-top:var(--s);color:var(--muted)}
+input[type=text]{width:100%;box-sizing:border-box;min-height:var(--tap);font-size:16px;border:1px solid var(--border);border-radius:var(--radius);background:var(--bg);color:var(--fg);padding:0 var(--s)}
 </style></head><body>
 <div class="banner">MOCKUP: not production code</div>
 <div class="frames">
-<div class="frame desk"><h1>New task (desk, two images added, one being dragged)</h1>
-<label>What do you want?</label>
-<div class="box dropping"><textarea>The backlog page's filter row wraps badly. Screenshots attached.</textarea>
-<div class="dropword">Drop the image here to add it.</div></div>
-<div class="bar"><button type="button" class="add" aria-label="Add an image">+</button><span class="note" role="status">2 images added</span></div>
-<ul><li><span class="t"></span><span class="n">Screenshot 2026-12-27 at 09.14.png</span><button>Remove</button></li>
-<li><span class="t"></span><span class="n">phone.webp</span><button>Remove</button></li></ul>
-<button class="go">Draft the task</button></div>
-<div class="frame phone"><h1>New task (phone, no image)</h1>
-<label>What do you want?</label>
-<div class="box"><textarea></textarea></div>
+
+<div class="frame desk"><div class="cap">Desk, 1280 px: two images added, a third being dragged over the box</div><div class="page">
+<h1>New task</h1>
+<p class="lede">Say what you want in your own words.</p>
+<label class="label" for="a1">What do you want?</label>
+<div class="over"><textarea id="a1">The backlog page's filter row wraps badly on a phone: the "Kind" choice lands under the search box. Screenshots of both widths.</textarea></div>
+<p class="help">in your own words; you approve the drafted task before it is made</p>
+<span class="label">Images (optional)</span>
+<div class="bar"><button type="button" class="add" aria-label="Add an image">+</button><span class="say strong" role="status">Drop the image here to add it.</span></div>
+<ul><li><span class="t"></span><span class="n">Screenshot 2026-12-27 at 09.14.22.png</span><button>Remove</button></li>
+<li><span class="t"></span><span class="n">backlog-phone.webp</span><button>Remove</button></li></ul>
+<p class="help">Add a screenshot with +, or drop or paste it on the box. Up to about 1.5 MB in all.</p>
+<p class="note">An agent drafts the task and looks for duplicates and conflicts (it spends money). Nothing is created until you approve it in the <a href="#">Inbox</a>.</p>
+<div class="actions"><button class="go">Draft the task</button><a href="#">Cancel</a></div>
+<h2>Or fill the fields yourself</h2>
+<p class="lede">A new task in solo&rsquo;s tracker, made by the flow its department binds to <code>task.create</code> (now <strong>Create a task</strong>).</p>
+<div class="fields"><span class="label">Title</span><input type="text"></div>
+</div></div>
+
+<div class="frame phone"><div class="cap">Phone, 390 px: two images (one long name), one refused; the action stays in view</div><div class="page">
+<h1>New task</h1>
+<p class="lede">Say what you want in your own words.</p>
+<label class="label" for="a2">What do you want?</label>
+<textarea id="a2">The backlog page's filter row wraps badly on a phone.</textarea>
+<p class="help">in your own words; you approve the drafted task before it is made</p>
+<span class="label">Images (optional)</span>
 <div class="bar"><button type="button" class="add" aria-label="Add an image">+</button></div>
-<button class="go">Draft the task</button>
-<p class="note">With no image the page is as it is today, plus the one small "+".</p></div>
+<p class="say refused" role="status">Screenshot 2026-12-27 at 09.20.05.png does not fit: a new task carries about 1.5 MB of images with its words. Use a smaller or cropped screenshot.</p>
+<ul><li><span class="t"></span><span class="n">Screenshot 2026-12-27 at 09.14.22.png</span><button>Remove</button></li>
+<li><span class="t"></span><span class="n">backlog-phone.webp</span><button>Remove</button></li></ul>
+<p class="help">Add a screenshot with +, or drop or paste it on the box. Up to about 1.5 MB in all.</p>
+<p class="note">An agent drafts the task and looks for duplicates and conflicts (it spends money). Nothing is created until you approve it in the <a href="#">Inbox</a>.</p>
+<div class="actions"><button class="go">Draft the task</button><a href="#">Cancel</a></div>
+<h2>Or fill the fields yourself</h2>
+<div class="fields"><span class="label">Title</span><input type="text"></div>
+</div></div>
+
+<div class="frame phone" style="height:auto"><div class="cap">Phone, 390 px: no image added (the page gains only the label, help and "+")</div><div class="page">
+<h1>New task</h1>
+<p class="lede">Say what you want in your own words.</p>
+<label class="label" for="a3">What do you want?</label>
+<textarea id="a3"></textarea>
+<p class="help">in your own words; you approve the drafted task before it is made</p>
+<span class="label">Images (optional)</span>
+<div class="bar"><button type="button" class="add" aria-label="Add an image">+</button><span class="say" role="status"></span></div>
+<p class="help">Add a screenshot with +, or drop or paste it on the box. Up to about 1.5 MB in all.</p>
+<div class="actions"><button class="go">Draft the task</button><a href="#">Cancel</a></div>
+<p class="note">A file dropped outside the box is not opened; the status line says: Drop images on the box under &ldquo;What do you want?&rdquo;</p>
+</div></div>
+
 </div></body></html>
