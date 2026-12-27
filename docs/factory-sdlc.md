@@ -111,10 +111,11 @@ files (`flow.REENTRY_FILES`, named in its prompt: that paragraph, its last attem
 `flow.reentry_files` owns them). The design review (`factory:review-design`) and the review gate (`factory:review-code`)
 re-check only what changed and carry the other lenses forward, as their plan decides from the run's record (below);
 the words “full review” in the note ask for a full pass. The gate only reports, and changes nothing in the work: the bar step after it (`factory:review-bar`)
-holds its report to the bar. Where each finding is decides, by code: the gate's report reads each finding's place
-(`path:line`) against the diff it reviewed (`lenses.scope_of`), and every finding on the change's own lines is at the
-bar, whatever its severity; outside them, those of the step input `fix` (the block's default `blocking major`), and a
-place code cannot read counts as the change's, so nothing is left unread. Findings at the bar go back to the build
+holds its report to the bar. Where each finding is decides, by code: the gate's report reads the files each finding's
+place names against the diff it reviewed (`lenses.scope_of`), and every finding on a file the change touched is at the
+bar, whatever its severity; on other files only, those of the step input `fix` (the block's default `blocking major`), and a
+place code cannot read counts as the change's, so nothing is left unread. The line a place names decides nothing: a
+reviewer counts lines in whatever it read, the diff's own text as often as the file. Findings at the bar go back to the build
 through the bar's `on_fail`, and the build fixes each or says in `build.md` why it stands; the next review reads that
 answer. The bar sends back once since you last answered (the run's record: your `changes` or `revise`): what the
 review after the build still holds at the bar goes on to the merge question, shown first, open, and you decide, however
