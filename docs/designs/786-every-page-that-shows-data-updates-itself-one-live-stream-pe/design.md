@@ -1310,16 +1310,16 @@ A finding first, then the figures: "3 streams watch 7 reads; the last push came 
 
 ## Acceptance Criteria
 
-- [ ] `runtime/factory_runtime/live/` holds a core, ports, a threaded binding, a browser client, a regions binding and a React hook; `HubContract` and `TickerContract` pass on the fakes and the threaded binding, and the client conformance passes on both page bindings, in CI with node (tests 1 to 9, 12, 13, 14).
-- [ ] The core imports only the standard library and itself, and `Readings` imports no hub (test 10; `engine/engine/readings.py`).
-- [ ] A change made in the Desk, a commit to a store in another process, an activity's end and a feed's stale pair each reach a viewing tab as one push, and a re-read with an unchanged payload reaches none; no local reader is probed (tests 15, 17, 18).
-- [ ] A tab that reconnects after a Desk restart, and a `watch` of a read no page has drawn, are produced like any other key (tests 5, 16).
-- [ ] No Desk page sets a timer to redraw or opens a stream of its own: `data-every`, `every()`, `Readings.settle` and `/settled` are gone, and the assembled script holds one `EventSource`, in the module's client (tests 24, 26).
-- [ ] A held part (focus, open popover, an unsent edit) is not swapped and shows "Updated" with a way to show its newest version (tests 14, 24).
+- [x] `runtime/factory_runtime/live/` holds a core, ports, a threaded binding, a browser client, a regions binding and a React hook; `HubContract` and `TickerContract` pass on the fakes and the threaded binding, and the client conformance passes on both page bindings, in CI with node (tests 1 to 9, 12, 13, 14).
+- [x] The core imports only the standard library and itself, and `Readings` imports no hub (test 10; `engine/engine/readings.py`).
+- [x] A change made in the Desk, a commit to a store in another process, an activity's end and a feed's stale pair each reach a viewing tab as one push, and a re-read with an unchanged payload reaches none; no local reader is probed (tests 15, 17, 18).
+- [x] A tab that reconnects after a Desk restart, and a `watch` of a read no page has drawn, are produced like any other key (tests 5, 16).
+- [x] No Desk page sets a timer to redraw or opens a stream of its own: `data-every`, `every()`, `Readings.settle` and `/settled` are gone, and the assembled script holds one `EventSource`, in the module's client (tests 24, 26).
+- [x] A held part (focus, open popover, an unsent edit) is not swapped and shows "Updated" with a way to show its newest version (tests 14, 24).
 - [ ] Every page with a live part shows connecting, live, stale, not current or connection lost in its top bar as a word and a shape with its time, never colour alone, and a read whose refresh hangs turns stale on its own, at phone and desk width and in both themes (tests 14, 24, 27; look:state, look:overview).
 - [ ] `/live`, `/api/v1/live` and `factory engine watch` carry the same stream through the table's one entry; the `live` read, `factory engine live` and the System page show streams, reads watched, reads checked on a timer, changes, pushes, lag and reconnects with their units (tests 19, 20, 21; look:measures).
-- [ ] `factory live check` finds a page's own timer or stream, takes `[live.exempt]` with why, and is clean on this repo with no exemption (tests 25, 26).
-- [ ] `docs/designs/modules.md`, `docs/designs/desk.md` and `docs/designs/design-system.md` say what is true now.
+- [x] `factory live check` finds a page's own timer or stream, takes `[live.exempt]` with why, and is clean on this repo with no exemption (tests 25, 26).
+- [x] `docs/designs/modules.md`, `docs/designs/desk.md` and `docs/designs/design-system.md` say what is true now.
 
 ## Open Questions
 
