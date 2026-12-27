@@ -4,6 +4,7 @@ plain git and tested on its own commit. Stand-in cases over a real git remote on
 import contextlib
 import io
 import json
+import os
 import re
 import subprocess
 import sys
@@ -553,6 +554,8 @@ class WaitForTheLanding(LaneCase):
             result = Path(tmp) / "result.json"
             for env, code in (({}, TEMPFAIL), ({"FACTORY_RESULT": str(result)}, 0)):
                 with self.subTest(env=env), contextlib.redirect_stdout(io.StringIO()), mock.patch.dict("os.environ", env):
+                    if not env:  # by hand: a FACTORY_RESULT of the run this test runs inside is not this case's
+                        os.environ.pop("FACTORY_RESULT", None)
                     self.assertEqual(merge_cli.waits("#1 waits for the lane's word on it", {"pr": "1"}), code)
             self.assertEqual(json.loads(result.read_text()), {"summary": "#1 waits for the lane's word on it",
                                                               "waits": {"pr": "1"}})

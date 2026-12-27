@@ -2384,7 +2384,7 @@ def run_timelines(runs: Iterable[runlog.Run], records: list[Any]) -> list[dict[s
             total_cost, total_tokens = total_cost + cost, total_tokens + tokens
             steps.append({**s.__dict__, "cost": round(cost, 4), "tokens": tokens, "outputs": left.get(s.seq),
                           "seconds": (ended - begun).total_seconds() if begun and s.ended else None})
-        out.append({"why": runlog.why(run), "resumable": run.executor == "engine" and runlog.resumable(run),
+        out.append({"why": runlog.why(run), "resumable": runlog.engine_resumable(run), "reruns": runlog.reruns(run),
                     "started_because": run.data.get("started_because", ""),
                     **{k: getattr(run, k) for k in ("id", "target", "subject", "who", "held", "started", "ended", "result",
                                                      "billing", "executor")},
