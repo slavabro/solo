@@ -506,14 +506,14 @@ the part is added).
 
 ## Acceptance Criteria
 
-- [ ] `task.capture` has an optional `images` input in `catalog.toml`, shown and changed on Desk, API and CLI through the one action table, with the room it has (`image_room`) on each.
+- [x] `task.capture` has an optional `images` input in `catalog.toml`, shown and changed on Desk, API and CLI through the one action table, with the room it has (`image_room`) on each.
 - [ ] A "+" opens a picker, and a file dropped on the box or pasted into it is added; the drag-over state is a dashed outline with words (look:new-task, look:images-part).
 - [ ] An added image shows a thumbnail, its name and Remove; the row does not push the main action out of view at 390 and 1280 px (look:new-task, look:images-part).
 - [ ] Without an image added, the new-task page gains only the images control (label, help, "+"); its words box, notes and buttons are as before (look:images-part shows the empty control; the served-page test holds the rest).
-- [ ] `FlowInput.images` carries the bytes; the run log's `data["images"]` and the action log hold names, types and sizes only.
-- [ ] The draft step's inputs folder holds the images when it starts, and so does `revise-draft` and a step run again after an answer, a resume or in a person's session; no file of them exists outside the run's `outputs` folder, and `stores.py` has no new entry.
-- [ ] An image of another type (checked by signature) or a start over the server's limit is refused with a message naming the image and the room in MB.
-- [ ] A test covers add, paste, drop, remove and send through the served screen, and the action on the Desk, API and CLI.
+- [x] `FlowInput.images` carries the bytes; the run log's `data["images"]` and the action log hold names, types and sizes only.
+- [x] The draft step's inputs folder holds the images when it starts, and so does `revise-draft` and a step run again after an answer, a resume or in a person's session; no file of them exists outside the run's `outputs` folder, and `stores.py` has no new entry.
+- [x] An image of another type (checked by signature) or a start over the server's limit is refused with a message naming the image and the room in MB.
+- [x] A test covers add, paste, drop, remove and send through the served screen, and the action on the Desk, API and CLI.
 
 ## Open Questions
 
