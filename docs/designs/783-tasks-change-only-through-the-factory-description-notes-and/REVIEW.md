@@ -8,13 +8,9 @@ Closes the two gaps that let a session change the tracker around the factory: th
 
 - `factory task change KEY --body-file F`, `factory task note KEY --body-file F` and `--blocked-by A,B` on `new` and `change` become catalog actions, so the Desk and the API get them too, and each runs as a flow. Every tracker the factory serves (GitHub Issues, Jira, the in-memory one, a project's own commands) learns to add a comment.
 - New: `factory gh ARGS…` is a catalog action for GitHub trackers only. It runs `gh` with the arguments exactly as given, in the folder you were in, as one flow run, and records who, when, the command, its output and its exit. It is the recorded way for any `gh` write the typed actions do not cover; the typed actions stay the main way and work on any tracker.
-- Changed from the first draft: the hook no longer refuses. In every session of a repo the factory manages, a `gh` write to the project's own tracker (issues, comments, links, milestones, labels) is rewritten to `factory gh …` before it runs, and the session is told so, with the typed command that does the same. Only the word `gh` changes: every argument, quote, heredoc and file stays as typed. Reads, other repos and projects not tracked in GitHub are untouched; a repo the factory does not manage is never touched.
+- The hook no longer refuses. In every session of a repo the factory manages, a `gh` write to the project's own tracker (issues, comments, links, milestones, labels) is rewritten to `factory gh …` before it runs, and the session is told so, with the typed command that does the same. Only the word `gh` changes: every argument, quote, heredoc and file stays as typed. Reads, other repos and projects not tracked in GitHub are untouched; a repo the factory does not manage is never touched.
 - The `block / warn / off` setting is gone: with no refusal, a second behaviour would only bring back the unrecorded write this task ends.
-- A later task gives the factory its own GitHub identity: only one function, which says whom `gh` acts as, changes then.
-
-## Data Changes
-
-> None: no stored data changes.
+- A later task gives the factory its own GitHub identity: only one function changes then, the one that says whom every factory `gh` call acts as, so `factory gh` and the typed actions move to the new identity together.
 
 ## New Files, Modified Files, Deleted Files and Totals
 
@@ -27,34 +23,32 @@ Closes the two gaps that let a session change the tracker around the factory: th
 - `plugins/factory/sdlc/flows/gh-run.json`
   The flow bound to `gh.run`: one script step
 - `plugins/factory/sfactory/tasks/around/__init__.py`
-  The package of what each tracker kind's own client does, one module per kind
+  The generic part: the row, what was found, a call, the kind's module, `route` and the hook's answer; one module per tracker kind beside it
 - `plugins/factory/sfactory/tasks/around/github.py`
-  `gh`: the writes it makes to GitHub Issues (the table), where a call starts, whether it lands in the project's tracker, and `run` with the credential it acts as
+  `gh`: its shape, the route word and action, the writes it makes to GitHub Issues (the table), where a call starts, whether it lands in the project's tracker, and the step's check
 - `plugins/factory/sfactory/tasks/gh.py`
-  `factory gh ARGS…`: the face that starts `gh.run`, waits for its run and prints what it left
-- `plugins/factory/sfactory/trackerwrites.py`
-  The generic part: the row, what was found, the kind's module and `route`, the prefix of a command
+  `factory gh ARGS…`: the face that starts `gh.run` through `engine.act`, waits for its run and prints what it left
 - `plugins/factory/sfactory/trackerfacts.py`
   The project's tracker kind and options, read cheaply for the hook; owns the `.factory.toml`, `.factory` and `tasks.toml` names
 - `tests/test_trackerwrites.py`
   The table against the catalog, the CLI's parser and the port's kinds; the rewrite byte for byte; what is routed and what passes
 - `tests/test_ghrun.py`
-  `gh.run` as a flow run: the step, its record, its refusals, the face and its wait
+  `gh.run`'s step, its record and its refusals; the face against a stand-in engine CLI process: its streams, its exit, its stdin and its errors; the one credential seam
 
 ## Modified Files
 
 - `plugins/factory/sfactory/tasks/port.py`
-  The `comment` and `client` capabilities and the port's `comment(key, body)` method
+  The `comment` and `client` capabilities, the port's `comment(key, body)` method, and the `Client` protocol a tracker with `client` implements
 - `plugins/factory/sfactory/tasks/providers/memory.py`
   `comment` on the in-memory tracker
 - `plugins/factory/sfactory/tasks/providers/github.py`
-  `comment` through the issue's comments endpoint; `client` in `can`
+  `comment` through the issue's comments endpoint; `client` in `can`, and `client(argv, cwd, stdin)`: `gh` with the arguments as given, through `sfactory/gh.py`
 - `plugins/factory/sfactory/tasks/providers/jira.py`
   `comment` through the issue's comment endpoint
 - `plugins/factory/sfactory/tasks/providers/commands.py`
   A `comment` operation a project's commands may declare
 - `plugins/factory/sfactory/tasks/steps.py`
-  `apply` runs `task.note`; the new `client` step runs `gh.run` and records it
+  `apply` runs `task.note`; the new `client` step runs `gh.run` through the tracker's `client` and records it
 - `plugins/factory/sfactory/tasks/cli.py`
   `factory task note`, `--body-file` and `--blocked-by` on `change`, `--blocked-by` on `new`
 - `plugins/factory/sdlc/catalog.toml`
@@ -65,12 +59,18 @@ Closes the two gaps that let a session change the tracker around the factory: th
   The layers list names `around/`
 - `plugins/factory/sfactory/cli.py`
   `factory gh` reaches `tasks/gh.py` (its own parser: the arguments are `gh`'s)
+- `plugins/factory/sfactory/engine.py`
+  `act(project, action, inputs, wait)`: a face's one call to the engine's `task act … --json`, its answer captured from the child process and parsed (beside `do`)
+- `plugins/factory/sfactory/gh.py`
+  `env()`: the environment every factory `gh` call runs in, and so whom it acts as; `call` takes it from there
 - `engine/engine/cli.py`
   `--wait` on `factory engine act` and `task act`: the run's end, and what it left
 - `plugins/factory/sfactory/agentresult.py`
-  `blank_heredocs` and `command_spans` (offsets); `simple_commands` is their texts
+  `LEAD` (where a shell command starts, moved from `guard`), `blank_heredocs` and `command_spans` (offsets); `simple_commands` is their texts
 - `plugins/factory/sfactory/guard.py`
-  `LEAD` public; the tracker route in a session (never in a run); the PreToolUse answer that rewrites
+  `LEAD` from `agentresult`; `TRACKER_SHAPE`; the tracker route in a session (never in a run) and its answer
+- `plugins/factory/sfactory/runenv.py`
+  `Config` imported for type checking only (annotations are its one use), so the hook's import path (`guard` → `suite` → `runenv`) does not load `config`
 - `plugins/factory/sfactory/config.py`
   `CONFIG_NAME` and `[sdlc] dir`'s default taken from `trackerfacts`
 - `plugins/factory/sfactory/tasks/settings.py`
@@ -82,23 +82,21 @@ Closes the two gaps that let a session change the tracker around the factory: th
 - `tests/tracker_standins.py`
   The stand-ins take a comment from the factory (GitHub, Jira, commands script)
 - `tests/test_tracker_port.py`
-  The contract's `comment` test, run on every adapter
+  The contract's `comment` test, run on every adapter; `client` in `can` exactly when the adapter is a `Client`
 - `tests/test_backlog.py`
   `steps.apply` for `task.note`, body and blocked-by, and their refusals; the CLI's arguments reaching the actions; the action list
 - `tests/test_sfactory.py`
   The hook in a session and in a run, managed or not, its answer, what it imports on a passing command, its time
 - `engine/tests/test_backlog_engine.py`
-  `task.note`, `blocked_by` and `gh.run` through the API's action table and the Desk's form; `task.note` hidden from a tracker without `comment`, `gh.run` from one without `client`
+  `task.note`, `blocked_by` and `gh.run` through the API's action table and the Desk's form; a prefixed `gh issue close` as one `gh-run` run with its record; `task.note` hidden from a tracker without `comment`, `gh.run` from one without `client`; the wait
 
-Totals: 9 new, 23 modified, 0 deleted
+Totals: 8 new, 26 modified, 0 deleted
 
 ## Key Decisions
 
 - Why rewrite instead of refuse? A refusal costs a retry and leaves the habit; a rewritten write is a flow run with a record and does what the session meant.
-- Why only the `gh` word? Nothing reads an argument to change it, so quoting, heredocs and `-F` files cannot be broken; a call inside another quoted string is left as typed, with a note to run it as `factory gh`.
-- Why does `factory gh` refuse reads and other repos? It is the escape hatch for tracker writes, decided by the same table the hook routes by, so the two cannot disagree.
-- Why is it hidden for Jira and the others? "GitHub only" is a capability of the tracker port, as comments are, not a branch in the action.
-- Why no setting? See above; a project that does not want the routing keeps no tracker in `tasks.toml`.
+- Why only the `gh` word? Nothing reads an argument to change it, so quoting, heredocs and `-F` files cannot be broken; a call inside another quoted string is left as typed, with a note to run it as `factory gh`. Flags are read only to sort a call (which repo, a read or a write, why an issue is closed), never to change it.
+- Why does `gh` run through the GitHub adapter and the factory's existing `gh` helper? So whom `gh` acts as has one owner. A second place would let the later identity task move `factory gh` and leave the typed actions on your own login.
 - Why is closing an issue not always "drop"? Dropping marks a task as not planned; a finished task closes when its pull request merges, so a plain close is routed with a note that says so and names no drop.
 
 ## Open Questions
@@ -110,7 +108,10 @@ Totals: 9 new, 23 modified, 0 deleted
 - Writes around a Jira or other non-GitHub tracker are not routed yet. Recommended: add that tracker's table when seen.
 - The one-second bound is measured on the whole hook command in a test, with the imports that explain it. Recommended: keep both.
 - `--wait` is added to the engine's CLI so a session gets the output and exit code of its `factory gh`. Recommended: keep.
+- The step's record is JSON text in the run's summary. Recommended: keep; the face needs the output and exit exactly.
 - Inside a run nothing is routed and the run-only rules stay. Recommended: keep.
+- `factory gh` passes standard input on to `gh` only when the command uses one of `gh`'s own words for it (`-`, `…=-`, `…@-`), not by checking whether input is waiting. Recommended: keep; such a check could hang on an input nobody closes.
+- The hook's quick shell check lists GitHub's command words itself, so a new tracker kind also edits that line and one in the guard. Recommended: keep; a test fails until both cover a new kind, and the hook stays fast.
 
 ## Approval
 

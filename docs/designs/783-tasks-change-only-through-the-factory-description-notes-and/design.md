@@ -10,40 +10,42 @@ A session in a managed repo changed the tracker around the factory with `gh issu
 
 | # | File | Action | Description |
 |---|------|--------|-------------|
-| 1 | `plugins/factory/sfactory/tasks/port.py` | Modify | The `comment` and `client` capabilities and the port's `comment(key, body)` method |
+| 1 | `plugins/factory/sfactory/tasks/port.py` | Modify | The `comment` and `client` capabilities, the port's `comment(key, body)` method, and the `Client` protocol a tracker with `client` implements |
 | 2 | `plugins/factory/sfactory/tasks/providers/memory.py` | Modify | `comment` on the in-memory tracker |
-| 3 | `plugins/factory/sfactory/tasks/providers/github.py` | Modify | `comment` through the issue's comments endpoint; `client` in `can` |
+| 3 | `plugins/factory/sfactory/tasks/providers/github.py` | Modify | `comment` through the issue's comments endpoint; `client` in `can`, and `client(argv, cwd, stdin)`: `gh` with the arguments as given, through `sfactory/gh.py` |
 | 4 | `plugins/factory/sfactory/tasks/providers/jira.py` | Modify | `comment` through the issue's comment endpoint |
 | 5 | `plugins/factory/sfactory/tasks/providers/commands.py` | Modify | A `comment` operation a project's commands may declare |
-| 6 | `plugins/factory/sfactory/tasks/steps.py` | Modify | `apply` runs `task.note`; the new `client` step runs `gh.run` and records it |
+| 6 | `plugins/factory/sfactory/tasks/steps.py` | Modify | `apply` runs `task.note`; the new `client` step runs `gh.run` through the tracker's `client` and records it |
 | 7 | `plugins/factory/sfactory/tasks/cli.py` | Modify | `factory task note`, `--body-file` and `--blocked-by` on `change`, `--blocked-by` on `new` |
 | 8 | `plugins/factory/sdlc/catalog.toml` | Modify | `task.note`, `gh.run`; the `blocked_by` input on `task.create` and `task.update` |
 | 9 | `plugins/factory/sdlc/blocks/task-apply.toml` | Modify | The block's `does` names the note |
 | 10 | `plugins/factory/sdlc/blocks/gh-run.toml` | Create | The script step that runs the tracker's own client |
 | 11 | `plugins/factory/sdlc/flows/gh-run.json` | Create | The flow bound to `gh.run`: one script step |
-| 12 | `plugins/factory/sfactory/tasks/around/__init__.py` | Create | The package of what each tracker kind's own client does, one module per kind |
-| 13 | `plugins/factory/sfactory/tasks/around/github.py` | Create | `gh`: the writes it makes to GitHub Issues (the table), where a call starts, whether it lands in the project's tracker, and `run` with the credential it acts as |
+| 12 | `plugins/factory/sfactory/tasks/around/__init__.py` | Create | The generic part: the row, what was found, a call, the kind's module, `route` and the hook's answer; one module per tracker kind beside it |
+| 13 | `plugins/factory/sfactory/tasks/around/github.py` | Create | `gh`: its shape, the route word and action, the writes it makes to GitHub Issues (the table), where a call starts, whether it lands in the project's tracker, and the step's check |
 | 14 | `plugins/factory/sfactory/tasks/__init__.py` | Modify | The layers list names `around/` |
-| 15 | `plugins/factory/sfactory/tasks/gh.py` | Create | `factory gh ARGS…`: the face that starts `gh.run`, waits for its run and prints what it left |
+| 15 | `plugins/factory/sfactory/tasks/gh.py` | Create | `factory gh ARGS…`: the face that starts `gh.run` through `engine.act`, waits for its run and prints what it left |
 | 16 | `plugins/factory/sfactory/cli.py` | Modify | `factory gh` reaches `tasks/gh.py` (its own parser: the arguments are `gh`'s) |
-| 17 | `engine/engine/cli.py` | Modify | `--wait` on `factory engine act` and `task act`: the run's end, and what it left |
-| 18 | `plugins/factory/sfactory/trackerwrites.py` | Create | The generic part: the row, what was found, the kind's module and `route`, the prefix of a command |
-| 19 | `plugins/factory/sfactory/trackerfacts.py` | Create | The project's tracker kind and options, read cheaply for the hook; owns the `.factory.toml`, `.factory` and `tasks.toml` names |
-| 20 | `plugins/factory/sfactory/agentresult.py` | Modify | `blank_heredocs` and `command_spans` (offsets); `simple_commands` is their texts |
-| 21 | `plugins/factory/sfactory/guard.py` | Modify | `LEAD` public; the tracker route in a session (never in a run); the PreToolUse answer that rewrites |
-| 22 | `plugins/factory/sfactory/config.py` | Modify | `CONFIG_NAME` and `[sdlc] dir`'s default taken from `trackerfacts` |
-| 23 | `plugins/factory/sfactory/tasks/settings.py` | Modify | `FILE` taken from `trackerfacts.TASKS_FILE` |
-| 24 | `plugins/factory/hooks/hooks.json` | Modify | The hook starts Python for a line shaped like a tracker write (`gh issue`, `gh api`, `gh label`, `gh -R`), in any session |
-| 25 | `docs/factory-sdlc.md` | Modify | The safety-model line: a session's `gh` tracker write runs as `factory gh`, a flow run; the run-only rules stay |
-| 26 | `tests/tracker_standins.py` | Modify | The stand-ins take a comment from the factory (GitHub, Jira, commands script) |
-| 27 | `tests/test_tracker_port.py` | Modify | The contract's `comment` test, run on every adapter |
-| 28 | `tests/test_backlog.py` | Modify | `steps.apply` for `task.note`, body and blocked-by, and their refusals; the CLI's arguments reaching the actions; the action list |
-| 29 | `tests/test_trackerwrites.py` | Create | The table against the catalog, the CLI's parser and the port's kinds; the rewrite byte for byte; what is routed and what passes |
-| 30 | `tests/test_ghrun.py` | Create | `gh.run` as a flow run: the step, its record, its refusals, the face and its wait |
-| 31 | `tests/test_sfactory.py` | Modify | The hook in a session and in a run, managed or not, its answer, what it imports on a passing command, its time |
-| 32 | `engine/tests/test_backlog_engine.py` | Modify | `task.note`, `blocked_by` and `gh.run` through the API's action table and the Desk's form; `task.note` hidden from a tracker without `comment`, `gh.run` from one without `client` |
+| 17 | `plugins/factory/sfactory/engine.py` | Modify | `act(project, action, inputs, wait)`: a face's one call to the engine's `task act … --json`, its answer captured from the child process and parsed (beside `do`) |
+| 18 | `plugins/factory/sfactory/gh.py` | Modify | `env()`: the environment every factory `gh` call runs in, and so whom it acts as; `call` takes it from there |
+| 19 | `engine/engine/cli.py` | Modify | `--wait` on `factory engine act` and `task act`: the run's end, and what it left |
+| 20 | `plugins/factory/sfactory/trackerfacts.py` | Create | The project's tracker kind and options, read cheaply for the hook; owns the `.factory.toml`, `.factory` and `tasks.toml` names |
+| 21 | `plugins/factory/sfactory/agentresult.py` | Modify | `LEAD` (where a shell command starts, moved from `guard`), `blank_heredocs` and `command_spans` (offsets); `simple_commands` is their texts |
+| 22 | `plugins/factory/sfactory/guard.py` | Modify | `LEAD` from `agentresult`; `TRACKER_SHAPE`; the tracker route in a session (never in a run) and its answer |
+| 23 | `plugins/factory/sfactory/runenv.py` | Modify | `Config` imported for type checking only (annotations are its one use), so the hook's import path (`guard` → `suite` → `runenv`) does not load `config` |
+| 24 | `plugins/factory/sfactory/config.py` | Modify | `CONFIG_NAME` and `[sdlc] dir`'s default taken from `trackerfacts` |
+| 25 | `plugins/factory/sfactory/tasks/settings.py` | Modify | `FILE` taken from `trackerfacts.TASKS_FILE` |
+| 26 | `plugins/factory/hooks/hooks.json` | Modify | The hook starts Python for a line shaped like a tracker write (`gh issue`, `gh api`, `gh label`, `gh -R`), in any session |
+| 27 | `docs/factory-sdlc.md` | Modify | The safety-model line: a session's `gh` tracker write runs as `factory gh`, a flow run; the run-only rules stay |
+| 28 | `tests/tracker_standins.py` | Modify | The stand-ins take a comment from the factory (GitHub, Jira, commands script) |
+| 29 | `tests/test_tracker_port.py` | Modify | The contract's `comment` test, run on every adapter; `client` in `can` exactly when the adapter is a `Client` |
+| 30 | `tests/test_backlog.py` | Modify | `steps.apply` for `task.note`, body and blocked-by, and their refusals; the CLI's arguments reaching the actions; the action list |
+| 31 | `tests/test_trackerwrites.py` | Create | The table against the catalog, the CLI's parser and the port's kinds; the rewrite byte for byte; what is routed and what passes |
+| 32 | `tests/test_ghrun.py` | Create | `gh.run`'s step, its record and its refusals; the face against a stand-in engine CLI process: its streams, its exit, its stdin and its errors; the one credential seam |
+| 33 | `tests/test_sfactory.py` | Modify | The hook in a session and in a run, managed or not, its answer, what it imports on a passing command, its time |
+| 34 | `engine/tests/test_backlog_engine.py` | Modify | `task.note`, `blocked_by` and `gh.run` through the API's action table and the Desk's form; a prefixed `gh issue close` as one `gh-run` run with its record; `task.note` hidden from a tracker without `comment`, `gh.run` from one without `client`; the wait |
 
-`tests/test_tasks.py` is not touched: it tests `sfactory.taskfiles`, not the tracker CLI. `docs/factory-toml.md` is not touched: the guard has no setting (decision "No setting").
+`plugins/factory/sfactory/trackerwrites.py`, a row of the earlier draft, is not created: the generic part lives in `tasks/around/__init__.py`, beside the kinds' modules that use it, so the tasks layer imports nothing of the hook (review finding). `tests/test_tasks.py` is not touched: it tests `sfactory.taskfiles`, not the tracker CLI. `docs/factory-toml.md` is not touched: the guard has no setting (decision "No setting").
 
 ## Technical Design
 
@@ -58,13 +60,13 @@ A session in a managed repo changed the tracker around the factory with `gh issu
 
 ### `factory gh`: a `gh` write as a flow run
 
-`gh.run` is a catalog action (`on = "project"`, `needs = "client"`, flow `gh-run`) with one script step. `needs = "client"` is a new capability of the tracker port, "run the tracker's own command-line client as a recorded run", that only the GitHub adapter has: the faces hide the action, and the service refuses it, for a project whose tracker is Jira, memory or a project's commands, with the port's words. Its inputs are the `argv` (a JSON list of text: the arguments of `gh`, as the shell gave them), the `cwd` the caller was in and the `stdin` it passed.
+`gh.run` is a catalog action (`on = "project"`, `needs = "client"`, flow `gh-run`) with one script step. `needs = "client"` is a new capability of the tracker port, "run the tracker's own command-line client as a recorded run", that only the GitHub adapter has: the faces hide the action, and the service refuses it, for a project whose tracker is Jira, memory or a project's commands, with the port's words. The adapter runs the client (`client(argv, cwd, stdin)`, the port's `Client` protocol), since the adapters are the only code that talks to a tracker; the GitHub adapter runs it through `sfactory/gh.py` `call`, the one way factory code runs `gh` (its environment, its liveness bound, the `[tracker] gh` binary). Its inputs are the `argv` (a JSON list of text: the arguments of `gh`, as the shell gave them), the `cwd` the caller was in and the `stdin` it passed.
 
 - **Exactly as given.** The step runs `gh` with `argv` as it is, in `cwd` (so `-F file`, `--body-file F` and a repo taken from the checkout mean what they meant), with the `stdin` the caller passed. No code builds, edits or parses a `gh` command to run it. Quoting and heredocs are the shell's work before `factory gh` starts: it receives the words, not the text.
 - **What it will run.** The step refuses what is not a write to the project's tracker, with the reason in words and no process started: a read (`gh issue list`), a command of another subject (`gh pr create`) or a write to another repo. Which `gh` commands write to the tracker is the table (below), the same one the hook finds writes by, so the hook and the step cannot disagree: the hook only routes what the step runs. It is the recorded escape hatch for any tracker write the typed actions do not cover (the table's rows with no action: reopen, lock, a milestone); the typed actions (`task new|change|drop|note`, `--body-file`, `--blocked-by`) stay the main path, and work on any tracker.
 - **The record.** The run is the record: who started it and when (the run's `who` and `started`), and the step's result holds the command as run, the folder, its output and its exit. A `gh` that exits non-zero fails the step with that output, so the run is stopped in the Desk with the cause and the caller sees a non-zero exit.
-- **The face.** `factory gh ARGS…` is the CLI's face of the action, through the same service as every action (`factory engine act`, which checks, previews and starts the flow). It sends `argv`, the current folder, and the standard input only when an argument is a bare `-` (`gh` reads its body from it then: `-F body=@-`, `--body-file -`, `--input -`); it waits for the run to end (`--wait`: Temporal's own result, no polling, no timer) and prints what the step left; its exit is 0 when the run succeeded and 1 when it did not. `factory gh --help` and `factory gh` with no arguments say what it is and exit 2.
-- **The credential is one function.** `around/github.py` `client_env(base)` is the environment `gh` runs in, and the only place that says whom it acts as. Today it is the machine's own login (the environment as it is). The separate task that gives the factory its own GitHub identity changes this function (it sets that identity's token) and nothing else: the action, the flow, the step, the hook and the table stay, and a plain `gh` write then fails at GitHub while `factory gh` succeeds.
+- **The face.** `factory gh ARGS…` is the CLI's face of the action, through the same service as every action (`factory engine act`, which checks, previews and starts the flow). It sends `argv`, the current folder, and the standard input only when an argument is one of `gh`'s own words for reading it: a word that is `-` or ends in `=-` or `@-` (`--body-file -`, `--input -`, `--body-file=-`, `-F body=@-`); a word test, not a flag parse. It calls the engine through `engine.act` (`task act … --wait --json`, its answer captured from the engine's child process, as `engine.do` captures), so it waits for the run to end (`--wait`: Temporal's own result, no polling, no timer) and prints what the step left: `gh`'s stdout on stdout, its stderr on stderr, and `gh`'s exit as its own. A refused action, an unreachable engine or a step that refused before `gh` ran says why on stderr and exits 1. `factory gh` with no arguments prints its usage on stderr and exits 2; `factory gh --help` prints it on stdout and exits 0.
+- **The credential has one owner.** `sfactory/gh.py` `env()` is the environment every factory `gh` call runs in, so it alone says whom `gh` acts as: the typed actions' writes (the GitHub adapter's transport) and `factory gh` (the adapter's `client`) both go through `gh.call`, which takes it. Today it is the person's own `gh auth` (the environment as it is, with `ENV`). The separate task that gives the factory its own GitHub identity changes `env()` (it sets that identity's token) and nothing else: the action, the flow, the step, the adapter, the hook and the table stay; a plain `gh` write then fails at GitHub while `factory gh` and the typed actions succeed.
 
 ### The hook routes a `gh` write in every session
 
@@ -85,15 +87,16 @@ hook (PreToolUse, Bash|Monitor)
 ```
 
 - **A prefix, nothing else.** The new command is the old one with the `gh` word of each routed call replaced by `factory gh` (a path to `gh` is replaced whole). No argument is read to be changed: not a flag, a quote, a heredoc body, a `-F` file name. The rest of `tool_input` (`description`, `timeout`) is kept as it was. A test holds that the command with each `factory gh` put back to `gh` is the original, byte for byte.
-- **Only a call that starts a command, outside quotes.** `gh` counts where a command starts, by the guard's `LEAD`: after `VAR=x`, `$(`, `(`, a backtick, the quote after `sh -c`, and after `;`, `&&`, `||`, `|` and a newline (each simple command, from `agentresult.command_spans`, whose offsets are the command's own, with heredoc bodies blanked and so never read). So `sh -c 'gh issue close 1'`, `x=$(gh issue close 1)` and `VAR=x gh …` are routed, and `git commit -m "… gh issue close 1"` and `echo "gh issue close 1"` pass. A call inside a quoted string that is not the `sh -c` quote (a multi-line `--body "…\ngh issue close 2"`, `echo "$(gh issue close 1)"`) is not routed: changing it would change an argument. It is left as `gh`, and the context says to run it as `factory gh …`. A test holds each.
+- **Only a call that starts a command, outside quotes.** `gh` counts where a command starts, by `agentresult.LEAD`: after `VAR=x`, `$(`, `(`, a backtick, the quote after `sh -c`, and after `;`, `&&`, `||`, `|` and a newline (each simple command, from `agentresult.command_spans`, whose offsets are the command's own, with heredoc bodies blanked and so never read). So `sh -c 'gh issue close 1'`, `x=$(gh issue close 1)` and `VAR=x gh …` are routed, and `git commit -m "… gh issue close 1"` and `echo "gh issue close 1"` pass. A call inside a quoted string that is not the `sh -c` quote (a multi-line `--body "…\ngh issue close 2"`, `echo "$(gh issue close 1)"`) is not routed: changing it would change an argument. It is left as `gh`, and the context says to run it as `factory gh …`. A test holds each.
 - **Reads pass untouched.** The table has writes only; `gh issue list|view|status`, `gh pr …` (its writes keep their rules in a run) and a `gh api` GET match no row and no output is made.
 - **The project's tracker, not every `gh` write.** The hook routes the tracker the project's `tasks.toml` names, and only that. A managed repo with no `tasks.toml`, or a Jira, memory or commands tracker, has its `gh` writes pass: they touch no tracker the factory keeps. For GitHub, a write lands in the project's tracker when the repo it targets is the tracker's repo: the target is the `-R/--repo` value, the `repos/<owner>/<name>/` of a `gh api` path, or an issue URL's repo, else the checkout's origin; the tracker's repo is `[tracker] repo`, else the checkout's origin (as the adapter takes it, through `identity.of`). When neither is named, both are the origin and no git call is made. A GraphQL mutation names nodes, not a repo, so it counts as the checkout's. `gh -R upstream/lib issue create` to report a bug upstream passes.
-- **One table per tracker kind** (`tasks/around/<kind>.py`, named as the port registers the kind): its rows (`WRITES`), the client (`CLIENT`), the calls in a simple command (`calls`), what one call writes (`found`), whether it lands in the project's tracker (`ours`), the step's check (`refuses`) and the run (`run`). A row is a write the client makes, the catalog action that is the same change when there is one, and the `factory` command that runs it, which the context offers as the typed way. `trackerwrites.py` is the generic part: the row, the find, loading the kind's module and `route`. A kind with no module has no writes the hook knows; Jira, memory and commands have none today (Open Questions). The hook imports no adapter: `providers/__init__` loads every adapter, and the hook must stay light.
+- **One table per tracker kind** (`tasks/around/<kind>.py`, named as the port registers the kind): the words that can start a write (`SHAPE`), the client's name (`CLIENT`), the face that runs a routed call and its action (`ROUTE = "factory gh"`, `ACTION = "gh.run"`), its rows (`WRITES`), the calls in a simple command (`calls`), what one call writes (`found`), whether it lands in the project's tracker (`ours`) and the step's check (`refuses`). Running the client is the adapter's (`client`), not the table's. A row is a write the client makes, the catalog action that is the same change when there is one, and the `factory` command that runs it, which the context offers as the typed way. `tasks/around/__init__.py` is the generic part, which names no tracker: the row, the find, a call, loading the kind's module, `route` and the answer, each reading the kind's words from its module. A kind with no module has no writes the hook knows; Jira, memory and commands have none today (Open Questions). The hook imports no adapter: `providers/__init__` loads every adapter, and the hook must stay light.
+- **Flags are read only to classify a call**, never to build or change one: the repo flag (`-R/--repo`, for `ours`), `gh api`'s method (`-X/--method`, and the body flags `gh` sends as POST, so a GET passes) and `gh issue close`'s `--reason` (so the context names `task.drop` only for a close as not planned; naming it for a finished task would mark done work dropped). The person's "no parser of `gh`'s flags" is kept where it matters: what runs is the arguments as given, and nothing reads a flag to change them (Decisions).
 - **GitHub's rows**: `gh issue create|edit|close|reopen|comment|delete|transfer|lock|unlock|pin|unpin`; `gh label create|edit|delete|clone`; `gh api` with a write method (`-X/--method` POST, PUT, PATCH, DELETE, or fields given with no method, which `gh` sends as POST) to issues, their comments, dependencies, sub-issues and labels, milestones and labels; the GraphQL issue, milestone and label mutations. `addComment` and the Labelable mutations are left out: they reach pull requests too, which are not the tracker's. `gh issue close` splits on its reason: `--reason "not planned"` is `task.drop`; a close as completed has no action (a task is done when the pull request that says `Closes #N` merges) and its context says so. The table reads a command to decide whether it is a tracker write; it never builds one.
-- **The answer** is the PreToolUse contract: `hookSpecificOutput` with `hookEventName: "PreToolUse"`, `permissionDecision: "allow"`, `updatedInput` (the whole tool input, command replaced) and `additionalContext`. Notes from the hooks reference: a deny or ask rule of the user's still applies over an allow; `updatedInput` on the Monitor tool needs the `Bash|Monitor` matcher, which the hook already has. The context reads: "factory: this ran as `factory gh issue close 1`, a flow run with its record (gh.run). The same change, typed: `factory task drop 1 --reason "…"` (task.drop)."
+- **The answer** is the PreToolUse contract: `hookSpecificOutput` with `hookEventName: "PreToolUse"`, `permissionDecision: "allow"`, `updatedInput` (the whole tool input, command replaced) and `additionalContext`. Notes from the hooks reference: a deny or ask rule of the user's still applies over an allow; `updatedInput` on the Monitor tool needs the `Bash|Monitor` matcher, which the hook already has. The context reads: "factory: this write (close an issue as not planned) ran as `factory gh …`, a flow run with its record (gh.run). The same change, typed, on any tracker: `factory task drop 1 --reason "…"` (task.drop)."
 - **Inside a run** nothing is routed or refused by this: the run-only rules stay as they are (the guard's `rules()`, which already refuse every `gh api` write, the lane's rules and the suite rule). A run's agent changes a task through `factory task …` and the flows' steps, as today.
 - **A step that cannot be routed or a failure never stops a session** (rule 5): any exception in the route is exit 0 and no output, the command runs as typed. In a run the guard stays fail-closed as it is.
-- **Speed**: the shell prefilter matches the shapes a tracker write has, not the bare letters `gh` (the event JSON's cwd, transcript path and description would match `github`, `through`, `length`). Python's first test is `TRACKER_SHAPE` on the command; only a match reads a file or imports `trackerfacts` and `trackerwrites`. `config` and `sdlc` are never imported on that path. A test measures the whole hook command on a command it passes against the 1 s of rule 5, and holds, by the modules imported, why it is fast.
+- **Speed**: the shell prefilter matches the shapes a tracker write has, not the bare letters `gh` (the event JSON's cwd, transcript path and description would match `github`, `through`, `length`). Python's first test is `TRACKER_SHAPE` on the command; only a match reads a file or imports `trackerfacts` and `tasks.around`. `config` and `sdlc` are never imported on that path: `runenv`, which `guard` reaches through `suite`, takes `Config` for its annotations only and imports it under `TYPE_CHECKING`. `TRACKER_SHAPE` and the shell prefilter are literal (the hook may not import the kinds' modules to build them); a test holds both to every kind module's `SHAPE`. A test measures the whole hook command on a command it passes against the 1 s of rule 5, and holds, by the modules imported, why it is fast.
 
 ### Decisions
 
@@ -104,8 +107,10 @@ hook (PreToolUse, Bash|Monitor)
 | `factory gh` | A catalog action `gh.run`, flow `gh-run` of one script step, needs the `client` capability that only GitHub has | Rule 9 and 12: every face gets it from the table; "GitHub only" is the port's capability, as `comment` is; no tracker-specific branch in the action |
 | How the step knows what it may run | The kind's table: `refuses(argv, …)` on the same rows the hook routes by | One owner (rule 4): the hook and the step cannot disagree; the escape hatch runs only tracker writes |
 | The wait | `--wait` on the engine's `act`: the workflow's own result | The run is in the engine; a session needs its output and exit; Temporal gives the end as an event, so no poll and no timer (rule 10) |
-| Stdin | Passed only when an argument is a bare `-` | A heredoc or pipe into `gh … -F -` must reach it; reading stdin when none is given would block; a bare `-` is `gh`'s own word for it, not a flag parse |
-| The credential | One function, `around/github.py` `client_env` | The later identity task changes only it |
+| Stdin | Passed only when a word is `-` or ends in `=-` or `@-` | These are `gh`'s own words for reading standard input (`--input -`, `--body-file=-`, `-F body=@-`), a fact of the command typed; a heredoc or pipe into them must reach `gh`, and reading stdin when the command asks for none could block on a stream nobody closes. A word test, not a flag parse |
+| The credential | One owner, `sfactory/gh.py` `env()`, which `gh.call` takes; the GitHub adapter runs both its typed writes and `client` through `call` | The later identity task changes only `env()`, and the typed actions and `factory gh` both follow; a second place (an `env` in the table's module) would leave the typed path on the person's login |
+| Who runs the client | The GitHub adapter (`client`, the port's `Client` protocol), not the table's module | The adapters are the only code that talks to a tracker (tasks/__init__.py's layers); the binary is the adapter's `[tracker] gh`, the liveness bound is `gh.call`'s |
+| Reading `gh`'s flags | Only to classify a call: its repo (`-R/--repo`, for `ours`), `gh api`'s method (and the body flags `gh` sends as POST) and a close's `--reason`; never to build or change one | The person's "no parser of `gh`'s flags" is about what runs, which stays the arguments as given. Classifying needs these three: a read or another repo must pass, and the context may name `task.drop` only for a close as not planned |
 | No setting | The `[guard] tracker_writes` block, warn, off of the earlier draft is dropped | Rule 10: it chose between refusing and allowing around the factory; the rework has no refusal, and a `warn` or `off` would only bring back the unrecorded write this task ends. No real case needs a second behaviour: a project that does not want the routing has no tracker in `tasks.toml`. With no setting there is none to show in the faces (rule 12) |
 | Where a session's writes are routed | The existing PreToolUse hook and `sfactory.guard`, widened from runs to every session of a managed repo | The mechanism exists, is tested and is the one a session meets; no second hook |
 | Which writes count | Only those that land in the tracker the project's `tasks.toml` names | The route serves the factory's system of record, not every repo `gh` can reach |
@@ -324,13 +329,43 @@ checkout = false
 ```
 
 ```python
-# plugins/factory/sfactory/tasks/port.py — CAPABILITIES gains `client` after `comment` (the full dict is above)
+# plugins/factory/sfactory/tasks/port.py — CAPABILITIES gains `client` after `comment` (the full dict is above); the
+# Client protocol beside Tracker (a tracker with `client` in `can` is one; the contract test holds the two together)
     "client": "run the tracker's own command-line client as a recorded run",
+
+
+@runtime_checkable
+class Client(Protocol):
+    """A tracker that runs its own command-line client for the factory, as `gh.run` asks."""
+
+    def client(self, argv: Sequence[str], cwd: Path, stdin: str) -> subprocess.CompletedProcess[str]:
+        """The client with `argv` exactly as given, in `cwd`, with `stdin` ("" for none), captured. Raises
+        TrackerError when it cannot start or goes unanswered."""
+        ...
 ```
 
 ```python
-# plugins/factory/sfactory/tasks/providers/github.py — `can` gains "client" as well as "comment"
+# plugins/factory/sfactory/tasks/providers/github.py — `can` gains "client" as well as "comment"; a method after comment()
     can = frozenset({"create", "update", "comment", "client", "parent", "blocked_by", "changes", "closes_on_merge", "setup"})
+
+    def client(self, argv: Sequence[str], cwd: Path, stdin: str) -> subprocess.CompletedProcess[str]:
+        """`gh` with the arguments as given, through gh.call: the one environment (whom it acts as), the liveness bound
+        and the `[tracker] gh` binary every factory gh call has."""
+        try:
+            return gh_mod.call(cwd, *argv, gh=str(self.settings.tracker.get("gh", "gh")), stdin=stdin or None)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            raise TrackerError(f"gh could not run: {e}") from None
+```
+
+```python
+# plugins/factory/sfactory/gh.py — env(), the one owner of whom gh acts as; call() takes it
+def env() -> dict[str, str]:
+    """The environment every factory `gh` call runs in, and so whom it acts as: today the person's own `gh auth` (the
+    environment as it is, with ENV). The factory's own GitHub identity is a separate task: it changes this function
+    and nothing else, and the typed actions and `factory gh` follow it, as both run gh through `call`."""
+    return dict(os.environ, **ENV)
+
+# in call(): `env=env()` in place of `env=dict(os.environ, **ENV)`
 ```
 
 ```python
@@ -338,30 +373,35 @@ checkout = false
 # the module docstring's step list names `client`
 import shlex
 
-from .. import trackerwrites
+from .around import kind_module
+from .port import Client
 
 
 def client(env: Mapping[str, str], cwd: Path) -> str:
-    """`gh.run`: the run's arguments (FACTORY_DATA_ARGV, a JSON list) run with the tracker kind's own client, as given,
-    in the caller's folder (FACTORY_DATA_CWD) with what it passed to stdin (FACTORY_DATA_STDIN). The result file is the
+    """`gh.run`: the run's arguments (FACTORY_DATA_ARGV, a JSON list) run with the tracker's own client, as given, in
+    the caller's folder (FACTORY_DATA_CWD) with what it passed to stdin (FACTORY_DATA_STDIN). The result file is the
     record: a JSON object {command, cwd, exit, stdout, stderr}. A non-zero exit fails the step with the same words."""
-    _, _, settings, _ = context(env, cwd)
+    _, _, settings, tracker = context(env, cwd)
     given = data(env)
-    module = trackerwrites.kind_module(settings.tracker_kind)
-    if module is None:
+    require(tracker, "client")
+    module = kind_module(settings.tracker_kind)
+    if module is None or not isinstance(tracker, Client):
         raise StepError(f"{settings.tracker_kind} has no client the factory runs")
     try:
         argv = json.loads(given.get("argv", ""))
     except ValueError:
         argv = None
     if not (isinstance(argv, list) and argv and all(isinstance(w, str) for w in argv)):
-        raise StepError("gh.run needs its arguments: a JSON list of text (FACTORY_DATA_ARGV)")
+        raise StepError(f"{module.ACTION} needs its arguments: a JSON list of text (FACTORY_DATA_ARGV)")
     where = given.get("cwd") or str(cwd)
     if not Path(where).is_dir():
         raise StepError(f"the folder {where} is not on this machine")
     if why := module.refuses(argv, settings.tracker, where):
         raise StepError(why)
-    done = module.run(argv, where, given.get("stdin", ""), env)
+    try:
+        done = tracker.client(argv, Path(where), given.get("stdin", ""))
+    except TrackerError as e:
+        raise StepError(str(e)) from None
     record = {"command": f"{module.CLIENT} {shlex.join(argv)}", "cwd": where, "exit": done.returncode,
               "stdout": done.stdout, "stderr": done.stderr}
     said = json.dumps(record, indent=2)
@@ -378,43 +418,43 @@ The tracker's projection follows through the engine's feed, as for a change made
 """`factory gh ARGS…`: a `gh` write to the project's GitHub tracker as a flow run (the catalog's gh.run).
 
 The hook in every session routes such a write here; typed by hand it is the same. The arguments are `gh`'s own and
-reach it as given: this parses none. It sends them, the folder it is in and, when an argument is a bare `-` (gh reads
-its body from stdin then), what it was given on stdin, waits for the run to end and prints what `gh` printed, on the
-streams it printed them, and exits with its exit. A refusal (a read, another subject, another repo, a tracker that is
-not GitHub) says why and exits 1. Reference: docs/factory-sdlc.md.
+reach it as given: this parses none. It sends them, the folder it is in and, when a word is one of gh's own words for
+reading standard input (`-`, or a word ending in `=-` or `@-`), what it was given on stdin; it waits for the run to end
+through engine.act and prints what `gh` printed, on the streams it printed them, and exits with its exit. A refusal (a
+read, another subject, another repo, a tracker that is not GitHub) or an engine that cannot be reached says why and
+exits 1. Reference: docs/factory-sdlc.md.
 """
 
 from __future__ import annotations
 
-import contextlib
-import io
 import json
+import re
 import sys
 from pathlib import Path
 
 from ..config import Config
 
 USAGE = "usage: factory gh ARGS…  (a gh write to the project's GitHub tracker, run as a recorded flow run)"
+READS_STDIN = re.compile(r"(?:^|[=@])-$")  # gh's words for stdin: `--input -`, `--body-file=-`, `-F body=@-`
 
 
 def main(argv: list[str], cfg: Config) -> int:
     from .. import engine
 
-    if not argv or argv[0] in ("-h", "--help"):
-        print(USAGE, file=sys.stderr if not argv else sys.stdout)
-        return 2 if not argv else 0
+    if not argv:
+        print(USAGE, file=sys.stderr)
+        return 2
+    if argv[0] in ("-h", "--help"):
+        print(USAGE)
+        return 0
     given = {"argv": json.dumps(argv), "cwd": str(Path.cwd())}
-    if "-" in argv:
+    if any(READS_STDIN.search(w) for w in argv):
         given["stdin"] = sys.stdin.read()
-    said = io.StringIO()
-    with contextlib.redirect_stdout(said):
-        code = engine.main(["task", "act", "--project", cfg.project, "--action", "gh.run", "--wait", "--json",
-                            *[w for k, v in given.items() if v for w in ("--input", f"{k}={v}")]])
     try:
-        got = json.loads(said.getvalue())
-    except ValueError:
-        print(said.getvalue(), end="")
-        return code or 1
+        got = engine.act(cfg.project, "gh.run", given, wait=True)
+    except SystemExit as e:  # no engine installed, or no answer from it: engine.act says which
+        print(f"factory gh: {e}", file=sys.stderr)
+        return 1
     step = next((o for o in reversed(got.get("outputs") or []) if o["step"] == "run"), None)
     if step is None:
         print(f"factory gh: {got.get('error') or 'the run left nothing'}", file=sys.stderr)
@@ -427,6 +467,28 @@ def main(argv: list[str], cfg: Config) -> int:
     sys.stdout.write(record["stdout"])
     sys.stderr.write(record["stderr"])
     return int(record["exit"])
+```
+
+```python
+# plugins/factory/sfactory/engine.py — beside do(): a face's one call that starts an action's flow
+def act(project: str, action: str, inputs: dict[str, str], wait: bool = False) -> dict:
+    """A catalog action's flow started on the project through the engine's `task act … --json` (the service checks,
+    previews and starts it); with `wait`, the run's end and what its steps left: {"ok", "run", "outputs"}, or the
+    refusal. The answer is captured from the engine's child process, as `do` captures it."""
+    build = current_build()
+    if build is None:
+        raise SystemExit("factory engine: not installed; run `factory engine install --repo PATH`")
+    proc = engine_cli(BUILDS / build / ".venv" / "bin" / "python", "task", "act", "--project", project,
+                      "--action", action, "--json", *(["--wait"] if wait else []),
+                      *(w for k, v in inputs.items() if v for w in ("--input", f"{k}={v}")), capture=True)
+    try:
+        answer = json.loads(proc.stdout)
+    except json.JSONDecodeError:
+        answer = None
+    if not isinstance(answer, dict):
+        said = (proc.stderr or proc.stdout or "").strip().splitlines()
+        raise SystemExit(f"factory engine: {action}: {said[-1] if said else 'no answer'}")
+    return answer
 ```
 
 ```python
@@ -464,7 +526,11 @@ async def _wait(client: Client, done: Any, as_json: bool) -> int:
 The build checks `handle.result()` and `done.run` against the engine's `flow_acts` and `api.perform`'s result as they are, and keeps the shape: the wait is the workflow's own result, never a loop.
 
 ```python
-# plugins/factory/sfactory/agentresult.py — beside `simple_commands`, which becomes the texts of `command_spans`
+# plugins/factory/sfactory/agentresult.py — `LEAD` moves here from guard (its `_LEAD`), which imports it for LANDING;
+# beside `simple_commands`, which becomes the texts of `command_spans`
+# Where a shell command starts: the line's start, `$(`, `(`, a backtick or the quote after `sh -c`, then any `VAR=x`
+# assignments and a path. Owned here, beside the simple commands, so the hook and the kinds' tables share it.
+LEAD = r"(?:^|\$\(|[(`]|\s-c\s+['\"])\s*(?:\w+=\S*\s+)*(?:\S*/)?"
 _RUN = re.compile(r"(?:(?!&&|\|\|)[^;|\r\n])+")
 
 
@@ -565,16 +631,28 @@ CONFIG_NAME = trackerfacts.CONFIG_NAME
 `tasks/settings.py`: `FILE = trackerfacts.TASKS_FILE` (imported from `..trackerfacts`).
 
 ```python
-# plugins/factory/sfactory/trackerwrites.py
-"""The writes a session can make to the project's tracker with the tracker's own client, and how the hook routes them:
-a write the table knows has its client's word replaced by `factory gh` (the catalog's gh.run), so it is a flow run with
-a record. Nothing else of the command changes.
+# plugins/factory/sfactory/runenv.py — Config is used in annotations alone (the module has `from __future__ import
+# annotations`), so the hook's path guard → suite → runenv no longer loads config and all it imports
+from typing import TYPE_CHECKING, Any
 
-Which writes a client makes is the tracker kind's fact: one module per kind in tasks/around/, named as the port registers
-the kind (`github` → tasks/around/github.py), with its client's name (`CLIENT`), its rows (`WRITES`), the calls in a
-simple command (`calls`), what one call writes (`found`), whether that lands in the project's tracker (`ours`), the
-step's check (`refuses`) and the run (`run`). A kind with no module has none the hook knows. tests/test_trackerwrites.py
-holds each module to a registered kind, each row's action to the catalog and each row's command to the CLI's parser.
+if TYPE_CHECKING:
+    from .config import Config
+```
+
+```python
+# plugins/factory/sfactory/tasks/around/__init__.py
+"""The writes a session can make to the project's tracker with the tracker's own client, and how the hook routes them:
+a write a kind's table knows has its client's word replaced by the kind's route (GitHub: `factory gh`, the catalog's
+gh.run), so it is a flow run with a record. Nothing else of the command changes. This part names no tracker.
+
+Which writes a client makes is the tracker kind's fact: one module per kind beside this one, named as the port
+registers the kind (`github` → around/github.py), with the words a write starts with (`SHAPE`), its client's name
+(`CLIENT`), the face and action that run a routed call (`ROUTE`, `ACTION`), its rows (`WRITES`), the calls in a simple
+command (`calls`), what one call writes (`found`), whether that lands in the project's tracker (`ours`) and the step's
+check (`refuses`). Running the client is the adapter's (port.Client). A kind with no module has none the hook knows.
+Imported by the hook (after its cheap match) and by the `gh.run` step: no adapter, no config, standard library only.
+tests/test_trackerwrites.py holds each module to a registered kind, each row's action to the catalog and each row's
+command to the CLI's parser.
 """
 
 from __future__ import annotations
@@ -588,7 +666,8 @@ from dataclasses import dataclass
 from types import ModuleType
 from typing import Any
 
-ROUTE = "factory gh"
+from ...agentresult import blank_heredocs, command_spans
+
 _QUOTED_LEAD = re.compile(r"\s-c\s+['\"]\s*$")  # the quote after `sh -c`: what the quote holds is a command
 
 
@@ -620,6 +699,9 @@ class Routed:
     command: str  # the command to run: the original with each routed client word replaced
     found: tuple[Found, ...]  # each write routed
     left: tuple[Found, ...] = ()  # writes seen where a word may not be changed (inside a quoted string)
+    client: str = ""  # the kind's CLIENT
+    route: str = ""  # the kind's ROUTE
+    action: str = ""  # the kind's ACTION
 
     @property
     def changed(self) -> bool:
@@ -631,16 +713,18 @@ class Routed:
             row = hit.write
             typed = (f" The same change, typed, on any tracker: `{row.command.replace('{key}', hit.key)}` ({row.action})."
                      if row.action else " No typed action does this yet.")
-            said.append(f"factory: this write ({row.what}) ran as `{ROUTE} …`, a flow run with its record (gh.run).{typed}")
+            note = f" ({row.note.replace('{key}', hit.key)})" if row.note else ""
+            said.append(f"factory: this write ({row.what}) ran as `{self.route} …`, a flow run with its record "
+                        f"({self.action}).{typed}{note}")
         for hit in dict.fromkeys(self.left):
             said.append(f"factory: a write ({hit.write.what}) sits inside a quoted string and was left as typed: run it "
-                        f"as `{ROUTE} …` to have it recorded.")
+                        f"as `{self.route} …` to have it recorded.")
         return " ".join(said)
 
 
 def kind_module(kind: str) -> ModuleType | None:
     """The module of the tracker kind's writes; None when the kind has none the hook knows."""
-    name = f"{__package__}.tasks.around.{kind}"
+    name = f"{__name__}.{kind}"
     return importlib.import_module(name) if kind.isidentifier() and importlib.util.find_spec(name) else None
 
 
@@ -656,9 +740,7 @@ def _outside_quotes(before: str) -> bool:
 
 
 def route(command: str, kind: str, tracker: Mapping[str, Any], cwd: str) -> Routed | None:
-    """The command with each tracker write of the kind's client routed through `factory gh`; None when it has none."""
-    from .agentresult import blank_heredocs, command_spans
-
+    """The command with each tracker write of the kind's client routed through the kind's route; None when it has none."""
     module = kind_module(kind)
     if module is None:
         return None
@@ -679,8 +761,8 @@ def route(command: str, kind: str, tracker: Mapping[str, Any], cwd: str) -> Rout
         return None
     out = command
     for at, size in reversed(sites):
-        out = out[:at] + ROUTE + out[at + size:]
-    return Routed(out, tuple(found), tuple(left))
+        out = out[:at] + module.ROUTE + out[at + size:]
+    return Routed(out, tuple(found), tuple(left), module.CLIENT, module.ROUTE, module.ACTION)
 
 
 def answer(routed: Routed, tool_input: Mapping[str, Any]) -> dict[str, Any]:
@@ -688,43 +770,42 @@ def answer(routed: Routed, tool_input: Mapping[str, Any]) -> dict[str, Any]:
     out: dict[str, Any] = {"hookEventName": "PreToolUse", "additionalContext": routed.context()}
     if routed.changed:
         out |= {"permissionDecision": "allow",
-                "permissionDecisionReason": "the factory runs a gh write to the project's tracker as a flow run",
+                "permissionDecisionReason": f"the factory runs a {routed.client} write to the project's tracker as a "
+                                            f"flow run ({routed.action})",
                 "updatedInput": {**tool_input, "command": routed.command}}
     return {"hookSpecificOutput": out}
 ```
 
 ```python
-# plugins/factory/sfactory/tasks/around/__init__.py
-"""What each tracker kind's own client does around the factory, one module per kind, named as the port registers the
-kind (sfactory/trackerwrites.py says what a module holds). Imported by the hook and by the `gh.run` step alone: no
-adapter here."""
-```
-
-```python
 # plugins/factory/sfactory/tasks/around/github.py
-"""`gh` and the writes it makes to GitHub Issues, the tracker tasks/providers/github.py keeps (sfactory/trackerwrites.py).
+"""`gh` and the writes it makes to GitHub Issues, the tracker tasks/providers/github.py keeps (tasks/around/__init__.py
+says what a kind's module holds).
 
 Each row: the write, the catalog action that is the same change, the factory command that runs it, and the `gh`
 subcommands, `gh api` paths and GraphQL mutations that make it. Reads (`gh issue list|view|status`, `gh pr …`, a GET)
 are in no row; nor are `gh pr comment`, GraphQL `addComment` and the Labelable mutations, which reach pull requests.
-The table decides whether a call is a tracker write (to route it, or to let `gh.run` run it); it never builds a command.
-`client_env` is the one place that says whom `gh` acts as.
+The table decides whether a call is a tracker write (to route it, or to let `gh.run` run it); it reads a flag only to
+classify a call (its repo, its method, a close's reason) and never builds or changes one. Running `gh` is the adapter's
+(providers/github.py `client`, through sfactory/gh.py, which alone says whom gh acts as).
 """
 
 from __future__ import annotations
 
 import re
 import shlex
-import subprocess
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from ...guard import LEAD
-from ...trackerwrites import Call, Found, Write
+from ...agentresult import LEAD
+from . import Call, Found, Write
 
 CLIENT = "gh"
+SHAPE = re.compile(r"\bgh\s+(?:issue|api|label|-R|--repo)\b")  # what a write starts with; guard.TRACKER_SHAPE and
+# hooks.json's prefilter are literal copies, which tests/test_trackerwrites.py holds to it
+ROUTE = "factory gh"  # the face that runs a routed call (tasks/gh.py)
+ACTION = "gh.run"  # the catalog action it starts
 BODY_FLAGS = {"-f", "-F", "--field", "--raw-field", "--input"}  # given with no method, `gh api` sends POST
 WRITE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 REPO = r"repos/[^/]+/[^/]+/"
@@ -760,29 +841,17 @@ WRITES: tuple[GhWrite, ...] = (
     GhWrite("edit or delete a comment", "", "factory task note {key} --body-file F", note="a new note",
             api=REPO + r"issues/comments/\d+", methods=frozenset({"PATCH", "DELETE"}),
             graphql=("updateIssueComment", "deleteIssueComment")),
-    GhWrite("make an issue part of another", "", "factory task new --parent {key}", note="for a new task",
+    GhWrite("make an issue part of another", "", 'factory task new --title "…" --parent {key}', note="for a new task",
             api=REPO + r"issues/\d+/sub_issues?", graphql=("addSubIssue", "removeSubIssue")),
     GhWrite("change milestones or labels", "", "factory task setup", note="makes the labels and milestones the mapping needs",
             gh=("label create", "label edit", "label delete", "label clone"), api=REPO + r"(milestones|labels)(/.*)?",
             graphql=("createMilestone", "updateMilestone", "deleteMilestone", "createLabel", "updateLabel", "deleteLabel")),
 )
 
-_CALL = re.compile(LEAD + r"gh\s")  # gh where a command starts (guard.LEAD), so a commit message naming one passes
+_CALL = re.compile(LEAD + r"gh\s")  # gh where a command starts (agentresult.LEAD), so a commit message naming one passes
 _WORD = re.compile(r"[^\s'\"`(]*gh$")  # the client's word as the shell reads it: `gh`, or a path to it
 _ISSUE = re.compile(r"^(?:#?(\d+)|https://github\.com/([^/\s]+/[^/\s]+)/issues/(\d+))/?$")
 _TARGET = re.compile(r"^repos/([^/]+/[^/]+)/")
-
-
-def client_env(base: Mapping[str, str]) -> dict[str, str]:
-    """The environment `gh` runs in, and so whom it acts as. Today the machine's own login: the environment as it is.
-    The factory's own GitHub identity is a separate task and changes this function and nothing else."""
-    return dict(base)
-
-
-def run(argv: Sequence[str], cwd: str, stdin: str, base: Mapping[str, str]) -> subprocess.CompletedProcess[str]:
-    """`gh` with the arguments as given, in the folder the caller was in, with what it passed on standard input."""
-    return subprocess.run([CLIENT, *argv], cwd=cwd, env=client_env(base), capture_output=True, text=True,
-                          **({"input": stdin} if stdin else {"stdin": subprocess.DEVNULL}))
 
 
 def _flag(words: Sequence[str], *names: str) -> str:
@@ -909,23 +978,27 @@ def refuses(argv: Sequence[str], tracker: Mapping[str, Any], cwd: str) -> str:
 ```
 
 ```python
-# plugins/factory/sfactory/guard.py — `_LEAD` becomes `LEAD`, and its uses (LANDING) follow; the shape, the route and main().
-# The module docstring says: in every session of a managed repo a `gh` write to the project's tracker is routed through
-# `factory gh` (a flow run); the rules for an agent in a run stay as they are.
-TRACKER_SHAPE = re.compile(r"\bgh\s+(?:issue|api|label|-R|--repo)\b")  # held to the kinds' modules by a test
+# plugins/factory/sfactory/guard.py — `_LEAD` moves to agentresult as `LEAD` (LANDING imports it); the shape, the route
+# and main(). The module docstring says: in every session of a managed repo a `gh` write to the project's tracker is
+# routed through `factory gh` (a flow run); the rules for an agent in a run stay as they are.
+from .agentresult import LEAD
+
+# The kinds' SHAPEs, literal: the hook may not import the kinds' modules before its cheap match. A test holds it to them.
+TRACKER_SHAPE = re.compile(r"\bgh\s+(?:issue|api|label|-R|--repo)\b")
 
 
-def tracker_route(command: str, cwd: str | None):  # -> trackerwrites.Routed | None
-    """The command with a write to the project's tracker routed through `factory gh`, or None. A repo with no
+def tracker_route(command: str, cwd: str | None):  # -> tasks.around.Routed | None
+    """The command with a write to the project's tracker routed through its kind's route, or None. A repo with no
     `.factory.toml`, or a project with no tracker kept through the factory, is not the hook's."""
     if not TRACKER_SHAPE.search(command):
         return None  # the cheap match first: no file read, no parsing
-    from . import trackerfacts, trackerwrites
+    from . import trackerfacts
+    from .tasks import around
 
     managed = trackerfacts.load(cwd)
     if managed is None or not managed.tracker_kind:
         return None
-    return trackerwrites.route(command, managed.tracker_kind, managed.tracker, str(cwd or managed.root))
+    return around.route(command, managed.tracker_kind, managed.tracker, str(cwd or managed.root))
 
 
 def main() -> int:
@@ -953,9 +1026,9 @@ def main() -> int:
         print(f"factory guard: blocked `{command[:120]}` — {why}", file=sys.stderr)
         return 2
     if routed is not None:
-        from . import trackerwrites
+        from .tasks import around
 
-        print(json.dumps(trackerwrites.answer(routed, tool_input)))
+        print(json.dumps(around.answer(routed, tool_input)))
     return 0
 ```
 
@@ -966,93 +1039,98 @@ def main() -> int:
 
 ## Principles
 
-- principles.reuse: The catalog's actions and flows (`gh.run` is one more, bound to a one-step flow like `task-apply`), `steps.py`'s `context`, `data` and `_result`, the tracker port and its capabilities (`client` beside `comment`), the engine's `act` and its workflow result for the wait, the PreToolUse hook and `sfactory.guard` with its `LEAD`, `agentresult`'s simple commands (now with offsets), `identity.of` for the checkout's origin; the earlier refusal, the `[guard]` setting and its settings module are dropped, not rebuilt. New are `task.note`, `comment`, `client`, `gh.run`, the kinds' tables and `route`, because none of those had a place.
+- principles.reuse: The catalog's actions and flows (`gh.run` is one more, bound to a one-step flow like `task-apply`), `steps.py`'s `context`, `data` and `_result`, the tracker port and its capabilities (`client` beside `comment`), `sfactory/gh.py` `call` for running `gh` (its environment, its liveness bound, hints dropped), the engine's `act` and its workflow result for the wait, `engine.engine_cli`'s capture as `engine.do` uses it, the PreToolUse hook and `sfactory.guard` with its `LEAD`, `agentresult`'s simple commands (now with offsets), `identity.of` for the checkout's origin; the earlier refusal, the `[guard]` setting and its settings module are dropped, not rebuilt. New are `task.note`, `comment`, `client`, `gh.run`, the kinds' tables and `route`, because none of those had a place.
 - principles.a-flow: Each of the three typed actions and `gh.run` is a catalog action run by a flow; the hook exists so a session's tracker write becomes one of those runs, with who, when, command, output and exit as the record.
-- principles.generic: The actions are written against the port, so GitHub, Jira, memory and commands trackers take `comment`, and only a tracker with a `client` offers `gh.run`. The route is too: it serves the tracker the project's `tasks.toml` names, by that kind's own module; a repo without `.factory.toml`, a project without `tasks.toml`, a Jira tracker and a write to another repo are untouched; no project is named.
+- principles.generic: The actions are written against the port, so GitHub, Jira, memory and commands trackers take `comment`, and only a tracker with a `client` offers `gh.run`. The route is too: its generic part (`tasks/around/__init__.py`) names no tracker and reads the client, route and action from the kind's module; it serves the tracker the project's `tasks.toml` names, by that kind's own module; a repo without `.factory.toml`, a project without `tasks.toml`, a Jira tracker and a write to another repo are untouched; no project is named.
 - principles.root-cause: The class is "a session changes the factory's tracker around the factory". The missing actions remove the reason; the route removes the means for every write the tracker's client can make to it, not the nine seen, and turns it into a run instead of a refusal; the credential task then closes the door at GitHub.
 - principles.simple: One capability each for comment and client, one action each, one table per tracker kind, one prefix; no setting, no MCP server, no `gh` rewriter beyond the one word, no CLAUDE.md line.
-- principles.prior-art: Claude Code's PreToolUse contract (`updatedInput` with `permissionDecision: "allow"`, `additionalContext`) is the mechanism; Kubernetes admission's mutating webhooks, which change a request rather than reject it, are the pattern, with the typed command as the validating step a session can move to. A PATH shim and a read-only token were weighed and left out (decisions table).
-- principles.scales: A new `gh` write is one row; a new tracker kind is one module (its table, `refuses`, `run`) held by the same tests and one capability; a new adapter is held by the contract test.
+- principles.prior-art: Claude Code's PreToolUse contract (`updatedInput` with `permissionDecision: "allow"`, `additionalContext`) is the mechanism. Kubernetes admission's mutating webhooks, which change a request rather than reject it, are the pattern for the route: taken, the change of the request in flight and the note of what was changed; left, a webhook's power to edit any field (here one word only). sudo's command log is the pattern for the escape hatch: taken, the command run exactly as given and recorded with who, when, the command and its exit; left, its policy file (the kind's table decides what may run). A PATH shim and a read-only token were weighed and left out (decisions table).
+- principles.scales: A new `gh` write is one row; a new tracker kind is one module in `tasks/around/` (its `SHAPE`, `ROUTE`, `ACTION`, table and `refuses`), its adapter's `client`, and its shape added to `guard.TRACKER_SHAPE` and the `hooks.json` prefilter, which a test holds to every module's `SHAPE`; a new adapter is held by the contract test.
 - principles.a-setting: None, and why: the earlier `[guard] tracker_writes` chose between refusing and allowing around the factory; with no refusal, a second behaviour would only restore the unrecorded write this task ends (decisions table, "No setting"). How many `factory gh` run at once follows the flow's own `parallel` and the engine's settings; no new number.
-- principles.one-owner: Each kind's module owns its writes, its commands and its credential (`client_env`); the CLI's parser owns the flags, which a test parses each row's command with; the catalog owns the actions; `trackerfacts` owns `.factory.toml`, `.factory` and `tasks.toml`, which `config` and `tasks/settings` import; `guard.LEAD` owns where a command starts; `agentresult.command_spans` owns the simple commands and their offsets; the table is the one list the hook and the step both read.
+- principles.one-owner: Each kind's module owns its writes, its shape and its commands; `sfactory/gh.py` `env()` owns whom `gh` acts as, for the typed actions and `factory gh` alike; the adapter owns running the client; the CLI's parser owns the flags, which a test parses each row's command with; the catalog owns the actions; `trackerfacts` owns `.factory.toml`, `.factory` and `tasks.toml`, which `config` and `tasks/settings` import; `agentresult.LEAD` owns where a command starts; `agentresult.command_spans` owns the simple commands and their offsets; the table is the one list the hook and the step both read.
 - principles.one-pattern: No page of its own: `gh.run` and the typed actions use the Desk's existing generic action forms and the run page.
 - principles.decision-first: The context leads with what ran as what (`factory gh …`, a flow run) and then the typed way, in two sentences.
-- principles.no-magic-values: The route decides from the command, `.factory.toml`, `tasks.toml` and the table; the wait is the workflow's result, not a timer; the stdin is read when a bare `-` is an argument, not on a guess; the one-second bound is rule 5's, the project's own contract, not a chosen number.
+- principles.no-magic-values: The route decides from the command, `.factory.toml`, `tasks.toml` and the table; the wait is the workflow's result, not a timer; the stdin is read when a word of the command is one of `gh`'s own words for it (`-`, `=-`, `@-`), a fact of the command, not a guess; the one-second bound is rule 5's, the project's own contract, not a chosen number.
 - principles.code-over-agent: No agent step; the actions, the route, the tables and the steps are code.
 
 ## Constraints & Verification
 
-- New files: `trackerwrites.py`, `trackerfacts.py`, `tasks/around/` and `tasks/gh.py` in `plugins/factory/sfactory/`; standard library only; the hook's path (`guard.py`, `trackerfacts.py`, `trackerwrites.py`, `agentresult.py`, `tasks/around/<kind>.py`) imports none of `config`, `sdlc` or a tracker adapter (it must start fast); `trackerfacts` and `trackerwrites` are imported only after `TRACKER_SHAPE` matches; `tasks/around/<kind>.py` only for the project's tracker kind.
-- The kinds' modules are the only lists of tracker writes: `guard.py` has no pattern for one but `TRACKER_SHAPE`, which a test holds to the modules' subcommands, as it holds the hook's prefilter.
+- New files: `trackerfacts.py`, `tasks/around/` and `tasks/gh.py` in `plugins/factory/sfactory/`; standard library only; the hook's path (`guard.py` and, through `suite`, `runenv.py`; `trackerfacts.py`, `agentresult.py`, `tasks/around/__init__.py`, `tasks/around/<kind>.py`) imports none of `config`, `sdlc` or a tracker adapter (it must start fast); `trackerfacts` and `tasks.around` are imported only after `TRACKER_SHAPE` matches; `tasks/around/<kind>.py` only for the project's tracker kind; `tasks/around/` imports nothing of `guard`.
+- The kinds' modules are the only lists of tracker writes: `guard.py` has no pattern for one but `TRACKER_SHAPE`, a literal copy of the modules' `SHAPE`s which a test holds to them, as it holds the hook's prefilter. The generic part names no tracker: the client, route and action are the kind's.
 - The rewrite changes the routed call's word and nothing else: the command with each `factory gh` put back to the original word is the original, byte for byte (heredocs, quotes, `-F`, `--body-file`, a path to `gh`); the rest of `tool_input` is kept; a call inside a quoted string (other than `sh -c`'s) is never changed, and the context says so.
 - A row's `command` always parses with `cli.parser()`; a row with no action says so and still names the nearest command.
 - `factory gh` runs `gh` with the arguments as given and parses none; it refuses, with the reason and no process started: no arguments (exit 2, usage), a read, a command of another subject, a write to another repo, a project whose tracker is not GitHub (the port's `client` words), a project with no tracker.
 - Errors: no `.factory.toml` → pass; no `tasks.toml`, or a tracker kind with no module → pass; a write to another repo → pass; an unreadable `tasks.toml` → no tracker, and `factory task check` names it; an unparseable quote → whitespace words; an exception in the route (a git call that fails in `ours`, say) → exit 0 and no output, the command runs as typed; in a run the guard stays as it is: fail-closed, no route, every existing rule.
-- A `gh` that exits non-zero fails the run with its words, and `factory gh` prints its output on its own streams and exits with its code; an unreachable engine or a refused action says why and exits 1.
+- A `gh` that exits non-zero fails the run with its words, and `factory gh` prints its output on its own streams and exits with its code; an unreachable engine, a refused action or a step that refused before `gh` ran says why on stderr and exits 1; no arguments prints the usage on stderr and exits 2, `--help` on stdout and exits 0. `factory gh` reads the engine's answer through `engine.act`, captured from the child process, never from its own stdout.
+- Whom `gh` acts as is `sfactory/gh.py` `env()` alone: no other code sets `gh`'s environment, and the GitHub adapter's transport and `client` both run `gh` through `gh.call`.
 - `task.note` with an empty body is refused (`StepError`, and the catalog's `required`). A tracker without `comment` is refused with `port.require`'s words.
-- Do not parse `gh`'s flags to build or change a command; do not route `gh pr …`, `gh pr comment`, a GraphQL `addComment` or the Labelable mutations; do not add a setting; do not touch the run-only rules or the lane's `LANDING`.
+- Do not parse `gh`'s flags to build or change a command (they are read only to classify a call: its repo, its method, a close's reason); do not route `gh pr …`, `gh pr comment`, a GraphQL `addComment` or the Labelable mutations; do not add a setting; do not touch the run-only rules or the lane's `LANDING`.
 - A `gh api` POST to `issues/N/comments` or a write to `issues/N/labels` is routed even when N is a pull request of the tracker's repo (to those endpoints a pull request is an issue); `gh pr comment` and `gh pr edit --add-label` are the way for one.
-- No sleeps in tests. The speed test runs the real hook command (`hooks.json`'s) on commands it passes and asserts rule 5's bound; the modules it imports are checked beside it.
+- No sleeps in tests, and no test runs the real `gh`: every test that reaches a `gh` call uses a stub `gh` (the `[tracker] gh` setting, or a stub first on PATH). The speed test runs the real hook command (`hooks.json`'s) on commands it passes and asserts rule 5's bound; the modules it imports are checked beside it.
 
 ## Testing Approach
 
 | # | Test | File | Kind or tier | Description |
 |---|------|------|--------------|-------------|
-| 1 | `comment` on every adapter | `tests/test_tracker_port.py` | tools (contract) | A note reads back last with its text, author and time; an empty note and a missing task are refused; an adapter without `comment` in `can` skips |
+| 1 | `comment` on every adapter | `tests/test_tracker_port.py` | tools (contract) | A note reads back last with its text, author and time; an empty note and a missing task are refused; an adapter without `comment` in `can` skips; an adapter has `client` in `can` exactly when it is a `port.Client` |
 | 2 | Stand-ins take a comment | `tests/tracker_standins.py` | fixture | GitHub's comments endpoint, Jira's comment endpoint, the commands script's `comment` operation |
 | 3 | Apply a note, a body, blocked-by | `tests/test_backlog.py` | tools | `steps.apply` adds the note once when run twice; changes the body; sets and clears `blocked_by` on create and update; the action list holds `task.note` and `gh.run`. Refused, each with its words and the tracker unchanged: a note with no run task, an empty body, a tracker without `comment` |
 | 4 | CLI to actions | `tests/test_backlog.py` | tools | `note`, `change --body-file --blocked-by` and `new --blocked-by` call `_act` with those inputs; a `--body-file` that does not exist exits non-zero naming the file and starts no run |
-| 5 | The faces | `engine/tests/test_backlog_engine.py` | tools | Through the API's action table, `task.note`, `task.update` with `blocked_by` and `gh.run` run their flows on the memory and GitHub stand-ins; the Desk's confirm form shows `Blocked by`; `task.note` is not offered, with its reason, for a tracker without `comment`, nor `gh.run` for one without `client` |
-| 6 | The table against the catalog, the CLI and the port | `tests/test_trackerwrites.py` | tools | Every module in `tasks/around/` names a kind `port.kinds()` registers and has `CLIENT`, `WRITES`, `calls`, `found`, `ours`, `refuses` and `run`; each row's command, `{key}` filled, parses with the real `cli.parser()` and its verb runs the row's action; each row with an action names a catalog action; `TRACKER_SHAPE` and the hook's prefilter match each module's subcommands; `trackerfacts.load`'s tracker agrees with `tasks/settings.parse` on the same file; `config.CONFIG_NAME`, `config.Sdlc.dir` and `tasks/settings.FILE` are `trackerfacts`'s; `agentresult.simple_commands` gives what it gave |
-| 7 | The rewrite, byte for byte | `tests/test_trackerwrites.py` | tools | For each of: `gh issue close 1 --reason "not planned"`, a quoted `--title 'it'"'"'s "x"'`, a `--body-file F`, a `-F body=@F`, `gh issue comment 1 --body-file - <<'EOF' … EOF` whose body names `gh issue close 2`, `a && gh … | tee x`, `VAR=x gh …`, `sh -c 'gh …'`, `x=$(gh …)`, `/usr/bin/gh …`: the routed command with each `factory gh` put back to the word it replaced equals the original; the heredoc body is untouched; and `shlex.split` of the routed command equals the original's words with `factory` inserted |
-| 8 | What is routed, what passes | `tests/test_trackerwrites.py` | tools | Routed: close not planned, close completed (context names no action and `factory task show 1`), `gh api -X POST repos/o/r/issues/1/comments`, `api` with `-f` and no method, `gh issue edit --title "fix 3" 7`, `issues/1/labels`, blocked-by and sub-issue paths, mutations (`closeIssue` with and without `stateReason: NOT_PLANNED`), `-R` naming the tracker's repo. Untouched, no output: `gh issue list|view`, `gh pr view 1`, `gh api` GET, `gh pr comment`, `addComment`, `addLabelsToLabelable`, `git commit -m "… gh issue close 1"`, `echo "gh issue close 1"`, `gh -R other/repo issue close 1`, a close in a Jira-tracked project and one with no `tasks.toml`. Left as typed with the context: a call inside a multi-line `--body "…"` and in `echo "$(gh issue close 1)"`; an unbalanced quote |
-| 9 | The answer | `tests/test_trackerwrites.py` | tools | `answer` carries `hookEventName`, `permissionDecision: "allow"`, `updatedInput` with the new command and every other `tool_input` key as it was, and a context naming `factory gh` and the typed command; with nothing changed, context only |
+| 5 | The faces | `engine/tests/test_backlog_engine.py` | tools | Through the API's action table, `task.note` and `task.update` with `blocked_by` run `task-apply` on the memory stand-in and read back with the note last and the blocked-by keys; `gh.run` runs `gh-run` on a GitHub-kind stand-in project (`[tracker] kind = "github"`, its `gh` setting a stub `gh` in the test's `bin` folder that records its argv, cwd and stdin), and the stub's record is what was sent; the Desk's confirm form shows `Blocked by`; `task.note` is not offered, with its reason, for a tracker without `comment`, nor `gh.run` (the `client` refusal) on the commands or memory project, where it is not run |
+| 6 | The table against the catalog, the CLI and the port | `tests/test_trackerwrites.py` | tools | Every module in `tasks/around/` names a kind `port.kinds()` registers, has `SHAPE`, `CLIENT`, `ROUTE`, `ACTION`, `WRITES`, `calls`, `found`, `ours` and `refuses`, and its `ACTION` is a catalog action that needs `client`; each row's command, `{key}` filled, parses with the real `cli.parser()` and its verb runs the row's action; each row with an action names a catalog action; `guard.TRACKER_SHAPE` and the hook's prefilter match each module's `SHAPE` on its rows' subcommands; `tasks/around/__init__.py` holds no kind's word (`gh`, `factory gh`, `gh.run`); `trackerfacts.load`'s tracker agrees with `tasks/settings.parse` on the same file; `config.CONFIG_NAME`, `config.Sdlc.dir` and `tasks/settings.FILE` are `trackerfacts`'s; `agentresult.simple_commands` gives what it gave and `guard.LANDING` still matches what it matched |
+| 7 | The rewrite, byte for byte | `tests/test_trackerwrites.py` | tools | For each of: `gh issue close 1 --reason "not planned"`, a quoted `--title 'it'"'"'s "x"'`, a `--body-file F`, a `-F body=@F`, `gh issue comment 1 --body-file - <<'EOF' … EOF` whose body names `gh issue close 2`, `gh api repos/o/r/issues/1/comments -F body=@- <<'EOF' … EOF`, `a && gh … \| tee x`, `VAR=x gh …`, `sh -c 'gh …'`, `x=$(gh …)`, `/usr/bin/gh …`: the routed command with each `factory gh` put back to the word it replaced equals the original, byte for byte; the heredoc body is untouched. For the calls spelled `gh` that start a word outside quotes (`gh issue close …`, `a && gh …`, `VAR=x gh …`, the two heredoc cases), also `shlex.split` of the routed command equals the original's words with `factory` inserted |
+| 8 | What is routed, what passes | `tests/test_trackerwrites.py` | tools | Routed: close not planned (context names `factory task drop 1 --reason`), close completed (context names no action, `factory task show 1` and the merge), a close with no number (context names `KEY`), `gh api -X POST repos/o/r/issues/1/comments`, `api` with `-f` and no method, `gh issue edit --title "fix 3" 7` (context names `factory task change 7`), `issues/1/labels`, blocked-by and sub-issue paths, mutations (`closeIssue` with and without `stateReason: NOT_PLANNED`), `-R` naming the tracker's repo. Untouched, no output: `gh issue list\|view`, `gh pr view 1`, `gh api` GET, `gh pr comment`, `addComment`, `addLabelsToLabelable`, `git commit -m "… gh issue close 1"`, `echo "gh issue close 1"`, `gh -R other/repo issue close 1`, a close in a Jira-tracked project and one with no `tasks.toml`. Left as typed with the context: a call inside a multi-line `--body "…"` and in `echo "$(gh issue close 1)"`; an unbalanced quote |
+| 9 | The answer | `tests/test_trackerwrites.py` | tools | `answer` carries `hookEventName`, `permissionDecision: "allow"`, `updatedInput` with the new command and every other `tool_input` key as it was, and a context naming the kind's route and action and the typed command; with nothing changed, context only |
 | 10 | The hook in a session | `tests/test_sfactory.py` | tools | A managed GitHub-tracked repo answers a write with the rewrite, exit 0; reads and other commands print nothing; an unmanaged repo, a folder below a stray parent `.factory.toml` and a Jira-tracked repo print nothing; a broken event exits 0 with no output; a `tracker_route` that raises exits 0 with no output; the Monitor tool is routed as Bash |
 | 11 | The hook in a run | `tests/test_sfactory.py` | tools | With `FACTORY_RUN` set: `gh issue close 1` is not rewritten; `gh api -X POST …` is still refused (exit 2); a push to the default branch is still refused; a `check` that raises exits 2 |
-| 12 | Speed | `tests/test_sfactory.py` | tools | The whole hook command from `hooks.json`, run by `sh` on `gh issue list` and on a line with no tracker-write shape, takes under 1 s (rule 5: the hook's own contract); `python3 -X importtime -m sfactory.guard` on `gh issue list` in a managed repo imports neither `sfactory.config` nor `sdlc`, and on a line with no shape neither `trackerfacts` nor `trackerwrites` |
+| 12 | Speed | `tests/test_sfactory.py` | tools | The whole hook command from `hooks.json`, run by `sh` on `gh issue list` and on a line with no tracker-write shape, takes under 1 s (rule 5: the hook's own contract); `python3 -X importtime -m sfactory.guard` on `gh issue list` in a managed repo imports neither `sfactory.config`, `sfactory.sdlc` nor `sfactory.tasks.providers`, and on a line with no shape neither `trackerfacts` nor `sfactory.tasks.around` |
 | 13 | The prefilter | `tests/test_sfactory.py` | tools | The extended `test_the_hook_starts_no_python_until_a_chat_drives_a_step`: no shape, no run → no Python, including an event whose cwd holds `github` and whose description says `through`; `gh issue close 1` in the line → Python, stdin passed on |
-| 14 | `gh.run` as a run | `tests/test_ghrun.py` | tools | On a GitHub stand-in tracker with a stub `gh` first on PATH: `steps.client` with `argv`, `cwd` and `stdin` runs the stub with exactly those arguments in that folder and stdin, and its result file holds command, cwd, exit, stdout and stderr; one run is one record; a non-zero exit fails the step with the words; a `-F` file and a heredoc body reach the stub as given |
-| 15 | `factory gh` refuses | `tests/test_ghrun.py` | tools | `steps.client` refuses with the reason and starts no process: `gh issue list`, `gh pr create`, `gh -R other/repo issue close 1`, a project whose tracker is memory or Jira (`client` missing), no arguments, a non-list `argv`, a folder that is not there |
-| 16 | A prefixed `gh issue close` is one run | `tests/test_ghrun.py` | tools | Through the real hook then the real `factory gh` face with the engine's `act` and `--wait` stood in by the in-process service (the engine tests' fixture): the hook's rewritten `gh issue close 1 --reason "not planned"` starts exactly one `gh-run` run of `gh.run`, with its who and its record (command, exit, output); the face prints the stub's stdout on stdout, its stderr on stderr and exits with its code |
-| 17 | The credential is one function | `tests/test_ghrun.py` | tools | A patched `client_env` that adds a token is what the stub `gh` sees; nothing else changes (the later identity task's seam) |
-| 18 | The engine's wait | `engine/tests/test_backlog_engine.py` | tools | `act --wait --json` returns after the run ends with `ok` and the steps' outputs; a failed run gives `ok` false and the step's note; no timer is read |
-| 19 | The ports | `engine/tests/test_backlog_engine.py` | tools | `gh.run` is listed by the action table with its inputs and its `client` need, and `engine/tests/test_every_face.py` passes |
+| 14 | `gh.run`'s step | `tests/test_ghrun.py` | tools | On a GitHub stand-in tracker whose `[tracker] gh` is a stub `gh`: `steps.client` with `argv`, `cwd` and `stdin` runs the stub through the adapter's `client` with exactly those arguments in that folder and stdin, and its result file holds command, cwd, exit, stdout and stderr; one run is one record; a non-zero exit fails the step with the words; a `-F` file and a heredoc body reach the stub as given; a stub that cannot start fails the step with the adapter's words |
+| 15 | `gh.run` refuses | `tests/test_ghrun.py` | tools | `steps.client` refuses with the reason and starts no process: `gh issue list`, `gh pr create`, `gh -R other/repo issue close 1`, a project whose tracker is memory or Jira (`client` missing, `port.require`'s words), a project with no tracker, no arguments, a non-list `argv`, a folder that is not there |
+| 16 | The face | `tests/test_ghrun.py` | tools | `factory gh` against a stand-in engine CLI that is a real child process (a stub build `python` under a temporary `FACTORY_ENGINE_STATE`, printing a `--wait --json` answer and recording its arguments): it prints the record's stdout on stdout and its stderr on stderr and exits with its `exit`; the hook's rewrite of `gh issue close 1 --reason "not planned"`, run by `sh`, reaches it with that argv; `--body-file - <<'EOF'`, `-F body=@- <<'EOF'` and `--input -` each send the heredoc's bytes as `stdin`, and a command with none of those words reads no stdin; no arguments → usage on stderr, exit 2; `--help` → usage on stdout, exit 0; an answer with `error` and no outputs → the words, exit 1; a step that refused before `gh` ran → its note, exit 1; no engine installed → exit 1 with why |
+| 17 | The credential has one owner | `tests/test_ghrun.py` | tools | A patched `sfactory.gh.env` that adds a token is what the stub `gh` sees, both from the adapter's `client` (`gh.run`) and from a typed write (`task.note` through the adapter's transport); nothing else sets `gh`'s environment (the later identity task's seam) |
+| 18 | A prefixed `gh issue close` is one run | `engine/tests/test_backlog_engine.py` | tools | On the GitHub-kind stand-in project of row 5, `gh.run` started with the argv the hook's rewrite of `gh issue close 1 --reason "not planned"` gives runs as exactly one `gh-run` run, with its `who` and its record (command, cwd, exit, stdout, stderr), and the stub `gh` saw those arguments |
+| 19 | The engine's wait | `engine/tests/test_backlog_engine.py` | tools | `act --wait --json` returns after the run ends with `ok` and the steps' outputs; a failed run gives `ok` false and the step's note; no timer is read |
+| 20 | The ports | `engine/tests/test_backlog_engine.py` | tools | `gh.run` is listed by the action table with its inputs and its `client` need, and `engine/tests/test_every_face.py` passes |
 
-Existing fixtures: `Repo` (a temp repo with `.factory.toml`; the hook tests add `.factory/tasks.toml` with `[tracker] kind`), `FakeGitHub`, `FakeJira`, `COMMANDS_SCRIPT`, the contract's `Contract` classes, `isolation`, the engine tests' in-process service.
+Existing fixtures: `Repo` (a temp repo with `.factory.toml`; the hook tests add `.factory/tasks.toml` with `[tracker] kind`), `FakeGitHub`, `FakeJira`, `COMMANDS_SCRIPT`, the contract's `Contract` classes, `isolation`, the engine tests' in-process service (engine tests only: `tests/` runs with the standard library alone, so `tests/test_ghrun.py` stands the engine in at its process boundary).
 
 ## Implementation Checklist
 
-1. Add the `comment` and `client` capabilities and `comment` to `plugins/factory/sfactory/tasks/port.py`.
-2. Implement `comment` in `plugins/factory/sfactory/tasks/providers/memory.py`.
-3. Implement `comment` and the `client` capability in `plugins/factory/sfactory/tasks/providers/github.py`.
-4. Implement `comment` in `plugins/factory/sfactory/tasks/providers/jira.py`.
-5. Add the `comment` operation to `plugins/factory/sfactory/tasks/providers/commands.py`.
-6. Add the comment endpoints to `tests/tracker_standins.py` and the `comment` test to the contract in `tests/test_tracker_port.py`.
-7. Add the `task.note` branch and the `client` step to `plugins/factory/sfactory/tasks/steps.py`.
-8. Add `task.note`, `gh.run` and the `blocked_by` inputs to `plugins/factory/sdlc/catalog.toml`, update `plugins/factory/sdlc/blocks/task-apply.toml`, and create `plugins/factory/sdlc/blocks/gh-run.toml` and `plugins/factory/sdlc/flows/gh-run.json`.
-9. Add `note`, `--body-file` and `--blocked-by` to `plugins/factory/sfactory/tasks/cli.py`.
-10. Create `plugins/factory/sfactory/trackerfacts.py`; take `CONFIG_NAME` and `[sdlc] dir`'s default from it in `plugins/factory/sfactory/config.py` and `FILE` in `plugins/factory/sfactory/tasks/settings.py`.
-11. Add `blank_heredocs` and `command_spans` to `plugins/factory/sfactory/agentresult.py`, `simple_commands` their texts.
-12. Create `plugins/factory/sfactory/trackerwrites.py`, `plugins/factory/sfactory/tasks/around/__init__.py` and `plugins/factory/sfactory/tasks/around/github.py`, and name `around/` in `plugins/factory/sfactory/tasks/__init__.py`.
-13. Make `LEAD` public and add `TRACKER_SHAPE`, `tracker_route` and the new `main` to `plugins/factory/sfactory/guard.py`.
-14. Create `plugins/factory/sfactory/tasks/gh.py` and route `factory gh` to it in `plugins/factory/sfactory/cli.py`.
-15. Add `--wait` to `engine/engine/cli.py`.
-16. Change the hook command in `plugins/factory/hooks/hooks.json`.
-17. Document the route and `factory gh` in `docs/factory-sdlc.md`.
-18. Write `tests/test_trackerwrites.py` and `tests/test_ghrun.py`; the hook, run, speed and prefilter tests in `tests/test_sfactory.py`; the apply and CLI tests in `tests/test_backlog.py`; the faces and wait tests in `engine/tests/test_backlog_engine.py`.
-19. Run `python3 -m unittest tests.test_trackerwrites tests.test_ghrun tests.test_tracker_port tests.test_backlog tests.test_sfactory`, `PYTHONPATH=plugins/factory python3 -m sfactory sdlc check` and `(cd engine && python -m unittest tests.test_backlog_engine tests.test_every_face)`, and fix what they report.
+1. Add the `comment` and `client` capabilities, `comment` and the `Client` protocol to `plugins/factory/sfactory/tasks/port.py`.
+2. Add `env()` to `plugins/factory/sfactory/gh.py` and make `call` take it.
+3. Implement `comment` in `plugins/factory/sfactory/tasks/providers/memory.py`.
+4. Implement `comment`, the `client` capability and `client` (through `gh.call`) in `plugins/factory/sfactory/tasks/providers/github.py`.
+5. Implement `comment` in `plugins/factory/sfactory/tasks/providers/jira.py`.
+6. Add the `comment` operation to `plugins/factory/sfactory/tasks/providers/commands.py`.
+7. Add the comment endpoints to `tests/tracker_standins.py`, and the `comment` and `client` tests to the contract in `tests/test_tracker_port.py`.
+8. Make `runenv`'s `Config` import a type-checking one in `plugins/factory/sfactory/runenv.py`.
+9. Create `plugins/factory/sfactory/trackerfacts.py`; take `CONFIG_NAME` and `[sdlc] dir`'s default from it in `plugins/factory/sfactory/config.py` and `FILE` in `plugins/factory/sfactory/tasks/settings.py`.
+10. Move `LEAD` to `plugins/factory/sfactory/agentresult.py` and add `blank_heredocs` and `command_spans` there, `simple_commands` their texts.
+11. Create `plugins/factory/sfactory/tasks/around/__init__.py` and `plugins/factory/sfactory/tasks/around/github.py`, and name `around/` in `plugins/factory/sfactory/tasks/__init__.py`.
+12. Add the `task.note` branch and the `client` step to `plugins/factory/sfactory/tasks/steps.py`.
+13. Add `task.note`, `gh.run` and the `blocked_by` inputs to `plugins/factory/sdlc/catalog.toml`, update `plugins/factory/sdlc/blocks/task-apply.toml`, and create `plugins/factory/sdlc/blocks/gh-run.toml` and `plugins/factory/sdlc/flows/gh-run.json`.
+14. Add `note`, `--body-file` and `--blocked-by` to `plugins/factory/sfactory/tasks/cli.py`.
+15. Import `LEAD` from `agentresult` and add `TRACKER_SHAPE`, `tracker_route` and the new `main` to `plugins/factory/sfactory/guard.py`.
+16. Add `--wait` to `engine/engine/cli.py`.
+17. Add `act` to `plugins/factory/sfactory/engine.py`.
+18. Create `plugins/factory/sfactory/tasks/gh.py` and route `factory gh` to it in `plugins/factory/sfactory/cli.py`.
+19. Change the hook command in `plugins/factory/hooks/hooks.json`.
+20. Document the route and `factory gh` in `docs/factory-sdlc.md`.
+21. Write `tests/test_trackerwrites.py` and `tests/test_ghrun.py`; the hook, run, speed and prefilter tests in `tests/test_sfactory.py`; the apply and CLI tests in `tests/test_backlog.py`; the faces, one-run and wait tests in `engine/tests/test_backlog_engine.py`.
+22. Run `python3 -m unittest tests.test_trackerwrites tests.test_ghrun tests.test_tracker_port tests.test_backlog tests.test_sfactory`, `PYTHONPATH=plugins/factory python3 -m sfactory sdlc check` and `(cd engine && python -m unittest tests.test_backlog_engine tests.test_every_face)`, and fix what they report.
 
 ## Acceptance Criteria
 
 - [ ] `factory task change KEY --body-file F`, `factory task note KEY --body-file F` and `factory task new|change --blocked-by A,B` each reach their action with those inputs (`tests/test_backlog.py`), and through the API's action table `task.note` and `task.update` with `blocked_by` run `task-apply` and change the tracker (`engine/tests/test_backlog_engine.py`).
 - [ ] `catalog.toml` has `task.note` (needs `comment`), `gh.run` (needs `client`) and `blocked_by` inputs on `task.create` and `task.update`; the Desk's form shows `Blocked by`; a tracker without `comment` is not offered `task.note`, one without `client` not `gh.run`, each told why; `engine/tests/test_every_face.py` passes.
 - [ ] The GitHub, Jira, memory and commands trackers pass the contract's `comment` test (`tests/test_tracker_port.py`).
-- [ ] In an ordinary session of a GitHub-tracked repo with `.factory.toml`, the hook answers `gh issue close 1 --reason "not planned"` with the same command whose `gh` is `factory gh`, `permissionDecision: "allow"` and a context naming `factory task drop 1 --reason`; the routed command runs as exactly one `gh-run` run with its record (`tests/test_trackerwrites.py`, `tests/test_ghrun.py`, `tests/test_sfactory.py`).
+- [ ] In an ordinary session of a GitHub-tracked repo with `.factory.toml`, the hook answers `gh issue close 1 --reason "not planned"` with the same command whose `gh` is `factory gh`, `permissionDecision: "allow"` and a context naming `factory task drop 1 --reason`; the routed command reaches `factory gh` with the same arguments (`tests/test_trackerwrites.py`, `tests/test_ghrun.py`, `tests/test_sfactory.py`) and runs as exactly one `gh-run` run with its who and its record (`engine/tests/test_backlog_engine.py`).
 - [ ] The rewrite keeps every argument byte for byte: quoting, heredoc bodies, `-F` and `--body-file` arguments, a path to `gh`, `sh -c` and `$(…)`; a call inside another quoted string is left as typed (`tests/test_trackerwrites.py`).
 - [ ] `gh issue list`, `gh pr view 1`, `gh api` GETs, `gh -R other/repo issue close 1`, a commit message that names `gh issue close 1`, and any `gh` write in a project tracked in Jira or with no `tasks.toml` pass with no output from the hook; in a repo with no `.factory.toml` every `gh` command passes.
-- [ ] `factory gh` runs the arguments as given, in the caller's folder, with its stdin when an argument is `-`; prints `gh`'s stdout and stderr on those streams and exits with its code; refuses a read, a command of another subject, a write to another repo and a non-GitHub tracker, with the reason and no process (`tests/test_ghrun.py`).
-- [ ] The credential `gh` acts as is `around/github.py` `client_env` and nowhere else (`tests/test_ghrun.py`).
-- [ ] The hook's whole command takes under 1 s on a command it passes, starts no Python for a line with no tracker-write shape, and imports neither `config` nor `sdlc` (`tests/test_sfactory.py`).
+- [ ] `factory gh` runs the arguments as given, in the caller's folder, with its stdin when a word is `-` or ends in `=-` or `@-` (a heredoc into `--body-file -` or `-F body=@-` reaches `gh`); reads the engine's answer captured from its process; prints `gh`'s stdout and stderr on those streams and exits with its code; no arguments exits 2, `--help` 0; refuses a read, a command of another subject, a write to another repo and a non-GitHub tracker, with the reason and no process (`tests/test_ghrun.py`).
+- [ ] Whom `gh` acts as is `sfactory/gh.py` `env()` and nowhere else: a change there is what both `factory gh` and a typed write see (`tests/test_ghrun.py`).
+- [ ] The hook's whole command takes under 1 s on a command it passes, starts no Python for a line with no tracker-write shape, and imports none of `config`, `sdlc` or a tracker adapter (`tests/test_sfactory.py`).
 - [ ] The hook's own failure never stops a session (exit 0, no output); in a run the guard routes nothing and every run-only rule stays (`tests/test_sfactory.py`).
 - [ ] No `[guard]` setting exists: `config.declared()` lists none and `docs/factory-toml.md` is unchanged.
 
@@ -1067,3 +1145,5 @@ Existing fixtures: `Repo` (a temp repo with `.factory.toml`; the hook tests add 
 - [ ] `--wait` is added to the engine's `act` (the engine CLI), not to the API's table: a client of the API reads the run. Recommended: keep, because the wait is how a terminal presents a result, not a capability of its own (rule 12), and the run page and `get` show the same record.
 - [ ] The step's result is a JSON text in `summary`, which the run page shows as text. Recommended: keep, because the face needs stdout, stderr and the exit exactly, and the record is the same object a person reads.
 - [ ] Inside a run, a `gh issue` write is neither routed nor refused by this task (the run's `gh api` rule still refuses API writes). Recommended: keep, as the ask says the run-only rules stay.
+- [ ] `factory gh` sends stdin when a word is one of `gh`'s own words for it (`-`, `=-`, `@-`), not on a probe of whether fd 0 is a pipe or a file. Recommended: keep the word test, because a probe cannot tell a pipe the caller filled from one the Bash tool leaves open, which would block the read; the words are a fact of the command typed, and the face test covers each form.
+- [ ] `TRACKER_SHAPE` and the `hooks.json` prefilter are literal copies of the kinds' `SHAPE`s, held to them by a test, so a new tracker kind also edits those two lines. Recommended: keep, because the hook may not import the kinds' modules before its cheap match (rule 5); the test fails until both lines cover a new kind.
