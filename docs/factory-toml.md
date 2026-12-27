@@ -13,7 +13,10 @@ default_branch = "main"
 
 [verify]
 commands = ["make ci"]        # proves the code still works: the full test suite flow and the doctor run it. State it: a flow whose block
-                              # needs it (the doctor's gate, the test-suite flow) refuses to start here until the file says so
+                              # needs it (the doctor's gate, the test-suite flow) refuses to start here until the file says so.
+                              # A build step runs these, and no tier, after its agent and before the PR (`factory verify
+                              # --no-tiers`): state here what is worth that wait after every build, and put the rest
+                              # in a tier, which CI runs
 
 # The tests that go with each path: a tier runs when a change touches a path it declares, not for every change. `when` globs
 # match the whole repo-relative path of what the run changed against the default branch (`common/**`, `**/*.sql`); a path
@@ -36,11 +39,6 @@ name = "temporal"
 when = ["common/**", "workflows/**", "tests/temporal/**"]
 commands = ["make test-temporal"]
 # result = "aggregate-result.json"   # its typed result, written in $FACTORY_OUT
-# How to run some of its tests, for the build's proof before its PR (`factory verify --affected`): a command where
-# {modules} stands for the test modules (its `test*.py` under `top`, named from there; {files}: their paths from `top`)
-# that import what the change touched, are touched themselves, or name a file it touched. A tier without it is left to CI.
-# top = "tests"
-# affected = "cd tests && python -m unittest {modules}"   # or "cd tests && python -m pytest {files}"
 
 [tasks]
 system = "factory"            # the factory's task system (docs/tasks.md); "commands" = the two commands below
