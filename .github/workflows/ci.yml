@@ -28,6 +28,14 @@ jobs:
       - run: PYTHONPATH=plugins/factory python3 -m skillcheck . --strict --format github
       - run: PYTHONPATH=plugins/factory python3 -m sfactory ci check
       - run: PYTHONPATH=plugins/factory python3 -m sfactory os check
+      # The factory's settings and flows live on the config branch once this repo has moved (#690): fetched beside
+      # the code, so the check reads the pair as every project's runs do. Absent (not moved): the code alone.
+      - name: Fetch the config branch when it exists
+        run: |
+          if git ls-remote --exit-code origin refs/heads/factory/config >/dev/null; then
+            git fetch --no-tags --depth=1 origin +refs/heads/factory/config:refs/remotes/origin/factory/config
+          fi
+      - run: PYTHONPATH=plugins/factory python3 -m sfactory sdlc check
   runtime:
     name: Runtime (Temporal core)
     needs: runner

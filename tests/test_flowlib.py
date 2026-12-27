@@ -20,8 +20,8 @@ import isolation  # noqa: F401,E402 — the user's state is never touched (tests
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # test_flow's fixtures
 
-from sfactory import (board, cli, config, engine, flow, flowlib, flowsteps, org, runlog, sdlc,  # noqa: E402
-                      settingskinds, tomledit)
+from sfactory import (board, cli, config, configbranch, confighome, engine, flow, flowlib, flowsteps,  # noqa: E402
+                      org, runlog, sdlc, settingskinds, tomledit)
 from sfactory.ci import write as ci_write  # noqa: E402
 from sfactory.ci.settings import CiSettingsError  # noqa: E402
 from test_flow import SHOP, git, make_project  # noqa: E402
@@ -417,6 +417,68 @@ class StepTests(Base):
             toml.write_text("repos = [")
             with self.assertRaisesRegex(LookupError, SHOP):
                 engine.checkout_of(SHOP, elsewhere)
+
+
+class LiveStepTests(StepTests):
+    """Once the project has moved, every flow edit is one checked commit on the config branch, through the one
+    flow-apply step; a setting the code needs still opens a PR; in a session the engine's own build is asked."""
+
+    def moved(self) -> Path:
+        repo = make_project(self.base)
+        files = {f".factory/processes/feature.json": git("show", "origin/main:.factory/processes/feature.json",
+                                                          cwd=repo) + "\n",
+                 ".factory/settings.toml": ""}
+        configbranch.ensure(repo, files, key="move", who="t", why="", settings=(), title="move", body="",
+                            forge=lambda root, branch: None)
+        return repo
+
+    def on_branch(self, repo: Path, rel: str) -> bool:
+        return subprocess.run(["git", "cat-file", "-e", f"origin/{confighome.BRANCH}:{rel}"], cwd=repo).returncode == 0
+
+    def step(self, repo: Path, action: str, **data: str) -> str:
+        env = {"FACTORY_RUN": self.run_for(repo).id, "FACTORY_DATA_ACTION": action,
+               **{f"FACTORY_DATA_{k.upper()}": v for k, v in data.items()}}
+        with mock.patch.object(engine, "reads_change", return_value=None):  # no engine serves it here
+            return flowsteps.apply_step(env, repo, gh=self.gh())
+
+    def test_attach_detach_add_and_a_flows_setting_each_commit_and_a_code_setting_opens_a_pr(self):
+        repo = self.moved()
+        said = self.step(repo, "flow.attach", flow_id="upgrade")
+        self.assertTrue(said.startswith("Committed the change to attach upgrade"), said)
+        self.assertTrue(self.on_branch(repo, ".factory/processes/upgrade.json"))
+        self.step(repo, "flow.detach", flow_id="upgrade")
+        self.assertFalse(self.on_branch(repo, ".factory/processes/upgrade.json"))
+        self.step(repo, "flow.add", process="made", name="Made", steps=json.dumps([["design-task", "sonnet"]]))
+        self.assertTrue(self.on_branch(repo, ".factory/processes/made.json"))
+        self.step(repo, "flow.configure", flow_id="feature", setting="limits.window", value="12")
+        self.assertEqual(config.load_committed(repo).limits.window, 12)
+        self.assertEqual(self.creates(), 0)
+        said = self.step(repo, "flow.configure", flow_id="feature", setting="verify", value="make test")
+        self.assertIn("Opened the PR", said)
+        self.assertEqual(self.creates(), 1)
+        self.assertEqual([e.kind for e in configbranch.log(repo)], ["flow"] * 4 + ["move"])
+
+    def test_a_flows_ops_commit_on_the_branch(self):
+        repo = self.moved()
+        ops = [flow.op_to_dict(flow.Change("build", "model", "opus"))]
+        said = self.step(repo, "flow.change", process="feature", ops=json.dumps(ops))
+        self.assertIn("Committed the change to change feature", said)
+        with flow.at_ref(repo, config.revision(repo)) as project:
+            build = next(s for s in project.processes["feature"]["steps"] if s["id"] == "build")
+            self.assertEqual(build["model"], "opus")
+        self.assertEqual(configbranch.log(repo)[0].title, "feature · Build model: sonnet → opus")
+
+    def test_in_a_session_the_engines_own_build_is_asked_and_its_words_refuse(self):
+        repo = self.moved()
+        env = {"FACTORY_RUN": self.run_for(repo).id, "FACTORY_DATA_ACTION": "flow.attach",
+               "FACTORY_DATA_FLOW_ID": "upgrade"}
+        before = configbranch.log(repo)[0].sha
+        with mock.patch.object(engine, "reads_change", return_value=["no block `factory:upgrade`"]) as asked:
+            with self.assertRaisesRegex(flow.FlowError, "no block `factory:upgrade`: deploy the engine first"):
+                flowsteps.apply_step(env, repo, gh=self.gh())
+        self.assertEqual(asked.call_args.args[0], SHOP)
+        self.assertIn(".factory/processes/upgrade.json", asked.call_args.args[2])
+        self.assertEqual(configbranch.log(repo)[0].sha, before)
 
 
 class BoardTests(Base):

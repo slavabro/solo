@@ -42,7 +42,7 @@ class SupportActivities:
                 support = config.load_committed(root).support
                 wrong = catalog.problems(support) if support.enabled else []
             except Exception as e:  # noqa: BLE001 — the reader's own words
-                if install.newer_reads(root, f"origin/{config.default_branch(root)}"):
+                if install.newer_reads(root, config.revision(root)):
                     activity.logger.info("the repo is ahead of this engine build: %s", str(e)[:300])
                     behind.wait(self.settings, work, me, lambda _: True)
                     return BEHIND

@@ -22,6 +22,7 @@ defaults, then the catalog's defaults for the kind, and `resolve` says which one
 from __future__ import annotations
 
 import argparse
+import contextlib
 import copy
 import json
 import os
@@ -33,10 +34,11 @@ import dataclasses
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any
-from collections.abc import Callable, Container, Mapping, Sequence
+from collections.abc import Callable, Container, Iterator, Mapping, Sequence
 
 from . import causes
 from . import config as config_mod
+from . import configbranch, confighome
 from . import supportsettings
 from . import targets
 from .config import CONFIG_NAME, Config
@@ -2296,6 +2298,93 @@ def check(cfg: Config) -> Report:
     return report
 
 
+def live_problems(project: Project) -> list[str]:
+    """What keeps a resolved set of flows and settings (`project`, read with the running build's catalog and blocks)
+    from being live: every block a step names exists, its needs are set, every exit lands on a step, every step is
+    reachable, loops are bounded, the floors hold (the safety rules no change may remove: a gated or production step
+    after its decision, `process_problems`; a step whose work a later step takes up, `landing_problems`), and the
+    settings the flows read make sense. Not the code's own files (a hook's script): `factory sdlc check` on the code
+    holds those. Empty when the change may go live."""
+    cfg = project.cfg
+    errors = list(project.report.errors)
+    events = set(project.catalog.events)
+    for pid, proc in project.processes.items():
+        events |= emitted(process_steps(project, pid, proc), project.blocks)
+    for pid, proc in project.processes.items():
+        found = process_problems(proc, project, events, pid)
+        if pid in project.factory_flows:  # a flow the factory ships: what it needs is asked when it starts
+            found = [p for p in found if NEEDS_UNSET not in p]
+        errors += [f"{project.paths[pid]}: {p}" for p in found]
+        if isinstance(proc, dict):
+            errors += [f"{project.paths[pid]}: {p}" for p in head_problems(project, process_steps(project, pid, proc))]
+        errors += [f"{project.paths[pid]}: floor broken: {p}" for _, p in landing_problems(project, pid)]
+    own = {k: v for k, v in vars(cfg.review).items() if v}
+    errors += [f"[review]: {p}" for p in review_shape_problems(own, project.catalog, "[review]")]
+    errors += [f"[sdlc] runs_in: unknown executor `{x}` (one of {', '.join(project.catalog.executors)})"
+               for x in cfg.sdlc.runs_in if x not in project.catalog.executors]
+    errors += [f"[support]: {p}" for p in supportsettings.problems(cfg.support)]
+    errors += [f"support.flows: {kind} names {flow}, which is not a flow of this project"
+               for kind, flow in cfg.support.flows.items() if flow not in project.processes]
+    return errors
+
+
+@contextlib.contextmanager
+def overlaid(cfg: Config, config_ref: str) -> Iterator[Config]:
+    """The checkout at `cfg.root` with the config branch's files at `config_ref` laid over it, as one folder to read:
+    the code (and its every file a check looks at) as the checkout has it, the branch's paths (confighome) from the
+    branch alone. The checkout is never written."""
+    with tempfile.TemporaryDirectory(prefix="factory-sdlc-pair-") as tmp:
+        base, root = Path(tmp), cfg.root
+        own = PurePosixPath(cfg.sdlc.dir).parts
+
+        def mirror(src: Path, dst: Path, depth: int) -> None:
+            for entry in sorted(src.iterdir()) if src.is_dir() else []:
+                if entry.name == ".git":
+                    continue
+                if depth < len(own) and entry.name == own[depth]:
+                    continue  # laid below, folder by folder
+                if depth == len(own) and entry.name in confighome.FACTORY_PATHS:
+                    continue  # the branch's: a copy left on the default branch is never read
+                (dst / entry.name).symlink_to(entry)
+            if depth < len(own):
+                (dst / own[depth]).mkdir()
+                mirror(src / own[depth], dst / own[depth], depth + 1)
+
+        mirror(root, base, 0)
+        configbranch.lay(root, config_ref, [f"{cfg.sdlc.dir}/{p}" for p in confighome.FACTORY_PATHS], base)
+        settings = base / cfg.sdlc.dir / confighome.SETTINGS_FILE
+        if not settings.is_file():
+            settings.write_text("")
+        yield config_mod.load(base, cfg.project)
+
+
+def strays(cfg: Config) -> list[str]:
+    """What the default branch still holds that the config branch owns once the project has moved: each factory
+    setting left in `.factory.toml` and each branch path left in the SDLC folder. Read from the branch, never here: a
+    PR takes them out."""
+    found = [f"{cfg.root / CONFIG_NAME}: {key} is read from {confighome.file_of(confighome.FACTORY, cfg.sdlc.dir)}, "
+             "not here: delete it" for key in cfg.strays]
+    found += [f"{cfg.root / cfg.sdlc.dir / entry}: the config branch holds it ({confighome.BRANCH}), so this copy is "
+              "never read: delete it" for entry in confighome.FACTORY_PATHS if (cfg.root / cfg.sdlc.dir / entry).exists()]
+    return found
+
+
+def check_pair(cfg: Config) -> Report:
+    """`factory sdlc check`: the code as the checkout has it with the config branch's head (as last fetched), so a code
+    change that would break the live config fails in every project's checks; `.factory.toml` alone when the project
+    has no config branch. A stray the move left on the default branch is named."""
+    rev = config_mod.revision(cfg.root)
+    if not rev.config:
+        return check(cfg)
+    with overlaid(cfg, rev.config) as pair:
+        report = check(pair)
+        where = str(pair.root)
+    out = Report([line.replace(where, str(cfg.root)) for line in report.errors],
+                 [line.replace(where, str(cfg.root)) for line in report.warnings])
+    out.warnings += strays(cfg)
+    return out
+
+
 def flow_findings(cfg: Config, pid: str) -> dict[str, list[str]]:
     """What `check` says of one flow, without its path: the lines a flow's page and the API show beside it, so a
     finding is seen where the flow is managed, from the one check."""
@@ -2591,7 +2680,7 @@ def main(argv: list[str], cfg: Config) -> int:
         print(f"{len(problems)} command(s) cannot be found" if problems else "every command every flow runs can be found")
         return 1 if problems else 0
     if args.action == "check":
-        report = check(cfg)
+        report = check_pair(cfg)
         for line in report.errors:
             print(f"error: {line}")
         for line in report.warnings:
@@ -2713,7 +2802,7 @@ def _ruler_main(args: argparse.Namespace, cfg: Config) -> int:
         print(f"factory sdlc ruler: {e}", file=sys.stderr)
         return 2
     try:
-        with flow.at_ref(cfg.root, f"origin/{cfg.default_branch}") as project:
+        with flow.at_ref(cfg.root, config_mod.revision(cfg.root, cfg.default_branch)) as project:
             if args.process and args.process not in project.processes:
                 print(f"factory sdlc ruler: no flow `{args.process}` on origin/{cfg.default_branch}", file=sys.stderr)
                 return 2
@@ -2905,7 +2994,9 @@ def _flow_main(args: argparse.Namespace, cfg: Config, project: Project) -> int:
             name = args.name or process.replace("-", " ").capitalize()
             if args.pr:
                 made = flow.publish_init(cfg, process, name, steps)
-                print(f"opened {made['url']} ({made['title']})")
+                print(f"opened {made['url']} ({made['title']})" if made.get("url") else
+                      f"committed {made['sha'][:12]} on {made['branch']}, live for every run that starts now "
+                      f"({made['title']})")
             else:
                 for path in flow.init_flow(cfg.root, process, name, steps):
                     print(f"wrote {path}")
@@ -2918,14 +3009,16 @@ def _flow_main(args: argparse.Namespace, cfg: Config, project: Project) -> int:
             change = flow.Change(args.step, key, value)
             if args.pr:
                 made = flow.publish(cfg, args.process, [change])
-                print(f"opened {made['url']} ({made['title']})")
+                print(f"opened {made['url']} ({made['title']})" if made.get("url") else
+                      f"committed {made['sha'][:12]} on {made['branch']}, live for every run that starts now "
+                      f"({made['title']})")
             else:
                 path, done = flow.apply(project, args.process, [change])
                 print(f"{flow.change_words(done[0])} in {path}")
             return 0
         # run …
         if args.run_action == "start":
-            with flow.at_ref(cfg.root, f"origin/{cfg.default_branch}") as merged:
+            with flow.at_ref(cfg.root, config_mod.revision(cfg.root, cfg.default_branch)) as merged:
                 entries = flow.plan(merged, args.process)
                 if problems := flow.session_problems(entries):
                     raise flow.FlowError("; ".join(problems))
@@ -2957,11 +3050,11 @@ def _flow_main(args: argparse.Namespace, cfg: Config, project: Project) -> int:
             print(flow.outputs_text(run))
             return 0
         if args.run_action == "stop":  # read at the checkout: a stop holds even when the run's worktree has gone
-            with flow.at_ref(cfg.root, f"origin/{cfg.default_branch}") as merged:
+            with flow.at_ref(cfg.root, config_mod.revision(cfg.root, cfg.default_branch)) as merged:
                 ended = flow.close(merged, run.id, "stopped", who="cli")
             out(runlog.get(run.id).as_dict() | {"events": ended["events"]})
             return 0
-        with flow.at_ref(Path(run.root), f"origin/{cfg.default_branch}") as merged:
+        with flow.at_ref(Path(run.root), config_mod.revision(Path(run.root), cfg.default_branch)) as merged:
             if args.run_action == "next":
                 out(flow.session_next(merged, run))
                 return 0

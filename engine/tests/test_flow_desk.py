@@ -1520,6 +1520,7 @@ class FlowDeskTest(unittest.TestCase, Isolated, Served):
         self.sign_in()
 
     def test_the_flow_page_and_a_model_change_through_a_pr(self):
+        flow_apply_here(self)  # the flow-apply run, here: no Temporal server
         status, _, body = self.get("/flow?project=local/demo&process=feature")
         self.assertEqual(status, 200, body)
         self.assertIn("<h1>Feature delivery</h1>", body)
@@ -1580,8 +1581,8 @@ class FlowDeskTest(unittest.TestCase, Isolated, Served):
                                           cwd=self.repo, capture_output=True, text=True).stdout)
         self.assertEqual((shown["steps"][2]["model"], shown["steps"][2]["instructions"]), ("haiku", "Keep it small."))
         logged = [json.loads(line) for line in stores.place(self.state, "actions.jsonl").read_text().splitlines()]
-        self.assertEqual((logged[-1]["who"], logged[-1]["action"], logged[-1]["after"]["pr"]),
-                         ("desk", "flow-change", "https://github.com/o/demo/pull/7"))
+        self.assertEqual((logged[-1]["who"], logged[-1]["action"], logged[-1]["after"]["workflow"]),
+                         ("desk", "flow-change", "flow/local/demo/flow-apply/1"))  # the run opened the PR
         # a check added and one removed, each through the same confirm page
         status, page = confirm(step="build", op="add-action", phase="before", name="tests pass", how="run",
                                command="make test", blocking="yes", timeout="600")
@@ -1652,6 +1653,7 @@ class FlowDeskTest(unittest.TestCase, Isolated, Served):
         self.assertNotIn("not published", body)
 
     def test_a_draft_gathers_structure_and_settings_then_publishes_as_one_pr(self):
+        flow_apply_here(self)  # the flow-apply run, here: no Temporal server
         status, _, page = self.get("/add-step?project=local/demo&process=feature&stage=0")
         self.assertEqual(status, 200, page)
         self.assertIn("<legend>Scripts (", page)
@@ -1757,6 +1759,7 @@ class FlowDeskTest(unittest.TestCase, Isolated, Served):
         self.assertEqual(len(ops.flow_view(settings_mod.load(), "local/demo", "tidy").findings["warnings"]), 1)
 
     def test_add_a_flow_from_the_repos_skills_through_a_preview_and_a_pr(self):
+        flow_apply_here(self)  # the flow-apply run, here: no Temporal server
         for skill in ("write-plan", "ship-it"):
             (self.repo / ".claude/skills" / skill).mkdir(parents=True)
             (self.repo / ".claude/skills" / skill / "SKILL.md").write_text(
@@ -1860,12 +1863,44 @@ class FlowDeskTest(unittest.TestCase, Isolated, Served):
         self.assertEqual(status, 303)
         self.assertIn("Override release-notes for demo?", self.get(headers["location"])[2])
         body = self.follow("template-override", confirmed="yes", project="local/demo", name="release-notes")
-        self.assertIn("release-notes: the change runs now; its PR is opened in a moment", body)  # never waits on its run
+        self.assertIn("release-notes: the change runs now", body)  # never waits on its run
         branch = next(json.loads(line)[5] for line in self.gh_log.read_text().splitlines()
                       if line.startswith('["pr", "create"'))
         changed = set(subprocess.run(["git", "diff", "--name-only", "origin/main", f"origin/{branch}"], cwd=self.repo,
                                      capture_output=True, text=True).stdout.split())
         self.assertEqual(changed, {".factory/templates/release-notes.md"})
+
+
+def flow_apply_here(case: FlowDeskTest) -> None:
+    """For a face's tests with no Temporal server: a flow edit's start (flow.change, flow.add) runs the flow-apply
+    step here, under a run of its own the Desk reads back (its result, its PR's link), as the engine would."""
+    import asyncio
+    from types import SimpleNamespace
+    from engine import actions
+    from engine.factory import flowsteps
+
+    async def act(client: Any, settings: Any, project_id: str, action: str, subject: str = "", flow: str = "",
+                  given: dict[str, str] | None = None, who: str = "cli", person: bool = True, **_: Any) -> Any:
+        root = ops.repo_root(settings, project_id)
+        workflow = f"flow/{project_id}/flow-apply/{len(runlog.runs(project_id, "flow-apply")) + 1}"
+        run = runlog.start(project_id, str(root), "flow-apply", session="s-none", workflow=workflow, who=who)
+        step = runlog.begin(run.id, "apply")
+        runlog.output_begin(run.id, step.seq, "apply", 1, base="")
+        result = case.base / f"{run.id}.json"
+        env = {"FACTORY_RUN": run.id, "FACTORY_DATA_ACTION": action,
+               **{f"FACTORY_DATA_{k.upper()}": v for k, v in (given or {}).items()}}
+        with mock.patch.dict(os.environ, {"FACTORY_RESULT": str(result)}):
+            flowsteps.apply_step(env, Path(root))
+        said = json.loads(result.read_text())
+        runlog.output_end(run.id, step.seq, summary=said["summary"], links=said["links"])
+        runlog.end(run.id, "ok")
+        runlog.finish(run.id, "ok")
+        return SimpleNamespace(workflow_id=workflow, run=run.id)
+    for patch in (mock.patch.object(actions, "act", act),
+                  mock.patch.object(desk_server.Desk, "on_engine",
+                                    lambda desk, settings, op, *a: asyncio.run(op(None)))):
+        patch.start()
+        case.addCleanup(patch.stop)
 
 
 def ops_page(case: FlowDeskTest) -> str:

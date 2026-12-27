@@ -722,11 +722,12 @@ class EngineInstallTest(unittest.TestCase):
         (pkg / "merge").mkdir(parents=True, exist_ok=True)
         (pkg / "__init__.py").write_text("")
         (pkg / "config.py").write_text(  # a reading answers with the repo's [ci], as the real reader's Config has it
-            "from types import SimpleNamespace\n\ndef load_ref(root, ref):\n"
+            "from types import SimpleNamespace\n\ndef Revision(code, config):\n    return (code, config)\n\n"
+            "def load_at(root, rev):\n"
             + (("    return SimpleNamespace(ci=SimpleNamespace(gate='CI OK', plumbing=('CI retry',)))\n" if ci
                 else "    return SimpleNamespace(checks=SimpleNamespace())\n") if reads
                else "    raise ValueError('no')\n"))
-        (pkg / "flow.py").write_text("import contextlib\n\n@contextlib.contextmanager\ndef at_ref(root, ref):\n    yield None\n")
+        (pkg / "flow.py").write_text("import contextlib\n\n@contextlib.contextmanager\ndef at_ref(root, rev):\n    yield None\n")
         (pkg / "merge" / "__init__.py").write_text("")
         (pkg / "merge" / "settings.py").write_text(  # the source's own mapping of [ci], as merge_settings.ci_fields
             "def ci_fields(cfg):\n    return {'gate_check': cfg.ci.gate, 'non_gating': tuple(cfg.ci.plumbing)}\n")
@@ -774,7 +775,7 @@ class EngineInstallTest(unittest.TestCase):
         self.assertIsNone(engine.source_reads(repo, "origin/main"))  # refused by the newest code too: the repo's own
 
     def test_a_source_that_reads_the_repo_still_reads_it_when_its_ci_cannot_be_said(self):
-        # Whether the source's code reads the repo is `load_ref` and `at_ref` alone: a later factory that reshapes [ci]
+        # Whether the source's code reads the repo is `load_at` and `at_ref` alone: a later factory that reshapes [ci]
         # leaves the repo "ahead of the engine", with no CI fields and why, never "its settings are refused".
         self.stub_source(reads=True, ci=False)
         got = engine.source_reads(self.tmp, "origin/main")

@@ -5,6 +5,7 @@ second PR."""
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import re
 import subprocess
@@ -21,7 +22,7 @@ import isolation  # noqa: F401 — the user's state is never touched (tests/isol
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "plugins" / "factory"))
 
-from sfactory import cli, config, delivery, settingskinds  # noqa: E402
+from sfactory import cli, config, configbranch, confighome, delivery, settingskinds  # noqa: E402
 from sfactory.ci import write as ci_write  # noqa: E402
 
 GIT = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
@@ -131,15 +132,15 @@ class Fixture(unittest.TestCase):
 
 
 OPENS_A_PR = re.compile(r"\b(publish_change|_open_pr|publish_init|publish)\b(?=\()")  # flow.py's ways to open a PR
-FLOW_EDITS_UNTIL_361 = {  # flow definitions still open their own PR: #361 moves them onto a flow run, then empties this
-    ("engine/engine/ops.py", "publish"), ("engine/engine/ops.py", "publish_init"),
+FLOW_EDITS_UNTIL_361 = {  # a flow edit made at a terminal (`factory sdlc set|init --pr`): a commit once moved
     ("plugins/factory/sfactory/sdlc.py", "publish"), ("plugins/factory/sfactory/sdlc.py", "publish_init"),
 }
 
 
 class NoFaceOpensAPrItself(unittest.TestCase):
     def test_only_the_flow_module_and_the_registry_open_a_pr_with_flow_edits_named_until_361(self):
-        allowed = {ROOT / "plugins/factory/sfactory/flow.py", ROOT / "plugins/factory/sfactory/settingskinds.py"}
+        allowed = {ROOT / "plugins/factory/sfactory/flow.py", ROOT / "plugins/factory/sfactory/settingskinds.py",
+                   ROOT / "plugins/factory/sfactory/flowsteps.py"}  # the flow-apply block: a flow's step, not a face
         found = {(str(p.relative_to(ROOT)), m.group(1)) for folder in ("plugins/factory/sfactory", "engine/engine")
                  for p in (ROOT / folder).rglob("*.py") if p not in allowed
                  for m in re.finditer(r"\b\w*flow\w*\." + OPENS_A_PR.pattern, p.read_text())}
@@ -150,7 +151,8 @@ class NoFaceOpensAPrItself(unittest.TestCase):
 
 class EveryKindKeepsOneContract(Fixture):
     def test_every_kind_has_a_case_here(self):
-        self.assertLessEqual(set(settingskinds.KINDS), set(CASES))  # a new kind keeps the same contract
+        # a new kind keeps the same contract; revert and move act on the config branch itself (ByHome)
+        self.assertLessEqual(set(settingskinds.KINDS) - {"revert", "move"}, set(CASES))
 
     def test_each_kind_touches_only_its_paths_says_what_it_did_and_refuses_a_bad_field_and_no_change(self):
         for key, (name, fields, bad) in CASES.items():
@@ -371,12 +373,104 @@ class ARetryOpensNoSecondPr(Fixture):
         self.assertIn("Only `.factory.toml` changes", create[create.index("--body") + 1])  # the body, from its commit
 
 
+class ByHome(Fixture):
+    """Once the project has moved, a change of how the factory works here is one commit on the config branch and no
+    PR; what the code needs still opens a PR; a form mixing both is refused by their labels."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.forge = mock.patch("sfactory.gh.ensure_ruleset", self.ruleset)
+        self.forge.start()
+        self.addCleanup(self.forge.stop)
+        self.rulesets: list[str] = []
+
+    def ruleset(self, root, branch):
+        if branch not in self.rulesets:
+            self.rulesets.append(branch)
+        return {"name": branch}
+
+    def head(self) -> str:
+        return git("rev-parse", f"refs/heads/{confighome.BRANCH}", cwd=self.base / "origin.git")
+
+    def write_main(self, text: str) -> None:
+        (self.repo / ".factory.toml").write_text(text)
+        git("commit", "-qam", "settings", cwd=self.repo)
+        git("push", "-q", "origin", "main", cwd=self.repo)
+
+    def move(self, who: str = "pat", key: str = "run-move") -> dict[str, str]:
+        made = settingskinds.publish(self.cfg, "move", "", {}, key, gh=str(self.gh), who=who, why="go live")
+        self.cfg = config.load(self.repo)
+        return made
+
+    def test_factory_kinds_commit_live_and_verify_still_opens_a_pr(self):
+        self.write_main(TOML + "\n[limits]\nwindow = 20\n")
+        self.move()
+        prs = len(self.creates())
+        made = settingskinds.publish(self.cfg, "limits", "", {"window": "30"}, "run-l", gh=str(self.gh), who="pat",
+                                     why="steadier")
+        self.assertEqual((made["sha"], made["title"]), (self.head(), "limits.window: 20 → 30"))
+        settingskinds.publish(self.cfg, "dispatch", "", {"max_parallel": "2"}, "run-d", gh=str(self.gh))
+        self.assertEqual(len(self.creates()), prs)  # no PR for either
+        self.assertEqual(config.load_committed(self.repo).dispatch.max_parallel, 2)
+        made = settingskinds.publish(self.cfg, "verify", "", {"commands": "make test"}, "run-v", gh=str(self.gh))
+        self.assertTrue(made["url"].startswith("https://github.com/o/shop/pull/"))
+        self.assertEqual(len(self.creates()), prs + 1)
+
+    def test_a_form_mixing_homes_is_refused_naming_both_by_their_labels(self):
+        self.move()
+        with self.assertRaises(settingskinds.KindError) as caught:
+            settingskinds.publish(self.cfg, "settings", "", {"limits.window": "3", "verify.commands": "make"}, "run-x",
+                                  gh=str(self.gh))
+        said = str(caught.exception)
+        self.assertIn(f"limits.window ({confighome.LABELS[confighome.FACTORY]})", said)
+        self.assertIn(f"verify.commands ({confighome.LABELS[confighome.CODE]})", said)
+
+    def test_a_file_kinds_home_is_its_files(self):
+        self.assertEqual(settingskinds.home_of(self.cfg, settingskinds.KINDS["tasks"], "", {}), confighome.FACTORY)
+        self.assertEqual(settingskinds.home_of(self.cfg, settingskinds.KINDS["template"], "release-notes", {}),
+                         confighome.CODE)
+        self.assertEqual(settingskinds.home_of(self.cfg, settingskinds.KINDS["verify"], "", {}), confighome.CODE)
+
+    def test_the_move_carries_every_factory_key_and_file_once_and_reads_the_same_before_and_after(self):
+        self.write_main(TOML + '\n[limits]\nwindow = 7\n\n[verify]\ncommands = ["make ci"]\n')
+        before = config.load_committed(self.repo)
+        made = self.move()
+        self.assertEqual(made["sha"], self.head())
+        branch = f"origin/{confighome.BRANCH}"
+        settings = tomllib.loads(git("show", f"{branch}:.factory/{confighome.SETTINGS_FILE}", cwd=self.repo))
+        self.assertEqual(settings, {"limits": {"window": 7}, "deploy": {"order": ["staging", "production"]}})
+        self.assertEqual(git("show", f"{branch}:.factory/tasks.toml", cwd=self.repo), TASKS.strip())
+        entry = configbranch.log(self.repo)[0]
+        self.assertEqual((entry.kind, entry.who, set(entry.settings)), ("move", "pat", {"limits.window", "deploy.order"}))
+        self.assertEqual(self.rulesets, [confighome.BRANCH])
+        self.assertEqual(self.changed("factory/move-run-move"), {".factory.toml", ".factory/tasks.toml"})
+        after = config.load_committed(self.repo)
+        same = lambda c: dataclasses.replace(c, strays=(), explicit=frozenset())  # noqa: E731
+        self.assertEqual(same(after), same(before))
+        again = self.move()  # the step run again: one branch, one ruleset, one commit, one PR
+        self.assertEqual((again["sha"], self.head(), len(self.rulesets), len(self.creates())),
+                         (made["sha"], made["sha"], 1, 1))
+        with self.assertRaisesRegex(settingskinds.KindError, "already moved on"):
+            self.move(key="run-other")
+
+    def test_a_revert_writes_back_one_change_and_the_move_is_not_undone(self):
+        self.write_main(TOML + "\n[limits]\nwindow = 20\n")
+        moved = self.move()
+        made = settingskinds.publish(self.cfg, "limits", "", {"window": "30"}, "run-l", gh=str(self.gh))
+        settingskinds.publish(self.cfg, "revert", made["sha"], {}, "run-r", gh=str(self.gh), who="sam", why="oops")
+        self.assertEqual(config.load_committed(self.repo).limits.window, 20)
+        entry = configbranch.log(self.repo)[0]
+        self.assertEqual((entry.kind, entry.who, entry.settings), ("revert", "sam", ("limits.window",)))
+        with self.assertRaisesRegex(settingskinds.KindError, "the move is not undone here"):
+            settingskinds.publish(self.cfg, "revert", moved["sha"], {}, "run-r2", gh=str(self.gh))
+
+
 class TheStep(Fixture):
     def run_step(self, data: dict[str, str]) -> tuple[str, list[dict[str, str]]]:
-        run = SimpleNamespace(project=self.cfg.project, id="run-9")
+        run = SimpleNamespace(project=self.cfg.project, id="run-9", who="cli", executor="session")
         env = {f"FACTORY_DATA_{k.upper()}": v for k, v in data.items()}
         real = settingskinds.publish
-        with mock.patch.object(settingskinds, "publish", lambda *a: real(*a, gh=str(self.gh))):  # the stand-in gh
+        with mock.patch.object(settingskinds, "publish", lambda *a, **k: real(*a, **k, gh=str(self.gh))):  # the stand-in gh
             return cli.settings_change(self.cfg, run, env)
 
     def test_the_runs_kind_and_values_open_a_pr_under_the_runs_id(self):

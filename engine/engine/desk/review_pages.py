@@ -21,7 +21,9 @@ from engine.settings import EngineSettings
 PRACTICE_INFO = ("A practice is the factory's best practice for one technology: builders read its rules, and its "
                  "reviewer checks the work against them. Your addendum adds what is true only here, and a waiver "
                  "(`waive: <rule id> — <reason>`, one per line) says where this project does otherwise. A rule the "
-                 "factory fixes can't be waived. Saved as one PR, which applies once you merge it.")
+                 "factory fixes can't be waived. ")
+PRACTICE_SAVED = {True: "Saved as one commit on the config branch, read by every run that starts after it.",
+                  False: "Saved as one PR, which applies once you merge it."}  # by whether the project has moved
 LENS_INFO = ("Each reviewer the delivery flow runs on a design or a diff, and what calls for it: changed paths, a "
              "design's words, a diff's added lines. Your own `[[lens]]` entries add reviewers or change these; they are "
              "settings of the project, changed as TOML on its Settings tab.")
@@ -111,7 +113,8 @@ def review_page(settings: EngineSettings, project: str, practices: dict[str, Any
     if not form:
         body += empty("Sign in with the link <code>factory engine desk</code> prints to change an addendum.")
     parts = "".join(practice_part(project, p, form, practices["addendum_lines"]) for p in found)
-    body += part("Practices", parts or empty("No practice."), info(PRACTICE_INFO), anchor="practices")
+    body += part("Practices", parts or empty("No practice."),
+                 info(PRACTICE_INFO + PRACTICE_SAVED[bool(practices.get("live"))]), anchor="practices")
     body += f'<p class="note">Every project also follows <a href="/rules">the factory\'s rules</a>.</p>'
     return layout(title, "/projects", settings, None, body, project=project, tab="review")
 

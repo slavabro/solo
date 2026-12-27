@@ -272,6 +272,71 @@ and a run that left any unit out, or ran one twice, fails (docs/designs/test-sha
 What runs unattended, and when, is not here: it is the repo's flows (`.factory/processes/*.json`, with `schedule:` and
 `event:` triggers; [factory-sdlc.md](factory-sdlc.md)).
 
+## Where each setting lives
+
+Every key has one home, owned by `confighome.py` (one registry; nothing else lists keys or homes):
+
+- **with the code: by PR**: what the code needs. It stays in `.factory.toml` on the default branch, and a
+  change is a PR, reviewed and landed like code.
+- **live: config branch**: how the factory works here. Once the project has moved, it lives on the
+  branch `factory/config` in `<sdlc dir>/settings.toml` (the same section names as `.factory.toml`),
+  beside the flows (`processes/`), `guidance/`, `practices/`, `actions.toml` and `tasks.toml`. A change there is one
+  checked commit made by a settings or flow change run (the Desk's Settings tab, the API, `factory config`), read by
+  every run that starts after it: no PR, CI run or deploy. A run already open keeps the pair of commits it started on.
+
+| Section | Keys | Home |
+|---|---|---|
+| `[repo]` | `default_branch` | with the code: by PR |
+| `[verify]` | `commands`, `tier` | with the code: by PR |
+| `[tasks]` | `exists`, `id_pattern`, `new`, `system` | live: config branch |
+| `[worktree]` | `env`, `path`, `setup` | with the code: by PR |
+| `[agent]` | `allowed_tools`, `attribution`, `client`, `command`, `dir_args`, `disallowed_tools`, `extra_allowed_tools`, `extra_disallowed_tools`, `interactive_command`, `interactive_isolation_args`, `isolation`, `isolation_args`, `model_args`, `on_denied`, `plugin_args`, `result`, `result_args`, `resume_args`, `session_args`, `sandbox.domains`, `sandbox.excluded`, `sandbox.extra_domains`, `sandbox.format`, `sandbox.hide`, `sandbox.local_binding`, `sandbox.must_run`, `sandbox.tls_service`, `sandbox.write` | live: config branch |
+| `[report]` | `with` | live: config branch |
+| `[upgrade]` | `deprecation_check`, `ecosystems`, `ignore`, `install`, `manifests`, `risky` | live: config branch |
+| `[merge]` | `ci_hold`, `docs_only`, `hold_label`, `light_check`, `review_block`, `review_check`, `review_exempt` | live: config branch |
+| `[dispatch]` | `ask_kinds`, `auto_approve`, `flows`, `kinds`, `max_parallel` | live: config branch |
+| `[limits]` | `failed_percent`, `lead_hours`, `open_hours`, `repeated_percent`, `rollout_failed_percent`, `window` | live: config branch |
+| `[landing]` | `ask_after_repair`, `candidates`, `unasked` | live: config branch |
+| `[commits]` | `style` | with the code: by PR |
+| `[logs]` | `excerpt_lines` | live: config branch |
+| `[specs]` | `dir`, `resolver` | with the code: by PR |
+| `[sdlc]` | `dir`, `skills_dirs` | with the code: by PR |
+| `[sdlc]` | `extra_events`, `extra_models`, `replace`, `runs_in` | live: config branch |
+| `[files]` | `code`, `config`, `docs`, `schema`, `tests` | with the code: by PR |
+| `[review]` | `detail`, `form`, `lenses_at_once`, `set`, `views` | live: config branch |
+| `[efficiency]` | `corrections`, `disabled`, `expensive_models`, `ignore`, `poll_commands`, `projects_dir`, `repos`, `runtime_usage`, `scope`, `since`, `sources`, `thresholds` | live: config branch |
+| `[practices]` | `addendum_lines` | live: config branch |
+| `[ci]` | `checks`, `fail_over_minutes`, `gate`, `listed_hours`, `order`, `plumbing`, `provider`, `refused_retry_minutes`, `stages`, `stall_minutes`, `suites`, `targets` | with the code: by PR |
+| `[deploy]` | `environments`, `order`, `release` | live: config branch |
+| `[deploy]` | `record`, `services` | with the code: by PR |
+| `[machine]` | `dev`, `production`, `secret_store`, `tools` | live: config branch |
+| `[os]` | `exempt`, `owners` | with the code: by PR |
+| `[branches]` | `delete_local`, `delete_remote`, `host`, `keep`, `remote` | live: config branch |
+| `[look]` | `browser`, `ready`, `schemes`, `serve`, `settle_ms`, `widths` | with the code: by PR |
+| `[support]` | `enabled`, `flows`, `max_handling`, `operation`, `operations`, `reopen_hours`, `signal`, `stuck_minutes`, `verify_minutes` | live: config branch |
+| `[cost]` | `plan_monthly_usd`, `prices`, `stale_hours`, `task_pattern`, `web_search_usd` | live: config branch |
+| `[org]` | `agents`, `capabilities`, `skills` | live: config branch |
+| `[budgets]` | (the whole table) | live: config branch |
+| `[lens]` | (the whole table) | live: config branch |
+
+Two sections split by key: `[sdlc]` (`dir` and `skills_dirs` are found before anything is read from the folder, so they
+stay with the code) and `[deploy]` (`record`, `services` and each environment's `health` name what the code ships; its
+gates, soak, order and places are the factory's). `departments` (who owns which flows) is the factory's too. The blocks
+(`<sdlc dir>/blocks/`, they run scripts), the templates and the skills stay with the code.
+
+**Before the move** every key is read from `.factory.toml`, as before, and every change is a PR. **The move** is one run
+of the settings change's `move` kind (`factory config move`, or the Settings tab's "Move them to the config branch…"):
+it makes `factory/config` with its ruleset (no deletion, no force-push) and a first commit carrying every live key
+and file, then opens the PR that takes them out of the default branch. After it, a live key still in `.factory.toml`
+(or a flow still in the code's folder) is ignored and named by `factory sdlc check`.
+
+**A key in the wrong file** is refused, naming its home, for example: `verify.commands is in .factory/settings.toml on
+factory/config, which holds how the factory works here; it is what the code needs, so it belongs in .factory.toml and
+changes by a PR to the default branch`.
+
+`factory config` prints each key's home and file; `factory config history` lists the changes on the branch (who, why,
+the run, and whether each can be undone), `factory config revert <commit>` undoes one as a new commit.
+
 ## Production (`[deploy]`)
 
 The environments and the rules every instance of each follows; the factory reads what runs from a record and health

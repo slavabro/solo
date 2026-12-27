@@ -166,7 +166,7 @@ def lane_command(args: argparse.Namespace, cfg: config_mod.Config, pol, forge: G
             return code
         return waits(f"#{args.number} waits for the lane's word on it", {"pr": str(args.number)})
     lane = lane_mod.Lane(cfg.project, cfg.default_branch, forge, PlainGit(cfg.root), pol, cfg.landing, ci_log(cfg),
-                         print, rollouts.reader(cfg))
+                         print, rollouts.reader(cfg), live=lambda rev: lane_mod.live_at(cfg.root, rev))
     if args.action in ("queue", "land"):
         code = lane.enter(args.number, os.environ.get("FACTORY_RUN") or "cli", args.first)
         if code == 0 and (result := os.environ.get("FACTORY_RESULT")):  # the runner delivers it: landing starts now

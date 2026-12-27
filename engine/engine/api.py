@@ -29,6 +29,7 @@ from engine.factory import board as factory_board
 from engine.factory import causes as factory_causes
 from engine.factory import ci_write as factory_ci_write
 from engine.factory import config as factory_config
+from engine.factory import confighome as factory_confighome
 from engine.factory import deploy_policy
 from engine.factory import flow as factory_flow
 from engine.factory import gh as factory_gh
@@ -322,7 +323,8 @@ def _sdlc_preview(ctx: Ctx, f: dict[str, str]) -> Any:
 
 def _add_flow(ctx: Ctx, f: dict[str, str]) -> Any:
     project, (process, name, steps) = _project(ctx, f), _need(f, "process", "name", "steps")
-    return ops.add_flow(ctx.settings, project, process, name, steps, who=ctx.who)
+    return ctx.on_engine(lambda c: ops.add_flow(c, ctx.settings, project, process, name, steps, who=ctx.who,
+                                                person=ctx.person))
 
 
 def _emit(ctx: Ctx, f: dict[str, str]) -> Any:
@@ -676,7 +678,17 @@ def _deploy_source_preview(ctx: Ctx, f: dict[str, str]) -> Any:
 # (engine/tests/test_every_face.py holds every declared setting to it). A setting is named `<file>:<section>.<key>`,
 # the file by its name (.factory.toml, tasks.toml, engine.toml, deploy-source.toml, the user's factory.toml), and `*`
 # stands for every key of a file or a table.
-CI_FORM = tuple(f".factory.toml:ci.{k}" for k in factory_ci_write.FORM_KEYS)  # CI's own form's
+def setting(name: str) -> str:
+    """A project setting as the table names it: the file its home keeps it in (confighome), then its name, e.g.
+    `.factory.toml:verify.commands`, `settings.toml:limits.window`; a pattern (`limits.*`) by its table's home. The
+    one place a read or an action says which file a setting is in."""
+    home = factory_confighome.home(tuple(p for p in name.split(".") if p != "*"))
+    return f"{factory_confighome.CODE_FILE if home == factory_confighome.CODE else factory_confighome.SETTINGS_FILE}:{name}"
+
+
+# What a change of how the factory works here does, as every action that makes one says it.
+LIVE = "one commit on the config branch read by every run that starts after it (a PR for a project that has not moved)"
+CI_FORM = tuple(setting(f"ci.{k}") for k in factory_ci_write.FORM_KEYS)  # CI's own form's
 # A setting no face may change, shown all the same, with why it is fixed.
 SHOWN_ONLY = {
     "engine.toml:machine": "the machine's fleet id: the fleet's registry and the machine's token are keyed by it, so "
@@ -779,9 +791,12 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
                                                          who=ctx.who, person=ctx.person)),
            (P,), preview=lambda ctx, f: {"changes": _rows(ops.ci_settings_preview(
                ctx.settings, _project(ctx, f), _all_but_project(f)))}, settings=CI_FORM),
-    Action("flow-change", "/projects/{project}/flows/change", "change one step's settings: opens a PR",
-           lambda ctx, f: ops.change_flow(ctx.settings, _project(ctx, f), _need(f, "process")[0], _need(f, "step")[0],
-                                          f, who=ctx.who), (P, FLOW, STEP), preview=_flow_change_preview),
+    Action("flow-change", "/projects/{project}/flows/change",
+           "change one step's settings: starts flow.change, one commit on the config branch read by every run that "
+           "starts after it (a PR for a project that has not moved)",
+           _saved(lambda ctx, f, c: ops.change_flow(c, ctx.settings, _project(ctx, f), _need(f, "process")[0],
+                                                    _need(f, "step")[0], f, who=ctx.who, person=ctx.person)),
+           (P, FLOW, STEP), preview=_flow_change_preview),
     Action("draft-add", "/projects/{project}/flows/draft/add", "add a change to the flow's draft",
            lambda ctx, f: ops.add_to_draft(ctx.settings, _project(ctx, f), _need(f, "process")[0],
                                            f.get("step", ""), f, who=ctx.who), (P, FLOW)),
@@ -791,13 +806,26 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
     Action("draft-discard", "/projects/{project}/flows/draft/discard", "drop the whole draft",
            lambda ctx, f: ops.discard_draft(ctx.settings, _project(ctx, f), _need(f, "process")[0], who=ctx.who),
            (P, FLOW)),
-    Action("draft-publish", "/projects/{project}/flows/draft/publish", "publish the draft as one PR",
-           lambda ctx, f: ops.publish_draft(ctx.settings, _project(ctx, f), _need(f, "process")[0], who=ctx.who),
+    Action("draft-publish", "/projects/{project}/flows/draft/publish",
+           "publish the draft: starts flow.change, one commit on the config branch read by every run that starts "
+           "after it (a PR for a project that has not moved)",
+           _saved(lambda ctx, f, c: ops.publish_draft(c, ctx.settings, _project(ctx, f), _need(f, "process")[0],
+                                                      who=ctx.who, person=ctx.person)),
            (P, FLOW), preview=_draft_preview),
-    Action("sdlc-init", "/projects/{project}/flows/add", "add a flow from the project's skills: opens a PR",
+    Action("sdlc-init", "/projects/{project}/flows/add",
+           "add a flow from the project's skills: starts flow.add, one commit on the config branch read by every run "
+           "that starts after it (a PR for a project that has not moved)",
            _add_flow,
            (P, FLOW, Field("name", "the flow's name"), Field("steps", "its steps, comma-separated")),
            preview=_sdlc_preview),
+    Action("config-revert", "/projects/{project}/config-revert",
+           "undo one change of the config branch: starts settings.change kind revert, one commit read by every run "
+           "that starts after it",
+           _saved(lambda ctx, f, c: ops.config_revert(c, ctx.settings, _project(ctx, f), _need(f, "commit")[0],
+                                                      f.get("why", ""), who=ctx.who, person=ctx.person)),
+           (P, Field("commit", "the change's commit (GET config-history lists them)"),
+            Field("why", "why it is undone, kept on the commit", False)),
+           preview=lambda ctx, f: ops.config_revert_preview(ctx.settings, _project(ctx, f), _need(f, "commit")[0])),
     Action("template-override", "/projects/{project}/templates/override",
            "copy a factory template into the project to change it: opens a PR",
            _saved(lambda ctx, f, c: ops.override_template(c, ctx.settings, _project(ctx, f), _need(f, "name")[0],
@@ -853,14 +881,16 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
                                          "resumes": "their deployer may roll out again"} if f.get("environment")
                          else {"instance": f.get("instance", ""), "resumes": "its deployer may roll out again"})),
     Action("production-settings", "/projects/{project}/production/settings",
-           "change how releases reach the product's environments (its delivery policy, in .factory.toml): opens a PR",
+           "change how releases reach the product's environments (its delivery policy): "
+           + LIVE,
            _prod(_saved(lambda ctx, f, c: production.policy_save(c, ctx.settings, _project(ctx, f),
                                                                  _all_but_project(f), ctx.who, person=ctx.person))),
            (P, Field("<where>.<setting>", "e.g. production.gate=ask, production/eu.gate= (follows its environment "
                                           "again), release=main; GET /production/policy lists them", False)),
-           preview=_prod(lambda ctx, f: production.policy_preview(ctx.settings, _project(ctx, f),
-                                                                  _all_but_project(f))),
-           settings=tuple(f".factory.toml:deploy.{s.key}" for s in deploy_policy.at(deploy_policy.PROJECT))),
+           preview=_prod(lambda ctx, f: {**production.policy_preview(ctx.settings, _project(ctx, f),
+                                                                     _all_but_project(f)),
+                                         "live": ops.moved(ctx.settings, _project(ctx, f))}),
+           settings=tuple(setting(f"deploy.{s.key}") for s in deploy_policy.at(deploy_policy.PROJECT))),
     Action("reconcile", "/engine/reconcile", "make the schedules match every project's flows, as merged",
            lambda ctx, f: {"report": ctx.on_engine(lambda c: ops.reconcile(c, ctx.settings, who=ctx.who))}),
     Action("emit", "/events/emit", "send an event: every flow listening for it starts", _emit,
@@ -884,7 +914,9 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
            (P, Field("case", "the case's number"), Field("reason", "why it is closed")),
            preview=lambda ctx, f: _act_plan(ctx, _support_close(f))),
     Action("flow-projects", "/flows/projects",
-           "attach or detach a library flow across projects, and set what each needs: each change opens its own PR",
+           "attach or detach a library flow across projects, and set what each needs: each change is its own "
+           "flow-apply run, one commit on the config branch read by every run that starts after it (a PR for a "
+           "project that has not moved, or a setting the code needs)",
            _flow_projects,
            (Field("flow_id", "the flow"), Field("home", "the one project whose own it is", False),
             Field("pick.<project>", "a project ticked now", False),
@@ -896,17 +928,19 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
                                                                who=ctx.who)),
            (P, Field("full", "read everything, not only what changed", False))),
     Action("settings-set", "/projects/{project}/settings",
-           "change the project's settings in .factory.toml, each <section>.<key>: opens a PR",
+           "change the project's settings, each <section>.<key>: a live one (GET settings: its home) is "
+           + LIVE + "; one the code needs, a PR to .factory.toml; a form mixing the two is refused",
            _saved(lambda ctx, f, c: ops.project_settings_save(c, ctx.settings, _project(ctx, f), _all_but_project(f),
                                                               who=ctx.who, person=ctx.person)),
            (P, Field("<section>.<key>", "a setting and its value, e.g. dispatch.max_parallel=3; a list one item per "
                                         "line; empty: back to its default. GET settings lists them", False)),
            preview=lambda ctx, f: {"changes": _rows(ops.project_settings_preview(ctx.settings, _project(ctx, f),
-                                                                                  _all_but_project(f)))},
-           settings=tuple(f".factory.toml:{n}" for n in factory_config.declared()
-                          if factory_settingskinds.writable(n))),
+                                                                                  _all_but_project(f))),
+                                   "live": ops.settings_live(ctx.settings, _project(ctx, f), _all_but_project(f))},
+           settings=tuple(setting(n) for n in factory_config.declared() if factory_settingskinds.writable(n))),
     Action("practice-set", "/projects/{project}/practices/addendum",
-           "change the project's addendum to a factory practice, its waivers among it: opens a PR",
+           "change the project's addendum to a factory practice, its waivers among it: "
+           + LIVE,
            _saved(lambda ctx, f, c: ops.practice_save(c, ctx.settings, _project(ctx, f), _need(f, "name")[0],
                                                       f.get("addendum", ""), who=ctx.who, person=ctx.person)),
            (P, Field("name", "the practice's name (GET practices lists them)"),
@@ -914,7 +948,8 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
                               "<reason>`; empty takes it out", False)),
            preview=lambda ctx, f: {"changes": _rows(ops.practice_preview(ctx.settings, _project(ctx, f),
                                                                           _need(f, "name")[0],
-                                                                          f.get("addendum", "")))}),
+                                                                          f.get("addendum", ""))),
+                                   "live": ops.moved(ctx.settings, _project(ctx, f))}),
     Action("user-set", "/user/settings",
            "change your own settings in ~/.config/solo/factory.toml (spend, budgets, the org, this machine's "
            "[machine]), each <section>.<key>: written at once and logged",
@@ -925,7 +960,8 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
            preview=lambda ctx, f: {"changes": _rows(ops.user_settings_preview(dict(f)))},
            settings=("factory.toml:*",)),
     Action("tasks-settings", "/projects/{project}/settings/tasks",
-           "change where the project's tasks live and how they map: opens a PR on .factory/tasks.toml",
+           "change where the project's tasks live and how they map (.factory/tasks.toml): "
+           + LIVE,
            _saved(lambda ctx, f, c: backlog.settings_save(c, ctx.settings, _project(ctx, f), _settings_form(f),
                                                           who=ctx.who, person=ctx.person)),
            (P,), preview=_tasks_settings_preview, settings=("tasks.toml:*",)),
@@ -975,6 +1011,17 @@ def _limits(ctx: Ctx, p: dict[str, str]) -> Any:
         return ops.limits(ctx.settings, project).as_dict()
     except ops.OpError as e:
         raise Refused(str(e)) from None
+
+
+def _config_check(ctx: Ctx, p: dict[str, str]) -> Any:
+    [code] = _need(p, "code")
+    try:
+        files = json.loads(p.get("files") or "{}")
+    except ValueError:
+        raise Refused("files: a JSON object of text, by path") from None
+    if not isinstance(files, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in files.items()):
+        raise Refused("files: a JSON object of text, by path")
+    return ops.config_check(ctx.settings, _project(ctx, p), code, files)
 
 
 def _landing(ctx: Ctx, p: dict[str, str]) -> Any:
@@ -1122,7 +1169,7 @@ READS: dict[str, Read] = {r.name: r for r in (
          "last [limits] window tasks of the delivery flows, against its limit, with what it rests on; `over` names the "
          "crossed ones (dispatch then starts only a fix to the line); beside them, against no limit, the window's "
          "machine time and the part of it lost, by class (`lost`, `lost_parts`)",
-         _limits, settings=(".factory.toml:limits.*",)),
+         _limits, settings=(setting("limits.*"),)),
     Read("blocks", "/projects/{project}/blocks", "every block a step can be made of: what it is and does, where it "
          "runs, what it needs and reads, the words it may report, its defaults",
          lambda ctx, p: ops.blocks(ctx.settings, _project(ctx, p))),
@@ -1177,10 +1224,20 @@ READS: dict[str, Read] = {r.name: r for r in (
                                                                factory_board.Filters.parse(p)).board)),
     Read("task", "/projects/{project}/tasks/{key}", "one task: every field the tracker gave, its links and runs",
          _task),
-    Read("settings", "/projects/{project}/settings", "every setting of the project's .factory.toml as its default "
-         "branch has it: its value in force, what the file says (null: the default holds), its default, whether it is "
-         "a table, and whether the settings form (settings-set) changes it",
-         lambda ctx, p: ops.project_settings(ctx.settings, _project(ctx, p)), settings=(".factory.toml:*",)),
+    Read("settings", "/projects/{project}/settings", "every setting of the project as its default branch and its "
+         "config branch have it: its home (`home`, `label`: with the code, by PR; or live, on the config branch) and "
+         "the file it is read from, its value in force, what the file says (null: the default holds), its default, "
+         "whether it is a table, whether the settings form (settings-set) changes it, and for a live one who set it "
+         "last, when and why (`set_by`; absent: the default)",
+         lambda ctx, p: ops.project_settings(ctx.settings, _project(ctx, p)),
+         settings=(f"{factory_confighome.CODE_FILE}:*", f"{factory_confighome.SETTINGS_FILE}:*")),
+    Read("config-history", "/projects/{project}/config-history", "every change on the project's config branch, "
+         "newest first and paged (per, page): when, its title, who and why, its run, kind, settings and files, and "
+         "whether it can be undone (`undo`: why not; `blocked_by`: the change to undo first)",
+         lambda ctx, p: ops.config_history(ctx.settings, _project(ctx, p), _page(p))),
+    Read("config-check", "/projects/{project}/config-check", "whether this engine's build reads a change of the "
+         "config branch: `files` (a JSON object of the branch's files as text, by path) laid over the code commit "
+         "`code`, read and checked as a run reads them; `problems`, none when it reads them", _config_check),
     Read("tasks-settings", "/projects/{project}/settings/tasks",
          "where the project's tasks live, how they map, the check and the feed",
          lambda ctx, p: backlog.settings_view(ctx.settings, _project(ctx, p)), settings=("tasks.toml:*",)),

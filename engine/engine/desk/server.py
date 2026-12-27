@@ -800,12 +800,14 @@ class Desk:
             if project not in {n for _, n in ops.ci_projects(settings)}:
                 return Response(404, pages.message_page(settings, "Not found", "That is not one of the engine's repos."))
             project_read: dict[str, Any] | None = None
+            history: dict[str, Any] | None = None
             try:
                 project_read, error = ops.project_settings(settings, project), ""
+                history = ops.config_history(settings, project)  # paged on the page, by the list's own paging
             except ops.OpError as e:
                 error = str(e)
             return Response(200, settings_pages.settings_page(settings, project, project_read, error, form, done,
-                                                              args.get("workflow", "")))
+                                                              args.get("workflow", ""), history, args))
         if path == "/review":
             project = args.get("project", "")
             if project not in {n for _, n in ops.ci_projects(settings)}:
@@ -921,7 +923,7 @@ class Desk:
             except ops.OpError as e:
                 return Response(404, pages.error_page(settings, "Flow", str(e), "/projects"))
             prs = self.github.repo(Path(view.root)).prs
-            notice = (pages.flow_notice(args.get("pr", ""), args.get("step", ""), prs, view.process)
+            notice = (pages.flow_notice(args.get("workflow", ""), args.get("step", ""))
                       if done == "flow-change" else pages.untrust_notice(args.get("step", "")) if done == "trust-stop"
                       else "")
             live = self.live(settings)
@@ -1065,7 +1067,8 @@ class Desk:
                 board = None
                 if view.settings is not None and not view.problems:
                     board = backlog.board(settings, project_id, factory_board.Filters())
-                return Response(200, backlog_pages.settings_page(settings, view, board, form, args))
+                return Response(200, backlog_pages.settings_page(settings, view, board, form, args,
+                                                                 ops.moved(settings, project_id)))
             if path == "/backlog/new":
                 made = actions.plan(settings, project_id, "task.create", given={
                     k[3:]: v for k, v in args.items() if k.startswith("in.")})
@@ -1170,7 +1173,8 @@ class Desk:
             except ops.OpError as e:
                 back = "/setup?" + urlencode({"project": project_id, **values})
                 return Response(409, pages.error_page(settings, "Add a flow", str(e), back))
-            return Response(200, pages.confirm_setup(settings, project_id, values, process, form))
+            return Response(200, pages.confirm_setup(settings, project_id, values, process, form,
+                                                     ops.moved(settings, project_id)))
         if action == "draft-publish":
             try:
                 view = self.flow(settings, args.get("project", ""), args.get("process", ""))
@@ -1228,7 +1232,7 @@ class Desk:
                 return Response(409, pages.error_page(settings, "Tasks settings", str(e),
                                                       backlog_pages.settings_url(project_id)))
             return Response(200, backlog_pages.confirm_settings(settings, project_id, before, after, changes, fields,
-                                                                 form))
+                                                                 form, ops.moved(settings, project_id)))
         if action == "practice-set":
             fields = {k: v for k, v in args.items() if k not in ("action", "form", "confirmed")}
             back = review_pages.review_url(fields.get("project", ""))
@@ -1262,9 +1266,10 @@ class Desk:
                 return Response(e.status, pages.error_page(settings, "How many at once", str(e), "/engine#at-once"))
             return Response(200, pages.confirm_preview(settings, api.ACTIONS[action].says, action, shown, fields, form,
                                                        "/engine#at-once"))
-        if action in ("settings-set", "engine-set", "feed-set"):
+        if action in ("settings-set", "config-revert", "engine-set", "feed-set"):
             fields = {k: v for k, v in args.items() if k not in ("action", "form", "confirmed")}
-            back = settings_pages.settings_url(fields.get("project", "")) if action == "settings-set" else "/engine"
+            back = (settings_pages.settings_url(fields.get("project", "")) if action in ("settings-set", "config-revert")
+                    else "/engine")
             try:
                 shown = api.perform(api.ACTIONS[action], api.Ctx(settings, "desk",
                                     lambda op: self.on_engine(settings, op), None, self.readings), fields, preview=True)
@@ -1431,8 +1436,8 @@ class Desk:
             return "/projects?" + urlencode({"done": "add-repo", "about": result.project}) + "#" + pages.anchor(result.project)
         if action == "remove-repo":
             return "/projects?" + urlencode({"done": "remove-repo", "entry": result.entry, "about": result.project})
-        if action == "settings-set":
-            return settings_pages.settings_url(project, {"done": "settings-set", "workflow": result["workflow"]})
+        if action in ("settings-set", "config-revert"):
+            return settings_pages.settings_url(project, {"done": action, "workflow": result["workflow"]})
         if action == "practice-set":
             return review_pages.review_url(project, {"done": "practice-set", "workflow": result["workflow"]}) + \
                 "#practices"
@@ -1454,7 +1459,7 @@ class Desk:
         if action == "sdlc-init":
             self.github.forget(ops.repo_root(settings, project))
             return "/projects?" + urlencode({"done": "sdlc-init", "project": project, "process": process.strip(),
-                                             "pr": result["url"]}) + "#" + pages.anchor(project)
+                                             "workflow": result["workflow"]}) + "#" + pages.anchor(project)
         if action == "template-override":
             self.github.forget(ops.repo_root(settings, project))
             return pages.templates_url(project) + "&" + urlencode({"done": "template-override", "name": f.get("name", ""),
@@ -1472,7 +1477,8 @@ class Desk:
                 f"#step-{step}" if step and f.get("op") != "remove" else "")
         if action in ("draft-publish", "flow-change"):
             self.github.forget(ops.repo_root(settings, project))
-            done = {"done": "flow-change", "pr": result["url"]} | ({"step": step} if action == "flow-change" else {})
+            done = {"done": "flow-change", "workflow": result["workflow"]} | ({"step": step} if action == "flow-change"
+                                                                              else {})
             return back + "&" + urlencode(done)
         if action == "act":
             p = result.plan

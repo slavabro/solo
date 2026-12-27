@@ -100,12 +100,12 @@ def flow_paths(settings: EngineSettings, ref: FlowRef, run_id: str) -> RunPaths:
 
 @contextmanager
 def merged(ref: FlowRef, run_id: str = "") -> Iterator[Any]:
-    """The project as its default branch has it (fetched by flow_start). A run reads it as it was when the run started
-    (the commit flow_start pinned it to), never as the branch is now: a step of a run that began on one build must not meet a
-    configuration written for the next. Without a run (a start, a page), the branch as fetched."""
+    """The project as its default branch and its config branch have it (fetched by flow_start). A run reads it as it
+    was when the run started (the pair flow_start pinned it to), never as the branches are now: a step of a run that
+    began on one build must not meet a configuration written for the next. Without a run (a start, a page), the pair as
+    fetched (config.revision)."""
     root = Path(ref.repo)
-    at = factory_flow.pinned(root, run_id) or f"origin/{config.default_branch(root)}"
-    with factory_flow.at_ref(root, at) as project:
+    with factory_flow.at_ref(root, config.revision(root, run=run_id)) as project:
         yield project
 
 
@@ -188,7 +188,7 @@ class FlowActivities:
         def go() -> FlowStart:
             ref = inp.ref
             branch = config.default_branch(Path(ref.repo))
-            runner.outside(["git", "fetch", "--quiet", "origin", branch], cwd=ref.repo)
+            config.fetch(Path(ref.repo), branch)  # the pair: a change pushed from any machine is read by this run
             if not config.committed(Path(ref.repo), f"origin/{branch}"):
                 return FlowStart(ok=False, reason=f"not opted in: no .factory.toml on {branch}")
             work = behind.flow_key(ref.project_id, ref.process, inp.target, inp.subject)
@@ -196,7 +196,7 @@ class FlowActivities:
                 with merged(ref):
                     pass
             except Exception as e:  # noqa: BLE001 — a refused key, a flow field: the reader's own words
-                if install.newer_reads(Path(ref.repo), f"origin/{branch}"):
+                if install.newer_reads(Path(ref.repo), config.revision(Path(ref.repo), branch)):
                     # one waiter per piece of work (a coalesced flow's next start looks again, so it never waits)
                     if not inp.coalesce and (waiter := behind.wait(self.settings, work, me, running)):
                         return FlowStart(ok=False, reason=f"an earlier start of {ref.process} on this waits for the "
@@ -256,7 +256,8 @@ class FlowActivities:
             Path(paths.log).parent.mkdir(parents=True, exist_ok=True)
             Path(paths.worktree).mkdir(parents=True, exist_ok=True)  # where steps before the checkout run
             runlog.set_root(run.id, paths.worktree)
-            factory_flow.pin_run(Path(ref.repo), run.id, f"origin/{branch}")  # the flow this run follows, to its end
+            # the flow and settings this run follows, to its end: the pair as fetched above
+            factory_flow.pin_run(Path(ref.repo), run.id, config.revision(Path(ref.repo), branch))
             report_current(ref, run.id)
             return FlowStart(ok=True, run_id=run.id, paths=paths)
 
@@ -611,7 +612,8 @@ class FlowActivities:
                     runlog.reopen(inp.run_id)
             except runlog.RunLogError as e:
                 raise _flow_error(e) from None
-            factory_flow.pin_run(Path(inp.ref.repo), inp.run_id, f"origin/{config.default_branch(Path(inp.ref.repo))}")
+            config.fetch(Path(inp.ref.repo))
+            factory_flow.pin_run(Path(inp.ref.repo), inp.run_id, config.revision(Path(inp.ref.repo)))
             report_current(inp.ref, inp.run_id)
 
         await asyncio.to_thread(go)

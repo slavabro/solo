@@ -48,7 +48,7 @@ from temporalio.api.common.v1 import Payload
 from temporalio.service import RPCError, RPCStatusCode
 
 from engine import attributes
-from engine.factory import config, deploy_records, events, flow, identity, install, runner, starts, targets, ui_fmt
+from engine.factory import config, deploy_records, events, flow, identity, install, starts, targets, ui_fmt
 from engine.models import FlowInput, FlowRef, schedule_of
 from engine.settings import TASK_QUEUE, EngineSettings
 from engine.support import catalog
@@ -79,9 +79,9 @@ class Wanted:
 
 
 def fetch_default(root: Path) -> None:
-    """Bring origin/<default> up to date (best effort: offline, the last fetched ref stands). Only actions fetch."""
-    branch = config.default_branch(root)
-    runner.outside(["git", "fetch", "--quiet", "origin", branch], cwd=root)
+    """Bring origin/<default> and the config branch up to date (config.fetch; best effort: offline, the last fetched
+    refs stand). Only actions fetch."""
+    config.fetch(root)
 
 
 @dataclass(frozen=True)
@@ -105,6 +105,7 @@ class Committed:
     root: Path
     project: str  # its repository id (sfactory/identity.py)
     ref: str  # origin/<default>
+    rev: Any = None  # config.Revision: the code and config commits it was read at
     cfg: Any = None  # sfactory Config; None when there is a problem
     processes: dict[str, dict[str, Any]] = field(default_factory=dict)  # flow id → the flow as merged
     problem: Problem | None = None
@@ -127,16 +128,20 @@ def read_committed(root: Path) -> Committed:
         return Committed(root, "", "", problem=Problem(
             "checkout", "its checkout is gone", f"{root} is not a folder",
             "Clone it there again, or remove the repo from the engine. Until then its schedules stay as they are."))
-    name, ref = identity.of(root), f"origin/{config.default_branch(root)}"
+    name, rev = identity.of(root), config.revision(root, config.default_branch(root))
+    ref = rev.code
     found = subprocess.run(["git", "rev-parse", "--verify", "--quiet", ref], cwd=root, capture_output=True, text=True)
+    configured = subprocess.run(["git", "rev-parse", "--verify", "--quiet", rev.config], cwd=root, capture_output=True,
+                                text=True).stdout.strip() if rev.config else ""
     # A refusal is "the repo's own" or "the engine is older" by what the deploy source's code reads: so a read is kept per
-    # commit of the repo AND of the deploy source (a source fetched since may read what it could not).
-    key = found.stdout.strip() + "@" + install.deploy_source_commit()
+    # commit of the repo (its code and its config) AND of the deploy source (a source fetched since may read what it
+    # could not).
+    key = found.stdout.strip() + "+" + configured + "@" + install.deploy_source_commit()
     with _COMMITTED_LOCK:
         kept = _COMMITTED.get(root) if not found.returncode else None
     if kept is not None and kept[0] == key:
         return kept[1]
-    read = _read_committed(root, name, ref, found.returncode)
+    read = _read_committed(root, name, rev, found.returncode)
     if not found.returncode:
         with _COMMITTED_LOCK:
             _COMMITTED[root] = (key, read)
@@ -154,7 +159,8 @@ def behind(detail: str) -> Problem:
         "repo's merged settings are fine for it. Until then its flows are not read and its schedules stay as they are.")
 
 
-def _read_committed(root: Path, name: str, ref: str, missing: int) -> Committed:
+def _read_committed(root: Path, name: str, rev: Any, missing: int) -> Committed:
+    ref = rev.code
     if missing:
         return Committed(root, name, ref, problem=Problem(
             "checkout", "its default branch can't be found", f"{ref} is not in {root}",
@@ -165,27 +171,27 @@ def _read_committed(root: Path, name: str, ref: str, missing: int) -> Committed:
             "not opted in", "it is not opted in", f"{ref} has no {config.CONFIG_NAME}",
             f"Add one in a PR to {name} (factory sdlc init writes it), or remove the repo from the engine."))
     try:
-        cfg = config.load_ref(root, ref)
+        cfg = config.load_at(root, rev)
     except Exception as e:  # noqa: BLE001 — a refused key, a TOML syntax error: the reader's own words
-        if (ahead := install.source_reads(root, ref)) is not None:
-            return Committed(root, name, ref, problem=behind(str(e)), source_ci=ahead)
+        if (ahead := install.source_reads(root, rev)) is not None:
+            return Committed(root, name, ref, rev, problem=behind(str(e)), source_ci=ahead)
         return Committed(root, name, ref, problem=Problem(
             "settings", "its settings are refused", str(e)[:400],
             f"Fix {config.CONFIG_NAME} on its default branch in a PR to {name}: `factory config` in its checkout "
             "shows the same, and docs/factory-toml.md in solo is the reference. Until it merges, its "
             "flows are not read and its schedules stay as they are."))
     try:
-        with flow.at_ref(root, ref) as project:
+        with flow.at_ref(root, rev) as project:
             processes = dict(project.processes)
             waited = frozenset(flow.events_waited(project))
     except Exception as e:  # noqa: BLE001 — a broken SDLC folder
-        if (ahead := install.source_reads(root, ref)) is not None:
-            return Committed(root, cfg.project, ref, problem=behind(str(e)), source_ci=ahead)
+        if (ahead := install.source_reads(root, rev)) is not None:
+            return Committed(root, cfg.project, ref, rev, problem=behind(str(e)), source_ci=ahead)
         return Committed(root, cfg.project, ref, problem=Problem(
             "flows", "its flows can't be read", str(e)[:400],
             f"Fix {cfg.sdlc.dir}/ on its default branch in a PR to {cfg.project}: `factory sdlc check` in its checkout "
             "says what and where. Until it merges, its schedules stay as they are."))
-    return Committed(root, cfg.project, ref, cfg, processes, waited=waited)
+    return Committed(root, cfg.project, ref, rev, cfg, processes, waited=waited)
 
 
 def desired(settings: EngineSettings) -> Wanted:

@@ -639,6 +639,71 @@ class TheYesAfterARepair(LaneCase):
         self.assertEqual(unasked.unasked(cfg, guarded, self.forge, 1, "quick-change"), "")
 
 
+class TheLiveConfig(LaneCase):
+    """A candidate is read with the config branch's head as it lands: a code change that would break the live flows is
+    put out naming what breaks, in any project; with no config branch nothing is read."""
+    BLOCK = 'kind = "script"\nname = "Mine"\ndoes = "the project\'s own step"\nrun = ["true"]\nruns_in = ["engine"]\n'
+    FLOW = json.dumps({"name": "Mine", "runs_in": ["engine"], "triggers": [{"manual": True}],
+                       "steps": [{"id": "mine", "block": "repo:mine"}]})
+
+    def setUp(self):
+        super().setUp()
+        (self.work / ".factory.toml").write_text("[verify]\ncommands = ['true']\n")
+        (self.work / ".factory" / "blocks").mkdir(parents=True)
+        (self.work / ".factory" / "blocks" / "mine.toml").write_text(self.BLOCK)
+        git(self.work, "add", "-A")
+        git(self.work, "commit", "-qm", "the project's block")
+        git(self.work, "push", "-q", "origin", "HEAD:main")
+        git(self.work, "checkout", "-q", "--orphan", "config")
+        git(self.work, "rm", "-rq", "--cached", ".")
+        for rel in list(self.work.iterdir()):
+            if rel.name != ".git":
+                subprocess.run(["rm", "-rf", str(rel)], check=True)
+        (self.work / ".factory" / "processes").mkdir(parents=True)
+        (self.work / ".factory" / "processes" / "mine.json").write_text(self.FLOW)
+        (self.work / ".factory" / "settings.toml").write_text("")
+        git(self.work, "add", "-A")
+        git(self.work, "commit", "-qm", "the move")
+        git(self.work, "push", "-q", "origin", "HEAD:factory/config")
+
+    def lane(self, here=None, ships=None, **landing):
+        made = super().lane(here, ships, **landing)
+        made.live = lambda rev: lane.live_at(self.here, rev)
+        return made
+
+    def queued_removal(self, number, branch, rel):
+        git(self.work, "fetch", "-q")
+        git(self.work, "checkout", "-q", "-f", "-B", branch, "origin/main")
+        git(self.work, "rm", "-q", rel)
+        git(self.work, "commit", "-qm", branch)
+        git(self.work, "push", "-q", "-f", "origin", f"{branch}:{branch}")
+        self.forge.add(number, branch)
+        self.assertEqual(self.lane().enter(number, "test"), 0)
+
+    def test_a_candidate_removing_a_block_the_live_flow_uses_does_not_land_naming_both(self):
+        before = self.main()
+        self.queued_removal(1, "drop-block", ".factory/blocks/mine.toml")
+        self.landing(self.lane())
+        entry = self.entry(1)
+        self.assertEqual((entry.state, entry.outcome), (queue.OUT, "rules"))
+        self.assertIn("would break the live config on factory/config", entry.reason)
+        self.assertIn("repo:mine", entry.reason)
+        self.assertIn("mine", entry.reason.replace("repo:mine", ""))
+        self.assertEqual(self.main(), before)  # nothing landed
+
+    def test_a_candidate_the_live_config_reads_lands(self):
+        git(self.work, "checkout", "-q", "-f", "-B", "main", "origin/main")
+        self.queued(1, "other", "b.txt", "b\n")
+        self.assertEqual(self.landing(self.lane()), 0)
+        self.assertEqual(self.entry(1).state, queue.LANDED)
+
+    def test_with_no_config_branch_nothing_is_read(self):
+        git(self.work, "push", "-q", "origin", ":factory/config")
+        self.queued_removal(1, "drop-block", ".factory/blocks/mine.toml")
+        self.assertEqual(self.landing(self.lane()), 0)
+        self.assertEqual(self.entry(1).state, queue.LANDED)
+
+
 class Within(unittest.TestCase):
     def test_a_resolution_is_within_the_conflict_blocks_only_when_every_clean_line_stays(self):
         marked = "a\n<<<<<<< ours\nb\n=======\nc\n>>>>>>> theirs\nd\n"

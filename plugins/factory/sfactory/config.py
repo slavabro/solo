@@ -17,7 +17,7 @@ from enum import Enum
 from typing import Any
 from pathlib import Path
 
-from . import agentclients, costconfig, envcache, identity, oscheck, supportsettings, tomledit
+from . import agentclients, confighome, costconfig, envcache, identity, oscheck, supportsettings, tomledit
 from .branches import settings as branches_settings
 from .ci import settings as ci_settings
 from .deploy import settings as deploy_settings
@@ -367,7 +367,9 @@ class Config:
     branches: branches_settings.BranchSettings = field(default_factory=branches_settings.BranchSettings)  # [branches]
     look: look_settings.LookSettings = field(default_factory=look_settings.LookSettings)  # [look]: sfactory/look/settings.py
     support: supportsettings.SupportSettings = field(default_factory=supportsettings.SupportSettings)  # [support]
-
+    # factory-home settings still in .factory.toml once the project has a config branch: ignored there (the branch's
+    # value is read), named by `factory sdlc check` so a PR takes them out
+    strays: tuple[str, ...] = ()
 
 
 class ConfigError(ValueError):
@@ -422,14 +424,16 @@ APART = {"ci": ci_settings.KEYS, "deploy": deploy_settings.KEYS, "machine": (*MA
          "support": supportsettings.KEYS}
 
 
-def declared() -> tuple[str, ...]:
-    """Every setting `.factory.toml` takes, as `section.key`: each key a reader accepts, `[agent.sandbox]`'s by their
-    own names, and an array of tables (`[[lens]]`, `[[budgets]]`) as one. What the faces show and change (CLAUDE.md
-    rule 12; engine/tests/test_every_face.py holds every one to its read and its action)."""
+def declared() -> dict[str, str]:
+    """Every setting the project's settings take, as `section.key`, with its home (confighome: `code` in
+    `.factory.toml`, `factory` on the config branch): each key a reader accepts, `[agent.sandbox]`'s by their own
+    names, and an array of tables (`[[lens]]`, `[[budgets]]`) as one. What the faces show and change (CLAUDE.md rule
+    12; engine/tests/test_every_face.py holds every one to its read and its action)."""
     tables = {**SECTIONS, **APART, "cost": costconfig.COST_KEYS, "org": costconfig.REPO_ORG_KEYS}
     out = [f"{section}.{key}" for section, keys in tables.items() for key in sorted(keys)
            if (section, key) != ("agent", "sandbox")]
-    return (*out, *(f"agent.sandbox.{k}" for k in sorted(SANDBOX_KEYS)), "budgets", "lens")
+    names = (*out, *(f"agent.sandbox.{k}" for k in sorted(SANDBOX_KEYS)), "budgets", "lens")
+    return {name: confighome.home(tuple(name.split("."))) or "" for name in names}
 
 
 # Where a setting's value in force sits on Config, when it is neither `cfg.<section>.<key>` nor `cfg.<section>_<key>`.
@@ -488,16 +492,18 @@ TABLES = frozenset({"verify.tier", "worktree.env", "lens", "budgets", "sdlc.repl
                     "org.agents", "org.capabilities", "org.skills"})
 
 
-def settings_shown(cfg: "Config", text: str | None) -> list[dict[str, Any]]:
-    """Every setting `.factory.toml` takes (declared()), each with its value in force, what the file says (None: the
-    default holds), its default and whether it is a table (TABLES), a table's also as its TOML (`toml`): what the faces
-    show (CLAUDE.md rule 12)."""
+def settings_shown(cfg: "Config", text: str | None, settings: str | None = None) -> list[dict[str, Any]]:
+    """Every setting the project takes (declared()), each with its home, its value in force, what its file says (None:
+    the default holds; `text` is `.factory.toml`'s, `settings` the config branch's `<dir>/settings.toml`, which a
+    factory-home setting is read from once the project has moved), its default and whether it is a table (TABLES), a
+    table's also as its TOML (`toml`): what the faces show (CLAUDE.md rule 12)."""
     defaults = Config(root=cfg.root)
     out = []
-    for name in declared():
-        raw = as_written(text, name)
+    homes = declared()
+    for name, home in homes.items():
+        raw = as_written(settings if settings is not None and home == confighome.FACTORY else text, name)
         row = {"name": name, "value": plain(in_force(cfg, name, raw)), "written": plain(raw),
-               "default": plain(in_force(defaults, name)), "table": name in TABLES}
+               "default": plain(in_force(defaults, name)), "table": name in TABLES, "home": home}
         if name in TABLES:  # as a form shows it and the settings kind takes it back (tomledit.set_table)
             row["toml"] = tomledit.table_text(tuple(name.split(".")), raw) if raw not in (None, {}, []) else ""
         out.append(row)
@@ -858,10 +864,26 @@ def _inside(rel: str) -> bool:
     return bool(rel.strip()) and not folder.is_absolute() and ".." not in folder.parts and folder != Path(".")
 
 
+def _folder(code: str | None) -> str:
+    """The SDLC folder a `.factory.toml` text names (`[sdlc] dir`, a code-home key): where the branch's files sit."""
+    found = tomllib.loads(code or "").get("sdlc", {})
+    return str(found.get("dir") or Sdlc().dir) if isinstance(found, dict) else Sdlc().dir
+
+
 def load(root: Path, project: str | None = None) -> Config:
-    """The checkout's config. `project`: its repository's id when `root` is not a checkout of it (an extracted tree)."""
+    """The checkout's config. `project`: its repository's id when `root` is not a checkout of it (an extracted tree).
+    The factory's settings: `<dir>/settings.toml` in the folder when it is there (an overlaid tree, the writer's tree),
+    else the config branch as last fetched (a person's session), else `.factory.toml` alone (not moved)."""
     path = root.resolve() / CONFIG_NAME
-    return parse(root, path.read_text() if path.is_file() else None, path, project)
+    code = path.read_text() if path.is_file() else None
+    folder = _folder(code)
+    here = root.resolve() / folder / confighome.SETTINGS_FILE
+    if here.is_file():
+        settings: str | None = here.read_text()
+    else:
+        settings = settings_text_at(root, f"origin/{confighome.BRANCH}" if _has_commit(
+            root, f"origin/{confighome.BRANCH}") else "", folder)
+    return parse(root, code, path, project, settings=settings)
 
 
 def text_at(root: Path, ref: str) -> str | None:
@@ -870,9 +892,74 @@ def text_at(root: Path, ref: str) -> str | None:
     return shown.stdout if shown.returncode == 0 else None
 
 
-def load_ref(root: Path, ref: str) -> Config:
-    """The config as committed at `ref` (e.g. origin/main) — what a run will use, whatever the checkout holds."""
-    return parse(root, text_at(root, ref), Path(f"{ref}:{CONFIG_NAME}"))
+@dataclass(frozen=True)
+class Revision:
+    """What a run's rules are read at: the code's commit and the config branch's. `config` is empty when the project has
+    not moved to a config branch, and every setting is then read from `.factory.toml`."""
+    code: str
+    config: str
+
+
+def _has_commit(root: Path, ref: str) -> bool:
+    try:
+        return subprocess.run(["git", "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"], cwd=root,
+                              capture_output=True).returncode == 0
+    except OSError:  # no such folder: nothing is committed there
+        return False
+
+
+def fetch(root: Path, branch: str = "") -> None:
+    """The one fetch of what a project's rules are read at: the default branch and, when the remote has it, the config
+    branch, so a change pushed from any machine is seen by the next read. Best effort, as every fetch before a read:
+    offline, the last fetched refs stand. A config branch the remote no longer has is forgotten here too."""
+    from .runner import outside  # the one door every outside command goes through (runner imports this module)
+
+    branch = branch or default_branch(root.resolve())
+    remote = f"refs/remotes/origin/{confighome.BRANCH}"
+    asked = outside(["git", "ls-remote", "--exit-code", "origin", f"refs/heads/{confighome.BRANCH}"], cwd=root)
+    wanted = [branch]
+    if asked.returncode == 0:
+        wanted.append(f"+refs/heads/{confighome.BRANCH}:{remote}")
+    elif asked.returncode == 2:  # source: git-ls-remote(1), --exit-code: "exit with status 2 when no matching refs"
+        subprocess.run(["git", "update-ref", "-d", remote], cwd=root, capture_output=True)
+    outside(["git", "fetch", "--quiet", "origin", *wanted], cwd=root)
+
+
+def pinned_revision(root: Path, run_id: str) -> Revision | None:
+    """The pair a run is pinned to in the repo at `root`; None when the run has no pin there."""
+    code = pinned(root, run_id)
+    if not code:
+        return None
+    found = subprocess.run(["git", "rev-parse", "--verify", "--quiet", f"{PIN_CONFIG}/{run_id}^{{commit}}"], cwd=root,
+                           capture_output=True, text=True)
+    return Revision(code, found.stdout.strip() if found.returncode == 0 else "")
+
+
+def revision(root: Path, branch: str = "", run: str = "") -> Revision:
+    """The one answer to "at what revision are this project's settings and flows read": the run's pinned pair, else the
+    default branch and the config branch as last fetched (`fetch`)."""
+    if pair := pinned_revision(root, run or os.environ.get(FLOW_RUN, "")):
+        return pair
+    ref = f"origin/{confighome.BRANCH}"
+    return Revision(f"origin/{branch or default_branch(root.resolve())}", ref if _has_commit(root, ref) else "")
+
+
+def settings_text_at(root: Path, ref: str, folder: str) -> str | None:
+    """`<dir>/settings.toml` as committed at the config commit `ref`; "" when the branch has none yet, None when `ref`
+    is empty."""
+    if not ref:
+        return None
+    shown = subprocess.run(["git", "show", f"{ref}:{folder}/{confighome.SETTINGS_FILE}"], cwd=root,
+                           capture_output=True, text=True)
+    return shown.stdout if shown.returncode == 0 else ""
+
+
+def load_at(root: Path, rev: Revision, project: str | None = None) -> Config:
+    """The settings as committed at `rev`: code keys from `.factory.toml` at `rev.code`, factory keys from the config
+    commit; a project that has not moved reads one file. What a run uses, whatever the checkout holds."""
+    code = text_at(root, rev.code)
+    return parse(root, code, Path(f"{rev.code}:{CONFIG_NAME}"), project,
+                 settings=settings_text_at(root, rev.config, _folder(code)))
 
 
 def _lenient_repo_key(root: Path, key: str) -> str:
@@ -896,6 +983,7 @@ def default_branch(root: Path) -> str:
 
 
 PIN = "refs/factory/flows"  # one ref per open flow run: the commit its flow, settings and skills were read at
+PIN_CONFIG = "refs/factory/config-pins"  # one ref per open flow run: the config commit its settings and flows were read at
 FLOW_RUN = "FACTORY_FLOW_RUN"  # set in every flow step's environment: the run's id
 
 
@@ -912,23 +1000,24 @@ def pinned(root: Path, run_id: str) -> str:
 # agent. The code that reads is the run's build, so reading the branch as it is now would hand old code new settings.
 # `run` names the run for the engine's own process; a step's processes carry it in FLOW_RUN.
 
-def governing_ref(root: Path, branch: str = "", run: str = "") -> str:
-    """What the repo's rules are read at: the run's pin, else the default branch as last fetched."""
-    return pinned(root, run or os.environ.get(FLOW_RUN, "")) or f"origin/{branch or default_branch(root.resolve())}"
+def governing_ref(root: Path, branch: str = "", run: str = "") -> Revision:
+    """What the repo's rules are read at: the run's pinned pair, else the default branch and the config branch as last
+    fetched (`revision`)."""
+    return revision(root, branch, run)
 
 
 def governing(root: Path, project: str | None = None, run: str = "") -> Config:
-    """The settings a flow step works by: the run's pin, else (outside a run) the checkout's own. Never for checking
-    a tree (`factory config`, `os check`, a suite): that reads the files being checked (`load`)."""
-    if sha := pinned(root, run or os.environ.get(FLOW_RUN, "")):
-        return parse(root, text_at(root, sha), Path(f"{sha[:12]}:{CONFIG_NAME}"), project)
+    """The settings a flow step works by: the run's pinned pair, else (outside a run) the checkout's own. Never for
+    checking a tree (`factory config`, `os check`, a suite): that reads the files being checked (`load`)."""
+    if pair := pinned_revision(root, run or os.environ.get(FLOW_RUN, "")):
+        return load_at(root, pair, project)
     return load(root, project)
 
 
 def load_committed(root: Path, run: str = "") -> Config:
-    """The config as the default branch has it (origin/<default>, as last fetched): what every unattended run uses.
-    For a run, as it was when the run started (`governing_ref`)."""
-    return load_ref(root, governing_ref(root, run=run))
+    """The config as committed (the default branch and the config branch, as last fetched): what every unattended run
+    uses. For a run, as it was when the run started (`governing_ref`)."""
+    return load_at(root, governing_ref(root, run=run))
 
 
 def committed(root: Path, ref: str) -> bool:
@@ -958,13 +1047,39 @@ def _client_keys(cfg: Config, agent: dict[str, Any], spec: agentclients.Client, 
                           "the agent would run with every command allowed and no sandbox")
 
 
-def parse(root: Path, text: str | None, path: Path, project: str | None = None) -> Config:
-    """`project` is the repository's id, read from `root`'s origin when not given."""
+def _without(table: dict[str, Any], names: set[str]) -> dict[str, Any]:
+    """`table` without the settings `names` (dotted paths, as confighome.leaves names them); a table left empty goes."""
+    out: dict[str, Any] = {}
+    for key, value in table.items():
+        inner = {n.partition(".")[2] for n in names if n.startswith(f"{key}.")}
+        if key in names:
+            continue
+        if inner and isinstance(value, dict):
+            if kept := _without(value, inner):
+                out[key] = kept
+            continue
+        out[key] = value
+    return out
+
+
+def parse(root: Path, text: str | None, path: Path, project: str | None = None,
+          settings: str | None = None) -> Config:
+    """`project` is the repository's id, read from `root`'s origin when not given. `settings`: `<dir>/settings.toml`'s
+    text when the project has a config branch (an empty text when the branch has no such file), else None: the
+    factory's keys are then read from `text` too."""
     root = root.resolve()
     cfg = Config(root=root, project=project or identity.of(root))
-    if text is None:
+    if text is None and settings is None:
         return cfg
-    given = tomllib.loads(text)
+    given = tomllib.loads(text or "")
+    if settings is not None:
+        theirs = tomllib.loads(settings)
+        folder = _folder(text)
+        for name, belongs in confighome.misplaced(theirs, confighome.FACTORY):
+            raise ConfigError(confighome.refusal(name, belongs, folder))
+        strays = {n for n, _ in confighome.misplaced(given, confighome.CODE)}
+        given = confighome.merged(_without(given, strays), theirs)
+        cfg.strays = tuple(sorted(strays))  # named by `factory sdlc check`: delete them from .factory.toml
     raw = {section: {k: v for k, v in body.items() if f"{section}.{k}" not in RETIRED_KEYS} if isinstance(body, dict)
            else body for section, body in given.items()}  # a retired key is ignored; `factory sdlc check` names it
     _check(raw, path)
@@ -1129,9 +1244,9 @@ def trusted(root: Path, default_branch: str = "", run: str = "") -> "Config":
     the branch's own file: it is given (the engine knows its project's), else the clone's `origin/HEAD`, else the main checkout's
     (for a run's worktree), else this checkout's own word; a checkout with no such branch on the remote reads its own config.
     For a run, it is the commit the run started at."""
-    if sha := pinned(root, run or os.environ.get(FLOW_RUN, "")):
-        if (text := text_at(root, sha)) is not None:
-            return parse(root, text, root / CONFIG_NAME)
+    if (pair := pinned_revision(root, run or os.environ.get(FLOW_RUN, ""))) is not None:
+        if (text := text_at(root, pair.code)) is not None:
+            return parse(root, text, root / CONFIG_NAME, settings=settings_text_at(root, pair.config, _folder(text)))
     branch = default_branch or origin_head(root)
     if not branch and (main := main_checkout(root)) is not None and (main / CONFIG_NAME).is_file():
         branch = load(main).default_branch  # a run's worktree: the main checkout's file, which the branch cannot write
@@ -1142,4 +1257,5 @@ def trusted(root: Path, default_branch: str = "", run: str = "") -> "Config":
     shown = subprocess.run(["git", "show", f"origin/{branch}:{CONFIG_NAME}"], cwd=root, capture_output=True, text=True)
     if shown.returncode:
         return here or load(root)
-    return parse(root, shown.stdout, root / CONFIG_NAME)
+    rev = revision(root, branch)  # the factory's settings from the config branch, which no branch of the code writes
+    return parse(root, shown.stdout, root / CONFIG_NAME, settings=settings_text_at(root, rev.config, _folder(shown.stdout)))

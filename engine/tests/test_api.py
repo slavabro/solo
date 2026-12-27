@@ -426,6 +426,129 @@ class BaseFlowReadTest(unittest.TestCase, Isolated, Served):
         self.assertTrue({"runs_in", "needs", "outcomes", "defaults"} <= set(verify))
 
 
+class ConfigOnTheTableTest(unittest.TestCase, Isolated, Served):
+    """Test 24 (#690): the config branch's history, who set each live setting, the undo and the engine's own check,
+    read and started through the one table, over a real local bare remote."""
+
+    def setUp(self):
+        import tempfile
+        from engine.factory import configbranch, confighome
+        from test_configbranch import DEMO, FLOW, window
+        from test_flow_pin import Remote
+
+        self.base = self.isolate(self).resolve()
+        os.environ["FACTORY_ENGINE_STATE"] = str(self.base / "state")
+        self.addCleanup(os.environ.__setitem__, "FACTORY_ENGINE_STATE", STATE)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.remote = Remote(Path(tmp.name), {".factory.toml": '[verify]\ncommands = ["true"]\n'},
+                             settings="[limits]\nwindow = 30\n", flows={FLOW: json.dumps(DEMO)})
+        self.repo = self.remote.clone()
+        self.project = f"local/{self.repo.name}"
+        self.demo, self.flow = DEMO, FLOW
+
+        def commit(n: int, who: str, why: str) -> str:
+            made = configbranch.commit(self.repo, ".factory", "origin/main", window(n), lambda tree: [],
+                                       key=f"run-{n}/apply", kind="limits", who=who, why=why,
+                                       settings=("limits.window",))
+            return str(made["sha"])
+        self.first = commit(20, "pat", "fewer tasks at once")
+        self.second = commit(25, "sam", "a little more")
+        self.branch = confighome.BRANCH
+        install.SETTINGS.write_text(f'repos = ["{self.repo}"]\ntime_zone = "UTC"\nserver_port = 1\n')
+        self.settings = settings_mod.load()
+        self.serve(self)
+        self.read = tokens.make(self.settings, "laptop", "read", "person")
+        self.act = tokens.make(self.settings, "script", "act", "script")
+        self.started: list[tuple[str, dict[str, str]]] = []
+
+        async def act(client: Any, settings: Any, project_id: str, action: str, subject: str = "", flow: str = "",
+                      given: dict[str, str] | None = None, **_: Any) -> Any:
+            self.started.append((action, dict(given or {})))
+            return actions.Acted(plan=None, workflow_id=f"flow/{project_id}/{len(self.started)}")  # type: ignore[arg-type]
+        from engine.desk import server as desk_server
+        for patch in (mock.patch.object(actions, "act", act),
+                      mock.patch.object(desk_server.Desk, "on_engine", lambda desk, s, op, *a: asyncio.run(op(None)))):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def call(self, method: str, path: str, body: dict | None = None):
+        token = self.act if method == "POST" else self.read
+        headers = {"Authorization": f"Bearer {token}", **({"Content-Type": "application/json"} if body else {})}
+        status, _, text = self.get(path, method=method, cookie="", headers=headers,
+                                   body=json.dumps(body).encode() if body is not None else b"")
+        return status, json.loads(text) if text else None
+
+    def test_the_history_lists_each_change_newest_first_with_its_undo_state(self):
+        status, out = self.call("GET", f"/api/v1/projects/{self.project}/config-history")
+        self.assertEqual(status, 200, out)
+        changes = out["data"]["changes"]
+        self.assertEqual([c["sha"] for c in changes[:2]], [self.second, self.first])
+        newest, older = changes[0], changes[1]
+        self.assertEqual((newest["who"], newest["why"], newest["kind"], newest["settings"], newest["undo"]),
+                         ("sam", "a little more", "limits", ["limits.window"], ""))
+        self.assertEqual(older["blocked_by"], self.second)  # touched again since: that one is undone first
+        self.assertIn("undo that change first", older["undo"])
+        status, out = self.call("GET", f"/api/v1/projects/{self.project}/config-history?per=1&page=1")
+        self.assertEqual((status, [c["sha"] for c in out["data"]["changes"]], out["data"]["total"]),
+                         (200, [self.second], len(changes)))
+
+    def test_each_live_setting_says_who_set_it_last_and_a_code_one_or_an_untouched_one_says_nobody(self):
+        status, out = self.call("GET", f"/api/v1/projects/{self.project}/settings")
+        self.assertEqual(status, 200, out)
+        rows = {r["name"]: r for r in out["data"]["settings"]}
+        window = rows["limits.window"]
+        self.assertEqual((window["home"], window["file"], window["set_by"]["who"], window["set_by"]["why"],
+                          window["set_by"]["sha"]), ("factory", f".factory/settings.toml on {self.branch}", "sam",
+                                                     "a little more", self.second))
+        untouched = [r for name, r in rows.items() if r["home"] == "factory" and name != "limits.window"]
+        self.assertTrue(untouched and not any("set_by" in r for r in untouched))  # no change names it
+        code = [r for r in rows.values() if r["home"] == "code"]
+        self.assertTrue(code and not any("set_by" in r for r in code))  # its history is the default branch's
+        self.assertEqual({r["file"] for r in code}, {".factory.toml"})
+
+    def test_an_undo_starts_settings_change_of_kind_revert_and_a_blocked_one_is_refused_with_why(self):
+        status, out = self.call("POST", f"/api/v1/projects/{self.project}/config-revert",
+                                {"commit": self.second[:12], "why": "too many"})
+        self.assertEqual(status, 200, out)
+        self.assertEqual([(a, g["kind"], g["name"], g["why"]) for a, g in self.started],
+                         [("settings.change", "revert", self.second, "too many")])
+        status, out = self.call("POST", f"/api/v1/projects/{self.project}/config-revert", {"commit": self.first})
+        self.assertNotEqual(status, 200)
+        self.assertIn("undo that change first", out["error"]["message"])
+        self.assertEqual(len(self.started), 1)  # refused: nothing started
+
+    def test_the_engines_own_build_checks_a_change_and_refuses_a_block_it_lacks(self):
+        from urllib.parse import urlencode
+        code = subprocess_out(self.repo, "rev-parse", "origin/main")
+        lacks = {**self.demo, "steps": [{"id": "x", "block": "factory:no-such-block"}]}
+
+        def check(flow: dict) -> tuple[int, Any]:
+            query = urlencode({"code": code, "files": json.dumps({self.flow: json.dumps(flow)})})
+            return self.call("GET", f"/api/v1/projects/{self.project}/config-check?{query}")
+        status, out = check(self.demo)
+        self.assertEqual((status, out["data"]["problems"]), (200, []))
+        status, out = check(lacks)
+        self.assertEqual(status, 200, out)
+        self.assertTrue(any("no-such-block" in p for p in out["data"]["problems"]), out)
+        query = urlencode({"code": code, "files": json.dumps({".factory.toml": ""})})
+        status, out = self.call("GET", f"/api/v1/projects/{self.project}/config-check?{query}")
+        self.assertNotEqual(status, 200)  # only the branch's own files
+        self.assertIn(f"not a file of {self.branch}", out["error"]["message"])
+
+    def test_adding_a_flow_to_a_moved_project_starts_flow_add(self):
+        with mock.patch.object(ops, "preview_flow", lambda *a: None):
+            status, out = self.call("POST", f"/api/v1/projects/{self.project}/flows/add",
+                                    {"process": "notes", "name": "Notes", "steps": "write-plan, approve"})
+        self.assertEqual(status, 200, out)
+        self.assertEqual([(a, g["process"], g["name"]) for a, g in self.started], [("flow.add", "notes", "Notes")])
+
+
+def subprocess_out(root: Path, *args: str) -> str:
+    import subprocess
+    return subprocess.run(["git", *args], cwd=root, capture_output=True, text=True, check=True).stdout.strip()
+
+
 class CliTableTest(unittest.TestCase):
     def test_get_and_do_print_what_the_api_answers(self):
         import tempfile

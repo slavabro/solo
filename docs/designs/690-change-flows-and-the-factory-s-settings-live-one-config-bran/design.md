@@ -1,6 +1,6 @@
 # #690: Change flows and the factory's settings live: one config branch, one checked commit per change, one place to see each
 
-**Design:** drafting
+**Design:** approved
 
 ## Description
 
@@ -1037,36 +1037,36 @@ served (Open Questions).
 
 ## Implementation Checklist
 
-1. Create `plugins/factory/sfactory/confighome.py` as specified.
-2. Create `tests/test_confighome.py` (tests 1 to 5) and see them fail, then add `Revision`, `fetch`, `revision`, `load_at`, the `settings` parameter of `parse`, the pair in `governing`, `governing_ref`, `trusted`, `load_committed` and `load`, the removal of `load_ref`, and `home` in `declared()` in `plugins/factory/sfactory/config.py` until they pass.
-3. Modify `plugins/factory/sfactory/flow.py`: `pin_run`, `unpin_run`, `_pinned`, `_extract` and `at_ref` take the pair; a moved project's branch paths come from the config tree alone; its fetch calls `config.fetch`.
-4. Modify `tests/test_flow_pin.py` (test 18).
-5. Modify `plugins/factory/sfactory/gh.py`: the ruleset read and made, check then act; modify `tests/test_gh.py` (test 21).
-6. Create `plugins/factory/sfactory/configbranch.py` as specified, with `ensure` asking the forge provider for the ruleset.
-7. Modify `plugins/factory/sfactory/sdlc.py`: `live_problems`, `load` over the overlaid folder, `factory sdlc check` on the pair naming stray keys and files.
-8. Modify `plugins/factory/sfactory/engine.py`: `newer_reads` over the pair; `reads_change` over the `config-check` read.
-9. Create `tests/test_configbranch.py` (tests 6 to 14) and modify `tests/test_sdlc.py` (test 19).
-10. Modify `plugins/factory/sfactory/flow.py`: `commit_change` over `configbranch.commit`; the flow edit publishers end in a commit.
-11. Modify `plugins/factory/sfactory/settingskinds.py`: `writes`, `title`, `home_of`, `publish`, factory-home kinds writing the factory settings file, the `revert` and `move` kinds.
-12. Modify `tests/test_settings_kinds.py` (tests 16, 17).
-13. Modify `plugins/factory/sfactory/flowsteps.py`: `factory flows step` ends every flow edit (an added flow too) in `commit_change`, a code-home key in `publish_change`; modify `tests/test_flowlib.py` (test 22).
-14. Modify `plugins/factory/sfactory/guard.py` and create `tests/test_config_fence.py` (test 15).
-15. Modify `plugins/factory/sfactory/cli.py`: the `settings-change` step and its exits, `factory config history|revert|move` as forms of the table, the home in `factory config`, its `trusted` reads.
-16. Modify `plugins/factory/sfactory/merge/lane.py`: the pair check before a candidate lands; modify `tests/test_lane.py` (test 20).
-17. Modify `plugins/factory/sdlc/catalog.toml`, `plugins/factory/sdlc/blocks/settings-change.toml`, `plugins/factory/sdlc/flows/settings-change.json`, `plugins/factory/sdlc/blocks/flow-apply.toml` and `plugins/factory/sdlc/flows/flow-apply.json`.
-18. Modify `engine/engine/settings_change.py`: `flow_change`.
-19. Modify `engine/engine/ops.py`: reads through `config.revision`; `publish_draft` and the flow edit start `flow.change`; `add_flow` starts `flow.add` once moved; `project_settings_preview`'s words by home; the history read with each change's undo state; the `config-check` read; `reconcile` through the pair.
-20. Modify `engine/engine/api.py`: `config-history`, `config-check`, `config-revert` with its preview, `sdlc-init` starting `flow.add` once moved, each setting's home, file, who, when and why, each action's words by home.
-21. Modify `engine/engine/actions.py`: `act_flow_projects`' words.
-22. Modify `engine/engine/desk/settings_pages.py`, `engine/engine/desk/pages.py`, `engine/engine/desk/backlog_pages.py`, `engine/engine/desk/review_pages.py` and `engine/engine/desk/server.py`: the history (paging, empty states, blocked rows), forms by section and home, the undo through `confirm_preview`, the result notice, `SETTINGS_INFO` and the lede, and every confirm, draft, notice and info word the Faces section lists, by home.
-23. Modify `engine/engine/feedkinds.py`: a push to the config branch read and the schedules reconcile started; modify `engine/tests/test_feeds.py` (test 25).
-24. Modify `engine/engine/activities/flows.py` and `engine/engine/schedules.py`: fetch the pair through `config.fetch` before pinning or reading.
-25. Modify the remaining callers to read through `config.revision`: `engine/engine/activities/repo.py`, `engine/engine/activities/support.py`, `engine/engine/production.py`, `engine/engine/steps.py`, `engine/engine/support/adapters.py`, `engine/engine/support/cli.py`, `engine/engine/support/service.py`, `engine/engine/discuss.py`, `plugins/factory/sfactory/brief.py`, `plugins/factory/sfactory/ci/control.py`, `plugins/factory/sfactory/designscope.py`, `plugins/factory/sfactory/dispatch_steps.py`, `plugins/factory/sfactory/lenses.py`, `plugins/factory/sfactory/runner.py`, `plugins/factory/sfactory/tasks/cli.py`, `plugins/factory/sfactory/tasks/steps.py`, `plugins/factory/sfactory/machine/plan.py`, `plugins/factory/sfactory/cost.py`, `plugins/factory/sfactory/branches/tidy.py`, `plugins/factory/sfactory/agentprobe.py`, `plugins/factory/sfactory/sources.py`.
-26. Modify `engine/tests/test_flows_desk.py`, `engine/tests/test_support.py`, `engine/tests/test_api.py`, `engine/tests/test_every_face.py` and `engine/tests/test_desk.py` (tests 23, 24, 26).
-27. Create `engine/tests/test_config_live.py` (test 27).
-28. Modify `engine/engine/desk/samples.py` and `engine/tests/test_desk_samples.py` (test 28): the `project-settings`, `flow` and `confirm-settings` samples show what the looks name, and the three new samples are added.
-29. Modify `.github/workflows/ci.yml`: fetch the config branch when it exists and run `factory sdlc check`.
-30. Modify `docs/BACKLOG.md`, `docs/factory-toml.md`, `docs/factory-sdlc.md`.
+1. [x] Create `plugins/factory/sfactory/confighome.py` as specified.
+2. [x] Create `tests/test_confighome.py` (tests 1 to 5) and see them fail, then add `Revision`, `fetch`, `revision`, `load_at`, the `settings` parameter of `parse`, the pair in `governing`, `governing_ref`, `trusted`, `load_committed` and `load`, the removal of `load_ref`, and `home` in `declared()` in `plugins/factory/sfactory/config.py` until they pass.
+3. [x] Modify `plugins/factory/sfactory/flow.py`: `pin_run`, `unpin_run`, `_pinned`, `_extract` and `at_ref` take the pair; a moved project's branch paths come from the config tree alone; its fetch calls `config.fetch`.
+4. [x] Modify `tests/test_flow_pin.py` (test 18).
+5. [x] Modify `plugins/factory/sfactory/gh.py`: the ruleset read and made, check then act; modify `tests/test_gh.py` (test 21).
+6. [x] Create `plugins/factory/sfactory/configbranch.py` as specified, with `ensure` asking the forge provider for the ruleset.
+7. [x] Modify `plugins/factory/sfactory/sdlc.py`: `live_problems`, `load` over the overlaid folder, `factory sdlc check` on the pair naming stray keys and files.
+8. [x] Modify `plugins/factory/sfactory/engine.py`: `newer_reads` over the pair; `reads_change` over the `config-check` read.
+9. [x] Create `tests/test_configbranch.py` (tests 6 to 14) and modify `tests/test_sdlc.py` (test 19).
+10. [x] Modify `plugins/factory/sfactory/flow.py`: `commit_change` over `configbranch.commit`; the flow edit publishers end in a commit.
+11. [x] Modify `plugins/factory/sfactory/settingskinds.py`: `writes`, `title`, `home_of`, `publish`, factory-home kinds writing the factory settings file, the `revert` and `move` kinds.
+12. [x] Modify `tests/test_settings_kinds.py` (tests 16, 17).
+13. [x] Modify `plugins/factory/sfactory/flowsteps.py`: `factory flows step` ends every flow edit (an added flow too) in `commit_change`, a code-home key in `publish_change`; modify `tests/test_flowlib.py` (test 22).
+14. [x] Modify `plugins/factory/sfactory/guard.py` and create `tests/test_config_fence.py` (test 15).
+15. [x] Modify `plugins/factory/sfactory/cli.py`: the `settings-change` step and its exits, `factory config history|revert|move` as forms of the table, the home in `factory config`, its `trusted` reads.
+16. [x] Modify `plugins/factory/sfactory/merge/lane.py`: the pair check before a candidate lands; modify `tests/test_lane.py` (test 20).
+17. [x] Modify `plugins/factory/sdlc/catalog.toml`, `plugins/factory/sdlc/blocks/settings-change.toml`, `plugins/factory/sdlc/flows/settings-change.json`, `plugins/factory/sdlc/blocks/flow-apply.toml` and `plugins/factory/sdlc/flows/flow-apply.json`.
+18. [x] Modify `engine/engine/settings_change.py`: `flow_change`.
+19. [x] Modify `engine/engine/ops.py`: reads through `config.revision`; `publish_draft` and the flow edit start `flow.change`; `add_flow` starts `flow.add` once moved; `project_settings_preview`'s words by home; the history read with each change's undo state; the `config-check` read; `reconcile` through the pair.
+20. [x] Modify `engine/engine/api.py`: `config-history`, `config-check`, `config-revert` with its preview, `sdlc-init` starting `flow.add` once moved, each setting's home, file, who, when and why, each action's words by home.
+21. [x] Modify `engine/engine/actions.py`: `act_flow_projects`' words.
+22. [x] Modify `engine/engine/desk/settings_pages.py`, `engine/engine/desk/pages.py`, `engine/engine/desk/backlog_pages.py`, `engine/engine/desk/review_pages.py` and `engine/engine/desk/server.py`: the history (paging, empty states, blocked rows), forms by section and home, the undo through `confirm_preview`, the result notice, `SETTINGS_INFO` and the lede, and every confirm, draft, notice and info word the Faces section lists, by home.
+23. [x] Modify `engine/engine/feedkinds.py`: a push to the config branch read and the schedules reconcile started; modify `engine/tests/test_feeds.py` (test 25).
+24. [x] Modify `engine/engine/activities/flows.py` and `engine/engine/schedules.py`: fetch the pair through `config.fetch` before pinning or reading.
+25. [x] Modify the remaining callers to read through `config.revision`: `engine/engine/activities/repo.py`, `engine/engine/activities/support.py`, `engine/engine/production.py`, `engine/engine/steps.py`, `engine/engine/support/adapters.py`, `engine/engine/support/cli.py`, `engine/engine/support/service.py`, `engine/engine/discuss.py`, `plugins/factory/sfactory/brief.py`, `plugins/factory/sfactory/ci/control.py`, `plugins/factory/sfactory/designscope.py`, `plugins/factory/sfactory/dispatch_steps.py`, `plugins/factory/sfactory/lenses.py`, `plugins/factory/sfactory/runner.py`, `plugins/factory/sfactory/tasks/cli.py`, `plugins/factory/sfactory/tasks/steps.py`, `plugins/factory/sfactory/machine/plan.py`, `plugins/factory/sfactory/cost.py`, `plugins/factory/sfactory/branches/tidy.py`, `plugins/factory/sfactory/agentprobe.py`, `plugins/factory/sfactory/sources.py`.
+26. [x] Modify `engine/tests/test_flows_desk.py`, `engine/tests/test_support.py`, `engine/tests/test_api.py`, `engine/tests/test_every_face.py` and `engine/tests/test_desk.py` (tests 23, 24, 26).
+27. [x] Create `engine/tests/test_config_live.py` (test 27).
+28. [x] Modify `engine/engine/desk/samples.py` and `engine/tests/test_desk_samples.py` (test 28): the `project-settings`, `flow` and `confirm-settings` samples show what the looks name, and the three new samples are added.
+29. [x] Modify `.github/workflows/ci.yml`: fetch the config branch when it exists and run `factory sdlc check`.
+30. [x] Modify `docs/BACKLOG.md`, `docs/factory-toml.md`, `docs/factory-sdlc.md`.
 31. Run the tests named in Testing Approach and fix what they report.
 
 ## Acceptance Criteria

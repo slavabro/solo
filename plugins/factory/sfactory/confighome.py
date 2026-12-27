@@ -1,0 +1,98 @@
+"""Where each setting lives, the one owner of the answer. `code`: what the code needs to be built, tested, run or
+shipped; it sits in `.factory.toml` on the default branch and changes by a PR judged with the code. `factory`: how the
+factory works on this repo; it sits in `<dir>/settings.toml` on the branch `factory/config` and changes live
+(docs/factory-toml.md)."""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from typing import Any
+
+CODE = "code"
+FACTORY = "factory"
+LABELS = {CODE: "with the code: by PR", FACTORY: "live: config branch"}  # what every face shows for a home
+HOLDS = {CODE: "what the code needs", FACTORY: "how the factory works here"}
+BRANCH = "factory/config"
+SETTINGS_FILE = "settings.toml"
+CODE_FILE = ".factory.toml"
+# What the branch holds under the SDLC folder; nothing else is ever staged on it. Blocks, templates and skills are
+# code and stay with the default branch.
+FACTORY_PATHS = ("processes", "guidance", "practices", "actions.toml", "tasks.toml", SETTINGS_FILE)
+
+SECTION_HOMES = {
+    **{s: CODE for s in ("repo", "verify", "worktree", "ci", "look", "os", "commits", "specs", "files")},
+    **{s: FACTORY for s in ("tasks", "dispatch", "limits", "landing", "merge", "review", "support", "upgrade",
+                            "efficiency", "sdlc", "agent", "report", "logs", "branches", "practices", "org", "cost",
+                            "departments", "budgets", "lens", "deploy", "machine")},
+}
+# A section that splits: the longest matching path wins; `*` stands for any one name.
+PATH_HOMES = {
+    ("sdlc", "dir"): CODE,
+    ("sdlc", "skills_dirs"): CODE,
+    ("deploy", "record"): CODE,
+    ("deploy", "services"): CODE,
+    ("deploy", "environments", "*", "health"): CODE,
+}
+
+
+def home(path: tuple[str, ...]) -> str | None:
+    """The home of the setting at `path` (`("limits", "window")`), or None when no section by that name is declared."""
+    best: tuple[int, str] | None = None
+    for pattern, where in PATH_HOMES.items():
+        if len(pattern) <= len(path) and all(p in ("*", q) for p, q in zip(pattern, path)):
+            if best is None or len(pattern) > best[0]:
+                best = (len(pattern), where)
+    if best is not None:
+        return best[1]
+    return SECTION_HOMES.get(path[0]) if path else None
+
+
+def path_home(rel: str, folder: str) -> str:
+    """The home of a file by its path from the repo's root: the branch's paths under `folder` are the factory's."""
+    owned = [f"{folder}/{p}" for p in FACTORY_PATHS]
+    return FACTORY if any(rel == o or rel.startswith(o + "/") for o in owned) else CODE
+
+
+def _refined(path: tuple[str, ...]) -> bool:
+    """Whether some deeper path of the table at `path` has a home of its own (so the table is read key by key)."""
+    return any(len(p) > len(path) and all(a in ("*", b) for a, b in zip(p, path)) for p in PATH_HOMES)
+
+
+def leaves(raw: dict[str, Any], prefix: tuple[str, ...] = ()) -> Iterator[tuple[tuple[str, ...], Any]]:
+    """Each setting a parsed file sets, as its path: a section's keys each (`verify.commands`), and a table below that
+    is one setting unless a path inside it has another home."""
+    for key, value in raw.items():
+        path = (*prefix, key)
+        if isinstance(value, dict) and (not prefix or _refined(path)):
+            yield from leaves(value, path)
+        else:
+            yield path, value
+
+
+def misplaced(raw: dict[str, Any], where: str) -> list[tuple[str, str]]:
+    """(setting, its home) for each setting `raw` (a file held at `where`) sets that belongs to the other home."""
+    return [(".".join(p), home(p) or "") for p, _ in leaves(raw) if home(p) not in (None, where)]
+
+
+def file_of(where: str, folder: str) -> str:
+    """The file a home's settings sit in, as a person finds it."""
+    return CODE_FILE if where == CODE else f"{folder}/{SETTINGS_FILE} on {BRANCH}"
+
+
+def refusal(name: str, belongs: str, folder: str) -> str:
+    """The words for a setting found in the other home's file: where it is, what that file holds, where it belongs."""
+    found = FACTORY if belongs == CODE else CODE
+    how = "changes by a PR to the default branch" if belongs == CODE else "changes live"
+    return (f"{name} is in {file_of(found, folder)}, which holds {HOLDS[found]}; it is {HOLDS[belongs]}, "
+            f"so it belongs in {file_of(belongs, folder)} and {how}")
+
+
+def merged(code: dict[str, Any], factory: dict[str, Any]) -> dict[str, Any]:
+    """The two files as one table of settings: their homes are disjoint, so a table both sit in joins."""
+    out = {k: (dict(v) if isinstance(v, dict) else v) for k, v in code.items()}
+    for key, value in factory.items():
+        if isinstance(value, dict) and isinstance(out.get(key), dict):
+            out[key] = merged(out[key], value)
+        else:
+            out[key] = value
+    return out

@@ -1937,5 +1937,131 @@ class EngineReadsTest(unittest.TestCase):
         self.assertTrue(self.desk.loop.is_closed())
 
 
+
+def setting_row(name: str, home: str, value: Any, moved: bool = True, **more: Any) -> dict[str, Any]:
+    """One row of the `settings` read, as ops.project_settings gives it."""
+    from engine.factory import confighome
+    return {"name": name, "home": home, "value": value, "default": value, "written": None, "table": False,
+            "writable": True, "label": confighome.LABELS[home if moved else confighome.CODE],
+            "file": confighome.file_of(home, ".factory") if moved else ".factory.toml", **more}
+
+
+def change_row(sha: str, title: str, undo: str = "", blocked_by: str = "", kind: str = "limits") -> dict[str, Any]:
+    return {"sha": sha, "when": "2026-12-27T10:00:00+00:00", "day": "27 Dec", "title": title, "who": "pat",
+            "why": "fewer at once", "run": "", "process": "", "kind": kind, "settings": ["limits.window"],
+            "paths": [".factory/settings.toml"], "undo": undo, "blocked_by": blocked_by}
+
+
+class LiveWordsTest(unittest.TestCase):
+    """Test 26 (#690): every word that promised a PR is chosen by the home the change writes; the Settings tab draws a
+    section that splits as one form per home, its history with each change's undo or why not, both empty states, and
+    the result of a change read back from its run."""
+
+    def setUp(self):
+        self.settings = settings_mod.EngineSettings(time_zone="UTC")
+
+    def page(self, moved: bool, history: dict[str, Any] | None = None) -> str:
+        from engine.desk import settings_pages
+        rows = [setting_row("sdlc.dir", "code", ".factory", moved),
+                setting_row("sdlc.parallel", "factory", 2, moved),
+                setting_row("limits.window", "factory", 20, moved,
+                            set_by={"who": "pat", "words": "pat, 27 Dec: fewer at once"})]
+        view = {"settings": rows, "ref": "origin/main", "moved": moved}
+        return settings_pages.settings_page(self.settings, "local/demo", view, "", "tok", "", found=history, args={})
+
+    def test_a_section_that_splits_is_two_forms_one_per_home_and_the_live_words_promise_no_pr(self):
+        from engine.factory import confighome
+        page = self.page(True, {"moved": True, "changes": [], "total": 0, "empty": "No change since the move on 1 Dec"})
+        self.assertEqual(page.count('action="/act/settings-set"'), 3)  # [sdlc] twice (one per home), [limits] once
+        self.assertIn(f"[sdlc] · {confighome.LABELS['code']}", page)
+        self.assertIn(f"[sdlc] · {confighome.LABELS['factory']}", page)
+        self.assertIn(f"on origin/main and {confighome.BRANCH}", page)  # the lede names the pair
+        self.assertIn("pat, 27 Dec: fewer at once", page)  # who set it last
+        self.assertIn("No change since the move on 1 Dec", page)
+        self.assertNotIn("Open the PR", page)
+        unmoved = self.page(False, {"moved": False, "changes": [], "total": 0,
+                                    "empty": "Settings are read from .factory.toml; moving them makes changes live"})
+        self.assertEqual(unmoved.count('action="/act/settings-set"'), 2)  # one form per section, as before
+        self.assertIn("moving them makes changes live", unmoved)
+        self.assertIn('name="in.kind" value="move"', unmoved)  # the move, from its empty state
+        self.assertIn("applies once you merge it", unmoved)
+
+    def test_the_history_offers_each_undo_or_says_why_not_linking_the_change_to_undo_first(self):
+        later, earlier = "b" * 40, "a" * 40
+        page = self.page(True, {"moved": True, "total": 2, "empty": "", "changes": [
+            change_row(later, "limits: window 20 → 25"),
+            change_row(earlier, "limits: window 30 → 20",
+                       undo="changed again on 27 Dec by pat: undo that change first", blocked_by=later)]})
+        self.assertIn("Undo limits: window 20 → 25…", page)
+        self.assertNotIn("Undo limits: window 30 → 20…", page)  # blocked: its reason in place of the button
+        self.assertIn("undo that change first.", page)
+        self.assertIn(f'href="#c-{later[:12]}"', page)
+        self.assertIn(f'<code>{later[:12]}</code>', page)  # the commit, in the row's fold
+
+    def test_the_undo_preview_shows_now_and_after_and_asks_in_live_words(self):
+        preview = {"undoes": "limits: window 20 → 25", "who": "sam", "day": "27 Dec", "why": "a little more",
+                   "sha": "b" * 40, "changes": [{"setting": "limits.window", "before": "25", "after": "20"}],
+                   "live": True}
+        page = pages.confirm_preview(self.settings, "undo one change of the config branch", "config-revert", preview,
+                                     {"project": "local/demo", "commit": "b" * 12}, "tok", "/settings")
+        self.assertIn("Undo sam&#x27;s change of 27 Dec?", page)
+        self.assertIn('<td data-label="Now">25</td><td data-label="After"><strong>20</strong>', page)
+        self.assertIn("Undo it", page)
+        self.assertIn(pages.LIVE_NOTE, page)
+
+    def test_a_live_confirm_says_change_it_live_and_a_code_one_keeps_the_pr_words(self):
+        changes = [{"setting": "limits.window", "before": "30", "after": "20"}]
+        live = pages.confirm_preview(self.settings, "change the project's settings", "settings-set",
+                                     {"changes": changes, "live": True}, {"project": "local/demo"}, "tok", "/settings")
+        code = pages.confirm_preview(self.settings, "change the project's settings", "settings-set",
+                                     {"changes": changes}, {"project": "local/demo"}, "tok", "/settings")
+        self.assertIn("Change it live?", live)
+        self.assertNotIn("Open the PR", live)
+        self.assertIn("Open the PR", code)
+        from engine.desk import backlog_pages
+        tasks = backlog_pages.confirm_settings(self.settings, "local/demo", "a", "b", [("Tracker", "a", "b")], {},
+                                               "tok", live=True)
+        self.assertIn("Change it live?", tasks)
+        self.assertNotIn("Open the PR", tasks)
+        self.assertNotIn("opens a PR", pages.policy_form("local/demo", "", live=True))
+        self.assertIn("opens a PR", pages.policy_form("local/demo", "", live=False))
+        from engine.desk import review_pages
+        self.assertNotIn("PR", review_pages.PRACTICE_SAVED[True])
+        flow = {"steps": [{"id": "plan", "block": "factory:approve"}]}
+        added = pages.confirm_setup(self.settings, "local/demo", {"process": "notes", "name": "Notes"}, flow, "tok",
+                                    live=True)
+        self.assertIn("Add this flow live?", added)
+        self.assertIn("Add it live", added)
+        self.assertNotIn("Open the PR", added)
+        self.assertNotIn("Open the PR", pages.change_started("Tracker"))
+
+    def test_the_result_is_read_back_from_its_run_a_commit_a_refusal_and_a_conflict(self):
+        from engine.factory import configbranch
+
+        def ran(summary: str, links: list[dict[str, str]] | None = None, ended: bool = True) -> str:
+            workflow = f"flow/local/demo/settings-change/{uuid.uuid4().hex[:8]}"
+            run = runlog.start("local/demo", "/tmp/demo", "settings-change", session="s-none", workflow=workflow)
+            step = runlog.begin(run.id, "commit")
+            runlog.output_begin(run.id, step.seq, "commit", 1, base="")
+            runlog.output_end(run.id, step.seq, summary=summary, links=links or [])
+            if ended:
+                runlog.end(run.id, "ok" if summary.startswith(configbranch.COMMITTED) else "failed",
+                           cause="" if summary.startswith(configbranch.COMMITTED) else "change")
+                runlog.finish(run.id, "ok" if summary.startswith(configbranch.COMMITTED) else "failed")
+            return workflow
+        done = pages.change_started("", ran(f"{configbranch.COMMITTED} limits: window 30 → 20 (abc123 on "
+                                            "factory/config): every run that starts now reads it"))
+        self.assertIn("Live", done)
+        self.assertIn("every run that starts now reads it", done)
+        refused = pages.change_started("", ran("Not done: the flow demo: `nowhere` is not a step"))
+        self.assertIn("Not made", refused)
+        self.assertIn("`nowhere` is not a step", refused)
+        conflict = pages.change_started("", ran("Not done: another change landed first: the form keeps your "
+                                                "values, look at the change and send it again"))
+        self.assertIn("another change landed first", conflict)
+        opened = pages.change_started("", ran("Opened the PR", [{"label": "PR", "url": "https://x/pull/7"}]))
+        self.assertIn("PR opened", opened)
+
+
 if __name__ == "__main__":
     unittest.main()

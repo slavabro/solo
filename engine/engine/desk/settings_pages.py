@@ -1,27 +1,37 @@
-"""The Desk's Settings tab of a project: every setting of its `.factory.toml` as the default branch has it, each with
-its value in force and whether the project sets it or its default holds, and one form per section that changes them
-through the `settings-set` action (the same as the API and `factory engine do settings-set`); a table as its TOML.
+"""The Desk's Settings tab of a project: every setting as the project's pair has it (the code's in `.factory.toml` on
+the default branch, how the factory works here in `<dir>/settings.toml` on the config branch), each with its value in
+force, whether the project sets it or its default holds, and who set a live one last; one form per section and home
+that changes them through the `settings-set` action (the same as the API and `factory engine do settings-set`), so no
+save mixes homes; a table as its TOML. Under them, the config branch's history, newest first, each change with its
+undo (`config-revert`, through its confirm) or why it can't be undone.
 
-The read and the change are engine/api.py's `settings` and `settings-set` (ops.project_settings, its preview and its
-save): the page draws what they return and posts to the one table, so the three faces can't differ (CLAUDE.md rule 12).
-A setting another form owns (CI's settings, the delivery policy) is shown here and changed where it says.
+The reads and the changes are engine/api.py's `settings`, `config-history`, `settings-set` and `config-revert` (ops):
+the page draws what they return and posts to the one table, so the three faces can't differ (CLAUDE.md rule 12). A
+setting another form owns (CI's settings, the delivery policy) is shown here and changed where it says.
 """
 
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
+from datetime import datetime
 from itertools import groupby
 from typing import Any
 from urllib.parse import urlencode
 
-from engine.desk.pages import (alert, change_started, e, empty, info, layout, lede, part, plural,
-                               project_label)
-from engine.factory import ui_form
+from engine.desk.pages import (Col, actions, alert, change_started, confirm_button, e, empty, info, layout, lede,
+                               link, part, plural, project_label, run_url_of)
+from engine.factory import confighome, ui, ui_form, ui_list
 from engine.settings import EngineSettings
 
-SETTINGS_INFO = ("Saved as one PR to the project's .factory.toml, which applies once you merge it. Each change is "
-                 "shown before and after first. A list takes one item per line; a table is its TOML, with its header; "
-                 "an empty field puts the setting back to its default.")
+FORMS = ("A list takes one item per line; a table is its TOML, with its header; an empty field puts the setting back to "
+         "its default. Each change is shown before and after first.")
+SETTINGS_INFO = {  # by whether the project has moved
+    False: "Saved as one PR to the project's .factory.toml, which applies once you merge it. " + FORMS,
+    True: ("A live setting is saved as one commit on the config branch, read by every run that starts after it: no PR, "
+           "CI run or deploy. One the code needs is saved as one PR to .factory.toml, which applies once you merge it. "
+           + FORMS)}
+HISTORY_PER = 20  # the history's page: a screenful of changes on a desk, the rest a page away
 ELSEWHERE = {"ci": ("CI's settings", "/ci/project"), "deploy": ("Production", "/production/project")}
 
 
@@ -88,8 +98,15 @@ def _fixed(row: dict[str, Any], project: str) -> str:
             f'<span class="note">{_where(row)} · {where}</span><pre>{e(shown(row["value"])) or "—"}</pre></div>')
 
 
-def section(project: str, title: str, rows: list[dict[str, Any]], form: str) -> str:
-    """One section of the file: its settings as a form (a table as its TOML), those another form owns shown."""
+def _set_by(row: dict[str, Any]) -> str:
+    """Who set a live setting last, when and why, in words: what the read says (`set_by`)."""
+    said = row.get("set_by")
+    return f' <span class="note">· {e(said["words"])}</span>' if said else ""
+
+
+def section(project: str, title: str, rows: list[dict[str, Any]], form: str, label: str = "") -> str:
+    """One section of the file, or of one home when the section splits (`label`: its home's): its settings as a form
+    (a table as its TOML), those another form owns shown."""
     changeable = [r for r in rows if r["writable"]]
     fixed = "".join(_fixed(r, project) for r in rows if not r["writable"])
     body = ""
@@ -101,20 +118,79 @@ def section(project: str, title: str, rows: list[dict[str, Any]], form: str) -> 
                  f'{ui_form.form_grid([_field(r) for r in changeable])}{submit}</form>')
     elif changeable:
         body += empty("Sign in with the link <code>factory engine desk</code> prints to change them.")
-    return part(f"[{title}]", body + fixed, anchor=section_anchor(title))
+    who = "".join(f'<p class="note"><code>{e(r["name"])}</code>{_set_by(r)}</p>' for r in rows if r.get("set_by"))
+    head = f"[{title}]" + (f" · {label}" if label else "")
+    return part(head, body + fixed + who, anchor=section_anchor(title + ("-" + label.split(":")[0] if label else "")))
+
+
+def history_spec(project: str) -> ui_list.Spec[dict[str, Any]]:
+    """The history as a list: newest first, paged by the list's own paging."""
+    return ui_list.Spec(settings_url(project), name=lambda c: str(c["title"]), groupings=(ui_list.ONE_LIST,),
+                        sorts=(ui_list.Sort("when", "When", lambda c: datetime.fromisoformat(c["when"]).timestamp()),),
+                        per=HISTORY_PER)
+
+
+def _undo(project: str, change: dict[str, Any], form: str) -> str:
+    """A change's undo button (through its confirm), or why it can't be undone, linking the change to undo first."""
+    if change["undo"]:
+        first = (f' <a href="#c-{e(change["blocked_by"][:12])}">That change</a>' if change["blocked_by"] else "")
+        return f'<span class="note">{e(change["undo"])}.{first}</span>'
+    if not form:
+        return ""
+    return confirm_button("config-revert", {"project": project, "commit": change["sha"]}, f"Undo {change['title']}…",
+                          quiet=True)
+
+
+def history(project: str, found: dict[str, Any] | None, args: Mapping[str, str], form: str) -> str:
+    """The config branch's changes, newest first: when, the change, who and why, and its undo; the commit, its files
+    and its run folded under each. On a phone the fold's columns drop, so When, Change and the button fit."""
+    if found is None:
+        return ""
+    if not found["moved"]:
+        move = (actions(confirm_button("act", {"project": project, "act": "settings.change", "in.kind": "move"},
+                                       "Move them to the config branch…")) if form else "")
+        return part("History", empty(e(found["empty"]), move), anchor="history")
+    changes = found["changes"]
+    state = ui_list.State.read(history_spec(project), args)
+    page = state.paged(changes)
+    rows = []
+    for _, shown in page.bands:
+        for c in shown:
+            run = (link(run_url_of(project, c["process"], c["run"]), c["run"]) if c["process"] else
+                   e(c["run"] or "—"))  # a run this engine did not record (another machine's) is named, not linked
+            fold = ui.facts([("Commit", f'<code>{e(c["sha"][:12])}</code>'),
+                             ("Files", ", ".join(f"<code>{e(p)}</code>" for p in c["paths"]) or "—"),
+                             ("Settings", ", ".join(f"<code>{e(n)}</code>" for n in c["settings"]) or "—"),
+                             ("Run", run)])
+            who = e(c["who"] or "—") + (f'<div class="note">{e(c["why"])}</div>' if c["why"] else "")
+            rows.append(ui.Fold([f'<span id="c-{e(c["sha"][:12])}">{e(c["day"])}</span>', e(c["title"]), who,
+                                 _undo(project, c, form)], fold, c["title"], key=c["sha"]))
+    table = ui.table([Col("When"), Col("Change"), Col("Who and why", phone=False), Col("")], rows)
+    note = f'<p class="note">{e(found["empty"])}</p>' if found["empty"] else ""
+    return part("History", note + table + ui.table_footer(state, page, "change", ()), anchor="history")
 
 
 def settings_page(settings: EngineSettings, project: str, view: dict[str, Any] | None, error: str, form: str,
-                  done: str, workflow: str = "") -> str:
+                  done: str, workflow: str = "", found: dict[str, Any] | None = None,
+                  args: Mapping[str, str] | None = None) -> str:
     title = f"{project_label(project)} · Settings"
     if view is None:
         return layout(title, "/projects", settings, None, alert("failed", "Not read", e(error)), project=project,
                       tab="settings")
-    rows = view["settings"]
-    note = change_started(workflow=workflow) if done == "settings-set" else ""  # read back from its run
+    rows, moved = view["settings"], bool(view.get("moved"))
+    note = change_started(workflow=workflow) if done in ("settings-set", "config-revert") else ""  # from its run
     set_here = sum(1 for r in rows if r["written"] is not None)
-    body = note + lede(f"{plural(len(rows), 'setting')} on {view['ref']}: {set_here} set by the project, the rest "
-                       f"their defaults.") + info(SETTINGS_INFO)
+    where = f"{view['ref']} and {confighome.BRANCH}" if moved else view["ref"]
+    body = note + lede(f"{plural(len(rows), 'setting')} on {e(where)}: {set_here} set by the project, the rest "
+                       f"their defaults.") + info(SETTINGS_INFO[moved])
     for title_, group in groupby(rows, key=lambda r: r["name"].rpartition(".")[0] or r["name"]):
-        body += section(project, title_, list(group), form)
+        listed = list(group)
+        homes = sorted({r["home"] for r in listed})
+        if moved and len(homes) > 1:  # a section that splits: one form per home, so no save mixes them
+            for home in homes:
+                body += section(project, title_, [r for r in listed if r["home"] == home], form,
+                                confighome.LABELS[home])
+        else:
+            body += section(project, title_, listed, form, listed[0]["label"] if moved and listed else "")
+    body += history(project, found, args or {}, form)
     return layout(title, "/projects", settings, None, body, project=project, tab="settings")

@@ -215,10 +215,11 @@ def default_ref(cfg: config_mod.Config) -> str:
 
 
 def project_files(cfg: config_mod.Config) -> dict[str, str]:
-    """Every file under `<sdlc dir>/practices/` by path relative to it, as the default branch has them (the work tree when there is
-    none): a branch cannot hand its reviewers its own weaker rule."""
+    """Every file under `<sdlc dir>/practices/` by path relative to it, as committed (the config branch once the project has
+    moved, else the default branch; the work tree when there is neither): a branch cannot hand its reviewers its own
+    weaker rule."""
     folder = f"{cfg.sdlc.dir}/practices"
-    ref = default_ref(cfg)
+    ref = config_mod.revision(cfg.root, cfg.default_branch).config or default_ref(cfg)
     if ref:
         listed = (_git(cfg.root, "ls-tree", "-r", "-z", "--name-only", ref, f"{folder}/") or "").split("\0")
         return {p.removeprefix(f"{folder}/"): text for p in listed if p.endswith((".md", ".toml"))

@@ -141,6 +141,7 @@ class ProductView:
     flows: dict[str, Reading[Any]] = field(default_factory=dict)  # environment → the flows run on it (EnvironmentFlow)
     inventory: Reading[Any] | None = None  # the instances that joined, from the record (deploy/inventory.py)
     silent: tuple[Any, ...] = ()  # instances not seen within their environment's silent_after_minutes: none ships there
+    live: bool = False  # the project has moved: its delivery policy changes live on the config branch, not by a PR
 
     @property
     def short(self) -> list[str]:
@@ -204,7 +205,8 @@ def read(settings: EngineSettings, readings: Readings, runs: Callable[[str, str]
               if flows else {})
         view = ProductView(project, identity.label(project), deploy, tuple(views), rollouts=runs_of,
                            releases=releases, ci_gate=repo.cfg.ci.gate, flows=on, inventory=inv,
-                           silent=tuple(i for i in inv.value or [] if i.silent))
+                           silent=tuple(i for i in inv.value or [] if i.silent),
+                           live=bool(repo.rev is not None and repo.rev.config))
         products.append(replace(view, next=tuple(delivery.decide(view))) if runs or "request" not in record.can
                         else view)
     return Production(tuple(products), tuple(undeclared))
@@ -519,7 +521,9 @@ def policy_preview(settings: EngineSettings, project: str, fields: dict[str, str
     root, _, _ = setup(settings, project)
     cfg = config_mod.load_committed(root)
     try:
-        _, changes = deploy_write.apply(config_mod.text_at(root, f"origin/{cfg.default_branch}") or "", fields)
+        rev = config_mod.revision(root, cfg.default_branch)  # the policy is the factory's: the config branch once moved
+        text = config_mod.settings_text_at(root, rev.config, cfg.sdlc.dir) if rev.config else config_mod.text_at(root, rev.code)
+        _, changes = deploy_write.apply(text or "", fields)
     except deploy_settings.DeploySettingsError as e:
         raise ProductionError(str(e)) from None
     if not changes:

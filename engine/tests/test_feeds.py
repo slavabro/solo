@@ -122,6 +122,49 @@ class HooksOfKindsTest(unittest.TestCase):
         self.assertEqual(self.hook("tasks", "issues", {"repository": self.repo("other/repo")}), [])
 
 
+class ConfigKindTest(unittest.IsolatedAsyncioTestCase):
+    """A push to a project's config branch is read, and the read is the schedules reconcile: a flow's trigger changed
+    live is in the engine's schedules with no deploy."""
+
+    def setUp(self):
+        served = mock.patch.object(feedkinds, "repo_refs", lambda settings: [(Path("/r"), "Owner/Repo")])
+        served.start()
+        self.addCleanup(served.stop)
+
+    def test_a_push_to_the_config_branch_concerns_that_projects_config_feed_and_another_branch_does_not(self):
+        hook = feeds.kinds()["config"].hooks["github"]
+        repo = {"full_name": "owner/repo", "default_branch": "main"}
+        self.assertEqual(hook(EngineSettings(), "push", {"repository": repo, "ref": "refs/heads/factory/config"}),
+                         ["Owner/Repo"])
+        self.assertEqual(hook(EngineSettings(), "push", {"repository": repo, "ref": "refs/heads/main"}), [])
+        self.assertEqual(hook(EngineSettings(), "push", {"repository": {**repo, "full_name": "other/repo"},
+                                                         "ref": "refs/heads/factory/config"}), [])
+        self.assertEqual(hook(EngineSettings(), "issues", {"repository": repo}), [])
+        delivery = feeds.kinds()["delivery"].hooks["github"]  # the config branch is no release
+        self.assertEqual(delivery(EngineSettings(), "push", {"repository": repo, "ref": "refs/heads/factory/config"}), [])
+
+    async def test_only_a_project_that_has_moved_has_one(self):
+        from engine.factory import config as config_mod
+        for moved, subjects in ((True, ["Owner/Repo"]), (False, [])):
+            pair = config_mod.Revision("origin/main", "origin/factory/config" if moved else "")
+            with mock.patch.object(feedkinds.config, "revision", lambda root, pair=pair: pair):
+                got = await feeds.kinds()["config"].subjects(EngineSettings())
+            self.assertEqual([s.id for s in got], subjects, moved)
+
+    async def test_its_read_is_the_schedules_reconcile_and_says_what_changed(self):
+        asked = []
+
+        async def reconcile(client: Any, settings: Any) -> list[str]:
+            asked.append(settings)
+            return ["created flow/owner/repo/nightly (0 3 * * *, on, as its flow was)", "kept flow/owner/repo/weekly"]
+        with mock.patch.object(feedkinds.schedules, "reconcile", reconcile):
+            ctx = feeds.Context(None, EngineSettings(), None)  # type: ignore[arg-type]
+            result, events = await feeds.kinds()["config"].read(
+                ctx, FeedRef(repo="/r", project_id="Owner/Repo", kind="config"), False)
+        self.assertEqual((len(asked), result.ok, result.changed, events), (1, True, 1, []))
+        self.assertIn("created flow/owner/repo/nightly", result.message)
+
+
 class StaleReadTest(unittest.IsolatedAsyncioTestCase):
     async def test_a_read_first_reads_again_what_it_was_told_is_stale_and_a_full_read_everything(self):
         from engine.activities.feeds import FeedActivities

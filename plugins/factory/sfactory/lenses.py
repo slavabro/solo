@@ -479,10 +479,21 @@ def as_reviewed(root: Path, report: dict[str, Any]) -> list[str]:
 
 def guidance_for(cfg: config_mod.Config) -> Callable[[str], str]:
     """A lens skill's guidance file (`<sdlc dir>/guidance/<skill>.md`), when the project has one: the orchestrator hands it to
-    the reviewer, which a subagent would not otherwise be given. Read as the default branch has it, never the branch's own."""
+    the reviewer, which a subagent would not otherwise be given. Read as committed (the run's pair, else the default
+    branch and the config branch), never the branch's own; once the project has moved, guidance lives on the config
+    branch, so the path handed over is the file in the pair's tree (kept while the run that pinned it is open)."""
     def of(skill: str) -> str:
-        rel = f"{cfg.sdlc.dir}/guidance/{skill.removeprefix('factory:')}.md"
-        ref = f"origin/{cfg.default_branch}"
+        own = f"guidance/{skill.removeprefix('factory:')}.md"
+        rel = f"{cfg.sdlc.dir}/{own}"
+        rev = config_mod.governing_ref(cfg.root, cfg.default_branch)
+        if rev.config:
+            from . import flow
+
+            if _git(cfg.root, "cat-file", "-e", f"{rev.config}:{rel}") is None:
+                return ""
+            with flow.at_ref(cfg.root, rev) as project:
+                return str(project.dir / own)
+        ref = rev.code
         if _git(cfg.root, "rev-parse", "--verify", "-q", ref) is not None:
             return rel if _git(cfg.root, "cat-file", "-e", f"{ref}:{rel}") is not None else ""
         return rel if (cfg.root / rel).is_file() else ""

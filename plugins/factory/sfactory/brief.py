@@ -695,7 +695,7 @@ def waiting(resolve: Callable[[runlog.Run], Any] | None = None,
         root = Path(run.root)
         if not root.is_dir():
             raise FileNotFoundError(f"its checkout {root} is removed")
-        return flow.at_ref(root, f"origin/{config.load(root).default_branch}")
+        return flow.at_ref(root, config.revision(root, config.load(root).default_branch))
 
     found = []
     for run in runlog.open_runs():
