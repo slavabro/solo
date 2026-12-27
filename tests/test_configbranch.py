@@ -35,6 +35,9 @@ def write(rel: str, text: str):
     return change
 
 
+MOVED = f'[repo]\nconfig = "{confighome.BRANCH}"\n\n[verify]\ncommands = ["true"]\n'  # a moved project's code
+
+
 def window(n: int):
     return write(SETTINGS, f"[limits]\nwindow = {n}\n")
 
@@ -51,7 +54,7 @@ class Writer(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.remote = Remote(Path(tmp.name), {".factory.toml": '[verify]\ncommands = ["true"]\n'},
+        self.remote = Remote(Path(tmp.name), {".factory.toml": MOVED},
                              settings="[limits]\nwindow = 30\n", flows={FLOW: json.dumps(DEMO)})
         self.repo = self.remote.clone()
 
@@ -213,7 +216,7 @@ class Writer(unittest.TestCase):
     def test_a_fresh_clone_of_a_moved_project_with_no_config_branch_refuses_naming_the_cause(self):
         (self.remote.base / "moved").mkdir()
         remote = Remote(self.remote.base / "moved",
-                        {".factory.toml": f'[repo]\nconfig = "{confighome.BRANCH}"\n\n[verify]\ncommands = ["true"]\n'},
+                        {".factory.toml": MOVED},
                         settings="[limits]\nwindow = 30\n")
         git("update-ref", "-d", f"refs/heads/{confighome.BRANCH}", cwd=remote.bare)  # lost before this clone was made
         fresh = remote.clone()

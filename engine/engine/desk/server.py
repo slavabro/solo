@@ -803,9 +803,12 @@ class Desk:
             history: dict[str, Any] | None = None
             try:
                 project_read, error = ops.project_settings(settings, project), ""
-                history = ops.config_history(settings, project)  # paged on the page, by the list's own paging
             except ops.OpError as e:
                 error = str(e)
+            try:  # read on its own: a lost config branch is its problem even where the settings refuse to read
+                history = ops.config_history(settings, project)  # paged on the page, by the list's own paging
+            except ops.OpError as e:
+                error = error or str(e)
             return Response(200, settings_pages.settings_page(settings, project, project_read, error, form, done,
                                                               args.get("workflow", ""), history, args))
         if path == "/review":

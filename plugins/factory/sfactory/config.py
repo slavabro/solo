@@ -858,7 +858,7 @@ def _inside(rel: str) -> bool:
     return bool(rel.strip()) and not folder.is_absolute() and ".." not in folder.parts and folder != Path(".")
 
 
-def _folder(code: str | None) -> str:
+def sdlc_folder(code: str | None) -> str:
     """The SDLC folder a `.factory.toml` text names (`[sdlc] dir`, a code-home key): where the branch's files sit."""
     found = tomllib.loads(code or "").get("sdlc", {})
     return str(found.get("dir") or Sdlc().dir) if isinstance(found, dict) else Sdlc().dir
@@ -870,7 +870,7 @@ def load(root: Path, project: str | None = None) -> Config:
     else the config branch as last fetched (a person's session), else `.factory.toml` alone (not moved)."""
     path = root.resolve() / CONFIG_NAME
     code = path.read_text() if path.is_file() else None
-    folder = _folder(code)
+    folder = sdlc_folder(code)
     here = root.resolve() / folder / confighome.SETTINGS_FILE
     if here.is_file():
         settings: str | None = here.read_text()
@@ -945,14 +945,18 @@ def fetch(root: Path, branch: str = "") -> None:
 def lost(root: Path, branch: str = "") -> str:
     """Why this clone cannot trust the project's config branch, "" when it can: origin no longer has the branch this
     clone still reads (its last fetch found none), or the default branch says the project has moved and this clone
-    has no branch at all (every reader refuses then). In confighome.lost's words, naming the push that restores it:
-    what the `config-history` read shows, so every face does."""
+    has no branch at all (every reader refuses then). In confighome.lost's words, naming the push that restores it.
+    Or the branch is here and the default branch does not say the project has moved (confighome.unmarked): the move's
+    pull request is not merged, or was closed. What the `config-history` read shows, so every face does."""
     ref = f"origin/{confighome.BRANCH}"
     seen = subprocess.run(["git", "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"], cwd=root,
                           capture_output=True, text=True).stdout.strip()
+    code = text_at(root, f"origin/{branch or default_branch(root.resolve())}")
+    if seen and _has_commit(root, LOST):
+        return confighome.lost(seen)
     if seen:
-        return confighome.lost(seen) if _has_commit(root, LOST) else ""
-    return confighome.lost() if marked(text_at(root, f"origin/{branch or default_branch(root.resolve())}")) else ""
+        return confighome.unmarked() if code is not None and not marked(code) else ""
+    return confighome.lost() if marked(code) else ""
 
 
 def pinned_revision(root: Path, run_id: str) -> Revision | None:
@@ -966,11 +970,18 @@ def pinned_revision(root: Path, run_id: str) -> Revision | None:
 
 
 def revision(root: Path, branch: str = "", run: str = "") -> Revision:
-    """The one answer to "at what revision are this project's settings and flows read": the run's pinned pair, else the
-    default branch and the config branch as last fetched (`fetch`). ConfigError, naming the push that restores it, when
-    the default branch says the project has moved (confighome.MARK) and this clone has no config branch."""
+    """The one answer to "at what revision are this project's settings and flows read": the run's pinned pair, else
+    `merged_revision`."""
     if pair := pinned_revision(root, run or os.environ.get(FLOW_RUN, "")):
         return pair
+    return merged_revision(root, branch)
+
+
+def merged_revision(root: Path, branch: str = "") -> Revision:
+    """The default branch and the config branch as last fetched (`fetch`), whichever run asks: never a run's pin.
+    ConfigError, naming the push that restores it, when the default branch says the project has moved
+    (confighome.MARK) and this clone has no config branch. The branch with a default branch that does not say so is
+    still read (the move's window until its pull request merges), and `lost` names it."""
     code, ref = f"origin/{branch or default_branch(root.resolve())}", f"origin/{confighome.BRANCH}"
     if _has_commit(root, ref):
         return Revision(code, ref)
@@ -994,7 +1005,7 @@ def load_at(root: Path, rev: Revision, project: str | None = None) -> Config:
     commit; a project that has not moved reads one file. What a run uses, whatever the checkout holds."""
     code = text_at(root, rev.code)
     return parse_pair(root, code, Path(f"{rev.code}:{CONFIG_NAME}"), project,
-                      settings=settings_text_at(root, rev.config, _folder(code)))
+                      settings=settings_text_at(root, rev.config, sdlc_folder(code)))
 
 
 def _lenient_repo_key(root: Path, key: str) -> str:
@@ -1104,7 +1115,7 @@ def parse(root: Path, text: str | None, path: Path, project: str | None = None,
     given = tomllib.loads(text or "")
     if settings is not None:
         theirs = tomllib.loads(settings)
-        folder = _folder(text)
+        folder = sdlc_folder(text)
         for name, belongs in confighome.misplaced(theirs, confighome.FACTORY):
             raise ConfigError(confighome.refusal(name, belongs, folder))
         strays = {n for n, _ in confighome.misplaced(given, confighome.CODE)}
@@ -1283,7 +1294,7 @@ def trusted(root: Path, default_branch: str = "", run: str = "") -> "Config":
     if (pair := pinned_revision(root, run or os.environ.get(FLOW_RUN, ""))) is not None:
         if (text := text_at(root, pair.code)) is not None:
             return parse_pair(root, text, root / CONFIG_NAME,
-                              settings=settings_text_at(root, pair.config, _folder(text)))
+                              settings=settings_text_at(root, pair.config, sdlc_folder(text)))
     branch = default_branch or origin_head(root)
     if not branch and (main := main_checkout(root)) is not None and (main / CONFIG_NAME).is_file():
         branch = load(main).default_branch  # a run's worktree: the main checkout's file, which the branch cannot write
@@ -1296,4 +1307,4 @@ def trusted(root: Path, default_branch: str = "", run: str = "") -> "Config":
         return here or load(root)
     rev = revision(root, branch)  # the factory's settings from the config branch, which no branch of the code writes
     return parse_pair(root, shown.stdout, root / CONFIG_NAME,
-                      settings=settings_text_at(root, rev.config, _folder(shown.stdout)))
+                      settings=settings_text_at(root, rev.config, sdlc_folder(shown.stdout)))

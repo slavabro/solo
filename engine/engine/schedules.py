@@ -133,7 +133,7 @@ def read_committed(root: Path) -> Committed:
         rev = config.revision(root, branch)
     except config.ConfigError as e:  # moved, by its code's word, and this clone has no config branch
         return Committed(root, name, f"origin/{branch}", problem=Problem(
-            "settings", "its config branch is not here", str(e)[:600],
+            "settings", "its config branch is not here", str(e),
             "Until it is back, nothing of it is read from its default branch alone and its schedules stay as they "
             "are."))
     ref = rev.code

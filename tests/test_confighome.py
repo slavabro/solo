@@ -73,6 +73,15 @@ class Refusals(unittest.TestCase):
                          "works here; it is what the code needs, so it belongs in .factory.toml and changes by a PR to "
                          "the default branch")
 
+    def test_a_repo_config_naming_anything_but_the_config_branch_is_refused_naming_the_one_value(self):
+        """A typo would read as "not moved", the silent default the marker exists to end: so it is refused."""
+        for value in ("elsewhere", "factory/confg"):
+            with self.subTest(value=value), self.assertRaises(config.ConfigError) as caught:
+                self.parse(f'[repo]\nconfig = "{value}"\n', None)
+            self.assertIn(f'repo.config must be "{confighome.BRANCH}"', str(caught.exception))
+            self.assertIn(repr(value), str(caught.exception))
+        self.assertEqual(self.parse(f'[repo]\nconfig = "{confighome.BRANCH}"\n', "").repo_config, confighome.BRANCH)
+
     def test_a_section_that_splits_has_a_home_per_path(self):
         self.assertEqual(confighome.home(("deploy", "record")), confighome.CODE)
         self.assertEqual(confighome.home(("deploy", "environments", "prod", "gate")), confighome.FACTORY)

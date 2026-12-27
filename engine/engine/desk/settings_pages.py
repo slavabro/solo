@@ -147,7 +147,6 @@ def history(project: str, found: dict[str, Any] | None, args: Mapping[str, str],
     and its run folded under each. On a phone the fold's columns drop, so When, Change and the button fit."""
     if found is None:
         return ""
-    problem = alert("failed", "Branch lost", e(found["problem"])) if found.get("problem") else ""
     if not found["moved"]:
         move = (actions(confirm_button("act", {"project": project, "act": "settings.change", "in.kind": "move"},
                                        "Move them to the config branch…")) if form else "")
@@ -169,20 +168,32 @@ def history(project: str, found: dict[str, Any] | None, args: Mapping[str, str],
                                  _undo(project, c, form)], fold, c["title"], key=c["sha"]))
     table = ui.table([Col("When"), Col("Change"), Col("Who and why", phone=False), Col("")], rows)
     note = f'<p class="note">{e(found["empty"])}</p>' if found["empty"] else ""
-    if problem and not changes:  # a clone that never had the branch: the problem is all there is to show
-        return part("History", problem + note, anchor="history")
-    return part("History", problem + note + table + ui.table_footer(state, page, "change", ()), anchor="history")
+    if not changes and found.get("problem"):  # a clone that never had the branch: its problem, at the top of the
+        return ""  # page (branch_problem), is all there is
+    return part("History", note + table + ui.table_footer(state, page, "change", ()), anchor="history")
+
+
+def branch_problem(found: dict[str, Any] | None) -> str:
+    """The config branch's problem (the `config-history` read's), read before anything else on the page: a lost branch
+    refuses every live save until the push it names restores it; a move whose pull request is not merged still saves."""
+    if not found or not found.get("problem"):
+        return ""
+    if found.get("saves_refused"):
+        return alert("failed", "Branch lost", e(found["problem"]) + ". Live saves are refused until that push "
+                                                                    "restores it.")
+    return alert("waiting", "Move not merged", e(found["problem"]) + ".")
 
 
 def settings_page(settings: EngineSettings, project: str, view: dict[str, Any] | None, error: str, form: str,
                   done: str, workflow: str = "", found: dict[str, Any] | None = None,
                   args: Mapping[str, str] | None = None) -> str:
     title = f"{project_label(project)} · Settings"
-    if view is None:
-        return layout(title, "/projects", settings, None, alert("failed", "Not read", e(error)), project=project,
-                      tab="settings")
+    top = branch_problem(found)
+    if view is None:  # a lost branch is the cause the settings read refused with: said once, under one heading
+        unread = "" if top and found and found["problem"] in error else alert("failed", "Not read", e(error))
+        return layout(title, "/projects", settings, None, top + unread, project=project, tab="settings")
     rows, moved = view["settings"], bool(view.get("moved"))
-    note = change_started(workflow=workflow) if done in ("settings-set", "config-revert") else ""  # from its run
+    note = top + (change_started(workflow=workflow) if done in ("settings-set", "config-revert") else "")
     set_here = sum(1 for r in rows if r["written"] is not None)
     where = f"{view['ref']} and {confighome.BRANCH}" if moved else view["ref"]
     body = note + lede(f"{plural(len(rows), 'setting')} on {e(where)}: {set_here} set by the project, the rest "

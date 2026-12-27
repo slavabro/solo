@@ -575,8 +575,10 @@ def _moving(cfg: Config, key: str, who: str, why: str, gh: str) -> dict[str, str
     ref = f"origin/{cfg.default_branch}"
     text = config_mod.text_at(cfg.root, ref) or ""
     _, settings, carried = split(text)
-    # the default branch reads: alone before the move; as the pair once its PR has merged (a step run again after it)
-    rev = config_mod.revision(cfg.root, cfg.default_branch) if config_mod.marked(text) else config_mod.Revision(ref, "")
+    # the default branch reads: alone before the move; as the pair just fetched once its PR has merged (a step run
+    # again after it), never the run's pin (the commit the run started at, before the move)
+    rev = config_mod.merged_revision(cfg.root, cfg.default_branch) if config_mod.marked(text) else \
+        config_mod.Revision(ref, "")
     with flow_mod.at_ref(cfg.root, rev):
         pass
     files = {f"{cfg.sdlc.dir}/{confighome.SETTINGS_FILE}": settings}

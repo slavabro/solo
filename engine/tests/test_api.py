@@ -433,7 +433,7 @@ class ConfigOnTheTableTest(unittest.TestCase, Isolated, Served):
     def setUp(self):
         import tempfile
         from engine.factory import configbranch, confighome
-        from test_configbranch import DEMO, FLOW, window
+        from test_configbranch import DEMO, FLOW, MOVED, window
         from test_flow_pin import Remote
 
         self.base = self.isolate(self).resolve()
@@ -441,8 +441,8 @@ class ConfigOnTheTableTest(unittest.TestCase, Isolated, Served):
         self.addCleanup(os.environ.__setitem__, "FACTORY_ENGINE_STATE", STATE)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.remote = Remote(Path(tmp.name), {".factory.toml": '[verify]\ncommands = ["true"]\n'},
-                             settings="[limits]\nwindow = 30\n", flows={FLOW: json.dumps(DEMO)})
+        self.remote = Remote(Path(tmp.name), {".factory.toml": MOVED}, settings="[limits]\nwindow = 30\n",
+                             flows={FLOW: json.dumps(DEMO)})
         self.repo = self.remote.clone()
         self.project = f"local/{self.repo.name}"
         self.demo, self.flow = DEMO, FLOW
@@ -553,9 +553,16 @@ class ConfigOnTheTableTest(unittest.TestCase, Isolated, Served):
         self.assertEqual(out["data"]["problem"], confighome.lost(seen))  # every face shows the read's problem
         self.assertEqual(out["data"]["changes"][0]["sha"], self.second)  # still read: the commit last seen
         from engine.desk import settings_pages
-        page = settings_pages.history(self.project, out["data"], {}, "")  # the Desk draws the same read
-        self.assertIn("Branch lost", page)
+        self.assertTrue(out["data"]["saves_refused"])
+        view = ops.project_settings(self.settings, self.project)
+        page = settings_pages.settings_page(self.settings, self.project, view, "", "form-token", "",
+                                            found=out["data"])  # signed in: its forms drawn
+        top = page.index("Branch lost")  # the Desk draws the same read, before anything else on the page
+        self.assertLess(top, page.index('class="lede"'))
+        self.assertLess(top, page.index("<form"))
         self.assertIn(f"git push origin {seen}:refs/heads/{self.branch}", page)
+        self.assertIn("Live saves are refused until that push restores it", page)
+        self.assertEqual(page.count("Branch lost"), 1)  # and not again beside the history
         # a fresh clone of a moved project, made after origin lost the branch: no history, the problem alone
         (self.base / "marked").mkdir()
         marked = Remote(self.base / "marked", {".factory.toml": f'[repo]\nconfig = "{self.branch}"\n'},
@@ -565,6 +572,11 @@ class ConfigOnTheTableTest(unittest.TestCase, Isolated, Served):
         install.SETTINGS.write_text(f'repos = ["{fresh}"]\ntime_zone = "UTC"\nserver_port = 1\n')
         shown = ops.config_history(settings_mod.load(), f"local/{fresh.name}")
         self.assertEqual((shown["moved"], shown["changes"], shown["problem"]), (True, [], confighome.lost()))
+        with self.assertRaises(ops.OpError) as refused:  # the settings refuse to read, for the same cause
+            ops.project_settings(settings_mod.load(), f"local/{fresh.name}")
+        page = settings_pages.settings_page(self.settings, f"local/{fresh.name}", None, str(refused.exception), "", "",
+                                            found=shown)
+        self.assertEqual((page.count("Branch lost"), "Not read" in page), (1, False))  # one heading for one cause
 
     def test_the_engines_own_build_checks_a_change_and_refuses_a_block_it_lacks(self):
         from urllib.parse import urlencode

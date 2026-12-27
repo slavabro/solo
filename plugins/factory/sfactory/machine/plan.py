@@ -333,17 +333,24 @@ def remote_config(project: str) -> str:
 
 def remote_settings(project: str, code: str) -> str | None:
     """The config branch's settings file on GitHub when the project's `.factory.toml` (`code`) says it has moved
-    (confighome.MARK), else None: the factory's keys are then in `code` itself."""
+    (confighome.MARK), else None: the factory's keys are then in `code` itself. A branch with no such file holds no
+    settings ("", as config.settings_text_at reads it); a branch GitHub says it has not is lost, in the words that name
+    the push restoring it; any other failure is GitHub's own, said as it said it."""
     if not config_mod.marked(code):
         return None
-    folder = config_mod.parse(Path("."), code, Path(config_mod.CONFIG_NAME), project, settings="").sdlc.dir
-    rel = f"{folder}/{confighome.SETTINGS_FILE}"
+    rel = f"{config_mod.sdlc_folder(code)}/{confighome.SETTINGS_FILE}"
     got = gh.call(None, "api", f"repos/{project}/contents/{rel}?ref={confighome.BRANCH}",
                   "-H", "Accept: application/vnd.github.raw")
-    if got.returncode:
-        raise MachineError(f"can't read {project}'s {rel} on {confighome.BRANCH} from GitHub "
-                           f"({got.stderr.strip()[-300:]}): {confighome.lost()}")
-    return got.stdout
+    if not got.returncode:
+        return got.stdout
+    if not gh.missing(gh.GhError(got.stderr)):
+        raise MachineError(f"can't read {project}'s {rel} on {confighome.BRANCH} from GitHub: {got.stderr.strip()}")
+    branch = gh.call(None, "api", f"repos/{project}/branches/{confighome.BRANCH}", "--silent")
+    if not branch.returncode:
+        return ""  # the branch is there and holds no settings file
+    if gh.missing(gh.GhError(branch.stderr)):
+        raise MachineError(f"can't read {project}'s settings: {confighome.lost(forge='GitHub')}")
+    raise MachineError(f"can't read {project}'s {confighome.BRANCH} from GitHub: {branch.stderr.strip()}")
 
 
 def _gh_login(host: Host) -> None:

@@ -1236,7 +1236,8 @@ READS: dict[str, Read] = {r.name: r for r in (
     Read("config-history", "/projects/{project}/config-history", "every change on the project's config branch, "
          "newest first and paged (per, page): when, its title, who and why, its run, kind, settings and files, and "
          "whether it can be undone (`undo`: why not; `blocked_by`: the change to undo first); `problem`: a branch "
-         "origin has lost, with the push that restores it",
+         "origin has lost, with the push that restores it (`saves_refused`), or one the default branch does not say "
+         "the project has moved to",
          lambda ctx, p: ops.config_history(ctx.settings, _project(ctx, p), _page(p))),
     Read("config-check", "/projects/{project}/config-check", "whether this engine's build reads a change of the "
          "config branch: `files` (a JSON object of the branch's files as text, by path) laid over the code commit "

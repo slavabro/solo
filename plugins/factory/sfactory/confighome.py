@@ -30,15 +30,30 @@ def marked(raw: dict[str, Any]) -> bool:
     return isinstance(section, dict) and section.get(MARK[1]) == BRANCH
 
 
-def lost(seen: str = "") -> str:
+def lost(seen: str = "", forge: str = "") -> str:
     """The words for a moved project whose config branch is not here to read: `seen`, the commit this clone last saw
-    when origin no longer has it; none when this clone has none at all. Each names the push that restores it."""
+    when origin no longer has it; `forge`, the forge that answered it has no such branch (read with no clone at all);
+    neither when this clone has none at all. Each names the push that restores it."""
+    restore = f"push it back from a clone that has it (git push origin <its head>:refs/heads/{BRANCH})"
     if seen:
         return (f"origin has no {BRANCH} any more, which this clone last saw at {seen[:12]}: push it back "
                 f"(git push origin {seen}:refs/heads/{BRANCH}); nothing else makes it again")
+    if forge:
+        return (f"{CODE_FILE} says the project has moved to {BRANCH} ([{MARK[0]}] {MARK[1]}), but {forge} has no "
+                f"{BRANCH}: {restore}; nothing is read from {CODE_FILE} alone")
     return (f"{CODE_FILE} says the project has moved to {BRANCH} ([{MARK[0]}] {MARK[1]}), but this clone has no "
-            f"{BRANCH}: fetch it (git fetch origin {BRANCH}); when origin has lost it, push it back from a clone that "
-            f"has it (git push origin <its head>:refs/heads/{BRANCH}); nothing is read from {CODE_FILE} alone")
+            f"{BRANCH}: fetch it (git fetch origin {BRANCH}); when origin has lost it, {restore}; nothing is read "
+            f"from {CODE_FILE} alone")
+
+
+def unmarked() -> str:
+    """The words for a config branch whose default branch does not say the project has moved: the move's window until
+    its pull request merges, or a move whose pull request was closed without merging."""
+    return (f"{BRANCH} exists, but {CODE_FILE} on the default branch does not say the project has moved "
+            f"([{MARK[0]}] {MARK[1]}): every reader reads {BRANCH}, and the copies left in {CODE_FILE} are read by "
+            f"nothing. Merge the move's pull request, which says it; if it was closed without merging, reopen it and "
+            f"merge it")
+
 
 SECTION_HOMES = {
     **{s: CODE for s in ("repo", "verify", "worktree", "ci", "look", "os", "commits", "specs", "files")},

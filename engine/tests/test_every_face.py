@@ -185,6 +185,20 @@ class EveryKeyHasItsHome(unittest.TestCase):
                     contextlib.redirect_stdout(io.StringIO()) as said:
                 self.assertEqual(factory_cli.main(["--repo", tmp, "config", "history"]), 0)
             self.assertEqual(said.getvalue(), "No change yet on factory/config\n")
+            problem = "origin has no factory/config any more: push it back (git push origin abc:refs/heads/factory/config)"
+            for rows in ([undoable], []):  # the read's problem, first, with its rows and without any
+                changes[:] = rows
+
+                def troubled(target: str, values: dict | None = None) -> dict:
+                    return {"data": {"changes": changes, "empty": "No change yet on factory/config",
+                                     "problem": problem, "saves_refused": True}}
+                with mock.patch.object(factory_engine, "get", troubled), \
+                        contextlib.redirect_stdout(io.StringIO()) as said:
+                    self.assertEqual(factory_cli.main(["--repo", tmp, "config", "history"]), 0)
+                printed = said.getvalue()
+                self.assertTrue(printed.startswith(f"Problem: {problem}\n"), printed)
+                self.assertEqual(f"{'a' * 12}  limits: window" in printed, bool(rows))
+                self.assertNotIn("No change yet", printed)  # the problem is what an empty history says
             asked = asked[:3]
         (_, history, _), (_, revert, given), (_, act, moved) = asked
         self.assertTrue(history.endswith("/config-history"))

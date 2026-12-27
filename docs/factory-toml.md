@@ -337,7 +337,13 @@ the code's own word that the project has moved (no form sets it: the move's PR a
 **A branch origin has lost** is never read as "not moved": a clone that still has it reads the commit it last saw, and
 the `config-history` read (the Settings tab, the API, `factory config history`) shows the problem with the push that
 restores it; a clone with none (a fresh one) refuses every read of a default branch that says `[repo] config`, naming
-the same push. The writer never makes the branch again.
+the same push. The writer never makes the branch again. A CI checkout holds only its own ref, so each job of the suite
+workflow `factory ci init` writes fetches `factory/config` beside it before it reads `.factory.toml` (and fetches
+nothing where origin has none).
+
+**A move whose PR is not merged** (still open, or closed without merging) leaves the branch with a default branch that
+does not say `[repo] config`: every reader reads the branch, so each moment reads one value, and the `config-history`
+read shows the problem until the default branch says it.
 
 **A key in the wrong file** is refused, naming its home, for example: `verify.commands is in .factory/settings.toml on
 factory/config, which holds how the factory works here; it is what the code needs, so it belongs in .factory.toml and

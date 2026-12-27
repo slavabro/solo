@@ -3217,15 +3217,19 @@ def config_history(settings: EngineSettings, project_id: str, page: tuple[int, i
     """Every change on the project's config branch as last fetched, newest first: when, its title, who and why, its
     run, kind, settings and files, and whether it can be undone (`undo`: why not, `blocked_by`: the change to undo
     first); `page` (where it starts, how many): only those. A project that has not moved has none, and says so.
-    `problem`: a branch origin has lost (config.lost), with the push that restores it, "" when there is none: shown
-    here so every face shows it, the readers having refused (a clone with no branch) or read the commit last seen."""
+    `problem` (config.lost), "" when there is none: a branch origin has lost, with the push that restores it (the
+    readers having refused, on a clone with no branch, or read the commit last seen), and `saves_refused` then; or a
+    branch the default branch does not say the project has moved to (the move's pull request not merged), whose saves
+    still land. Shown here so every face shows it."""
     root = _engine_repo(settings, project_id).root
     problem = config.lost(root)
-    if not problem:
+    refused = bool(problem) and problem != factory_confighome.unmarked()  # the writer refuses a lost branch alone
+    if not refused:
         _sdlc_repo(settings, project_id)  # any other reason its settings don't read is this read's refusal
     entries = factory_configbranch.log(root)  # the branch as last fetched: none on a clone that never had it
     if not entries and not problem:
         return {"project": project_id, "moved": False, "changes": [], "total": 0, "problem": "",
+                "saves_refused": False,
                 "empty": f"Settings are read from {config.CONFIG_NAME}; moving them makes changes live"}
     blocked = factory_configbranch.blocked_by(entries)
     rows = [{"sha": e.sha, "when": e.when, "day": factory_ui_fmt.day(e.when), "title": e.title, "who": e.who,
@@ -3238,7 +3242,7 @@ def config_history(settings: EngineSettings, project_id: str, page: tuple[int, i
              if move is not None and len(entries) == 1 else "")
     shown = rows[page[0]:page[0] + page[1]] if page else rows
     return {"project": project_id, "moved": True, "changes": shown, "total": len(rows), "empty": empty,
-            "problem": problem}
+            "problem": problem, "saves_refused": refused}
 
 
 def config_revert_preview(settings: EngineSettings, project_id: str, commit: str) -> dict[str, Any]:

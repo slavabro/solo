@@ -451,16 +451,41 @@ class ByHome(Fixture):
         after = config.load_committed(self.repo)
         same = lambda c: dataclasses.replace(c, strays=(), explicit=frozenset(), repo_config="")  # noqa: E731
         self.assertEqual(same(after), same(before))
+        self.assertEqual(config.lost(self.repo), confighome.unmarked())  # the window until the PR merges is shown
+        pre = git("rev-parse", "origin/main", cwd=self.repo)
         git("push", "-q", "origin", "origin/factory/move-run-move:refs/heads/main", cwd=self.repo)  # the PR merges
         git("fetch", "-q", "origin", cwd=self.repo)
+        self.assertEqual(config.lost(self.repo), "")
         merged = config.load_committed(self.repo)
         self.assertEqual(merged.repo_config, confighome.BRANCH)
         self.assertEqual(same(merged), same(before))  # the pair reads the same, with the stray copies gone
-        again = self.move()  # the step run again: one branch, one ruleset, one commit, one PR
+        # the step run again, inside its run (pinned at the commit it started at, before the move): it checks the
+        # default branch as just fetched with the branch, never the pin; one branch, one ruleset, one commit, one PR
+        git("update-ref", f"{config.PIN}/run-move", pre, cwd=self.repo)
+        read, at_ref = [], settingskinds.flow_mod.at_ref
+        with mock.patch.dict("os.environ", {config.FLOW_RUN: "run-move"}), mock.patch.object(
+                settingskinds.flow_mod, "at_ref", lambda root, rev: (read.append(rev), at_ref(root, rev))[1]):
+            again = self.move()
+        self.assertEqual(read, [config.Revision("origin/main", f"origin/{confighome.BRANCH}")])
         self.assertEqual((again["sha"], self.head(), len(self.rulesets), len(self.creates())),
                          (made["sha"], made["sha"], 1, 1))
         with self.assertRaisesRegex(settingskinds.KindError, "already moved on"):
             self.move(key="run-other")
+
+    def test_a_move_whose_pr_was_closed_unmerged_is_the_historys_problem_until_the_default_branch_says_it(self):
+        """The branch is there and the code never said it moved: every reader still reads the branch (one value at
+        every moment), and the problem says so, naming what makes it right, until the default branch says it."""
+        self.write_main(TOML + "\n[limits]\nwindow = 7\n")
+        self.move()
+        git("push", "-q", "origin", ":factory/move-run-move", cwd=self.repo)  # the PR closed, its branch deleted
+        git("fetch", "-q", "--prune", "origin", cwd=self.repo)
+        self.assertFalse(config.marked(config.text_at(self.repo, "origin/main")))
+        self.assertEqual(config.revision(self.repo).config, f"origin/{confighome.BRANCH}")
+        said = config.lost(self.repo)
+        self.assertEqual(said, confighome.unmarked())
+        self.assertIn("does not say the project has moved", said)
+        self.assertIn("reopen it", said)
+        self.assertEqual(config.load_committed(self.repo).limits.window, 7)
 
     def test_a_revert_writes_back_one_change_and_the_move_is_not_undone(self):
         self.write_main(TOML + "\n[limits]\nwindow = 20\n")
