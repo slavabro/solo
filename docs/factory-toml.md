@@ -25,7 +25,9 @@ commands = ["make ci"]        # proves the code still works: the full test suite
 # tier whatever changed (the input `tiers: all`: the full test suite and the health check's gate do). A step may instead
 # name tiers (`tiers: evals`, the block `factory:tiers`): it runs only those, each when the change touches its own `when`,
 # and not the gate. The delivery flows' `evals` step names `evals`: a tier for tests that run on this machine and never in
-# CI (a real agent's evals, paid calls); its command refuses to spend where CI is set. A project with no such tier, or a
+# CI (a real agent's evals, paid calls); its command refuses to spend where CI is set. A tier's command may narrow what
+# it runs from the change (this repo's `evals` tier runs only the cases that read a skill it touched,
+# plugins/factory/evals/README.md). A project with no such tier, or a
 # change that touches none of its paths, passes that step at once. Such a step keeps each command's whole output
 # (`output-<n>.txt`) and `tiers.md`, the view of them the merge report reads: which tiers ran, each command's end and
 # file, a failed one's first failure and last line, or why none ran. A tier may declare `result`: the file its commands

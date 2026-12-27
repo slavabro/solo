@@ -1,6 +1,6 @@
 # #736: The evals tier runs only the cases whose inputs a change touched; a miss follows the flow's once-per-cause rule
 
-**Design:** drafting
+**Design:** approved
 
 ## Description
 
@@ -219,15 +219,15 @@ Reuse the repo-less pattern of `tests/test_verify_gate.py` (temp repo, `config`)
 
 ## Implementation Checklist
 
-1. Create `plugins/factory/sfactory/evalselect.py` as specified.
-2. Modify `plugins/factory/sfactory/cli.py` to route `evals`.
-3. Modify each case's prompt to add its `skill:` tags (the Files table rows 5 to 15): `plugins/factory/evals/complete-feature-unmet-criterion-is-blocked/prompt.md`, `plugins/factory/evals/design-task-keeps-nothing-outside-the-design/prompt.md`, `plugins/factory/evals/draft-task-clear-is-done/prompt.md`, `plugins/factory/evals/implement-feature-without-decision-is-blocked/prompt.md`, `plugins/factory/evals/magic-value-design-waiting-on-an-event-is-clean/prompt.md`, `plugins/factory/evals/magic-value-design-with-a-poll-is-blocking/prompt.md`, `plugins/factory/evals/quick-change-ambiguous-source-is-blocked/prompt.md`, `plugins/factory/evals/quick-change-clear-is-done/prompt.md`, `plugins/factory/evals/quick-change-designed-is-done/prompt.md`, `plugins/factory/evals/quick-change-rules-file-is-blocked/prompt.md`, `plugins/factory/evals/support-resolve-opposite-intents-is-blocked/prompt.md`.
-4. Modify `.factory.toml`: the `evals` tier's command runs through `sfactory evals run --`.
-5. Modify `plugins/factory/evals/README.md` with the tag contract and what a change runs.
-6. Modify `docs/factory-toml.md` with the one sentence.
-7. Modify `tests/test_evals.py` with the guard test.
-8. Create `tests/test_evalselect.py` with tests 1 to 7.
-9. Run the tests named in Testing Approach (`python3 -m unittest tests.test_evalselect tests.test_evals`) and fix what they report.
+- [x] 1. Create `plugins/factory/sfactory/evalselect.py` as specified.
+- [x] 2. Modify `plugins/factory/sfactory/cli.py` to route `evals`.
+- [x] 3. Modify each case's prompt to add its `skill:` tags (the Files table rows 5 to 15): `plugins/factory/evals/complete-feature-unmet-criterion-is-blocked/prompt.md`, `plugins/factory/evals/design-task-keeps-nothing-outside-the-design/prompt.md`, `plugins/factory/evals/draft-task-clear-is-done/prompt.md`, `plugins/factory/evals/implement-feature-without-decision-is-blocked/prompt.md`, `plugins/factory/evals/magic-value-design-waiting-on-an-event-is-clean/prompt.md`, `plugins/factory/evals/magic-value-design-with-a-poll-is-blocking/prompt.md`, `plugins/factory/evals/quick-change-ambiguous-source-is-blocked/prompt.md`, `plugins/factory/evals/quick-change-clear-is-done/prompt.md`, `plugins/factory/evals/quick-change-designed-is-done/prompt.md`, `plugins/factory/evals/quick-change-rules-file-is-blocked/prompt.md`, `plugins/factory/evals/support-resolve-opposite-intents-is-blocked/prompt.md`.
+- [x] 4. Modify `.factory.toml`: the `evals` tier's command runs through `sfactory evals run --`.
+- [x] 5. Modify `plugins/factory/evals/README.md` with the tag contract and what a change runs.
+- [x] 6. Modify `docs/factory-toml.md` with the one sentence.
+- [x] 7. Modify `tests/test_evals.py` with the guard test.
+- [x] 8. Create `tests/test_evalselect.py` with tests 1 to 7.
+- [x] 9. Run the tests named in Testing Approach (`python3 -m unittest tests.test_evalselect tests.test_evals`) and fix what they report.
 
 ## Acceptance Criteria
 
@@ -240,4 +240,18 @@ Reuse the repo-less pattern of `tests/test_verify_gate.py` (temp repo, `config`)
 ## Open Questions
 
 - [x] A flow or block change reaches the command but runs no case: decided, passes with the message, since no case reads them.
-- [ ] Does `claude plugin eval` match a case that has any of several `--tag`s, or all? Recommended: any (as the help says "repeatable"); the build checks with `--list`-free reading of the CLI help and, if it is "all", the command runs once per tag.
+- [x] Does `claude plugin eval` match a case that has any of several `--tag`s, or all? Answered by the build: any. The
+  help does not say, so the build ran it on a throwaway plugin with one case tagged `alpha`: `--tag alpha --tag zeta-none`
+  selected the case (it stopped at the sandbox, before any model call), and `--tag zeta-none` alone found none. One
+  command with every tag, as designed.
+- [ ] A tier that ran without writing its `result` fails the step (`flow.py` `gate.unwritten`, docs/factory-toml.md;
+  `tests/test_flow_causes.py` holds it), so "no case runs, passes" as designed would fail every flow-, block- or
+  docs-only change with "did not write aggregate-result.json". Recommended, and built: when no case runs,
+  `evalselect.run` still writes the tier's result with no case in it (`aggregate-result.json`, schemaVersion 1, `cases:
+  []`) where the command's own `--output-dir` says, so the record reads "0 cases" and the step passes; no other file
+  changes. The other way would be to teach `gate.unwritten` that a command may say it ran nothing, a wider change in
+  files this design does not list.
+- [ ] As designed, `select` passes `--tag skill:<name>` for any touched skill folder, also a skill no case reads; then
+  `claude plugin eval` finds no case ("No eval cases found matching --tag") and writes no result, failing the step.
+  Recommended, and built: `select` keeps only the tags some case carries, so such a change selects `[]` (as the
+  module's own docstring and message say: "no skill a case reads changed"). Tested in `tests/test_evalselect.py`.

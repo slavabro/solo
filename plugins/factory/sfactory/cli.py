@@ -533,6 +533,10 @@ def main(argv: list[str] | None = None) -> int:
         from . import gate
 
         return gate.main(argv[lead + 1:], config_mod.trusted(_root(Path(argv[1]) if lead else None)))
+    if argv[lead:lead + 1] == ["evals"]:  # which eval cases a change runs: what the evals tier's command runs through
+        from . import evalselect
+
+        return evalselect.main(argv[lead + 1:], config_mod.trusted(_root(Path(argv[1]) if lead else None)))
     if argv[lead:lead + 1] == ["look"]:  # looking at the pages a design declares: what the flow's look step runs
         from .look import cli as look_cli
 
