@@ -10,7 +10,7 @@ A person can add screenshots to a new task, with a small "+", by dropping a file
 - A revision, a "changes" answer, a resumed run and a step done in a person's own session all find the same images. Nothing outside the run keeps them, so nothing has to clean them up (the cause of the first build's trouble).
 - The run's record says only that images were given: names, types and sizes.
 - The same works on the API and the CLI (`factory task new --ask … --image FILE`), through the one action, and each face shows how much room is left.
-- The screen says what the "+" is for, refuses an image that will not fit as soon as it is added (naming it), and never loses the page when a file is dropped in the wrong place.
+- The screen says what the "+" is for and that the images are read by the drafting agent, not added to the task, refuses an image that will not fit as soon as it is added (naming it), and never loses the page when a file is dropped in the wrong place.
 
 ## Data Changes
 
@@ -42,17 +42,23 @@ A person can add screenshots to a new task, with a small "+", by dropping a file
 - `engine/engine/ops.py`
   The `images` row of `_WORDS`: "the images the person added when starting it"
 - `engine/engine/desk/act_pages.py`
-  `input_html` renders every `images` input with the `ui.form.images_field` part, given the plan's room; `confirm_act` passes it
+  `input_html` renders every `images` input with the `ui.form.images_field` part, given the plan's room and an `ImagesState` (empty unless a sample passes one); `confirm_act` passes the room
 - `engine/engine/desk/backlog_pages.py`
-  `words_form` and `new_task_page` pass the plan's room to `input_html`; no CSS or script of its own for images
+  `words_form` and `new_task_page` pass the plan's room and an optional `ImagesState` to `input_html`; no CSS or script of its own for images
 - `engine/engine/desk/server.py`
-  The Desk's one CSP header allows `blob:` images (`img-src 'self' blob:`), for the thumbnails
+  The Desk's one CSP header allows `blob:` images (`img-src 'self' blob:`), for the thumbnails; it serves the sample picture (`/sample-picture.svg`) beside `/desk.css` and `/desk.js`
 - `engine/engine/desk/samples.py`
-  The `/design` sample of the image control, and the existing `/sample/new-task`: the new-task page drawn with two images added (one with a long screenshot name) and the drop target shown
+  The existing `/sample/new-task` draws the page through `new_task_page` with two images added (one with a long screenshot name, thumbnails from `/sample-picture.svg`) and the drop target shown, passed as `ui.form.ImagesState`
+- `engine/engine/desk/design_page.py`
+  The `/design` sample of the part, also alone at `/design?part=images`: empty, with two images added, and with the drop target shown
+- `engine/engine/desk/preview.py`
+  `policy` sends the Desk's own CSP (`server.HEADERS`) for every page but the report's, so the looks see what the Desk serves; `answer` serves `/sample-picture.svg`
+- `engine/engine/desk/assets.py`
+  `SAMPLE_PICTURE`: the SVG a sample draws as a thumbnail, served from `'self'` by the Desk and the preview
 - `plugins/factory/sfactory/ui/form.py`
-  `images_field`: the design-system part (label, help, "+", hidden field, status line, list of added images) and its styles in `FORM_CSS`
+  `images_field` and `ImagesState`: the design-system part (label, help with the how-to and the room, "+", hidden field, status line, list of added images drawn from one `<template>` row, the drop state) and its styles in `FORM_CSS`
 - `plugins/factory/sfactory/ui/html.py`
-  The part's behaviour in the shared `JS` (served in `/desk.js`): pick, drop, paste, thumbnail, remove, room check, drops elsewhere on the page caught
+  The part's behaviour in the shared `JS` (served in `/desk.js`): pick, drop, paste, thumbnail, remove, room check, drops elsewhere on the page caught; each row cloned from the part's `<template>`, the drop state set by the part's own class
 - `plugins/factory/sfactory/outputs.py`
   `given(run_id)`: the run's folder of what it was started with (`outputs/<run>/given`), the one owner of that path
 - `plugins/factory/sfactory/sdlc.py`
@@ -79,6 +85,8 @@ A person can add screenshots to a new task, with a small "+", by dropping a file
   The served new-task page and the Desk post (integration)
 - `engine/tests/test_flow_desk.py`
   A sample of the new input form
+- `engine/tests/test_desk_samples.py`
+  Every `<img src>` a sample or the `/design` part draws is served, and allowed by the policy it is sent with; the preview sends the Desk's CSP
 - `tests/test_inputs.py`
   A sample of the new input form in the tables; `_copy_images`
 - `tests/test_backlog.py`
@@ -90,13 +98,14 @@ A person can add screenshots to a new task, with a small "+", by dropping a file
 - `runtime/tests/test_core.py`
   `error_bytes` from the environment and its default
 
-Totals: 3 new, 29 modified, 0 deleted
+Totals: 3 new, 33 modified, 0 deleted
 
 ## Key Decisions
 
 - Why keep the images in the run's folder and not only in the draft step's inputs folder? Only the first part of a run gets the start request. A person's answer or a resume starts a new part without it, so the revision would find no images.
 - Why is the size limit Temporal's own? The images ride in the start request, so the limit of that request is the real limit. It is read from the runtime's Temporal settings and measured the way the server measures it, so no number is invented.
 - Why a part of the design system and not code on the new-task page? Any form that shows an images input gets the same working control, and the Desk keeps one security policy for all pages.
+- How do the screenshots of the screen show added images and the drop target, which only appear after a person acts? The part can draw those states itself for a sample, from the same row the page's script copies, so the pictures show the real markup. The sample pictures are served by the Desk itself, and the preview the screenshots come from uses the Desk's own security policy, so a thumbnail the Desk would block is blocked there too.
 
 ## Open Questions
 

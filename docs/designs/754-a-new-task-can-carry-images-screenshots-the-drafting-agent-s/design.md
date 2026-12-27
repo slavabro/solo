@@ -24,32 +24,36 @@ screen only.
 | 4 | `engine/engine/activities/flows.py` | Modify | `flow_start` writes the start's images into the run's `given/images/` folder right after the run is recorded (`attachments.keep`) |
 | 5 | `engine/engine/cli.py` | Modify | `--image FILE` (repeatable) on `act` and `plan`: `attachments.from_files` reads them, no encoded value in argv |
 | 6 | `engine/engine/ops.py` | Modify | The `images` row of `_WORDS`: "the images the person added when starting it" |
-| 7 | `engine/engine/desk/act_pages.py` | Modify | `input_html` renders every `images` input with the `ui.form.images_field` part, given the plan's room; `confirm_act` passes it |
-| 8 | `engine/engine/desk/backlog_pages.py` | Modify | `words_form` and `new_task_page` pass the plan's room to `input_html`; no CSS or script of its own for images |
-| 9 | `engine/engine/desk/server.py` | Modify | The Desk's one CSP header allows `blob:` images (`img-src 'self' blob:`), for the thumbnails |
-| 10 | `engine/engine/desk/samples.py` | Modify | The `/design` sample of the image control, and the existing `/sample/new-task`: the new-task page drawn with two images added (one with a long screenshot name) and the drop target shown |
-| 11 | `plugins/factory/sfactory/ui/form.py` | Modify | `images_field`: the design-system part (label, help, "+", hidden field, status line, list of added images) and its styles in `FORM_CSS` |
-| 12 | `plugins/factory/sfactory/ui/html.py` | Modify | The part's behaviour in the shared `JS` (served in `/desk.js`): pick, drop, paste, thumbnail, remove, room check, drops elsewhere on the page caught |
-| 13 | `plugins/factory/sfactory/outputs.py` | Modify | `given(run_id)`: the run's folder of what it was started with (`outputs/<run>/given`), the one owner of that path |
-| 14 | `plugins/factory/sfactory/sdlc.py` | Modify | `ACTION_INPUT_TYPES` gains `images`; `INPUT_KINDS` gains `images`; the check refuses an action with more than one `images` input |
-| 15 | `plugins/factory/sfactory/flow.py` | Modify | The `images` input form: one row each in `_VALUE`, `_PREPARE` (`_copy_images`, same signature as every row) and `_ABOUT`; `prepare_inputs` unchanged |
-| 16 | `plugins/factory/sdlc/catalog.toml` | Modify | `task.capture` asks for `images` (optional) |
-| 17 | `plugins/factory/sdlc/flows/task-intake.json` | Modify | The draft and revise-draft steps take `images` as an input |
-| 18 | `plugins/factory/skills/draft-task/SKILL.md` | Modify | Grants: the agent opens each image in its inputs folder and reads it with the ask |
-| 19 | `plugins/factory/sfactory/tasks/cli.py` | Modify | `factory task new --ask … --image PATH` passes each path on as `--image PATH` to the engine CLI's `act`/`plan` |
-| 20 | `runtime/factory_runtime/temporal/settings.py` | Modify | `BLOB_SIZE_ERROR` (the server's `limit.blobSize.error`, with its source) and `TemporalSettings.error_bytes`, beside `BLOB_SIZE_WARN` and `warn_bytes` |
-| 21 | `docs/factory-sdlc.md` | Modify | The `images` action input and the `images` input form |
-| 22 | `docs/designs/backlog.md` | Modify | "A task from your words" says images and where they live |
-| 23 | `engine/tests/test_attachments.py` | Create | The contract of `attachments` (unit) |
-| 24 | `engine/tests/test_actions.py` | Modify | Plan refuses, act starts with images or refuses over the limit, log holds the summary only, the API face |
-| 25 | `engine/tests/test_backlog_engine.py` | Modify | The served new-task page and the Desk post (integration) |
-| 26 | `engine/tests/test_images_browser.py` | Create | Add, paste, drop, remove and send in a real browser (end-to-end, the `RealBrowserTest` pattern of `tests/test_look_browser.py`) |
-| 27 | `engine/tests/test_flow_desk.py` | Modify | A sample of the new input form |
-| 28 | `tests/test_inputs.py` | Modify | A sample of the new input form in the tables; `_copy_images` |
-| 29 | `tests/test_backlog.py` | Modify | `factory task new --ask --image` reaches the engine CLI with the paths |
-| 30 | `engine/tests/test_flow_engine.py` | Modify | The images reach `draft`, `revise-draft` after a revise answer, `draft` after changes, and a resumed run; none without images; a kept history replays |
-| 31 | `engine/tests/test_discuss.py` | Modify | A discussed `revise-draft` finds the run's images |
-| 32 | `runtime/tests/test_core.py` | Modify | `error_bytes` from the environment and its default |
+| 7 | `engine/engine/desk/act_pages.py` | Modify | `input_html` renders every `images` input with the `ui.form.images_field` part, given the plan's room and an `ImagesState` (empty unless a sample passes one); `confirm_act` passes the room |
+| 8 | `engine/engine/desk/backlog_pages.py` | Modify | `words_form` and `new_task_page` pass the plan's room and an optional `ImagesState` to `input_html`; no CSS or script of its own for images |
+| 9 | `engine/engine/desk/server.py` | Modify | The Desk's one CSP header allows `blob:` images (`img-src 'self' blob:`), for the thumbnails; it serves the sample picture (`/sample-picture.svg`) beside `/desk.css` and `/desk.js` |
+| 10 | `engine/engine/desk/samples.py` | Modify | The existing `/sample/new-task` draws the page through `new_task_page` with two images added (one with a long screenshot name, thumbnails from `/sample-picture.svg`) and the drop target shown, passed as `ui.form.ImagesState` |
+| 11 | `engine/engine/desk/design_page.py` | Modify | The `/design` sample of the part, also alone at `/design?part=images`: empty, with two images added, and with the drop target shown |
+| 12 | `engine/engine/desk/preview.py` | Modify | `policy` sends the Desk's own CSP (`server.HEADERS`) for every page but the report's, so the looks see what the Desk serves; `answer` serves `/sample-picture.svg` |
+| 13 | `engine/engine/desk/assets.py` | Modify | `SAMPLE_PICTURE`: the SVG a sample draws as a thumbnail, served from `'self'` by the Desk and the preview |
+| 14 | `plugins/factory/sfactory/ui/form.py` | Modify | `images_field` and `ImagesState`: the design-system part (label, help with the how-to and the room, "+", hidden field, status line, list of added images drawn from one `<template>` row, the drop state) and its styles in `FORM_CSS` |
+| 15 | `plugins/factory/sfactory/ui/html.py` | Modify | The part's behaviour in the shared `JS` (served in `/desk.js`): pick, drop, paste, thumbnail, remove, room check, drops elsewhere on the page caught; each row cloned from the part's `<template>`, the drop state set by the part's own class |
+| 16 | `plugins/factory/sfactory/outputs.py` | Modify | `given(run_id)`: the run's folder of what it was started with (`outputs/<run>/given`), the one owner of that path |
+| 17 | `plugins/factory/sfactory/sdlc.py` | Modify | `ACTION_INPUT_TYPES` gains `images`; `INPUT_KINDS` gains `images`; the check refuses an action with more than one `images` input |
+| 18 | `plugins/factory/sfactory/flow.py` | Modify | The `images` input form: one row each in `_VALUE`, `_PREPARE` (`_copy_images`, same signature as every row) and `_ABOUT`; `prepare_inputs` unchanged |
+| 19 | `plugins/factory/sdlc/catalog.toml` | Modify | `task.capture` asks for `images` (optional) |
+| 20 | `plugins/factory/sdlc/flows/task-intake.json` | Modify | The draft and revise-draft steps take `images` as an input |
+| 21 | `plugins/factory/skills/draft-task/SKILL.md` | Modify | Grants: the agent opens each image in its inputs folder and reads it with the ask |
+| 22 | `plugins/factory/sfactory/tasks/cli.py` | Modify | `factory task new --ask … --image PATH` passes each path on as `--image PATH` to the engine CLI's `act`/`plan` |
+| 23 | `runtime/factory_runtime/temporal/settings.py` | Modify | `BLOB_SIZE_ERROR` (the server's `limit.blobSize.error`, with its source) and `TemporalSettings.error_bytes`, beside `BLOB_SIZE_WARN` and `warn_bytes` |
+| 24 | `docs/factory-sdlc.md` | Modify | The `images` action input and the `images` input form |
+| 25 | `docs/designs/backlog.md` | Modify | "A task from your words" says images and where they live |
+| 26 | `engine/tests/test_attachments.py` | Create | The contract of `attachments` (unit) |
+| 27 | `engine/tests/test_actions.py` | Modify | Plan refuses, act starts with images or refuses over the limit, log holds the summary only, the API face |
+| 28 | `engine/tests/test_backlog_engine.py` | Modify | The served new-task page and the Desk post (integration) |
+| 29 | `engine/tests/test_images_browser.py` | Create | Add, paste, drop, remove and send in a real browser (end-to-end, the `RealBrowserTest` pattern of `tests/test_look_browser.py`) |
+| 30 | `engine/tests/test_flow_desk.py` | Modify | A sample of the new input form |
+| 31 | `engine/tests/test_desk_samples.py` | Modify | Every `<img src>` a sample or the `/design` part draws is served, and allowed by the policy it is sent with; the preview sends the Desk's CSP |
+| 32 | `tests/test_inputs.py` | Modify | A sample of the new input form in the tables; `_copy_images` |
+| 33 | `tests/test_backlog.py` | Modify | `factory task new --ask --image` reaches the engine CLI with the paths |
+| 34 | `engine/tests/test_flow_engine.py` | Modify | The images reach `draft`, `revise-draft` after a revise answer, `draft` after changes, and a resumed run; none without images; a kept history replays |
+| 35 | `engine/tests/test_discuss.py` | Modify | A discussed `revise-draft` finds the run's images |
+| 36 | `runtime/tests/test_core.py` | Modify | `error_bytes` from the environment and its default |
 
 Rules files this build changes: items 16, 17 and 18 (the action's inputs, the flow, the draft skill's reading). No
 `stores.py` change: the images land in the run's own outputs folder, inside the declared `outputs` place ("with its
@@ -96,8 +100,8 @@ composer shape and paste. Left: upload-then-reference stores, which need an owne
 **The `images` value.** A JSON list of `{"name", "data"}` (data is base64) as one string, as every action input is a
 string. The Desk's hidden field and the API body carry it; the engine CLI builds it from files.
 
-**The screen.** The control sits under the words box: the label "Images (optional)", the help "Add a screenshot with +,
-or drop or paste it on the box. Up to about {room} in all." (the room in raw bytes, `fmt.size`), the "+" (tap-size), a
+**The screen.** The control sits under the words box: the label "Images (optional)", the help (the catalog's words, then "Add one
+with +, or drop or paste it on the box. Up to about {room} in all.", the room in raw bytes, `fmt.size`), the "+" (tap-size), a
 status line and the list of added images (thumbnail, name, Remove). Pick, drop on the words box and paste into it go
 through one add path: the type is checked by the file's type, the room against the base64 of every image plus the typed
 words, and a refusal is said in the status line, e.g. "Screenshot 2026-12-27 at 09.14.png does not fit: a new task
@@ -196,15 +200,15 @@ def summary(images: Sequence[Image]) -> str:
 
 def names(images: Sequence[Image]) -> list[str]:
     """One file name per image, all distinct, each with the suffix its type needs (two screenshots share a name)."""
-    used: set[str] = set()
+    used: set[str] = set()  # case-folded: "Shot.png" and "shot.png" are one file on a case-insensitive disk (macOS)
     out = []
     for i in images:
         stem, suffix = Path(i.name).stem or "image", SIGNATURES[i.type][1]
         name, n = f"{stem}{suffix}", 1
-        while name in used:  # the whole name, so "shot.png", "shot.png", "shot-2.png" stay three files
+        while name.casefold() in used:  # the whole name, so "shot.png", "shot.png", "shot-2.png" stay three files
             n += 1
             name = f"{stem}-{n}{suffix}"
-        used.add(name)
+        used.add(name.casefold())
         out.append(name)
     return out
 
@@ -355,29 +359,59 @@ inputs = [
 ```
 
 ```python
-# plugins/factory/sfactory/ui/form.py  (a design-system part; its styles join FORM_CSS, its behaviour ui/html.py JS)
-def images_field(name: str, label: str, help: str, room: int, types: Sequence[str]) -> str:
-    """An `images` input: label and help, a small "+", a status line and the list of added images (thumbnail, name,
-    Remove). One hidden field holds the value. The script (ui JS) adds from pick, from a drop on the form's words box
-    (its textarea, named by its label in what it says) and from a paste into it, through one path; checks each against
-    `room` (base64 bytes, with the typed words); and catches a file dropped elsewhere on the page. Without script the
-    control is absent and the form still sends words."""
+# plugins/factory/sfactory/ui/form.py  (a design-system part; its styles join FORM_CSS, its behaviour ui/html.py JS;
+# `from . import fmt` joins the imports)
+@dataclass(frozen=True)
+class ImagesState:
+    """What the part shows drawn on the server: nothing on a real page (the script adds rows); a sample's images and
+    drop target, so a look sees the states the script makes, from the same markup."""
+    added: tuple[tuple[str, str], ...] = ()  # (name, thumbnail src from 'self')
+    dropping: bool = False
+
+
+def _row(name: str, src: str) -> str:
+    """One added image: thumbnail, name, Remove. The `<template>` the script clones is this row, empty."""
+    return (f'<li class="images-row"><img class="images-thumb" src="{ui.e(src)}" alt="">'
+            f'<span class="images-name">{ui.e(name)}</span>'
+            '<button type="button" class="images-remove secondary">Remove</button></li>')
+
+
+def images_field(name: str, label: str, help: str, room: int, types: Sequence[str],
+                 shown: ImagesState = ImagesState()) -> str:
+    """An `images` input: label, help (the given help, then how to add one and the room in MB), a small "+", a status
+    line and the list of added images. One hidden field holds the value. The script (ui JS) adds from pick, from a drop
+    on the form's words box (its textarea, named by its label in what it says) and from a paste into it, through one
+    path; clones `_row` from the part's `<template>` for each; sets the part's `dropping` class while a file is dragged
+    over; checks each against `room` (base64 bytes, with the typed words); and catches a file dropped elsewhere on the
+    page. Without script the control is absent and the form still sends words."""
+    how = (f"{help.rstrip('.')}. Add one with +, or drop or paste it on the box. "
+           f"Up to about {fmt.size(room * 3 // 4)} in all.")
+    say = "Drop the image here to add it." if shown.dropping else ""
     return field(label, (
-        f'<div class="images-field" data-images data-room="{room}" data-types="{e(",".join(types))}">'
-        f'<input type="hidden" name="{e(name)}" value="">'
+        f'<div class="images-field{" dropping" if shown.dropping else ""}" data-images data-room="{room}" '
+        f'data-types="{ui.e(",".join(types))}">'
+        f'<input type="hidden" name="{ui.e(name)}" value="">'
         '<button type="button" class="images-add" aria-label="Add an image">+</button>'
-        f'<input type="file" class="images-pick" accept="{e(",".join(types))}" multiple hidden>'
-        '<span class="note" role="status" aria-live="polite" data-images-say></span>'
-        '<ul class="images-list"></ul></div>'), help=help)
+        f'<input type="file" class="images-pick" accept="{ui.e(",".join(types))}" multiple hidden>'
+        f'<span class="note" role="status" aria-live="polite" data-images-say>{ui.e(say)}</span>'
+        f'<template>{_row("", "")}</template>'
+        f'<ul class="images-list">{"".join(_row(n, src) for n, src in shown.added)}</ul></div>'), help=how)
 ```
 
 ```python
-# engine/engine/desk/act_pages.py  (input_html(i, value, room=0) gains the first branch, after `label` is set; every
-# caller passes p.image_room)
+# engine/engine/desk/act_pages.py  (input_html(i, value, room=0, shown=ui_form.ImagesState()) gains the first branch,
+# after `label` is set; every caller passes p.image_room, and only a sample passes `shown`)
     if i.type == attachments.KIND:
-        return str(ui_form.images_field(f"in.{i.name}", label, "Add a screenshot with +, or drop or paste it on the box. "
-                                        f"Up to about {ui_fmt.size(room * 3 // 4)} in all.", room,
-                                        sorted(attachments.SIGNATURES)))
+        return str(ui_form.images_field(f"in.{i.name}", label, i.help, room, sorted(attachments.SIGNATURES), shown))
+```
+
+```python
+# engine/engine/desk/preview.py  (the looks are served with the Desk's own policy, so a thumbnail the Desk allows is
+# allowed in a look, and one it refuses is refused there too)
+def policy(target: str) -> str:
+    path = urlsplit(target).path
+    return (report_page.HOST_CSP if path in ("/sample/report", "/kept")
+            else server.HEADERS["Content-Security-Policy"])
 ```
 
 ## Principles
@@ -391,36 +425,38 @@ def images_field(name: str, label: str, help: str, room: int, types: Sequence[st
 - principles.scales: Any number of images, runs, steps and actions: a flow declares the input, a catalog row declares the action input, every row of `_PREPARE` has the same signature.
 - principles.a-setting: The server's error size is the runtime's `TemporalSettings.error_bytes`, set like `warn_bytes` from the environment with the server's default; no other setting.
 - principles.one-owner: `attachments` owns type, size, names, the kept files and the summary; `outputs.given` owns the run folder's path; the runtime owns Temporal's size facts; Temporal's history owns the start's bytes.
-- principles.one-pattern: The control is a design-system part (`ui.form.images_field`, its styles in `FORM_CSS`, its behaviour in the shared ui script) with a `/design` sample, used by `input_html` on every form that shows an `images` input; the Desk keeps one CSP.
+- principles.one-pattern: The control is a design-system part (`ui.form.images_field`, its styles in `FORM_CSS`, its behaviour in the shared ui script) with a `/design` sample, used by `input_html` on every form that shows an `images` input; one row markup (`_row`) drawn on the server for a sample and cloned by the script; the Desk keeps one CSP, which the look preview sends too.
 - principles.decision-first: The page keeps the words first; the added row sits under the box and carries only thumbnail, name and Remove.
 - principles.no-magic-values: The size limit is a probe (the start as the runtime's converter encodes it) against the server's own error size, declared once in the runtime with its source; the type is read from the bytes; no timeout, no sweep.
 - principles.code-over-agent: Checking, summarising, keeping and copying the files are code; the agent only reads and drafts.
 
 ## Constraints & Verification
 
-- New names: `engine/engine/attachments.py` and its functions, `outputs.given`, `flow._copy_images`, `ui.form.images_field`, `Plan.image_room`, `TemporalSettings.error_bytes`. `plugins/` never imports `engine` (stdlib only): the engine writes the run's folder (`attachments.keep`), the plugin only copies it.
+- New names: `engine/engine/attachments.py` and its functions, `outputs.given`, `flow._copy_images`, `ui.form.images_field`, `ui.form.ImagesState`, `assets.SAMPLE_PICTURE`, `Plan.image_room`, `TemporalSettings.error_bytes`. `plugins/` never imports `engine` (stdlib only): the engine writes the run's folder (`attachments.keep`), the plugin only copies it.
 - `FlowWorkflow` is unchanged: no new activity call, argument or patch. The only new field is `FlowInput.images`, defaulted, so histories recorded before decode as before.
 - Errors: unparseable or wrong-type image → plan refuses with the input's label and the image's name; start over the limit → `OpError` with `attachments.too_big`'s words; run started with no images → the step's `images` folder is empty and the context says so; an unreadable `--image` path → refused naming the path.
 - No bytes in the run log, action log, run page or environment (`data["images"]` is the summary). The images are written only into `outputs/<run>/given/images/` and the inputs folders of the steps that declare them. No `stores.py` entry, no sweep, no `time.sleep`.
 - Screen: without an image added, the page gains only the images control (label, help, "+"); the words box, notes and buttons are as before. The row wraps and is never above the main action; the drop target is shown by a dashed outline and the words "Drop the image here to add it." (not colour alone); a file dropped elsewhere is never opened by the browser; every control is at least tap-size; the page works without script (words only).
-- The Desk's one CSP header gains `img-src 'self' blob:`; nothing else in it changes.
+- The Desk's one CSP header gains `img-src 'self' blob:`; nothing else in it changes. The preview sends that same header for every sample but the report's, so a look is judged under the Desk's policy; a sample's thumbnails come from `'self'` (`/sample-picture.svg`, `assets.SAMPLE_PICTURE`), never `data:`.
+- The added-image row has one owner: `ui.form._row`, drawn on the server for a sample and cloned from the part's `<template>` by the script.
 
 ## Testing Approach
 
 | # | Test | File | Tier | Description |
 |---|---|---|---|---|
-| 1 | `attachments` contract | `engine/tests/test_attachments.py` | unit | Each signature accepted; a RIFF that is not WebP (a WAV) refused; bytes whose name says `.jpg` but are PNG stored as `image/png`; non-base64 refused; a list with one good and one bad image refused whole, naming the bad one; `names` distinct for `["shot.png", "shot.png", "shot-2.png"]` and others, each with its type's suffix; `summary` sizes equal `len` of the raw bytes the test built; `room` at 0, mid and above `error_bytes`; `from_files` refuses an unreadable path naming it; `keep` writes nothing for no images |
-| 2 | Plan and act | `engine/tests/test_actions.py` | integration | Plan refuses a bad image with the label and name; plan's `image_room` is shown; act with images starts with them in `FlowInput.images` and the summary in data and the action log; with `error_bytes` set small in the test, a start just over is refused with `too_big`'s words and `start_flow` is never called, one just under starts; a start with words only has empty `FlowInput.images` and no `images` key in data |
+| 1 | `attachments` contract | `engine/tests/test_attachments.py` | unit | Each signature accepted; a RIFF that is not WebP (a WAV) refused; bytes whose name says `.jpg` but are PNG stored as `image/png`; non-base64 refused; a list with one good and one bad image refused whole, naming the bad one; `names` distinct after case-folding for `["shot.png", "shot.png", "shot-2.png"]`, `["Shot.PNG", "shot.png"]` and others, one per image, each with its type's suffix, and `keep` writes as many files as there were images; `summary` sizes equal `len` of the raw bytes the test built; `room` at 0, mid and above `error_bytes`; `from_files` refuses an unreadable path naming it; `keep` writes nothing for no images |
+| 2 | Plan and act | `engine/tests/test_actions.py` | integration | Plan refuses a bad image with the label and name; plan's `image_room` is shown; with `error_bytes` set in the test, the room worked out by hand in a comment (`image_room * 3 // 4` raw bytes, then the formatted MB) is the string the refusal and the help hold; act with images starts with them in `FlowInput.images` and the summary in data and the action log; with `error_bytes` set small in the test, a start just over is refused with `too_big`'s words and `start_flow` is never called, one just under starts; a start with words only has empty `FlowInput.images` and no `images` key in data |
 | 3 | API face | `engine/tests/test_actions.py` | integration | The API's `act` body with an `images` value gives the same start as row 2 |
-| 4 | Desk face: served page and post | `engine/tests/test_backlog_engine.py` | integration | `/backlog/new` has the control's markup, label, help and `data-room`; the CSP header has `img-src 'self' blob:`; a posted hidden-field value starts `task.capture` with the images; a post with words only starts as before |
+| 4 | Desk face: served page and post | `engine/tests/test_backlog_engine.py` | integration | `/backlog/new` has the control's markup, label, help (the catalog's words and the how-to) and `data-room` equal to the plan's `image_room`; without images its words box, notes and buttons are those of today's page, the control the only addition; the CSP header has `img-src 'self' blob:`; a posted hidden-field value starts `task.capture` with the images; a post with words only starts as before |
 | 5 | CLI face | `tests/test_backlog.py` | integration | `factory task new --ask … --image PATH` calls the engine CLI with `--image PATH`, no encoded value in argv |
-| 6 | The screen in a browser | `engine/tests/test_images_browser.py` | end-to-end (runs in CI, skipped where there is no browser, as `RealBrowserTest`) | On the served new-task page: a file added through the picker, a drop and a paste each add a row; Remove leaves the hidden field empty again; a too-large image is refused in the status line; a drop outside the box leaves the page in place; submit sends the value |
+| 6 | The screen in a browser | `engine/tests/test_images_browser.py` | end-to-end (runs in CI, skipped where there is no browser, as `RealBrowserTest`) | On the served new-task page: a dragover on the box sets the part's `dropping` class and the words "Drop the image here to add it."; a file added through the picker, a drop and a paste each add a row holding an `img` whose `naturalWidth > 0` (the CSP lets the blob thumbnail load), the file's name and Remove; Remove takes the row away and leaves the hidden field empty again; a too-large image is refused in the status line; a drop outside the box leaves the page in place; submit sends the value |
 | 7 | The run's images reach every step that declares them | `engine/tests/test_flow_engine.py` | integration | A run started with two images: `draft` has them; a "revise" answer's `revise-draft` and a "changes" answer's `draft` have them; a resumed run's step has them; no image file exists outside `outputs/<run>/` |
 | 8 | No images | `engine/tests/test_flow_engine.py` | integration | A `task.capture` run with no images: the draft step's `images` folder is empty, its context says none were given, no `given` folder |
 | 9 | Old histories replay | `engine/tests/test_flow_engine.py` | integration | The kept `engine/tests/histories/flow-417.json` replays with the new code and model without a failure |
 | 10 | A person's session | `engine/tests/test_discuss.py` | integration | A discussed `revise-draft` of a run started with images finds them in its inputs folder |
 | 11 | The new input form in every table | `tests/test_inputs.py`, `engine/tests/test_flow_desk.py` | unit | The samples the tables demand; `_copy_images` copies the run's images and makes an empty folder when there are none; `factory sdlc check` refuses an action with two `images` inputs |
 | 12 | The error size setting | `runtime/tests/test_core.py` | unit | `error_bytes` defaults to `BLOB_SIZE_ERROR` and is read from `<prefix>ERROR_BYTES` |
+| 13 | Samples draw what the looks show | `engine/tests/test_desk_samples.py` | unit | `/sample/new-task` and `/design?part=images` hold two `images-row`s and the `dropping` class, drawn by `images_field` (the same row markup as its `<template>`); every `<img src>` a sample draws is answered by the preview and allowed by the policy it is sent with; `preview.policy` of a sample equals the Desk's CSP |
 
 Reuse: the engine tests' fake client and served-desk fixture; the kept histories and their replay in
 `engine/tests/test_support.py`; the browser launch of `tests/test_look_browser.py`; the first build's
@@ -434,7 +470,18 @@ id = "new-task"
 page = "/sample/new-task"
 widths = [390, 1280]
 schemes = ["light", "dark"]
+
+[[look]]
+id = "images-part"
+page = "/design?part=images"
+widths = [390, 1280]
+schemes = ["light", "dark"]
 ```
+
+`/sample/new-task` is the new-task page with two images added and the drop target shown; `/design?part=images` is the
+part alone, empty, with two images and dropping. Both are drawn by `images_field` on the server (`ImagesState`), so a
+look sees the markup the script makes; both pages answer today (the part's address shows the whole `/design` page until
+the part is added).
 
 ## Implementation Checklist
 
@@ -450,18 +497,19 @@ schemes = ["light", "dark"]
 10. Modify `plugins/factory/sdlc/catalog.toml` and `plugins/factory/sdlc/flows/task-intake.json`.
 11. Modify `plugins/factory/skills/draft-task/SKILL.md`: open the images in the inputs.
 12. Modify `engine/engine/cli.py` and `plugins/factory/sfactory/tasks/cli.py`: `--image`, paths passed on.
-13. Modify `plugins/factory/sfactory/ui/form.py` and `plugins/factory/sfactory/ui/html.py`: the `images_field` part, its styles and its script (pick, drop, paste, remove, room check, drops elsewhere), reusing the first build's script with `data-room` in place of the body limit.
-14. Modify `engine/engine/desk/act_pages.py`, `engine/engine/desk/backlog_pages.py`, `engine/engine/desk/server.py` and `engine/engine/desk/samples.py`: the part on every `images` input with the room, the CSP, the `/design` sample and the `/sample/new-task` sample with two images added.
-15. Modify `docs/factory-sdlc.md` and `docs/designs/backlog.md`.
-16. Create `engine/tests/test_attachments.py` and `engine/tests/test_images_browser.py`; modify the other test files of the Files table.
-17. Run the tests named in Testing Approach and fix what they report.
+13. Modify `plugins/factory/sfactory/ui/form.py` and `plugins/factory/sfactory/ui/html.py`: the `images_field` part with `ImagesState` and its `<template>` row, its styles and its script (pick, drop, paste, rows cloned from the template, the `dropping` class, remove, room check, drops elsewhere), reusing the first build's script with `data-room` in place of the body limit.
+14. Modify `engine/engine/desk/assets.py`, `engine/engine/desk/act_pages.py`, `engine/engine/desk/backlog_pages.py`, `engine/engine/desk/server.py` and `engine/engine/desk/preview.py`: the sample picture, the part on every `images` input with the room and an optional `ImagesState`, the Desk's CSP, `/sample-picture.svg` served by both, and the preview sending the Desk's CSP.
+15. Modify `engine/engine/desk/samples.py` and `engine/engine/desk/design_page.py`: `/sample/new-task` with two images added (one with a long screenshot name) and the drop target shown, and the `images` part on `/design` (empty, two images, dropping).
+16. Modify `docs/factory-sdlc.md` and `docs/designs/backlog.md`.
+17. Create `engine/tests/test_attachments.py` and `engine/tests/test_images_browser.py`; modify the other test files of the Files table.
+18. Run the tests named in Testing Approach and fix what they report.
 
 ## Acceptance Criteria
 
 - [ ] `task.capture` has an optional `images` input in `catalog.toml`, shown and changed on Desk, API and CLI through the one action table, with the room it has (`image_room`) on each.
-- [ ] A "+" opens a picker, and a file dropped on the box or pasted into it is added; the drag-over state is a dashed outline with words (look:new-task).
-- [ ] An added image shows a thumbnail, its name and Remove; the row does not push the main action out of view at 390 and 1280 px (look:new-task).
-- [ ] Besides the images control (label, help, "+", the added images), the new-task page keeps its words box, notes and buttons as before (look:new-task).
+- [ ] A "+" opens a picker, and a file dropped on the box or pasted into it is added; the drag-over state is a dashed outline with words (look:new-task, look:images-part).
+- [ ] An added image shows a thumbnail, its name and Remove; the row does not push the main action out of view at 390 and 1280 px (look:new-task, look:images-part).
+- [ ] Without an image added, the new-task page gains only the images control (label, help, "+"); its words box, notes and buttons are as before (look:images-part shows the empty control; the served-page test holds the rest).
 - [ ] `FlowInput.images` carries the bytes; the run log's `data["images"]` and the action log hold names, types and sizes only.
 - [ ] The draft step's inputs folder holds the images when it starts, and so does `revise-draft` and a step run again after an answer, a resume or in a person's session; no file of them exists outside the run's `outputs` folder, and `stores.py` has no new entry.
 - [ ] An image of another type (checked by signature) or a start over the server's limit is refused with a message naming the image and the room in MB.
