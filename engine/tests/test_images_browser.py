@@ -96,7 +96,7 @@ class ImagesInARealBrowser(unittest.TestCase, Isolated, Served):
                     " box.dispatchEvent(new DragEvent('drop', {dataTransfer: dt, bubbles: true, cancelable: true}));"
                     " return true; })()",
             "paste": f"box.dispatchEvent(new ClipboardEvent('paste', {{clipboardData: carrying({made}),"
-                     " bubbles: true, cancelable: true}}))",
+                     " bubbles: true, cancelable: true}))",
         }[how])
 
     def test_add_paste_drop_remove_refuse_and_send(self):
