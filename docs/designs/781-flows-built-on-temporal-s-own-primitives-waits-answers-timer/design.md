@@ -1,6 +1,6 @@
 # #781: Flows built on Temporal's own primitives: waits, answers, timers, retries, versioning and monitoring taken from Temporal wherever they fit
 
-**Design:** drafting
+**Design:** approved
 
 ## Description
 
