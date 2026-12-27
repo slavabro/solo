@@ -54,7 +54,7 @@ through the one table.
 | 35 | `plugins/factory/sfactory/runner.py` | Modify | Reads the pair (the agent's sandbox among it) through `config.revision`; its fetch fetches the pair |
 | 36 | `plugins/factory/sfactory/tasks/cli.py` | Modify | Reads the pair through `config.revision` |
 | 37 | `plugins/factory/sfactory/tasks/steps.py` | Modify | Reads the pair through `config.revision` |
-| 38 | `.github/workflows/ci.yml` | Modify | Fetches `factory/config` when it exists and runs `factory sdlc check`, which reads the pair: this repo gets the check the same way as any project |
+| 38 | `.github/workflows/ci.yml` | Modify | Fetches `factory/config` when it exists, before any step reads `.factory.toml` (a moved checkout is refused without it), and runs `factory sdlc check`, which reads the pair: this repo gets the check the same way as any project. Departs from the plan: the suite workflow `ci/github.py` writes (and `.github/workflows/factory-ci-suite.yml`) fetches it too, in every job (`FETCH_CONFIG`), since each job's `ci` command loads the checkout (build 6, review 5) |
 | 39 | `docs/BACKLOG.md` | Modify | D-11 and D-14 amended (floors stay on the default branch; flows and factory settings live on `factory/config`); folds in #361 |
 | 40 | `docs/factory-toml.md` | Modify | Every key names its home; the one-time move; a refusal names the home |
 | 41 | `docs/factory-sdlc.md` | Modify | A settings change and a flow change are commits; history and revert; new runs read the change, open runs follow with #695 |
@@ -73,7 +73,7 @@ through the one table.
 | 54 | `plugins/factory/sfactory/flowsteps.py` | Modify | `factory flows step` ends an attach, a detach, a flow's setting and a flow's ops in `flow.commit_change` (a code-home key in `publish_change`) |
 | 55 | `engine/engine/actions.py` | Modify | `act_flow_projects`: its words and result say the flow change is live, naming the commit, not a PR |
 | 56 | `engine/engine/discuss.py` | Modify | Reads `merge`, `review` and `practices` through the pair |
-| 57 | `plugins/factory/sfactory/machine/plan.py` | Modify | Reads `machine` through the pair |
+| 57 | `plugins/factory/sfactory/machine/plan.py` | Modify | Reads `machine` through the pair. For a moved project it reads the branch's settings file on GitHub (`remote_settings`): GitHub's 404 on the branch is the lost branch (`confighome.lost(forge=...)`), a branch with no file holds no settings, any other failure is GitHub's own error (build 6, review 5) |
 | 58 | `plugins/factory/sfactory/cost.py` | Modify | Reads `cost` through the pair |
 | 59 | `plugins/factory/sfactory/branches/tidy.py` | Modify | Reads `branches` through the pair |
 | 60 | `plugins/factory/sfactory/agentprobe.py` | Modify | Reads the pair through `config.revision` |

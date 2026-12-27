@@ -114,7 +114,7 @@ Lets the factory's own settings and flows change in seconds instead of hours, wi
 - `plugins/factory/sfactory/tasks/steps.py`
   Reads the pair through `config.revision`
 - `.github/workflows/ci.yml`
-  Fetches `factory/config` when it exists and runs `factory sdlc check`, which reads the pair: this repo gets the check the same way as any project
+  Fetches `factory/config` when it exists, before any step reads `.factory.toml` (a moved checkout is refused without it), and runs `factory sdlc check`, which reads the pair: this repo gets the check the same way as any project. Departs from the plan: the suite workflow `ci/github.py` writes (and `.github/workflows/factory-ci-suite.yml`) fetches it too, in every job (`FETCH_CONFIG`), since each job's `ci` command loads the checkout (build 6, review 5)
 - `docs/BACKLOG.md`
   D-11 and D-14 amended (floors stay on the default branch; flows and factory settings live on `factory/config`); folds in #361
 - `docs/factory-toml.md`
@@ -144,7 +144,7 @@ Lets the factory's own settings and flows change in seconds instead of hours, wi
 - `engine/engine/discuss.py`
   Reads `merge`, `review` and `practices` through the pair
 - `plugins/factory/sfactory/machine/plan.py`
-  Reads `machine` through the pair
+  Reads `machine` through the pair. For a moved project it reads the branch's settings file on GitHub (`remote_settings`): GitHub's 404 on the branch is the lost branch (`confighome.lost(forge=...)`), a branch with no file holds no settings, any other failure is GitHub's own error (build 6, review 5)
 - `plugins/factory/sfactory/cost.py`
   Reads `cost` through the pair
 - `plugins/factory/sfactory/branches/tidy.py`
