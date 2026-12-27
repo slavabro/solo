@@ -520,10 +520,12 @@ def source_head() -> tuple[str, str | None, str | None] | None:
 # it never meets the running build's modules (the checkout's `sfactory` goes first on the path).
 READS_CODE = """
 import json, sys
+from pathlib import Path
 sys.path.insert(0, sys.argv[1])
 from sfactory import config, flow
-cfg = config.load_ref(sys.argv[2], sys.argv[3])
-with flow.at_ref(sys.argv[2], sys.argv[3]):
+root, ref = Path(sys.argv[2]), sys.argv[3]  # a folder, as the readers take it
+cfg = config.load_ref(root, ref)
+with flow.at_ref(root, ref):
     pass
 try:  # the exit code alone says whether the code reads the repo; what CI's verdict depends on is said after, or why not
     from sfactory.merge import settings

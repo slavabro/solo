@@ -753,6 +753,26 @@ class EngineInstallTest(unittest.TestCase):
         self.stub_source(reads=False)
         self.assertIsNone(engine.source_reads(self.tmp, "origin/main"))  # refused by the source too
 
+    def test_the_real_code_of_a_source_reads_a_real_repo(self):
+        # Not a stand-in: this checkout's own factory code, run as the rescue runs it, on a repo merged with settings
+        # it reads. The stand-ins above take any argument; the real reader once refused the repo's folder given as
+        # text, so the engine called every repo ahead of it "its settings are refused" and never deployed.
+        engine.record_source(ROOT)
+        engine.set_deploy_source({"from": "checkout", "path": str(ROOT)})
+        repo = self.tmp / "product"
+        repo.mkdir()
+        git("init", "-q", "-b", "main", cwd=repo)
+        git("remote", "add", "origin", "https://github.com/acme/product.git", cwd=repo)
+        (repo / ".factory.toml").write_text('[verify]\ncommands = ["true"]\n')
+        git("add", "-A", cwd=repo)
+        git("-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-qm", "start", cwd=repo)
+        git("update-ref", "refs/remotes/origin/main", "HEAD", cwd=repo)
+        self.assertIsNotNone(engine.source_reads(repo, "origin/main"))
+        (repo / ".factory.toml").write_text('[verify]\ncommands = ["true"]\nnot_a_key = 1\n')
+        git("-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-qam", "a key nothing reads", cwd=repo)
+        git("update-ref", "refs/remotes/origin/main", "HEAD", cwd=repo)
+        self.assertIsNone(engine.source_reads(repo, "origin/main"))  # refused by the newest code too: the repo's own
+
     def test_a_source_that_reads_the_repo_still_reads_it_when_its_ci_cannot_be_said(self):
         # Whether the source's code reads the repo is `load_ref` and `at_ref` alone: a later factory that reshapes [ci]
         # leaves the repo "ahead of the engine", with no CI fields and why, never "its settings are refused".
