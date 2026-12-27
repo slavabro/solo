@@ -294,6 +294,7 @@ class Config:
     root: Path
     project: str = ""  # the repository's id, the same on every machine (sfactory/identity.py)
     default_branch: str = "main"
+    repo_config: str = ""  # `[repo] config`: the branch the move's PR names (confighome.MARK), "" before the move
     verify: list[str] = field(default_factory=lambda: ["make ci"])  # proves the code still works
     verify_tiers: list["Tier"] = field(default_factory=list)  # more of it, when a change touches what a tier covers
     explicit: frozenset = frozenset()  # "section.key" for every setting the file itself gives (a default is not a statement)
@@ -398,7 +399,7 @@ RETIRED_KEYS = {
 
 
 SECTIONS = {
-    "repo": {"default_branch"},
+    "repo": {"default_branch", "config"},
     "verify": {"commands", "tier"},
     "tasks": {"system", "new", "exists", "id_pattern"},
     "worktree": {"setup", "path", "env"},
@@ -876,6 +877,25 @@ def load(root: Path, project: str | None = None) -> Config:
     else:
         settings = settings_text_at(root, f"origin/{confighome.BRANCH}" if _has_commit(
             root, f"origin/{confighome.BRANCH}") else "", folder)
+    return parse_pair(root, code, path, project, settings=settings)
+
+
+def marked(code: str | None) -> bool:
+    """Whether a `.factory.toml` text says the project has moved to the config branch (confighome.MARK). A text that
+    does not parse says nothing: its reader refuses it with the parser's words."""
+    try:
+        return confighome.marked(tomllib.loads(code or ""))
+    except tomllib.TOMLDecodeError:
+        return False
+
+
+def parse_pair(root: Path, code: str | None, path: Path, project: str | None = None,
+               settings: str | None = None) -> Config:
+    """`parse` for a reader of the settings a run works by: a code commit that says the project has moved is never read
+    without the config branch's side (`settings` None), which would hand every factory key its default and every flow
+    to nothing; it is refused, naming the push that restores the branch (confighome.lost)."""
+    if settings is None and marked(code):
+        raise ConfigError(confighome.lost())
     return parse(root, code, path, project, settings=settings)
 
 
@@ -906,7 +926,8 @@ def fetch(root: Path, branch: str = "") -> None:
     branch, so a change pushed from any machine is seen by the next read. Best effort, as every fetch before a read:
     offline, the last fetched refs stand. A config branch the remote no longer has is kept as this clone last saw it:
     the project has moved, so its readers go on reading that commit (never `.factory.toml` alone, which no longer holds
-    the factory's keys or flows, and would read as defaults and no schedules), and its writer refuses, naming it."""
+    the factory's keys or flows, and would read as defaults and no schedules), and its writer refuses, naming it. That
+    origin lost it is recorded (`LOST`), so every face shows it (`lost`), until a fetch finds the branch again."""
     from .runner import outside  # the one door every outside command goes through (runner imports this module)
 
     branch = branch or default_branch(root.resolve())
@@ -915,7 +936,23 @@ def fetch(root: Path, branch: str = "") -> None:
     wanted = [branch]
     if asked.returncode == 0:
         wanted.append(f"+refs/heads/{confighome.BRANCH}:{remote}")
+        subprocess.run(["git", "update-ref", "-d", LOST], cwd=root, capture_output=True)
+    elif asked.returncode == 2 and _has_commit(root, remote):  # source: git-ls-remote(1), --exit-code: 2, no refs
+        subprocess.run(["git", "update-ref", LOST, remote], cwd=root, capture_output=True)
     outside(["git", "fetch", "--quiet", "origin", *wanted], cwd=root)
+
+
+def lost(root: Path, branch: str = "") -> str:
+    """Why this clone cannot trust the project's config branch, "" when it can: origin no longer has the branch this
+    clone still reads (its last fetch found none), or the default branch says the project has moved and this clone
+    has no branch at all (every reader refuses then). In confighome.lost's words, naming the push that restores it:
+    what the `config-history` read shows, so every face does."""
+    ref = f"origin/{confighome.BRANCH}"
+    seen = subprocess.run(["git", "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"], cwd=root,
+                          capture_output=True, text=True).stdout.strip()
+    if seen:
+        return confighome.lost(seen) if _has_commit(root, LOST) else ""
+    return confighome.lost() if marked(text_at(root, f"origin/{branch or default_branch(root.resolve())}")) else ""
 
 
 def pinned_revision(root: Path, run_id: str) -> Revision | None:
@@ -930,11 +967,16 @@ def pinned_revision(root: Path, run_id: str) -> Revision | None:
 
 def revision(root: Path, branch: str = "", run: str = "") -> Revision:
     """The one answer to "at what revision are this project's settings and flows read": the run's pinned pair, else the
-    default branch and the config branch as last fetched (`fetch`)."""
+    default branch and the config branch as last fetched (`fetch`). ConfigError, naming the push that restores it, when
+    the default branch says the project has moved (confighome.MARK) and this clone has no config branch."""
     if pair := pinned_revision(root, run or os.environ.get(FLOW_RUN, "")):
         return pair
-    ref = f"origin/{confighome.BRANCH}"
-    return Revision(f"origin/{branch or default_branch(root.resolve())}", ref if _has_commit(root, ref) else "")
+    code, ref = f"origin/{branch or default_branch(root.resolve())}", f"origin/{confighome.BRANCH}"
+    if _has_commit(root, ref):
+        return Revision(code, ref)
+    if marked(text_at(root, code)):  # moved, by the code's own word, with no branch here: never read as not moved
+        raise ConfigError(confighome.lost())
+    return Revision(code, "")
 
 
 def settings_text_at(root: Path, ref: str, folder: str) -> str | None:
@@ -951,8 +993,8 @@ def load_at(root: Path, rev: Revision, project: str | None = None) -> Config:
     """The settings as committed at `rev`: code keys from `.factory.toml` at `rev.code`, factory keys from the config
     commit; a project that has not moved reads one file. What a run uses, whatever the checkout holds."""
     code = text_at(root, rev.code)
-    return parse(root, code, Path(f"{rev.code}:{CONFIG_NAME}"), project,
-                 settings=settings_text_at(root, rev.config, _folder(code)))
+    return parse_pair(root, code, Path(f"{rev.code}:{CONFIG_NAME}"), project,
+                      settings=settings_text_at(root, rev.config, _folder(code)))
 
 
 def _lenient_repo_key(root: Path, key: str) -> str:
@@ -977,6 +1019,7 @@ def default_branch(root: Path) -> str:
 
 PIN = "refs/factory/flows"  # one ref per open flow run: the commit its flow, settings and skills were read at
 PIN_CONFIG = "refs/factory/config-pins"  # one ref per open flow run: the config commit its settings and flows were read at
+LOST = "refs/factory/config-lost"  # set by `fetch` while origin has no config branch that this clone still reads
 FLOW_RUN = "FACTORY_FLOW_RUN"  # set in every flow step's environment: the run's id
 
 
@@ -1072,6 +1115,10 @@ def parse(root: Path, text: str | None, path: Path, project: str | None = None,
     _check(raw, path)
     repo = raw.get("repo", {})
     cfg.default_branch = str(repo.get("default_branch", cfg.default_branch))
+    cfg.repo_config = repo.get("config", "")
+    if cfg.repo_config not in ("", confighome.BRANCH):
+        raise ConfigError(f'{path}: repo.config must be "{confighome.BRANCH}" (the move\'s PR writes it), got '
+                          f'{cfg.repo_config!r}')
     cfg.verify = list(raw.get("verify", {}).get("commands", cfg.verify))
     cfg.verify_tiers = _tiers(raw.get("verify", {}).get("tier", []), path)
     cfg.lenses = _lenses(raw.get("lens", []), path)
@@ -1235,7 +1282,8 @@ def trusted(root: Path, default_branch: str = "", run: str = "") -> "Config":
     For a run, it is the commit the run started at."""
     if (pair := pinned_revision(root, run or os.environ.get(FLOW_RUN, ""))) is not None:
         if (text := text_at(root, pair.code)) is not None:
-            return parse(root, text, root / CONFIG_NAME, settings=settings_text_at(root, pair.config, _folder(text)))
+            return parse_pair(root, text, root / CONFIG_NAME,
+                              settings=settings_text_at(root, pair.config, _folder(text)))
     branch = default_branch or origin_head(root)
     if not branch and (main := main_checkout(root)) is not None and (main / CONFIG_NAME).is_file():
         branch = load(main).default_branch  # a run's worktree: the main checkout's file, which the branch cannot write
@@ -1247,4 +1295,5 @@ def trusted(root: Path, default_branch: str = "", run: str = "") -> "Config":
     if shown.returncode:
         return here or load(root)
     rev = revision(root, branch)  # the factory's settings from the config branch, which no branch of the code writes
-    return parse(root, shown.stdout, root / CONFIG_NAME, settings=settings_text_at(root, rev.config, _folder(shown.stdout)))
+    return parse_pair(root, shown.stdout, root / CONFIG_NAME,
+                      settings=settings_text_at(root, rev.config, _folder(shown.stdout)))

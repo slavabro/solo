@@ -22,7 +22,7 @@ from unittest import mock
 import isolation  # noqa: F401,E402 — the user's state is never touched (tests/isolation.py)
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
 
-from sfactory import config, engine, hostos, stores  # noqa: E402
+from sfactory import config, confighome, engine, hostos, stores  # noqa: E402
 
 SERVER_UP = engine.server_up  # the real one: each test's setUp stands a no-op in for it
 
@@ -774,6 +774,27 @@ class EngineInstallTest(unittest.TestCase):
         git("-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-qam", "a key nothing reads", cwd=repo)
         git("update-ref", "refs/remotes/origin/main", "HEAD", cwd=repo)
         self.assertIsNone(engine.source_reads(repo, MAIN))  # refused by the newest code too: the repo's own
+        # moved: its code says so, and the factory's keys are read from the config commit the pair names
+        (repo / ".factory.toml").write_text(f'[repo]\nconfig = "{confighome.BRANCH}"\n\n[verify]\ncommands = ["true"]\n')
+        git("-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-qam", "moved", cwd=repo)
+        git("update-ref", "refs/remotes/origin/main", "HEAD", cwd=repo)
+
+        def config_commit(settings: str) -> str:
+            git("checkout", "-q", "--orphan", f"config-{len(settings)}", cwd=repo)
+            git("rm", "-rqf", ".", cwd=repo)
+            (repo / ".factory").mkdir(exist_ok=True)
+            (repo / ".factory" / confighome.SETTINGS_FILE).write_text(settings)
+            git("add", "-A", cwd=repo)
+            git("-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-qm", "config", cwd=repo)
+            sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, capture_output=True, text=True).stdout.strip()
+            git("checkout", "-qf", "main", cwd=repo)
+            return sha
+
+        self.assertIsNotNone(engine.source_reads(repo, config.Revision("origin/main", config_commit(
+            "[limits]\nwindow = 30\n"))))
+        self.assertIsNone(engine.source_reads(repo, config.Revision("origin/main", config_commit(
+            "[limits]\nwindow = 30\nnot_a_key = 1\n"))))  # the config commit's own key nothing reads: refused too
+        self.assertIsNone(engine.source_reads(repo, MAIN))  # moved, and read without its config commit: refused
 
     def test_a_source_that_reads_the_repo_still_reads_it_when_its_ci_cannot_be_said(self):
         # Whether the source's code reads the repo is `load_at` and `at_ref` alone: a later factory that reshapes [ci]

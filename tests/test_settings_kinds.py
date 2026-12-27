@@ -337,7 +337,7 @@ class EveryKindKeepsOneContract(Fixture):
             with self.subTest(name):
                 config.in_force(self.cfg, name)  # every name resolves on Config
                 self.assertEqual(settingskinds.writable(name), name not in {f"ci.{k}" for k in ci_write.FORM_KEYS}
-                                 and name != "deploy.release")  # CI's own form; the delivery policy
+                                 and name not in ("deploy.release", "repo.config"))  # CI's form; the policy; the move
         rows = {r["name"]: r for r in config.settings_shown(self.cfg, (self.repo / ".factory.toml").read_text())}
         self.assertEqual(set(rows), set(config.declared()))
         self.assertEqual(rows["deploy.record"]["written"], "github-deployments")
@@ -446,9 +446,16 @@ class ByHome(Fixture):
         self.assertEqual((entry.kind, entry.who, set(entry.settings)), ("move", "pat", {"limits.window", "deploy.order"}))
         self.assertEqual(self.rulesets, [confighome.BRANCH])
         self.assertEqual(self.changed("factory/move-run-move"), {".factory.toml", ".factory/tasks.toml"})
+        pr_code = git("show", "origin/factory/move-run-move:.factory.toml", cwd=self.repo)
+        self.assertTrue(config.marked(pr_code), pr_code)  # the PR writes the code's own word that it has moved
         after = config.load_committed(self.repo)
-        same = lambda c: dataclasses.replace(c, strays=(), explicit=frozenset())  # noqa: E731
+        same = lambda c: dataclasses.replace(c, strays=(), explicit=frozenset(), repo_config="")  # noqa: E731
         self.assertEqual(same(after), same(before))
+        git("push", "-q", "origin", "origin/factory/move-run-move:refs/heads/main", cwd=self.repo)  # the PR merges
+        git("fetch", "-q", "origin", cwd=self.repo)
+        merged = config.load_committed(self.repo)
+        self.assertEqual(merged.repo_config, confighome.BRANCH)
+        self.assertEqual(same(merged), same(before))  # the pair reads the same, with the stray copies gone
         again = self.move()  # the step run again: one branch, one ruleset, one commit, one PR
         self.assertEqual((again["sha"], self.head(), len(self.rulesets), len(self.creates())),
                          (made["sha"], made["sha"], 1, 1))
@@ -517,6 +524,45 @@ class TheStep(Fixture):
         entry = configbranch.log(self.repo)[0]
         self.assertEqual((entry.kind, entry.run, entry.why, entry.settings), ("limits", "run-9", "w", ("limits.window",)))
         self.assertEqual(config.load_committed(self.repo).limits.window, 12)
+
+    def step_main(self, data: dict[str, str]) -> tuple[int, dict]:
+        """`factory step settings-change` as a flow runs it (cli.main, its run in the run log): its exit and result."""
+        from sfactory import runlog
+
+        run = runlog.start(self.cfg.project, str(self.repo), "settings-change", who="pat", executor="engine")
+        result = self.base / "result.json"
+        env = {"FACTORY_RUN": run.id, "FACTORY_RESULT": str(result),
+               **{f"FACTORY_DATA_{k.upper()}": v for k, v in data.items()}}
+        with mock.patch.dict("os.environ", env):
+            code = cli.main(["--repo", str(self.repo), "step", "settings-change"])
+        runlog.finish(run.id, "failed")  # what the engine does with the step's exit, not under test here
+        return code, json.loads(result.read_text())
+
+    def moved_branch_head(self) -> str:
+        with mock.patch("sfactory.gh.ensure_ruleset", lambda root, branch: {"name": branch}):
+            settingskinds.publish(self.cfg, "move", "", {}, "run-move", gh=str(self.gh), who="pat", why="go live")
+        self.cfg = config.load(self.repo)
+        return git("rev-parse", f"refs/heads/{confighome.BRANCH}", cwd=self.base / "origin.git")
+
+    def test_a_push_lost_on_the_transport_exits_75_not_done_and_the_branch_is_unmoved(self):
+        from sfactory import causes
+
+        before = self.moved_branch_head()
+        git("remote", "set-url", "--push", "origin", str(self.base / "nowhere.git"), cwd=self.repo)  # fetch still works
+        code, result = self.step_main({"kind": "limits", "values": json.dumps({"window": "12"}), "why": "w"})
+        self.assertEqual(code, causes.TEMPFAIL)  # the world's: the step's one rerun is safe under the run's key
+        self.assertTrue(result["summary"].startswith("Not done: the push did not reach origin"), result)
+        self.assertEqual(git("rev-parse", f"refs/heads/{confighome.BRANCH}", cwd=self.base / "origin.git"), before)
+
+    def test_a_change_the_remote_refuses_exits_1_not_done_and_the_branch_is_unmoved(self):
+        before = self.moved_branch_head()
+        hook = self.base / "origin.git" / "hooks" / "pre-receive"
+        hook.write_text("#!/bin/sh\necho 'no pushes today' >&2\nexit 1\n")
+        hook.chmod(0o755)
+        code, result = self.step_main({"kind": "limits", "values": json.dumps({"window": "12"}), "why": "w"})
+        self.assertEqual(code, 1)  # the change's own failure: no rerun lands it
+        self.assertTrue(result["summary"].startswith("Not done: the remote refused the push"), result)
+        self.assertEqual(git("rev-parse", f"refs/heads/{confighome.BRANCH}", cwd=self.base / "origin.git"), before)
 
     def test_values_that_are_not_an_object_of_text_fail_the_step_with_the_reason(self):
         for values, said in (("{", "not JSON"), ('["a"]', "a JSON object of text"), ('{"a": 1}', "of text")):

@@ -97,13 +97,18 @@ def head(root: Path) -> str:
     return _local_head(root)
 
 
-def _lost(root: Path, tip: str) -> str:
-    """`tip` (the remote's head); ConfigBranchError when the remote has none but this clone saw one: the project has
-    moved and the remote lost its branch, so the writer fails closed rather than start a second history."""
-    if not tip and (seen := _local_head(root)):
-        raise ConfigBranchError(f"origin has no {confighome.BRANCH} any more, which this clone last saw at {seen[:12]}: "
-                                f"push it back (git push origin {seen}:refs/heads/{confighome.BRANCH}); nothing else "
-                                "makes it again")
+def _lost(root: Path, tip: str, code: str) -> str:
+    """`tip` (the remote's head); ConfigBranchError when the remote has none but the project has moved, by this clone's
+    last sight of the branch or by the code commit `code`'s own word (confighome.MARK): the remote lost its branch,
+    so the writer fails closed rather than start a second history (confighome.lost names the push that restores it)."""
+    from . import config  # its reader of `.factory.toml` at a commit (config never imports this module)
+
+    if tip:
+        return tip
+    if seen := _local_head(root):
+        raise ConfigBranchError(confighome.lost(seen))
+    if code and config.marked(config.text_at(root, code)):
+        raise ConfigBranchError(confighome.lost())
     return tip
 
 
@@ -127,7 +132,7 @@ def commit(root: Path, folder: str, sha_of_code: str, change: Callable[[Path], t
     `run` (its `Factory-Run`) the run whose script step writes it, the only kind of writer the branch has. {sha, branch, title}. ConfigBranchError (Conflict, Refused)
     says why it did not land; Transient when the remote could not be reached or the push failed on the transport. Safe to run again under the same `key`,
     one try after another or two at once."""
-    tip = _lost(root, head(root))
+    tip = _lost(root, head(root), sha_of_code)
     if not tip:
         raise ConfigBranchError(f"{root.name} has no {confighome.BRANCH} branch: the settings change of kind `move` "
                                 f"makes it")
@@ -322,13 +327,15 @@ def _moved(root: Path, tip: str) -> Entry | None:
     return next((e for e in log(root) if e.sha == found), None) if found else None
 
 
-def ensure(root: Path, tree_files: dict[str, str], *, key: str, who: str, why: str, settings: tuple[str, ...],
-           title: str, body: str, forge: Callable[[Path, str], object] | None = None) -> dict[str, str]:
+def ensure(root: Path, tree_files: dict[str, str], *, code: str, key: str, who: str, why: str,
+           settings: tuple[str, ...], title: str, body: str,
+           forge: Callable[[Path, str], object] | None = None) -> dict[str, str]:
     """Make the branch for the move, check then act: its first commit holds `tree_files` (path from the repo's root ->
-    text), of kind `move` under the run's `key`, and the forge's ruleset guards it. A branch the remote has already is
-    pushed nothing: the move of this run is answered with its commit, another run's is refused naming its date, and a
-    ruleset found by name is made again by none. {sha, branch, title, guarded}; Transient as `commit`."""
-    tip = _lost(root, head(root))
+    text), carried from the code commit `code`, of kind `move` under the run's `key`, and the forge's ruleset guards
+    it. A branch the remote has already is pushed nothing: the move of this run is answered with its commit, another
+    run's is refused naming its date, and a ruleset found by name is made again by none. A branch the remote lost is
+    never made again (`_lost`). {sha, branch, title, guarded}; Transient as `commit`."""
+    tip = _lost(root, head(root), code)
     if tip:
         made = _landed(root, tip, key)
         if made is None:

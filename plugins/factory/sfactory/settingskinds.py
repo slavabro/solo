@@ -350,12 +350,17 @@ def _section(section: str, cls: type, what: str, reader: str) -> Callable[[Confi
 # Settings another kind writes, for what it changes beyond the one key: [ci] rewrites the router workflow with it, and the
 # delivery policy is said in its own words. The project's settings form leaves them to those kinds' forms.
 ELSEWHERE = (*(f"ci.{k}" for k in ci_write.FORM_KEYS), "deploy.release")  # CI's own form, the delivery policy
+# A setting no form writes, and why: what every face shows in place of a field (engine/api.py SHOWN_ONLY).
+MOVE_ONLY = {".".join(confighome.MARK): "the code's own word that the project has moved to the config branch: the "
+                                         "move's PR writes it with the branch made, so a form that set it would say "
+                                         "a project moved that has no branch to read"}
 
 
 def writable(name: str) -> bool:
     """Whether the `settings` kind writes this setting: one of config.declared(), and no other kind's. A table
     (config.TABLES) is written as its TOML (tomledit.set_table), the rest as one value."""
-    return name in config_mod.declared() and not any(fnmatch.fnmatchcase(name, p) for p in ELSEWHERE)
+    return (name in config_mod.declared() and name not in MOVE_ONLY
+            and not any(fnmatch.fnmatchcase(name, p) for p in ELSEWHERE))
 
 
 def _typed(name: str, text: str, default: object) -> object:
@@ -510,9 +515,12 @@ def _move(cfg: Config, name: str, fields: dict[str, str]) -> Change:
 
     def change(tree: Path) -> tuple[list[str], str, str]:
         path = tree / CONFIG_NAME
-        code, _, carried = split(path.read_text() if path.is_file() else "")
-        touched = [CONFIG_NAME] if carried else []
-        if carried:
+        before = path.read_text() if path.is_file() else ""
+        code, _, carried = split(before)
+        code = tomledit.set_key(code, confighome.MARK[:-1], confighome.MARK[-1], confighome.BRANCH,
+                                create=True)  # the code's own word that it has moved
+        touched = [CONFIG_NAME] if code != before else []
+        if touched:
             path.write_text(code)
         for entry in confighome.FACTORY_PATHS:
             found = tree / cfg.sdlc.dir / entry
@@ -526,7 +534,8 @@ def _move(cfg: Config, name: str, fields: dict[str, str]) -> Change:
         return touched, f"move: {len(carried)} settings and the flows to {confighome.BRANCH}", (
             f"The project's settings of how the factory works here, and its flows, guidance, practices and tracker "
             f"mapping, are read from `{confighome.BRANCH}` since the move's commit there, and change live. This takes "
-            "the copies out of the default branch, which no reader reads any more.")
+            f"the copies out of the default branch, which no reader reads any more, and says the project has moved "
+            f"(`[{confighome.MARK[0]}] {confighome.MARK[1]}`), so no clone reads the default branch alone again.")
     return change
 
 
@@ -566,7 +575,9 @@ def _moving(cfg: Config, key: str, who: str, why: str, gh: str) -> dict[str, str
     ref = f"origin/{cfg.default_branch}"
     text = config_mod.text_at(cfg.root, ref) or ""
     _, settings, carried = split(text)
-    with flow_mod.at_ref(cfg.root, config_mod.Revision(ref, "")):  # the default branch, alone, reads before the move
+    # the default branch reads: alone before the move; as the pair once its PR has merged (a step run again after it)
+    rev = config_mod.revision(cfg.root, cfg.default_branch) if config_mod.marked(text) else config_mod.Revision(ref, "")
+    with flow_mod.at_ref(cfg.root, rev):
         pass
     files = {f"{cfg.sdlc.dir}/{confighome.SETTINGS_FILE}": settings}
     with tempfile.TemporaryDirectory(prefix="factory-move-") as tmp:
@@ -574,7 +585,7 @@ def _moving(cfg: Config, key: str, who: str, why: str, gh: str) -> dict[str, str
         configbranch.lay(cfg.root, ref, owned, Path(tmp))
         files |= {str(p.relative_to(tmp)): p.read_text() for p in sorted(Path(tmp).rglob("*")) if p.is_file()}
     title = f"move: {len(carried)} settings and the flows to {confighome.BRANCH}"
-    made = configbranch.ensure(cfg.root, files, key=key, who=who, why=why, settings=carried, title=title,
+    made = configbranch.ensure(cfg.root, files, code=ref, key=key, who=who, why=why, settings=carried, title=title,
                                body="The project's settings of how the factory works here, and its flows, carried "
                                     f"from {ref} as they were.")
     pr = flow_mod.publish_change(cfg, "factory/move", _move(cfg, "", {}), key, gh=gh)

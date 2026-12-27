@@ -541,6 +541,31 @@ class ConfigOnTheTableTest(unittest.TestCase, Isolated, Served):
         self.assertEqual(preview(made)["changes"], [{"where": other, "setting": "", "before": "as changed",
                                                      "after": "absent"}])
 
+    def test_a_branch_origin_lost_is_the_historys_problem_naming_the_push_that_restores_it(self):
+        from engine.factory import config, confighome
+        from test_flow_pin import Remote, git
+
+        seen = subprocess_out(self.repo, "rev-parse", f"origin/{self.branch}")
+        git("update-ref", "-d", f"refs/heads/{self.branch}", cwd=self.remote.bare)
+        config.fetch(self.repo)  # what the engine's next fetch finds
+        status, out = self.call("GET", f"/api/v1/projects/{self.project}/config-history")
+        self.assertEqual(status, 200, out)
+        self.assertEqual(out["data"]["problem"], confighome.lost(seen))  # every face shows the read's problem
+        self.assertEqual(out["data"]["changes"][0]["sha"], self.second)  # still read: the commit last seen
+        from engine.desk import settings_pages
+        page = settings_pages.history(self.project, out["data"], {}, "")  # the Desk draws the same read
+        self.assertIn("Branch lost", page)
+        self.assertIn(f"git push origin {seen}:refs/heads/{self.branch}", page)
+        # a fresh clone of a moved project, made after origin lost the branch: no history, the problem alone
+        (self.base / "marked").mkdir()
+        marked = Remote(self.base / "marked", {".factory.toml": f'[repo]\nconfig = "{self.branch}"\n'},
+                        settings="[limits]\nwindow = 30\n")
+        git("update-ref", "-d", f"refs/heads/{self.branch}", cwd=marked.bare)
+        fresh = marked.clone()
+        install.SETTINGS.write_text(f'repos = ["{fresh}"]\ntime_zone = "UTC"\nserver_port = 1\n')
+        shown = ops.config_history(settings_mod.load(), f"local/{fresh.name}")
+        self.assertEqual((shown["moved"], shown["changes"], shown["problem"]), (True, [], confighome.lost()))
+
     def test_the_engines_own_build_checks_a_change_and_refuses_a_block_it_lacks(self):
         from urllib.parse import urlencode
         code = subprocess_out(self.repo, "rev-parse", "origin/main")

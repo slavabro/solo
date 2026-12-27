@@ -6,9 +6,11 @@ touch. Over a real local bare remote, the race forced by a second clone: no thre
 from __future__ import annotations
 
 import json
+import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 import isolation  # noqa: F401,E402 — the user's state is never touched (tests/isolation.py)
@@ -114,6 +116,24 @@ class Writer(unittest.TestCase):
         with self.assertRaises(configbranch.Transient):
             self.commit(window(20))
 
+    def test_a_push_not_heard_from_within_the_bound_is_transient_and_the_branch_is_unmoved(self):
+        from sfactory import runner
+
+        real = runner.outside  # the one door every outside command takes, its liveness bound the TimeoutExpired
+
+        def outside(cmd, **kw):
+            if cmd[:2] == ["git", "push"]:
+                raise subprocess.TimeoutExpired(cmd, 30)
+            return real(cmd, **kw)
+
+        before = self.remote_head()
+        with mock.patch.object(runner, "outside", outside), self.assertRaises(configbranch.Transient) as caught:
+            self.commit(window(20), key="run-6/apply")
+        self.assertEqual(str(caught.exception), "git push was not heard from for 30 s")
+        self.assertEqual(self.remote_head(), before)
+        self.assertEqual(git("log", "--format=%H", "--grep=^Factory-Change: run-6/apply$", confighome.BRANCH,
+                             cwd=self.remote.bare), "")
+
     def test_a_retried_step_commits_once(self):
         first = self.commit(window(20), key="run-3/apply")
         again = self.commit(window(20), key="run-3/apply")  # the step's rerun: found by its key, nothing made
@@ -178,13 +198,46 @@ class Writer(unittest.TestCase):
         self.assertEqual(config.revision(self.repo).config, f"origin/{confighome.BRANCH}")  # still moved here
         self.assertEqual(config.load_committed(self.repo).limits.window, 30)  # the last commit seen, not a default
         for write_it in (lambda: self.commit(window(20)),
-                         lambda: configbranch.ensure(self.repo, {SETTINGS: ""}, key="run-m", who="", why="",
-                                                     settings=(), title="move", body="",
+                         lambda: configbranch.ensure(self.repo, {SETTINGS: ""}, code="origin/main", key="run-m",
+                                                     who="", why="", settings=(), title="move", body="",
                                                      forge=lambda root, branch: None)):
             with self.assertRaises(configbranch.ConfigBranchError) as caught:
                 write_it()
             self.assertIn(f"push it back (git push origin {seen}:refs/heads/{confighome.BRANCH})", str(caught.exception))
         self.assertEqual(git("ls-remote", "--heads", "origin", confighome.BRANCH, cwd=self.repo), "")  # nothing made
+        self.assertEqual(config.lost(self.repo), confighome.lost(seen))  # what the config-history read shows
+        git("push", "-q", "origin", f"{seen}:refs/heads/{confighome.BRANCH}", cwd=self.repo)  # the push it names
+        config.fetch(self.repo)
+        self.assertEqual(config.lost(self.repo), "")
+
+    def test_a_fresh_clone_of_a_moved_project_with_no_config_branch_refuses_naming_the_cause(self):
+        (self.remote.base / "moved").mkdir()
+        remote = Remote(self.remote.base / "moved",
+                        {".factory.toml": f'[repo]\nconfig = "{confighome.BRANCH}"\n\n[verify]\ncommands = ["true"]\n'},
+                        settings="[limits]\nwindow = 30\n")
+        git("update-ref", "-d", f"refs/heads/{confighome.BRANCH}", cwd=remote.bare)  # lost before this clone was made
+        fresh = remote.clone()
+        reads = {"revision": lambda: config.revision(fresh),
+                 "load_at": lambda: config.load_at(fresh, config.Revision("origin/main", "")),
+                 "load_committed": lambda: config.load_committed(fresh),
+                 "trusted": lambda: config.trusted(fresh, "main"),
+                 "load": lambda: config.load(fresh)}
+        for name, read in reads.items():
+            with self.subTest(name), self.assertRaises(config.ConfigError) as caught:
+                read()  # never .factory.toml alone, whose limits would be the defaults
+            self.assertEqual(str(caught.exception), confighome.lost())
+        self.assertIn(f"git push origin <its head>:refs/heads/{confighome.BRANCH}", confighome.lost())
+        self.assertIn("[repo] config", confighome.lost())
+        self.assertEqual(config.lost(fresh), confighome.lost())  # what the config-history read shows
+        for write_it in (lambda: configbranch.commit(fresh, ".factory", "origin/main", window(20), check, key="r",
+                                                     run="r", kind="limits", who="", why=""),
+                         lambda: configbranch.ensure(fresh, {SETTINGS: ""}, code="origin/main", key="run-m", who="",
+                                                     why="", settings=(), title="move", body="",
+                                                     forge=lambda root, branch: None)):
+            with self.assertRaises(configbranch.ConfigBranchError) as caught:
+                write_it()
+            self.assertEqual(str(caught.exception), confighome.lost())  # never a second history
+        self.assertEqual(git("ls-remote", "--heads", "origin", confighome.BRANCH, cwd=fresh), "")
 
     def test_a_project_with_no_branch_is_told_the_move_makes_it(self):
         (self.remote.base / "unmoved").mkdir()

@@ -428,8 +428,8 @@ class LiveStepTests(Base):
         files = {f".factory/processes/feature.json": git("show", "origin/main:.factory/processes/feature.json",
                                                           cwd=repo) + "\n",
                  ".factory/settings.toml": ""}
-        configbranch.ensure(repo, files, key="move", who="t", why="", settings=(), title="move", body="",
-                            forge=lambda root, branch: None)
+        configbranch.ensure(repo, files, code="origin/main", key="move", who="t", why="", settings=(), title="move",
+                            body="", forge=lambda root, branch: None)
         return repo
 
     def on_branch(self, repo: Path, rel: str) -> bool:

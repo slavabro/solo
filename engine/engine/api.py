@@ -696,6 +696,7 @@ SHOWN_ONLY = {
                            "it is set when the machine joins (`factory fleet join --as`), never alone",
     "engine.toml:control_plane_url": "where a joined machine reaches the control plane: set with the machine's token "
                                      "when it joins (`factory fleet join`), never alone",
+    **{setting(name): why for name, why in factory_settingskinds.MOVE_ONLY.items()},
 }
 
 ENGINE_SET = ops.engine_changeable({k.split(":", 1)[1] for k in SHOWN_ONLY if k.startswith("engine.toml:")})
@@ -1234,7 +1235,8 @@ READS: dict[str, Read] = {r.name: r for r in (
          settings=(f"{factory_confighome.CODE_FILE}:*", f"{factory_confighome.SETTINGS_FILE}:*")),
     Read("config-history", "/projects/{project}/config-history", "every change on the project's config branch, "
          "newest first and paged (per, page): when, its title, who and why, its run, kind, settings and files, and "
-         "whether it can be undone (`undo`: why not; `blocked_by`: the change to undo first)",
+         "whether it can be undone (`undo`: why not; `blocked_by`: the change to undo first); `problem`: a branch "
+         "origin has lost, with the push that restores it",
          lambda ctx, p: ops.config_history(ctx.settings, _project(ctx, p), _page(p))),
     Read("config-check", "/projects/{project}/config-check", "whether this engine's build reads a change of the "
          "config branch: `files` (a JSON object of the branch's files as text, by path) laid over the code commit "

@@ -91,7 +91,8 @@ def _fixed(row: dict[str, Any], project: str) -> str:
     """A setting this page shows and does not change, with where it changes."""
     section = row["name"].split(".", 1)[0]
     owner = ELSEWHERE.get(section)
-    where = (f'changed on <a href="{owner[1]}?{urlencode({"project": project})}">{e(owner[0])}</a>' if owner
+    where = (e(row["fixed"]) if row.get("fixed") else
+             f'changed on <a href="{owner[1]}?{urlencode({"project": project})}">{e(owner[0])}</a>' if owner
              else "changed by hand")
     return (f'<div><strong>{e(row["name"].split(".", 1)[1] if "." in row["name"] else row["name"])}</strong> '
             f'<span class="note">{_where(row)} · {where}</span><pre>{e(shown(row["value"])) or "—"}</pre></div>')
@@ -146,6 +147,7 @@ def history(project: str, found: dict[str, Any] | None, args: Mapping[str, str],
     and its run folded under each. On a phone the fold's columns drop, so When, Change and the button fit."""
     if found is None:
         return ""
+    problem = alert("failed", "Branch lost", e(found["problem"])) if found.get("problem") else ""
     if not found["moved"]:
         move = (actions(confirm_button("act", {"project": project, "act": "settings.change", "in.kind": "move"},
                                        "Move them to the config branch…")) if form else "")
@@ -167,7 +169,9 @@ def history(project: str, found: dict[str, Any] | None, args: Mapping[str, str],
                                  _undo(project, c, form)], fold, c["title"], key=c["sha"]))
     table = ui.table([Col("When"), Col("Change"), Col("Who and why", phone=False), Col("")], rows)
     note = f'<p class="note">{e(found["empty"])}</p>' if found["empty"] else ""
-    return part("History", note + table + ui.table_footer(state, page, "change", ()), anchor="history")
+    if problem and not changes:  # a clone that never had the branch: the problem is all there is to show
+        return part("History", problem + note, anchor="history")
+    return part("History", problem + note + table + ui.table_footer(state, page, "change", ()), anchor="history")
 
 
 def settings_page(settings: EngineSettings, project: str, view: dict[str, Any] | None, error: str, form: str,

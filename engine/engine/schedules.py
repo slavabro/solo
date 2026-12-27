@@ -128,7 +128,14 @@ def read_committed(root: Path) -> Committed:
         return Committed(root, "", "", problem=Problem(
             "checkout", "its checkout is gone", f"{root} is not a folder",
             "Clone it there again, or remove the repo from the engine. Until then its schedules stay as they are."))
-    name, rev = identity.of(root), config.revision(root, config.default_branch(root))
+    name, branch = identity.of(root), config.default_branch(root)
+    try:
+        rev = config.revision(root, branch)
+    except config.ConfigError as e:  # moved, by its code's word, and this clone has no config branch
+        return Committed(root, name, f"origin/{branch}", problem=Problem(
+            "settings", "its config branch is not here", str(e)[:600],
+            "Until it is back, nothing of it is read from its default branch alone and its schedules stay as they "
+            "are."))
     ref = rev.code
     found = subprocess.run(["git", "rev-parse", "--verify", "--quiet", ref], cwd=root, capture_output=True, text=True)
     configured = subprocess.run(["git", "rev-parse", "--verify", "--quiet", rev.config], cwd=root, capture_output=True,

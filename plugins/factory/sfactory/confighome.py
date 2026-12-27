@@ -18,6 +18,27 @@ CODE_FILE = ".factory.toml"
 # What the branch holds under the SDLC folder; nothing else is ever staged on it. Blocks, templates and skills are
 # code and stay with the default branch.
 FACTORY_PATHS = ("processes", "guidance", "practices", "actions.toml", "tasks.toml", SETTINGS_FILE)
+# The code commit's own word that the project has moved: `[repo] config = "factory/config"`, written by the move's PR
+# alone. Whether a project has moved is a fact of its code, never of what one clone happens to have fetched: a code
+# commit that says it is never read alone (its factory keys and flows are on the branch, so it would read defaults).
+MARK = ("repo", "config")
+
+
+def marked(raw: dict[str, Any]) -> bool:
+    """Whether a parsed `.factory.toml` says the project has moved its factory settings to the config branch."""
+    section = raw.get(MARK[0])
+    return isinstance(section, dict) and section.get(MARK[1]) == BRANCH
+
+
+def lost(seen: str = "") -> str:
+    """The words for a moved project whose config branch is not here to read: `seen`, the commit this clone last saw
+    when origin no longer has it; none when this clone has none at all. Each names the push that restores it."""
+    if seen:
+        return (f"origin has no {BRANCH} any more, which this clone last saw at {seen[:12]}: push it back "
+                f"(git push origin {seen}:refs/heads/{BRANCH}); nothing else makes it again")
+    return (f"{CODE_FILE} says the project has moved to {BRANCH} ([{MARK[0]}] {MARK[1]}), but this clone has no "
+            f"{BRANCH}: fetch it (git fetch origin {BRANCH}); when origin has lost it, push it back from a clone that "
+            f"has it (git push origin <its head>:refs/heads/{BRANCH}); nothing is read from {CODE_FILE} alone")
 
 SECTION_HOMES = {
     **{s: CODE for s in ("repo", "verify", "worktree", "ci", "look", "os", "commits", "specs", "files")},

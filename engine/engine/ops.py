@@ -1242,15 +1242,22 @@ class FlowView:
         return not self.project_id
 
 
-def _sdlc_repo(settings: EngineSettings, project_id: str) -> tuple[Path, Any]:
-    """A configured repo by its name, with its config as its default branch has it (local reads only)."""
+def _engine_repo(settings: EngineSettings, project_id: str) -> Any:
+    """A configured repo by its name, as its default branch has it (local reads only), whether or not its settings
+    read (`problem`)."""
     for entry in settings.repos:
         repo = schedules.read_committed(Path(entry))  # another repo's problem is never this one's
         if repo.project == project_id:
-            if repo.problem is not None:
-                raise OpError(f"{project_id}: {repo.problem}")
-            return repo.root, repo.cfg
+            return repo
     raise OpError(f"{project_id} is not one of the engine's repos")
+
+
+def _sdlc_repo(settings: EngineSettings, project_id: str) -> tuple[Path, Any]:
+    """A configured repo by its name, with its config as its default branch has it (local reads only)."""
+    repo = _engine_repo(settings, project_id)
+    if repo.problem is not None:
+        raise OpError(f"{project_id}: {repo.problem}")
+    return repo.root, repo.cfg
 
 
 def repo_root(settings: EngineSettings, project_id: str) -> Path:
@@ -3150,6 +3157,7 @@ def project_settings(settings: EngineSettings, project_id: str) -> dict[str, Any
     for r in config.settings_shown(committed, text, live):
         home = r["home"] or factory_confighome.FACTORY
         row = r | {"writable": factory_settingskinds.writable(r["name"]),
+                   "fixed": factory_settingskinds.MOVE_ONLY.get(r["name"], ""),  # why no form sets it
                    "label": factory_confighome.LABELS[home] if moved else factory_confighome.LABELS[
                        factory_confighome.CODE],
                    "file": factory_confighome.file_of(home, cfg.sdlc.dir) if moved else config.CONFIG_NAME}
@@ -3208,13 +3216,17 @@ def _undo(entry: Any, blocked: Any) -> str:
 def config_history(settings: EngineSettings, project_id: str, page: tuple[int, int] | None = None) -> dict[str, Any]:
     """Every change on the project's config branch as last fetched, newest first: when, its title, who and why, its
     run, kind, settings and files, and whether it can be undone (`undo`: why not, `blocked_by`: the change to undo
-    first); `page` (where it starts, how many): only those. A project that has not moved has none, and says so."""
-    root, cfg = _sdlc_repo(settings, project_id)
-    rev = config.revision(root, cfg.default_branch)
-    if not rev.config:
-        return {"project": project_id, "moved": False, "changes": [], "total": 0,
+    first); `page` (where it starts, how many): only those. A project that has not moved has none, and says so.
+    `problem`: a branch origin has lost (config.lost), with the push that restores it, "" when there is none: shown
+    here so every face shows it, the readers having refused (a clone with no branch) or read the commit last seen."""
+    root = _engine_repo(settings, project_id).root
+    problem = config.lost(root)
+    if not problem:
+        _sdlc_repo(settings, project_id)  # any other reason its settings don't read is this read's refusal
+    entries = factory_configbranch.log(root)  # the branch as last fetched: none on a clone that never had it
+    if not entries and not problem:
+        return {"project": project_id, "moved": False, "changes": [], "total": 0, "problem": "",
                 "empty": f"Settings are read from {config.CONFIG_NAME}; moving them makes changes live"}
-    entries = factory_configbranch.log(root)
     blocked = factory_configbranch.blocked_by(entries)
     rows = [{"sha": e.sha, "when": e.when, "day": factory_ui_fmt.day(e.when), "title": e.title, "who": e.who,
              "why": e.why, "run": e.run, "process": run.process if (run := factory_runlog.get(e.run)) else "",
@@ -3225,7 +3237,8 @@ def config_history(settings: EngineSettings, project_id: str, page: tuple[int, i
     empty = (f"No change since the move on {factory_ui_fmt.day(move.when)}"
              if move is not None and len(entries) == 1 else "")
     shown = rows[page[0]:page[0] + page[1]] if page else rows
-    return {"project": project_id, "moved": True, "changes": shown, "total": len(rows), "empty": empty}
+    return {"project": project_id, "moved": True, "changes": shown, "total": len(rows), "empty": empty,
+            "problem": problem}
 
 
 def config_revert_preview(settings: EngineSettings, project_id: str, commit: str) -> dict[str, Any]:

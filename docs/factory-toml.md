@@ -289,7 +289,7 @@ Every key has one home, owned by `confighome.py` (one registry; nothing else lis
 
 | Section | Keys | Home |
 |---|---|---|
-| `[repo]` | `default_branch` | with the code: by PR |
+| `[repo]` | `config`, `default_branch` | with the code: by PR |
 | `[verify]` | `commands`, `tier` | with the code: by PR |
 | `[tasks]` | `exists`, `id_pattern`, `new`, `system` | live: config branch |
 | `[worktree]` | `env`, `path`, `setup` | with the code: by PR |
@@ -330,8 +330,14 @@ gates, soak, order and places are the factory's). `departments` (who owns which 
 **Before the move** every key is read from `.factory.toml`, as before, and every change is a PR. **The move** is one run
 of the settings change's `move` kind (`factory config move`, or the Settings tab's "Move them to the config branch…"):
 it makes `factory/config` with its ruleset (no deletion, no force-push) and a first commit carrying every live key
-and file, then opens the PR that takes them out of the default branch. After it, a live key still in `.factory.toml`
-(or a flow still in the code's folder) is ignored and named by `factory sdlc check`.
+and file, then opens the PR that takes them out of the default branch and writes `[repo] config = "factory/config"`,
+the code's own word that the project has moved (no form sets it: the move's PR alone). After it, a live key still in
+`.factory.toml` (or a flow still in the code's folder) is ignored and named by `factory sdlc check`.
+
+**A branch origin has lost** is never read as "not moved": a clone that still has it reads the commit it last saw, and
+the `config-history` read (the Settings tab, the API, `factory config history`) shows the problem with the push that
+restores it; a clone with none (a fresh one) refuses every read of a default branch that says `[repo] config`, naming
+the same push. The writer never makes the branch again.
 
 **A key in the wrong file** is refused, naming its home, for example: `verify.commands is in .factory/settings.toml on
 factory/config, which holds how the factory works here; it is what the code needs, so it belongs in .factory.toml and
