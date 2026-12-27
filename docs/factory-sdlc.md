@@ -84,7 +84,8 @@ engine's `flow_wait`; a session's `run start`, `next` and `answer`, without the 
 RUN` writes on request). The open human step is the wait: `factory inbox`, the Desk's Inbox and Waiting for you and
 `factory engine status` all read it through one reader (`brief.waiting`), so a session run that waits is listed after
 its conversation has ended, and is answered with its printed command (`factory sdlc run answer RUN STEP OUTCOME --repo
-ROOT`) from any shell. A wait has no deadline in either executor; the inbox shows how long it has waited.
+ROOT`) from any shell. A wait has no deadline in either executor; the inbox shows how long it has waited. The board, `factory task show` and the Desk's task page mark a run as waiting (with the step and, at an agent step, its
+question) from that same reader's answer (`brief.wait_marks`), never from a step's kind.
 **Every run works on a branch of its own.** A run of a flow that needs the code (below) gets a fresh worktree of the
 default branch (or of its `starts_at` branch) on the branch `factory/flow-<process>/<run>`, made, set up and checked
 by one piece of code in either executor (`runner.run_place`, `runner.prepare_run`): the engine before the first step
