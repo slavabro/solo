@@ -16,7 +16,7 @@ from pathlib import Path
 import isolation  # noqa: F401,E402 — the user's state is never touched (tests/isolation.py)
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
 
-from sfactory import costconfig, engine, runlog, stores  # noqa: E402
+from sfactory import config, costconfig, engine, gate, runlog, stores  # noqa: E402
 from sfactory.tasks import store  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -27,15 +27,27 @@ class Isolation(unittest.TestCase):
     def test_tests_launched_inside_a_flow_step_do_not_inherit_its_run(self):
         import os
         import subprocess
-        env = {**os.environ, "FACTORY_RUN": "a-run", "FACTORY_SUBJECT": "7", "FACTORY_IN_BODY": "x", "FACTORY_DATA_TASK": "7",
+        run = {"FACTORY_RUN": "a-run", "FACTORY_SUBJECT": "7", "FACTORY_IN_BODY": "x", "FACTORY_DATA_TASK": "7",
                "FACTORY_RESULT": "/a/run/result.json",
-               "FACTORY_ENGINE_PYTHON": "/a/builds/python"}
+               "FACTORY_ENGINE_PYTHON": "/a/builds/python",
+               **{name: "x" for name in gate.TOLD}}  # what a gate step tells a tier's command, from its owner
+        env = {**os.environ, **run}
         code = ("import sys, os; sys.path.insert(0, 'tests'); import isolation; "
-                "print(isolation.IN_A_RUN, [k for k in os.environ if k.startswith('FACTORY_') and k in isolation.RUN_VARS "
+                f"print(isolation.IN_A_RUN, [k for k in os.environ if k in {sorted(run)!r} or k in isolation.RUN_VARS "
                 "or k.startswith(('FACTORY_IN_', 'FACTORY_DATA_'))])")
         out = subprocess.run([sys.executable, "-c", code], cwd=ROOT, env=env, capture_output=True, text=True).stdout.strip()
         self.assertEqual(out, "True []")  # it knows it was launched from a run, and hands every test a clean environment
 
+    def test_every_name_a_gate_step_tells_a_tiers_command_is_cleared(self):
+        # isolation.py runs before any sfactory module, so it names them itself: held here to their owner, gate.TOLD,
+        # and gate.TOLD to what gate.told really sets, for a step that names a tier and one that asks every tier
+        self.assertLessEqual(set(gate.TOLD), set(isolation.RUN_VARS))
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, ".factory.toml").write_text('[[verify.tier]]\nname = "unit"\nwhen = ["**"]\ncommands = ["u"]\n'
+                                                  '[[verify.tier]]\nname = "evals"\nwhen = ["**"]\ncommands = ["e"]\n')
+            told = gate.told(config.load(Path(tmp)), ["evals"], True)
+        self.assertEqual({name for env in told.values() for name in env}, set(gate.TOLD))
 
     def test_the_run_log_the_tasks_and_the_engine_state_resolve_outside_the_users_state(self):
         for path in (runlog.db_path(), store.db_path(), stores.state_dir()):

@@ -36,7 +36,7 @@ import time
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from . import config as config_mod
 from . import gh as gh_mod
@@ -1600,7 +1600,8 @@ def _actions(run: runlog.Run, seq: int, attempt: int, step: str, phase: str,
     failed_log.unlink(missing_ok=True)  # each run of the phase says anew: one that now passes leaves no old failure's
     for n, action in enumerate(actions, 1):
         log = out / f"output-{n}.txt" if whole and phase == "run" else failed_log
-        result = run_action(Path(run.root), action, _env(run, step, phase, attempt, given), log, started,
+        result = run_action(Path(run.root), action, {**_env(run, step, phase, attempt, given), **action.get("env", {})},
+                            log, started,
                             always=whole and phase == "run", lines=lines)
         runlog.hook(run.id, seq, phase, str(result["name"]), result["kind"], result["code"], result["seconds"])
         results.append(result)
@@ -1904,9 +1905,14 @@ def _execute(project: sdlc.Project, run_id: str, step: str, act: Act | None,
         ok, said = (False, f"Not done: {problem}") if problem else _act_once(entry, _reload(run_id), row, given, act)
         outputs.result_path(outputs.folder(run.id, step, row.attempt)).write_text(json.dumps({"summary": said}))
     else:
-        actions = [{"run": c, "name": c} for c in step_commands(project, run, entry)]
-        outputs.result_path(outputs.folder(run.id, step, row.attempt)).unlink(missing_ok=True)  # each read says anew
+        from . import gate
+
         names = named_tiers(entry)
+        # each command of a named tier is told it (it may say it ran nothing), each of every tier asked whatever changed so
+        told = gate.told(project.cfg, names, every_tier(entry))
+        actions = [{"run": c, "name": c, **({"env": told[c]} if c in told else {})}
+                   for c in step_commands(project, run, entry)]
+        outputs.result_path(outputs.folder(run.id, step, row.attempt)).unlink(missing_ok=True)  # each read says anew
         ok, results = (False, []) if problem else _actions(run, row.seq, row.attempt, step, "run", actions, given,
                                                                    started, bool(entry.get("waits")), whole=bool(names),
                                                                    lines=project.cfg.logs.excerpt_lines)
@@ -1921,8 +1927,6 @@ def _execute(project: sdlc.Project, run_id: str, step: str, act: Act | None,
                     "announce": "", "events": outputs.read_events(outputs.folder(run.id, step, row.attempt)),
                     "starts": [], "hands_over": entry.get("hands_over", [])}
         if names and not problem:
-            from . import gate
-
             got = lenses.diff(Path(run.root), project.cfg.default_branch)
             out = outputs.folder(run.id, step, row.attempt)
             (out / gate.KEPT).write_text(gate.record(project.cfg, got[0] if got else None, names, results, out,
@@ -2030,13 +2034,27 @@ def branch_changed(project: sdlc.Project, run: runlog.Run) -> bool:
     return bool(got[0])
 
 
-def named_tiers(entry: dict[str, Any]) -> list[str]:
-    """The tiers a step of the project's gate names by its input `tiers` (`tiers: evals`), [] when it names none (or
-    `all`): such a step runs only those (`gate.named`) and keeps a record of them (`gate.record`)."""
-    asked = str(entry.get("inputs", {}).get("tiers") or "")
-    if entry.get("run_from") != "verify" or asked in ("", "all"):
+def asked_tiers(entry: dict[str, Any]) -> list[str] | Literal["all"]:
+    """What a step of the project's gate asks of the tiers by its input `tiers`: "all", every tier whatever changed (a
+    health check or the full test suite), or the tiers it names (`tiers: evals`), [] when it names none or is not a step
+    of the gate. The one reader of that input: `every_tier`, `named_tiers` and `step_commands` follow it."""
+    if entry.get("run_from") != "verify":
         return []
-    return asked.replace(",", " ").split()
+    asked = str(entry.get("inputs", {}).get("tiers") or "").strip()
+    return "all" if asked == "all" else asked.replace(",", " ").split()
+
+
+def every_tier(entry: dict[str, Any]) -> bool:
+    """Whether a step of the project's gate asks every tier whatever changed (`asked_tiers`), as `gate.commands` and
+    `gate.told` take it."""
+    return asked_tiers(entry) == "all"
+
+
+def named_tiers(entry: dict[str, Any]) -> list[str]:
+    """The tiers a step of the project's gate names (`asked_tiers`), [] when it names none (or asks every tier): such a
+    step runs only those (`gate.named`) and keeps a record of them (`gate.record`)."""
+    asked = asked_tiers(entry)
+    return [] if asked == "all" else asked
 
 
 def step_commands(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any]) -> list[str]:
@@ -2045,8 +2063,7 @@ def step_commands(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any])
     input `tiers: all` runs them all). An input that names tiers (`tiers: evals`) runs only those, when the change touches
     their own paths, and no gate: with none touched the step has nothing to run and passes."""
     commands = list(entry["commands"])
-    asked = str(entry.get("inputs", {}).get("tiers") or "")
-    if entry.get("run_from") == "verify" and (project.cfg.verify_tiers or asked not in ("", "all")):
+    if entry.get("run_from") == "verify" and (project.cfg.verify_tiers or named_tiers(entry)):
         from . import gate
 
         # the one owner of the gate's commands; a change git cannot tell about runs every tier
@@ -2054,7 +2071,7 @@ def step_commands(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any])
         if names := named_tiers(entry):
             return gate.named(project.cfg, got[0] if got else None, names)
         # a step may ask for every tier, change or not (a health check)
-        return gate.commands(project.cfg, got[0] if got else None, asked == "all", base=commands)
+        return gate.commands(project.cfg, got[0] if got else None, every_tier(entry), base=commands)
     return commands
 
 
@@ -2209,6 +2226,18 @@ def _answer_again(project: sdlc.Project, run: runlog.Run, step: str, outcome: st
     return {"step": step, "ok": True, "result": outcome}
 
 
+def asked_before_it_ran(run_id: str, step: str) -> bool:
+    """Whether the question `step` last asked was asked as its attempt began, before any session of that attempt ran
+    (`_no_progress`). Its answer then goes with the step's own prompt, as any attempt begins: no session holds this
+    attempt's context (where it keeps what it makes), and a session of an earlier attempt, told only the answer, makes
+    nothing where this attempt is read."""
+    found = agentsession.asks(run_id, step)
+    if not found or found[-1]["kind"] != AGAIN:
+        return False
+    kept = next((item for item in reversed(_cause_lines(run_id, step)) if not item.get("go_on")), None)
+    return kept is not None and kept.get("cause") == NO_PROGRESS and kept.get("why") == found[-1]["question"].split("\n")[0]
+
+
 def answer_prompt(run_id: str, step: str) -> str:
     """What an agent step's session is told when it goes on after a person answered its question; "" when its last
     question has no answer yet, or it asked none."""
@@ -2217,8 +2246,10 @@ def answer_prompt(run_id: str, step: str) -> str:
         return ""
     if found[-1]["kind"] == AGAIN:
         said = found[-1]["answer"]
-        return (f"{found[-1]['question'].rsplit(chr(10), 1)[0]}\n\nThe person says go on: fix what failed, then say you "
-                "are done." + (f"\n\nThey added:\n\n{said}" if said != CONTINUE else ""))
+        does = ("do the step again on the work as it stands, and make what it makes in this attempt's folder"
+                if asked_before_it_ran(run_id, step) else "fix what failed, then say you are done")
+        return (f"{found[-1]['question'].rsplit(chr(10), 1)[0]}\n\nThe person says go on: {does}."
+                + (f"\n\nThey added:\n\n{said}" if said != CONTINUE else ""))
     if found[-1]["kind"] == agentsession.OVER_BUDGET:
         said = found[-1]["answer"]
         return ("You were stopped where you were. The person says go on: continue the step from where you stopped."

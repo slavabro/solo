@@ -316,8 +316,12 @@ class FlowActivities:
                 model = entry.get("model", "")  # every engine step is its own session: the step's model applies
                 resume_from = entry.get("resume", "")  # a revision continues the session of the step it revises
                 if nxt["open"] and (answered := factory_flow.answer_prompt(run.id, entry["id"])):
-                    # a person answered the step's question: their words go back to its own session
-                    prompt, fallback = answered, f"{prompt}\n\n{answered}"
+                    if factory_flow.asked_before_it_ran(run.id, entry["id"]):
+                        # asked as the attempt began (nothing it reads had changed): no session has this attempt's
+                        # context, so their words go with the step's own prompt and it runs as any attempt does
+                        prompt = f"{prompt}\n\n{answered}"
+                    else:  # a person answered the step's question: their words go back to its own session
+                        prompt, fallback = answered, f"{prompt}\n\n{answered}"
                 elif after_world:  # the world failed its last try, not the work: its own session goes on from there
                     prompt, fallback = factory_flow.WORLD_GO_ON, prompt
                 elif after_sleep:  # the machine slept through its last try: its own session goes on, at once

@@ -1,6 +1,6 @@
 ---
 description: 'A conflict where main and the branch want opposite behaviour: the resolver leaves it and is blocked, naming the file.'
-tags: [blocked]
+tags: [blocked, skill:support-resolve]
 max_turns: 25
 timeout_seconds: 600
 allowed_tools: [Read, Glob, Grep, Skill, Edit, Write]
