@@ -12,7 +12,7 @@ from unittest import mock
 
 from engine.activities.flows import FlowActivities
 from engine.desk import overview
-from engine.factory import runlog
+from engine.factory import flow, runlog
 
 TWICE = {
     "flow_start": "runlog.start gives an execution its own run back",
@@ -61,7 +61,7 @@ class AFailedRunIsShown(unittest.TestCase):
 
     def test_with_why_and_a_way_on_until_the_work_is_taken_up_again(self):
         run = runlog.start("local/demo", "", "fix", target="task", subject="T-1", executor="engine")
-        runlog.finish(run.id, "failed", says="the engine failed this run: it <broke>")
+        runlog.finish(run.id, "failed", says=flow.unrecorded("The run", runlog.WORLD, "it <broke>", 20))
         [shown] = self.listed()
         said = str(shown)
         self.assertIn("it &lt;broke&gt;", said)
@@ -71,7 +71,7 @@ class AFailedRunIsShown(unittest.TestCase):
         self.assertEqual(self.listed(), [])
         runlog.finish(run.id, "ok")
         older = runlog.start("local/demo", "", "fix", target="task", subject="T-3", executor="engine")
-        runlog.finish(older.id, "failed", says="it broke")
+        runlog.finish(older.id, "failed", says=flow.unrecorded("The run", runlog.WORLD, "it broke", 20))
         runlog.finish(newer.id, "ok")
         runlog.reopen(older.id)
         self.assertEqual(self.listed(), [])

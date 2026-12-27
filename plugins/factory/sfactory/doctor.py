@@ -30,7 +30,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
-from . import bindings, flow, runenv, runlog, runner, sdlc, starts
+from . import bindings, causes, endings, endingsources, flow, runenv, runlog, runner, sdlc, starts
 from . import config as config_mod
 
 ACTION = "project.doctor"  # the catalog action it is: the flow it runs is the project's binding, else the catalog's
@@ -49,15 +49,24 @@ def line(name: str, word: str, seconds: float, why: str = "", width: int = 44) -
 def checks(project: sdlc.Project, run: runlog.Run) -> list[dict[str, Any]]:
     """Each check of the run, in order, for a person: its name, verdict in words, seconds and the line that says why."""
     entries = {e["id"]: e for e in flow.plan(project, run.process)}
-    notes = {o["seq"]: o["note"] for o in runlog.outputs(run.id)}
     found = []
     for row in run.steps:
         entry = entries.get(row.step)
         if entry is None or entry.get("role") == "health_report":  # the verdict: not itself one of the checks
             continue
         found.append({"step": row.step, "name": entry["name"], "result": row.result or "", "seconds": _seconds(row),
-                      "why": notes.get(row.seq, "") if row.result == "failed" else ""})
+                      "why": said(runlog.why(run, row.seq)) if row.result == "failed" else ""})
     return found
+
+
+def said(told: endings.Told | None) -> str:
+    """An ending in the doctor's table: the sentence and the first line of the source's words on the check's line,
+    the rest of its words below it."""
+    if told is None:
+        return ""
+    rest = told.quote.splitlines()[1:]
+    return told.sentence + (f" {told.by}: “{told.quote_head}”" if told.quote_head else "") + \
+        "".join(f"\n      {line}" for line in rest if line.strip())
 
 
 def table(found: list[dict[str, Any]]) -> str:
@@ -113,8 +122,10 @@ def run(cfg: config_mod.Config, agent: bool = True, model: str = "", keep: bool 
         seconds = round(time.monotonic() - started, 1)
         name = "prepare the worktree and its environments"
         if code or wcfg is None:
-            why = flow.cause_line((tmp / "prepare.log").read_text().splitlines())
-            out(line(name, "FAILS", seconds, f"code {code}: {why}"))
+            ending = endingsources.StepSource().ending(endingsources.StepFact(
+                "The worktree", "unprepared", causes.WORLD, cfg.logs.excerpt_lines,
+                said=endingsources.output_words((tmp / "prepare.log").read_text())))
+            out(line(name, "FAILS", seconds, said(endingsources.catalogue(cfg.root).told(ending))))
             out("")
             out("1 of 1 failed: nothing else can run in a worktree that does not prepare")
             return 1
@@ -146,7 +157,7 @@ def run(cfg: config_mod.Config, agent: bool = True, model: str = "", keep: bool 
             done = flow.execute(project, run_.id, entry["id"])
             row = runlog.get(run_.id).steps[-1]
             out(line(entry["name"], WORDS.get(row.result or "", "?"), _seconds(row),
-                     "" if done["ok"] else done["outputs"]["note"]))
+                     "" if done["ok"] else said(runlog.why(runlog.get(run_.id) or run_, row.seq))))
         final = runlog.get(run_.id)
         out("")
         out(table(checks(project, final)))

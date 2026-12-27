@@ -2218,6 +2218,12 @@ def check(cfg: Config) -> Report:
                         for note in back_notes(process_steps(project, pid, proc)["steps"], project)]
     own = {k: v for k, v in vars(cfg.review).items() if v}
     report.errors += [f"{cfg.root / CONFIG_NAME}: {p}" for p in review_shape_problems(own, project.catalog, "[review]")]
+    from . import endings, endingsources
+
+    try:  # the project's own sentences (`<sdlc dir>/endings.toml`), checked by the loader every reader uses
+        endingsources.catalogue(cfg.root, strict=True)
+    except endings.CatalogueError as e:
+        report.errors.append(str(e))
     report.errors += [f"{cfg.root / CONFIG_NAME}: [sdlc] runs_in: unknown executor `{x}` (one of "
                       f"{', '.join(project.catalog.executors)})" for x in cfg.sdlc.runs_in if x not in project.catalog.executors]
     if cfg.review.form:
@@ -2951,7 +2957,9 @@ def _flow_main(args: argparse.Namespace, cfg: Config, project: Project) -> int:
         if run is None:
             raise flow.FlowError(f"no run `{args.run}`")
         if args.run_action == "status":
-            out(run.as_dict() | {"actions": runlog.hooks(run.id), "outputs": runlog.outputs(run.id)})
+            told = runlog.why(run)
+            out(run.as_dict() | {"actions": runlog.hooks(run.id), "outputs": runlog.outputs(run.id),
+                                 "why": {**told.as_dict(), "text": told.text()} if told is not None else None})
             return 0
         if args.run_action == "outputs":
             print(flow.outputs_text(run))

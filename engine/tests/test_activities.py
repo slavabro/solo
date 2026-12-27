@@ -25,10 +25,12 @@ from factory_runtime.temporal import liveness
 from engine import settings as settings_mod
 from engine.activities import agent, repo as repo_acts
 from engine.activities.flows import flow_paths
-from engine.models import FlowRef, RunPaths, StepInput
+from engine.activities import flows as flow_acts
+from engine.models import FlowRef, FlowStepInput, RunPaths, StepInput
 from engine.settings import EngineSettings
 from engine.worker import build_id
-from engine.factory import agentresult, agentsession, install, runlog, runner
+from engine.factory import agentresult, agentsession, endings, endingsources, install, runlog, runner
+from tests import test_actions
 from tests.repo_fixture import make_repo
 
 DONE = '{"status": "done"}'  # a flow step's result, as a text client gives it on its last line
@@ -306,6 +308,23 @@ result = "claude-stream"
         with self.assertRaises(ApplicationError) as caught:
             await self.env.run(agent.run_agent_session, self.step)
         self.assertEqual((caught.exception.type, caught.exception.non_retryable), ("AgentFailed", False))
+
+    async def test_an_agent_that_exited_carries_its_record_and_not_its_words(self):
+        """What crosses into the workflow is the record without the quote (no words in a workflow payload); the words
+        come back from the kept evidence where the run log is written (endingsources.requote)."""
+        said = "You have hit your limit " + "x" * 100_000
+        await self.streaming("printf '%s\\n' '{\"type\":\"result\",\"is_error\":true,\"result\":\"" + said
+                             + "\"}'; exit 1")
+        with self.assertRaises(ApplicationError) as caught:
+            await self.env.run(agent.run_agent_session, self.step)
+        [record] = caught.exception.details
+        self.assertEqual((record["kind"], record["cls"], record["said"], record["names"]["format"]),
+                         ("agent.exited", "world", None, "claude-stream"))
+        self.assertNotIn("You have hit", json.dumps(record))
+        kept = (Path(self.step.paths.log).parent / record["evidence"]).read_text()
+        back = endingsources.requote(endings.of_plain(record), kept, 20)
+        assert back.said is not None
+        self.assertTrue(back.said.text.startswith("You have hit your limit"))
 
     async def test_says_what_it_does_while_running_and_cancel_kills_the_whole_group(self):
         worktree = await self.setup_repo("sleep 60 & sleep 60; wait")
@@ -716,3 +735,34 @@ class SettingsTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class OldShapeInputs(test_actions.Base):
+    """An execution begun before the record sends `problem` and no `ending`: its words are kept as recorded."""
+
+    def test_flow_end_and_flow_close_write_legacy_and_close_still_says_outside_a_step(self):
+        settings = self.settings()
+        ref = FlowRef(repo=settings.repos[0], project_id=test_actions.PROJECT, process="watch")
+        acts = flow_acts.FlowActivities(test_actions.Engine(), settings)  # type: ignore[arg-type]
+        run = runlog.start(test_actions.PROJECT, settings.repos[0], "watch", target="environment",
+                           subject="production", executor="engine")
+        row = runlog.begin(run.id, "look")
+        Path(flow_paths(settings, ref, run.id).log).parent.mkdir(parents=True, exist_ok=True)  # as the step's start made it
+        with mock.patch("sfactory.reports.fill.refresh"):
+            asyncio.run(ActivityEnvironment().run(acts.flow_end, FlowStepInput(
+                ref=ref, run_id=run.id, step="look", attempt=row.attempt, result="failed",
+                problem="AgentFailed: the agent exited with 1")))
+            told = runlog.why(runlog.get(run.id), row.seq)
+            assert told is not None
+            self.assertEqual((told.kind, told.quote), (endings.LEGACY, "AgentFailed: the agent exited with 1"))
+            other = runlog.start(test_actions.PROJECT, settings.repos[0], "watch", target="environment",
+                                 subject="staging", executor="engine")
+            runlog.begin(other.id, "look")
+            with self.assertLogs(level="WARNING") as said:
+                asyncio.run(ActivityEnvironment().run(acts.flow_close, FlowStepInput(
+                    ref=ref, run_id=other.id, problem="the repo is gone")))
+        self.assertIn("failed outside a step: The run failed; this was recorded in the old format", "\n".join(said.output))
+        closed = runlog.why(runlog.get(other.id))
+        assert closed is not None
+        self.assertEqual((closed.kind, closed.quote), (endings.LEGACY, "the repo is gone"))
+

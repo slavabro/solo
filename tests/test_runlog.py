@@ -12,6 +12,7 @@ import os
 import sqlite3
 import sys
 import tempfile
+import time
 import unittest
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -21,7 +22,7 @@ from unittest import mock
 import isolation  # noqa: F401 — the user's state is never touched (tests/isolation.py)
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
 
-from sfactory import runlog  # noqa: E402
+from sfactory import causes, endings, endingsources, flow, runlog  # noqa: E402
 
 HOLDS = {runlog.SLOT: "yes"}
 DEADLINE = 60.0
@@ -262,7 +263,8 @@ class ReasonsTest(unittest.TestCase):
         env.start()
         self.addCleanup(env.stop)
 
-    def test_reasons_reads_the_window(self) -> None:
+    def test_endings_of_reads_rows_before_the_record_as_legacy(self) -> None:
+        """A v5 row with plain text reads as `ending.legacy`: its text, as recorded, the quote, never read for meaning."""
         now = dt.datetime(2026, 12, 22, 12, tzinfo=dt.timezone.utc)
         day = 86400
         write_run([
@@ -270,16 +272,164 @@ class ReasonsTest(unittest.TestCase):
              "steps": [{"step": "build", "begun": day, "ended": day - 30, "result": "ok"},
                        {"step": "build", "begun": day - 30, "ended": day - 60, "result": "failed",
                         "note": "the tests did not pass"}]},
-            {"id": "old", "started": 40 * day, "ended": 40 * day - 60, "result": "failed",
-             "steps": [{"step": "build", "begun": 40 * day, "ended": 40 * day - 60, "result": "failed",
-                        "note": "too old"}]},
             {"id": "theirs", "project": "q", "started": day, "ended": day - 60, "result": "failed",
              "steps": [{"step": "build", "begun": day, "ended": day - 60, "result": "failed", "note": "not ours"}]},
         ], now)
-        self.assertEqual(runlog.reasons("p", now - dt.timedelta(days=30)), {("new", 2): "the tests did not pass"})
-        self.assertEqual(runlog.reasons("p"), {("new", 2): "the tests did not pass", ("old", 1): "too old"})
-        self.assertEqual(runlog.reasons("q"), {("theirs", 1): "not ours"})
-        self.assertEqual(runlog.reasons("nowhere"), {})
+        runs = runlog.find("p")
+        found = runlog.endings_of(runs)
+        self.assertEqual(list(found), [("new", 2)])
+        self.assertEqual(found[("new", 2)].kind, endings.LEGACY)
+        self.assertEqual(found[("new", 2)].said.text, "the tests did not pass")
+        told = runlog.why(runs[0], 2)
+        self.assertEqual(told.quote, "the tests did not pass")
+        self.assertEqual(runlog.endings_of([]), {})
+
+
+def failed_here(step: str = "Build", words: str = "2 tests failed", cls: str = causes.CHANGE) -> endings.Ending:
+    """A check's record, as a step that ended badly brings it."""
+    return endingsources.CheckSource().ending(endingsources.CheckFact(step, "", 1, cls, 20, line=words))
+
+
+def hhmm(iso: str) -> str:
+    """An instant as a face says it on the day it is: its hour and minute in the pinned zone."""
+    return f"{dt.datetime.fromisoformat(iso).astimezone():%H:%M}"
+
+
+class WriterTest(ReasonsTest):
+    """The writer takes the record: one fact, set at one place, in one transaction with the row."""
+
+    def test_a_step_that_ended_badly_brings_its_record_and_its_class(self) -> None:
+        run = runlog.start("p", "", "feature")
+        runlog.begin(run.id, "build")
+        for result, given, said in (("failed", {"cause": causes.CHANGE}, "records why"),
+                                    ("interrupted", {}, "records why"),
+                                    ("failed", {"ending": failed_here()}, "records its class"),
+                                    ("failed", {"cause": causes.WORLD, "ending": failed_here()}, "differ")):
+            with self.subTest(result=result, said=said), self.assertRaisesRegex(runlog.RunLogError, said):
+                runlog.end(run.id, result, **given)
+        self.assertIsNone(runlog.get(run.id).steps[0].ended)  # nothing was half written
+        row = runlog.end(run.id, "failed", cause=causes.CHANGE, ending=failed_here())
+        told = runlog.why(runlog.get(run.id), row.seq)
+        self.assertEqual((told.kind, told.quote), ("check.failed", "2 tests failed"))
+
+    def test_the_outputs_take_no_note_and_words_go_to_a_step_on_record(self) -> None:
+        run = runlog.start("p", "", "feature")
+        row = runlog.begin(run.id, "build")
+        runlog.output_begin(run.id, row.seq, "build", 1, "")
+        with self.assertRaisesRegex(runlog.RunLogError, "unknown output fields"):
+            runlog.output_end(run.id, row.seq, note="the tests did not pass")
+        with self.assertRaisesRegex(runlog.RunLogError, "has no step 9"):
+            runlog.add_ending(run.id, 9, failed_here())
+        self.assertNotIn("note", runlog.outputs(run.id)[0])
+
+
+class ReaderTest(ReasonsTest):
+    """What happened next and what a person can do, from the run log alone, the times said in a pinned zone."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        tz = mock.patch.dict(os.environ, {"TZ": "Asia/Jerusalem"})
+        tz.start()
+        self.addCleanup(lambda: (tz.stop(), time.tzset()))
+        time.tzset()
+
+    def failed_once(self, executor: str = "engine") -> tuple[runlog.Run, runlog.StepRow]:
+        run = runlog.start("p", "", "feature", executor=executor, parallel=True)
+        runlog.begin(run.id, "build")
+        return run, runlog.end(run.id, "failed", cause=causes.CHANGE, ending=failed_here())
+
+    def test_a_later_attempt_running_passed_or_failed_again(self) -> None:
+        run, first = self.failed_once()
+        again = runlog.begin(run.id, "build")
+        told = runlog.why(runlog.get(run.id), first.seq)
+        self.assertEqual((told.next, told.you, told.can_do),
+                         (f"Started again at {hhmm(again.begun)}; it is running.", "Nothing for you to do.", ()))
+        runlog.end(run.id, "ok")
+        told = runlog.why(runlog.get(run.id), first.seq)
+        self.assertEqual((told.next, told.can_do), (f"Tried again at {hhmm(again.begun)} and it passed.", ()))
+        run, first = self.failed_once()
+        again = runlog.begin(run.id, "build")
+        runlog.end(run.id, "failed", cause=causes.CHANGE, ending=failed_here())
+        self.assertEqual(runlog.why(runlog.get(run.id), first.seq).next,
+                         f"Tried again at {hhmm(again.begun)} and it ended badly again.")
+
+    def test_held_for_a_person_or_by_the_system(self) -> None:
+        run, first = self.failed_once()
+        runlog.begin(run.id, "approve")
+        told = runlog.why(runlog.get(run.id), first.seq, waiting=True)
+        self.assertEqual(told.next, "The run waits for you: an answer at approve.")
+        self.assertEqual([d.key for d, _ in told.can_do], ["answer"])
+        runlog.hold(run.id, runlog.PLACE)
+        told = runlog.why(runlog.get(run.id), first.seq)
+        self.assertEqual((told.next.startswith("The run is held: "), told.you, told.can_do),
+                         (True, "Nothing for you to do.", ()))
+
+    def test_resumable_offers_the_resume_on_the_stopped_step_only(self) -> None:
+        run = runlog.start("p", "", "feature", parallel=True, executor="engine")
+        runlog.begin(run.id, "build")
+        early = runlog.end(run.id, "failed", cause=causes.CHANGE, ending=failed_here())
+        runlog.begin(run.id, "build")
+        last = runlog.end(run.id, "failed", cause=causes.CHANGE, ending=failed_here())
+        runlog.finish(run.id, "failed")
+        done = runlog.get(run.id)
+        told = runlog.why(done, last.seq)
+        self.assertEqual((told.next, [(d.key, says) for d, says in told.can_do]),
+                         ("The run stopped here.", [("flow-resume", "Resume from this step")]))
+        self.assertEqual(runlog.why(done, early.seq).can_do, ())  # an earlier attempt: tried again since
+
+    def test_an_ended_run_that_cannot_resume_offers_a_new_one(self) -> None:
+        run, first = self.failed_once()
+        runlog.finish(run.id, "stopped")
+        told = runlog.why(runlog.get(run.id), first.seq)
+        self.assertEqual((told.next, [(d.key, says) for d, says in told.can_do]),
+                         ("The run was stopped.", [("flow-run", "Start a new run")]))
+        run, first = self.failed_once(executor="session")  # a run the engine does not drive: no button
+        runlog.finish(run.id, "stopped")
+        self.assertEqual(runlog.why(runlog.get(run.id), first.seq).can_do, ())
+
+    def test_a_run_that_failed_between_steps(self) -> None:
+        run = runlog.start("p", "", "feature", parallel=True, executor="engine")
+        runlog.begin(run.id, "build")
+        runlog.end(run.id, "ok")
+        runlog.finish(run.id, "failed")
+        told = runlog.why(runlog.get(run.id))
+        self.assertEqual((told.kind, told.sentence, [(d.key, says) for d, says in told.can_do]), (
+            "engine.between_steps", "The engine stopped the run between steps; no step is at fault.",
+            [("flow-resume.run", "Resume the run")]))
+        ok = runlog.start("p", "", "feature", executor="engine", subject="2", parallel=True)
+        runlog.finish(ok.id, "ok")
+        self.assertIsNone(runlog.why(runlog.get(ok.id)))  # a run that ended well has nothing to tell
+
+    def test_a_sleep_across_midnight_says_the_day(self) -> None:
+        today = dt.datetime.now().astimezone().replace(hour=0, minute=20, second=0, microsecond=0)
+        before = today - dt.timedelta(minutes=30)
+        run = runlog.start("p", "", "feature", parallel=True, executor="engine")
+        row = runlog.begin(run.id, "build")
+        runlog.end(run.id, "interrupted", ending=endingsources.EngineSource().ending(endingsources.EngineFact(
+            "Build", "slept", since=before.isoformat(), until=today.isoformat())))
+        told = runlog.why(runlog.get(run.id), row.seq)
+        self.assertEqual(told.sentence, f"The machine slept from {before:%b} {before.day} at 23:50 to 00:20 while "
+                                        "Build ran, so it was cut short.")
+
+
+class RunCauseTest(ReasonsTest):
+    """Two runs that failed the same way have one cause, whatever paths their words hold; another kind or name is
+    another cause."""
+
+    def failed(self, ending: endings.Ending) -> runlog.Run:
+        run = runlog.start("p", "", "feature", parallel=True)
+        runlog.begin(run.id, "build")
+        runlog.end(run.id, "failed", cause=causes.CHANGE, ending=ending)
+        return runlog.finish(run.id, "failed")
+
+    def test_one_cause_for_one_way_of_failing(self) -> None:
+        a = self.failed(failed_here(words="FAIL in /tmp/run-1/test_a.py after 3.2 s"))
+        b = self.failed(failed_here(words="FAIL in /tmp/run-2/test_a.py after 4.7 s"))
+        self.assertEqual(flow.run_cause(a), flow.run_cause(b))
+        other_step = self.failed(failed_here(step="Verify", words="FAIL in /tmp/run-3/test_a.py after 1 s"))
+        other_kind = self.failed(endingsources.StepSource().ending(endingsources.StepFact(
+            "Build", "missing_file", causes.CHANGE, 20, files="build.md")))
+        self.assertEqual(len({flow.run_cause(r) for r in (a, other_step, other_kind)}), 3)
 
 
 class StreakTest(unittest.TestCase):
@@ -296,9 +446,10 @@ class StreakTest(unittest.TestCase):
         run = runlog.start("p", "", "feature", subject=f"{result}-{note}")
         row = runlog.begin(run.id, "approve")
         runlog.end(run.id, result, who="desk", person=True)
-        if note:  # kept with the answer, as flow.answer keeps a person's words
+        if note:  # kept with the answer, as flow.answer keeps a person's words: its record (runlog.add_ending)
             runlog.output_begin(run.id, row.seq, "approve", row.attempt, "")
-            runlog.output_end(run.id, row.seq, note=note)
+            runlog.add_ending(run.id, row.seq, endingsources.HumanSource().ending(
+                endingsources.HumanFact("Approve", result, 5, note)))
         runlog.finish(run.id, "stopped")
 
     def test_an_approval_with_a_note_ends_the_streak_and_one_without_counts(self) -> None:

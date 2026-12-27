@@ -1,6 +1,6 @@
 # #792: Every ending says what happened in plain words, the same on every face: one record of why a step or run ended, one catalogue of sentences, one reader
 
-**Design:** drafting
+**Design:** approved
 
 ## Description
 
@@ -1864,39 +1864,39 @@ wait = "#endings"
 
 ## Implementation Checklist
 
-1. Create `plugins/factory/sfactory/endings.py` from the code example.
-2. Create `plugins/factory/sfactory/endings.toml` from the code example, with a sample per kind.
-3. Create `plugins/factory/sfactory/endingscontract.py` from the code example, importing nothing from its package.
-4. Modify `plugins/factory/sfactory/agentresult.py`: add `last_words` and `stated` and read them in the claude stream, claude json, codex and text formats.
-5. Modify `plugins/factory/sfactory/excerpt.py`: take `cause_line` and `failure_lines` from `plugins/factory/sfactory/flow.py` unchanged.
-6. Create `plugins/factory/sfactory/endingsources.py` with every adapter in `SOURCES`, `requote`, and the loader that finds the project's file from its config and falls back to the factory's table.
-7. Modify `plugins/factory/sfactory/runlog.py`: the writers take the record, `end` refuses a class that differs from the record's, `output_end` loses `note`, add `add_ending`, `endings_of`, `why`, `words_of`, `ending_measure`, and what to do from the step and what came next; remove `reasons`, `reasons_of`; document the envelope at `SCHEMA`.
-8. Modify `plugins/factory/sfactory/flow.py`: import `cause_line` and `failure_lines` from `excerpt`; build each step's ending through the adapters in `_close_outputs` and `end`, pass it to `runlog.end`; the run's endings (`run.stopped`, `run.cost_cap`, `run.unfiled` as an `also`) in `finish`; write the person's words and the handover through `add_ending`; read through the reader in `_reasons`, `approval_notes`, `run_cause`, `outputs_text`, `_close`.
-9. Modify `plugins/factory/sfactory/flowstats.py`: carry the ending, stop telling a failure in the engine's vocabulary.
-10. Modify `plugins/factory/sfactory/limits.py`: pass `runlog.endings_of`.
-11. Modify `plugins/factory/sfactory/doctor.py`: read through the reader; the prepare failure is `step.unprepared`.
-12. Modify `plugins/factory/sfactory/sdlc.py`: validate the project's own catalogue file in the check with `catalogue(root, strict=True)`; print the reader's text.
-13. Modify `plugins/factory/sfactory/settingskinds.py`: add the `endings` kind for the project's catalogue file, checked by the same loader.
-14. Modify `plugins/factory/sfactory/reports/model.py`: a failed step's word is the reader's sentence.
-15. Modify `plugins/factory/sfactory/ui/detail.py`: add `ending(told)` with the parts in the order "The faces" gives.
-16. Modify `plugins/factory/sfactory/ui/html.py`: the part's styles from tokens.
-17. Create `runtime/factory_runtime/endings/__init__.py`, `runtime/factory_runtime/endings/core/__init__.py`, `runtime/factory_runtime/endings/core/model.py` (a copy of the core), `runtime/factory_runtime/endings/testing/__init__.py` and `runtime/factory_runtime/endings/testing/conformance.py` (a copy of the suite).
-18. Modify `runtime/factory_runtime/testing/contract.py` for the `SHARED_CORE` exception and its test, and `docs/designs/modules.md` to say it.
-19. Modify `runtime/factory_runtime/support/core/evidence.py` so `redact` is the core's.
-20. Modify `engine/engine/models.py`: `FlowStepInput.ending` beside the deprecated `problem`, `StepResult.ending`, `FlowCheck.ending`.
-21. Modify `engine/engine/activities/agent.py`: every `ApplicationError` carries its ending in `details` without the quote; a session that is not ok returns its ending.
-22. Modify `engine/engine/activities/repo.py`: `PrepareFailed` and `PrepareCrashed` carry `step.unprepared`.
-23. Modify `engine/engine/workflows/flow.py`: `ending_of` and every place of the table "Every place that ends badly", behind `workflow.patched("ending-record")`.
-24. Modify `engine/engine/activities/flows.py`: `flow_end`, `flow_close` and the handover step write endings, `requote` before `runlog.end`, `endings.legacy(problem)` for an old-shape input; `FlowRefused` carries `flow.refused`; the engine log line says the sentence.
-25. Modify `engine/engine/ops.py`: the run read and `resume_preview` carry `why`; `ending_measure` in the overview's window.
-26. Modify `engine/engine/api.py`: the `endings` read with `settings=` for the `endings` kind, and the `ending-measure` read; the run reads carry `why`.
-27. Modify `engine/engine/desk/pages.py`, `engine/engine/desk/figures.py` and `engine/engine/desk/overview.py`: one part, the step row's pill from the same tone, no second telling, the measure as a finding line.
-28. Modify `engine/engine/desk/design_page.py`: a sample for every catalogue entry under `#endings`.
-29. Modify `engine/engine/support/catalog.py`, `engine/engine/support/service.py`, `engine/engine/support/steps.py` and `engine/engine/support/adapters.py`: sentences from the catalogue, the record read, the operator's ending through `OperatorSource`.
-30. Record `engine/tests/histories/flow-step-failed.json` on today's code (before step 23 lands): a run whose step's activity fails.
-31. Create `tests/test_endings.py`, `tests/test_endings_sources.py`, `tests/test_endings_real_failures.py` with `tests/fixtures/endings/real_failures.json`, `tests/test_one_reader.py`, `runtime/tests/test_endings_module.py` and `engine/tests/test_endings_faces.py`.
-32. Modify `tests/test_runlog.py`, `tests/test_agentresult.py`, `tests/test_flow_causes.py`, `tests/test_script_outcomes.py`, `tests/test_outputs.py`, `tests/test_doctor.py`, `tests/test_flowstats.py`, `tests/test_limits.py` and `engine/tests/test_activities.py` as the Testing Approach says.
-33. Run the tests named in Testing Approach and fix what they report.
+1. [x] Create `plugins/factory/sfactory/endings.py` from the code example.
+2. [x] Create `plugins/factory/sfactory/endings.toml` from the code example, with a sample per kind.
+3. [x] Create `plugins/factory/sfactory/endingscontract.py` from the code example, importing nothing from its package.
+4. [x] Modify `plugins/factory/sfactory/agentresult.py`: add `last_words` and `stated` and read them in the claude stream, claude json, codex and text formats.
+5. [x] Modify `plugins/factory/sfactory/excerpt.py`: take `cause_line` and `failure_lines` from `plugins/factory/sfactory/flow.py` unchanged.
+6. [x] Create `plugins/factory/sfactory/endingsources.py` with every adapter in `SOURCES`, `requote`, and the loader that finds the project's file from its config and falls back to the factory's table.
+7. [x] Modify `plugins/factory/sfactory/runlog.py`: the writers take the record, `end` refuses a class that differs from the record's, `output_end` loses `note`, add `add_ending`, `endings_of`, `why`, `words_of`, `ending_measure`, and what to do from the step and what came next; remove `reasons`, `reasons_of`; document the envelope at `SCHEMA`.
+8. [x] Modify `plugins/factory/sfactory/flow.py`: import `cause_line` and `failure_lines` from `excerpt`; build each step's ending through the adapters in `_close_outputs` and `end`, pass it to `runlog.end`; the run's endings (`run.stopped`, `run.cost_cap`, `run.unfiled` as an `also`) in `finish`; write the person's words and the handover through `add_ending`; read through the reader in `_reasons`, `approval_notes`, `run_cause`, `outputs_text`, `_close`.
+9. [x] Modify `plugins/factory/sfactory/flowstats.py`: carry the ending, stop telling a failure in the engine's vocabulary.
+10. [x] Modify `plugins/factory/sfactory/limits.py`: pass `runlog.endings_of`.
+11. [x] Modify `plugins/factory/sfactory/doctor.py`: read through the reader; the prepare failure is `step.unprepared`.
+12. [x] Modify `plugins/factory/sfactory/sdlc.py`: validate the project's own catalogue file in the check with `catalogue(root, strict=True)`; print the reader's text.
+13. [x] Modify `plugins/factory/sfactory/settingskinds.py`: add the `endings` kind for the project's catalogue file, checked by the same loader.
+14. [x] Modify `plugins/factory/sfactory/reports/model.py`: a failed step's word is the reader's sentence.
+15. [x] Modify `plugins/factory/sfactory/ui/detail.py`: add `ending(told)` with the parts in the order "The faces" gives.
+16. [x] Modify `plugins/factory/sfactory/ui/html.py`: the part's styles from tokens.
+17. [x] Create `runtime/factory_runtime/endings/__init__.py`, `runtime/factory_runtime/endings/core/__init__.py`, `runtime/factory_runtime/endings/core/model.py` (a copy of the core), `runtime/factory_runtime/endings/testing/__init__.py` and `runtime/factory_runtime/endings/testing/conformance.py` (a copy of the suite).
+18. [x] Modify `runtime/factory_runtime/testing/contract.py` for the `SHARED_CORE` exception and its test, and `docs/designs/modules.md` to say it.
+19. [x] Modify `runtime/factory_runtime/support/core/evidence.py` so `redact` is the core's.
+20. [x] Modify `engine/engine/models.py`: `FlowStepInput.ending` beside the deprecated `problem`, `StepResult.ending`, `FlowCheck.ending`.
+21. [x] Modify `engine/engine/activities/agent.py`: every `ApplicationError` carries its ending in `details` without the quote; a session that is not ok returns its ending.
+22. [x] Modify `engine/engine/activities/repo.py`: `PrepareFailed` and `PrepareCrashed` carry `step.unprepared`.
+23. [x] Modify `engine/engine/workflows/flow.py`: `ending_of` and every place of the table "Every place that ends badly", behind `workflow.patched("ending-record")`.
+24. [x] Modify `engine/engine/activities/flows.py`: `flow_end`, `flow_close` and the handover step write endings, `requote` before `runlog.end`, `endings.legacy(problem)` for an old-shape input; `FlowRefused` carries `flow.refused`; the engine log line says the sentence.
+25. [x] Modify `engine/engine/ops.py`: the run read and `resume_preview` carry `why`; `ending_measure` in the overview's window.
+26. [x] Modify `engine/engine/api.py`: the `endings` read with `settings=` for the `endings` kind, and the `ending-measure` read; the run reads carry `why`.
+27. [x] Modify `engine/engine/desk/pages.py`, `engine/engine/desk/figures.py` and `engine/engine/desk/overview.py`: one part, the step row's pill from the same tone, no second telling, the measure as a finding line.
+28. [x] Modify `engine/engine/desk/design_page.py`: a sample for every catalogue entry under `#endings`.
+29. [x] Modify `engine/engine/support/catalog.py`, `engine/engine/support/service.py`, `engine/engine/support/steps.py` and `engine/engine/support/adapters.py`: sentences from the catalogue, the record read, the operator's ending through `OperatorSource`.
+30. [x] Record `engine/tests/histories/flow-step-failed.json` on today's code (before step 23 lands): a run whose step's activity fails.
+31. [x] Create `tests/test_endings.py`, `tests/test_endings_sources.py`, `tests/test_endings_real_failures.py` with `tests/fixtures/endings/real_failures.json`, `tests/test_one_reader.py`, `runtime/tests/test_endings_module.py` and `engine/tests/test_endings_faces.py`.
+32. [x] Modify `tests/test_runlog.py`, `tests/test_agentresult.py`, `tests/test_flow_causes.py`, `tests/test_script_outcomes.py`, `tests/test_outputs.py`, `tests/test_doctor.py`, `tests/test_flowstats.py`, `tests/test_limits.py` and `engine/tests/test_activities.py` as the Testing Approach says.
+33. [x] Run the tests named in Testing Approach and fix what they report.
 
 ## Acceptance Criteria
 
@@ -1927,3 +1927,17 @@ wait = "#endings"
 - [ ] The count of rows: the ask says 97 failed or interrupted steps and `runs.v5.db` returns 90 for 20 to 27 Dec today. Recommended: freeze whatever the build exports into the fixture and say its count in the test; the table above is by shape, not by count.
 - [ ] Product adoption of `get_run_failure`: unchanged now. Recommended, because no product consumes a failure's record yet; the module and its suite are in place for the first one.
 - [ ] Which hold waits for a person: the reader offers `answer` when `wait_of` gives a wait a person answers (the code example reads `Wait.about`). Recommended: the build takes the field `wait_of` and task 780 already use to tell "waiting for you" in every face, because one owner already decides it; the example's field name is a placeholder for it.
+- [ ] Build: files outside the Files table. Production: `engine/engine/factory.py` (exports `endings` and `endingsources` to the engine), `engine/engine/desk/server.py` (passes the reader's `Told` to the run page), `plugins/factory/sfactory/reports/fill.py` instead of `reports/model.py` (the failed step's word is set where the report's states are filled; `model.py` only holds the shape), and the part's CSS in `ui/detail.py` beside the part instead of `ui/html.py`. Tests that wrote or read the old `note` and plain-string `says` moved to records: `tests/test_flow.py`, `test_reentry`, `test_inputs`, `test_factory_commits`, `test_report_steps`, `test_catch_up`, `test_dispatch`, `test_designscope`, `test_retry_rule`, `test_backlog`, `test_sdlc`, `test_report_fill`, `test_flow_retries`, `test_targets`, `test_run_ids`, `test_ruler`, and `engine/tests/test_every_face.py`, `test_retried.py`, `test_actions.py`, `test_flow_desk.py`, `test_support.py`, `test_flow_engine.py`. Recommended: keep them; each is the same change reaching a caller the table did not list.
+- [ ] Build: an ok step no longer says which session a revision ran in, or what it asked a person and was told. Both were free text in `outputs.note` on a step that ended well; the design makes that column the record of a step that ended badly, so they now ride only in a failed step's record (`names["session"]`, `compose(asked=)`). The engine tests that asserted them on ok steps now assert the behaviour (the prompts and the session used). Recommended: accept for this task; if a person needs them on an ok step, a follow-up task shows them as the step's facts, not as an ending.
+- [ ] Build: a run that fails between steps (a flow the engine cannot read) keeps the engine's `engine.between_steps` sentence; the developer's line ("the flow cannot be read") stays in the workflow's summary and Temporal's history, as the Transport section says. Recommended: keep it so.
+- [ ] Build: a run whose worktree could not be prepared ends at the run level in `flow_close`, which now gives the carried `step.unprepared` record its words back from the run's log, as `flow_end` does for a step (`requote`). Recommended: keep it; without it the run's record had no words.
+- [ ] Build: evidence. An agent's evidence is its `.agent.raw` output beside the run's log; the refused and changed-rules records take the client's report from the line the engine logged (`LOGGED`). A command's quote is its cause line, then its bounded output (`output_words`). Recommended: keep these.
+- [ ] Build: `why(waiting=)` is given by `ops.waiting_ids` (the one owner of what waits for a person), and `THE_RUN` names records that belong to no step. Recommended: keep them.
+- [ ] Build: an over-budget STOP a person answers is recorded as `person.noted`; the support "reported" kind keeps its own title; signal sentences come only from the factory's catalogue. Recommended: keep them.
+- [ ] Build: the redaction pattern in the design's example could backtrack badly on long input; the build anchors it so it runs in linear time, with the same matches on the shared fixture. Recommended: keep the anchored pattern.
+- [ ] Build: `problem` is kept beside `ending` on `FlowStepInput`, because `failure_cause` keys on its words to tell two tries apart; `_repo_config` records `step.unprepared` with the step named by the workflow (`ending_of`). Recommended: keep them until the deprecated field goes.
+- [ ] Build: `check.sends_back_used` is never produced in a once-per-cause execution, so its contract case is written directly. "Two ways at once" is tested by a `compose` unit test plus the head-moved test, because a failed script step is not asked for its `makes` file. Recommended: keep it.
+- [ ] Build: the ApplicationError guard reads `activities/agent.py`, `repo.py` and `flows.py`, and skips `poll_events`, which ends no step. Recommended: keep the scope.
+- [ ] Build: the measure is counted over the overview's runs. The real-failure fixture holds 115 rows from 20 to 27 Dec (not 90 or 97), with the home folder written `~` and the owner names generalised. The limit-string scan excludes the tracker's HTTP rate-limit code (`sfactory/tasks/`, `atonce.py`), which is not the agent's weekly limit. A capitalised banned word ("Lost") is a label matched as written, because the design's own sentence says "taken as lost". The fallback's quote is labelled "What the engine knows". Recommended: keep all of these.
+- [ ] Build: `_answer_again` ended the step without its record when a person said continue (a `RunLogError` under the new rule); the cause line now keeps the record and the answer ends the step with it. A list of lost time ends each sentence once ("met." not "met.."), so the Desk's lede reads "(cause: Not done: 1 finding)". Recommended: keep these fixes.
+- [ ] Build: two checks fail on the base commit 89789e1 as well: `engine/tests/test_desk.py` `SafetyTest.test_two_deploys_at_once_start_one`, and engine mypy's `desk/design_page.py` `long_cell` (no-any-return). Recommended: leave them to their own task.

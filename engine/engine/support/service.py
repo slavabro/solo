@@ -69,7 +69,10 @@ def _run_says(settings: EngineSettings, run_id: str, lines: int) -> str:
         said = excerpt.excerpt(log.read_text(errors="replace").rstrip("\n"), lines, str(log))
     except OSError:
         said = "(it left no engine log)"
-    return f"run {run_id}: {runlog.why(run) or run.result or 'open'}\n{said}"
+    told = runlog.why(run)  # the one reader: its sentence and, beside it, the source's own words
+    why = (told.sentence + (f"\n{told.by}: “{told.quote}”" if told.quote else "")) if told is not None else \
+        run.result or "open"
+    return f"run {run_id}: {why}\n{said}"
 
 
 def _log_text(settings: EngineSettings, root: Path, cfg: Any, case: model.Case, attempts: list[model.Attempt]) -> str:

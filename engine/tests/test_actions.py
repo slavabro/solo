@@ -24,7 +24,8 @@ from temporalio.testing import ActivityEnvironment
 from engine import attributes
 from engine import actions, api, ops, tokens
 from engine.activities import flows as flow_acts
-from engine.factory import config as factory_config, deploy_records, install, runlog, sdlc, stores
+from engine.factory import config as factory_config, deploy_records, endings, install, runlog, sdlc, stores
+from engine.factory import flow as factory_flow
 from engine.models import EmitInput, FlowInput, FlowRef, FlowStepInput
 from engine.settings import EngineSettings
 from tests.repo_fixture import git, read_only_record
@@ -266,7 +267,11 @@ class WaitersAreTold(Base):
         assert ended is not None
         self.assertEqual((ended.result, ended.open_step, ended.steps[-1].result, ended.steps[-1].cause),
                          ("failed", None, "failed", runlog.ENGINE))
-        self.assertIn("the engine failed this run: the repo is gone", ended.says)
+        told = runlog.why(ended)  # an execution begun before the record: its words, as recorded
+        assert told is not None
+        self.assertEqual((told.kind, told.sentence, told.quote), (
+            endings.LEGACY, "The run failed; this was recorded in the old format, as it was written.",
+            "the repo is gone"))
         self.assertEqual(wrote.call_count, 1)
 
     def test_a_run_a_person_stops_ends_its_open_step_and_is_told_ended(self):
@@ -417,8 +422,10 @@ class StartTest(Base):
         self.assertIn("the spend switch is off", got.reason)
         asyncio.run(env.run(start, asked))  # tried again: still recorded once
         [run] = runlog.runs(PROJECT, "watch")
-        self.assertEqual((run.result, run.trigger, run.subject, run.says),
-                         ("skipped", "event", "production", got.reason))
+        told = runlog.why(run)
+        assert told is not None
+        self.assertEqual((run.result, run.trigger, run.subject, told.kind, told.quote),
+                         ("skipped", "event", "production", "flow.refused", got.reason))
 
     def test_an_open_run_is_stopped_where_it_is(self):
         settings = self.settings()
@@ -589,7 +596,7 @@ class ASaveIsAFlowRun(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(ended.state, "failed")
             [failed] = [r for r in runlog.runs(PROJECT, "settings-change") if r.id != run.id]
             self.assertEqual(failed.result, "failed")
-            self.assertIn("no kind of settings 'secrets'", ended.summary or runlog.why(failed))
+            self.assertIn("no kind of settings 'secrets'", ended.summary or runlog.why(failed).text())
 
 
 class TheFacesOwnSavesOpenTheKindsPR(Base):
@@ -672,7 +679,8 @@ class TheFacesOwnSavesOpenTheKindsPR(Base):
         self.assertIn("CI: ", opened)
         failed = runlog.start(PROJECT, str(self.repo), "settings-change", executor="engine", workflow="flow/w 2",
                               parallel=True)
-        runlog.finish(failed.id, "failed", says="the form no longer matches")
+        runlog.finish(failed.id, "failed", says=factory_flow.unrecorded("The run", runlog.CHANGE,
+                                                                         "the form no longer matches", 20))
         self.assertIn("opened no PR", pages.change_started(workflow="flow/w 2"))
 
     def test_a_project_settings_save_opens_its_pr_reads_back_and_its_desk_form_shows_every_setting(self):

@@ -61,6 +61,7 @@ CASES = {
     "review": ("", {"lenses_at_once": "2"}, {"lenses_at_once": "many"}),
     "settings": ("", {"dispatch.max_parallel": "3", "merge.docs_only": "docs/**\n*.md", "agent.sandbox.local_binding": "yes"},
                  {"dispatch.max_parallel": "many"}),
+    "endings": ("check.failed", {"says": "At {step}, “{check}” did not hold."}, {"says": "At {step}, {nowhere} said no."}),
 }
 # a stand-in `gh`: `pr list` shows the PR it opened (none at first); `pr create` fails once when told to
 FAKE_GH = """

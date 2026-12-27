@@ -17,7 +17,7 @@ sys.path.insert(0, str(ROOT / "plugins" / "factory"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from sfactory import agentsession, brief, config, flow, runlog, sdlc  # noqa: E402
-from test_flow import FEATURE, SHOP, Base, make_project  # noqa: E402
+from test_flow import FEATURE, SHOP, Base, ending_for, make_project  # noqa: E402
 
 # verify prints what build left in why.txt and fails: each build says how the next check fails
 LOOP = json.loads(json.dumps(FEATURE))
@@ -90,7 +90,7 @@ class Rule(Base):
         flow.end(self.p, self.run_.id, "build", "ok")
         row = runlog.begin(self.run_.id, "verify")
         runlog.hook(self.run_.id, row.seq, runlog.WAITED, "a person's answer to its question", "person", 0, 1.0)
-        runlog.end(self.run_.id, "failed", cause=runlog.CHANGE)
+        runlog.end(self.run_.id, "failed", cause=runlog.CHANGE, ending=ending_for("failed"))
         self.assertTrue(flow.begin(self.p, self.run_.id, "build")["ok"])
 
     def test_the_same_cause_twice_asks_a_person_naming_both_tries_and_why(self):

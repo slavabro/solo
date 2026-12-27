@@ -23,6 +23,10 @@ branch and applies the fields to that, never to a copy a face read earlier.
                    lens a review chose)
     settings       any one-value setting of .factory.toml, by `<section>.<key>` (`writable`): the project's settings
                    form (a list one item per line; empty: back to its default)
+    endings        the project's own sentences for how a step or run ended, `<sdlc dir>/endings.toml`, by the kind's id
+                   (`name`): a factory kind reworded (`says`, `says_without`, `sample`, `sample_said`), or a kind of
+                   its own added with the fields a catalogue entry has (endingsources.ENTRY_FIELDS); an empty field
+                   takes that key out. Checked by the catalogue's own loader before it is saved
 """
 
 from __future__ import annotations
@@ -36,7 +40,7 @@ from pathlib import Path
 
 from . import config as config_mod
 from . import flow as flow_mod
-from . import identity, practices, supportsettings, templates, tomledit
+from . import endings, endingsources, identity, practices, supportsettings, templates, tomledit
 from . import sdlc as sdlc_mod
 from .ci import control as ci_control
 from .ci import write as ci_write
@@ -400,6 +404,81 @@ def _practice(cfg: Config, name: str, fields: dict[str, str]) -> Change:
     return change
 
 
+ENDING_LISTS = ("classes", "names", "optional", "times")  # an endings field written space-separated
+
+
+def endings_text(before: str, kind: str, fields: dict[str, str]) -> str:
+    """The project's endings.toml with one kind's entry changed or added from a face's fields: lists space-separated,
+    `quotes` yes or no, `sample` as `name=value; name=value`; an empty field takes its key out."""
+    try:
+        data = tomllib.loads(before) if before.strip() else {}
+    except tomllib.TOMLDecodeError as e:
+        raise KindError(f"the project's endings.toml does not parse: {e}") from None
+    entries = list(data.get("kind", []))
+    entry = next((k for k in entries if k.get("id") == kind), None)
+    if entry is None:
+        entry = {"id": kind}
+        entries.append(entry)
+    for key, raw in fields.items():
+        value = raw.strip()
+        if not value:
+            entry.pop(key, None)
+        elif key in ENDING_LISTS:
+            entry[key] = value.split()
+        elif key == "quotes":
+            if value not in ("yes", "no"):
+                raise KindError("quotes is yes or no")
+            entry[key] = value == "yes"
+        elif key == "sample":
+            pairs = [p.partition("=") for p in value.split(";") if p.strip()]
+            if any(not eq for _, eq, _ in pairs):
+                raise KindError("sample is `name=value; name=value`")
+            entry[key] = {k.strip(): v.strip() for k, _, v in pairs}
+        else:
+            entry[key] = value
+    data["kind"] = entries
+    head = ("# The project's own sentences for how a step or run ended, beside the factory's (sfactory/endings.toml):\n"
+            "# its own kinds, and its words for a factory kind. Changed from the Desk, the API or the CLI (the\n"
+            "# `endings` settings kind).\n")
+    return head + "\n".join(tomledit.table_text((k,), v) for k, v in data.items() if k != "kind") + (
+        "\n" if len(data) > 1 else "") + tomledit.table_text(("kind",), entries)
+
+
+def _endings(cfg: Config, name: str, fields: dict[str, str]) -> Change:
+    """One kind of the project's endings catalogue, reworded or added; the whole file checked by the loader every
+    reader uses (endingsources.check) before a run makes a tree, and again on the tree it changes."""
+    if not name:
+        raise KindError("an endings change names the kind it changes or adds (its id, as `agent.exited`)")
+    if bad := set(fields) - set(endingsources.ENTRY_FIELDS):
+        raise KindError(f"an endings change takes {', '.join(endingsources.ENTRY_FIELDS)} (given {', '.join(sorted(bad))})")
+    rel = f"{cfg.sdlc.dir}/{endingsources.PROJECT_FILE}"
+    here = cfg.root / rel
+
+    def checked(before: str) -> tuple[str, endings.Catalogue]:
+        text = endings_text(before, name, fields)
+        try:
+            return text, endingsources.check(text)
+        except endings.CatalogueError as e:
+            raise KindError(f"{rel}: {e}") from None
+
+    checked(here.read_text() if here.is_file() else "")  # refused here, before a run makes a tree
+
+    def change(tree: Path) -> tuple[list[str], str, str]:
+        target = tree / rel
+        before = target.read_text() if target.is_file() else ""
+        text, cat = checked(before)
+        if text == before:
+            raise KindError(f"nothing to change: {rel} already says that")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text)
+        entry = cat.entries[name]
+        sample = endingsources.sample(cat, entry)
+        return [rel], f"endings: {name}", (
+            f"Sets how `{name}` is told, in `{rel}`. Its sentence, on its sample:\n\n> {cat.told(sample).text()}\n\n"
+            "Runs read the default branch, so it applies once this merges.")
+    return change
+
+
 def _settings(cfg: Config, name: str, fields: dict[str, str]) -> Change:
     _no_name("settings", name)
     apply(cfg, "", fields)  # a field it can't take is refused here, before a run makes a tree
@@ -436,6 +515,7 @@ KINDS: dict[str, Kind] = {k.key: k for k in (
     Kind("review", "factory/review-settings", _review),
     Kind("settings", "factory/settings", _settings),
     Kind("practice", "factory/practice", _practice),
+    Kind("endings", "factory/endings-settings", _endings),
 )}
 
 REFUSALS = (KindError, practices.PracticeError, flow_mod.FlowError, tasks_settings.SettingsError, CiSettingsError, DeploySettingsError,

@@ -4,11 +4,12 @@ look step has something to open with no engine (desk/preview.py). No figure here
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
+from pathlib import Path
 from typing import Any
 
 from engine import ops
 from engine.desk import figures, inbox_pages, pages
-from engine.factory import flowgraph, flowstats, goals, ui, ui_detail as detail, ui_fmt, ui_form as form, ui_frame, ui_list as listview
+from engine.factory import endingsources, flowgraph, flowstats, goals, ui, ui_detail as detail, ui_fmt, ui_form as form, ui_frame, ui_list as listview
 
 PLAN: list[dict[str, Any]] = [
     {"id": "build", "kind": "agent", "face": "agent", "name": "Build", "calls": (), "group": ""},
@@ -82,9 +83,12 @@ def head(title: str, **more: Any) -> str:
 PARTS: dict[str, Callable[[], str]] = {}  # `/design?part=NAME`: one part alone, so a look can take it whole (filled below)
 
 
-def body(args: Mapping[str, str]) -> str:
+def body(args: Mapping[str, str], root: Path | None = None, form_token: str = "") -> str:
     """The whole page, or the one part `?part=` names: a look keeps at most `look.port.MAX_HEIGHT` of a page, and this
-    page is taller."""
+    page is taller. `root`: the checkout of the project `?project=` names, whose own sentences the endings part shows
+    beside the factory's, and changes (`form_token`: the Desk may change them)."""
+    if args.get("part") == "endings":
+        return endings(root, args.get("project", ""), form_token)
     if args.get("part") in PARTS:
         return PARTS[args["part"]]()
     state = listview.State.read(spec(), args)
@@ -115,7 +119,47 @@ def body(args: Mapping[str, str]) -> str:
     return str(ui.lede(f"{ui.mark('failed', '1 sample run failed')} and 1 waits for you.") + listed + ui.section("Pills", f"<p>{states}</p>{counts}")
             + ui.section("Buttons", controls) + ui.section("A detail page", detail)
             + ui.section("A long cell", long_cell())
-            + ui.card("The part you act from", "<p>One box on a page.</p>") + kept() + forms() + details() + timing() + answering())
+            + ui.card("The part you act from", "<p>One box on a page.</p>") + kept() + forms() + details() + timing() + answering()
+            + endings(root, args.get("project", ""), form_token))
+
+
+def endings(root: Path | None = None, project: str = "", form_token: str = "") -> str:
+    """How a step or a run ended (ui.detail.ending): every kind of the catalogue told on its sample, the factory's and
+    the project's own (`root`), so every sentence the system can say is read and corrected on one page. With a project
+    and a form, each kind can be reworded there and a kind added: the `endings-set` action, one PR."""
+    cat = endingsources.catalogue(root or Path(""))
+    parts = []
+    for entry in cat.entries.values():
+        told = cat.told(endingsources.sample(cat, entry))
+        change = _reword(project, entry, form_token) if project and form_token else ""
+        parts.append(f'<div id="ending-{ui.e(entry.id)}"><p class="note"><code>{ui.e(entry.id)}</code></p>'
+                     f"{detail.ending(told)}{change}</div>")
+    add = _reword(project, None, form_token) if project and form_token else ""
+    whose = f"the factory's and {ui.e(project)}'s own" if project else "the factory's"
+    return (f'<section class="part" id="endings"><h2>How a step or a run ended</h2>'
+            f'<p>Every sentence a run can end with, {whose}, told on its sample.</p>{"".join(parts)}{add}</section>')
+
+
+def _reword(project: str, entry: Any, token: str) -> str:
+    """A form that rewords one kind for the project (its sentence and sample), or, with no entry, adds a kind."""
+    names = endingsources.endings.REWORDABLE if entry is not None else ("id", *endingsources.ENTRY_FIELDS)
+    fid = f"ending-form-{entry.id if entry is not None else 'new'}"
+    values = {"says": entry.says, "says_without": entry.says_without, "sample_said": entry.sample_said,
+              "sample": "; ".join(f"{k}={v}" for k, v in entry.sample.items())} if entry is not None else {}
+    fields = [form.field(n.replace("_", " "), f'<input type="text" id="{fid}-{n}" name="{"kind" if n == "id" else n}" '
+                                              f'value="{ui.e(values.get(n, ""))}">', for_id=f"{fid}-{n}")
+              for n in names]
+    hidden = (f'<input type="hidden" name="project" value="{ui.e(project)}">'
+              + (f'<input type="hidden" name="kind" value="{ui.e(entry.id)}">' if entry is not None else "")
+              + f'<input type="hidden" name="form" value="{ui.e(token)}">')
+    submit = form.sticky_actions('<button type="submit">Review changes…</button>')
+    title = f"Reword it for {project}" if entry is not None else f"Add a kind for {project}"
+    html: str = ui.details(title, f'<form method="post" action="/act/endings-set" data-dirty>{hidden}'
+                                  f'{form.form_grid(fields)}{submit}</form>')
+    return html
+
+
+PARTS["endings"] = endings
 
 
 def long_cell() -> str:

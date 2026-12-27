@@ -5,7 +5,7 @@ is how each kind is read (`READS`). A new one is an entry there (and its reading
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
 from factory_runtime.support.bindings.command.operator import HOLE, holes
@@ -13,7 +13,7 @@ from factory_runtime.support.core.operations import ALWAYS, TRIAGE, Operation
 from factory_runtime.support.core.policy import AUTO, Policy
 from factory_runtime.support.core.signals import Kind, events
 
-from engine.factory import flow as flow_mod, supportsettings
+from engine.factory import endingsources, flow as flow_mod, supportsettings
 
 # run causes that say the world failed, not the change: its class (sfactory/causes.py), or the machine slept
 WORLD_RUN = frozenset({"world", "interrupted"})
@@ -23,36 +23,46 @@ def _need(data: Mapping[str, str], *names: str) -> str:
     return "/".join(data[n] for n in names) if all(data.get(n) for n in names) else ""
 
 
-def _run_says(event: str, d: Mapping[str, str]) -> str:
-    flow = d.get("flow", "").replace("-", " ").capitalize()
+# Each kind's sentence is the catalogue's entry keyed by the signal's event (sfactory/endings.toml, `source =
+# "signal"`); here are only the names each fills from the signal's data
+def _run_names(d: Mapping[str, str]) -> dict[str, str]:
     subject = d.get("subject", "")
-    on = f" on {'#' if subject.isdigit() else ''}{subject}" if subject else ""
-    if event == "schedule.paused":
-        return f"{flow} is paused after repeated failures{on}"
-    return f"{flow} {RUN_SAYS.get(event, 'failed')}{on}"
+    return {"flow": d.get("flow", "").replace("-", " ").capitalize(),
+            "on": f" on {'#' if subject.isdigit() else ''}{subject}" if subject else ""}
 
 
-RUN_SAYS = {"run.stuck": "is stuck", "run.again": "failed the same way again"}
+NAMES: dict[str, Callable[[Mapping[str, str]], dict[str, str]]] = {
+    "run": _run_names,
+    "ci": lambda d: {"workflow": d.get("workflow", ""), "branch": d.get("branch", "")},
+    "pr": lambda d: {"pr": d.get("pr", "")},
+    "production": lambda d: {k: d.get(k, "") for k in ("instance", "environment", "health")},
+    "rollout": lambda d: {k: d.get(k, "") for k in ("instance", "environment")},
+}
 
 
-def _pr_says(event: str, d: Mapping[str, str]) -> str:
-    what = "conflicts with the default branch" if event == "pr.conflicted" else "is behind the default branch"
-    return f"Pull request #{d.get('pr')} {what}"
+def _told(kind: str) -> Callable[[str, Mapping[str, str]], str]:
+    """A kind's sentence port (`Kind.says`): the catalogue's, for the event, with the names its data fills."""
+    def says(event: str, d: Mapping[str, str]) -> str:
+        said: str = endingsources.signal(event, **NAMES[kind](d))
+        return said
+    return says
+
+
+def _reported(event: str, d: Mapping[str, str]) -> str:
+    """A report a person or a product filed: its own title is the sentence, no catalogue's."""
+    return d.get("title", d.get("key", ""))
 
 
 # how each of the factory's kinds is read: the cause its data names ("" none), its sentence, and whether the world failed
 READS: dict[str, dict[str, Any]] = {
-    "run": {"key": lambda d: f"{d['flow']}:{d.get('subject', '')}" if d.get("flow") else "", "says": _run_says,
+    "run": {"key": lambda d: f"{d['flow']}:{d.get('subject', '')}" if d.get("flow") else "", "says": _told("run"),
             "world": lambda event, d: d.get("cause", "") in WORLD_RUN or d.get("held") == "spend"},
     "ci": {"key": lambda d: f"{d['workflow']}:{d.get('branch', '')}" if d.get("workflow") else "",
-           "says": lambda event, d: f"CI workflow {d.get('workflow')} failed on {d.get('branch')}",
-           "world": lambda event, d: d.get("cause", "") == "world"},
-    "pr": {"key": lambda d: d.get("pr", ""), "says": _pr_says},
-    "production": {"key": lambda d: _need(d, "environment", "instance"),
-                   "says": lambda event, d: f"{d.get('instance')} in {d.get('environment')} is {d.get('health')}"},
-    "rollout": {"key": lambda d: _need(d, "environment", "instance"),
-                "says": lambda event, d: f"A rollout failed on {d.get('instance')} in {d.get('environment')}"},
-    "reported": {"key": lambda d: d.get("key", ""), "says": lambda event, d: d.get("title", d.get("key", ""))},
+           "says": _told("ci"), "world": lambda event, d: d.get("cause", "") == "world"},
+    "pr": {"key": lambda d: d.get("pr", ""), "says": _told("pr")},
+    "production": {"key": lambda d: _need(d, "environment", "instance"), "says": _told("production")},
+    "rollout": {"key": lambda d: _need(d, "environment", "instance"), "says": _told("rollout")},
+    "reported": {"key": lambda d: d.get("key", ""), "says": _reported},
 }
 
 KINDS: tuple[Kind, ...] = tuple(

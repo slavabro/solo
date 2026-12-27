@@ -769,7 +769,7 @@ class Desk:
         if path == "/desk.css":
             return Response(200, assets.STYLE, "text/css; charset=utf-8")
         if path == "/design":
-            return Response(200, pages.design_page(settings, args))
+            return Response(200, pages.design_page(settings, args, form))
         if path == "/":
             notice = pages.spend_notice(settings) if done == "spend" else ""
             return Response(200, overview.page(settings, self.overview_reads(settings), form, notice))
@@ -914,7 +914,8 @@ class Desk:
             return Response(200, pages.run_page(settings, view, run, ops.run_actions(run["id"], woke.value or []),
                                                 ops.run_plan(settings, runlog.get(run["id"])),
                                                 ops.run_slept(settings, run["id"]),
-                                                self._heard(settings, runlog.get(run["id"]))))
+                                                self._heard(settings, runlog.get(run["id"])),
+                                                ops.run_told(run_id, run_id in ops.waiting_ids(settings))))
         if path == "/flow":
             try:
                 view = self.flow(settings, args.get("project", ""), args.get("process", ""), ui_list.window(args.get("days")))
@@ -1239,6 +1240,16 @@ class Desk:
                 return Response(409, pages.error_page(settings, "Practice", str(e), back))
             return Response(200, pages.confirm_preview(settings, api.ACTIONS[action].says, action, shown, fields,
                                                        form, back))
+        if action == "endings-set":
+            fields = {k: v for k, v in args.items() if k not in ("action", "form", "confirmed")}
+            back = "/design?" + urlencode({"project": fields.get("project", "")}) + "#endings"
+            try:
+                shown = api.perform(api.ACTIONS[action], api.Ctx(settings, "desk",
+                                    lambda op: self.on_engine(settings, op), None, self.readings), fields, preview=True)
+            except api.Refused as e:
+                return Response(409, pages.error_page(settings, "How it ended", str(e), back))
+            return Response(200, pages.confirm_preview(settings, api.ACTIONS[action].says, action, shown, fields,
+                                                       form, back))
         if action == "user-set":
             fields = {k: v for k, v in args.items() if k not in ("action", "form", "confirmed")}
             back = "/fleet#yours" if fields.get("page") == "fleet" else "/costs#yours"
@@ -1433,6 +1444,9 @@ class Desk:
             return "/projects?" + urlencode({"done": "remove-repo", "entry": result.entry, "about": result.project})
         if action == "settings-set":
             return settings_pages.settings_url(project, {"done": "settings-set", "workflow": result["workflow"]})
+        if action == "endings-set":
+            return "/design?" + urlencode({"project": project, "done": action, "workflow": result["workflow"]}) + \
+                "#endings"
         if action == "practice-set":
             return review_pages.review_url(project, {"done": "practice-set", "workflow": result["workflow"]}) + \
                 "#practices"

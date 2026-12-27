@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factor
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from sfactory import brief, config, designscope, flow, runlog, sdlc  # noqa: E402
-from test_flow import git, make_project  # noqa: E402
+from test_flow import ending_for, git, make_project  # noqa: E402
 
 DESIGN = "docs/designs/{key}-x/design.md"
 
@@ -89,7 +89,7 @@ class Repo(unittest.TestCase):
         row = runlog.begin(run.id, step)
         runlog.output_begin(run.id, row.seq, step, row.attempt, "")
         runlog.output_end(run.id, row.seq, head=head)
-        runlog.end(run.id, result)
+        runlog.end(run.id, result, ending=ending_for(result))
 
     def test_the_rules_among_the_files_are_the_protected_paths(self):
         files = ["app.py", ".factory.toml", ".factory/tasks.toml", ".claude/skills/x/SKILL.md", ".factoryish"]

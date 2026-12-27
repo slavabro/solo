@@ -17,7 +17,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, NamedTuple
 
-from . import causes, runlog
+from . import causes, endings, runlog
 
 KINDS = ("agent", "script", "human", "flow")  # sdlc.KINDS, the step kinds of flow.plan (the contract test checks they agree)
 SENT_BACK = "changes"  # a person's answer that sends the work back
@@ -32,7 +32,8 @@ class Span(NamedTuple):
 
 @dataclass(frozen=True)
 class Why:
-    """One step attempt that ended badly or sent the work back, and the words kept with it ("" when none were)."""
+    """One step attempt that ended badly or sent the work back, told by the one reader (runlog.why): its sentence and
+    the source's first line of words ("" when nothing was kept)."""
     project: str  # the run's project: a figure summed over projects still links each reason to its own run
     run: str
     seq: int
@@ -149,9 +150,10 @@ class FlowTimes:
 
 
 def measure(runs: Iterable[runlog.Run], kinds: Mapping[str, str],
-            reasons: Mapping[tuple[str, int], str], waits: Mapping[tuple[str, int], float] | None = None) -> FlowTimes:
+            reasons: Mapping[tuple[str, int], endings.Ending],
+            waits: Mapping[tuple[str, int], float] | None = None) -> FlowTimes:
     """The figures of `runs` of one flow. `kinds`: the flow's steps by id → agent, script or human (a step the flow
-    no longer has is left out of the steps, its time stays in the run's); `reasons`: `runlog.reasons`; `waits`:
+    no longer has is left out of the steps, its time stays in the run's); `reasons`: `runlog.endings_of`; `waits`:
     `runlog.waits`, a person's waits inside agent steps, which are not the step's time."""
     waits = waits or {}
     started = ended = finished = 0
@@ -189,7 +191,7 @@ def measure(runs: Iterable[runlog.Run], kinds: Mapping[str, str],
             if s.result == "failed":
                 a["failed"] += 1
             if s.result in WHY_RESULTS and not (s.auto or kinds[s.step] == "human" and not s.person):
-                a["whys"].append(Why(run.project, run.id, s.seq, s.result or "", s.cause, reasons.get((run.id, s.seq), ""),
+                a["whys"].append(Why(run.project, run.id, s.seq, s.result or "", s.cause, told_words(run, s, reasons),
                                      s.ended))
         for step, n in seen.items():
             acc[step]["runs"] += 1
@@ -398,6 +400,15 @@ def _step_rule(t: StepTimes, kind: str) -> dict[str, Any]:
             "waited": sum(s.seconds for s in t.waits)}
 
 
+def told_words(run: runlog.Run, s: runlog.StepRow, reasons: Mapping[tuple[str, int], endings.Ending]) -> str:
+    """A step attempt's ending as one line of a figure's backing: the reader's sentence, then the first line of the
+    source's own words; "" when nothing was kept."""
+    told = runlog.why(run, s.seq, known=reasons) if (run.id, s.seq) in reasons else None
+    if told is None:
+        return ""
+    return told.sentence + (f" {told.by}: “{told.quote_head}”" if told.quote_head else "")
+
+
 def failure_class(run: runlog.Run) -> str:
     """The class of a failed run (causes.py: world, budget, contract, change): the one its last failed step recorded
     where it failed; `world` when no step failed (the engine failed the run outside any step: a step owns every failure
@@ -455,7 +466,7 @@ def _kept(out: Mapping[str, Any] | None) -> set[tuple[str, str]]:
 def lost(run: runlog.Run, kinds: Mapping[str, str], until: dt.datetime, before: Iterable[str] = (),
          outputs: Mapping[tuple[str, int], Mapping[str, Any]] | None = None,
          keys: Mapping[tuple[str, str, int], str] | None = None,
-         reasons: Mapping[tuple[str, int], str] | None = None,
+         reasons: Mapping[tuple[str, int], endings.Ending] | None = None,
          waits: Mapping[tuple[str, int], float] | None = None) -> tuple[Lost, ...]:
     """The machine time of `run` that brought no value, one `Lost` per attempt, each in the first class of `LOST` that
     holds, so the classes add up; the rest of the machine time is the value's. Decided from the record alone:
@@ -469,16 +480,19 @@ def lost(run: runlog.Run, kinds: Mapping[str, str], until: dt.datetime, before: 
     - repeated: a step the task ran before (in this run, or in `before`: the steps its earlier runs ran), as
       `Elapsed.repeated` counts it; `about` names the sender of the round it ran in.
     `kinds`: the plan's steps → kind; `until`: where an open attempt is counted to; `outputs`: runlog.outputs_of;
-    `keys`: (run, step, attempt) → its failure's cause key (flow.cause_keys); `reasons`: runlog.reasons;
+    `keys`: (run, step, attempt) → its failure's cause key (flow.cause_keys); `reasons`: runlog.endings_of;
     `waits`: a person's waits inside agent steps (flow.person_waits), which are not the machine's."""
     outputs, keys, reasons, waits = outputs or {}, keys or {}, reasons or {}, waits or {}
     end = run.ended or until.isoformat(timespec="microseconds")
     rows = list(run.steps)
 
     def words(s: runlog.StepRow) -> str:
-        """The sender's words for why it sent the work round: its summary (a check's verdict), else its note (a
-        failure's problem, a person's answer); their first sentence, as a finding names a cause."""
-        said = str((outputs.get((run.id, s.seq)) or {}).get("summary") or "") or reasons.get((run.id, s.seq), "")
+        """The sender's words for why it sent the work round: its summary (a check's verdict), else its ending's own
+        words (a failure's first line, a person's answer), else its sentence; their first sentence, as a finding names
+        a cause."""
+        told = runlog.why(run, s.seq, known=reasons) if (run.id, s.seq) in reasons else None
+        said = str((outputs.get((run.id, s.seq)) or {}).get("summary") or "") or (
+            told.quote_head or told.sentence if told is not None else "")
         line = next((x.strip() for x in said.splitlines() if x.strip()), "")
         return re.split(r"(?<=[.!?])\s", line, maxsplit=1)[0]
 
@@ -517,7 +531,8 @@ def lost(run: runlog.Run, kinds: Mapping[str, str], until: dt.datetime, before: 
         by = sender.get(i)
         if s.result in LOST_ENDS or s.ended is None and run.ended:
             known = causes.class_of(s.cause) or (STOPPED if s.result == STOPPED else UNCLASSIFIED)
-            found = Lost(run.id, s.seq, s.step, FAILED, machine, known)
+            told = runlog.why(run, s.seq, known=reasons) if (run.id, s.seq) in reasons else None
+            found = Lost(run.id, s.seq, s.step, FAILED, machine, known, told.sentence if told is not None else "")
         elif i in wrong and by is not None:
             found = Lost(run.id, s.seq, s.step, ROUTE, machine, by.step, words(by))
         elif s.result == "ok" and (s.cause == IDLE or kind == "agent" and _left_as_found(here)
@@ -552,17 +567,20 @@ def parts(items: Iterable[Lost], by_cause: bool = True) -> tuple[Part, ...]:
     acc: dict[tuple[str, str, str, str], list[float]] = {}
     for x in items:
         round_ = x.kind in (ROUTE, REPEATED) and bool(x.about)
-        key = (x.kind, "" if round_ else x.step, x.about, x.cause if round_ and by_cause else "")
+        told = x.kind == FAILED and by_cause  # one run's failed attempt is told by its ending's sentence
+        key = (x.kind, "" if round_ else x.step, x.about, x.cause if (round_ or told) and by_cause else "")
         acc.setdefault(key, []).append(x.seconds)
     found = [Part(k, step, about, cause, sum(v), len(v)) for (k, step, about, cause), v in acc.items()]
     return tuple(sorted(found, key=lambda p: (-p.seconds, LOST.index(p.kind), p.step, p.about, p.cause)))
 
 
 def part_words(part: Part) -> str:
-    """Where a part's time went, in words a finding lists after its time ("to a round sent back by bar (cause: …)")."""
-    cause = f" (cause: {part.cause})" if part.cause else ""
+    """Where a part's time went, in words a finding lists after its time ("to a round sent back by bar (cause: …)"). A
+    failed attempt is told by its ending's sentence (runlog.why), never by its class's own word."""
+    said = part.cause.rstrip(".")  # a sentence ends itself; here it is one item of a list
+    cause = f" (cause: {said})" if said else ""
     if part.kind == FAILED:
-        return f"failed at {part.step} ({part.about})"
+        return f"at {part.step}: {said}" if said else f"ended badly at {part.step}"
     if part.kind == NOOP:
         return f"no-op at {part.step}"
     if part.kind == ROUTE:

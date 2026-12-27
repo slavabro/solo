@@ -141,13 +141,29 @@ class AgentResult:
     trail: tuple[str, ...] = ()  # the shell commands it ran, in order: what it was doing when it stopped
     session: str = ""  # the session's ID, as the client reports it ("" when its output names none)
     answer: Answer | None = None  # the step's result; None: it returned none (the contract)
+    last_words: str = ""  # what the agent said last, as the client reports it: the final result's text, else its last text
+    stated: str = ""  # the client's own stated reason for an error (claude's `api_error`), "" when it states none
+
+
+def _stated(value: object) -> str:
+    """A client's own stated reason, as it gives it: a word, or an object whose `message` says it."""
+    if isinstance(value, dict):
+        value = value.get("message") or value.get("type") or ""
+    return str(value or "").strip()
+
+
+def _last_line(text: str) -> str:
+    return next((line.strip() for line in reversed(text.splitlines()) if line.strip()), "")
 
 
 def _text(raw: str) -> AgentResult:
     """Plain output. Its last line, when it is SCHEMA's JSON, is the step's result, and the words are what came before."""
     lines = raw.rstrip().splitlines()
     found = _answer_in(lines[-1].strip()) if lines else None
-    return AgentResult(message="\n".join(lines[:-1]), answer=found) if found else AgentResult(message=raw)
+    if found:
+        message = "\n".join(lines[:-1])
+        return AgentResult(message=message, answer=found, last_words=_last_line(message))
+    return AgentResult(message=raw, last_words=_last_line(raw))
 
 
 def _claude_json(raw: str) -> AgentResult:
@@ -169,9 +185,11 @@ def _claude_json(raw: str) -> AgentResult:
                 what = given.get("command", "") if isinstance(given, dict) else ""
                 denials.append(Denial(str(d.get("tool_name", "")), what if isinstance(what, str) else ""))
         found = answer_of(data.get("structured_output"))
-        return AgentResult(message="" if found else str(data.get("result") or ""), denials=tuple(denials),
-                           failed=bool(data.get("is_error")), session=str(data.get("session_id") or ""), answer=found)
-    return AgentResult(message=raw)  # no JSON object: an agent that was killed, or a client that printed text
+        said = "" if found else str(data.get("result") or "")
+        return AgentResult(message=said, denials=tuple(denials), failed=bool(data.get("is_error")),
+                           session=str(data.get("session_id") or ""), answer=found, last_words=said.strip(),
+                           stated=_stated(data.get("api_error") or data.get("api_error_type")))
+    return AgentResult(message=raw, last_words=_last_line(raw))  # no JSON object: a killed agent, or a client's text
 
 
 # What a box refusal looks like in a client's own text. A heuristic over free text, not a fact about an OS, so it is
@@ -240,7 +258,7 @@ def _claude_stream(raw: str) -> AgentResult:
             final = event
     if final is None:
         return AgentResult(message=last_text or ("" if trail or boxed else raw), boxed=tuple(boxed), trail=tuple(trail),
-                           session=session)
+                           session=session, last_words=last_text.strip())
     denials = []
     for d in final.get("permission_denials") or []:
         if isinstance(d, dict):
@@ -248,9 +266,10 @@ def _claude_stream(raw: str) -> AgentResult:
             what = given.get("command", "") if isinstance(given, dict) else ""
             denials.append(Denial(str(d.get("tool_name", "")), what if isinstance(what, str) else ""))
     found = answer_of(final.get("structured_output"))
-    return AgentResult(message=last_text if found else str(final.get("result") or last_text), denials=tuple(denials),
-                       failed=bool(final.get("is_error")), boxed=tuple(boxed), trail=tuple(trail), session=session,
-                       answer=found)
+    said = last_text if found else str(final.get("result") or last_text)
+    return AgentResult(message=said, denials=tuple(denials), failed=bool(final.get("is_error")), boxed=tuple(boxed),
+                       trail=tuple(trail), session=session, answer=found, last_words=said.strip(),
+                       stated=_stated(final.get("api_error") or final.get("api_error_type")))
 
 
 # The tools of a format's record that read and never write: a call of any other may have changed the work. Keyed by
@@ -422,7 +441,7 @@ def _codex_json(raw: str) -> AgentResult:
     """`codex exec --json`: one JSON event per line. `thread.started` names the session (`thread_id`); the last
     `agent_message` item is the message; `turn.failed` is the client's own failure. With `--output-schema` the last
     message is the step's result, and the one before it the agent's words."""
-    session, failed = "", False
+    session, failed, stated = "", False, ""
     said: list[str] = []
     for line in raw.splitlines():
         line = line.strip()
@@ -438,12 +457,13 @@ def _codex_json(raw: str) -> AgentResult:
         if event.get("type") == "thread.started":
             session = str(event.get("thread_id") or "")
         elif event.get("type") == "turn.failed":
-            failed = True
+            failed, stated = True, _stated(event.get("error"))
         elif event.get("type") == "item.completed" and isinstance(item, dict) and item.get("type") == "agent_message":
             said.append(str(item.get("text") or ""))
     found = _answer_in(said[-1]) if said else None
     message = (said[-2] if len(said) > 1 else "") if found else (said[-1] if said else "")
-    return AgentResult(message=message or ("" if session else raw), failed=failed, session=session, answer=found)
+    return AgentResult(message=message or ("" if session else raw), failed=failed, session=session, answer=found,
+                       last_words=message.strip(), stated=stated)
 
 
 FORMATS: dict[str, Callable[[str], AgentResult]] = {"text": _text, "claude-json": _claude_json,
@@ -455,7 +475,7 @@ def read(fmt: str, raw: str) -> AgentResult:
     try:
         return FORMATS.get(fmt, _text)(raw)
     except Exception:  # noqa: BLE001 — the contract: never raises
-        return AgentResult(message=raw)
+        return AgentResult(message=raw, last_words=_last_line(raw))
 
 
 def blocked(denials: tuple[Denial, ...], allowed: tuple[str, ...] | list[str] = (),

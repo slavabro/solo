@@ -33,6 +33,35 @@ class EveryFormatTest(unittest.TestCase):
             self.assertEqual(agentresult.read(name, "killed half way").message, "killed half way")
         self.assertEqual(agentresult.read("no-such-format", "plain").message, "plain")
 
+    def test_every_client_says_its_last_words_and_never_raises_on_them(self):
+        """What an agent said last, per client, as its ending quotes it (endingsources.AgentSource)."""
+        limit = "You've hit your weekly limit · resets Dec 29 at 11am (Asia/Jerusalem)"
+        said = {
+            "claude-stream": "\n".join((event("assistant", {"type": "text", "text": "Starting."}),
+                                        json.dumps({"type": "result", "subtype": "success", "is_error": True,
+                                                    "result": limit}))),
+            "claude-json": json.dumps({"type": "result", "is_error": True, "result": limit,
+                                       "api_error": {"message": "rate_limit_error"}}),
+            "codex-json": "\n".join(json.dumps(e) for e in (
+                {"type": "thread.started", "thread_id": "t-1"},
+                {"type": "item.completed", "item": {"type": "agent_message", "text": limit}},
+                {"type": "turn.failed", "error": {"message": "usage exhausted"}})),
+            "text": f"warming up\n{limit}\n",
+        }
+        for name, raw in said.items():
+            with self.subTest(name):
+                self.assertEqual(agentresult.read(name, raw).last_words, limit)
+        self.assertEqual(agentresult.read("claude-json", said["claude-json"]).stated, "rate_limit_error")
+        self.assertEqual(agentresult.read("codex-json", said["codex-json"]).stated, "usage exhausted")
+        self.assertEqual(agentresult.read("text", said["text"]).stated, "")  # a text client states nothing
+        killed = event("assistant", {"type": "text", "text": "Running the build now."}) + \
+            '\n{"type": "assistant", "message": {"content": [{"type": "tex'
+        self.assertEqual(agentresult.read("claude-stream", killed).last_words, "Running the build now.")
+        for name in agentresult.FORMATS:
+            for raw in GARBAGE:
+                with self.subTest(format=name, raw=raw[:20]):
+                    self.assertIsInstance(agentresult.read(name, raw).last_words, str)
+
     def test_a_format_that_has_no_structure_reports_no_refusals(self):
         self.assertEqual(agentresult.read("text", json.dumps(REPLY)).denials, ())
 

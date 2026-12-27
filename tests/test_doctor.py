@@ -15,7 +15,7 @@ from pathlib import Path
 import isolation  # noqa: F401,E402 — the user's state is never touched (tests/isolation.py)
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
 
-from sfactory import config, doctor, flow, runlog, sdlc  # noqa: E402
+from sfactory import causes, config, doctor, endingsources, flow, runlog, sdlc  # noqa: E402
 
 TOOL = "#!/bin/sh\necho tool-ran\n"
 
@@ -136,6 +136,8 @@ class DoctorTest(unittest.TestCase):
         self.assertEqual(code, 1, text)
         self.assertIn("prepare the worktree", text)
         self.assertIn("FAILS", text)
+        self.assertIn("could not start: preparing its working copy failed", text)  # told as `step.unprepared`
+        self.assertNotIn("code 7", text)  # never the exit code
         self.assertNotIn("The project's own gate", text)  # nothing else ran on an unprepared tree
 
     def test_the_scratch_worktree_and_branch_are_removed_unless_kept(self):
@@ -215,11 +217,15 @@ class DoctorTest(unittest.TestCase):
         run = runlog.start(cfg.project, str(cfg.root), "doctor", executor="session")
         for step, result in (("gate", "failed"), ("commands", "ok"), ("sandbox", "skipped")):
             runlog.begin(run.id, step)
-            runlog.end(run.id, result, cause=runlog.CHANGE if result == "failed" else "")
+            failed = endingsources.CheckSource().ending(endingsources.CheckFact(
+                "The project's own gate", "", 1, causes.CHANGE, 5, "2 tests failed")) if result == "failed" else None
+            runlog.end(run.id, result, cause=runlog.CHANGE if result == "failed" else "", ending=failed)
         lines: list[str] = []
         self.assertEqual(doctor.report(cfg, run.id, lines.append), 1)
         text = "\n".join(lines)
         self.assertIn("1 of 2 failed (1 skipped)", text)
+        self.assertIn("its check was not met", text)  # why, as the record tells it (runlog.why)
+        self.assertIn("2 tests failed", text)
         runlog.finish(run.id, "failed")
         ok = runlog.start(cfg.project, str(cfg.root), "doctor", executor="session")
         runlog.begin(ok.id, "gate")

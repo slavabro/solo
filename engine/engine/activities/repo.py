@@ -18,7 +18,7 @@ from temporalio.exceptions import ApplicationError
 from engine import process, steps
 from factory_runtime.temporal import liveness
 from factory_runtime.temporal.liveness import heard
-from engine.factory import config, runner
+from engine.factory import causes, config, endings, endingsources, runner
 from engine.factory import flow as factory_flow
 from engine.models import RunPaths, StepInput, StepResult
 
@@ -46,14 +46,26 @@ def run_env(cfg: Any, paths: RunPaths, run_name: str) -> dict[str, str]:
     return steps.run_env(cfg, paths, run_name)
 
 
+def unprepared(repo: str, step: str, said: str, permanent: bool, log: str = "") -> dict[str, Any]:
+    """The record of a step whose working copy could not be made ready (`step.unprepared`), as it crosses Temporal: no
+    words (flow_end reads them back from the run's log, `log`). `step` is "" where the activity is not told it: the
+    workflow, which knows it, names it (workflows/flow.py `ending_of`)."""
+    record: dict[str, Any] = endings.plain(endingsources.StepSource().ending(endingsources.StepFact(
+        step, "unprepared", causes.CONTRACT if permanent else causes.WORLD, endingsources.excerpt_lines(Path(repo)),
+        said=said, evidence=log)), quote=False)
+    return record
+
+
 def _repo_config(repo: str, run: str) -> Any:
     root = Path(repo)
     if not (root / ".git").exists():
-        raise ApplicationError(f"{repo} is not a git checkout", type="RepoMissing", non_retryable=True)
+        message = f"{repo} is not a git checkout"
+        raise ApplicationError(message, unprepared(repo, "", message, True), type="RepoMissing", non_retryable=True)
     try:
         return config.load_committed(root, run)  # what is merged, never a stale checkout (D-14), as the run started
     except config.ConfigError as e:
-        raise ApplicationError(str(e), type="ConfigInvalid", non_retryable=True) from None
+        raise ApplicationError(str(e), unprepared(repo, "", str(e), True), type="ConfigInvalid",
+                               non_retryable=True) from None
 
 
 @activity.defn(name="prepare_worktree")
@@ -75,14 +87,18 @@ async def prepare_worktree(inp: StepInput) -> StepResult:
         task.cancel()
         raise
     if proc.returncode:
-        raise ApplicationError(f"prepare crashed: {err.decode()[-1000:]}", type="PrepareCrashed")
+        crashed = err.decode()[-1000:]
+        raise ApplicationError(f"prepare crashed: {crashed}", unprepared(inp.repo, inp.step, crashed, False, inp.paths.log),
+                               type="PrepareCrashed")
     result = json.loads(out.decode().strip().splitlines()[-1])
     code, message = int(result["code"]), str(result["message"])
     if code == 0:
         return StepResult(ok=True)
     if code in steps.FINAL:
-        return StepResult(ok=False, message=message, permanent=True)
-    raise ApplicationError(message, type="PrepareFailed")  # the world's (a network, a flaky setup)
+        return StepResult(ok=False, message=message, permanent=True,
+                          ending=unprepared(inp.repo, inp.step, message, True, inp.paths.log))
+    # the world's (a network, a flaky setup)
+    raise ApplicationError(message, unprepared(inp.repo, inp.step, message, False, inp.paths.log), type="PrepareFailed")
 
 
 @activity.defn(name="deliver_report")

@@ -250,11 +250,11 @@ ACTIONS = ("production-deploy", "production-approve", "production-rollback", "pr
            "draft-add", "draft-undo", "draft-discard", "draft-publish",
            "sdlc-init", "answer", "discuss", "trust-stop", "flow-run", "flow-stop", "flow-resume", "template-override", "ci-use", "ci-tick", "ci-settings",
             "act", "flow-projects", "task-sync", "tasks-settings", "reading-set", "reading-again", "settings-set",
-            "engine-set", "feed-set", "user-set", "practice-set")
+            "engine-set", "feed-set", "user-set", "practice-set", "endings-set")
 CONFIRM = ("production-deploy", "production-approve", "production-rollback", "production-pause", "production-retire",
            "production-resume", "production-settings", "deploy-source-set", "at-once-set", "fleet-remove", "spend-on", "remove-repo", "deploy", "flow-change", "sdlc-init", "flow-run", "flow-stop", "flow-resume",
            "draft-publish", "template-override", "ci-use", "ci-settings", "act", "flow-projects", "tasks-settings",
-           "settings-set", "engine-set", "feed-set", "user-set", "practice-set")
+           "settings-set", "engine-set", "feed-set", "user-set", "practice-set", "endings-set")
 
 
 def hidden(fields: dict[str, str]) -> str:
@@ -457,10 +457,19 @@ def place_of(address: str) -> tuple[str, str]:
     return BELOW.get(top, top), dict(parse_qsl(url.query)).get("project", "")
 
 
-def design_page(settings: EngineSettings, args: Mapping[str, str]) -> str:
-    """Every component with sample data (desk/design_page.py)."""
+def design_page(settings: EngineSettings, args: Mapping[str, str], form: str = "") -> str:
+    """Every component with sample data (desk/design_page.py); with `?project=`, that project's own sentences of how
+    a step or a run ended beside the factory's, each changed there (`endings-set`)."""
     from engine.desk import design_page as design
-    return layout("Sample runs", "", settings, None, design.body(args), head=design.head)
+    root = None
+    if project := args.get("project", ""):
+        try:
+            root = ops.repo_root(settings, project)
+        except ops.OpError:
+            root, project = None, ""
+    notice = change_started(workflow=args.get("workflow", "")) if args.get("done") == "endings-set" else ""
+    return layout("Sample runs", "", settings, None, notice + design.body(args, root, form if project else ""),
+                  head=design.head)
 
 
 def unreachable(live: Live) -> str:
@@ -1704,9 +1713,17 @@ def output_html(run_id: str, step: dict[str, Any]) -> str:
         parts.append("<p>" + "".join(
             ui_detail.artifact(f'{k["name"]} · {ui_fmt.size(k["bytes"])}', kept_url(run_id, int(step["seq"]), k["name"]))
             for k in o["kept"]) + "</p>")
-    if o["note"]:
-        parts.append(f'<p class="note">{e(o["note"])}</p>')
     return f'<div>{"".join(parts)}</div>' if parts else '<p class="note">It changed and kept nothing.</p>'
+
+
+def ending_html(run: Mapping[str, Any], seq: int | None, told: Any, kept: Iterable[str] = ()) -> str:
+    """How a step attempt (or the run) ended: the one part (ui.detail.ending), each action a confirm button, its
+    evidence opened where it is kept (the step's kept files, else the run's log)."""
+    evidence = told.evidence
+    href = (kept_url(str(run["id"]), seq, evidence) if seq is not None and evidence in set(kept)
+            else "/log?" + urlencode({"run": run["id"]}) if evidence and run.get("executor") == "engine" else "")
+    html: str = ui_detail.ending(told, lambda d, says: confirm_button(d.action, dict(d.fields), says), href)
+    return html
 
 
 GROUP_WORDS = {"change": "The change", "code": "The code", "judgement": "Judgement and money"}
@@ -2105,7 +2122,10 @@ def hook_line(a: dict[str, Any], settings: EngineSettings) -> str:
 
 
 def run_page(settings: EngineSettings, view: ops.FlowView, run: dict[str, Any], actions_done: list[dict[str, Any]],
-             plan: ops.EntryPlan | None = None, slept: ops.Slept | None = None, heard: ops.Heard | None = None) -> str:
+             plan: ops.EntryPlan | None = None, slept: ops.Slept | None = None, heard: ops.Heard | None = None,
+             told: Mapping[int | None, Any] | None = None) -> str:
+    """`told`: how each step attempt and the run ended (ops.run_told, the one reader), drawn once each."""
+    told = told or {}
     by_id = {x["id"]: x for x in view.plan}
     acts: dict[int, list[dict[str, Any]]] = {}
     for a in actions_done:
@@ -2118,14 +2138,15 @@ def run_page(settings: EngineSettings, view: ops.FlowView, run: dict[str, Any], 
         if lost_here := figures.attempt_lost(run.get("lost"), int(s["seq"])):
             attempt += f'<br><span class="note">{e(lost_here)}</span>'
         did_html = f'<ul class="plain">{did}</ul>' if did else ""
+        ended = told.get(int(s["seq"]))
+        bad = ended is not None and s.get("result") in runlog.ENDED_BADLY
         rows.append([f'<a id="step-{e(s["seq"])}"></a>{e(s["seq"])}', f'<strong>{e(entry["name"])}</strong>{attempt}{did_html}', face(entry),
                      when(datetime.fromisoformat(s["begun"]), settings), took(s["seconds"]),
                      e(model_word(s["model"])) if s["model"] else "—", count(s["tokens"]), usd(s["cost"]),
-                     result_mark(s["result"], bool(s.get("auto")))])
-        if s.get("result") == "failed" or s.get("result") == flowstats.SENT_BACK and s.get("person"):
-            said = (s.get("outputs") or {}).get("note") or ""
-            rows.append(ui.Wide(f'<p class="note">Why: {e(said)}</p>' if said
-                                else '<p class="note">Why: no reason recorded</p>'))
+                     ui_detail.ending_mark(ended) if bad else result_mark(s["result"], bool(s.get("auto")))])
+        if ended is not None:  # why it ended badly, or the words kept with it (a person's note, a handover)
+            rows.append(ui.Wide(ending_html(run, int(s["seq"]), ended,
+                                            (k["name"] for k in (s.get("outputs") or {}).get("kept") or []))))
         if s.get("outputs"):
             rows.append(ui.Wide(output_html(run["id"], s)))
     length = (took((datetime.fromisoformat(run["ended"]) - datetime.fromisoformat(run["started"])).total_seconds())
@@ -2150,7 +2171,9 @@ def run_page(settings: EngineSettings, view: ops.FlowView, run: dict[str, Any], 
         overdue = (' <span class="note">(past the bound its own call declared: you are asked whether to stop it)'
                    '</span>' if heard.overdue else "")
         facts_.append(("Last heard", f'{took(heard.seconds)} ago: {e(heard.what)}{overdue}'))
-    why = ui_detail.callout("failed", e(run["why"]), "Why it ended") if run.get("why") else ""
+    whole = told.get(None)  # the run's own ending, unless a step's row already tells it
+    said_at_steps = {t.sentence for k, t in told.items() if k is not None}
+    why = ending_html(run, None, whole) if whole is not None and whole.sentence not in said_at_steps else ""
     because = f'<p class="note">Why it started: {e(run["started_because"])}</p>' if run.get("started_because") else ""
     steps = table([Col("#", num=True, phone=False), Col("Step", phone=False), Col("Kind"), Col("Started"),
                    Col("Took", num=True), Col("Model"), Col("Tokens", num=True), Col("Cost", num=True),
@@ -3713,9 +3736,10 @@ CONFIRM_TITLES = {  # the question a confirm page asks, from its fields; the act
     "feed-set": "Change {feed}'s intervals?",
     "user-set": "Change your settings?",
     "practice-set": "Open a PR for this change to {name}?",
+    "endings-set": "Open a PR for this change to how {kind} is told?",
 }
 CONFIRM_LABELS = {"production-settings": "Open the PR", "settings-set": "Open the PR", "user-set": "Change them",
-                  "practice-set": "Open the PR", "deploy-source-set": "Change it", "at-once-set": "Change it",
+                  "practice-set": "Open the PR", "endings-set": "Open the PR", "deploy-source-set": "Change it", "at-once-set": "Change it",
                   "engine-set": "Change it", "feed-set": "Change it",
                   "flow-projects": "Open the PRs"}  # the yes button, when "Yes, do it" says too little
 

@@ -40,8 +40,8 @@ from engine import api, behind, feeds, ops, schedules, steps, watch
 from engine.activities import flows as flow_acts
 from engine.activities.flows import FlowActivities
 from engine.activities.support import SupportActivities
-from engine.factory import (config, flow, hostos, identity, install, outputs, runlog, runner, stores, supportsettings,
-                            tasks_store)
+from engine.factory import (config, endingsources, flow, hostos, identity, install, outputs, runlog, runner, stores,
+                            supportsettings, tasks_store)
 from engine.models import (BEHIND, EmitInput, EmitResult, FeedRef, FlowRef, FlowStepInput, RunPaths, SignalInput,
                            SweepInput)
 from factory_runtime.temporal.liveness import Liveness
@@ -58,6 +58,12 @@ WORKS = {"name": "Works", "runs_in": ["engine"], "triggers": [{"manual": True}],
          "steps": [{"id": "check", "block": "factory:verify"}]}
 
 ON_BRANCH = {**WORKS, "name": "On a branch", "starts_at": "branch"}
+
+
+def told(run: runlog.Run) -> str:
+    """How the run ended, as every face reads it: "" for one that ended well."""
+    said = runlog.why(run)
+    return said.text() if said is not None else ""
 
 
 class SupportTest(flow_engine.EngineCase):
@@ -224,7 +230,7 @@ class Department(SupportTest):
         except AssertionError as never:
             why = str(never)
         cases = [(c.summary, c.state, c.waiting_on, c.doing, c.stopped) for c in self.log.cases(PROJECT, closed=True)]
-        runs = [(r.id, r.result, runlog.why(r), [(s.step, s.result) for s in r.steps]) for r in runlog.recent()]
+        runs = [(r.id, r.result, told(r), [(s.step, s.result) for s in r.steps]) for r in runlog.recent()]
         self.fail(f"{why}; cases {cases}; runs {runs}")
 
     async def waits(self, on: str, id: int = 1) -> model.Case:
@@ -335,7 +341,7 @@ run = ["refetch", "FEED={feed}"]
             await self.sweep()  # the case is closed: the run stops where it asked
             done = await self.until(lambda: (r := runlog.get(flaky)) and r.ended and r, "the run to stop")
         self.assertEqual((done.result, ops.inbox(self.settings)), ("stopped", []))
-        self.assertIn("support case 1 closed", runlog.why(done))
+        self.assertIn("support case 1 closed", told(done))
 
     async def test_with_support_off_the_runs_own_question_reaches_the_person(self) -> None:
         self.merge({".factory.toml": (self.repo / ".factory.toml").read_text().replace("enabled = true",
@@ -510,7 +516,7 @@ class SyncABranch(Department):
             await self.current()
             run = await self.sync(branch)
         self.assertEqual([(s.step, s.result) for s in run.steps], [("merge", "ok"), ("verify", "ok"), ("push", "ok")],
-                         runlog.why(run))
+                         told(run))
         self.assertEqual((self.files(branch), self.sessions()), ({"text": self.MAIN, "mine": self.MINE}, []))
 
     async def test_conflicts_are_resolved_by_an_agent_then_checked_and_pushed(self) -> None:
@@ -518,7 +524,7 @@ class SyncABranch(Department):
         async with self.worker:
             await self.current()
             run = await self.sync(branch)
-        self.assertEqual([s.step for s in run.steps], ["merge", "resolve", "verify", "push"], runlog.why(run))
+        self.assertEqual([s.step for s in run.steps], ["merge", "resolve", "verify", "push"], told(run))
         self.assertEqual((self.files(branch), self.sessions()), ({"text": self.MAIN + self.MINE}, ["support-resolve"]))
         self.assertEqual(self.origin("merge-base", "main", branch), self.origin("rev-parse", "main"))
 
@@ -558,7 +564,7 @@ class SyncABranch(Department):
             self.merge({"text": self.MAIN})
             (self.base / "mains").touch()
             run = await self.sync(branch)
-            self.assertEqual(run.result, "ok", runlog.why(run))
+            self.assertEqual(run.result, "ok", told(run))
             await self.until(lambda: (r := runlog.get(stopped.id)) and r.result == "ok", "the stopped run to end well")
         said = next(o["summary"] for o in runlog.outputs(run.id) if o["step"] == "push")
         self.assertEqual(said, f"{branch} is up to date on origin; run {stopped.id} goes on past check")
@@ -572,7 +578,7 @@ class SyncABranch(Department):
         async with self.worker:
             await self.current()
             run = await self.sync(branch)
-        self.assertEqual((run.result, run.steps[-1].step), ("failed", "push"), runlog.why(run))
+        self.assertEqual((run.result, run.steps[-1].step), ("failed", "push"), told(run))
         self.assertEqual(self.origin("log", "-1", "--format=%s", branch).strip(), "theirs")
 
     async def test_a_branch_that_is_not_the_factorys_or_that_an_open_run_owns_is_left_alone(self) -> None:
@@ -602,7 +608,7 @@ class SyncABranch(Department):
         async with self.worker:
             await self.current()
             run = await self.sync(branch)
-        self.assertEqual((run.result, run.steps[-1].step), ("failed", "push"), runlog.why(run))
+        self.assertEqual((run.result, run.steps[-1].step), ("failed", "push"), told(run))
         self.assertEqual(self.origin("rev-parse", branch), head)
 
 
@@ -774,9 +780,10 @@ class Guards(Department):
         def failed(process: str, cause: str) -> Any:
             run = runlog.start(PROJECT, str(self.repo), process, executor="engine")
             if cause == "engine":
-                return runlog.finish(run.id, "failed", says="the engine failed: no worker")
+                return runlog.finish(run.id, "failed", says=endingsources.EngineSource().ending(
+                    endingsources.EngineFact("", "between_steps")))
             runlog.begin(run.id, "check")
-            runlog.end(run.id, "failed", cause=cause)
+            runlog.end(run.id, "failed", cause=cause, ending=flow.unrecorded("check", cause, "it failed", 20))
             return runlog.finish(run.id, "failed")
         for process, causes, said in (("world", ("world", "engine", "world"), "world"),
                                       ("mixed", ("world", "change", "engine"), "change")):
@@ -927,7 +934,9 @@ class Operations(Department):
                 self.assertEqual(done, Outcome(True, says, "pipeline/5", "the CI run to end"))
                 self.assertEqual(reruns(), times)
         gone = await self.operate("rerun-ci", "ci", "ci.failed", run="6")
-        self.assertEqual((gone.done, gone.says), (False, "CI run 6 is not there any more"))
+        self.assertFalse(gone.done)
+        self.assertTrue(gone.says.startswith("Run CI again could not be done.\n"), gone.says)
+        self.assertIn("“CI run 6 is not there any more”", gone.says)
 
     async def test_paused_schedules_are_resumed_and_the_next_run_is_watched(self) -> None:
         self.merge({".factory/processes/broken.json": json.dumps({**BROKEN, "triggers": [{"schedule": "0 6 * * 1"}]})})
@@ -1444,7 +1453,9 @@ class Preparation(SupportTest):
         run = runlog.get(done["run_id"])
         assert run is not None
         self.assertEqual((done["state"], run.result, bool(run.ended)), ("failed", "failed", True))
-        self.assertIn("worktree setup failed", runlog.why(run))
+        said = told(run)
+        self.assertIn("preparing its working copy failed, because of how the step is set up.", said)
+        self.assertIn("What the command said: “worktree setup `false` failed", said)
 
     async def test_a_preparation_that_keeps_failing_ends_the_run_failed_and_a_resume_prepares_it_again(self) -> None:
         self.merge({".factory.toml": f'\n[worktree]\nsetup = ["test -f {self.base}/tool && touch built"]\n'}, append=True)
@@ -1454,7 +1465,9 @@ class Preparation(SupportTest):
             run = runlog.get(done["run_id"])
             assert run is not None
             self.assertEqual((done["state"], run.result, run.steps), ("failed", "failed", []))
-            self.assertIn("worktree setup failed", runlog.why(run))
+            said = told(run)
+            self.assertIn("preparing its working copy failed, because of something outside the change.", said)
+            self.assertIn("What the command said: “worktree setup `test -f", said)
             (self.base / "tool").write_text("")  # the world is put right
             await ops.resume_run(self.client, self.settings, run.id)
             again = await self.result(f"flow/local/demo/works/{run.id}/resume-0")

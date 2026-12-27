@@ -30,7 +30,7 @@ from sfactory.tasks.port import Bucket, Refused, open_tracker  # noqa: E402
 from sfactory.tasks.providers import memory  # noqa: E402
 from sfactory.tasks.store import TaskStore  # noqa: E402
 from test_designcheck import whole  # noqa: E402
-from test_flow import git, make_project  # noqa: E402
+from test_flow import ending_for, git, make_project  # noqa: E402
 
 KNOWN = frozenset({"cos", "product", "design", "engineering", "quality", "release", "upkeep"})  # the org's departments
 
@@ -272,7 +272,7 @@ class Board(unittest.TestCase):
             runlog.begin(r.id, "start")
             b = self.make([task("1", status="approved")], [runlog.get(r.id)])
             self.assertEqual((b.card("1").column, b.counts["approved"]), ("stage:Design", 0))
-            runlog.end(r.id, "failed", cause=runlog.CHANGE)
+            runlog.end(r.id, "failed", cause=runlog.CHANGE, ending=ending_for("failed"))
             runlog.finish(r.id, "failed")
             b = self.make([task("1", status="approved")], [runlog.get(r.id)])
         self.assertEqual((b.card("1").column, b.card("1").stopped.result), ("approved", "failed"))
@@ -641,7 +641,7 @@ class Steps(unittest.TestCase):
         row = runlog.begin(run.id, step)
         runlog.output_begin(run.id, row.seq, step, row.attempt, "")
         runlog.output_end(run.id, row.seq, head=git("rev-parse", "HEAD", cwd=self.repo))
-        runlog.end(run.id, result, cause=cause)
+        runlog.end(run.id, result, cause=cause, ending=ending_for(result, cause))
 
     def test_widened_names_the_rules_files_the_build_added_to_the_approved_scope(self):
         key = self.tracker.create(Draft(title="Cases")).key

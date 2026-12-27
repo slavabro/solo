@@ -42,8 +42,9 @@ from . import config as config_mod
 from . import gh as gh_mod
 from . import engine as engine_mod
 from . import lenses
-from . import agentsession, callflow, causes, closed, delivery, excerpt, flowstats, locks, outputs, runenv, runlog, runner, sdlc, sources, stores, targets, templates
+from . import agentsession, callflow, causes, closed, delivery, endings, endingsources, excerpt, flowstats, locks, outputs, runenv, runlog, runner, sdlc, sources, stores, targets, templates
 from .config import Config
+from .excerpt import cause_line as cause_line, failure_lines as failure_lines  # moved to excerpt: read as flow.cause_line
 from .merge import queue as lane_queue
 
 
@@ -398,9 +399,16 @@ def cause_key(cls: str, text: str, facts: Mapping[str, str] | None = None) -> st
 
 
 def run_cause(run: runlog.Run) -> str:
-    """A failed run's cause, as two runs are told apart: its class (flowstats.failure_class) and why it ended
-    (runlog.why), normalised as a step's are (`cause_key`)."""
-    return cause_key(flowstats.failure_class(run), runlog.why(run))
+    """A failed run's cause, as two runs are told apart: its class (flowstats.failure_class), the source's words of
+    why it ended normalised as a step's are (`cause_key`), and the record's kind and the names its kind declares, as
+    they are (runlog.run_ending). Compared for equality only: nothing is read from the words."""
+    ending = runlog.run_ending(run)
+    if ending is None:
+        return cause_key(flowstats.failure_class(run), "")
+    entry = endingsources.catalogue(Path(run.root)).entries.get(ending.kind)
+    declared = (*entry.names, *entry.optional) if entry is not None else tuple(ending.names)
+    facts = {"kind": ending.kind, **{f"name {k}": ending.names[k] for k in declared if ending.names.get(k)}}
+    return cause_key(flowstats.failure_class(run), ending.said.text if ending.said else "", facts)
 
 
 def failed_before(row: Sequence[runlog.Run | None]) -> runlog.Run | None:
@@ -508,20 +516,23 @@ def _gist(why: str) -> str:
 
 
 def _failed_again(run_id: str, row: runlog.StepRow, cls: str, text: str, why: str, ends: str,
-                  unbounded: str = "", facts: Mapping[str, str] | None = None) -> str:
+                  unbounded: str = "", facts: Mapping[str, str] | None = None,
+                  ending: endings.Ending | None = None) -> str:
     """Keep that `row` ended with this cause, one that runs work again (`_runs_again`). When the step already had it
     in this run, the question a person is asked instead of running the work again, naming both tries, their attempts
     and why; else "". `ends`: the result the row ends with once the person says go on (`failed`, or `ok` for a word a
     passing script routes back), or "" for an agent's check, whose session goes on. `unbounded`: the step the work
     goes back to, when no agent step or person is on the way round (`_scripts_round`): then any time round after the first asks,
-    whatever its cause, since nothing else would end it. `facts`: what the step knows about it (`cause_key`)."""
+    whatever its cause, since nothing else would end it. `facts`: what the step knows about it (`cause_key`). `ending`:
+    the row's record, kept for the end a person's go-on gives it (`_answer_again`)."""
     key = cause_key(cls, text, facts)
     earlier = next((c for c in _since_go_on(run_id, row.step) if c.get("cause") == key
                     or unbounded and c.get("unbounded") == unbounded), None)
     tries = sum(1 for c in _cause_lines(run_id, row.step) if not c.get("go_on")) + 1
     said = _gist(why or text)
     _keep_cause(run_id, row.step, {"cause": key, "class": cls, "why": said, "attempt": row.attempt, "try": tries,
-                                   "ends": ends, "unbounded": unbounded})
+                                   "ends": ends, "unbounded": unbounded,
+                                   **({"ending": endings.plain(ending)} if ending is not None else {})})
     if earlier is None:
         return ""
     head = f"`{row.step}` failed the same way again." if earlier.get("cause") == key else \
@@ -739,8 +750,8 @@ def preapproved(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any]) -
 NOT_A_MISS = ("ok", "stopped", "budget", "interrupted")  # a person stopping a run, or its cost cap, says nothing about a checkpoint
 
 
-def close(project: sdlc.Project, run_id: str, result: str, *, workflow: str = "", says: str = "", cause: str = "",
-          who: str = "") -> dict[str, Any]:
+def close(project: sdlc.Project, run_id: str, result: str, *, workflow: str = "",
+          says: endings.Ending | None = None, cause: str = "", who: str = "") -> dict[str, Any]:
     """End the run: the one way every run ends (a routed end or failure, a person's stop, a place that cannot be made,
     the cost cap, the engine failing it). Only the run's own workflow ends it (`driving`: Moved for another); a run
     that has ended already is left as it is (`already`), so every part of an end is done once. `_close` says what."""
@@ -748,20 +759,26 @@ def close(project: sdlc.Project, run_id: str, result: str, *, workflow: str = ""
         return _close(project, run, result, says=says, cause=cause, who=who)
 
 
-def _close(project: sdlc.Project, run: runlog.Run, result: str, *, says: str = "", cause: str = "",
-           who: str = "") -> dict[str, Any]:
-    """`close`, under the run's lock. Its open step ends as the run does (its session settled), nothing holds it, the
-    tasks its steps kept and did not file yet are filed (a filing that fails is said, never fails the end), the run
-    ends with why, a trusted step that let it fail loses its trust (`miss`) and its work's report is written.
-    Returns the end and the events of what it filed, for the executor to send."""
+def _close(project: sdlc.Project, run: runlog.Run, result: str, *, says: endings.Ending | None = None,
+           cause: str = "", who: str = "") -> dict[str, Any]:
+    """`close`, under the run's lock. Its open step ends as the run does (its session settled, and why: the run's
+    record, `says`, when it ended badly), nothing holds it, the tasks its steps kept and did not file yet are filed (a
+    filing that fails is said, `run.unfiled`, never fails the end), the run ends with its record, a trusted step that
+    let it fail loses its trust (`miss`) and its work's report is written. Returns the end and the events of what it
+    filed, for the executor to send."""
     if run.ended:
         return {"run": run.id, "result": run.result, "already": True, "events": []}
     if (row := run.open_step) is not None:
         agentsession.settle(run.id, row.step, row.seq)  # a question it still waited on was the person's wait
-        runlog.end(run.id, result, who=who, cause=cause)
+        bad = result in runlog.ENDED_BADLY
+        runlog.end(run.id, result, who=who, cause=cause, ending=(says or endingsources.EngineSource().ending(
+            endingsources.EngineFact(step_name(project, run, row.step), "unknown"))) if bad else None)
     runlog.hold(run.id, "")
     filed, events = _file_kept(run)
-    ended = runlog.finish(run.id, result, says="\n".join(x for x in (says, filed) if x))
+    unfiled = endingsources.FlowSource().ending(endingsources.RunFact(
+        "unfiled", project.cfg.logs.excerpt_lines, count=str(filed[1]), said=filed[0], cls=runlog.WORLD)) \
+        if filed[0] else None
+    ended = runlog.finish(run.id, result, says=endingsources.compose([says, unfiled]))
     try:
         by = {e["id"]: e for e in plan(project, run.process)}
     except FlowError:
@@ -771,15 +788,18 @@ def _close(project: sdlc.Project, run: runlog.Run, result: str, *, says: str = "
     return {"run": run.id, "result": ended.result, "already": False, "events": events}
 
 
-def _file_kept(run: runlog.Run) -> tuple[str, list[dict[str, Any]]]:
+def _file_kept(run: runlog.Run) -> tuple[tuple[str, int], list[dict[str, Any]]]:
     """The tasks the run's steps kept and no step filed yet, filed now (`tasks.steps.file_kept`): what failed to
-    file, said, and the events of what was filed."""
+    file, in its own words, with how many were kept to file, and the events of what was filed."""
     from .tasks import steps as task_steps
 
     try:
-        return "", task_steps.file_kept(run, Path(run.root))
+        return ("", 0), task_steps.file_kept(run, Path(run.root))
     except task_steps.StepError as e:
-        return str(e), []
+        count = 0
+        with contextlib.suppress(Exception):  # how many it kept: told beside what failed, never a reason to fail
+            count = sum(len(task_steps.read_kept(path)) for path in task_steps.kept_files(run))
+        return (str(e), count), []
 
 
 def _report(project: sdlc.Project, run: runlog.Run) -> None:
@@ -905,16 +925,22 @@ def open_place(project: sdlc.Project, run: runlog.Run) -> runlog.Run:
     if ref is None:
         said = (f"{run.process} starts at the branch in `{project.processes[run.process]['starts_at']}`, "
                 "and it was given none")
-        close(project, run.id, "failed", says=said)
+        close(project, run.id, "failed", says=_unprepared(project, said, runlog.CONTRACT), cause=runlog.CONTRACT)
         raise FlowError(said)
     cfg = config_mod.load_committed(repo, run.id)
     env = {**runenv.start(cfg, place.worktree, run.id, place.branch), IN_FLOW: run.id}
     code, said = runner.prepare_run(cfg, place, env, process=run.process, ref=ref)
     if code:
-        close(project, run.id, "failed", says=said)
+        close(project, run.id, "failed", says=_unprepared(project, said, runlog.WORLD), cause=runlog.WORLD)
         raise FlowError(f"the run's worktree: {said}")
     runlog.set_root(run.id, str(place.worktree))
     return _reload(run.id)
+
+
+def _unprepared(project: sdlc.Project, said: str, cls: str) -> endings.Ending:
+    """The record of a run whose worktree could not be made before its first step: the setup's own words quoted."""
+    return endingsources.StepSource().ending(endingsources.StepFact(endingsources.THE_RUN, "unprepared", cls,
+                                                                    project.cfg.logs.excerpt_lines, said=said))
 
 
 def branch_of(run: runlog.Run) -> str:
@@ -1078,7 +1104,7 @@ _ABOUT = closed.covering("flow._ABOUT", sdlc.INPUT_FORMS, {
 
 def approval_notes(project: sdlc.Project, run: runlog.Run) -> list[str]:
     """The notes a person gave with an approval, one line per human step, from its latest decision."""
-    notes = {o["seq"]: str(o.get("note") or "").strip() for o in runlog.outputs(run.id)}
+    notes = {seq: words.strip() for seq, words in runlog.words_of(run).items()}
     lines = []
     for entry in plan(project, run.process):
         if entry["kind"] != "human":
@@ -1171,11 +1197,12 @@ def _reasons(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any]) -> l
         if prev is None or prev.result != "failed" or not prev.cause \
                 or prev.cause not in ((by.get(prev.step) or {}).get("exits") or {}):
             return []
-        said = next((str(o.get("note") or "").strip() for o in runlog.outputs(run.id) if o["seq"] == prev.seq), "")
-        return [f"- {by[prev.step]['name']} failed" + (f": {said}" if said else "") + "."]
+        said = _told(run, prev.seq)
+        return [_stopped(f"- {by[prev.step]['name']} failed" + (f": {said}" if said else ""))]
     by = {e["id"]: e for e in plan(project, run.process)}
     written = runlog.outputs(run.id)
-    notes = {o["seq"]: str(o.get("note") or "").strip() for o in written}
+    words = runlog.words_of(run)  # a person's own words, verbatim
+    notes = {r.seq: (words.get(r.seq) or _told(run, r.seq)).strip() for r in rows}
     summaries = {o["seq"]: str(o.get("summary") or "").strip() for o in written}
     why = []
     for r in rows[mine[-1]:]:
@@ -1189,11 +1216,25 @@ def _reasons(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any]) -> l
                        "request's comments (`factory task show`, `gh pr view --comments`) and in the design's Open "
                        "Questions, then do that.")
         elif r.result in ("failed", "rejected"):
-            why.append(f"- {name} {r.result}" + (f": {said}" if said else "") + ".")
+            why.append(_stopped(f"- {name} {r.result}" + (f": {said}" if said else "")))
         elif _routed(r, by):  # a passing word: what its command said is its summary
             said = summaries.get(r.seq) or said
-            why.append(f"- {name} reported {r.cause}" + (f": {said}" if said else "") + ".")
+            why.append(_stopped(f"- {name} reported {r.cause}" + (f": {said}" if said else "")))
     return why
+
+
+def _stopped(line: str) -> str:
+    """A line of what sent a step back, ended once: the reader's sentence and a quote end themselves."""
+    return line if line.endswith((".", "!", "?", "”", "\n")) or "\n" in line else line + "."
+
+
+def _told(run: runlog.Run, seq: int) -> str:
+    """How a step attempt ended, as an agent that runs again is told it: the reader's sentence, then the source's own
+    words in full (runlog.why); "" when nothing was kept."""
+    told = runlog.why(run, seq)
+    if told is None:
+        return ""
+    return told.sentence + (f"\n{told.by}:\n{told.quote}" if told.quote else "")
 
 
 def _routed(row: runlog.StepRow, by: dict[str, dict[str, Any]]) -> bool:
@@ -1342,8 +1383,8 @@ def review_plan(project: sdlc.Project, run: runlog.Run, step: str, root: Path,
             earlier, _ = lenses.read_report(Path(kept))
             since, left = r.seq, str(records[r.seq].get("head") or "")
             break
-    words = " ".join(str(records.get(r.seq, {}).get("note") or "") for r in run.steps
-                     if r.seq > since and r.result in ("changes", "revise"))
+    said = runlog.words_of(run)
+    words = " ".join(said.get(r.seq, "") for r in run.steps if r.seq > since and r.result in ("changes", "revise"))
     entries = plan(project, run.process)
     order = [e["id"] for e in entries]
     bars = [e for e in entries[order.index(step) + 1:] if e.get("role") == "bar"] if step in order else []
@@ -1479,16 +1520,22 @@ def keep_committed(root: Path, out: Path, from_repo: dict[str, str]) -> None:
 
 
 def _close_outputs(project: sdlc.Project, run: runlog.Run, row: runlog.StepRow, entry: dict[str, Any],
-                   ok: bool, problem: str = "") -> tuple[bool, dict[str, Any]]:
+                   ok: bool, problem: str = "", failure: endings.Ending | None = None,
+                   ) -> tuple[bool, dict[str, Any], endings.Ending | None]:
     """A step attempt ends: what changed (sorted by kind) committed as one commit (`commit_message`), its kept
-    files and result recorded. A step that ends ok without a file it `makes` fails. A revision's note says which
-    session it ran in (`agentsession.how`). (ok, the outputs)"""
+    files and result recorded. A step that ends ok without a file it `makes` fails. (ok, the outputs, the record of
+    how it ended badly or None): the caller's `failure` first (what decided its class), then a file it did not make,
+    then changes it could not commit, as one record (`endingsources.compose`); the session a revision ran in
+    (`agentsession.how`) rides with it. `problem` is the caller's words for it, kept only to tell two tries apart."""
     root, out = Path(run.root), outputs.folder(run.id, row.step, row.attempt)
     record = next((o for o in runlog.outputs(run.id) if o["seq"] == row.seq), None)
     if record is None:  # begun before outputs were recorded: start from here
         _open_outputs(run, row)
         record = next(o for o in runlog.outputs(run.id) if o["seq"] == row.seq)
     notes: list[str] = [problem] if problem else []
+    name, lines = step_name(project, run, row.step), project.cfg.logs.excerpt_lines
+    parts: list[endings.Ending | None] = [failure]
+    unsaved: endings.Ending | None = None
     files: list[dict[str, Any]] = []
     after = made = ""
     try:
@@ -1499,6 +1546,7 @@ def _close_outputs(project: sdlc.Project, run: runlog.Run, row: runlog.StepRow, 
     except OSError as e:
         ok = ok and not outputs.merging(root)  # a step that left the merge open has not done its work
         notes.append(f"repo changes not committed: {e}")
+        unsaved = unrecorded(name, runlog.CHANGE, f"repo changes not committed: {e}", lines)
     from_repo = sdlc.made_from_repo(entry.get("makes", []), entry.get("inputs", {}))
     keep_committed(root, out, from_repo)
     kept = outputs.kept(out)
@@ -1511,16 +1559,20 @@ def _close_outputs(project: sdlc.Project, run: runlog.Run, row: runlog.StepRow, 
         ok = False
         notes.append("did not make " + ", ".join(f"{m} (no {from_repo[m]} in the repo)" if m in from_repo else m
                                                  for m in missing))
+        parts.append(endingsources.StepSource().ending(endingsources.StepFact(
+            name, "missing_file", runlog.CHANGE, lines, files=", ".join(from_repo.get(m, m) for m in missing))))
+    parts.append(unsaved)
     how = agentsession.how(run.id, row.step)
+    session = ""
     with contextlib.suppress(OSError):
-        if said := how.read_text().strip():
-            notes.append(f"session: {said}")
+        session = how.read_text().strip()
     found = {"after": after, "head": outputs.head(root) if outputs.is_repo(root) else "", "commit_sha": made,
-             "files": files, "kept": kept, "summary": summary, "links": links, "note": "; ".join(notes)}
+             "files": files, "kept": kept, "summary": summary, "links": links}
     runlog.output_end(run.id, row.seq, **found)
     how.unlink(missing_ok=True)  # said once: a later attempt says its own
+    ending = None if ok else endingsources.compose(parts, session=session)
     return ok, {"out": str(out), "commit": made, "files": files, "changed": outputs.tally_words(files),
-                "kept": kept, "summary": summary, "links": links, "note": found["note"]}
+                "kept": kept, "summary": summary, "links": links, "problem": "; ".join(notes)}, ending
 
 
 def run_action(root: Path, action: dict[str, Any], env: dict[str, str], log: Path | None = None,
@@ -1559,8 +1611,10 @@ def run_action(root: Path, action: dict[str, Any], env: dict[str, str], log: Pat
         except BaseException:
             runner.stop_group(proc)  # the step stopped under it: the command goes, with all it started
             raise
+    declared = str(action.get("name") or "")  # a plain name the flow gave it; never the command itself
     result = {"name": name, "kind": kind, "code": code, "seconds": round(time.monotonic() - started_at, 3),
               "blocking": action.get("blocking", True),
+              "named": "" if declared in (str(action.get("run") or ""), str(action.get("script") or "")) else declared,
               "lines": len(output.splitlines()), "said": said_digest(output)}  # the whole of it, as two tries of one failure compare
     if log is not None and (code != 0 or always):  # `always`: a passing command's whole output is kept too
         with contextlib.suppress(OSError):
@@ -1608,26 +1662,67 @@ def _why(results: list[dict[str, Any]]) -> str:
     return f"`{failed['name']}` failed ({causes.said(failed['code'])})" + (f":\n{said}" if said else "")
 
 
-CAUSE = re.compile(r"error|cannot|can't|not found|no such|no rule|failed|\bfail\b|refused|denied|missing|not permitted", re.I)
-NOT_A_CAUSE = re.compile(r"\b0 (failed|errors?)\b|\b(failed|errors?)[:=] ?0\b", re.I)  # "2 passed; 0 failed" names no problem
+def step_name(project: sdlc.Project, run: runlog.Run, step: str) -> str:
+    """A step's name as its flow gives it (what a person reads in an ending); its id when the flow can't say."""
+    try:
+        return str(next((e.get("name") or step for e in plan(project, run.process) if e["id"] == step), step))
+    except FlowError:
+        return step
 
 
-def cause_line(tail: list[str]) -> str:
-    """The line of a command's output that says why it failed: the first of the last forty that names a problem, with
-    the last line after it when that is another (what the command ended on); else the last line."""
-    text = [line.strip() for line in tail[-40:] if line.strip()]
-    if not text:
-        return ""
-    cause = next((line for line in text if CAUSE.search(line) and not NOT_A_CAUSE.search(line)), text[-1])
-    return cause if cause == text[-1] else f"{cause} | ... | {text[-1]}"
+def _failed_action(results: list[dict[str, Any]]) -> dict[str, Any] | None:
+    return next((r for r in reversed(results) if r["code"] != 0 and r["blocking"]), None)
 
 
-def failure_lines(output: str) -> list[str]:
-    """What a person needs of a failed command's whole output: the first line that names a problem, then the line it
-    ended on (a test run's verdict) when that is another. A view: the whole output stays in its file."""
-    text = [line.strip() for line in output.splitlines() if line.strip()]
-    first = next((line for line in text if CAUSE.search(line) and not NOT_A_CAUSE.search(line)), "")
-    return [line for line in dict.fromkeys([first, text[-1] if text else ""]) if line]
+def _said_by(result: dict[str, Any]) -> str:
+    """A failed command's own words (endingsources.output_words: the line that names its problem first, then what it
+    printed), read from where it is kept, else from its excerpt."""
+    whole = ""
+    with contextlib.suppress(OSError):
+        whole = Path(str(result["log"])).read_text() if result.get("log") else ""
+    return endingsources.output_words(whole or str(result.get("excerpt") or ""))
+
+
+def check_ending(name: str, results: list[dict[str, Any]], cls: str, lines: int, how: str = "",
+                 why: str = "") -> endings.Ending | None:
+    """The record of a step whose command or check failed: its declared name, its exit, the line that names why.
+    `how`: a bound that stopped it with the check still failing (`cost_cap`, the run's cost cap reached at it), told
+    with the check's `why` when no action's output says it."""
+    failed = _failed_action(results)
+    if failed is None and not how:
+        return None
+    if failed is None:
+        return endingsources.CheckSource().ending(endingsources.CheckFact(name, "", 0, cls, lines, why, how=how))
+    return endingsources.CheckSource().ending(endingsources.CheckFact(
+        name, str(failed.get("named") or ""), int(failed["code"]), cls, lines, _said_by(failed), how=how,
+        evidence=str(failed.get("log") or "")))
+
+
+def check_record(project: sdlc.Project, run_id: str, step: str, done: dict[str, Any],
+                 capped: bool = False) -> endings.Ending | None:
+    """The record of an agent step whose `after` checks failed (`check`'s result), or the run's cost cap reached with
+    them failing (`check.cost_cap`); None when they passed. What the engine's workflow ends the step with."""
+    if done["ok"]:
+        return None
+    run = _reload(run_id)
+    name, lines = step_name(project, run, step), project.cfg.logs.excerpt_lines
+    why = str(done.get("why") or "")
+    return check_ending(name, done.get("hooks") or [], runlog.CHANGE, lines, "cost_cap" if capped else "", why) \
+        or unrecorded(name, runlog.CHANGE, why, lines)
+
+
+def unrecorded(name: str, cls: str, said: str, lines: int) -> endings.Ending:
+    """A step that ended badly for a reason no kind names yet: told by the fallback, its words quoted, and counted."""
+    return endingsources.StepSource().ending(endingsources.StepFact(name, "unrecorded", cls, lines, said=said))
+
+
+def _window(slept: Any, begun: str) -> tuple[str, str] | None:
+    """When the machine slept through a step's try, by the caller's record: (from, to), or None when it did not. A
+    caller that can only say whether gives the try's own span."""
+    got = slept(begun) if slept is not None else None
+    if not got:
+        return None
+    return tuple(got) if isinstance(got, tuple) else (begun, runlog.now())  # type: ignore[return-value]
 
 
 def begin(project: sdlc.Project, run_id: str, step: str, model: str = "", own_session: bool = False,
@@ -1682,9 +1777,13 @@ def _begin(project: sdlc.Project, run_id: str, step: str, model: str, own_sessio
                                                        given, lines=project.cfg.logs.excerpt_lines)
     found: dict[str, Any] = {}
     if not ok:
+        name, lines = step_name(project, run, step), project.cfg.logs.excerpt_lines
+        failure = check_ending(name, results, runlog.CHANGE, lines) if not problem else \
+            unrecorded(name, runlog.CHANGE, problem, lines)
         problem = problem or _why(results)
-        _, found = _close_outputs(project, run, row, entry, False, problem)
-        runlog.end(run_id, "failed", cause=runlog.CHANGE)  # what it needs (a merge, an input, a check) is the change's
+        _, found, ending = _close_outputs(project, run, row, entry, False, problem, failure)
+        # what it needs (a merge, an input, a check) is the change's
+        runlog.end(run_id, "failed", cause=runlog.CHANGE, ending=ending or failure)
     return {"step": step, "ok": ok, "model": used, "attempt": row.attempt, "hooks": results,
             "out": str(outputs.folder(run.id, step, row.attempt)), "context": context(project, entry, run, row.attempt),
             **({"outputs": found} if found else {}), **({"problem": problem} if problem else {})}
@@ -1692,7 +1791,7 @@ def _begin(project: sdlc.Project, run_id: str, step: str, model: str, own_sessio
 
 def end(project: sdlc.Project, run_id: str, step: str, result: str, problem: str = "",
         attempt: int = 0, checked: bool = False, cause: str = "",
-        lost: Callable[[str], bool] | None = None) -> dict[str, Any]:
+        lost: Callable[[str], Any] | None = None, ending: endings.Ending | None = None) -> dict[str, Any]:
     """A step ends on the engine's word, not its own commands': an agent step as its session ends, or a step of either
     kind whose activity the server gave up on (`lost`: whether the machine slept from a time, the step's start, until
     then, by its record). The step's own kind says how it ends. An agent step: when the agent says ok, its `after`
@@ -1702,25 +1801,31 @@ def end(project: sdlc.Project, run_id: str, step: str, result: str, problem: str
     holds its attempt (`_one`), so this waits for it and says what it recorded (a script try's own answer: ok, `asks`,
     `waiting`); what a script try that ended ok owes (what it announces, its events, its handover) is `execute`'s to
     say, asked again for the same attempt, where the engine sends it.
-    `problem`: why it failed, when the caller knows (kept as the step's note, where a person reads it). `checked`: the
+    `ending`: the record of why it failed, set where it failed (the agent's session, the engine; endings.py), its step
+    told by the name its flow gives it; `problem`: the caller's words for it, which tell two tries apart. `checked`: the
     `after` actions already ran (`check`), so they do not run again: the step ends on `result`. `cause`: the failure's
-    class where it happened (causes.py: `world`, `budget`, `contract`); none is the change's (`change`)."""
+    class where it happened (causes.py: `world`, `budget`, `contract`); none is the change's (`change`). `lost`: the
+    machine's record of a sleep through the try, from its start: (from, to) when it slept, else None."""
     if result not in ("ok", "failed", "interrupted"):
         raise FlowError("a step ends ok, failed or interrupted (the machine slept through it)")
     with _one(run_id, step, attempt):
         run = _reload(run_id)
         if row := _ended(run, step, attempt):
             return _recorded(run, row)
+        if ending is not None and ending.names.get("step") == step:
+            ending = endingsources.renamed(ending, step=step_name(project, run, step))
         if plan_kind(project, run.process, step) == "script":
-            return _lost_script(project, run, step, attempt, problem, lost)
+            return _lost_script(project, run, step, attempt, problem, lost, ending)
         open_step = run.open_step
-        if lost is not None and open_step is not None and open_step.step == step and lost(open_step.begun):
+        if open_step is not None and open_step.step == step and (window := _window(lost, open_step.begun)):
             result, cause = "interrupted", ""
-        return _end(project, run_id, step, result, problem, checked, cause)
+            ending = endingsources.EngineSource().ending(endingsources.EngineFact(
+                step_name(project, run, step), "slept", since=window[0], until=window[1]))
+        return _end(project, run_id, step, result, problem, checked, cause, ending)
 
 
 def _lost_script(project: sdlc.Project, run: runlog.Run, step: str, attempt: int, problem: str,
-                 lost: Callable[[str], bool] | None) -> dict[str, Any]:
+                 lost: Callable[[str], Any] | None, ending: endings.Ending | None = None) -> dict[str, Any]:
     """A script step whose try the server gave up on, and that no try of it still running ended (its worker gone):
     its open row ends as its commands' own end would (`_close_script`). A try that gave its answer and left its row
     open on purpose, asking a person whether it runs again (`asks`) or held for an event its commands said it waits
@@ -1740,38 +1845,45 @@ def _lost_script(project: sdlc.Project, run: runlog.Run, step: str, attempt: int
         return {"step": step, "ok": False, "result": said, "attempt": row.attempt, "already": True,
                 "asks": agentsession.asked(run.id, step) if said == "asks" else "", "hooks": [], "outputs": {},
                 "announce": "", "events": [], "starts": [], "hands_over": entry.get("hands_over", [])}
-    return _close_script(project, run, row, entry, False, problem, [], lost, lost_try=True)
+    return _close_script(project, run, row, entry, False, problem, [], lost, lost_try=True, failure=ending)
 
 
 def _end(project: sdlc.Project, run_id: str, step: str, result: str, problem: str, checked: bool = False,
-         cause: str = "") -> dict[str, Any]:
+         cause: str = "", ending: endings.Ending | None = None) -> dict[str, Any]:
     run = _reload(run_id)
     open_step = run.open_step
     if open_step is None or open_step.step != step:
         raise FlowError(f"step `{step}` is not the open step of run `{run_id}`")
     entry = {e["id"]: e for e in plan(project, run.process)}[step]
+    name, lines = step_name(project, run, step), project.cfg.logs.excerpt_lines
     results: list[dict[str, Any]] = []
     if result == "ok" and not checked:
         given = input_values(project, run, entry, open_step.attempt)
         ok, results = _actions(run, open_step.seq, open_step.attempt, step, "after", entry.get("after", []), given,
-                                 lines=project.cfg.logs.excerpt_lines)
+                                 lines=lines)
         result = "ok" if ok else "failed"
         problem = problem or _why(results)
-    if asked := _asks_note(run_id, open_step):
-        problem = f"{problem}; {asked}" if problem else asked
+        ending = ending or check_ending(name, results, cause or runlog.CHANGE, lines)
+    asked = _asks_note(run_id, open_step)
     if result != "interrupted" and (moved := head_moved(run, open_step)):
         result, cause, problem = "failed", runlog.CONTRACT, f"{problem}; {moved}" if problem else moved
-    ok, found = _close_outputs(project, run, open_step, entry, result == "ok", problem)
+        ending = endingsources.compose([unrecorded(name, runlog.CONTRACT, moved, lines), ending])  # it decides the class
+    if result == "failed" and ending is None:
+        ending = unrecorded(name, cause or runlog.CHANGE, problem, lines)
+    ok, found, closed_ending = _close_outputs(project, run, open_step, entry, result == "ok", problem, ending)
     if result == "ok" and not ok:
         result = "failed"
     cls = (cause or runlog.CHANGE) if result == "failed" else ""
-    asks = _failed_again(run_id, open_step, cls, failure_cause(results, problem), problem, ends="failed") \
+    record = endingsources.compose([closed_ending or ending], asked=asked) if result in runlog.ENDED_BADLY else None
+    asks = _failed_again(run_id, open_step, cls, failure_cause(results, problem), problem, ends="failed",
+                         ending=record) \
         if result == "failed" and _runs_again(entry, cls) else ""
     if asks:  # the same failure again: a person says whether it runs again; the step stays open until they do
         agentsession.ask(run_id, step, asks, AGAIN)
         return {"step": step, "ok": False, "result": "asks", "asks": asks, "hooks": results, "outputs": found}
-    runlog.end(run_id, result, cause=cls)
-    return {"step": step, "ok": result == "ok", "result": result, "hooks": results, "outputs": found}
+    runlog.end(run_id, result, cause=cls, ending=record)
+    return {"step": step, "ok": result == "ok", "result": result, "hooks": results, "outputs": found,
+            **({"ending": endings.plain(record)} if record is not None else {})}
 
 
 def check(project: sdlc.Project, run_id: str, step: str, attempt: int = 0,
@@ -1847,14 +1959,14 @@ Act = Callable[[dict[str, Any], runlog.Run, dict[str, str]], tuple[bool, str]]  
 
 
 def execute(project: sdlc.Project, run_id: str, step: str, act: Act | None = None,
-            attempt: int = 0, slept: Callable[[str], bool] | None = None,
+            attempt: int = 0, slept: Callable[[str], Any] | None = None,
             started: Callable[[int], None] | None = None) -> dict[str, Any]:
     """A script step: its commands, in order, in the repo's root; ok when all pass. What it announces is the
     engine's to deliver (the entry's `announce`), once the step is ok. A production step runs no commands: `act`,
     the engine's, does it through the deploy record, once the safety rule lets it (`production_refusal`); with no
     `act` (a session) it fails, saying only the engine does that. Its summary is the step's result. `attempt` names
     the try that is meant (the engine's): run again, even while the first still runs, its commands run once.
-    `slept` (the engine's: whether the machine slept since the step began, by its record) makes a step that failed
+    `slept` (the engine's: when the machine slept since the step began, by its record, or None) makes a step that failed
     while the machine slept end interrupted: no verdict, it runs again. A failure that runs work again (`_runs_again`)
     whose cause the step already had in this run leaves the step open, asking a person (`asks`). `started` is
     told each command's process group as it starts, so the engine can stop it (activities/flows.py).
@@ -1874,7 +1986,7 @@ def execute(project: sdlc.Project, run_id: str, step: str, act: Act | None = Non
 
 
 def _execute(project: sdlc.Project, run_id: str, step: str, act: Act | None,
-             slept: Callable[[str], bool] | None, started: Callable[[int], None] | None) -> dict[str, Any]:
+             slept: Callable[[str], Any] | None, started: Callable[[int], None] | None) -> dict[str, Any]:
     run = _reload(run_id)
     entry = _expect(project, run, step, ("script",))
     row = run.open_step
@@ -1916,41 +2028,65 @@ def _execute(project: sdlc.Project, run_id: str, step: str, act: Act | None,
                                                      failure_lines))
             if ok and (unwritten := gate.unwritten(project.cfg, got[0] if got else None, names, out)):
                 ok, problem = False, "did not write " + ", ".join(unwritten)  # as a file it `makes` that is missing
+                return _close_script(project, run, row, entry, ok, problem, results, slept,
+                                     failure=endingsources.StepSource().ending(endingsources.StepFact(
+                                         step_name(project, run, step), "missing_file", runlog.CHANGE,
+                                         project.cfg.logs.excerpt_lines, files=", ".join(unwritten))))
     return _close_script(project, run, row, entry, ok, problem, results, slept)
 
 
 def _close_script(project: sdlc.Project, run: runlog.Run, row: runlog.StepRow, entry: dict[str, Any], ok: bool,
-                  problem: str, results: list[dict[str, Any]], slept: Callable[[str], bool] | None,
-                  lost_try: bool = False) -> dict[str, Any]:
+                  problem: str, results: list[dict[str, Any]], slept: Callable[[str], Any] | None,
+                  lost_try: bool = False, failure: endings.Ending | None = None) -> dict[str, Any]:
     """A script step's try ends, the one way whether its commands ended (`_execute`) or the server gave the try up
     (`lost_try`, `end`: the world's failure, as a command a signal from outside stopped): what it left committed, its
     result (`interrupted` when the machine slept through it, by `slept` from the step's start: no verdict, it runs
     again), a cause it already had in this run asking a person instead (`_failed_again`, with the script's own round),
-    and its row ended. A script may commit: no HEAD rule (an agent step's, `_end`)."""
+    and its row ended. A script may commit: no HEAD rule (an agent step's, `_end`). Its record: `failure` when the
+    caller has one (the engine's for a lost try, a file it did not write), else the word its block reports, else the
+    command that failed, else its problem in the fallback's words."""
     step = row.step
+    name, lines = step_name(project, run, step), project.cfg.logs.excerpt_lines
     # the word is the commands' own account of how they ended: read when they ran, never when a `file` it `makes` is
     # missing (that is the work's failure, which `on_fail` counts)
     word = "" if problem else outputs.read_outcome(outputs.folder(run.id, step, row.attempt))
     commands_ok = ok
-    ok, found = _close_outputs(project, run, row, entry, ok, problem or ("" if ok else _why(results)))
+    reported = "" if commands_ok else word
+    why = "" if ok else runlog.WORLD if lost_try else cause(entry, results, reported)
+    if not ok and failure is None:
+        failed = _failed_action(results)
+        if why not in causes.CLASSES:  # the word its block reports, routed by its exits
+            failure = endingsources.ScriptSource().ending(endingsources.ScriptFact(
+                name, why, causes.class_of(why), lines, _said_by(failed) if failed else "",
+                str(failed.get("log") or "") if failed else ""))
+        elif lost_try:
+            failure = endingsources.EngineSource().ending(endingsources.EngineFact(name, "silent"))
+        else:
+            failure = check_ending(name, results, why, lines) or unrecorded(name, why, problem, lines)
+    ok, found, ending = _close_outputs(project, run, row, entry, ok, problem or ("" if ok else _why(results)), failure)
     if ok:
         why = word if word in entry.get("outcomes", ()) and word in (entry.get("exits") or {}) else ""
-    else:
+    elif not why:  # its commands passed and it failed after them (a file it must make)
         why = runlog.WORLD if lost_try else cause(entry, results, "" if commands_ok else word)
-    result = "ok" if ok else "interrupted" if slept is not None and slept(row.begun) else "failed"
+    window = None if ok else _window(slept, row.begun)
+    result = "ok" if ok else "interrupted" if window else "failed"
+    if window:  # no verdict: the machine slept through it
+        ending = endingsources.EngineSource().ending(endingsources.EngineFact(name, "slept", since=window[0],
+                                                                              until=window[1]))
     out = outputs.folder(run.id, step, row.attempt)
     asks = ""
     if result in ("failed", "ok") and _runs_again(entry, why):  # ok: a word routed back, which runs work again too
-        text = failure_cause(results, problem or found.get("note", ""), outputs.read_cause(out)) or why
-        shown = failure_text(results, problem or found.get("note", ""), outputs.read_cause(out)) or why
-        asks = _failed_again(run.id, row, why, text, found.get("note", "") or shown, ends=result,
+        text = failure_cause(results, problem or found.get("problem", ""), outputs.read_cause(out)) or why
+        shown = failure_text(results, problem or found.get("problem", ""), outputs.read_cause(out)) or why
+        asks = _failed_again(run.id, row, why, text, found.get("problem", "") or shown, ends=result,
                              unbounded=_scripts_round(plan(project, run.process), entry, why),
-                             facts=outputs.read_facts(out))
+                             facts=outputs.read_facts(out), ending=ending if result == "failed" else None)
     if asks:  # the same failure again: a person says whether it runs again; the step stays open until they do
         agentsession.ask(run.id, step, asks, AGAIN)
         result = "asks"
-    else:
-        runlog.end(run.id, result, cause="" if result == "interrupted" else why)  # ok: its routed word; no verdict: none
+    else:  # ok: its routed word; no verdict: none
+        runlog.end(run.id, result, cause="" if result == "interrupted" else why,
+                   ending=ending if result in runlog.ENDED_BADLY else None)
     return {"step": step, "ok": ok, "result": result, "asks": asks, "hooks": results, "outputs": found,
             "announce": entry.get("announce", "") if ok else "",
             "events": outputs.read_events(out) if ok else [],
@@ -2084,8 +2220,8 @@ def outputs_text(run: runlog.Run) -> str:
         if o["kept"]:
             folder = outputs.folder(run.id, o["step"], o["attempt"])
             lines.append(f"     kept in {folder}: " + ", ".join(k["name"] for k in o["kept"]))
-        if o["note"]:
-            lines.append(f"     note: {o['note']}")
+        if (told := runlog.why(run, s.seq)) is not None:
+            lines += [f"     {line}" for line in told.text().splitlines()]
     return "\n".join(lines)
 
 
@@ -2140,7 +2276,7 @@ def _answer(project: sdlc.Project, run: runlog.Run, step: str, outcome: str, who
         runlog.begin(run_id, step)
     basis = version(run) if entry.get("binds") == "head" else ""
     row = runlog.end(run_id, outcome, who=who, person=person, basis=basis)
-    _keep_words(run_id, row, step, note)
+    _keep_words(project, run, row, outcome, note)
     return {"step": step, "ok": True, "result": outcome}
 
 
@@ -2174,7 +2310,8 @@ def _answer_asked(project: sdlc.Project, run: runlog.Run, step: str, outcome: st
         return _answer_again(project, run, step, outcome, who, note.strip())
     if outcome == STOP:
         _end(project, run.id, step, "failed", f"it ran past its time budget, and {who or 'a person'} said stop",
-             checked=True, cause=runlog.BUDGET)
+             checked=True, cause=runlog.BUDGET, ending=endingsources.HumanSource().ending(endingsources.HumanFact(
+                 step_name(project, run, step), outcome, project.cfg.logs.excerpt_lines, note.strip())))
     return {"step": step, "ok": True, "result": outcome}
 
 
@@ -2189,10 +2326,16 @@ def _answer_again(project: sdlc.Project, run: runlog.Run, step: str, outcome: st
     if row is None or row.step != step:
         return {"step": step, "ok": True, "result": outcome}
     if outcome == STOP:
-        _close(project, _reload(run.id), "stopped", says=note, who=who)
+        _close(project, _reload(run.id), "stopped", who=who, says=endingsources.FlowSource().ending(
+            endingsources.RunFact("stopped", project.cfg.logs.excerpt_lines, who=stopped_by(who), said=note))
+            if note else None)
     elif asked is not None and asked.get("ends"):
         agentsession.settle(run.id, step, row.seq)
-        runlog.end(run.id, str(asked["ends"]), cause=str(asked.get("class") or runlog.CHANGE))
+        ends, cls = str(asked["ends"]), str(asked.get("class") or runlog.CHANGE)
+        kept = endings.of_plain(asked["ending"]) if asked.get("ending") else unrecorded(
+            step_name(project, run, step), cls, str(asked.get("why") or ""), project.cfg.logs.excerpt_lines) \
+            if ends in runlog.ENDED_BADLY else None  # a cause kept before the record: its words, told by the fallback
+        runlog.end(run.id, ends, cause=cls, ending=kept)  # ok: the word its exits route, kept as its cause
     return {"step": step, "ok": True, "result": outcome}
 
 
@@ -2220,11 +2363,19 @@ def _asks_note(run_id: str, row: runlog.StepRow) -> str:
                      for a in agentsession.settle(run_id, row.step, row.seq))
 
 
-def _keep_words(run_id: str, row: runlog.StepRow, step: str, note: str) -> None:
-    """The person's words with their answer, kept with the step."""
+def _keep_words(project: sdlc.Project, run: runlog.Run, row: runlog.StepRow, outcome: str, note: str) -> None:
+    """The person's words with their answer, kept with the step as its record (`human.changes`, `human.rejected`,
+    `person.noted`)."""
     if note.strip():
-        runlog.output_begin(run_id, row.seq, step, row.attempt, "")
-        runlog.output_end(run_id, row.seq, note=note.strip())
+        runlog.output_begin(run.id, row.seq, row.step, row.attempt, "")
+        runlog.add_ending(run.id, row.seq, endingsources.HumanSource().ending(endingsources.HumanFact(
+            step_name(project, run, row.step), outcome, project.cfg.logs.excerpt_lines, note.strip())))
+
+
+def stopped_by(who: str) -> str:
+    """Who stopped a run, as its ending says it: the person reading it ("you") when a person's face or the CLI did,
+    else the name the action log gives (a token, the factory)."""
+    return "you" if who in ("", "desk", "cli") else who
 
 
 # ---- spend per step ------------------------------------------------------------------------------------------------
@@ -2352,7 +2503,8 @@ def run_timelines(runs: Iterable[runlog.Run], records: list[Any]) -> list[dict[s
             total_cost, total_tokens = total_cost + cost, total_tokens + tokens
             steps.append({**s.__dict__, "cost": round(cost, 4), "tokens": tokens, "outputs": left.get(s.seq),
                           "seconds": (ended - begun).total_seconds() if begun and s.ended else None})
-        out.append({"why": runlog.why(run), "resumable": run.executor == "engine" and runlog.resumable(run),
+        told = runlog.why(run)
+        out.append({"why": told.as_dict() if told is not None else None, "resumable": run.executor == "engine" and runlog.resumable(run),
                     "started_because": run.data.get("started_because", ""),
                     **{k: getattr(run, k) for k in ("id", "target", "subject", "who", "held", "started", "ended", "result",
                                                      "billing", "executor")},
@@ -2446,14 +2598,15 @@ def usage(project: sdlc.Project, since: dt.datetime | None, kept: Any = None) ->
 
 def project_spend(project: sdlc.Project, pid: str, since: dt.datetime | None, read: Usage | None = None,
                   runs: list[runlog.Run] | None = None,
-                  reasons: Mapping[tuple[str, int], str] | None = None) -> dict[str, Any]:
+                  reasons: Mapping[tuple[str, int], endings.Ending] | None = None) -> dict[str, Any]:
     """`spend` over the usage store and the run log, with `times` (flowstats.measure) for the flow and each step
     (`read`: what `usage` read already, for this process; `runs` and `reasons`: the project's runs since `read.since`,
-    any process, and the words kept with their steps, when the caller read them once for many flows)."""
+    any process, and the record of how each of their steps ended (runlog.endings_of), when the caller read them once
+    for many flows)."""
     read = read or usage(project, since)
     runs = (runlog.runs(project.cfg.project, pid, read.since) if runs is None
             else [r for r in runs if r.process == pid])
-    reasons = runlog.reasons(project.cfg.project, read.since) if reasons is None else reasons
+    reasons = runlog.endings_of(runs) if reasons is None else reasons
     models = list(project.catalog.models)
     entries = plan(project, pid)
     ids = {r.id for r in runs}
@@ -2461,7 +2614,8 @@ def project_spend(project: sdlc.Project, pid: str, since: dt.datetime | None, re
            tuple((e["id"], e["name"], e["kind"], e.get("skill")) for e in entries), tuple(models),
            tuple((r.id, r.ended, r.billing, tuple((x.step, x.begun, x.ended, x.result) for x in r.steps))
                  for r in runs),
-           tuple(sorted((k, v) for k, v in reasons.items() if k[0] in ids)))  # the words too: a note written later
+           tuple(sorted((k, endings.encode(v)) for k, v in reasons.items() if k[0] in ids)))  # the records too: one
+    # written later
     # for an attempt already in the window is a change
     if (kept := read.worked_out.get(key)) is not None:
         return kept
@@ -2483,7 +2637,7 @@ def project_spend(project: sdlc.Project, pid: str, since: dt.datetime | None, re
 
 def runs_lost(project: sdlc.Project, runs: Sequence[runlog.Run], kinds: Mapping[str, str],
               since: dt.datetime | None,
-              reasons: Mapping[tuple[str, int], str], timelines: list[dict[str, Any]]) -> dict[str, Any]:
+              reasons: Mapping[tuple[str, int], endings.Ending], timelines: list[dict[str, Any]]) -> dict[str, Any]:
     """Where the machine time of a flow's runs was lost (flowstats.lost): each run's `account` set on its timeline
     (`timelines`, run_timelines' entries, as `lost`), and the window's, returned: its machine time, each class's seconds
     and where it went, each sender's rounds summed. A run's repeats count the steps its task's earlier runs in the
@@ -2519,7 +2673,7 @@ def run_account(project: sdlc.Project, run: runlog.Run) -> dict[str, Any]:
     pid = project.cfg.project
     earlier = [r for r in runlog.runs_on(pid, run.target, run.subject) if r.process == run.process
                and r.started < run.started and r.result != "skipped"] if run.on("task") else []  # the task's own
-    found = {"outputs": runlog.outputs_of([run.id]), "keys": cause_keys([run]), "reasons": runlog.reasons_of([run.id]),
+    found = {"outputs": runlog.outputs_of([run.id]), "keys": cause_keys([run]), "reasons": runlog.endings_of([run]),
              "waits": person_waits(pid, [run], runlog.parse_ts(run.started), now)}
     items = flowstats.lost(run, kinds, now, {s.step for r in earlier for s in r.steps}, **found)
     return flowstats.account(items, flowstats.machine_time(run, kinds, now, found["waits"]))
@@ -2528,7 +2682,7 @@ def run_account(project: sdlc.Project, run: runlog.Run) -> dict[str, Any]:
 def flow_figures(project: sdlc.Project, read: Usage) -> dict[str, Figures]:
     """Every flow of the project, as `project_spend` counts it, with the runs the run log holds in the window."""
     runs = runlog.runs(project.cfg.project, None, read.since)  # one query for the project, not one per flow
-    reasons = runlog.reasons(project.cfg.project, read.since)
+    reasons = runlog.endings_of(runs)
     out: dict[str, Figures] = {}
     for pid in sorted(project.processes):
         with contextlib.suppress(FlowError):  # a flow that can't be planned has no figure: the catalogue says why
@@ -2597,7 +2751,7 @@ def ruler(project: sdlc.Project, repo: Path, since: dt.datetime | None, until: d
                               landed_since=since.astimezone(dt.timezone.utc).isoformat(timespec="microseconds")
                               if since else "")
     found = {"outputs": runlog.outputs_of(r.id for r in runs), "keys": cause_keys(runs),
-             "reasons": runlog.reasons_of(r.id for r in runs)}  # where time was lost (flowstats.lost): the window's
+             "reasons": runlog.endings_of(runs)}  # where time was lost (flowstats.lost): the window's
     flows: dict[str, Any] = {}
     for pid in sorted(project.processes):
         if process and pid != process:
