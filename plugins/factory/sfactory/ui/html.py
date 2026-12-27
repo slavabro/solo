@@ -874,8 +874,10 @@ document.querySelectorAll("[data-images]").forEach((part) => {
   const files = (ev) => [...(ev.dataTransfer?.types || [])].includes("Files");
   const used = () => items.reduce((n, it) => n + it.data.length, 0) +
     boxes.reduce((n, b) => n + new Blob([b.value]).size, 0);
-  const tooBig = (name) => `${name} does not fit: a new task carries about ${part.dataset.roomSays} of images with ` +
-    "its words. Use a smaller or cropped screenshot.";
+  // the refusals are the server's words (images_field: data-says-*); the script fills in the file's name
+  const fill = (words, name) => words.replaceAll("{name}", name);
+  // what one pass said, refusals marked apart from the `added`/`removed` notes (FORM_CSS .note.refused)
+  const tell = (said, refused) => { say.textContent = said.join(" "); say.classList.toggle("refused", refused); };
   const sync = () => { hold.value = items.length ? JSON.stringify(items.map(({ name, data }) => ({ name, data }))) : ""; };
   const read = (file) => new Promise((done) => {
     const r = new FileReader();
@@ -884,12 +886,14 @@ document.querySelectorAll("[data-images]").forEach((part) => {
     r.readAsDataURL(file);
   });
   const add = async (picked) => {
+    const added = [];
+    const refused = [];  // every file a pass refused is said, after the ones it added
     for (const file of picked) {
       const name = file.name || "image";
-      if (!types.includes(file.type)) { say.textContent = `${name}: only PNG, JPEG, GIF and WebP images can be added`; continue; }
+      if (!types.includes(file.type)) { refused.push(fill(part.dataset.saysType, name)); continue; }
       const data = await read(file);
-      if (!data) { say.textContent = `${name} could not be read.`; continue; }
-      if (used() + data.length > room) { say.textContent = tooBig(name); continue; }
+      if (!data) { refused.push(`${name} could not be read.`); continue; }
+      if (used() + data.length > room) { refused.push(fill(part.dataset.saysBig, name)); continue; }
       const item = { name, data, url: URL.createObjectURL(file) };
       const li = row.cloneNode(true);
       li.querySelector(".images-thumb").src = item.url;
@@ -902,19 +906,20 @@ document.querySelectorAll("[data-images]").forEach((part) => {
         URL.revokeObjectURL(item.url);
         li.remove();
         sync();
-        say.textContent = `${name} removed.`;
+        tell([`${name} removed.`], false);
         plus.focus();
       });
       items.push(item);
       list.append(li);
       sync();
-      say.textContent = `${name} added.`;
+      added.push(`${name} added.`);
     }
+    tell([...added, ...refused], refused.length > 0);
   };
   const dropping = (on) => {
     if (part.classList.contains("dropping") === on) return;
     part.classList.toggle("dropping", on);
-    say.textContent = on ? "Drop the image here to add it." : "";
+    tell(on ? ["Drop the image here to add it."] : [], false);
   };
   plus.addEventListener("click", () => pick.click());
   pick.addEventListener("change", () => { add([...pick.files]).then(() => { pick.value = ""; }); });
@@ -946,13 +951,13 @@ document.querySelectorAll("[data-images]").forEach((part) => {
     if (!files(ev)) return;
     ev.preventDefault();
     dropping(false);
-    say.textContent = boxLabel ? `Drop images on the box under “${boxLabel.textContent}”` : "Drop images here, on the +.";
+    tell([boxLabel ? `Drop images on the box under “${boxLabel.textContent}”.` : "Drop images here, on the +."], false);
   });
   form?.addEventListener("submit", (ev) => {
     if (!items.length || used() <= room) return;
     ev.preventDefault();
     ev.stopPropagation();  // not sent: the busy state (desk pages SCRIPT) is not set either
-    say.textContent = tooBig(items.reduce((a, b) => (b.data.length > a.data.length ? b : a)).name);
+    tell([fill(part.dataset.saysBig, items.reduce((a, b) => (b.data.length > a.data.length ? b : a)).name)], true);
   });
   part.classList.add("ready");
 });

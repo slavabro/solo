@@ -397,7 +397,8 @@ name and Remove before you send; the form says how much room the words leave for
 refuses one that does not fit. They travel in the run's start, are written into the run's own outputs folder
 (`given/images/`) and copied into the inputs of the draft step (and of a revision), whose agent reads them with the
 words; the run's record keeps only their names, types and sizes, and nothing outside the run keeps the images. A project replaces it by binding its own flow to
-`task.capture`.
+`task.capture`; the images are offered only while that flow has a step that reads them (`factory sdlc check` says
+when it has none).
 
 A change form is filled with what the task holds, and only the boxes you change are sent.
 

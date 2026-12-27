@@ -6,8 +6,8 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from typing import Any
 
-from engine import attachments, ops
-from engine.models import FlowInput, FlowRef
+from engine import actions, attachments, ops
+from engine.models import FlowRef
 from engine.settings import EngineSettings
 from engine.desk import assets, figures, inbox_pages, pages
 from engine.factory import flowgraph, flowstats, goals, ui, ui_detail as detail, ui_fmt, ui_form as form, ui_frame, ui_list as listview
@@ -227,9 +227,19 @@ def forms() -> str:
 # Two images a person added: a screenshot's long name (cut to its room, whole on hover) and a short one.
 ADDED = (("Screenshot 2026-12-27 at 09.14.52 – the checkout total after a refund.png", assets.SAMPLE_PICTURE_PATH),
          ("basket.png", assets.SAMPLE_PICTURE_PATH))
-# the room a new task's start leaves for images, worked out as `actions.plan` does (attachments.room), in base64 bytes
-ROOM = attachments.room(FlowInput(ref=FlowRef(repo="", project_id="acme/shop", process="task-intake"), target="project",
-                                  data={"action": "task.capture", "target": "project"}), EngineSettings().temporal)
+SAMPLE_REF = FlowRef(repo="", project_id="acme/shop", process="")
+# a sample's action with an images input: `acme/shop`'s task.capture, as `actions.plan` shows it before anything runs
+CAPTURE = actions.Plan(
+    project="acme/shop", action="task.capture", action_name="Draft a task", does="draft a task from your words",
+    target="project", target_label="the project", subject="", subject_title="", flow="task-intake",
+    flow_name="Draft the task", flow_department="", flow_factory=True, steps=("Draft the task",), light=False,
+    spends=True, spend_switch=True, inputs=(
+        actions.Input("words", "In your own words", "long", True, "What you want, as you would say it."),
+        actions.Input("images", "Images", "images", False,
+                      "screenshots or pictures the drafting agent reads with your words; they are not added to the task "
+                      "itself")))
+# the room its start leaves for images (base64 bytes), worked out as `actions.plan` does: `actions.room_of`
+ROOM = actions.room_of(CAPTURE, SAMPLE_REF, EngineSettings().temporal).image_room
 
 
 def images() -> str:
@@ -238,7 +248,7 @@ def images() -> str:
     def part(shown: form.ImagesState) -> str:
         return str(form.form_grid([form.images_field(
             "in.images", "Images (optional)", "screenshots or pictures the drafting agent reads with your words", ROOM,
-            sorted(attachments.SIGNATURES), shown)]))
+            sorted(attachments.SIGNATURES), attachments.words(ROOM), shown)]))
     return str(ui.section("Images added to a form", part(form.ImagesState()))
                + ui.section("Two images added", part(form.ImagesState(added=ADDED)))
                + ui.section("A file dragged over it", part(form.ImagesState(dropping=True))))

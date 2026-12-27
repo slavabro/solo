@@ -6,8 +6,11 @@ plan starts nothing."""
 from __future__ import annotations
 
 import base64
+import html
 import json
 import os
+import random
+import re
 import subprocess
 import tempfile
 import unittest
@@ -57,6 +60,12 @@ FLOWS = {
               "triggers": [{"manual": True, "on": "environment"}]},
     "proven": {"name": "Proven", "runs_in": ["engine"], "steps": [{"id": "gate", "block": "factory:verify"}],
                "triggers": [{"manual": True}]},
+    # a flow whose step reads the images its run was started with; and one like it that runs one at a time
+    "pictures": {"name": "Pictures", "runs_in": ["engine"], "triggers": [{"manual": True}],
+                 "steps": [{"id": "approve", "block": "factory:approve", "inputs": {"shots": {"images": True}}}]},
+    "pictures-one": {"name": "Pictures, one at a time", "runs_in": ["engine"], "triggers": [{"manual": True}],
+                     "coalesce": True,
+                     "steps": [{"id": "approve", "block": "factory:approve", "inputs": {"shots": {"images": True}}}]},
 }
 ACTIONS = {  # environment actions, beside the catalog's own
     "env.restart": {"name": "Restart", "does": "restarts it", "on": "environment", "flow": "restart",
@@ -377,7 +386,7 @@ class ActionPlanTest(Base):
 
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"p" * 40
-PICTURE = {"name": "Picture", "does": "looks at pictures", "on": "project", "flow": "tidy",
+PICTURE = {"name": "Picture", "does": "looks at pictures", "on": "project", "flow": "pictures",
            "inputs": [{"name": "note", "label": "Note", "type": "long"},
                       {"name": "shots", "label": "Screenshots", "type": "images"}]}
 
@@ -414,25 +423,49 @@ class ImagesTravelInTheStart(Base):
                                given={"shots": shots(("shot.png", PNG), ("notes.txt", b"plain words"))})
         self.assertIn("Screenshots: notes.txt: only PNG, JPEG, GIF and WebP", checked.refused)
         self.assertEqual(actions.plan(settings, PROJECT, "proj.tidy").image_room, 0)  # it takes none
+        self.assertNotIn(base64.b64encode(PNG).decode(), json.dumps(api.encode(checked)))  # nor echoes a bad value
+
+    def test_images_are_offered_only_by_a_flow_that_reads_them_and_never_to_one_that_runs_one_at_a_time(self):
+        settings = self.settings()
+        offered = actions.plan(settings, PROJECT, "proj.picture")
+        self.assertEqual([i.name for i in offered.inputs], ["note", "shots"])
+        self.assertGreater(offered.image_room, 0)
+        given = {"shots": shots(("shot.png", PNG))}
+        for flow, why in (("tidy", "flow `tidy` has no step that reads images"),
+                          ("pictures-one", "flow `pictures-one` runs one at a time (coalesce)")):
+            bare = actions.plan(settings, PROJECT, "proj.picture", flow=flow)
+            self.assertEqual(([i.name for i in bare.inputs], bare.image_room, bare.refused), (["note"], 0, ""), flow)
+            sent = actions.plan(settings, PROJECT, "proj.picture", flow=flow, given=given)
+            self.assertIn(f"Screenshots: {why}", sent.refused)
+            self.assertNotIn(base64.b64encode(PNG).decode(), json.dumps(api.encode(sent)))
+            with mock.patch.object(flow_acts, "start_flow", side_effect=AssertionError("started")):
+                with self.assertRaisesRegex(ops.OpError, re.escape(why)):
+                    asyncio.run(actions.act(Engine(), settings, PROJECT, "proj.picture", flow=flow,  # type: ignore[arg-type]
+                                            given=given))
 
     def test_the_plan_says_the_room_and_the_refusal_and_the_desks_help_say_it_in_mb(self):
         settings = self.settings()
+        big = random.Random(754).randbytes(1_400_000)  # the same bytes every run; no compression shrinks them enough
+        sent = {"shots": shots(("Screenshot 09.14.png", b"\x89PNG\r\n\x1a\n" + big))}
         with self.limit(10 ** 7):
-            rest = 10 ** 7 - actions.plan(settings, PROJECT, "proj.picture").image_room
+            rest = 10 ** 7 - actions.plan(settings, PROJECT, "proj.picture", given=sent).image_room
         self.assertGreater(rest, 0)
-        # error_bytes = rest + 1,398,102 leaves 1,398,102 bytes of base64: * 3 // 4 = 1,048,576 raw bytes = "1.0 MB"
+        # error_bytes = rest + 1,398,102 leaves the start with this image (its summary in the data) 1,398,102 bytes of
+        # base64: * 3 // 4 = 1,048,576 raw bytes = "1.0 MB"
         with self.limit(rest + 1_398_102):
-            checked = actions.plan(settings, PROJECT, "proj.picture")
-            self.assertEqual(checked.image_room, 1_398_102)
+            self.assertEqual(actions.plan(settings, PROJECT, "proj.picture", given=sent).image_room, 1_398_102)
+            with self.assertRaises(ops.OpError) as caught:
+                self.act(settings, sent)
+            checked = actions.plan(settings, PROJECT, "proj.picture")  # the screen's, before an image: the summary's more
+            self.assertGreater(checked.image_room, 1_398_102)
             from engine.desk import act_pages
             [field] = [act_pages.input_html(i, "", checked.image_room) for i in checked.inputs if i.type == "images"]
             self.assertIn("Up to about 1.0 MB in all.", field)
-            self.assertIn('data-room="1398102"', field)
-            big = os.urandom(1_400_000)  # no compression shrinks it under the room
-            with self.assertRaises(ops.OpError) as caught:
-                self.act(settings, {"shots": shots(("Screenshot 09.14.png", b"\x89PNG\r\n\x1a\n" + big))})
-        self.assertEqual(str(caught.exception), "Screenshot 09.14.png does not fit: a new task carries about 1.0 MB of "
-                                                "images with its words. Use a smaller or cropped screenshot.")
+            self.assertIn(f'data-room="{checked.image_room}"', field)
+        said = ("Screenshot 09.14.png does not fit: the images may be about 1.0 MB in all, with the words. Use a smaller "
+                "or cropped image.")
+        self.assertEqual(str(caught.exception), said)
+        self.assertIn(html.escape(said.replace("Screenshot 09.14.png", "{name}")), field)  # the screen's own words
 
     def test_the_bytes_go_in_the_start_and_the_record_holds_names_types_and_sizes(self):
         settings = self.settings()
@@ -471,8 +504,19 @@ class ImagesTravelInTheStart(Base):
         ctx = api.Ctx(settings, "api", lambda op: asyncio.run(op(engine)))
         values = {"project": PROJECT, "act": "proj.picture", "in.note": "like this", "in.shots": shots(("shot.png", PNG))}
         shown = api.encode(api.perform(api.ACTIONS["act"], ctx, values, preview=True))
-        self.assertGreater(shown["image_room"], 0)
-        api.perform(api.ACTIONS["act"], ctx, values)
+        self.assertEqual(shown["image_room"], actions.plan(settings, PROJECT, "proj.picture", given={
+            "note": "like this", "shots": shots(("shot.png", PNG))}).image_room)  # the plan's figure, its summary counted
+        self.assertNotIn(base64.b64encode(PNG).decode(), json.dumps(shown))  # the preview says the summary only
+        # the act's answer, kept for its Idempotency-Key as the Desk keeps it (server.py: claim, then settle)
+        asked = "the fields' hash"
+        self.assertIsNone(tokens.claim(settings, "script", "k-1", "act", asked))
+        text = api.body_json(api.run(api.ACTIONS["act"], ctx, values, False))
+        tokens.settle(settings, "script", "k-1", 200, text)
+        kept = tokens.claim(settings, "script", "k-1", "act", asked)
+        assert kept is not None
+        self.assertEqual(json.loads(json.loads(kept[1])["data"]["plan"]["given"]["shots"]),
+                         [{"name": "shot.png", "type": "image/png", "size": len(PNG)}])
+        self.assertNotIn(base64.b64encode(PNG).decode(), kept[1])
         [(_, inp)] = engine.started
         self.assertEqual([(i.name, base64.b64decode(i.data)) for i in inp.images], [("shot.png", PNG)])
         self.assertEqual(json.loads(inp.data["shots"]), [{"name": "shot.png", "type": "image/png", "size": len(PNG)}])

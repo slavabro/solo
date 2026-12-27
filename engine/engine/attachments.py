@@ -11,13 +11,14 @@ from __future__ import annotations
 import base64
 import binascii
 import json
+import os
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from factory_runtime.temporal import TemporalSettings
 from factory_runtime.temporal.converter import data_converter
 
-from engine.factory import outputs as factory_outputs, ui_fmt
+from engine.factory import outputs as factory_outputs, ui_fmt, ui_form
 from engine.models import FlowInput, Image
 
 KIND = "images"  # the action input type and the input form
@@ -28,6 +29,10 @@ SIGNATURES: Mapping[str, tuple[tuple[bytes, ...], str]] = {
     "image/gif": ((b"GIF87a", b"GIF89a"), ".gif"),
     "image/webp": ((b"RIFF",), ".webp"),  # with WEBP at byte 8, checked in `kind_of`
 }
+
+
+WRONG_TYPE = "{name}: only PNG, JPEG, GIF and WebP images can be added."  # the types of SIGNATURES, as people name them
+TOO_BIG = "{name} does not fit: the images may be about {room} in all, with the words. Use a smaller or cropped image."
 
 
 def kind_of(raw: bytes) -> str:
@@ -53,15 +58,22 @@ def parse(value: str) -> list[Image]:
     for item in got:
         if not isinstance(item, dict) or not isinstance(item.get("name"), str) or not isinstance(item.get("data"), str):
             raise ValueError("each image needs a name and its data")
-        name = Path(item["name"]).name or "image"
+        name = safe_name(item["name"])
         try:
             raw = base64.b64decode(item["data"], validate=True)
         except (binascii.Error, ValueError):
             raise ValueError(f"{name}: its data is not base64") from None
         if not (kind := kind_of(raw)):
-            raise ValueError(f"{name}: only PNG, JPEG, GIF and WebP images can be added")
+            raise ValueError(WRONG_TYPE.format(name=name).rstrip("."))
         images.append(Image(name=name, type=kind, data=item["data"]))
     return images
+
+
+def safe_name(given: str) -> str:
+    """A name a person reads and a file can take: its last part only, no control characters, and `image` in place of
+    one that is empty or would be hidden (starts with a dot). Its length is fitted to the disk by `names`."""
+    name = "".join(c for c in Path(given.replace("\\", "/")).name if c.isprintable()).strip()
+    return name if name and not name.startswith(".") else "image" + (name if name.startswith(".") else "")
 
 
 def from_files(paths: Sequence[str]) -> str:
@@ -82,12 +94,16 @@ def summary(images: Sequence[Image]) -> str:
     return json.dumps([{"name": i.name, "type": i.type, "size": len(base64.b64decode(i.data))} for i in images])
 
 
-def names(images: Sequence[Image]) -> list[str]:
-    """One file name per image, all distinct, each with the suffix its type needs (two screenshots share a name)."""
+def names(images: Sequence[Image], limit: int) -> list[str]:
+    """One file name per image, all distinct, each with the suffix its type needs (two screenshots share a name), and
+    each at most `limit` bytes (the folder's file-name limit: `keep` asks the disk), the stem cut to leave room for the
+    suffix and a counter."""
     used: set[str] = set()  # case-folded: "Shot.png" and "shot.png" are one file on a case-insensitive disk (macOS)
     out = []
     for i in images:
-        stem, suffix = Path(i.name).stem or "image", SIGNATURES[i.type][1]
+        suffix = SIGNATURES[i.type][1]
+        fits = limit - len(suffix) - len(f"-{len(images)}")
+        stem = (Path(safe_name(i.name)).stem or "image").encode()[:fits].decode(errors="ignore") or "image"
         name, n = f"{stem}{suffix}", 1
         while name.casefold() in used:  # the whole name, so "shot.png", "shot.png", "shot-2.png" stay three files
             n += 1
@@ -98,13 +114,13 @@ def names(images: Sequence[Image]) -> list[str]:
 
 
 def keep(run_id: str, images: Sequence[Image]) -> None:
-    """Write the start's images into the run's own folder (`outputs.given`), once, from `flow_start`. Goes with its
+    """Write the start's images into the run's own folder (`outputs.given_images`), once, from `flow_start`. Goes with its
     run; an empty start writes nothing."""
     if not images:
         return
-    folder = factory_outputs.given(run_id) / KIND
+    folder = factory_outputs.given_images(run_id)
     folder.mkdir(parents=True, exist_ok=True)
-    for name, image in zip(names(images), images):
+    for name, image in zip(names(images, os.pathconf(folder, "PC_NAME_MAX")), images):
         (folder / name).write_bytes(base64.b64decode(image.data))
 
 
@@ -124,8 +140,17 @@ async def over(start: FlowInput, temporal: TemporalSettings) -> int:
     return payloads[0].ByteSize() - temporal.error_bytes
 
 
+def room_words(start_room: int) -> str:
+    """The room as a person reads a file's size: raw bytes (base64 carries 3 in 4), `fmt.size`."""
+    return str(ui_fmt.size(start_room * 3 // 4))
+
+
 def too_big(images: Sequence[Image], start_room: int) -> str:
-    """The refusal a person reads, the screen's words: the largest image named, the room in raw bytes (`fmt.size`)."""
-    largest = max(images, key=lambda i: len(i.data))
-    return (f"{largest.name} does not fit: a new task carries about {ui_fmt.size(start_room * 3 // 4)} of images "
-            "with its words. Use a smaller or cropped screenshot.")
+    """The refusal a person reads, the screen's words: the largest image named, the room in raw bytes."""
+    return TOO_BIG.format(name=max(images, key=lambda i: len(i.data)).name, room=room_words(start_room))
+
+
+def words(start_room: int) -> ui_form.ImagesWords:
+    """What the screen's part says, these same words: the room, and the refusals with `{name}` for its script to fill."""
+    return ui_form.ImagesWords(room=room_words(start_room), wrong_type=WRONG_TYPE,
+                               too_big=TOO_BIG.format(name="{name}", room=room_words(start_room)))

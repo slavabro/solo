@@ -15,13 +15,16 @@ from engine.factory import targets as factory_targets, ui_form
 from engine.settings import EngineSettings
 
 
-def input_html(i: Any, value: str, room: int = 0, shown: ui_form.ImagesState = ui_form.ImagesState()) -> str:
+def input_html(i: Any, value: str, room: int = 0, shown: ui_form.ImagesState = ui_form.ImagesState(),
+               box: bool = False) -> str:
     """One input of an action as a form field (`in.<name>`), holding `value`; a flag is a tick box, ticked by "yes";
-    images are the design system's part, given the plan's `room` (`Plan.image_room`) and, for a sample only, `shown`."""
+    images are the design system's part, given the plan's `room` (`Plan.image_room`), whether the form has a words
+    box (`has_box`) and, for a sample only, `shown`."""
     fid, label = f"in-{i.name}", i.label if i.required else f"{i.label} (optional)"
     req = " required" if i.required else ""
     if i.type == attachments.KIND:
-        return str(ui_form.images_field(f"in.{i.name}", label, i.help, room, sorted(attachments.SIGNATURES), shown))
+        return str(ui_form.images_field(f"in.{i.name}", label, i.help, room, sorted(attachments.SIGNATURES),
+                                        attachments.words(room), shown, box))
     if i.type == "flag":
         control = (f'<input type="checkbox" id="{e(fid)}" name="in.{e(i.name)}" value="yes"'
                    f'{" checked" if value == "yes" else ""}>')
@@ -88,6 +91,11 @@ def subject_words(p: Plan) -> str:
     return f"{named} {p.subject_title}" if p.subject_title and p.subject_title != p.subject else named
 
 
+def has_box(p: Plan) -> bool:
+    """Whether the action's form has a words box (a `long` input, a textarea) its images part takes drops on."""
+    return any(i.type == "long" for i in p.inputs)
+
+
 def confirm_act(settings: EngineSettings, p: Plan, form: str, back: str) -> str:
     """What the action would run, with its inputs to fill, then the button; or why it can't run."""
     here, project = place_of(back)
@@ -101,7 +109,7 @@ def confirm_act(settings: EngineSettings, p: Plan, form: str, back: str) -> str:
     fields = {"project": p.project, "act": p.action, **subject, "flow": p.flow,
               "back": back, "form": form, "confirmed": "yes"}
     # each box holds what the subject has now; `was.<name>` says so, and only what you change is sent
-    inputs = [input_html(i, p.given.get(i.name, i.value), p.image_room) for i in p.inputs]
+    inputs = [input_html(i, p.given.get(i.name, i.value), p.image_room, box=has_box(p)) for i in p.inputs]
     fields |= {f"was.{i.name}": i.value for i in p.inputs if i.value}
     label = f"{p.action_name} · {p.flow_name}"
     go = ui_form.form_grid(inputs, "/act/act", hidden(fields), ui_form.sticky_actions(

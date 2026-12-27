@@ -903,9 +903,10 @@ class ImagesReachEveryStepThatTakesThem(EngineCase):
                 ended = await self.result(await ops.answer_flow(self.client, self.settings, run_id, "approve", "changes",
                                                                 note="redo"))
             self.assertEqual(ended["state"], "failed", ended)
+            steps = len(runlog.get(run_id).steps)  # the resume's workflow key (ops.resume_run)
             await ops.resume_run(self.client, self.settings, run_id)
-            await self.until(lambda: (factory_flow.inputs_folder(run_id, "draft", 2) / "images").is_dir(),
-                             "the resumed run's draft to start")
+            resumed = await self.result(f"flow/local/demo/pictures/{run_id}/resume-{steps}")
+            self.assertEqual(resumed["state"], "waiting", resumed)  # its draft ran, and it waits at approve again
             self.assertEqual(self.given(run_id, "draft", 2), two)
         self.assertIn("shots: ", self.prompts()[0])
         held = [f for f in self.base.rglob("*") if f.is_file() and SHOT in f.read_bytes()]

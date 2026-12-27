@@ -50,9 +50,10 @@ class EverySamplePageTest(unittest.TestCase):
             self.assertEqual(preview.policy(address), server.HEADERS["Content-Security-Policy"])
 
     def test_a_samples_added_images_are_drawn_by_the_part_from_its_own_row(self):
+        from engine import attachments
         from engine.factory import ui_form
-        row = re.search(r"<template>(.*?)</template>", ui_form.images_field("in.x", "X", "", 1000, ["image/png"]),
-                        re.S).group(1)
+        row = re.search(r"<template>(.*?)</template>", ui_form.images_field(
+            "in.x", "X", "", 1000, ["image/png"], attachments.words(1000)), re.S).group(1)
         empty_row = re.sub(r'(src|class)="[^"]*"', "", row)
         for address, dropping in (("/sample/new-task", 1), ("/design?part=images", 1)):
             with self.subTest(address):

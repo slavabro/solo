@@ -382,12 +382,10 @@ def _subject_options(p: argparse.ArgumentParser) -> None:
             p.add_argument(f"--{t.data}", default="", help=f"on {t.label}: {t.names}")
 
 
-def _images_words(value: str) -> str:
-    """An `images` value as the plan says it: each image's name, never its bytes."""
-    try:
-        return ", ".join(i.name for i in attachments.parse(value))
-    except ValueError as e:
-        return str(e)
+def _images_words(summary: str) -> str:
+    """The images a plan was given, as it says them (its `given` holds their summary, never the bytes): each name and
+    size."""
+    return ", ".join(f"{i['name']} ({ui_fmt.size(i['size'])})" for i in json.loads(summary))
 
 
 def plan_lines(p: actions.Plan) -> list[str]:
@@ -399,7 +397,7 @@ def plan_lines(p: actions.Plan) -> list[str]:
     pictures = {i.name for i in p.inputs if i.type == attachments.KIND}
     lines += [f"  {k}: {_images_words(v) if k in pictures else v}" for k, v in p.given.items() if v]
     if pictures:
-        lines.append(f"  images: up to about {ui_fmt.size(p.image_room * 3 // 4)} in all, with the words")
+        lines.append(f"  images: up to about {attachments.room_words(p.image_room)} in all, with the words")
     lines.append("  " + ("starts at once (no step needs the code)" if p.light else "in a fresh worktree")
                  + (", runs agents" if p.spends else ", spends nothing"))
     if p.held_for_spend:
@@ -434,7 +432,7 @@ async def cmd_task(client: Client, settings: EngineSettings, a: argparse.Namespa
             takes = await asyncio.to_thread(api.perform, entry, ctx, fields, True)
             name = next((i.name for i in takes.inputs if i.type == attachments.KIND), "")
             if not name:
-                raise api.Refused(f"{takes.action_name} takes no images")
+                raise api.Refused(f"{takes.action_name} ({takes.flow_name}) takes no images")
             try:
                 fields[f"in.{name}"] = attachments.from_files(a.image)
             except ValueError as e:

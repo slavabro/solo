@@ -24,7 +24,7 @@ from urllib.parse import urlencode
 from engine import schedules
 from engine.actions import Plan
 from engine.backlog import BoardView, SettingsView, runnable
-from engine.desk.act_pages import input_html
+from engine.desk.act_pages import has_box, input_html
 from engine.desk.pages import flow_url, has_report, report_url, run_url_of as run_url
 from engine.desk.pages import (Col, actions, ago, alert, change_started, confirm_button, confirm_page, details, e, empty, facts, hidden, info, layout, lede,
                                link, mark, mechanics, notice, part, plural, post_form, project_label,
@@ -803,7 +803,8 @@ def words_form(p: Plan, form: str, back: str, shown: ui_form.ImagesState = ui_fo
     held = (' The spend switch is off: it waits until you turn it on.' if p.held_for_spend else "")
     said = (f'<p class="note">An agent drafts the task and looks for duplicates and conflicts (it spends money). '
             f'Nothing is created until you approve it in the {link("/inbox", "Inbox")}.{held}</p>')
-    return str(ui_form.form_grid([input_html(i, p.given.get(i.name, ""), p.image_room, shown) for i in p.inputs], "/act/act",
+    return str(ui_form.form_grid([input_html(i, p.given.get(i.name, ""), p.image_room, shown, has_box(p))
+                                  for i in p.inputs], "/act/act",
                                  hidden(send), said + ui_form.sticky_actions(
                                      '<button type="submit" data-busy="Starting…">Draft the task</button>',
                                      link(back, "Cancel"))))
@@ -814,7 +815,7 @@ def new_task_page(settings: EngineSettings, p: Plan, form: str, words: Plan | No
     """A new task: the catalog action's inputs as a form (whatever the catalog asks for). A flow that spends nothing
     and touches no production runs on submit, with what it does said on the form; any other goes to its confirm
     page first. `shown`: the images a sample draws as added (a real page adds them in the browser)."""
-    inputs = [input_html(i, p.given.get(i.name, ""), p.image_room, shown) for i in p.inputs]
+    inputs = [input_html(i, p.given.get(i.name, ""), p.image_room, shown, has_box(p)) for i in p.inputs]
     back = backlog_url(p.project)
     direct = p.light and not p.spends and not p.production
     send = {"project": p.project, "act": "task.create"}

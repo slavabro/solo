@@ -1,7 +1,9 @@
 """The new-task page's images (#754) in a real browser, end-to-end: the Desk serves `/backlog/new` and a Chrome-family
 browser (the look step's own launch, sfactory/look/providers) adds images to it by the "+", a drop on the words box and
 a paste into it; each shows a thumbnail the Desk's policy lets load, its name and Remove; Remove takes it away; one too
-large is refused in words; a file dropped elsewhere never replaces the page; and submit sends the value. Skipped where
+large, or of another type, is refused in words marked apart from the notes, and a pass of several files says each one
+it refused; a file dropped elsewhere never replaces the page; submit over the room is stopped, and one within it sends
+the value. Skipped where
 there is no browser or inside an agent's box, as tests/test_look_browser.py's RealBrowserTest; CI always runs it."""
 
 from __future__ import annotations
@@ -28,13 +30,13 @@ DOT = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4
 HELPERS = """
 window.part = document.querySelector("[data-images]");
 window.box = part.closest("form").querySelector("textarea");
-window.file = (name, b64, size) => {
+window.file = (name, b64, size, type) => {
   const head = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
   const bytes = new Uint8Array(Math.max(size || 0, head.length));
   bytes.set(head);
-  return new File([bytes], name, {type: "image/png"});
+  return new File([bytes], name, {type: type || "image/png"});
 };
-window.carrying = (f) => { const dt = new DataTransfer(); dt.items.add(f); return dt; };
+window.carrying = (...fs) => { const dt = new DataTransfer(); fs.forEach((f) => dt.items.add(f)); return dt; };
 window.until = (ok) => new Promise((done) => {
   if (ok()) return done(true);
   new MutationObserver((_, seen) => { if (ok()) { seen.disconnect(); done(true); } })
@@ -42,6 +44,7 @@ window.until = (ok) => new Promise((done) => {
 });
 window.rows = () => [...part.querySelectorAll(".images-list .images-row")];
 window.said = () => part.querySelector("[data-images-say]").textContent;
+window.refused = () => part.querySelector("[data-images-say]").classList.contains("refused");
 window.held = () => part.querySelector('input[type="hidden"]').value;
 window.sent = null;
 document.addEventListener("submit", (ev) => { ev.preventDefault(); window.sent = Object.fromEntries(new FormData(ev.target)); });
@@ -123,21 +126,44 @@ class ImagesInARealBrowser(unittest.TestCase, Isolated, Served):
         self.assertEqual([i["name"] for i in json.loads(self.js("held()"))], ["picked.png", "pasted.png"])
         self.js("rows().forEach((r) => r.querySelector('.images-remove').click())")
         self.assertEqual(self.js("[rows().length, held()]"), [0, ""])
-        # more than the room: refused in words, nothing added
+        self.assertFalse(self.js("refused()"))  # a note: not marked as a refusal
+        # more than the room: refused in words, marked as a refusal, nothing added
         room = int(self.js("Number(part.dataset.room)"))
         self.add_by("pick", "huge.png", room)
         self.assertTrue(self.js("until(() => said().includes('does not fit'))", settles=True))
-        self.assertIn("huge.png does not fit: a new task carries about", self.js("said()"))
+        self.assertIn("huge.png does not fit: the images may be about", self.js("said()"))
+        self.assertTrue(self.js("refused()"))
         self.assertEqual(self.js("[rows().length, held()]"), [0, ""])
+        # a file of another type: refused in the server's words, nothing added
+        self.js(f"(() => {{ const p = part.querySelector('.images-pick'); p.files = carrying(file('notes.txt', "
+                f"{json.dumps(base64.b64encode(b'words').decode())}, 0, 'text/plain')).files;"
+                " p.dispatchEvent(new Event('change')); return true; })()")
+        self.assertTrue(self.js("until(() => said().startsWith('notes.txt'))", settles=True))
+        self.assertEqual(self.js("[said(), refused(), rows().length]"),
+                         ["notes.txt: only PNG, JPEG, GIF and WebP images can be added.", True, 0])
+        # several at once: what was added and each one refused, all said after the pass
+        self.js(f"(() => {{ const p = part.querySelector('.images-pick'); p.files = carrying("
+                f"file('ok.png', {json.dumps(base64.b64encode(DOT).decode())}, 0), "
+                f"file('big.png', {json.dumps(base64.b64encode(DOT).decode())}, {room})).files;"
+                " p.dispatchEvent(new Event('change')); return true; })()")
+        self.assertTrue(self.js("until(() => said().includes('big.png'))", settles=True))
+        self.assertTrue(self.js("said().startsWith('ok.png added. big.png does not fit: ') && refused()"))
+        self.assertEqual(self.js("rows().map((r) => r.querySelector('.images-name').textContent)"), ["ok.png"])
+        self.js("rows()[0].querySelector('.images-remove').click()")
+        self.assertEqual(self.js("[said(), refused()]"), ["ok.png removed.", False])
         # a file dropped anywhere else: the page stays, and says where to drop it
         here = self.js("location.href")
         self.js("document.querySelector('h1').dispatchEvent(new DragEvent('drop', {dataTransfer:"
                 " carrying(file('lost.png', '', 0)), bubbles: true, cancelable: true}))")
         self.assertEqual(self.js("location.href"), here)
-        self.assertEqual(self.js("said()"), "Drop images on the box under “What do you want?”")
-        # submit sends the words and the images in the one hidden field
+        self.assertEqual(self.js("said()"), "Drop images on the box under “What do you want?”.")
+        # words typed after the images push them over the room: submit is stopped and says so
         self.add_by("pick", "sent.png")
         self.assertTrue(self.js("until(() => rows().length === 1)", settles=True))
+        self.js(f"box.value = 'x'.repeat({room}); part.closest('form').requestSubmit(); true")
+        self.assertIsNone(self.js("sent"))
+        self.assertEqual(self.js("[said().startsWith('sent.png does not fit: '), refused()]"), [True, True])
+        # within the room, submit sends the words and the images in the one hidden field
         self.js("box.value = 'make it look like this'; part.closest('form').requestSubmit(); true")
         sent = self.js("sent")
         self.assertEqual((sent["act"], sent["in.ask"]), ("task.capture", "make it look like this"))

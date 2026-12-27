@@ -10,7 +10,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from engine import ops
+from engine import actions, ops
 from engine.actions import Input, Plan
 from engine.backlog import SettingsView
 from engine.desk import act_pages, backlog_pages, ci_pages, design_page, flows_pages, inbox_pages, pages, review_pages
@@ -550,11 +550,7 @@ def new_task() -> str:
         Input("title", "Title", "text", True, ""), Input("kind", "Kind", "choice", False, "",
                                                          (("feature", "Feature"), ("bug", "Bug"))),
         Input("body", "What it asks", "long", False, "")))
-    words = _plan("task.capture", "Draft a task", "draft a task from your words", (
-        Input("words", "In your own words", "long", True, "What you want, as you would say it."),
-        Input("images", "Images", "images", False,
-              "screenshots or pictures the drafting agent reads with your words; they are not added to the task itself")),
-        flow="task-draft", flow_name="Draft the task", light=False, spends=True, image_room=design_page.ROOM)
+    words = actions.room_of(design_page.CAPTURE, design_page.SAMPLE_REF, settings().temporal)
     # two images added (one with a screenshot's long name) and a file dragged over the box: what the script draws
     shown = ui_form.ImagesState(added=design_page.ADDED, dropping=True)
     return backlog_pages.new_task_page(settings(), made, TOKEN, words, shown)

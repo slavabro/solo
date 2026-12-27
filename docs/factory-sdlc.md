@@ -400,7 +400,9 @@ says the same role; one that replaces a factory block (`[sdlc] replace`) takes i
   input is a JSON list of `{"name", "data"}` (base64; the engine CLI's `--image FILE` and the Desk's "+", drop and
   paste build it): `plan` checks each by its signature (PNG, JPEG, GIF, WebP) and says the room a start has for them
   (`image_room`, under Temporal's payload limit); `act` puts the bytes in the start's input and only their names,
-  types and sizes in the run's data and the action log (`engine/attachments.py`). `.factory/actions.toml` binds a flow of the
+  types and sizes in the run's data, the plan every face shows and the action log (`engine/attachments.py`). The
+  input is offered only when the flow it runs has a step that takes `{"images": true}` and does not run one at a time
+  (`coalesce`); `factory sdlc check` refuses binding such an action to any other flow. `.factory/actions.toml` binds a flow of the
   project's to an action per filter value (`[task.start] feature = "feature-delivery"`; an environment's name; `*`
   for the rest, and the only key for an action on the project): it must take that subject (a manual trigger on the
   target whose filter lets it in). The run's data holds `action`, `target`, the subject and the inputs. `factory sdlc

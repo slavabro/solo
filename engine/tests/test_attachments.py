@@ -80,6 +80,12 @@ class Accepted(unittest.TestCase):
         [got] = attachments.parse(value(("../../etc/shot.png", PNG)))
         self.assertEqual(got.name, "shot.png")
 
+    def test_a_name_that_would_be_hidden_empty_or_hold_control_characters_is_made_safe(self):
+        for given, kept in ((".png", "image.png"), ("", "image"), ("  ", "image"), ("a\x00b\nc.png", "abc.png"),
+                            ("C:\\shots\\win.png", "win.png")):
+            [got] = attachments.parse(value((given, PNG)))
+            self.assertEqual(got.name, kept, repr(given))
+
 
 class Files(unittest.TestCase):
     def setUp(self):
@@ -104,16 +110,27 @@ class Files(unittest.TestCase):
         for given in (["shot.png", "shot.png", "shot-2.png"], ["Shot.PNG", "shot.png"], ["a.png", "a.png", "a.png"],
                       ["", "x"], ["photo.jpg", "photo.jpg"]):
             images = [image(n) for n in given]
-            made = attachments.names(images)
+            made = attachments.names(images, 255)
             self.assertEqual(len(made), len(images), given)
             self.assertEqual(len({m.casefold() for m in made}), len(made), made)
             self.assertTrue(all(m.endswith(".png") for m in made), made)  # every image here is a PNG
-        self.assertEqual(attachments.names([image("photo.jpg", GIF)]), ["photo.gif"])
+        self.assertEqual(attachments.names([image("photo.jpg", GIF)], 255), ["photo.gif"])
+        self.assertEqual(attachments.names([image(".png")], 255), ["image.png"])  # never a hidden file
+
+    def test_a_long_name_is_cut_to_the_disks_limit_leaving_room_for_the_suffix_and_the_counter(self):
+        long = "é" * 200 + ".png"  # 400 bytes of stem in UTF-8: over any file-name limit
+        images = [image(long), image(long), image(long, GIF)]
+        made = attachments.names(images, 255)
+        self.assertEqual(len({m.casefold() for m in made}), 3, made)
+        self.assertTrue(all(len(m.encode()) <= 255 for m in made), [len(m.encode()) for m in made])
+        self.assertEqual([m.rsplit(".", 1)[1] for m in made], ["png", "png", "gif"])
+        attachments.keep("r-long", images)  # the disk takes every name `keep` makes
+        self.assertEqual(len(list(outputs.given_images("r-long").iterdir())), 3)
 
     def test_the_run_keeps_one_file_per_image_in_its_own_folder_and_none_when_given_none(self):
         images = [image("shot.png", PNG), image("Shot.PNG", PNG), image("shot-2.png", JPEG)]
         attachments.keep("r-1", images)
-        folder = outputs.given("r-1") / attachments.KIND
+        folder = outputs.given_images("r-1")
         kept = sorted(folder.iterdir())
         self.assertEqual(len(kept), len(images))
         self.assertEqual(sorted(f.read_bytes() for f in kept), sorted([PNG, PNG, JPEG]))
@@ -152,8 +169,17 @@ class Room(unittest.TestCase):
         images = [image("small.png", PNG), image("Screenshot 09.14.png", PNG + b"x" * 300)]
         # 2,000,000 bytes of base64 hold 2,000,000 * 3 // 4 = 1,500,000 raw bytes; / 1,048,576 = 1.43 → "1.4 MB"
         said = attachments.too_big(images, 2_000_000)
-        self.assertEqual(said, "Screenshot 09.14.png does not fit: a new task carries about 1.4 MB of images with its "
-                               "words. Use a smaller or cropped screenshot.")
+        self.assertEqual(said, "Screenshot 09.14.png does not fit: the images may be about 1.4 MB in all, with the "
+                               "words. Use a smaller or cropped image.")
+
+    def test_the_screens_words_are_these_with_the_name_left_for_its_script(self):
+        words = attachments.words(2_000_000)
+        self.assertEqual(words.room, "1.4 MB")
+        self.assertEqual(words.too_big.replace("{name}", "big.png"),
+                         attachments.too_big([image("big.png")], 2_000_000))
+        with self.assertRaises(ValueError) as caught:
+            attachments.parse(value(("notes.txt", b"plain words")))
+        self.assertEqual(words.wrong_type.replace("{name}", "notes.txt"), f"{caught.exception}.")
 
 
 if __name__ == "__main__":

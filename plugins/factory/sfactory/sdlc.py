@@ -1481,6 +1481,42 @@ def process_steps(project: "Project", pid: str, process: dict[str, Any]) -> dict
     return {**process, "steps": callflow.expand(project, pid, process).steps}
 
 
+def images_refusal(project: "Project", pid: str) -> str:
+    """Why the flow can't be started with images (an action's `images` input), or "": no step of it, its calls
+    expanded, takes them (`{"images": true}`), so nobody would read them; or it runs one at a time (`coalesce`), where a
+    start that joins its open run is dropped and a run goes on as new with its first start's input."""
+    process = project.processes.get(pid)
+    if not isinstance(process, dict):
+        return ""
+    if process.get("coalesce"):
+        return f"flow `{pid}` runs one at a time (coalesce), so a start's images could be dropped"
+    if not any(isinstance(step.get("inputs"), dict) and any(
+            isinstance(item, dict) and item.get("images") is True for item in step["inputs"].values())
+            for step in _all_steps(process_steps(project, pid, process))):
+        return f"flow `{pid}` has no step that reads images ({{\"images\": true}})"
+    return ""
+
+
+def images_binding_problems(cfg: Config, project: "Project") -> list[str]:
+    """An action with an `images` input runs only flows that read them (`images_refusal`): its catalog default, its
+    department table's and the project's bindings. The Desk, the API and the CLI offer the input by the same rule."""
+    from . import bindings
+
+    try:
+        bound = bindings.load(cfg)
+    except bindings.BindingsError:
+        return []  # bindings.problems says what is wrong with the file
+    found = []
+    for aid, spec in project.catalog.actions.items():
+        if not any(isinstance(i, dict) and i.get("type") == "images" for i in spec.get("inputs", [])):
+            continue
+        flows = {str(spec.get("flow", "")), *(spec.get("by_department") or {}).values(),
+                 *bound.by_action.get(aid, {}).values()}
+        found += [f"[actions.\"{aid}\"] takes images, but {why}" for flow in sorted(flows - {""})
+                  if flow in project.processes and (why := images_refusal(project, flow))]
+    return found
+
+
 IDLE = "idle"  # a step's word that its flow has nothing to do
 
 
@@ -2296,6 +2332,7 @@ def check(cfg: Config) -> Report:
                                    f"`{library.get('department', 'no department')}`, which a project's change of it "
                                    "can't move")
     report.errors += bindings.problems(cfg, project)
+    report.errors += images_binding_problems(cfg, project)
     report.errors += catalog_table_problems(project.catalog, cfg)
     report.errors += [f"{cfg.root / CONFIG_NAME}: {p}" for p in supportsettings.problems(cfg.support)]
     report.errors += [f"{cfg.root / CONFIG_NAME}: support.flows: {kind} names {flow}, which is not a flow of this project"

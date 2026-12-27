@@ -1047,10 +1047,10 @@ def _nothing(project: sdlc.Project, run: runlog.Run, item: Any, name: str, targe
 
 
 def _copy_images(project: sdlc.Project, run: runlog.Run, item: Any, name: str, target: Path) -> str:
-    """The images the run was started with (`outputs.given`), copied into the step's inputs folder; an empty folder when
-    none were given. Every execution of the run and a person's own session find the same ones."""
+    """The images the run was started with (`outputs.given_images`), copied into the step's inputs folder; an empty
+    folder when none were given. Every execution of the run and a person's own session find the same ones."""
     target.mkdir(parents=True, exist_ok=True)
-    kept = outputs.given(run.id) / "images"
+    kept = outputs.given_images(run.id)
     for file in sorted(kept.iterdir()) if kept.is_dir() else ():
         shutil.copyfile(file, target / file.name)
     return ""
