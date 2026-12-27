@@ -1,0 +1,43 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MOCKUP #754 new task with images</title>
+<style>
+:root{--bg:#fff;--card:#fbfbfa;--fg:#1e1d1b;--muted:#544e4c;--border:#1e1d1b1f;--accent:#3e63dd;--on-accent:#fff;--ink:#3a5bc7;--radius:4px;--tap:44px}
+@media (prefers-color-scheme:dark){:root{--bg:#111;--card:#191919;--fg:#fbfbfa;--muted:#c3c2bb;--border:#fbfbfa24;--ink:#9eb1ff}}
+body{margin:0;font:15px system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--fg)}
+.banner{background:#fff1c2;color:#302008;padding:6px 14px;font-weight:600}
+.frames{display:flex;flex-wrap:wrap;gap:22px;padding:14px;align-items:flex-start}
+.frame{border:1px solid var(--border);border-radius:var(--radius);padding:14px;background:var(--card)}
+.desk{width:560px;max-width:100%}.phone{width:390px;max-width:100%}
+h1{font-size:18px;margin:0 0 8px}
+label{display:block;margin:10px 0 4px}
+.box{position:relative}
+textarea{width:100%;box-sizing:border-box;min-height:110px;font:16px inherit;font-family:inherit;padding:8px;border:1px solid var(--border);border-radius:var(--radius);background:var(--bg);color:var(--fg)}
+.dropping textarea{outline:2px dashed var(--ink);outline-offset:2px}
+.dropword{display:none;font-weight:600;margin:4px 0}.dropping .dropword{display:block}
+.bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:6px}
+.add{min-width:var(--tap);min-height:var(--tap);border:1px solid var(--border);border-radius:var(--radius);background:var(--bg);color:var(--fg);font-size:20px}
+ul{list-style:none;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:8px}
+li{display:flex;align-items:center;gap:6px;border:1px solid var(--border);border-radius:var(--radius);padding:4px 6px;max-width:100%}
+li .t{width:32px;height:32px;background:var(--border);border-radius:2px}
+li .n{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:12em}
+li button{min-height:var(--tap);min-width:var(--tap);background:none;border:0;color:var(--ink);text-decoration:underline}
+.go{margin-top:12px;min-height:var(--tap);padding:0 16px;background:var(--accent);color:var(--on-accent);border:0;border-radius:var(--radius);font-size:15px}
+.note{color:var(--muted);font-size:13px}
+</style></head><body>
+<div class="banner">MOCKUP: not production code</div>
+<div class="frames">
+<div class="frame desk"><h1>New task (desk, two images added, one being dragged)</h1>
+<label>What do you want?</label>
+<div class="box dropping"><textarea>The backlog page's filter row wraps badly. Screenshots attached.</textarea>
+<div class="dropword">Drop the image here to add it.</div></div>
+<div class="bar"><button type="button" class="add" aria-label="Add an image">+</button><span class="note" role="status">2 images added</span></div>
+<ul><li><span class="t"></span><span class="n">Screenshot 2026-12-27 at 09.14.png</span><button>Remove</button></li>
+<li><span class="t"></span><span class="n">phone.webp</span><button>Remove</button></li></ul>
+<button class="go">Draft the task</button></div>
+<div class="frame phone"><h1>New task (phone, no image)</h1>
+<label>What do you want?</label>
+<div class="box"><textarea></textarea></div>
+<div class="bar"><button type="button" class="add" aria-label="Add an image">+</button></div>
+<button class="go">Draft the task</button>
+<p class="note">With no image the page is as it is today, plus the one small "+".</p></div>
+</div></body></html>
