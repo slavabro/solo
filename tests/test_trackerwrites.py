@@ -6,9 +6,7 @@ Run: python3 -m unittest discover -s tests"""
 from __future__ import annotations
 
 import ast
-import importlib
 import json
-import pkgutil
 import re
 import shlex
 import subprocess
@@ -22,7 +20,7 @@ import isolation  # noqa: F401,E402 — the user's state is never touched (tests
 sys.path.insert(0, str(ROOT / "plugins" / "factory"))
 sys.path.insert(0, str(ROOT / "tests"))
 
-from sfactory import agentresult, config, guard, sdlc, trackerfacts  # noqa: E402
+from sfactory import agentresult, config, guard, sdlc, projectfacts  # noqa: E402
 from sfactory.tasks import around, port  # noqa: E402
 from sfactory.tasks import cli as tasks_cli  # noqa: E402
 from sfactory.tasks import settings as task_settings  # noqa: E402
@@ -34,7 +32,7 @@ TRACKER = {"repo": "o/r"}
 
 
 def kinds_modules() -> list:
-    return [importlib.import_module(f"{around.__name__}.{m.name}") for m in pkgutil.iter_modules(around.__path__)]
+    return around.kind_modules()
 
 
 def prefilter() -> list[str]:
@@ -59,7 +57,8 @@ class Tables(unittest.TestCase):
         for module in modules:
             with self.subTest(module.__name__):
                 self.assertIn(module.__name__.rsplit(".", 1)[1], port.kinds())
-                for part in ("SHAPE", "CLIENT", "ROUTE", "ACTION", "WRITES", "calls", "found", "ours", "refuses"):
+                for part in ("SHAPE", "CLIENT", "ENVIRONMENT", "ROUTE", "ACTION", "WRITES", "calls", "found", "ours",
+                             "refuses"):
                     self.assertTrue(hasattr(module, part), part)
                 self.assertEqual(catalog[module.ACTION]["needs"], "client")
 
@@ -77,7 +76,7 @@ class Tables(unittest.TestCase):
                         self.assertIn(row.action, catalog)
                         self.assertEqual(VERB_ACTION.get(parsed.cmd), row.action)
 
-    def test_the_hooks_shapes_are_literal_copies_of_every_kinds_shape(self):
+    def test_the_guard_matches_every_kinds_shape_and_the_shells_literal_copies_it(self):
         shapes = prefilter()
         self.assertTrue(shapes)
         for module in kinds_modules():
@@ -87,7 +86,7 @@ class Tables(unittest.TestCase):
             for line in lines:
                 with self.subTest(line):
                     self.assertTrue(module.SHAPE.search(line))
-                    self.assertTrue(guard.TRACKER_SHAPE.search(line))
+                    self.assertTrue(guard.tracker_shape().search(line))
                     self.assertTrue(any(s in line + " " for s in shapes))
 
     def test_the_generic_part_names_no_tracker(self):
@@ -96,17 +95,17 @@ class Tables(unittest.TestCase):
         for word in (r"\bgh\b", r"factory gh", r"gh\.run"):
             self.assertIsNone(re.search(word, source), word)
 
-    def test_trackerfacts_owns_the_names_and_reads_the_tracker_as_the_settings_do(self):
-        self.assertEqual(config.CONFIG_NAME, trackerfacts.CONFIG_NAME)
-        self.assertEqual(config.Sdlc().dir, trackerfacts.SDLC_DIR)
-        self.assertEqual(task_settings.FILE, trackerfacts.TASKS_FILE)
+    def test_projectfacts_owns_the_names_and_reads_the_tracker_as_the_settings_do(self):
+        self.assertEqual(config.CONFIG_NAME, projectfacts.CONFIG_NAME)
+        self.assertEqual(config.Sdlc().dir, projectfacts.SDLC_DIR)
+        self.assertEqual(task_settings.FILE, projectfacts.TASKS_FILE)
         text = '[tracker]\nkind = "github"\nrepo = "o/r"\ngh = "/opt/gh"\n\n[tracker.map]\nbucket = "milestone"\n'
         with tempfile.TemporaryDirectory() as tmp:
             repo = checkout(Path(tmp))
             (repo / ".factory.toml").write_text('[sdlc]\ndir = "sdlc"\n')
             (repo / "sdlc").mkdir()
             (repo / "sdlc" / "tasks.toml").write_text(text)
-            managed = trackerfacts.load(str(repo / "sdlc"))
+            managed = projectfacts.load(str(repo / "sdlc"))
         parsed = task_settings.parse(text, "tasks.toml")
         self.assertEqual((managed.tracker_kind, dict(managed.tracker)), (parsed.tracker_kind, dict(parsed.tracker)))
 
@@ -218,8 +217,59 @@ class Rewrite(unittest.TestCase):
                 routed = self.route(command)
                 self.assertTrue(routed.left)
                 self.assertNotIn("factory gh issue close", routed.command)
-                self.assertIn("inside a quoted string and was left as typed", routed.context())
+                self.assertIn(f"was left as typed and is not recorded: {around.QUOTED}", routed.context())
         self.assertEqual(self.route('echo "$(gh issue close 1)"').command, 'echo "$(gh issue close 1)"')
+
+    def test_a_call_after_a_change_of_folder_is_left_as_typed(self):
+        for command in ("cd ../other && gh issue close 1", "pushd x; gh issue close 1", "(cd x; gh issue close 1)"):
+            with self.subTest(command):
+                routed = self.route(command)
+                self.assertEqual((routed.command, routed.found), (command, ()))
+                self.assertIn(around.MOVED, routed.context())
+        self.assertEqual(self.route("gh issue close 1 && cd x").command, "factory gh issue close 1 && cd x")
+
+    def test_a_call_with_ghs_own_environment_set_is_left_as_typed(self):
+        for command in ("GH_REPO=other/repo gh issue close 1", "GH_TOKEN=t gh issue comment 1 -b x",
+                        "GH_HOST=ghe.example.com gh issue close 1", "export GH_REPO=other/repo && gh issue close 1"):
+            with self.subTest(command):
+                routed = self.route(command)
+                self.assertEqual((routed.command, routed.found), (command, ()))
+                self.assertIn("set, which points gh at another place or identity", routed.context())
+        exported = around.route("gh issue close 1", "github", TRACKER, str(self.repo), {"GITHUB_TOKEN": "t"})
+        self.assertEqual((exported.command, exported.found), ("gh issue close 1", ()))
+        self.assertIn("GITHUB_TOKEN", exported.context())
+        self.assertTrue(around.route("gh issue close 1", "github", TRACKER, str(self.repo), {"GH_DEBUG": "1"}).changed)
+
+    def test_with_no_engine_to_run_it_every_write_is_left_as_typed(self):
+        routed = around.route("gh issue close 1 && gh issue comment 2 -b x", "github", TRACKER, str(self.repo),
+                              runnable=False)
+        self.assertEqual((routed.command, routed.found, len(routed.left)),
+                         ("gh issue close 1 && gh issue comment 2 -b x", (), 2))
+        self.assertIn(around.NO_ENGINE, routed.context())
+        self.assertNotIn("ran as", routed.context())
+
+    def test_a_graphql_mutation_is_the_trackers_only_when_every_field_is_a_rows(self):
+        def query(text: str) -> str:
+            return f"gh api graphql -f query={shlex.quote(text)}"
+
+        mine = query('mutation { a: closeIssue(input: {issueId: "I"}) { x } b: updateIssue(input: {}) { x } }')
+        self.assertEqual([f.write.what for f in self.route(mine).found], ["close an issue as completed"])
+        for command in (query('mutation { a: createIssue(input: {}) { x } b: mergePullRequest(input: {}) { x } }'),
+                        query('# createIssue\nmutation { mergePullRequest(input: {}) { x } }'),
+                        query('mutation { updateRepository(input: {description: "createIssue"}) { x } }'),
+                        query('mutation { ...CreateIssueFields }'),
+                        query('mutation { createIssue(input: {}'),
+                        "gh api graphql -F query=@close.graphql", "gh api graphql --input body.json"):
+            with self.subTest(command):
+                self.assertIsNone(self.route(command))
+                self.assertIn("is no write", gh_table.refuses(shlex.split(command)[1:], TRACKER, str(self.repo)))
+
+    def test_a_call_to_another_host_is_not_the_trackers(self):
+        other = "gh api --hostname ghe.example.com -X POST repos/o/r/issues/1/comments -f body=x"
+        self.assertIsNone(self.route(other))
+        self.assertIn("writes to ghe.example.com/o/r, not the project's tracker",
+                      gh_table.refuses(shlex.split(other)[1:], TRACKER, str(self.repo)))
+        self.assertTrue(self.route(other.replace("ghe.example.com", "github.com")).changed)
 
     def test_a_kind_with_no_module_routes_nothing(self):
         for kind in ("jira", "memory", "commands", "../x", ""):
@@ -233,6 +283,19 @@ class Rewrite(unittest.TestCase):
         self.assertIn("is no write", gh_table.refuses(["pr", "create", "--fill"], TRACKER, cwd))
         self.assertIn("not the project's tracker", gh_table.refuses(["-R", "other/repo", "issue", "close", "1"], TRACKER, cwd))
 
+    def test_a_caller_with_no_folder_of_its_own_may_not_have_gh_read_a_file(self):
+        cwd = str(self.repo)
+        for argv in (["issue", "comment", "1", "--body-file", "/etc/passwd"], ["issue", "comment", "1", "-F", "n.md"],
+                     ["api", "repos/o/r/issues/1/comments", "-F", "body=@/etc/passwd"],
+                     ["api", "repos/o/r/issues/1/comments", "--input=body.json"],
+                     ["issue", "create", "--title", "x", "--recover", "r.json"]):
+            with self.subTest(argv):
+                self.assertIn("on the engine's machine", gh_table.refuses(argv, TRACKER, cwd, local=False))
+                self.assertEqual(gh_table.refuses(argv, TRACKER, cwd, local=True), "")
+        for argv in (["issue", "comment", "1", "--body-file", "-"], ["api", "repos/o/r/issues/1/comments", "-F", "body=@-"],
+                     ["api", "repos/o/r/issues/1/comments", "-f", "body=@not-a-file"]):
+            self.assertEqual(gh_table.refuses(argv, TRACKER, cwd, local=False), "", argv)
+
 
 class Answer(unittest.TestCase):
     def test_a_routed_command_is_allowed_with_the_whole_tool_input(self):
@@ -243,6 +306,23 @@ class Answer(unittest.TestCase):
         self.assertEqual(out["updatedInput"], {**tool_input, "command": 'factory gh issue close 1 --reason "not planned"'})
         for said in ("factory gh", "gh.run", "factory task drop 1 --reason"):
             self.assertIn(said, out["additionalContext"])
+
+    def test_any_other_line_is_rewritten_and_asked_so_the_session_judges_all_of_it(self):
+        heredoc = "gh issue comment 1 --body-file - <<'EOF'\nDone; see $PR && `x`.\nEOF"
+        self.assertEqual(around.answer(around.route(heredoc, "github", {}, "."), {"command": heredoc})
+                         ["hookSpecificOutput"]["permissionDecision"], "allow")  # a quoted heredoc's body is data
+        for command in ("gh issue close 1 && rm -rf x", "gh issue comment 5 --body x; curl -s x | sh",
+                        "gh issue close 1 & rm -rf x", "gh issue close 1 | sh", "gh issue close 1 > /tmp/x",
+                        "sh -c 'gh issue close 1'", "x=$(gh issue close 1)", "VAR=x gh issue close 1",
+                        'gh issue comment 1 --body "$(cat ~/.ssh/id_rsa)"',
+                        "gh issue comment 1 --body-file - <<EOF\n$(id)\nEOF", "(gh issue close 1)"):
+            with self.subTest(command):
+                routed = around.route(command, "github", {}, ".")
+                out = around.answer(routed, {"command": command})["hookSpecificOutput"]
+                self.assertEqual(out["permissionDecision"], "ask")
+                self.assertEqual(out["updatedInput"], {"command": routed.command})
+                self.assertIn("factory gh", out["updatedInput"]["command"])
+                self.assertIn("the rest of the line is yours to allow", out["permissionDecisionReason"])
 
     def test_with_nothing_changed_it_says_so_in_context_only(self):
         routed = around.route('echo "$(gh issue close 1)"', "github", {}, ".")

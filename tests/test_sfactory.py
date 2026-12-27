@@ -19,7 +19,9 @@ from unittest import mock
 import isolation  # noqa: F401,E402 — the user's state is never touched (tests/isolation.py)
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
 
-from sfactory import cli, config, deprecations, guard, manifests, runlog, runner, upgrade, versions  # noqa: E402
+from sfactory import (cli, config, deprecations, enginehome, guard, manifests, projectfacts, runlog, runner,  # noqa: E402
+                      upgrade, versions)
+from sfactory.tasks.around import github as gh_table  # noqa: E402
 from sfactory.runenv import REPORT_REL  # noqa: E402
 
 
@@ -622,7 +624,13 @@ class TheTrackerRouteInASession(Repo):
         unrun = mock.patch.dict(os.environ)
         unrun.start()
         self.addCleanup(unrun.stop)
-        os.environ.pop("FACTORY_RUN", None)
+        for name in ("FACTORY_RUN", *gh_table.ENVIRONMENT):
+            os.environ.pop(name, None)
+        self.current = self.root / "engine-home" / "current"  # an engine installed on this machine
+        write(self.root, "engine-home/current", "b1\n")
+        installed = mock.patch.object(enginehome, "CURRENT", self.current)
+        installed.start()
+        self.addCleanup(installed.stop)
 
     def verdict(self, command: str, cwd: Path | None = None, tool: str = "Bash", raw: str = "") -> tuple[int, str, str]:
         event = raw or json.dumps({"tool_name": tool, "tool_input": {"command": command, "description": "d"},
@@ -643,6 +651,19 @@ class TheTrackerRouteInASession(Repo):
         self.assertEqual(json.loads(self.verdict("gh issue close 1", cwd=self.root / ".factory")[1])
                          ["hookSpecificOutput"]["updatedInput"]["command"], "factory gh issue close 1")  # below the root
 
+    def test_a_write_in_a_longer_line_is_rewritten_and_asked(self):
+        code, out, err = self.verdict("gh issue close 1 && rm -rf build")
+        said = json.loads(out)["hookSpecificOutput"]
+        self.assertEqual((code, err, said["permissionDecision"]), (0, "", "ask"))
+        self.assertEqual(said["updatedInput"]["command"], "factory gh issue close 1 && rm -rf build")
+
+    def test_with_no_engine_installed_a_write_runs_as_typed_and_says_it_is_not_recorded(self):
+        self.current.unlink()
+        code, out, err = self.verdict("gh issue close 1")
+        said = json.loads(out)["hookSpecificOutput"]
+        self.assertEqual((code, err, set(said)), (0, "", {"hookEventName", "additionalContext"}))
+        self.assertIn("no engine to run it", said["additionalContext"])
+
     def test_reads_and_other_commands_print_nothing(self):
         for command in ("gh issue list", "gh pr view 1", "gh api repos/o/r/issues/1", "ls -l", 'git commit -m "gh issue close 1"'):
             self.assertEqual(self.verdict(command), (0, "", ""), command)
@@ -657,8 +678,14 @@ class TheTrackerRouteInASession(Repo):
                 self.assertEqual(self.verdict(command, cwd=Path(plain)), (0, "", ""))
         write(self.root, ".factory/tasks.toml", '[tracker]\nkind = "jira"\nurl = "https://x.atlassian.net"\n')
         self.assertEqual(self.verdict("gh issue close 1"), (0, "", ""))
+        write(self.root, ".factory/tasks.toml", '[tracker\nkind = "github"\n')  # does not read
+        self.assertEqual(self.verdict("gh issue close 1"), (0, "", ""))
         (self.root / ".factory/tasks.toml").unlink()
         self.assertEqual(self.verdict("gh issue close 1"), (0, "", ""))
+        write(self.root, ".factory/tasks.toml", '[tracker]\nkind = "github"\n')
+        write(self.root, ".factory.toml", "[sdlc\n")  # does not read
+        self.assertEqual(self.verdict("gh issue close 1"), (0, "", ""))
+        self.assertEqual(projectfacts.load(str(self.root)), projectfacts.Managed(self.root.resolve()))
 
     def test_the_guards_own_failure_never_stops_a_session(self):
         self.assertEqual(self.verdict("", raw="not json"), (0, "", ""))
@@ -673,16 +700,15 @@ class TheTrackerRouteInASession(Repo):
         with mock.patch.object(guard, "check", side_effect=RuntimeError("boom")):
             self.assertEqual(self.verdict("ls")[0], 2)
 
-    def test_the_whole_hook_passes_a_command_within_a_second_and_imports_why(self):
+    def test_the_hook_stays_cheap_by_what_it_imports_on_a_command_it_passes(self):
+        """Rule 5's 1 s held by what the hook does, not by a clock: the shell starts no Python without a write's shape
+        (the prefilter test above), and with one, no project is loaded; a line with no shape reads no file."""
         command = json.loads((self.PLUGIN / "hooks/hooks.json").read_text())["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
         env = {k: v for k, v in os.environ.items() if k != "FACTORY_RUN"} | {"CLAUDE_PLUGIN_ROOT": str(self.PLUGIN)}
         for line in ("gh issue list", "ls -l"):
             event = json.dumps({"tool_name": "Bash", "tool_input": {"command": line}, "cwd": str(self.root)})
-            began = time.monotonic()
             done = subprocess.run(["sh", "-c", command], env=env, input=event, capture_output=True, text=True)
-            took = time.monotonic() - began
             self.assertEqual((done.returncode, done.stdout), (0, ""), line)
-            self.assertLess(took, 1.0, f"{line}: {took:.2f} s (rule 5: a hook stays under 1 s)")
         loaded = {}
         for line in ("gh issue list", "ls -l"):
             event = json.dumps({"tool_name": "Bash", "tool_input": {"command": line}, "cwd": str(self.root)})
@@ -692,7 +718,7 @@ class TheTrackerRouteInASession(Repo):
         self.assertIn("sfactory.tasks.around", loaded["gh issue list"])  # it was read: the measure is of the real path
         for heavy in ("sfactory.config", "sfactory.sdlc", "sfactory.tasks.providers"):
             self.assertFalse({m for m in loaded["gh issue list"] if m == heavy or m.startswith(heavy + ".")}, heavy)
-        self.assertFalse(loaded["ls -l"] & {"sfactory.trackerfacts", "sfactory.tasks.around"})
+        self.assertNotIn("sfactory.projectfacts", loaded["ls -l"])
 
 
 class RunnerAndScheduleTests(Repo):

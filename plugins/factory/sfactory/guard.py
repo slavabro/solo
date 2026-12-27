@@ -5,8 +5,9 @@ chat that has the step open. The guard's own failure never stops an ordinary ses
 
 In every session of a managed repo (`.factory.toml` at its checkout root), outside a run, a `gh` write to the project's
 tracker is routed through `factory gh` (the catalog's gh.run, a flow run with its record): the hook answers with the
-same command, its `gh` word replaced, allowed (tasks/around/). Reads and every other command pass with no output, and
-so does every `gh` command in a repo the factory does not manage. The rules for an agent in a run stay as they are.
+same command, its `gh` word replaced, allowed when it is the line's one command and asked otherwise (tasks/around/).
+With no engine on the machine to run it, the write runs as typed, with a line saying it is not recorded. Reads and every
+other command pass with no output, and so does every `gh` command in a repo the factory does not manage. The rules for an agent in a run stay as they are.
 
 Blocked: changing what lands (the lane's CLI, a pull request's merge, labels, state or branch; REST and GraphQL merges), pushing / force-pushing / deleting the default branch, pushing
 HEAD from anything but a factory/* branch, write calls through `gh api`, repo and secret changes, `find -exec`.
@@ -15,6 +16,7 @@ Exit 2 with a reason blocks the tool call (Claude Code hook contract).
 
 from __future__ import annotations
 
+import functools
 import json
 import os
 import re
@@ -41,8 +43,6 @@ LANDS = "what lands is the flow's to change (its queue, landed and lane steps), 
 LANDING = (re.compile(LEAD + r"(?:factory|\S*python\S*\s+-m\s+sfactory)(?:\s+--repo[= ]\S+)?\s+pr\b"),
            re.compile(LEAD + r"\S*python\S*\s+-m\s+sfactory\.merge\b"),
            re.compile(LEAD + GH.removeprefix(r"\b") + r"pr\s+(?:" + "|".join(map(re.escape, PR_WRITES)) + r")\b"))
-# The kinds' SHAPEs, literal: the hook may not import the kinds' modules before its cheap match. A test holds it to them.
-TRACKER_SHAPE = re.compile(r"\bgh\s+(?:issue|api|label|-R|--repo)\b")
 
 
 def rules(default_branch: str) -> list[tuple[re.Pattern, str]]:
@@ -117,18 +117,28 @@ def full_suite(event: dict, command: str) -> str | None:
             f"`factory sdlc run stop {run}`, and this chat runs what it likes again")
 
 
-def tracker_route(command: str, cwd: str | None):  # -> tasks.around.Routed | None
-    """The command with a write to the project's tracker routed through its kind's route, or None. A repo with no
-    `.factory.toml`, or a project with no tracker kept through the factory, is not the hook's."""
-    if not TRACKER_SHAPE.search(command):
-        return None  # the cheap match first: no file read, no parsing
-    from . import trackerfacts
+@functools.cache
+def tracker_shape() -> re.Pattern:
+    """What a write to any tracker kind starts with: every kind's SHAPE (tasks/around/<kind>.py) as one pattern."""
     from .tasks import around
 
-    managed = trackerfacts.load(cwd)
+    return re.compile("|".join(f"(?:{m.SHAPE.pattern})" for m in around.kind_modules()))
+
+
+def tracker_route(command: str, cwd: str | None):  # -> tasks.around.Routed | None
+    """The command with a write to the project's tracker routed through its kind's route, or None. A repo with no
+    `.factory.toml`, or a project with no tracker kept through the factory, is not the hook's. With no engine on this
+    machine the route could not run, so each write is left as typed, with a line saying so."""
+    if not tracker_shape().search(command):
+        return None  # the cheap match first: no file read, no parsing
+    from . import enginehome, projectfacts
+    from .tasks import around
+
+    managed = projectfacts.load(cwd)
     if managed is None or not managed.tracker_kind:
         return None
-    return around.route(command, managed.tracker_kind, managed.tracker, str(cwd or managed.root))
+    return around.route(command, managed.tracker_kind, managed.tracker, str(cwd or managed.root), os.environ,
+                        runnable=enginehome.installed())
 
 
 def main() -> int:

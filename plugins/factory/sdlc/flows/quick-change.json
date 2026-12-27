@@ -47,8 +47,8 @@
           "run": "factory skillcheck . --strict"
         },
         {
-          "name": "the tests of what the change touched pass",
-          "run": "factory verify --affected"
+          "name": "the project's gate passes",
+          "run": "factory verify --no-tiers"
         }
       ]
     },

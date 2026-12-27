@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from ..config import Config
-from ..trackerfacts import TASKS_FILE
+from ..projectfacts import TASKS_FILE
 
 if TYPE_CHECKING:
     from ..sdlc import Project

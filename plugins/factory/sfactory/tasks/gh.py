@@ -4,13 +4,15 @@ The hook in every session routes such a write here; typed by hand it is the same
 reach it as given: this parses none. It sends them, the folder it is in and, when a word is one of gh's own words for
 reading standard input (`-`, or a word ending in `=-` or `@-`), what it was given on stdin; it waits for the run to end
 through engine.act and prints what `gh` printed, on the streams it printed them, and exits with its exit. A refusal (a
-read, another subject, another repo, a tracker that is not GitHub) or an engine that cannot be reached says why and
-exits 1. Reference: docs/factory-sdlc.md.
+read, another subject, another repo, a tracker that is not GitHub, one of gh's own variables for its repo, host or
+identity set here, which the engine's gh would not see) or an engine that cannot be reached says why and exits 1.
+Reference: docs/factory-sdlc.md.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -35,6 +37,12 @@ def main(argv: list[str], cfg: Config) -> int:
     if argv[0] in ("-h", "--help"):
         print(USAGE)
         return 0
+    from .around import github
+
+    if named := [n for n in github.ENVIRONMENT if os.environ.get(n)]:
+        print(f"factory gh: {', '.join(named)} is set here, which points gh at another repo, host or identity than the "
+              f"engine runs it as: unset it, or run the command with gh itself", file=sys.stderr)
+        return 1
     given = {"argv": json.dumps(argv), "cwd": str(Path.cwd())}
     if any(READS_STDIN.search(w) for w in argv):
         given["stdin"] = sys.stdin.read()

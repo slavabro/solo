@@ -46,13 +46,9 @@ def _engine(args: list[str]) -> int:
 
 def _act(cfg: Config, action: str, task: str, inputs: dict[str, str], flow: str = "", preview: bool = False,
          as_json: bool = False) -> int:
-    argv = ["plan" if preview else "act", "--project", cfg.project, "--action", action]
-    argv += ["--task", task] if task else []
-    argv += ["--flow", flow] if flow else []
-    for name, value in inputs.items():
-        if value:
-            argv += ["--input", f"{name}={value}"]
-    return _engine(argv + (["--json"] if as_json else []))
+    from .. import engine
+
+    return _engine(engine.act_args(cfg.project, action, inputs, task, flow, preview, as_json))
 
 
 def _text(path: Path) -> str:

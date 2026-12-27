@@ -17,7 +17,7 @@ from enum import Enum
 from typing import Any
 from pathlib import Path
 
-from . import agentclients, costconfig, envcache, identity, oscheck, supportsettings, tomledit, trackerfacts
+from . import agentclients, costconfig, envcache, identity, oscheck, supportsettings, tomledit, projectfacts
 from .branches import settings as branches_settings
 from .ci import settings as ci_settings
 from .deploy import settings as deploy_settings
@@ -26,7 +26,7 @@ from .machine import settings as machine_settings
 from .machine.core import ROLES as MACHINE_ROLES
 from .machine.core import MachineError
 
-CONFIG_NAME = trackerfacts.CONFIG_NAME
+CONFIG_NAME = projectfacts.CONFIG_NAME
 _CLAUDE = agentclients.CLIENTS["claude"]  # the default client: what `[agent]` is when a repo says nothing
 
 # What an unattended agent may run: narrow on purpose. Merging, pushing the default branch and anything that
@@ -130,7 +130,7 @@ class Specs:
 class Sdlc:
     """The project's SDLC (docs/factory-sdlc.md): its processes, gates and own blocks live in `dir`."""
 
-    dir: str = trackerfacts.SDLC_DIR  # repo-relative folder: processes/*.json, gates.json, blocks/*.toml
+    dir: str = projectfacts.SDLC_DIR  # repo-relative folder: processes/*.json, gates.json, blocks/*.toml
     skills_dirs: list[str] = field(default_factory=lambda: [".claude/skills"])  # where `repo:` agent skills live
     extra_models: list[str] = field(default_factory=list)  # model aliases beyond the factory catalog's
     extra_events: list[str] = field(default_factory=list)  # event names this repo's sources deliver
@@ -389,6 +389,9 @@ RETIRED_KEYS = {
                              "timeout it declared is said in the run's log, and its spend cap stops it as it replies",
     "support.attempts": "support does a case's known operation once a round: the case is the cause, and its "
                         "coming back is the next rung",
+    "verify.tier.affected": "a build runs [verify] commands before its PR (`factory verify --no-tiers`); a tier's tests "
+                            "are the checks on the pull request",
+    "verify.tier.top": "it named where `affected` counted a tier's test modules from, and nothing reads that any more",
 }
 
 
@@ -676,11 +679,6 @@ class Tier:
     when: list[str]  # path globs (`common/**`, `*.sql`) a change must touch for it to run
     commands: list[str]  # empty: the paths it declares need only the gate
     result: str = ""  # the file its commands write in the step's folder ($FACTORY_OUT): its typed result, kept whole
-    # how to run some of its tests, before a change's PR (`factory verify --affected`, gate.affected): a command where
-    # `{modules}` stands for the test modules the change touches, named from `top` (the folder imports start in), or
-    # `{files}` for their files, as paths from `top`
-    affected: str = ""
-    top: str = "."
 
 
 def _tiers(raw: object, path: Path) -> list[Tier]:
@@ -692,8 +690,9 @@ def _tiers(raw: object, path: Path) -> list[Tier]:
         where = f"{path}: verify.tier #{n}"
         if not isinstance(body, dict):
             raise ConfigError(f"{where} must be a table")
-        if bad := sorted(set(body) - {"name", "when", "commands", "result", "affected", "top"}):
-            raise ConfigError(f"{where}: unknown key {', '.join(bad)} (known: name, when, commands, result, affected, top)")
+        body = {k: v for k, v in body.items() if f"verify.tier.{k}" not in RETIRED_KEYS}
+        if bad := sorted(set(body) - {"name", "when", "commands", "result"}):
+            raise ConfigError(f"{where}: unknown key {', '.join(bad)} (known: name, when, commands, result)")
         name = body.get("name")
         if not isinstance(name, str) or not name.strip():
             raise ConfigError(f"{where}.name must be text")
@@ -706,13 +705,7 @@ def _tiers(raw: object, path: Path) -> list[Tier]:
         if not isinstance(result, str) or (result and (Path(result).name != result or result in (".", ".."))):
             raise ConfigError(f"{where} ({name}).result must be a file name: the file its commands write in the step's "
                               "folder ($FACTORY_OUT)")
-        affected, top = body.get("affected", ""), body.get("top", ".")
-        if not isinstance(affected, str) or (affected and "{modules}" not in affected and "{files}" not in affected):
-            raise ConfigError(f"{where} ({name}).affected must be a command with {{modules}} or {{files}} where the "
-                              "test modules go")
-        if not isinstance(top, str) or not top.strip() or Path(top).is_absolute() or ".." in Path(top).parts:
-            raise ConfigError(f"{where} ({name}).top must be a folder of the repo: where its test modules are named from")
-        out.append(Tier(name, list(body["when"]), list(body["commands"]), result, affected, top))
+        out.append(Tier(name, list(body["when"]), list(body["commands"]), result))
     if len({t.name for t in out}) != len(out):
         raise ConfigError(f"{path}: verify.tier names must be distinct")
     return out
@@ -973,7 +966,9 @@ def parse(root: Path, text: str | None, path: Path, project: str | None = None) 
     cfg.verify = list(raw.get("verify", {}).get("commands", cfg.verify))
     cfg.verify_tiers = _tiers(raw.get("verify", {}).get("tier", []), path)
     cfg.lenses = _lenses(raw.get("lens", []), path)
-    cfg.explicit = frozenset(f"{section}.{key}" for section, body in given.items() if isinstance(body, dict) for key in body)
+    cfg.explicit = frozenset(
+        [f"{section}.{key}" for section, body in given.items() if isinstance(body, dict) for key in body]
+        + [f"verify.tier.{key}" for tier in raw.get("verify", {}).get("tier", []) for key in tier])  # _tiers checked them
     tasks = raw.get("tasks", {})
     cfg.tasks_system = str(tasks.get("system", "commands" if {"new", "exists"} & set(tasks) else cfg.tasks_system))
     if cfg.tasks_system not in ("factory", "commands"):

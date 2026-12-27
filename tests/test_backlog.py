@@ -698,7 +698,27 @@ class Steps(unittest.TestCase):
         self.assertEqual(steps.scope(self.env(run), self.repo), "1 files declared")
         self.design(key, ("desk/pages.py",), looks='```toml\n[[look]]\nid = "home"\npage = "/"\n```',
                     criteria="- [ ] the home page reads (look:home)")
+        # an app that will not start is no verdict on the design: the check passes and says its pages were not asked for
+        self.assertRegex(steps.scope(self.env(run), self.repo), r"^1 files declared; its looks' pages were not asked for "
+                                                                r"\(the app exited \(127\)")
+
+    def test_scope_refuses_a_look_whose_page_the_look_server_does_not_serve(self):
+        # seen live (27 Dec): three designs named a page that answered 404, and heard it only after the design's review
+        serve = f'exec "{sys.executable}" -m http.server "$PORT" --bind 127.0.0.1'
+        with (self.repo / ".factory.toml").open("a") as toml:
+            toml.write(f"\n[look]\nserve = '{serve}'\n")
+        git("commit", "-qam", "looks", cwd=self.repo)
+        git("push", "-q", "origin", "main", cwd=self.repo)
+        key = self.tracker.create(Draft(title="Six")).key
+        run = runlog.start(self.project, str(self.repo), "feature-delivery", target="task", subject=key)
+        look = '```toml\n[[look]]\nid = "home"\npage = "{page}"\n```'
+        self.design(key, looks=look.format(page="/no-such-page"), criteria="- [ ] the home page reads (look:home)")
+        with self.assertRaisesRegex(steps.StepError, r"look:home page /no-such-page answered 404; a look names a page the "
+                                                     r"look server serves"):
+            steps.scope(self.env(run), self.repo)
+        self.design(key, looks=look.format(page="/"), criteria="- [ ] the home page reads (look:home)")
         self.assertEqual(steps.scope(self.env(run), self.repo), "1 files declared")
+        self.assertEqual([p.name for p in self.repo.iterdir() if p.name == "serve.log"], [])  # nothing is kept
 
     def at(self, run: runlog.Run, step: str, result: str, cause: str = "") -> None:
         """A step of the run ends `result`, with the work committed as it stands (the head a later approval reads)."""

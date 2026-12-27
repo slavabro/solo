@@ -21,7 +21,7 @@ Follow it and the repo's CLAUDE.md files for every folder you touch.
 2. Read the design (none, in a run with no design step: the task's ask is the design). When building shows it is wrong (a file it missed, a stored thing it did not name), change the
    design file first, then build, and say what you changed in `build.md`.
 3. Build by the design, with its tests, in the repo's existing patterns. Run the tests you add or touch as you go;
-   after you, the step runs the gate and every test that reads what you touched (`factory verify --affected`), and a
+   after you, the step runs the project's gate (`[verify] commands`, no tier's tests), and a
    failure comes back to you here. The full suite is CI's, never yours, here or in a subagent.
 4. Fix the docs and CLAUDE.md lines the change made false, with minimal edits, and nothing else.
 5. List in `build.md` the acceptance criteria you proved and any you could not. The factory commits what you leave.

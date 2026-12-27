@@ -1,7 +1,8 @@
-"""What the PreToolUse hook reads of a project, with the standard library only, so it stays fast on a command it
-passes: whether the repo is managed (`.factory.toml` at its checkout root) and the tracker kind and options of
-`<sdlc dir>/tasks.toml`. It owns the names `config` and `tasks/settings` take: `.factory.toml`, the `.factory` default
-and `tasks.toml`. `config.load` and `tasks/settings` read the whole project and are too heavy for every `gh` line.
+"""A project's facts that need no project loaded, with the standard library only: the names of its files
+(`.factory.toml`, the `[sdlc] dir` default `.factory`, `tasks.toml`), which `config` and `tasks/settings` take from here,
+and whether a repo is managed (`.factory.toml` at its checkout root) with the tracker kind and options of
+`<sdlc dir>/tasks.toml`, as the PreToolUse hook reads them. `config.load` and `tasks/settings` read the whole project
+and are too heavy for every `gh` line.
 """
 
 from __future__ import annotations

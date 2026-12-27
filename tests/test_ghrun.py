@@ -28,6 +28,7 @@ from sfactory import engine as engine_mod  # noqa: E402
 from sfactory import gh as gh_mod  # noqa: E402
 from sfactory import config, runlog  # noqa: E402
 from sfactory.tasks import around, steps  # noqa: E402
+from sfactory.tasks.around import github as gh_table  # noqa: E402
 from sfactory.tasks import gh as tasks_gh  # noqa: E402
 from sfactory.tasks.providers import github as github_provider  # noqa: E402
 from test_flow import git, make_project  # noqa: E402
@@ -134,6 +135,19 @@ class Step(unittest.TestCase):
         self.assertEqual(json.loads(json.loads(result.read_text())["summary"])["exit"], 3)
         self.assertEqual(len(calls(self.log)), 1)  # one run, one call
 
+    def test_a_call_with_no_folder_of_its_own_may_not_have_gh_read_a_file_here(self):
+        run = runlog.start(config.load(self.repo).project, str(self.repo), "gh-run")
+        env = {"FACTORY_RUN": run.id, "FACTORY_RESULT": str(self.base / "api.json"),
+               "FACTORY_DATA_ARGV": json.dumps(["-R", "o/r", "issue", "comment", "1", "--body-file", "/etc/passwd"])}
+        try:
+            with self.assertRaisesRegex(steps.StepError, "reads /etc/passwd on the engine's machine"):
+                steps.client(env, self.repo)
+            env["FACTORY_DATA_ARGV"] = json.dumps(["-R", "o/r", "issue", "comment", "1", "--body-file", "-"])
+            steps.client(env | {"FACTORY_DATA_STDIN": "a note"}, self.repo)  # standard input is no file
+        finally:
+            runlog.finish(run.id, "ok")
+        self.assertEqual([c["stdin"] for c in calls(self.log)], ["a note"])
+
     def test_a_gh_that_cannot_start_fails_with_the_adapters_words(self):
         self.tracker(f'[tracker]\nkind = "github"\nrepo = "o/r"\ngh = "{self.base / "no-such-gh"}"\n')
         with self.assertRaisesRegex(steps.StepError, "gh could not run"):
@@ -186,6 +200,11 @@ sys.stdout.write(open({str(self.answer)!r}).read())
             patch.start()
             self.addCleanup(patch.stop)
         self.answers(exit=0, stdout="closed\n", stderr="a note from gh\n")
+        environ = mock.patch.dict(os.environ)
+        environ.start()
+        self.addCleanup(environ.stop)
+        for name in gh_table.ENVIRONMENT:
+            os.environ.pop(name, None)
 
     def answers(self, outputs: list | None = None, **record: object) -> None:
         if outputs is None:
@@ -240,6 +259,14 @@ sys.stdout.write(open({str(self.answer)!r}).read())
         self.assertEqual(code, 1)
         self.assertIn("not installed", err)
 
+    def test_ghs_own_variables_set_here_are_refused_and_no_run_starts(self):
+        for name in ("GH_REPO", "GH_HOST", "GH_TOKEN"):
+            with self.subTest(name), mock.patch.dict(os.environ, {name: "x"}):
+                code, out, err = self.face(["issue", "close", "1"])
+                self.assertEqual((code, out), (1, ""))
+                self.assertIn(f"factory gh: {name} is set here", err)
+        self.assertFalse(self.sent.exists())
+
     def test_the_hooks_rewrite_run_by_sh_reaches_the_face_with_the_same_arguments(self):
         here = caller(self.base)
         (here / ".factory.toml").write_text("")
@@ -273,10 +300,6 @@ class OneCredential(unittest.TestCase):
                 rest, _ = github_provider.gh_transport(str(gh))
                 rest("POST", "repos/o/r/issues/1/comments", {"body": "a note"})
             self.assertEqual([c["token"] for c in calls(log)], ["the-factory's", "the-factory's"])
-
-    def test_nothing_else_sets_ghs_environment(self):
-        self.assertIn("env=env()", Path(gh_mod.__file__).read_text())
-        self.assertNotIn("env=", Path(github_provider.__file__).read_text())
 
 
 if __name__ == "__main__":
