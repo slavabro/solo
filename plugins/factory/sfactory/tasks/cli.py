@@ -3,9 +3,12 @@
     factory task board [--view board|list|plan] [--q TEXT] [--kind K] [--department D] [--bucket B] [--priority P]
                        [--size S] [--column C] [--blocked] [--in-flow] [--has-pr] [--days N] [--lanes L] [--json]
     factory task show KEY [--json]               a task: every field, its comments, its links, its runs, what it can run
-    factory task new --title T [--kind K] [--bucket B] [--priority P] [--size S] [--body-file F] [--preview]
+    factory task new --title T [--kind K] [--bucket B] [--priority P] [--size S] [--body-file F] [--blocked-by A,B]
+                     [--preview]
     factory task run KEY [--flow ID] [--preview] start the task: its kind's flow, or another that takes it
-    factory task change KEY [--title T] [--kind K] [--bucket B] [--priority P] [--size S] [--preview]
+    factory task change KEY [--title T] [--kind K] [--bucket B] [--priority P] [--size S] [--body-file F]
+                        [--blocked-by A,B|-] [--preview]
+    factory task note KEY --body-file F [--preview]  add a note (a comment) to the task
     factory task drop KEY --reason TEXT [--preview]
     factory task approve KEY [--preview]         move it to Approved · To do
     factory task unapprove KEY [--preview]       move it back to Open
@@ -50,6 +53,14 @@ def _act(cfg: Config, action: str, task: str, inputs: dict[str, str], flow: str 
         if value:
             argv += ["--input", f"{name}={value}"]
     return _engine(argv + (["--json"] if as_json else []))
+
+
+def _text(path: Path) -> str:
+    """A `--body-file`'s text; a file that does not read stops the command here, naming it, before any run starts."""
+    try:
+        return path.read_text()
+    except OSError as e:
+        raise SystemExit(f"factory task: cannot read {path}: {e.strerror or e}") from None
 
 
 def _filters(a: argparse.Namespace) -> board_mod.Filters:
@@ -179,6 +190,7 @@ def parser() -> argparse.ArgumentParser:
         nw.add_argument(f"--{name}", default="")
     nw.add_argument("--parent", default="", help="the key of the task this is a part of")
     nw.add_argument("--body-file", type=Path)
+    nw.add_argument("--blocked-by", default="", help="the keys of the tasks that must be done first, A,B")
     rn = sub.add_parser("run", help="start the task (its kind's flow), or run another flow that takes it")
     rn.add_argument("key")
     rn.add_argument("--flow", default="")
@@ -186,6 +198,11 @@ def parser() -> argparse.ArgumentParser:
     ch.add_argument("key")
     for name in ("title", "kind", "bucket", "priority", "size"):
         ch.add_argument(f"--{name}", default="")
+    ch.add_argument("--body-file", type=Path, help="the task's new ask, from a file")
+    ch.add_argument("--blocked-by", default="", help="the keys of the tasks that must be done first, A,B; - clears them")
+    nt = sub.add_parser("note", help="add a note to a task (runs task.note's flow)")
+    nt.add_argument("key")
+    nt.add_argument("--body-file", type=Path, required=True, help="the note, from a file")
     dr = sub.add_parser("drop", help="drop a task (runs task.drop's flow)")
     dr.add_argument("key")
     dr.add_argument("--reason", required=True)
@@ -193,7 +210,7 @@ def parser() -> argparse.ArgumentParser:
     ap.add_argument("key")
     un = sub.add_parser("unapprove", help="move an approved task back to Open")
     un.add_argument("key")
-    for q in (nw, rn, ch, dr, ap, un):
+    for q in (nw, rn, ch, nt, dr, ap, un):
         q.add_argument("--preview", action="store_true", help="say what would run; start nothing")
         q.add_argument("--json", action="store_true")
     sy = sub.add_parser("sync", help="the engine's feed reads the tracker now")
@@ -302,16 +319,19 @@ def main(argv: list[str], cfg: Config) -> int:
     if a.cmd == "new" and a.ask:
         return _act(cfg, "task.capture", "", {"ask": a.ask}, preview=a.preview, as_json=a.json)
     if a.cmd == "new":
-        body = a.body_file.read_text() if a.body_file else ""
+        body = _text(a.body_file) if a.body_file else ""
         return _act(cfg, "task.create", "", {"title": a.title, "kind": a.kind, "bucket": a.bucket,
                                              "priority": a.priority, "size": a.size, "body": body,
-                                             "parent": a.parent.lstrip("#")},
+                                             "parent": a.parent.lstrip("#"), "blocked_by": a.blocked_by},
                     preview=a.preview, as_json=a.json)
     if a.cmd == "run":
         return _act(cfg, "task.start", a.key.lstrip("#"), {}, flow=a.flow, preview=a.preview, as_json=a.json)
     if a.cmd == "change":
-        return _act(cfg, "task.update", a.key.lstrip("#"), {k: getattr(a, k) for k in ("title", "kind", "bucket",
-                                                                                     "priority", "size")},
+        given = {k: getattr(a, k) for k in ("title", "kind", "bucket", "priority", "size", "blocked_by")}
+        given["body"] = _text(a.body_file) if a.body_file else ""
+        return _act(cfg, "task.update", a.key.lstrip("#"), given, preview=a.preview, as_json=a.json)
+    if a.cmd == "note":
+        return _act(cfg, "task.note", a.key.lstrip("#"), {"body": _text(a.body_file)},
                     preview=a.preview, as_json=a.json)
     if a.cmd == "drop":
         return _act(cfg, "task.drop", a.key.lstrip("#"), {"reason": a.reason}, preview=a.preview, as_json=a.json)

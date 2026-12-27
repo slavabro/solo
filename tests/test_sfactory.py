@@ -5,10 +5,12 @@ import contextlib
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
 import textwrap
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -586,6 +588,111 @@ class TheFullSuiteIsRefusedInAnAgentStep(Repo):
         runlog.drive(self.open_step(), "chat-1")
         hook()
         self.assertEqual(ran.read_text(), "sfactory.guard\n" * 2)
+
+    def test_the_hook_starts_python_for_a_tracker_write_shape_and_passes_the_event_on(self):
+        command = json.loads((self.PLUGIN / "hooks/hooks.json").read_text())["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+        fake, ran, heard = self.root / "plugin", self.root / "ran", self.root / "heard"
+        fake.mkdir()
+        (fake / "launch").write_text(f'echo "$@" >> "{ran}"\ncat >> "{heard}"\n')
+        env = {k: v for k, v in os.environ.items() if k != "FACTORY_RUN"} | {"CLAUDE_PLUGIN_ROOT": str(fake)}
+
+        def hook(line: str) -> str:
+            event = json.dumps({"tool_name": "Bash", "tool_input": {"command": line, "description": "go through it"},
+                                "cwd": "/work/github-tools", "transcript_path": "/x/github.jsonl"})
+            done = subprocess.run(["sh", "-c", command], env=env, input=event, capture_output=True, text=True)
+            self.assertEqual((done.returncode, done.stdout, done.stderr), (0, "", ""))
+            return event
+
+        hook("git log --oneline | head")  # `github`, `through`: no shape, no Python
+        self.assertFalse(ran.exists())
+        event = hook("gh issue close 1")
+        self.assertEqual(ran.read_text(), "sfactory.guard\n")
+        self.assertEqual(heard.read_text(), event)  # the event reaches the guard whole
+
+
+class TheTrackerRouteInASession(Repo):
+    """In every session of a managed repo, a `gh` write to the project's tracker is routed through `factory gh` (the
+    hook's answer); in a run the run-only rules stay; anything else passes with no output."""
+    PLUGIN = Path(__file__).resolve().parents[1] / "plugins" / "factory"
+
+    def setUp(self):
+        super().setUp()
+        write(self.root, ".factory.toml", "")
+        write(self.root, ".factory/tasks.toml", '[tracker]\nkind = "github"\n')
+        unrun = mock.patch.dict(os.environ)
+        unrun.start()
+        self.addCleanup(unrun.stop)
+        os.environ.pop("FACTORY_RUN", None)
+
+    def verdict(self, command: str, cwd: Path | None = None, tool: str = "Bash", raw: str = "") -> tuple[int, str, str]:
+        event = raw or json.dumps({"tool_name": tool, "tool_input": {"command": command, "description": "d"},
+                                   "session_id": "", "cwd": str(cwd or self.root)})
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(sys, "stdin", io.StringIO(event)), contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(err):
+            return guard.main(), out.getvalue(), err.getvalue()
+
+    def test_a_write_is_answered_with_the_rewrite_for_bash_and_monitor(self):
+        for tool in ("Bash", "Monitor"):
+            code, out, err = self.verdict('gh issue close 1 --reason "not planned"', tool=tool)
+            said = json.loads(out)["hookSpecificOutput"]
+            self.assertEqual((code, err, said["permissionDecision"]), (0, "", "allow"))
+            self.assertEqual(said["updatedInput"], {"command": 'factory gh issue close 1 --reason "not planned"',
+                                                    "description": "d"})
+            self.assertIn("factory task drop 1 --reason", said["additionalContext"])
+        self.assertEqual(json.loads(self.verdict("gh issue close 1", cwd=self.root / ".factory")[1])
+                         ["hookSpecificOutput"]["updatedInput"]["command"], "factory gh issue close 1")  # below the root
+
+    def test_reads_and_other_commands_print_nothing(self):
+        for command in ("gh issue list", "gh pr view 1", "gh api repos/o/r/issues/1", "ls -l", 'git commit -m "gh issue close 1"'):
+            self.assertEqual(self.verdict(command), (0, "", ""), command)
+
+    def test_a_repo_the_factory_does_not_manage_or_whose_tracker_is_not_routed_prints_nothing(self):
+        unmanaged = self.root / "other"
+        subprocess.run(["git", "init", "-q", str(unmanaged)], check=True)  # below a stray parent .factory.toml
+        self.assertEqual(self.verdict("gh issue close 1", cwd=unmanaged), (0, "", ""))
+        with tempfile.TemporaryDirectory() as plain:
+            subprocess.run(["git", "init", "-q", plain], check=True)
+            for command in ("gh issue close 1", "gh api -X POST repos/o/r/issues/1/comments -f body=x", "gh label create x"):
+                self.assertEqual(self.verdict(command, cwd=Path(plain)), (0, "", ""))
+        write(self.root, ".factory/tasks.toml", '[tracker]\nkind = "jira"\nurl = "https://x.atlassian.net"\n')
+        self.assertEqual(self.verdict("gh issue close 1"), (0, "", ""))
+        (self.root / ".factory/tasks.toml").unlink()
+        self.assertEqual(self.verdict("gh issue close 1"), (0, "", ""))
+
+    def test_the_guards_own_failure_never_stops_a_session(self):
+        self.assertEqual(self.verdict("", raw="not json"), (0, "", ""))
+        with mock.patch.object(guard, "tracker_route", side_effect=RuntimeError("boom")):
+            self.assertEqual(self.verdict("gh issue close 1"), (0, "", ""))
+
+    def test_in_a_run_nothing_is_routed_and_the_run_rules_stay(self):
+        os.environ["FACTORY_RUN"] = "x"
+        self.assertEqual(self.verdict("gh issue close 1")[:2], (0, ""))
+        self.assertEqual(self.verdict("gh api -X POST repos/o/r/issues/1/comments -f body=x")[0], 2)
+        self.assertEqual(self.verdict("git push origin main")[0], 2)
+        with mock.patch.object(guard, "check", side_effect=RuntimeError("boom")):
+            self.assertEqual(self.verdict("ls")[0], 2)
+
+    def test_the_whole_hook_passes_a_command_within_a_second_and_imports_why(self):
+        command = json.loads((self.PLUGIN / "hooks/hooks.json").read_text())["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+        env = {k: v for k, v in os.environ.items() if k != "FACTORY_RUN"} | {"CLAUDE_PLUGIN_ROOT": str(self.PLUGIN)}
+        for line in ("gh issue list", "ls -l"):
+            event = json.dumps({"tool_name": "Bash", "tool_input": {"command": line}, "cwd": str(self.root)})
+            began = time.monotonic()
+            done = subprocess.run(["sh", "-c", command], env=env, input=event, capture_output=True, text=True)
+            took = time.monotonic() - began
+            self.assertEqual((done.returncode, done.stdout), (0, ""), line)
+            self.assertLess(took, 1.0, f"{line}: {took:.2f} s (rule 5: a hook stays under 1 s)")
+        loaded = {}
+        for line in ("gh issue list", "ls -l"):
+            event = json.dumps({"tool_name": "Bash", "tool_input": {"command": line}, "cwd": str(self.root)})
+            done = subprocess.run([sys.executable, "-X", "importtime", "-m", "sfactory.guard"], input=event, text=True,
+                                  capture_output=True, env=env | {"PYTHONPATH": str(self.PLUGIN)})
+            loaded[line] = set(re.findall(r"\|\s+(sfactory[\w.]*)", done.stderr))
+        self.assertIn("sfactory.tasks.around", loaded["gh issue list"])  # it was read: the measure is of the real path
+        for heavy in ("sfactory.config", "sfactory.sdlc", "sfactory.tasks.providers"):
+            self.assertFalse({m for m in loaded["gh issue list"] if m == heavy or m.startswith(heavy + ".")}, heavy)
+        self.assertFalse(loaded["ls -l"] & {"sfactory.trackerfacts", "sfactory.tasks.around"})
 
 
 class RunnerAndScheduleTests(Repo):

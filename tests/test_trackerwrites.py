@@ -1,0 +1,254 @@
+"""The writes a tracker's own client makes, and how the hook routes them (plugins/factory/sfactory/tasks/around/): each
+kind's table against the catalog, the CLI's parser and the port's kinds; the rewrite, byte for byte; what is routed and
+what passes; the hook's answer. Standard library only, no `gh` run.
+Run: python3 -m unittest discover -s tests"""
+
+from __future__ import annotations
+
+import ast
+import importlib
+import json
+import pkgutil
+import re
+import shlex
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+import isolation  # noqa: F401,E402 — the user's state is never touched (tests/isolation.py)
+sys.path.insert(0, str(ROOT / "plugins" / "factory"))
+sys.path.insert(0, str(ROOT / "tests"))
+
+from sfactory import agentresult, config, guard, sdlc, trackerfacts  # noqa: E402
+from sfactory.tasks import around, port  # noqa: E402
+from sfactory.tasks import cli as tasks_cli  # noqa: E402
+from sfactory.tasks import settings as task_settings  # noqa: E402
+from sfactory.tasks.around import github as gh_table  # noqa: E402
+
+HOOKS = ROOT / "plugins" / "factory" / "hooks" / "hooks.json"
+VERB_ACTION = {"new": "task.create", "change": "task.update", "drop": "task.drop", "note": "task.note"}
+TRACKER = {"repo": "o/r"}
+
+
+def kinds_modules() -> list:
+    return [importlib.import_module(f"{around.__name__}.{m.name}") for m in pkgutil.iter_modules(around.__path__)]
+
+
+def prefilter() -> list[str]:
+    """The literal shapes the hook's shell matches before it starts Python."""
+    command = json.loads(HOOKS.read_text())["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+    return re.findall(r"\*'([^']+)'\*", command)
+
+
+def checkout(base: Path, origin: str = "https://github.com/o/r.git") -> Path:
+    repo = base / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    subprocess.run(["git", "remote", "add", "origin", origin], cwd=repo, check=True)
+    return repo
+
+
+class Tables(unittest.TestCase):
+    def test_each_kinds_module_names_a_registered_kind_and_has_every_part(self):
+        modules = kinds_modules()
+        self.assertIn(gh_table, modules)
+        catalog = sdlc.load(config.load(ROOT)).catalog.actions
+        for module in modules:
+            with self.subTest(module.__name__):
+                self.assertIn(module.__name__.rsplit(".", 1)[1], port.kinds())
+                for part in ("SHAPE", "CLIENT", "ROUTE", "ACTION", "WRITES", "calls", "found", "ours", "refuses"):
+                    self.assertTrue(hasattr(module, part), part)
+                self.assertEqual(catalog[module.ACTION]["needs"], "client")
+
+    def test_each_rows_command_parses_with_the_cli_and_its_verb_runs_the_rows_action(self):
+        catalog = sdlc.load(config.load(ROOT)).catalog.actions
+        parser = tasks_cli.parser()
+        for module in kinds_modules():
+            for row in module.WRITES:
+                with self.subTest(row.what):
+                    words = shlex.split(row.command.replace("{key}", "12"))
+                    self.assertEqual(words[:2], ["factory", "task"])
+                    parsed = parser.parse_args(words[2:])
+                    self.assertTrue(row.command)
+                    if row.action:
+                        self.assertIn(row.action, catalog)
+                        self.assertEqual(VERB_ACTION.get(parsed.cmd), row.action)
+
+    def test_the_hooks_shapes_are_literal_copies_of_every_kinds_shape(self):
+        shapes = prefilter()
+        self.assertTrue(shapes)
+        for module in kinds_modules():
+            lines = [f"{module.CLIENT} {sub} 1" for row in module.WRITES for sub in getattr(row, "gh", ())]
+            lines += [f"{module.CLIENT} api -X POST repos/o/r/issues", f"{module.CLIENT} -R o/r issue close 1",
+                      f"{module.CLIENT} --repo o/r issue close 1"]
+            for line in lines:
+                with self.subTest(line):
+                    self.assertTrue(module.SHAPE.search(line))
+                    self.assertTrue(guard.TRACKER_SHAPE.search(line))
+                    self.assertTrue(any(s in line + " " for s in shapes))
+
+    def test_the_generic_part_names_no_tracker(self):
+        tree = ast.parse(Path(around.__file__).read_text())
+        source = ast.unparse(tree.body[1:])  # the code, past the docstring (which names GitHub as its example)
+        for word in (r"\bgh\b", r"factory gh", r"gh\.run"):
+            self.assertIsNone(re.search(word, source), word)
+
+    def test_trackerfacts_owns_the_names_and_reads_the_tracker_as_the_settings_do(self):
+        self.assertEqual(config.CONFIG_NAME, trackerfacts.CONFIG_NAME)
+        self.assertEqual(config.Sdlc().dir, trackerfacts.SDLC_DIR)
+        self.assertEqual(task_settings.FILE, trackerfacts.TASKS_FILE)
+        text = '[tracker]\nkind = "github"\nrepo = "o/r"\ngh = "/opt/gh"\n\n[tracker.map]\nbucket = "milestone"\n'
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = checkout(Path(tmp))
+            (repo / ".factory.toml").write_text('[sdlc]\ndir = "sdlc"\n')
+            (repo / "sdlc").mkdir()
+            (repo / "sdlc" / "tasks.toml").write_text(text)
+            managed = trackerfacts.load(str(repo / "sdlc"))
+        parsed = task_settings.parse(text, "tasks.toml")
+        self.assertEqual((managed.tracker_kind, dict(managed.tracker)), (parsed.tracker_kind, dict(parsed.tracker)))
+
+    def test_the_simple_commands_are_what_they_were_and_the_lane_rule_still_matches(self):
+        self.assertEqual(agentresult.simple_commands("a && b || c; d | e\nf"), ["a", "b", "c", "d", "e", "f"])
+        self.assertEqual(agentresult.simple_commands("cat <<'EOF'\nx && y\nEOF\nls -l"), ["cat <<'EOF'", "ls -l"])
+        self.assertEqual(agentresult.simple_commands("x &&& y; ;z"), ["x", "& y", "z"])
+        line = "echo hi\ncat <<-EOF > f\n  body; x\n  EOF\n  git status"
+        for at, text in agentresult.command_spans(line):
+            self.assertEqual(line[at:at + len(text)], text)
+        lands = [p for p in agentresult.simple_commands("x && factory pr queue 3 && gh pr merge 1")
+                 if any(rx.search(p) for rx in guard.LANDING)]
+        self.assertEqual(lands, ["factory pr queue 3", "gh pr merge 1"])
+        self.assertFalse(any(rx.search('git commit -m "factory pr queue"') for rx in guard.LANDING))
+
+
+class Rewrite(unittest.TestCase):
+    """The routed command is the original with each routed `gh` word replaced by `factory gh`, and nothing else."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.repo = checkout(Path(cls.tmp.name))
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def route(self, command: str, tracker: dict | None = None):
+        return around.route(command, "github", TRACKER if tracker is None else tracker, str(self.repo))
+
+    def test_every_argument_is_kept_byte_for_byte(self):
+        heredoc = "gh issue comment 1 --body-file - <<'EOF'\nDone, see the PR.\ngh issue close 2\nEOF"
+        api = "gh api repos/o/r/issues/1/comments -F body=@- <<'EOF'\nA note with \"quotes\".\nEOF"
+        cases = {  # the command: whether it is spelled `gh` and starts a word outside quotes (shlex is checked)
+            'gh issue close 1 --reason "not planned"': True,
+            """gh issue edit 3 --title 'it'"'"'s "x"'""": True,
+            "gh issue edit 3 --body-file F": True,
+            "gh api repos/o/r/issues/1/comments -F body=@F": True,
+            heredoc: True,
+            api: True,
+            "a && gh issue close 1 | tee x": True,
+            "VAR=x gh issue close 1": True,
+            "sh -c 'gh issue close 1'": False,
+            "x=$(gh issue close 1)": False,
+            "/usr/bin/gh issue close 1": False,
+        }
+        for command, plain in cases.items():
+            with self.subTest(command):
+                routed = self.route(command)
+                self.assertIsNotNone(routed)
+                self.assertTrue(routed.changed)
+                word = "/usr/bin/gh" if command.startswith("/usr/bin/gh") else "gh"
+                self.assertEqual(routed.command.replace("factory gh", word), command)
+                if plain:
+                    before = shlex.split(command)
+                    at = before.index("gh")
+                    self.assertEqual(shlex.split(routed.command), [*before[:at], "factory", *before[at:]])
+        self.assertTrue(self.route(heredoc).command.endswith("\nDone, see the PR.\ngh issue close 2\nEOF"))  # the body as typed
+
+    def test_what_is_routed_and_what_the_context_names(self):
+        named = {
+            'gh issue close 1 --reason "not planned"': ("close an issue as not planned", "`factory task drop 1 --reason"),
+            "gh issue close 1": ("close an issue as completed", "`factory task show 1`"),
+            "gh issue close": ("close an issue as completed", "`factory task show KEY`"),
+            "gh api -X POST repos/o/r/issues/1/comments -f body=x": ("comment on an issue", "`factory task note 1"),
+            "gh api repos/o/r/issues -f title=x": ("create an issue", "`factory task new"),
+            'gh issue edit --title "fix 3" 7': ("change an issue", "`factory task change 7"),
+            "gh api -X POST repos/o/r/issues/1/labels -f labels[]=x": ("change an issue", "`factory task change 1"),
+            "gh api -X POST repos/o/r/issues/1/dependencies/blocked_by -F issue_id=9":
+                ("link issues as blocked-by", "`factory task change 1 --blocked-by"),
+            "gh api -X POST repos/o/r/issues/1/sub_issues -F sub_issue_id=9": ("make an issue part of another", "--parent 1"),
+            "gh api graphql -f query='mutation { closeIssue(input: {issueId: \"I\", stateReason: NOT_PLANNED}) { x } }'":
+                ("close an issue as not planned", "task.drop"),
+            "gh api graphql -f query='mutation { closeIssue(input: {issueId: \"I\"}) { x } }'":
+                ("close an issue as completed", "No typed action"),
+            "gh -R o/r issue close 1": ("close an issue as completed", "factory task show 1"),
+            "gh label create kind:x": ("change milestones or labels", "factory task setup"),
+        }
+        for command, (what, said) in named.items():
+            with self.subTest(command):
+                routed = self.route(command)
+                self.assertEqual([f.write.what for f in routed.found], [what])
+                self.assertIn(said, routed.context())
+                self.assertIn("ran as `factory gh …`, a flow run with its record (gh.run)", routed.context())
+        self.assertIn("merges", self.route("gh issue close 1").context())
+
+    def test_reads_other_subjects_and_other_repos_pass_untouched(self):
+        for command in ("gh issue list", "gh issue view 1", "gh issue status", "gh pr view 1", "gh api repos/o/r/issues/1",
+                        "gh api -X GET repos/o/r/issues -f state=open", "gh pr comment 1 -b x",
+                        "gh api graphql -f query='mutation { addComment(input: {subjectId: \"I\", body: \"x\"}) { x } }'",
+                        "gh api graphql -f query='mutation { addLabelsToLabelable(input: {}) { x } }'",
+                        "gh api graphql -f query='query { viewer { login } }'",
+                        'git commit -m "fix: gh issue close 1"', 'echo "gh issue close 1"',
+                        "gh -R other/repo issue close 1", "gh api -X POST repos/other/repo/issues/1/comments -f body=x",
+                        "gh issue close https://github.com/other/repo/issues/1", "ls; git status"):
+            with self.subTest(command):
+                self.assertIsNone(self.route(command))
+
+    def test_with_no_repo_named_both_are_the_checkouts_and_no_git_is_asked(self):
+        self.assertIsNotNone(around.route("gh issue close 1", "github", {}, "/nonexistent"))
+        mine = around.route("gh -R o/r issue close 1", "github", {}, str(self.repo))  # the checkout's origin
+        self.assertTrue(mine.changed)
+
+    def test_a_call_inside_a_quoted_string_is_left_as_typed_with_the_context(self):
+        for command in ('gh issue create --title x --body "a\ngh issue close 2"', 'echo "$(gh issue close 1)"',
+                        'echo "x; gh issue close 1'):
+            with self.subTest(command):
+                routed = self.route(command)
+                self.assertTrue(routed.left)
+                self.assertNotIn("factory gh issue close", routed.command)
+                self.assertIn("inside a quoted string and was left as typed", routed.context())
+        self.assertEqual(self.route('echo "$(gh issue close 1)"').command, 'echo "$(gh issue close 1)"')
+
+    def test_a_kind_with_no_module_routes_nothing(self):
+        for kind in ("jira", "memory", "commands", "../x", ""):
+            self.assertIsNone(around.route("gh issue close 1", kind, {}, str(self.repo)))
+            self.assertIsNone(around.kind_module(kind))
+
+    def test_the_step_refuses_what_is_no_write_to_the_projects_tracker(self):
+        cwd = str(self.repo)
+        self.assertEqual(gh_table.refuses(["issue", "close", "1", "--reason", "not planned"], TRACKER, cwd), "")
+        self.assertIn("is no write", gh_table.refuses(["issue", "list"], TRACKER, cwd))
+        self.assertIn("is no write", gh_table.refuses(["pr", "create", "--fill"], TRACKER, cwd))
+        self.assertIn("not the project's tracker", gh_table.refuses(["-R", "other/repo", "issue", "close", "1"], TRACKER, cwd))
+
+
+class Answer(unittest.TestCase):
+    def test_a_routed_command_is_allowed_with_the_whole_tool_input(self):
+        routed = around.route('gh issue close 1 --reason "not planned"', "github", {}, ".")
+        tool_input = {"command": 'gh issue close 1 --reason "not planned"', "description": "Close it", "timeout": 5000}
+        out = around.answer(routed, tool_input)["hookSpecificOutput"]
+        self.assertEqual((out["hookEventName"], out["permissionDecision"]), ("PreToolUse", "allow"))
+        self.assertEqual(out["updatedInput"], {**tool_input, "command": 'factory gh issue close 1 --reason "not planned"'})
+        for said in ("factory gh", "gh.run", "factory task drop 1 --reason"):
+            self.assertIn(said, out["additionalContext"])
+
+    def test_with_nothing_changed_it_says_so_in_context_only(self):
+        routed = around.route('echo "$(gh issue close 1)"', "github", {}, ".")
+        out = around.answer(routed, {"command": 'echo "$(gh issue close 1)"'})["hookSpecificOutput"]
+        self.assertEqual(set(out), {"hookEventName", "additionalContext"})
+
+
+if __name__ == "__main__":
+    unittest.main()

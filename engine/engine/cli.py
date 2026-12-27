@@ -428,6 +428,8 @@ async def cmd_task(client: Client, settings: EngineSettings, a: argparse.Namespa
         print(api.error_json(e) if a.json else f"factory engine {a.command}: {e}",
               file=sys.stdout if a.json else sys.stderr)
         return 1
+    if a.wait:
+        return await _wait(client, done, a.json)
     if a.json:
         print(json.dumps({"ok": True, "workflow": done.workflow_id, "flow": done.plan.flow, "run": done.run,
                           "destination": done.destination}))
@@ -437,6 +439,22 @@ async def cmd_task(client: Client, settings: EngineSettings, a: argparse.Namespa
         if done.destination:
             print(f"run: {done.run} (flow {done.plan.flow}, project {done.plan.project})")
     return 0
+
+
+async def _wait(client: Client, done: Any, as_json: bool) -> int:
+    """The run's end, as its workflow says it (no timer, no poll), then what its steps left. 0: the run succeeded."""
+    from engine.workflows.flow import FlowWorkflow
+
+    ended = await client.get_workflow_handle_for(FlowWorkflow.run, done.workflow_id).result()
+    ok = ended.state == "ok"
+    run = done.run or ended.run_id
+    left = await asyncio.to_thread(ops.run_outputs, run) if run else []
+    if as_json:
+        print(json.dumps({"ok": ok, "run": run, "state": ended.state, "outputs": left,
+                          **({} if ok else {"error": ended.summary or f"the run {run} ended {ended.state}"})}))
+    else:
+        print("\n".join(str(o["summary"] or o["note"]) for o in left))
+    return 0 if ok else 1
 
 
 def _pairs(items: list[str]) -> dict[str, str]:
@@ -603,6 +621,7 @@ def parser() -> argparse.ArgumentParser:
         t.add_argument("--input", action="append", default=[], metavar="NAME=VALUE")
         t.add_argument("--preview", action="store_true", help=argparse.SUPPRESS if task_only else None)
         t.add_argument("--json", action="store_true")
+        t.add_argument("--wait", action="store_true", help="wait for the run to end and print what its steps left")
     sy = ts.add_parser("sync", help="the project's feed reads its tracker now")
     sy.add_argument("--project", required=True)
     sy.add_argument("--full", action="store_true", help="read everything, not only what changed")

@@ -46,22 +46,45 @@ class Denial:
 
 
 _HEREDOC = re.compile(r"<<-?\s*['\"]?(\w+)['\"]?")
+# Where a shell command starts: the line's start, `$(`, `(`, a backtick or the quote after `sh -c`, then any `VAR=x`
+# assignments and a path. Owned here, beside the simple commands, so the hook and the kinds' tables share it.
+LEAD = r"(?:^|\$\(|[(`]|\s-c\s+['\"])\s*(?:\w+=\S*\s+)*(?:\S*/)?"
+_BETWEEN = re.compile(r"&&|\|\||[;|\r\n]")  # what separates two simple commands
+
+
+def blank_heredocs(command: str) -> str:
+    """The command with each heredoc's body and its end word blanked (spaces; line ends kept), so an offset in the
+    result is an offset in `command`."""
+    out, end = [], ""
+    for line in command.splitlines(keepends=True):
+        text = line.rstrip("\r\n")
+        if end:
+            out.append(" " * len(text) + line[len(text):])
+            if text.strip() == end:
+                end = ""
+            continue
+        out.append(line)
+        if match := _HEREDOC.search(text):
+            end = match.group(1)
+    return "".join(out)
+
+
+def command_spans(command: str) -> list[tuple[int, str]]:
+    """(offset in `command`, text) of each simple command a shell line runs: heredoc bodies dropped, split at newlines,
+    `;`, `&&`, `||` and `|`. The client refuses a line when any part is not allowed, so it is the parts that need a
+    rule, not the line."""
+    blanked, out, at = blank_heredocs(command), [], 0
+    for sep in [*_BETWEEN.finditer(blanked), None]:
+        end = sep.start() if sep else len(blanked)
+        if piece := blanked[at:end].strip():
+            out.append((at + len(blanked[at:end]) - len(blanked[at:end].lstrip()), piece))
+        at = sep.end() if sep else end
+    return out
 
 
 def simple_commands(command: str) -> list[str]:
-    """The simple commands a shell line runs: heredoc bodies dropped, split at newlines, `;`, `&&`, `||` and `|`. The
-    client refuses a line when any part is not allowed, so it is the parts that need a rule, not the line."""
-    kept, end = [], ""
-    for line in command.splitlines():
-        if end:
-            if line.strip() == end:
-                end = ""
-            continue
-        kept.append(line)
-        if match := _HEREDOC.search(line):
-            end = match.group(1)
-    parts = re.split(r"&&|\|\||[;|\n]", "\n".join(kept))
-    return [p.strip() for p in parts if p.strip()]
+    """The simple commands a shell line runs (`command_spans`' texts)."""
+    return [text for _, text in command_spans(command)]
 
 
 def covered(command: str, allowed: tuple[str, ...] | list[str]) -> bool:

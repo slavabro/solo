@@ -1218,6 +1218,15 @@ step (on the Desk, or with `patch.skip`).
   subcommand, a new one included) and the forge's writes to a pull request (`gh pr merge`, `ready`, `edit`, `close`,
   `reopen`, `create`, `revert`, `update-branch`; `guard.PR_WRITES`). The flow's script steps land (`queue`, `landed`,
   `lane`); an agent opens its run's pull request with `factory step open-pr`, which opens it held.
+- In every session of a managed repo (`.factory.toml` at its checkout root), outside a run, a `gh` write to the
+  project's tracker runs as `factory gh …`, a flow run with its record: the guard hook answers with the same command,
+  its `gh` word replaced, and the session's context names the typed command when there is one (`factory task new`,
+  `change --body-file F --blocked-by A,B`, `note KEY --body-file F`, `drop`). `factory gh` is the catalog's `gh.run`
+  (flow `gh-run`, one script step), offered only for a tracker that runs its own client (GitHub): it runs the arguments
+  exactly as given in the caller's folder, refuses a read, another subject or another repo, and its run keeps who, when,
+  the command, its output and its exit. Which writes count is each tracker kind's table (`sfactory/tasks/around/`);
+  reads, other repos, a project with no `tasks.toml` and a repo the factory does not manage pass untouched. Inside a run
+  the run-only rules above stay as they are.
 - A block with `needs_after` (one block or a list) leaves work other blocks take up: `factory:upgrade` needs a later
   `factory:task-file` and `factory:open-pr`, `factory:efficiency` a later `factory:task-file`. A flow without one gets
   a warning from `factory sdlc check` and does not start, so no change is prepared and no kept task is left unfiled.

@@ -17,7 +17,7 @@ from enum import Enum
 from typing import Any
 from pathlib import Path
 
-from . import agentclients, costconfig, envcache, identity, oscheck, supportsettings, tomledit
+from . import agentclients, costconfig, envcache, identity, oscheck, supportsettings, tomledit, trackerfacts
 from .branches import settings as branches_settings
 from .ci import settings as ci_settings
 from .deploy import settings as deploy_settings
@@ -26,7 +26,7 @@ from .machine import settings as machine_settings
 from .machine.core import ROLES as MACHINE_ROLES
 from .machine.core import MachineError
 
-CONFIG_NAME = ".factory.toml"
+CONFIG_NAME = trackerfacts.CONFIG_NAME
 _CLAUDE = agentclients.CLIENTS["claude"]  # the default client: what `[agent]` is when a repo says nothing
 
 # What an unattended agent may run: narrow on purpose. Merging, pushing the default branch and anything that
@@ -130,7 +130,7 @@ class Specs:
 class Sdlc:
     """The project's SDLC (docs/factory-sdlc.md): its processes, gates and own blocks live in `dir`."""
 
-    dir: str = ".factory"  # repo-relative folder: processes/*.json, gates.json, blocks/*.toml
+    dir: str = trackerfacts.SDLC_DIR  # repo-relative folder: processes/*.json, gates.json, blocks/*.toml
     skills_dirs: list[str] = field(default_factory=lambda: [".claude/skills"])  # where `repo:` agent skills live
     extra_models: list[str] = field(default_factory=list)  # model aliases beyond the factory catalog's
     extra_events: list[str] = field(default_factory=list)  # event names this repo's sources deliver

@@ -474,6 +474,72 @@ class Steps(unittest.TestCase):
         self.assertEqual(json.loads(Path(env["FACTORY_RESULT"]).read_text())["events"],
                          [{"event": "task.created", "data": {"task": key}}])
 
+    def test_apply_adds_a_note_once_changes_the_ask_and_sets_and_clears_blocked_by(self):
+        first = self.tracker.create(Draft(title="Lay the base")).key
+        second = self.tracker.create(Draft(title="Wire it")).key
+        run = runlog.start(self.project, str(self.repo), "task-apply")
+        made = steps.apply(self.env(run, action="task.create", title="Build on it", blocked_by=f"{first}, #{second}"),
+                           self.repo)
+        key = runlog.get(run.id).subject
+        self.assertIn("Build on it: open", made)
+        self.assertEqual(self.tracker.get(key).blocked_by, (first, second))
+        runlog.finish(run.id, "ok")
+        on = runlog.start(self.project, str(self.repo), "task-apply", target="task", subject=key)
+        steps.apply(self.env(on, action="task.update", body="The new ask.", blocked_by=first), self.repo)
+        got = self.tracker.get(key)
+        self.assertEqual((got.body, got.blocked_by), ("The new ask.", (first,)))
+        steps.apply(self.env(on, action="task.update", blocked_by="-"), self.repo)
+        self.assertEqual(self.tracker.get(key).blocked_by, ())
+        for _ in range(2):  # a step run again finds the note made
+            steps.apply(self.env(on, action="task.note", body="  Check the empty board.\n"), self.repo)
+        got = self.tracker.get(key)
+        self.assertEqual([c["body"] for c in got.comments], ["Check the empty board."])
+        self.assertEqual(TaskStore().get(self.project, key).comments[-1]["body"], "Check the empty board.")
+        steps.apply(self.env(on, action="task.note", body="A second one."), self.repo)
+        self.assertEqual(len(self.tracker.get(key).comments), 2)
+
+    def test_apply_refuses_a_note_with_no_task_no_words_or_a_tracker_that_cannot_comment(self):
+        key = self.tracker.create(Draft(title="Notes")).key
+        loose = runlog.start(self.project, str(self.repo), "task-apply")
+        with self.assertRaisesRegex(steps.StepError, "task.note needs the run's task"):
+            steps.apply(self.env(loose, action="task.note", body="x"), self.repo)
+        on = runlog.start(self.project, str(self.repo), "task-apply", target="task", subject=key)
+        with self.assertRaisesRegex(steps.StepError, "needs a note"):
+            steps.apply(self.env(on, action="task.note", body="  "), self.repo)
+        with mock.patch.object(memory.MemoryTracker, "can", memory.MemoryTracker.can - {"comment"}), \
+                self.assertRaisesRegex(Refused, "can't add a comment to a task"):
+            steps.apply(self.env(on, action="task.note", body="x"), self.repo)
+        self.assertEqual(self.tracker.get(key).comments, ())
+
+    def test_the_cli_sends_a_note_an_ask_and_blocked_by_to_their_actions(self):
+        from sfactory.tasks import cli as tasks_cli
+        cfg = config.load(self.repo)
+        body = self.base / "body.md"
+        body.write_text("The ask, in full.\n")
+        sent: list[list[str]] = []
+        with mock.patch.object(tasks_cli, "_engine", side_effect=lambda argv: sent.append(argv) or 0):
+            tasks_cli.main(["note", "#4", "--body-file", str(body)], cfg)
+            tasks_cli.main(["change", "4", "--body-file", str(body), "--blocked-by", "1,2"], cfg)
+            tasks_cli.main(["change", "4", "--blocked-by", "-"], cfg)
+            tasks_cli.main(["new", "--title", "T", "--blocked-by", "3"], cfg)
+            for argv in (["note", "4", "--body-file", str(self.base / "gone.md")],
+                         ["change", "4", "--body-file", str(self.base / "gone.md")]):
+                with self.assertRaises(SystemExit) as stopped:
+                    tasks_cli.main(argv, cfg)
+                self.assertIn("gone.md", str(stopped.exception.code))
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                tasks_cli.main(["note", "4"], cfg)  # a note is its file's words
+
+        def inputs(argv: list[str]) -> dict[str, str]:
+            return dict(argv[i + 1].split("=", 1) for i, w in enumerate(argv) if w == "--input")
+
+        self.assertEqual([(a[a.index("--action") + 1], a[a.index("--task") + 1] if "--task" in a else "", inputs(a))
+                          for a in sent], [
+            ("task.note", "4", {"body": "The ask, in full.\n"}),
+            ("task.update", "4", {"body": "The ask, in full.\n", "blocked_by": "1,2"}),
+            ("task.update", "4", {"blocked_by": "-"}),
+            ("task.create", "", {"title": "T", "blocked_by": "3"})])
+
     def test_start_puts_the_task_in_progress_and_no_step_closes_it_before_it_lands(self):
         key = self.tracker.create(Draft(title="Review me", kind="bug")).key
         run = runlog.start(self.project, str(self.repo), "feature-delivery", target="task", subject=key)
@@ -1041,17 +1107,23 @@ class SdlcParts(unittest.TestCase):
         project = sdlc.load(config.load(ROOT))
         self.assertLessEqual({"environment.incident", "environment.run", "flow.attach", "flow.configure", "flow.detach",
                               "project.doctor", "settings.change", "task.approve", "task.capture", "task.create",
-                              "task.drop", "task.move", "task.start", "task.unapprove", "task.update"},
+                              "task.drop", "task.move", "task.note", "task.start", "task.unapprove", "task.update",
+                              "gh.run"},
                              set(project.catalog.actions))
         self.assertEqual({project.catalog.actions[a]["flow"] for a in ("task.approve", "task.unapprove")}, {"task-apply"})
+        self.assertEqual({project.catalog.actions[a]["flow"] for a in ("task.note", "task.update")}, {"task-apply"})
+        self.assertEqual((project.catalog.actions["task.note"]["needs"], project.catalog.actions["gh.run"]["needs"],
+                          project.catalog.actions["gh.run"]["flow"]), ("comment", "client", "gh-run"))
+        for action in ("task.create", "task.update"):
+            self.assertIn("blocked_by", [i["name"] for i in project.catalog.actions[action]["inputs"]])
         self.assertIn("task.approved", project.catalog.events)
         self.assertLessEqual({"dispatch", "feature-delivery", "quality-fix", "design-to-main", "task-apply", "move-tasks", "incident",
-                              "flow-apply", "settings-change"}, project.factory_flows)
+                              "flow-apply", "settings-change", "gh-run"}, project.factory_flows)
         self.assertEqual(sdlc.check(config.load(ROOT)).errors, [])
 
     def test_task_flows_are_light_and_spend_nothing(self):
         project = sdlc.load(config.load(ROOT))
-        for pid in ("task-apply", "move-tasks", "settings-change"):
+        for pid in ("task-apply", "move-tasks", "settings-change", "gh-run"):
             self.assertFalse(flow.needs_checkout(project, pid), pid)
             self.assertFalse(flow.has_agents(project, pid), pid)
 

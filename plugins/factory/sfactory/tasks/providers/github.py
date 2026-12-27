@@ -21,7 +21,7 @@ from __future__ import annotations
 import json
 import re
 import subprocess
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -106,7 +106,8 @@ def gh_transport(gh: str = "gh") -> tuple[Rest, Graphql]:
 
 class GitHubTracker:
     kind = "github"
-    can = frozenset({"create", "update", "parent", "blocked_by", "changes", "closes_on_merge", "setup"})
+    can = frozenset({"create", "update", "comment", "client", "parent", "blocked_by", "changes", "closes_on_merge",
+                     "setup"})
     # many writes in a row wait a second between each, or GitHub's secondary rate limit refuses them
     # source: docs.github.com/en/rest/using-the-rest-api/best-practices-for-using-the-rest-api ("wait at least one
     # second between each request" that creates or changes content)
@@ -347,6 +348,20 @@ class GitHubTracker:
             self.rest("PATCH", f"repos/{self.repo}/issues/{key}", patch)
         self._links(key, values.get("parent"), tuple(values["blocked_by"]) if "blocked_by" in values else None, was)
         return self.get(key)
+
+    def comment(self, key: str, body: str) -> Task:
+        self._refuse([] if body.strip() else ["a note needs words"])
+        self.get(key)  # NotFound before a write GitHub would answer in its own words
+        self.rest("POST", f"repos/{self.repo}/issues/{key}/comments", {"body": body.strip()})
+        return self.get(key)
+
+    def client(self, argv: Sequence[str], cwd: Path, stdin: str) -> subprocess.CompletedProcess[str]:
+        """`gh` with the arguments as given, through gh.call: the one environment (whom it acts as), the liveness bound
+        and the `[tracker] gh` binary every factory gh call has."""
+        try:
+            return gh_mod.call(cwd, *argv, gh=str(self.settings.tracker.get("gh", "gh")), stdin=stdin or None)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            raise TrackerError(f"gh could not run: {e}") from None
 
     def setup(self) -> list[str]:
         """The labels the mapping needs (each kind, priority and size, in progress and approved) and the plan's milestones."""

@@ -1,0 +1,59 @@
+"""`factory gh ARGS…`: a `gh` write to the project's GitHub tracker as a flow run (the catalog's gh.run).
+
+The hook in every session routes such a write here; typed by hand it is the same. The arguments are `gh`'s own and
+reach it as given: this parses none. It sends them, the folder it is in and, when a word is one of gh's own words for
+reading standard input (`-`, or a word ending in `=-` or `@-`), what it was given on stdin; it waits for the run to end
+through engine.act and prints what `gh` printed, on the streams it printed them, and exits with its exit. A refusal (a
+read, another subject, another repo, a tracker that is not GitHub) or an engine that cannot be reached says why and
+exits 1. Reference: docs/factory-sdlc.md.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import sys
+from pathlib import Path
+
+from ..config import Config
+
+USAGE = "usage: factory gh ARGS…  (a gh write to the project's GitHub tracker, run as a recorded flow run)"
+READS_STDIN = re.compile(r"(?:^|[=@])-$")  # gh's words for stdin: `--input -`, `--body-file=-`, `-F body=@-`
+
+
+def _words(said: object) -> str:
+    """An answer's error in words: the engine's refusal is {"code", "message"}, a run's end is text."""
+    return str(said.get("message") or said) if isinstance(said, dict) else str(said or "")
+
+
+def main(argv: list[str], cfg: Config) -> int:
+    from .. import engine
+
+    if not argv:
+        print(USAGE, file=sys.stderr)
+        return 2
+    if argv[0] in ("-h", "--help"):
+        print(USAGE)
+        return 0
+    given = {"argv": json.dumps(argv), "cwd": str(Path.cwd())}
+    if any(READS_STDIN.search(w) for w in argv):
+        given["stdin"] = sys.stdin.read()
+    try:
+        got = engine.act(cfg.project, "gh.run", given, wait=True)
+    except SystemExit as e:  # no engine installed, or no answer from it: engine.act says which
+        print(f"factory gh: {e}", file=sys.stderr)
+        return 1
+    step = next((o for o in reversed(got.get("outputs") or []) if o.get("step") == "run"), None)
+    if step is None:
+        print(f"factory gh: {_words(got.get('error')) or 'the run left nothing'}", file=sys.stderr)
+        return 1
+    try:
+        record = json.loads(step.get("summary") or "")
+    except ValueError:  # refused before gh ran: the step's note says why
+        record = None
+    if not isinstance(record, dict) or "exit" not in record:
+        print(f"factory gh: {step.get('note') or step.get('summary') or _words(got.get('error'))}", file=sys.stderr)
+        return 1
+    sys.stdout.write(record.get("stdout") or "")
+    sys.stderr.write(record.get("stderr") or "")
+    return int(record["exit"])

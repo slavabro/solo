@@ -1,7 +1,12 @@
 """PreToolUse guard for an agent's work inside a factory run: refuse the few actions it must never take, whatever the
 permission mode or allowlist says. The git and GitHub rules hold in unattended runs (the runner set FACTORY_RUN), which
 fail closed (any error blocks). The full test suite (suite.py) is refused in any agent step, unattended or driven by a
-chat that has the step open. A no-op in every other session, which the guard's own failure never stops.
+chat that has the step open. The guard's own failure never stops an ordinary session.
+
+In every session of a managed repo (`.factory.toml` at its checkout root), outside a run, a `gh` write to the project's
+tracker is routed through `factory gh` (the catalog's gh.run, a flow run with its record): the hook answers with the
+same command, its `gh` word replaced, allowed (tasks/around/). Reads and every other command pass with no output, and
+so does every `gh` command in a repo the factory does not manage. The rules for an agent in a run stay as they are.
 
 Blocked: changing what lands (the lane's CLI, a pull request's merge, labels, state or branch; REST and GraphQL merges), pushing / force-pushing / deleting the default branch, pushing
 HEAD from anything but a factory/* branch, write calls through `gh api`, repo and secret changes, `find -exec`.
@@ -18,6 +23,7 @@ import sys
 from pathlib import Path
 
 from . import suite
+from .agentresult import LEAD
 
 # git's global options may sit between `git` and the subcommand: `git -C dir push`, `git -c k=v push`.
 GIT = r"\bgit(?:\s+(?:-C\s+\S+|-c\s+\S+|--git-dir[= ]\S+|--work-tree[= ]\S+|--no-pager|-P|--bare))*\s+"
@@ -31,10 +37,12 @@ LANDS = "what lands is the flow's to change (its queue, landed and lane steps), 
 # Matched where a command starts (a simple command, a subshell, `sh -c '...'`; after any VAR=value), so a commit message
 # that names one is not refused: the factory's CLI however it is started (`factory [--repo DIR] pr`, `python3 -m
 # sfactory pr`, the module itself) and gh.
-_LEAD = r"(?:^|\$\(|[(`]|\s-c\s+['\"])\s*(?:\w+=\S*\s+)*(?:\S*/)?"
-LANDING = (re.compile(_LEAD + r"(?:factory|\S*python\S*\s+-m\s+sfactory)(?:\s+--repo[= ]\S+)?\s+pr\b"),
-           re.compile(_LEAD + r"\S*python\S*\s+-m\s+sfactory\.merge\b"),
-           re.compile(_LEAD + GH.removeprefix(r"\b") + r"pr\s+(?:" + "|".join(map(re.escape, PR_WRITES)) + r")\b"))
+# (agentresult.LEAD says where a command starts.)
+LANDING = (re.compile(LEAD + r"(?:factory|\S*python\S*\s+-m\s+sfactory)(?:\s+--repo[= ]\S+)?\s+pr\b"),
+           re.compile(LEAD + r"\S*python\S*\s+-m\s+sfactory\.merge\b"),
+           re.compile(LEAD + GH.removeprefix(r"\b") + r"pr\s+(?:" + "|".join(map(re.escape, PR_WRITES)) + r")\b"))
+# The kinds' SHAPEs, literal: the hook may not import the kinds' modules before its cheap match. A test holds it to them.
+TRACKER_SHAPE = re.compile(r"\bgh\s+(?:issue|api|label|-R|--repo)\b")
 
 
 def rules(default_branch: str) -> list[tuple[re.Pattern, str]]:
@@ -109,15 +117,36 @@ def full_suite(event: dict, command: str) -> str | None:
             f"`factory sdlc run stop {run}`, and this chat runs what it likes again")
 
 
+def tracker_route(command: str, cwd: str | None):  # -> tasks.around.Routed | None
+    """The command with a write to the project's tracker routed through its kind's route, or None. A repo with no
+    `.factory.toml`, or a project with no tracker kept through the factory, is not the hook's."""
+    if not TRACKER_SHAPE.search(command):
+        return None  # the cheap match first: no file read, no parsing
+    from . import trackerfacts
+    from .tasks import around
+
+    managed = trackerfacts.load(cwd)
+    if managed is None or not managed.tracker_kind:
+        return None
+    return around.route(command, managed.tracker_kind, managed.tracker, str(cwd or managed.root))
+
+
 def main() -> int:
     unattended = bool(os.environ.get("FACTORY_RUN"))
+    routed = None
     try:
         event = json.load(sys.stdin)
         if event.get("tool_name") not in ("Bash", "Monitor"):
             return 0
-        command = (event.get("tool_input") or {}).get("command", "")
+        tool_input = event.get("tool_input") or {}
+        command = tool_input.get("command", "")
         why = check(command, os.environ.get("FACTORY_DEFAULT_BRANCH", "main"), event.get("cwd")) if unattended else None
         why = why or full_suite(event, command)
+        if not why and not unattended:
+            try:
+                routed = tracker_route(command, event.get("cwd"))
+            except Exception:
+                routed = None  # the route's own failure: the command runs as typed
     except Exception as exc:
         if not unattended:
             return 0  # an ordinary session is never stopped by the guard's own failure
@@ -126,6 +155,10 @@ def main() -> int:
     if why:
         print(f"factory guard: blocked `{command[:120]}` — {why}", file=sys.stderr)
         return 2
+    if routed is not None:
+        from .tasks import around
+
+        print(json.dumps(around.answer(routed, tool_input)))
     return 0
 
 

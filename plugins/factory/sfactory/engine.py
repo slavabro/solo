@@ -674,6 +674,26 @@ def do(action: str, values: dict[str, str]) -> dict:
     return answer
 
 
+def act(project: str, action: str, inputs: dict[str, str], wait: bool = False) -> dict:
+    """A catalog action's flow started on the project through the engine's `task act … --json` (the service checks,
+    previews and starts it); with `wait`, the run's end and what its steps left: {"ok", "run", "outputs"}, or the
+    refusal. The answer is captured from the engine's child process, as `do` captures it."""
+    build = current_build()
+    if build is None:
+        raise SystemExit("factory engine: not installed; run `factory engine install --repo PATH`")
+    proc = engine_cli(BUILDS / build / ".venv" / "bin" / "python", "task", "act", "--project", project,
+                      "--action", action, "--json", *(["--wait"] if wait else []),
+                      *(w for k, v in inputs.items() if v for w in ("--input", f"{k}={v}")), capture=True)
+    try:
+        answer = json.loads(proc.stdout)
+    except json.JSONDecodeError:
+        answer = None
+    if not isinstance(answer, dict):
+        said = (proc.stderr or proc.stdout or "").strip().splitlines()
+        raise SystemExit(f"factory engine: {action}: {said[-1] if said else 'no answer'}")
+    return answer
+
+
 def current_build() -> str | None:
     return CURRENT.read_text().strip() if CURRENT.is_file() else None
 

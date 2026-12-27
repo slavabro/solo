@@ -8,10 +8,11 @@ Capabilities, not assumptions: an adapter declares what it can do in `can`; anyt
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+import subprocess
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 from .model import Change, Draft, Task
 
@@ -21,6 +22,8 @@ if TYPE_CHECKING:
 CAPABILITIES = {
     "create": "create a task",
     "update": "change a task's fields and status",
+    "comment": "add a comment to a task",
+    "client": "run the tracker's own command-line client as a recorded run",
     "rank": "keep an order inside a bucket",
     "parent": "make a task part of another",
     "blocked_by": "say which tasks must be done first",
@@ -93,12 +96,26 @@ class Tracker(Protocol):
     def update(self, key: str, change: Change) -> Task:
         ...
 
+    def comment(self, key: str, body: str) -> Task:
+        """Add a comment as the tracker's own credential; the task as it reads back, the comment last."""
+        ...
+
     def changes(self, since: str) -> tuple[list[Task], str]:
         """Tasks changed since an opaque cursor ("" for all), and the cursor to give next time."""
         ...
 
     def reference(self, key: str, closing: bool) -> str:
         """How a PR's body names the task: closing it on merge, or only mentioning it."""
+        ...
+
+
+@runtime_checkable
+class Client(Protocol):
+    """A tracker that runs its own command-line client for the factory, as `gh.run` asks."""
+
+    def client(self, argv: Sequence[str], cwd: Path, stdin: str) -> subprocess.CompletedProcess[str]:
+        """The client with `argv` exactly as given, in `cwd`, with `stdin` ("" for none), captured. Raises
+        TrackerError when it cannot start or goes unanswered."""
         ...
 
 

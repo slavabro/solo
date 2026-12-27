@@ -9,10 +9,11 @@
                                            app's own model calls ([efficiency] in .factory.toml)
     factory efficiency show SESSION [--json]  one session's tool calls: names, paths, sizes, costs (no content)
     factory task ...                       the project's tasks (`factory task --help`): in its tracker when it has
-                                           .factory/tasks.toml (board, show, new, run, change, drop, sync, check,
-                                           setup, migrate, step); else its task files, or with [tasks] system =
+                                           .factory/tasks.toml (board, show, new, run, change, note, drop, sync,
+                                           check, setup, migrate, step); else its task files, or with [tasks] system =
                                            "commands" only `new --title T --body-file F [--priority P]` and
                                            `exists QUERY`, which run the repo's [tasks] new / exists
+    factory gh ARGS…                       a gh write to the project's GitHub tracker as a recorded flow run (gh.run)
     factory sdlc ...                       the repo's SDLC: blocks, processes, gates (`factory sdlc --help`)
     factory flows step                     the factory:flow-apply block: a run's attach, detach or setting as one PR
     factory spec check                     every capability spec ([specs] dir) is well formed and each cited test exists
@@ -482,6 +483,10 @@ def main(argv: list[str] | None = None) -> int:
     lead = 2 if argv[:1] == ["--repo"] else 0
     if argv[lead:lead + 1] == ["task"]:  # its own parser: options after `task` belong to it
         return task(argv[lead + 1:], Path(argv[1]) if lead else None)
+    if argv[lead:lead + 1] == ["gh"]:  # its own arguments: they are gh's
+        from .tasks import gh as tasks_gh
+
+        return tasks_gh.main(argv[lead + 1:], config_mod.load(_root(Path(argv[1]) if lead else None)))
     if argv[lead:lead + 1] == ["dispatch"]:
         from . import dispatch_steps
 

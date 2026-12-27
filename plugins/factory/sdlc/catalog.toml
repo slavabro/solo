@@ -225,6 +225,7 @@ inputs = [
   { name = "size", label = "Size", type = "choice", of = "sizes" },
   { name = "body", label = "The ask", type = "long", help = "the problem, the outcome, how we know it's done" },
   { name = "parent", label = "Part of", type = "text", help = "the key of the task this is a part of" },
+  { name = "blocked_by", label = "Blocked by", type = "text", help = "the keys of the tasks that must be done first, separated by commas" },
 ]
 
 [actions."task.capture"]
@@ -250,6 +251,27 @@ inputs = [
   { name = "priority", label = "Priority", type = "choice", of = "priorities" },
   { name = "size", label = "Size", type = "choice", of = "sizes" },
   { name = "body", label = "The ask", type = "long" },
+  { name = "blocked_by", label = "Blocked by", type = "text", help = "the keys of the tasks that must be done first, separated by commas; - clears them" },
+]
+
+[actions."task.note"]
+name = "Add a note"
+does = "adds a comment to a task, which is part of its ask"
+on = "task"
+flow = "task-apply"
+needs = "comment"
+inputs = [{ name = "body", label = "Note", type = "long", required = true }]
+
+[actions."gh.run"]
+name = "Run a gh write"
+does = "runs one `gh` write to the project's GitHub tracker as a recorded run: who, when, the command, its output and its exit. The escape hatch for what the typed task actions do not cover (`factory gh ARGS…`)"
+on = "project"
+flow = "gh-run"
+needs = "client"
+inputs = [
+  { name = "argv", label = "Arguments", type = "long", required = true, help = "the arguments of gh, as a JSON list of text" },
+  { name = "cwd", label = "Folder", type = "text", help = "the folder gh runs in (its checkout names the repo); the CLI sends its own" },
+  { name = "stdin", label = "Standard input", type = "long", help = "what gh reads when an argument is -" },
 ]
 
 [actions."task.start"]

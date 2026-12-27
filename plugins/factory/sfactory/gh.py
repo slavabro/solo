@@ -40,12 +40,19 @@ def unheard() -> float:
     return liveness_bound()
 
 
+def env() -> dict[str, str]:
+    """The environment every factory `gh` call runs in, and so whom it acts as: today the person's own `gh auth` (the
+    environment as it is, with ENV). The factory's own GitHub identity is a separate task: it changes this function
+    and nothing else, and the typed actions and `factory gh` follow it, as both run gh through `call`."""
+    return dict(os.environ, **ENV)
+
+
 def call(root: Path | None, *args: str, gh: str = "gh", runner: Run | None = None,
          stdin: str | None = None) -> subprocess.CompletedProcess[str]:
     """`gh <args>` in the checkout at `root` (None: the current folder), captured, its hints dropped (`without_hints`). Raises what
     subprocess.run raises (gh missing; TimeoutExpired, unanswered for the liveness bound)."""
     done = (runner or subprocess.run)([gh, *args], cwd=root, capture_output=True, text=True, timeout=unheard(),
-                                      env=dict(os.environ, **ENV),
+                                      env=env(),
                                       **({"input": stdin} if stdin is not None else {"stdin": subprocess.DEVNULL}))
     return subprocess.CompletedProcess(done.args, done.returncode, without_hints(done.stdout or ""),
                                        without_hints(done.stderr or ""))

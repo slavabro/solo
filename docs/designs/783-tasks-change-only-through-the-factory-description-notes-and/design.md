@@ -1,6 +1,6 @@
 # #783: Tasks change only through the factory: description, notes and blocked-by in the CLI, and a guard on gh writes in every session
 
-**Design:** drafting
+**Design:** approved
 
 ## Description
 
@@ -44,6 +44,7 @@ A session in a managed repo changed the tracker around the factory with `gh issu
 | 32 | `tests/test_ghrun.py` | Create | `gh.run`'s step, its record and its refusals; the face against a stand-in engine CLI process: its streams, its exit, its stdin and its errors; the one credential seam |
 | 33 | `tests/test_sfactory.py` | Modify | The hook in a session and in a run, managed or not, its answer, what it imports on a passing command, its time |
 | 34 | `engine/tests/test_backlog_engine.py` | Modify | `task.note`, `blocked_by` and `gh.run` through the API's action table and the Desk's form; a prefixed `gh issue close` as one `gh-run` run with its record; `task.note` hidden from a tracker without `comment`, `gh.run` from one without `client`; the wait |
+| 35 | `tests/isolation.py` | Modify | `RUN_VARS` also clears the rest of a step's environment (`FACTORY_PROCESS`, `FACTORY_STEP`, `FACTORY_PROJECT`, `FACTORY_RESULT`), so tests run inside a flow step get the answer they set up (added in the build; Open Questions) |
 
 `plugins/factory/sfactory/trackerwrites.py`, a row of the earlier draft, is not created: the generic part lives in `tasks/around/__init__.py`, beside the kinds' modules that use it, so the tasks layer imports nothing of the hook (review finding). `tests/test_tasks.py` is not touched: it tests `sfactory.taskfiles`, not the tracker CLI. `docs/factory-toml.md` is not touched: the guard has no setting (decision "No setting").
 
@@ -1097,28 +1098,28 @@ Existing fixtures: `Repo` (a temp repo with `.factory.toml`; the hook tests add 
 
 ## Implementation Checklist
 
-1. Add the `comment` and `client` capabilities, `comment` and the `Client` protocol to `plugins/factory/sfactory/tasks/port.py`.
-2. Add `env()` to `plugins/factory/sfactory/gh.py` and make `call` take it.
-3. Implement `comment` in `plugins/factory/sfactory/tasks/providers/memory.py`.
-4. Implement `comment`, the `client` capability and `client` (through `gh.call`) in `plugins/factory/sfactory/tasks/providers/github.py`.
-5. Implement `comment` in `plugins/factory/sfactory/tasks/providers/jira.py`.
-6. Add the `comment` operation to `plugins/factory/sfactory/tasks/providers/commands.py`.
-7. Add the comment endpoints to `tests/tracker_standins.py`, and the `comment` and `client` tests to the contract in `tests/test_tracker_port.py`.
-8. Make `runenv`'s `Config` import a type-checking one in `plugins/factory/sfactory/runenv.py`.
-9. Create `plugins/factory/sfactory/trackerfacts.py`; take `CONFIG_NAME` and `[sdlc] dir`'s default from it in `plugins/factory/sfactory/config.py` and `FILE` in `plugins/factory/sfactory/tasks/settings.py`.
-10. Move `LEAD` to `plugins/factory/sfactory/agentresult.py` and add `blank_heredocs` and `command_spans` there, `simple_commands` their texts.
-11. Create `plugins/factory/sfactory/tasks/around/__init__.py` and `plugins/factory/sfactory/tasks/around/github.py`, and name `around/` in `plugins/factory/sfactory/tasks/__init__.py`.
-12. Add the `task.note` branch and the `client` step to `plugins/factory/sfactory/tasks/steps.py`.
-13. Add `task.note`, `gh.run` and the `blocked_by` inputs to `plugins/factory/sdlc/catalog.toml`, update `plugins/factory/sdlc/blocks/task-apply.toml`, and create `plugins/factory/sdlc/blocks/gh-run.toml` and `plugins/factory/sdlc/flows/gh-run.json`.
-14. Add `note`, `--body-file` and `--blocked-by` to `plugins/factory/sfactory/tasks/cli.py`.
-15. Import `LEAD` from `agentresult` and add `TRACKER_SHAPE`, `tracker_route` and the new `main` to `plugins/factory/sfactory/guard.py`.
-16. Add `--wait` to `engine/engine/cli.py`.
-17. Add `act` to `plugins/factory/sfactory/engine.py`.
-18. Create `plugins/factory/sfactory/tasks/gh.py` and route `factory gh` to it in `plugins/factory/sfactory/cli.py`.
-19. Change the hook command in `plugins/factory/hooks/hooks.json`.
-20. Document the route and `factory gh` in `docs/factory-sdlc.md`.
-21. Write `tests/test_trackerwrites.py` and `tests/test_ghrun.py`; the hook, run, speed and prefilter tests in `tests/test_sfactory.py`; the apply and CLI tests in `tests/test_backlog.py`; the faces, one-run and wait tests in `engine/tests/test_backlog_engine.py`.
-22. Run `python3 -m unittest tests.test_trackerwrites tests.test_ghrun tests.test_tracker_port tests.test_backlog tests.test_sfactory`, `PYTHONPATH=plugins/factory python3 -m sfactory sdlc check` and `(cd engine && python -m unittest tests.test_backlog_engine tests.test_every_face)`, and fix what they report.
+1. [x] Add the `comment` and `client` capabilities, `comment` and the `Client` protocol to `plugins/factory/sfactory/tasks/port.py`.
+2. [x] Add `env()` to `plugins/factory/sfactory/gh.py` and make `call` take it.
+3. [x] Implement `comment` in `plugins/factory/sfactory/tasks/providers/memory.py`.
+4. [x] Implement `comment`, the `client` capability and `client` (through `gh.call`) in `plugins/factory/sfactory/tasks/providers/github.py`.
+5. [x] Implement `comment` in `plugins/factory/sfactory/tasks/providers/jira.py`.
+6. [x] Add the `comment` operation to `plugins/factory/sfactory/tasks/providers/commands.py`.
+7. [x] Add the comment endpoints to `tests/tracker_standins.py`, and the `comment` and `client` tests to the contract in `tests/test_tracker_port.py`.
+8. [x] Make `runenv`'s `Config` import a type-checking one in `plugins/factory/sfactory/runenv.py`.
+9. [x] Create `plugins/factory/sfactory/trackerfacts.py`; take `CONFIG_NAME` and `[sdlc] dir`'s default from it in `plugins/factory/sfactory/config.py` and `FILE` in `plugins/factory/sfactory/tasks/settings.py`.
+10. [x] Move `LEAD` to `plugins/factory/sfactory/agentresult.py` and add `blank_heredocs` and `command_spans` there, `simple_commands` their texts.
+11. [x] Create `plugins/factory/sfactory/tasks/around/__init__.py` and `plugins/factory/sfactory/tasks/around/github.py`, and name `around/` in `plugins/factory/sfactory/tasks/__init__.py`.
+12. [x] Add the `task.note` branch and the `client` step to `plugins/factory/sfactory/tasks/steps.py`.
+13. [x] Add `task.note`, `gh.run` and the `blocked_by` inputs to `plugins/factory/sdlc/catalog.toml`, update `plugins/factory/sdlc/blocks/task-apply.toml`, and create `plugins/factory/sdlc/blocks/gh-run.toml` and `plugins/factory/sdlc/flows/gh-run.json`.
+14. [x] Add `note`, `--body-file` and `--blocked-by` to `plugins/factory/sfactory/tasks/cli.py`.
+15. [x] Import `LEAD` from `agentresult` and add `TRACKER_SHAPE`, `tracker_route` and the new `main` to `plugins/factory/sfactory/guard.py`.
+16. [x] Add `--wait` to `engine/engine/cli.py`.
+17. [x] Add `act` to `plugins/factory/sfactory/engine.py`.
+18. [x] Create `plugins/factory/sfactory/tasks/gh.py` and route `factory gh` to it in `plugins/factory/sfactory/cli.py`.
+19. [x] Change the hook command in `plugins/factory/hooks/hooks.json`.
+20. [x] Document the route and `factory gh` in `docs/factory-sdlc.md`.
+21. [x] Write `tests/test_trackerwrites.py` and `tests/test_ghrun.py`; the hook, run, speed and prefilter tests in `tests/test_sfactory.py`; the apply and CLI tests in `tests/test_backlog.py`; the faces, one-run and wait tests in `engine/tests/test_backlog_engine.py`.
+22. [x] Run `python3 -m unittest tests.test_trackerwrites tests.test_ghrun tests.test_tracker_port tests.test_backlog tests.test_sfactory`, `PYTHONPATH=plugins/factory python3 -m sfactory sdlc check` and `(cd engine && python -m unittest tests.test_backlog_engine tests.test_every_face)`, and fix what they report.
 
 ## Acceptance Criteria
 
@@ -1147,3 +1148,12 @@ Existing fixtures: `Repo` (a temp repo with `.factory.toml`; the hook tests add 
 - [ ] Inside a run, a `gh issue` write is neither routed nor refused by this task (the run's `gh api` rule still refuses API writes). Recommended: keep, as the ask says the run-only rules stay.
 - [ ] `factory gh` sends stdin when a word is one of `gh`'s own words for it (`-`, `=-`, `@-`), not on a probe of whether fd 0 is a pipe or a file. Recommended: keep the word test, because a probe cannot tell a pipe the caller filled from one the Bash tool leaves open, which would block the read; the words are a fact of the command typed, and the face test covers each form.
 - [ ] `TRACKER_SHAPE` and the `hooks.json` prefilter are literal copies of the kinds' `SHAPE`s, held to them by a test, so a new tracker kind also edits those two lines. Recommended: keep, because the hook may not import the kinds' modules before its cheap match (rule 5); the test fails until both lines cover a new kind.
+- [ ] (build) The design's `_RUN` regex for `agentresult.command_spans` splits `a && b` into `a` and `& b` (its lookahead does not consume the separator), which would change `simple_commands` and the lane rule. Built instead: split at the same separators (`&&`, `||`, `;`, `|`, a line end) with their offsets kept, so `simple_commands` gives what it gave (a test holds it). Recommended: keep; the interface and its contract are the design's.
+- [ ] (build) The design's `Routed.context` says only "No typed action does this yet" for a row with no action, while its constraint and test 8 ask that such a row still names the nearest command (`factory task show 1` for a close as completed). Built: "No typed action does this yet; the nearest: `<command>`", then the row's note. Recommended: keep.
+- [ ] (build) A flow run's workflow does not fail when a step fails: it returns a `FlowResult` whose `state` says how it ended (`flow_acts.started` reads it the same way). `_wait` therefore reads `FlowResult.state` (`ok` or not) through the typed handle instead of catching a failure, and its JSON carries `state` and, when not ok, `error` (the run's summary, or the run named with how it ended). Recommended: keep; it is still the workflow's own result, no timer and no poll.
+- [ ] (build) The engine tests run the steps as child processes, which an in-memory board cannot share, so test 5's typed actions run on the fixture's commands stand-in (its operations now include `comment`), and the "not offered" cases rewrite that stand-in without `comment`. A `--body-file` that does not read stops `factory task` naming the file before any run starts (`SystemExit`). Recommended: keep both.
+- [ ] (build) The flow's check of the touched tests runs the suite inside the step's environment, where the runner sets `FACTORY_RESULT`; `tests/isolation.py` cleared a run's other variables but not it (nor `FACTORY_PROCESS`, `FACTORY_STEP`, `FACTORY_PROJECT`), so `test_lane` and `test_merge`, which ask whether they run in a step by `FACTORY_RESULT`, failed there. The class is fixed where it lives: `RUN_VARS` names every variable `flow._env` and the step's result give (Files row 35). Recommended: keep.
+- [ ] (peer request, not built) After the design was approved, another session asked by message for three changes "from reviewing the approved design's own risks". They change the approved design, and a message is not the person's approval, so they were not built. Each is here for the person to decide:
+  1. Allow only a line that is one simple command (a single `gh` write); for a compound line (`&&`, `||`, `;`, a pipe, a subshell), rewrite but do not allow, so the normal permission checks judge the whole line. This is the first open question's alternative. Recommended: take it, as a small follow-up: it keeps the record and closes the `gh issue close 1 && rm -rf x` gap at no cost to the common case (one `gh` write per line).
+  2. Have `factory gh` read stdin whenever it is not a terminal (`isatty`), dropping the word test. Recommended: no. This decision was weighed and rejected above ("Stdin"): the Bash tool can leave a non-terminal stdin open, so the read would block. The word test covers every form `gh` reads stdin by, and a test sends a heredoc through each form. An empty note is already refused by `task.note`, and a `gh` write with an empty body is `gh`'s own error.
+  3. Bound `--wait` by the step's own timeout from its block, and give a non-zero exit naming the run when it ends without a result. Recommended: take the second part, which is built (a run that does not end `ok` exits 1 with the run named in `error`). For the first part, the step already has its block's timeout and the run ends at it, which ends the wait. A second bound on the wait would be the extra number rule 10 forbids.

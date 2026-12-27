@@ -87,7 +87,7 @@ def _retry_after(e: urllib.error.HTTPError) -> float | None:
 
 class JiraTracker:
     kind = "jira"
-    can = frozenset({"create", "update", "parent", "blocked_by", "changes", "setup"})
+    can = frozenset({"create", "update", "comment", "parent", "blocked_by", "changes", "setup"})
     pace = 0.0  # Jira says when to wait: a 429 with its Retry-After (`_call`)
 
     def __init__(self, settings: TaskSettings, root: Path) -> None:
@@ -340,6 +340,13 @@ class JiraTracker:
             self._move(key, values["status"])
         if "blocked_by" in values:
             self._block(key, set(was.blocked_by), tuple(values["blocked_by"]))
+        return self.get(key)
+
+    def comment(self, key: str, body: str) -> Task:
+        if not body.strip():
+            raise Refused("a note needs words")
+        self.get(key)
+        self._call("POST", f"/rest/api/3/issue/{key}/comment", {"body": doc_of(body.strip())})
         return self.get(key)
 
     def setup(self) -> list[str]:
