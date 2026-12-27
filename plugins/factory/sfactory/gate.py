@@ -54,6 +54,34 @@ def _touched(cfg: config_mod.Config, changed: list[str] | None, names: list[str]
 
 
 KEPT = "tiers.md"  # what a step that names its tiers keeps: which ran and how they ended, or why none did
+TIER = "FACTORY_TIER"  # set for each command of a tier a step names: the tier it is one of
+NOTHING = "ran-nothing"  # `<tier>.ran-nothing` in the step's folder: the tier's command found nothing of its own to run
+
+
+def ran_nothing(why: str, env: dict[str, str] | None = None) -> None:
+    """A tier's command says it found nothing of its own to run (`why`, one line): in a step that names its tier, a file
+    beside its result, which then is not asked for (`unwritten`), and the record shows why. Outside such a step
+    (by hand, CI) there is no step to tell: nothing is written."""
+    env = os.environ if env is None else env
+    if env.get(TIER) and env.get("FACTORY_OUT"):
+        (Path(env["FACTORY_OUT"]) / f"{env[TIER]}.{NOTHING}").write_text(why.strip() + "\n")
+
+
+def tier_of(cfg: config_mod.Config, names: list[str]) -> dict[str, str]:
+    """Each command of the tiers `names` -> the first of them it belongs to: what `TIER` says to it."""
+    found: dict[str, str] = {}
+    for tier in (t for t in cfg.verify_tiers if t.name in names):
+        for command in tier.commands:
+            found.setdefault(command, tier.name)
+    return found
+
+
+def _nothing(out: Path, tier: str) -> str | None:
+    """Why the tier's command said it found nothing to run (`ran_nothing`), or None when it did not say so."""
+    try:
+        return (out / f"{tier}.{NOTHING}").read_text().strip()
+    except OSError:
+        return None
 
 
 def record(cfg: config_mod.Config, changed: list[str] | None, names: list[str], results: list[dict], out: Path,
@@ -62,7 +90,8 @@ def record(cfg: config_mod.Config, changed: list[str] | None, names: list[str], 
     shows kept whole in the step's folder `out`. Per tier whether it ran, each command's end (`results`:
     `flow.run_action`'s, by command, each with its whole output's file) and, for one that failed, what `fold` takes
     of its output (the first failure first); a tier's typed result (`result`), every case of it; a tier that did not
-    run, why. Results stop at the first failure: a command after it is "not reached"."""
+    run, why; one whose command found nothing of its own to run, why it said so (`ran_nothing`), in place of its result.
+    Results stop at the first failure: a command after it is "not reached"."""
     from . import evalresult
 
     ran = {t.name for t in _touched(cfg, changed, names)}
@@ -90,7 +119,9 @@ def record(cfg: config_mod.Config, changed: list[str] | None, names: list[str], 
                 if got["code"] != 0 and whole is not None and not tier.result:
                     with contextlib.suppress(OSError):
                         lines += [f"    {line}" for line in fold(whole.read_text())]
-            if tier.result:
+            if (why := _nothing(out, name)) is not None:
+                lines.append(f"  - it found nothing of its own to run: {why}")
+            elif tier.result:
                 lines += _result(tier.result, out, evalresult)
     return "\n".join(lines) + "\n"
 
@@ -107,8 +138,10 @@ def _result(name: str, out: Path, reader: Any) -> list[str]:
 
 
 def unwritten(cfg: config_mod.Config, changed: list[str] | None, names: list[str], out: Path) -> list[str]:
-    """The typed results (`result`) of the tiers that ran which their commands did not write in the step's folder."""
-    return [t.result for t in _touched(cfg, changed, names) if t.result and not (out / t.result).exists()]
+    """The typed results (`result`) of the tiers that ran which their commands did not write in the step's folder, but
+    for a tier whose command said it found nothing to run (`ran_nothing`)."""
+    return [t.result for t in _touched(cfg, changed, names)
+            if t.result and not (out / t.result).exists() and _nothing(out, t.name) is None]
 
 
 def changed(cfg: config_mod.Config, branch: str) -> list[str] | None:

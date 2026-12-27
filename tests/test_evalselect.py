@@ -18,95 +18,157 @@ import isolation  # noqa: F401,E402 — the user's state is never touched (tests
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "plugins" / "factory"))
 
-from sfactory import config, evalresult, evalselect  # noqa: E402
+from sfactory import config, evalselect, gate  # noqa: E402
 
-PLUGIN = ROOT / "plugins" / "factory"
-NONE_RUN = "evals: no skill a case reads changed: no case runs"
-
-
-def select(*paths: str) -> list[str] | None:
-    return evalselect.select(list(paths), PLUGIN, ROOT)
+NONE_RUN = "evals: no skill a case reads changed against main: no case runs"
 
 
-def chosen(tags: list[str]) -> set[str]:
-    """The cases `claude plugin eval --tag` runs for `tags`: those with any of them."""
-    return {case for case, read in evalselect.case_tags(PLUGIN).items() if set(read) & set(tags)}
+class Project:
+    """A project in a temp folder with a plugin `plug` of its own: skills and eval cases written as a test says."""
+
+    def __init__(self, tmp: str):
+        self.root = Path(tmp).resolve()
+        self.plugin = self.root / "plug"
+        (self.root / ".factory.toml").write_text('[verify]\ncommands = ["true"]\n')
+
+    def skill(self, name: str) -> Project:
+        (self.plugin / "skills" / name).mkdir(parents=True, exist_ok=True)
+        (self.plugin / "skills" / name / "SKILL.md").write_text(f"---\nname: {name}\n---\n")
+        return self
+
+    def case(self, name: str, *tags: str) -> Project:
+        (self.plugin / "evals" / name).mkdir(parents=True, exist_ok=True)
+        (self.plugin / "evals" / name / "prompt.md").write_text(f"---\ntags: [{', '.join(tags)}]\n---\n/plug:x 1\n")
+        return self
+
+    def select(self, *paths: str) -> list[str] | None:
+        return evalselect.select(list(paths), self.plugin, self.root)
+
+    def chosen(self, tags: list[str]) -> set[str]:
+        """The cases `claude plugin eval --tag` runs for `tags`: those with any of them."""
+        return {case for case, read in evalselect.case_tags(self.plugin).items() if set(read) & set(tags)}
 
 
 class Select(unittest.TestCase):
-    def test_a_skill_change_runs_only_its_cases(self):
-        tags = select("plugins/factory/skills/design-task/SKILL.md")
-        self.assertEqual(tags, ["skill:design-task"])
-        self.assertIn("design-task-keeps-nothing-outside-the-design", chosen(tags))
-        self.assertFalse({c for c in chosen(tags) if c.startswith("magic-value-design-")})  # #309's case
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.p = (Project(tmp.name).skill("alpha").skill("beta").skill("lens").skill("rules").skill("unread")
+                  .case("alpha-case", "done", "skill:alpha").case("beta-case", "skill:beta")
+                  .case("lens-case", "blocked", "skill:lens", "skill:rules"))
 
-    def test_a_change_to_what_every_case_reads_runs_all(self):
-        for path in ("plugins/factory/sfactory/agentresult.py", "plugins/factory/evals/README.md"):
-            with self.subTest(path):
-                self.assertIsNone(select("docs/x.md", path))
+    def test_a_skill_change_runs_only_its_cases(self):
+        tags = self.p.select("plug/skills/alpha/SKILL.md")
+        self.assertEqual(tags, ["skill:alpha"])
+        self.assertEqual(self.p.chosen(tags), {"alpha-case"})
+
+    def test_a_file_directly_in_evals_runs_all(self):
+        self.assertIsNone(self.p.select("docs/x.md", "plug/evals/README.md"))
 
     def test_a_change_no_case_reads_runs_none(self):
-        for path in ("docs/x.md", "plugins/factory/sdlc/flows/quick-change.json", "plugins/factory/sfactory/flow.py",
-                     "plugins/factory/skills/sync-docs/SKILL.md", "plugins/factory/evals/results/x/report.html"):
+        for path in ("docs/x.md", "plug/flows/a.json", "plug/skills/unread/SKILL.md", "plug/skills/x.md",
+                     "plug/evals/results/x/report.html"):
             with self.subTest(path):
-                self.assertEqual(select(path), [])
+                self.assertEqual(self.p.select(path), [])
 
     def test_a_case_reading_two_skills_runs_when_either_changes(self):
-        both = {"magic-value-design-waiting-on-an-event-is-clean", "magic-value-design-with-a-poll-is-blocking"}
-        for case in both:
-            self.assertLessEqual({"skill:lens-practice", "skill:practice-principles"},
-                                 set(evalselect.case_tags(PLUGIN)[case]))
-        for path in ("plugins/factory/skills/lens-practice/SKILL.md",
-                     "plugins/factory/skills/practice-principles/references/fixture.md"):
+        for path in ("plug/skills/lens/SKILL.md", "plug/skills/rules/references/fixture.md"):
             with self.subTest(path):
-                self.assertLessEqual(both, chosen(select(path)))
+                self.assertEqual(self.p.chosen(self.p.select(path)), {"lens-case"})
 
     def test_an_unknown_diff_runs_all(self):
-        self.assertIsNone(evalselect.select(None, PLUGIN, ROOT))
+        self.assertIsNone(evalselect.select(None, self.p.plugin, self.p.root))
 
     def test_a_changed_case_folder_runs_its_skills(self):
-        self.assertEqual(select("plugins/factory/evals/quick-change-clear-is-done/scaffold.sh"), ["skill:quick-change"])
+        self.assertEqual(self.p.select("plug/evals/lens-case/scaffold.sh"), ["skill:lens", "skill:rules"])
+
+    def test_the_schema_is_a_shared_input_only_where_it_is_the_projects_own(self):
+        here = Path(evalselect.agentresult.__file__).resolve().relative_to(ROOT).as_posix()
+        self.assertEqual(self.p.select(here), [])  # another project's path of the same name is not the factory's schema
+        self.assertIsNone(evalselect.select([here], ROOT / "plugins" / "factory", ROOT))
+
+
+class TheFactorysCases(unittest.TestCase):
+    def test_a_design_task_change_runs_no_magic_value_case(self):  # #309's case
+        plugin = ROOT / "plugins" / "factory"
+        tags = evalselect.select(["plugins/factory/skills/design-task/SKILL.md"], plugin, ROOT)
+        chosen = {c for c, read in evalselect.case_tags(plugin).items() if set(read) & set(tags or [])}
+        self.assertTrue(chosen)
+        self.assertFalse({c for c in chosen if c.startswith("magic-value-design-")})
 
 
 class Run(unittest.TestCase):
-    COMMAND = ["claude", "plugin", "eval", "plugins/factory"]
+    COMMAND = ["claude", "plugin", "eval", "plug", "--runs", "1"]
 
     def setUp(self):
-        self.cfg = config.load(ROOT)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.p = Project(tmp.name).skill("alpha").skill("beta").case("a", "skill:alpha").case("b", "skill:beta")
+        self.cfg = config.load(self.p.root)
+        self.out = self.p.root / "out"
+        self.out.mkdir()
         self.ran: list[list[str]] = []
+        self.measured: list[str] = []
 
-    def run_it(self, changed: list[str] | None, command: list[str] | None = None) -> tuple[int, list[str]]:
+    def run_it(self, changed: list[str] | None, command: list[str] | None = None,
+               flow: bool = True) -> tuple[int, list[str]]:
         said: list[str] = []
+        env = {"FACTORY_OUT": str(self.out), gate.TIER: "evals", **({config.FLOW_RUN: "r1"} if flow else {})}
 
         def recorder(args, **_):
             self.ran.append(list(args))
             return subprocess.CompletedProcess(args, 3)
 
-        with mock.patch.object(evalselect.gate, "changed", return_value=changed), \
+        def committed(cfg, branch):
+            self.measured.append("commits")
+            return changed
+
+        def work(root, base, work_tree=False):
+            self.measured.append("work" if work_tree else "commits")
+            return None if changed is None else (changed, [])
+
+        with mock.patch.object(evalselect.gate, "changed", committed), \
+                mock.patch.object(evalselect.lenses, "diff", work), \
                 mock.patch.object(evalselect.subprocess, "run", recorder):
-            return evalselect.run(command or self.COMMAND, self.cfg, said.append), said
+            return evalselect.run(command or self.COMMAND, self.cfg, said.append, env), said
 
     def test_it_appends_one_tag_per_skill_and_passes_the_exit_on(self):
-        code, said = self.run_it(["plugins/factory/skills/lens-practice/SKILL.md",
-                                  "plugins/factory/skills/quick-change/SKILL.md"])
+        code, said = self.run_it(["plug/skills/alpha/SKILL.md", "plug/skills/beta/SKILL.md"])
         self.assertEqual((code, said), (3, []))
-        self.assertEqual(self.ran, [[*self.COMMAND, "--tag", "skill:lens-practice", "--tag", "skill:quick-change"]])
+        self.assertEqual(self.ran, [[*self.COMMAND, "--tag", "skill:alpha", "--tag", "skill:beta"]])
 
     def test_a_shared_input_runs_the_command_as_is(self):
-        code, _ = self.run_it(["plugins/factory/sfactory/agentresult.py"])
+        code, _ = self.run_it(["plug/evals/README.md"])
         self.assertEqual((code, self.ran), (3, [self.COMMAND]))
 
-    def test_no_case_concerned_runs_nothing_says_so_and_passes(self):
+    def test_no_case_concerned_runs_nothing_and_tells_the_step_why(self):
         code, said = self.run_it(["docs/x.md"])
-        self.assertEqual((code, said, self.ran), (0, [NONE_RUN], []))
+        self.assertEqual((code, self.ran), (0, []))
+        self.assertTrue(said[0].startswith(NONE_RUN), said)
+        self.assertEqual((self.out / f"evals.{gate.NOTHING}").read_text().strip(), NONE_RUN.removeprefix("evals: "))
+        self.assertEqual(list(self.out.glob("*.json")), [])  # no stand-in for the eval tool's own result
 
-    def test_no_case_run_still_writes_the_tiers_result_with_no_case(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            code, _ = self.run_it(["docs/x.md"], [*self.COMMAND, "--output-dir", tmp])
-            self.assertEqual(code, 0)
-            got = evalresult.read(Path(tmp) / evalselect.RESULT)
-        self.assertIsNotNone(got, "a shape the record reads")
-        self.assertEqual((got.cases, got.passed, got.cost), ((), 0, 0.0))
+    def test_a_command_that_names_its_cases_runs_as_it_says(self):
+        for own in (["--case", "b"], ["--tag=skill:beta"]):
+            with self.subTest(own):
+                self.ran.clear()
+                code, _ = self.run_it(["plug/skills/alpha/SKILL.md"], [*self.COMMAND, *own])
+                self.assertEqual((code, self.ran), (3, [[*self.COMMAND, *own]]))
+
+    def test_by_hand_the_work_not_yet_committed_counts(self):
+        code, _ = self.run_it(["plug/skills/alpha/SKILL.md"], flow=False)
+        self.assertEqual((code, self.measured), (3, ["work"]))
+        self.assertEqual(self.ran, [[*self.COMMAND, "--tag", "skill:alpha"]])
+        self.measured.clear()
+        self.run_it(["plug/skills/alpha/SKILL.md"])
+        self.assertEqual(self.measured, ["commits"])  # a flow step proves the branch's commits
+
+    def test_a_command_naming_no_plugin_of_the_project_is_refused_plainly(self):
+        for command in (["claude", "plugin", "eval", "--runs", "1"], ["claude", "plugin", "eval", "../elsewhere"]):
+            with self.subTest(command):
+                code, said = self.run_it(["plug/skills/alpha/SKILL.md"], command)
+                self.assertEqual((code, self.ran), (2, []))
+                self.assertIn("must name a plugin folder of this project", said[0])
 
     def test_its_command_line_needs_run_and_the_command(self):
         for argv in ([], ["run"], ["run", "--"], ["list", "--", "true"]):

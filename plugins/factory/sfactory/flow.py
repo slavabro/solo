@@ -1587,7 +1587,8 @@ def _actions(run: runlog.Run, seq: int, attempt: int, step: str, phase: str,
     failed_log.unlink(missing_ok=True)  # each run of the phase says anew: one that now passes leaves no old failure's
     for n, action in enumerate(actions, 1):
         log = out / f"output-{n}.txt" if whole and phase == "run" else failed_log
-        result = run_action(Path(run.root), action, _env(run, step, phase, attempt, given), log, started,
+        result = run_action(Path(run.root), action, {**_env(run, step, phase, attempt, given), **action.get("env", {})},
+                            log, started,
                             always=whole and phase == "run", lines=lines)
         runlog.hook(run.id, seq, phase, str(result["name"]), result["kind"], result["code"], result["seconds"])
         results.append(result)
@@ -1891,9 +1892,13 @@ def _execute(project: sdlc.Project, run_id: str, step: str, act: Act | None,
         ok, said = (False, f"Not done: {problem}") if problem else _act_once(entry, _reload(run_id), row, given, act)
         outputs.result_path(outputs.folder(run.id, step, row.attempt)).write_text(json.dumps({"summary": said}))
     else:
-        actions = [{"run": c, "name": c} for c in step_commands(project, run, entry)]
-        outputs.result_path(outputs.folder(run.id, step, row.attempt)).unlink(missing_ok=True)  # each read says anew
+        from . import gate
+
         names = named_tiers(entry)
+        tiers = gate.tier_of(project.cfg, names)  # each command of a named tier is told it: it may say it ran nothing
+        actions = [{"run": c, "name": c, **({"env": {gate.TIER: tiers[c]}} if c in tiers else {})}
+                   for c in step_commands(project, run, entry)]
+        outputs.result_path(outputs.folder(run.id, step, row.attempt)).unlink(missing_ok=True)  # each read says anew
         ok, results = (False, []) if problem else _actions(run, row.seq, row.attempt, step, "run", actions, given,
                                                                    started, bool(entry.get("waits")), whole=bool(names),
                                                                    lines=project.cfg.logs.excerpt_lines)
@@ -1908,8 +1913,6 @@ def _execute(project: sdlc.Project, run_id: str, step: str, act: Act | None,
                     "announce": "", "events": outputs.read_events(outputs.folder(run.id, step, row.attempt)),
                     "starts": [], "hands_over": entry.get("hands_over", [])}
         if names and not problem:
-            from . import gate
-
             got = lenses.diff(Path(run.root), project.cfg.default_branch)
             out = outputs.folder(run.id, step, row.attempt)
             (out / gate.KEPT).write_text(gate.record(project.cfg, got[0] if got else None, names, results, out,

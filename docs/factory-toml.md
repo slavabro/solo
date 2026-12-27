@@ -32,7 +32,9 @@ commands = ["make ci"]        # proves the code still works: the full test suite
 # (`output-<n>.txt`) and `tiers.md`, the view of them the merge report reads: which tiers ran, each command's end and
 # file, a failed one's first failure and last line, or why none ran. A tier may declare `result`: the file its commands
 # write in the step's folder ($FACTORY_OUT), its typed result, kept whole; `tiers.md` shows every case of it (the shape
-# `claude plugin eval --output-dir` writes, `aggregate-result.json`). A tier that ran without writing it fails the step.
+# `claude plugin eval --output-dir` writes, `aggregate-result.json`). A tier that ran without writing it fails the step,
+# unless its command said it found nothing of its own to run: each command is told its tier ($FACTORY_TIER) and says
+# so with `gate.ran_nothing(why)` (`<tier>.ran-nothing` in $FACTORY_OUT); `tiers.md` shows why in place of the result.
 # Each kept file opens from the run's page on the Desk, and reads as text through the API's `kept` read
 # (`factory engine get /runs/<run>/kept/<seq> name=tiers.md`; offset= and limit= read it a page at a time). Its
 # case table lists the cases that missed first, and every case.

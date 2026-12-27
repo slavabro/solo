@@ -32,6 +32,9 @@ command passes them to `claude plugin eval --tag`. No touched skill: no case run
 | 16 | `tests/test_evals.py` | Modify | The tag guard test |
 | 17 | `tests/test_evalselect.py` | Create | The selection's edge cases and `run` |
 | 18 | `docs/factory-toml.md` | Modify | One sentence: a tier's command may narrow what it runs from the diff (the evals tier does) |
+| 19 | `plugins/factory/sfactory/gate.py` | Modify | A tier's command may say it found nothing to run (`ran_nothing`, `TIER`, `tier_of`); `unwritten` and `record` read it (added by the build, review round 1) |
+| 20 | `plugins/factory/sfactory/flow.py` | Modify | Each command of a named tier is told its tier (`FACTORY_TIER`) (added by the build, review round 1) |
+| 21 | `tests/test_flow_causes.py` | Modify | A tier that says it ran nothing passes without its result and its record says why (added by the build, review round 1) |
 
 ## Technical Design
 
@@ -250,8 +253,19 @@ Reuse the repo-less pattern of `tests/test_verify_gate.py` (temp repo, `config`)
   `evalselect.run` still writes the tier's result with no case in it (`aggregate-result.json`, schemaVersion 1, `cases:
   []`) where the command's own `--output-dir` says, so the record reads "0 cases" and the step passes; no other file
   changes. The other way would be to teach `gate.unwritten` that a command may say it ran nothing, a wider change in
-  files this design does not list.
+  files this design does not list. **Superseded in review round 1**: the review held the stand-in result a second owner
+  of the eval tool's shape and of the tier's `result` name, so the build took the other way: each command of a named
+  tier is told its tier (`$FACTORY_TIER`), says it ran nothing with `gate.ran_nothing(why)` (`<tier>.ran-nothing` in the
+  step's folder), and `gate.unwritten` asks no result of it while `gate.record` shows why. Files table rows 19 to 21.
 - [x] As designed, `select` passes `--tag skill:<name>` for any touched skill folder, also a skill no case reads; then
   `claude plugin eval` finds no case ("No eval cases found matching --tag") and writes no result, failing the step.
   Recommended, and built: `select` keeps only the tags some case carries, so such a change selects `[]` (as the
   module's own docstring and message say: "no skill a case reads changed"). Tested in `tests/test_evalselect.py`.
+- [x] Review round 1: the plugin came from the module's own place (`Path(__file__).parents[1]`), so another project's
+  tier, or sfactory run from an engine build, got a traceback. Built: the plugin is the folder the wrapped command
+  evaluates (`claude plugin eval <folder>`), under `cfg.root`, refused with a plain message otherwise; `agentresult.py`
+  is a shared input only when it is one of the root's files. By hand (no `FACTORY_RUN`), the work not yet committed
+  counts (`lenses.diff(..., work_tree=True)`), and a command that names its own cases (`--case`, `--tag`) runs as it says.
+- [ ] Not built, recommended as is: the full test suite and the health check (`tiers: all`) now run the cases their
+  change reads, so on the default branch none. Running every paid case on each health check is a spending choice for the
+  person; by hand, `--case '*'` runs them all.
