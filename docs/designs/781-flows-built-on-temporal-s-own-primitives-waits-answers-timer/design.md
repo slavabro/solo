@@ -9,52 +9,53 @@ the gaps showed on 26 Dec: task 754 ("Images on a new task") asked its question 
 said the run's workflow was "Completed" while the run waited; each answer started a new workflow after a check made
 outside Temporal, and the run looped. This design decides, part by part (ten questions, D1 to D10), what the flow
 engine takes from Temporal and what it keeps, each with its options, the Temporal reference it rests on, the choice
-and why, the migration from today, and ends in the follow-up tasks that build it. It builds nothing itself: its
-Files table and checklist are what those follow-up tasks change, one letter each (T1 to T9).
+and why, and the migration from today. After the person's review it is also the build of the parts that are critical
+to those failures (P1 to P4: an open wait, the answer as an Update, a wait seen in Temporal's tools and told to a
+person, new code reaching an open run); what is not critical is decided here but left for later tasks (L1 to L5, with
+why). The rule it follows: take Temporal's primitive as it is, add nothing Temporal has, and where the engine adds
+something, say which rule of ours requires it. Every reader goes through one central place (section "Where the
+system reads").
 
 ## Files to Create/Modify
 
-What the follow-up tasks change, file by file. `[T1]` to `[T9]` name the task (section "The follow-up tasks"); this
-design's own build changes none of them. What does not change is listed in "What does not change".
+What this task builds, file by file. `[P1]` to `[P4]` name the part (section "Built here, and left for later"); one
+task builds all four, in that order. What does not change is listed in "What does not change".
 
 | # | File | Action | Description |
-|---|---|---|---|
-| 1 | `engine/engine/models.py` | Modify | [T1] `AnswerInput` (with `run_id`; `who` required), `Answered`, `WaitFacts`, `Carried` (one object each); `FlowInput` gains `carried` and `handed_by`; `Trigger` gains `adopt` (a start that takes over a waiting run) and `moved` (the same run in a new execution); `resume` keeps its meaning; the `answer` trigger and its three fields leave in T9 |
-| 2 | `engine/engine/workflows/flow.py` | Modify | [T1] the wait stays inside the run's workflow: the `answer` Update with its validator, the wait loop, both continue-as-new safe points with `moving` and the carried locals, `ending` set before every drain of handlers, `placed` reset after a person's wait, a coalesced flow's hand-off of a waiting run to its own workflow; [T2] `FactoryWait` and the current details at every wait (`_wait_for_person` and `_until`), the wait in the existing `status` Query; [T3] the reminder timer and its failure path |
-| 3 | `engine/engine/activities/flows.py` | Modify | [T1] `flow_answer` (the one place an answer is checked and written; it returns the recorded answer when the wait already has one), `flow_adopt` (a start takes the run over under the run log's lock), `flow_wait` returns `WaitFacts` and only reads a wait that is already open; [T3] `flow_remind` (emits `run.late` for every run, writes the reminder to the run log, returns the next gap) |
-| 4 | `engine/engine/ops.py` | Modify | [T1] `answer_flow` is one Update-with-Start call and returns the `Answered` the workflow gave; `adopt_waits` in `reconcile` starts a workflow for each run the run log shows waiting with none open; [T2] `ensure_namespace` registers the new attribute, and `reconcile` reports a `FactoryWait` with no wait in the run log; [T4] `move_upkeep` also tells open flow runs on an older build |
-| 5 | `engine/engine/attributes.py` | Modify | [T2] `WAIT` (Keyword `FactoryWait`: what the run waits for, set only while it waits), in `KEYS` |
-| 6 | `plugins/factory/sfactory/runlog.py` | Modify | [T3] `waits` (the one reader of the `waited` rows) also counts a person's wait at a human step, by step; [T5] `reruns(project, since)`: each rerun by step and by the cause's class, from the rows the run log already keeps |
-| 7 | `plugins/factory/sfactory/board.py` | Modify | [T2] `mark()` reads `flow.wait_of`, not its own test of a human step (task 780 builds this row; T2 only checks it) |
-| 8 | `plugins/factory/sfactory/flow.py` | Modify | [T1] `answer_refusal` stays the one rule of what an answer may be and is asked by `flow_answer`; [T2] `wait_of(run)`, the one function that says whether a run waits and on what, and `WAIT_KINDS`, built from the person kinds, `runlog.HOLDS` and `build` (780 builds `wait_of`; T2 uses it); [T9] the `trigger="answer"` start path and its comments leave |
-| 9 | `runtime/factory_runtime/temporal/replay_check.py` | Modify | [T1] a run that waits is now an open execution: the check reports, for each, that it waits and on which build, so a deploy that would strand one says so |
-| 10 | `engine/engine/worker.py` | Modify | [T6] the SDK `Runtime` with a Prometheus endpoint on a loopback port the OS picks free at start, created before any other Temporal code; the worker records its address for its build |
-| 11 | `plugins/factory/sfactory/engine.py` | Modify | [T6] `metrics_address(build)`: where a build's worker records its metrics address, beside `worker_log(build)`, so the Desk's health reads it |
-| 12 | `engine/engine/metrics.py` | Create | [T6] reads the current build's metrics endpoint and the task queue's stats, and judges the five starter alerts from states and events |
-| 13 | `engine/engine/health.py` | Modify | [T6] `Vitals.parts` gains `pollers`, `history` (non-determinism, message too large, resource exhausted) and `queue` (a task waits though a poller came after it) |
-| 14 | `engine/engine/api.py` | Modify | [T2] the waiting read; [T3] the reminder settings named on the read that shows them and the action that changes them; [T5] the reruns read; [T6] health parts; [T7] the schedule's policy |
-| 15 | `engine/engine/schedules.py` | Modify | [T7] the schedule's overlap policy, catch-up window and time zone are read back for every face as facts that do not change from a face, with why |
-| 16 | `plugins/factory/sfactory/config.py` | Modify | [T3] `[waits] remind` and `[waits] remind_after_seconds` in `WRITABLE_FACTS` (empty: derived) |
-| 17 | `plugins/factory/sdlc/catalog.toml` | Modify | [T3] declares `run.late` and its data (run, subject, step, attempt, reminded, waited) |
-| 18 | `plugins/factory/sdlc/flows/tell-waiting.json` | Create | [T3] "Tell a person a run waits": the flow the factory ships to every project, on `run.waiting` and `run.late`, one script step that tells the person |
-| 19 | `plugins/factory/sdlc/blocks/notify.toml` | Create | [T3] a script block that runs `factory notify TITLE MESSAGE` (`hostos.notify`, a desktop notification on the engine's machine) with the event's run and question |
-| 20 | `docs/factory-toml.md` | Modify | [T3] the `[waits]` section |
-| 21 | `docs/designs/engine.md` | Modify | [T1] section 3 (one workflow per run, open across waits), section 6 (pinned, upgraded by continue-as-new); [T6] section 7 (metrics, health parts) |
-| 22 | `docs/designs/safe-deploys.md` | Modify | [T4] section 3: patch markers are the fallback for an open run on an old build only; the lifecycle gains "a run moves by continue-as-new" |
-| 23 | `engine/tests/test_flow_wait.py` | Create | [T1] [T2] [T3] the wait, answer, hand-off, reminder and `FactoryWait` behaviours on a time-skipping server with the real flow activities |
-| 24 | `engine/tests/histories/flow-wait-answer.json` | Create | [T1] a recorded history of a run that waits, is answered and continues as new, replayed on every build |
-| 25 | `engine/tests/test_flow_engine.py` | Modify | [T1] the existing "waits for a person and goes on after the answer" scenario runs the new path, the answer-restarts-a-workflow cases go; [T1] [T4] a two-build fixture and the move by continue-as-new |
-| 26 | `engine/tests/test_upkeep.py` | Modify | [T1] [T2] `reconcile` adopts a waiting run with no workflow and reports a `FactoryWait` with no wait |
-| 27 | `engine/tests/test_metrics.py` | Create | [T6] the starter alerts from fixed scrape text and queue stats, and the worker's real scrape |
-| 28 | `engine/tests/test_rollout.py` | Modify | [T6] a down `pollers`, `history` or `queue` part keeps a rollout unfinished |
-| 29 | `engine/tests/test_every_face.py` | Modify | [T3] [T5] [T6] [T7] the reminder settings, the reruns read, the health parts and the schedule's policy are held to every face |
-| 30 | `tests/test_runlog.py` | Modify | [T3] [T5] `waits` by step and `reruns` by cause class, from rows with fixed times |
-| 31 | `tests/test_flow.py` | Modify | [T2] [T3] `wait_of` for each kind, and the `tell-waiting` flow on `run.late` and `run.waiting` |
+|---|---|---|--- |
+| 1 | `engine/engine/models.py` | Modify | [P1] `AnswerInput` (with `run_id`; `who` required), `Answered`, `WaitFacts`, `Carried` (one object each); `FlowInput` gains `carried` and `handed_by`; `Trigger` gains `adopt` (a start that takes over a waiting run) and `moved` (the same run in a new execution); `resume` keeps its meaning |
+| 2 | `engine/engine/workflows/flow.py` | Modify | [P1] the wait stays inside the run's workflow: the `answer` Update with its validator, the wait loop, both continue-as-new safe points with `moving` and the carried locals, `ending` set before every drain of handlers, `placed` reset after a person's wait, a coalesced flow's hand-off of a waiting run to its own workflow; [P2] `FactoryWait` and the current details at every wait (`_wait_for_person` and `_until`), the wait in the existing `status` Query; [P3] the reminder timer and its failure path |
+| 3 | `engine/engine/activities/flows.py` | Modify | [P1] `flow_answer` (the one place an answer is checked and written; it returns the recorded answer when the wait already has one), `flow_adopt` (a start takes the run over under the run log's lock), `flow_wait` returns `WaitFacts` and only reads a wait that is already open; [P3] `flow_remind` (emits `run.late` for every run, writes the reminder to the run log, returns the next gap) |
+| 4 | `engine/engine/ops.py` | Modify | [P1] `answer_flow` is one Update-with-Start call and returns the `Answered` the workflow gave; `adopt_waits` in `reconcile` starts a workflow for each run the run log shows waiting with none open; [P2] `ensure_namespace` registers the new attribute, and `reconcile` reports a `FactoryWait` with no wait in the run log; [P4] `move_upkeep` also tells open flow runs on an older build |
+| 5 | `engine/engine/attributes.py` | Modify | [P2] `WAIT` (Keyword `FactoryWait`: what the run waits for, set only while it waits), in `KEYS` |
+| 6 | `plugins/factory/sfactory/runlog.py` | Modify | [P3] `waits` (the one reader of the `waited` rows) also counts a person's wait at a human step, by step |
+| 7 | `plugins/factory/sfactory/board.py` | Modify | [P2] `mark()` reads `flow.wait_of`, not its own test of a human step (task 780 builds this row; P2 only checks it) |
+| 8 | `plugins/factory/sfactory/flow.py` | Modify | [P1] `answer_refusal` stays the one rule of what an answer may be and is asked by `flow_answer`; [P2] `wait_of(run)`, the one function that says whether a run waits and on what, and `WAIT_KINDS`, built from the person kinds, `runlog.HOLDS` and `build` (780 builds `wait_of`; P2 uses it) |
+| 9 | `runtime/factory_runtime/temporal/replay_check.py` | Modify | [P1] a run that waits is now an open execution: the check reports, for each, that it waits and on which build, so a deploy that would strand one says so |
+| 10 | `engine/engine/api.py` | Modify | [P2] the waiting read; [P3] the reminder settings named on the read that shows them and the action that changes them |
+| 11 | `plugins/factory/sfactory/config.py` | Modify | [P3] `[waits] remind` and `[waits] remind_after_seconds` in `WRITABLE_FACTS` (empty: derived) |
+| 12 | `plugins/factory/sdlc/catalog.toml` | Modify | [P3] declares `run.late` and its data (run, subject, step, attempt, reminded, waited) |
+| 13 | `plugins/factory/sdlc/flows/tell-waiting.json` | Create | [P3] "Tell a person a run waits": the flow the factory ships to every project, on `run.waiting` and `run.late`, one script step that tells the person |
+| 14 | `plugins/factory/sdlc/blocks/notify.toml` | Create | [P3] a script block that runs `factory notify TITLE MESSAGE` (`hostos.notify`, a desktop notification on the engine's machine) with the event's run and question |
+| 15 | `docs/factory-toml.md` | Modify | [P3] the `[waits]` section |
+| 16 | `docs/designs/engine.md` | Modify | [P1] section 3 (one workflow per run, open across waits), section 6 (pinned, upgraded by continue-as-new) |
+| 17 | `docs/designs/safe-deploys.md` | Modify | [P4] section 3: patch markers are the fallback for an open run on an old build only; the lifecycle gains "a run moves by continue-as-new" |
+| 18 | `engine/tests/test_flow_wait.py` | Create | [P1] [P2] [P3] the wait, answer, hand-off, reminder and `FactoryWait` behaviours on a time-skipping server with the real flow activities |
+| 19 | `engine/tests/histories/flow-wait-answer.json` | Create | [P1] a recorded history of a run that waits, is answered and continues as new, replayed on every build |
+| 20 | `engine/tests/test_flow_engine.py` | Modify | [P1] the existing "waits for a person and goes on after the answer" scenario runs the new path, the answer-restarts-a-workflow cases go; [P1] [P4] a two-build fixture and the move by continue-as-new |
+| 21 | `engine/tests/test_upkeep.py` | Modify | [P1] [P2] `reconcile` adopts a waiting run with no workflow and reports a `FactoryWait` with no wait |
+| 22 | `engine/tests/test_every_face.py` | Modify | [P3] the reminder settings are held to every face |
+| 23 | `tests/test_runlog.py` | Modify | [P3] `waits` by step, from rows with fixed times |
+| 24 | `tests/test_flow.py` | Modify | [P2] [P3] `wait_of` for each kind, and the `tell-waiting` flow on `run.late` and `run.waiting` |
 
-Rows the review removed: `runtime/factory_runtime/process/once.py` and `runtime/tests/test_once.py` (the rerun counter
-on Temporal's meter is dropped: the run log already holds each rerun, so the measure is read from there, D5; and
-`test_once.py` does not exist), and `engine/engine/settings.py` (`metrics_port` is dropped: the endpoint is read only by
-the engine, so the OS picks its port, D8).
+## Scope
+
+```toml
+blocked_by = ["780"]
+```
+
+780 builds `flow.wait_of`, the one place that says whether a run waits and on what; this task's workflow and every face
+read it (section "Where the system reads").
 
 ## Technical Design
 
@@ -76,6 +77,40 @@ the engine, so the OS picks its port, D8).
 The engine already holds a run open across every kind of wait except a person's. D1 removes that one exception, which is
 the root of the 26 Dec failures: one workflow per run, from its start to its end.
 
+### The ledger: Temporal's primitive, and what the engine adds
+
+The test for every row: is there a Temporal primitive that does it? Then use it as the page says. Only where none fits,
+or a rule of ours requires more, the engine adds a part, and the row says which rule.
+
+| Need | Temporal primitive used as it is | What the engine adds, and why |
+|---|---|---|
+| Wait for a person or an agent's question | `wait_condition` with a timeout inside the workflow ([approval pattern](https://docs.temporal.io/design-patterns/approval)) | nothing: the workflow already waits this way for the spend switch, a place and an event |
+| Take the answer | Update with a validator, Update-with-Start, update id ([message passing](https://docs.temporal.io/develop/python/workflows/message-passing)) | the activity `flow_answer` writes the run log (rule 9: faces read what flows keep current) and asks `answer_refusal`, the project's one rule of what an answer may be |
+| New code reaches an open run | pinned versioning, continue-as-new, a Signal to wake a sleeper ([upgrade on continue-as-new](https://docs.temporal.io/production-deployment/worker-deployments/worker-versioning/upgrade-on-continue-as-new)) | nothing new: the `build_current` signal and `move_upkeep` already exist for this |
+| Remind | a timer in the wait loop, an activity that notifies, wait again (the approval page's escalation) | the gap is derived from the run log's past waits (rule 10: no guessed number); who is told is a flow on the event `run.late` (rule 9) |
+| Find a waiting run in Temporal's tools | a custom search attribute and current details ([search attributes](https://docs.temporal.io/search-attribute), [web UI](https://docs.temporal.io/web-ui)) | one attribute, `FactoryWait`, set from the same facts the faces read |
+| A flow's next pass while its run waits | a child workflow with `ParentClosePolicy.ABANDON` ([child workflows](https://docs.temporal.io/develop/python/child-workflows)) | nothing |
+| Runs that wait when this ships | Update-with-Start with `USE_EXISTING` | a trigger `adopt` and `ops.adopt_waits`: the migration only, removed with L5 |
+| Step retries, liveness, schedules | heartbeats, cancellation, schedules (kept as they are) | the once-per-cause rule stays: Temporal's retry policy counts attempts, not causes (D5) |
+
+### Where the system reads: central places that serve every face
+
+One owner per fact, and one reader per owner. The workflow is where the wait lives (it is in `wait_condition`); the
+run log row is the projection that flow keeps current, written only by the activities `flow_wait` (opens it) and
+`flow_answer` (closes it); the `sfactory` side is standard library and reads files, so it cannot ask Temporal, and
+rule 9 says faces read projections anyway. What this task adds is that nobody else decides:
+
+| Question | The one place | Who reads it |
+|---|---|---|
+| Does this run wait, on what, since when, with what question | `flow.wait_of(project, run)` (task 780) | `task show`, `board.mark`, the inbox, the Desk and the API through `engine/api.py`; the workflow's `FactoryWait`, current details and `status` Query are made from the same `WaitFacts` the activity `flow_wait` computes with it |
+| Is the run's workflow executing | the engine's existing read of the workflow's status | the API's run read; a waiting run is Running now, so "running" and "waiting" are two facts that do not contradict |
+| Do the two agree | `reconcile`, the one code that queries Temporal's visibility for `FactoryWait` (`ExecutionStatus = 'Running'`) | the report it already prints |
+| Take an answer | `ops.answer_flow`, behind the `answer` action in `engine/api.py` | every face; none starts a workflow or writes an answer itself |
+| How long to wait before a reminder | `runlog.waits`, the one reader of past waits | `flow_wait` and `flow_remind`; the settings view reads the same result |
+
+A conformance test (test 14) holds this: with `wait_of` replaced by a stand-in that returns a marker, each of the
+board, `task show`, the inbox and the API shows the marker; none works it out by its own test of a human step.
+
 ### D1. Waiting for a person or an agent's question, and reaching new code
 
 Options:
@@ -92,9 +127,9 @@ answer, like the spend switch's today. The workflow continues as new onto the cu
 top of the step loop (the flag `workflow.info().is_target_worker_deployment_version_changed()` is refreshed after
 every workflow task, so a run that works sees it) and inside a wait, where a sleeping workflow runs no task, so the
 deploy's `move_upkeep` sends the `build_current` signal the workflow already has (`flow.py` `a_new_build_is_current`),
-as Temporal's page says to. Both safe points and the `moving` flag ship in T1, the same build that first keeps a run
+as Temporal's page says to. Both safe points and the `moving` flag ship in P1, the same build that first keeps a run
 open: a pinned execution never runs a later build's code, so the code that moves a run must already be in the build
-the run waits on (T4 only adds the sender for flow runs). Before it continues, the workflow sets `ending`, waits for
+the run waits on (P4 only adds the sender for flow runs). Before it continues, the workflow sets `ending`, waits for
 `workflow.all_handlers_finished` and never continues from a handler
 ([message passing](https://docs.temporal.io/develop/python/workflows/message-passing)).
 
@@ -213,10 +248,10 @@ execution only ever runs the code of the build it started on. The Desk does not 
 ([APS best practice](https://docs.temporal.io/best-practices/managing-aps-limits)): it reads the run log.
 
 `reconcile` keeps the two honest (rule 4), in both directions. A run the run log shows waiting for a person with no
-Running workflow is adopted (T1, `ops.adopt_waits`): `reconcile` starts its workflow with trigger `adopt` and
+Running workflow is adopted (P1, `ops.adopt_waits`): `reconcile` starts its workflow with trigger `adopt` and
 `USE_EXISTING`, so a second pass starts nothing, `flow_adopt` guards it, and the run then waits open and reminds; the
 report says how many it adopted, never a health part that holds a rollout. A Running workflow with `FactoryWait` set whose
-run the run log does not show waiting is a line of the reconcile report naming the run (T2). The query filters on
+run the run log does not show waiting is a line of the reconcile report naming the run (P2). The query filters on
 `ExecutionStatus = 'Running'`: `stop_run` terminates a workflow, no cleanup runs, and a terminated wait keeps its
 attribute on the closed execution, which is history, not a wait.
 
@@ -252,13 +287,14 @@ How long (rule 10, tried in order): a status or event? There is none that says "
 the run log has every past wait. `runlog.waits`, today's one reader of the `waited` rows, is extended to a person's wait at
 a human step and grouped by step (kept for `retention_days`). The facts, in order: the step's own past answer times; with
 none, the flow's other steps'; with none, the project's. The first reminder is at the longest past answer time of that set.
-Each next reminder comes when the run has waited as long again as it has so far (the gap equals the time already waited):
-a chosen form, with its reason: a person who has not answered in the time every past answer took is late, and asking again
-only each time the wait has doubled keeps the count of reminders to the log of the wait and the history bounded. With no
+Each next reminder comes after the same gap again: Temporal's escalation example waits with a timeout and loops, and a person
+who has not answered in the time every past answer took is late each time that time passes again. No second form is
+chosen (no doubling, no growth): the gap is derived, and the history stays bounded because the workflow continues as new
+when Temporal suggests it. With no
 answered wait anywhere in the project, `flow_wait` returns no gap, the workflow waits with no timer, and every face says
 "no history to judge lateness by yet"; `run.waiting` still tells the `tell-waiting` flow when a wait on a task opens, and the
 project's first answer creates the history. A person overrides the first gap with `[waits] remind_after_seconds` (empty
-means derived; the next ones still double) or turns reminders off with `[waits] remind = false`, a person's explicit
+means derived; the next ones use the same gap) or turns reminders off with `[waits] remind = false`, a person's explicit
 choice shown on every face as "reminders off". Both are `WRITABLE_FACTS` of the `settings` kind, so they change through
 `settings.change` and show on every face (rule 12). The gap reaches the workflow as an activity's result (`flow_wait` at the
 wait, `flow_remind` after each reminder), never a live read of settings (practice `workflows.config-at-start`).
@@ -271,17 +307,14 @@ wait, `flow_remind` after each reminder), never a live read of settings (practic
 | B. A retry policy on every activity | [detecting activity failures](https://docs.temporal.io/encyclopedia/detecting-activity-failures): "The default Retry Policy has no attempt limit"; `next_retry_delay` ([timeouts](https://docs.temporal.io/develop/python/activities/timeouts)) | wrong for steps: a retry is a paid agent session resumed with feedback; Temporal's policy counts attempts and has no notion of "the same cause twice", which is the engine's rule (`once_per_cause`) and a person's cost rule |
 | C. Policy for housekeeping reads | the same pages | no case needs it: reads (`flow_next`, `flow_check`) already fail the run visibly, and a number of attempts would be a chosen value with no signal (rule 10) |
 
-**Choice: A, with Temporal's classes, and the measure read from the run log.** What is taken: the classification (a
-permanent failure is a non-retryable `ApplicationError`, kept unwrapped, which `once.final` already honours). The record of
-retries is measured from where it already is: the run log keeps each rerun's cause line and which retry it was, so
-`runlog.reruns(project, since)` counts reruns by step and by the cause's class (the part of the cause line before ": ",
-as `once.cause_of` writes it: `ApplicationError.type` when set, never the masked first line), and `engine/api.py` names
-that read on the flows' measures, so the Desk, the API and the CLI show it (rule 12). No counter on Temporal's meter: it
-would be a second record of the same fact with no check between them, and it would put a name of this system into the
-generic `runtime/`. Why the engine's own rule stays: Temporal has nothing that retries once per distinct cause, and the
-rule is the project's (engineering rules §6/§7). `next_retry_delay` is not used: the pause before a rerun after a world
-failure (`world_pause`, `flow.py` `nxt.after_world`) is a workflow sleep already, derived from `Retry-After` where one
-exists (`activities/flows.py:129`).
+**Choice: A, with Temporal's classes; the measure is left for later (L1).** What is taken: the classification (a
+permanent failure is a non-retryable `ApplicationError`, kept unwrapped, which `once.final` already honours). Why the
+engine's own rule stays: Temporal has nothing that retries once per distinct cause, and the rule is the project's
+(engineering rules §6/§7). `next_retry_delay` is not used: the pause before a rerun after a world failure
+(`world_pause`, `flow.py` `nxt.after_world`) is a workflow sleep already, derived from `Retry-After` where one exists
+(`activities/flows.py:129`). Showing the reruns as a measure on every face (the run log already keeps each rerun's cause
+and which retry it was; a count by step and cause class read from there, with no counter on Temporal's meter) is not
+critical to any failure of 26 Dec: nothing is lost without it, so it is L1.
 
 ### D6. Activities for agent sessions
 
@@ -298,9 +331,7 @@ exists (`activities/flows.py:129`).
 [Schedules](https://docs.temporal.io/schedule): overlap defaults to Skip, the catch-up window to a year, calendar specs are
 UTC unless a zone is named, and a paused schedule does not affect runs it started. The engine already uses all four
 (`engine/engine/schedules.py`: SKIP, the engine's `time_zone`, the server's catch-up window, pause with a note). Choice:
-no change of behaviour. One gap, rule 12: the policy is not shown. T7 reads overlap, catch-up window and time zone back and shows
-them on every face as facts that do not change from a face, with why (one run of a flow at a time; a laptop that slept runs the missed
-ticks as one run).
+no change of behaviour, and showing the policy on every face (rule 12) is L3: no failure rests on it.
 
 ### D8. Monitoring
 
@@ -310,7 +341,7 @@ ticks as one run).
 | B. Prometheus and Grafana beside the engine | [self-hosted monitoring](https://docs.temporal.io/self-hosted-guide/monitoring); [dashboards](https://github.com/temporalio/dashboards), "not to be used in production" as they are | a service to run, a screen apart from the Desk, and a threshold in a file nobody sees |
 | C. The SDK's metrics endpoint, read by the engine and judged into its own health | [observability](https://docs.temporal.io/develop/python/platform/observability): `Runtime(telemetry=TelemetryConfig(metrics=PrometheusConfig(...)))`, "configured globally", created first; [starter alerts](https://docs.temporal.io/best-practices/worker-alerting) | chosen |
 
-**Choice: C.** The worker creates the `Runtime` with a Prometheus endpoint before any other Temporal code (`global_tags`
+**Choice: C, decided here and built later (L2):** it is a monitoring addition that no failure of 26 Dec rests on, and the engine's own three vitals keep working meanwhile. Before L2 writes `metrics.py`, it checks whether Temporal's published alert rules can be used as they are rather than re-judged in engine code. The worker creates the `Runtime` with a Prometheus endpoint before any other Temporal code (`global_tags`
 only the deployment name: a build id as a tag grows a series per deploy). Its address is on 127.0.0.1 with a port the OS
 picks free when the worker starts, and the worker records it for its build at `metrics_address(build)`
 (`plugins/factory/sfactory/engine.py`, beside `worker_log(build)`), where the Desk's health, in another process, reads it:
@@ -328,58 +359,65 @@ and this needs none). They become `Vitals.parts` (`pollers`, `history`, `queue`)
 `GET /api/v1/health` and the CLI already show and the deploy's soak already reads (`engine/engine/health.py`), so a rollout
 of the engine stays unfinished while one is down. A deploy makes pollers and non-determinism blip: the judgment waits for
 the soak, which is the "for" duration the page says to set longer than a rollout. The Task Failures view needs a dynamic
-config on a self-hosted server ([web UI](https://docs.temporal.io/web-ui)); T6 reads the config key from that page and
+config on a self-hosted server ([web UI](https://docs.temporal.io/web-ui)); L2 reads the config key from that page and
 the server's compose file, enables it and names the view in the health's finding. The measures the Desk's flows pages show
 (waits, reminders, reruns) are read from the run log (D4, D5); the endpoint is for the engine's health only.
 
-### D9. What builds on it: 757 and 780
+### D9. What builds on it: 757, 780 and 695
 
-- **780, "A run waiting for a person shows as waiting"** needs no wait of its own: it builds `flow.wait_of(run)` in
-  `plugins/factory/sfactory/flow.py`, beside today's `flow.waiting`, where the flow's plan is known, as the one function
-  that says whether a run waits and on what (a human step, an agent's question, a hold of `runlog.HOLDS`, the build), read by
-  `task show`, the board's `mark()`, the inbox and the Desk (today `flow.waiting` includes an agent's question and
-  `board.mark` does not: `plugins/factory/sfactory/flow.py:3521`, `plugins/factory/sfactory/board.py:316`).
-  `runlog.waiting` keeps its contract (an event hold's `Wait`, read by its callers), and `runlog` stays below `flow`. 780
-  can land first, and T2 is blocked by it: T2 sets `FactoryWait` and the current details from the same function's result,
-  which the `flow_wait` activity returns to the workflow, so Temporal's view and the faces never disagree by construction.
-- **757, "A task's run can always be redirected, and a step can recommend where"** is the same wait with four fixed answers. Each of its
-  decisions ("Do it", "Something else", "Go on here", "Stop") is an outcome of the `answer` Update (D2), so: the first decision wins by the Update's
-  validator and lock (its criterion "a second answer is refused with already answered"), a dispatch run decides through the same Update from a script step, and a
-  recommendation is a typed exit word the workflow turns into the decision's outcomes, as `exits` and `hands_over` do (`engine/engine/handover.py`). Redirecting a run
-  that is open but not waiting ("replaces run X at step Y") is `stop_run` plus a new start, one flow run; it needs no new Temporal mechanism and
-  becomes simpler because the run has one workflow to cancel, not one per turn. 757 is blocked by T1; its design can be written before.
+- **780, "A run waiting for a person shows as waiting"** builds `flow.wait_of(run)` in `plugins/factory/sfactory/flow.py`,
+  the one function that says whether a run waits and on what (a human step, an agent's question, a hold of
+  `runlog.HOLDS`, the build), read by `task show`, the board's `mark()`, the inbox and the Desk (today `flow.waiting`
+  includes an agent's question and `board.mark` does not). This task is blocked by 780 and uses its function as the
+  central reader (section "Where the system reads"): `flow_wait` returns its result to the workflow as `WaitFacts`, so
+  Temporal's view and the faces never disagree by construction.
+- **757, "A task's run can always be redirected, and a step can recommend where"** is the same wait with four fixed answers.
+  Each decision is an outcome of the `answer` Update (D2): the first wins by the validator and lock, a dispatch run decides
+  through the same Update from a script step, and a recommendation is a typed exit word the workflow turns into the
+  decision's outcomes, as `exits` and `hands_over` do (`engine/engine/handover.py`). Redirecting a run that is open but
+  not waiting is `stop_run` plus a new start, one flow run, and becomes simpler because the run has one workflow to
+  cancel. 757 is blocked by this task.
+- **695, "runs in flight follow a changed flow or setting"** and 757's redirect are one mechanism, "move to step Y". The
+  open workflow makes it an Update on the run's workflow whose validator runs the move plan and refuses with the reason
+  before history (Temporal's own use of validators); the flow definition stays data read in activities, so a flow change
+  never touches what Temporal replays. Which record the faces read for a step's flow revision is the run log's pin, as
+  today; cancelling a step in progress is Temporal's activity cancellation, delivered on a heartbeat (D6). Both are
+  blocked by this task; neither is built here.
 
 ### D10. Migration and order
 
-- **Runs in flight.** No run needs moving by hand. A run that works when T1 ships is on a pinned old build: it ends or waits
-  in the old way, because the old code does. A run that waits has no open workflow; the first `reconcile` on T1's build
+- **Runs in flight.** No run needs moving by hand. A run that works when P1 ships is on a pinned old build: it ends or waits
+  in the old way, because the old code does. A run that waits has no open workflow; the first `reconcile` on P1's build
   adopts it (`ops.adopt_waits`, D3): a new-code workflow with trigger `adopt` under the run's workflow id, which then waits
-  open, reminds (T3) and takes its answer as an Update. An answer that comes first reaches it through Update-with-Start, the
+  open, reminds (P3) and takes its answer as an Update. An answer that comes first reaches it through Update-with-Start, the
   same `adopt` start (D2). So the old and the new code share no answer path: the old one is simply never called again, and
-  no `if` in the new code asks which a run is. A run that waits on T1's build moves to a later build by continue-as-new at
-  its next step boundary, and while it waits once T4's `move_upkeep` sends it `build_current`: T1's build already has the
+  no `if` in the new code asks which a run is. A run that waits on P1's build moves to a later build by continue-as-new at
+  its next step boundary, and while it waits once P4's `move_upkeep` sends it `build_current`: P1's build already has the
   code that moves it.
 - **Replay.** `runtime/factory_runtime/temporal/replay_check.py` runs before every deploy over every open run (it already streams each history through the new
-  definition, and lists signals and updates the history received that no handler takes). T1 adds `engine/tests/histories/flow-wait-answer.json`: a recorded run through
+  definition, and lists signals and updates the history received that no handler takes). P1 adds `engine/tests/histories/flow-wait-answer.json`: a recorded run through
   start, wait, answer, step, continue-as-new, replayed on the new definition; each later change to `flow.py` keeps it passing or versions itself with a patch, per `docs/designs/safe-deploys.md` §3 and
   `runtime/factory_runtime/temporal/patches.py` (which answers "may this patch go" from the open runs). The existing `flow-417.json` keeps replaying on its own build.
-- **Order** (blocked-by links): T1 first; T2 after T1 and 780; T3 and T4 each after T1; T5, T6, T7 independent of T1 and
-  of each other; T8 (757's rebuild on the Update) after T1 and 757's own design; T9 after T1 and T4 and after no run on a
-  pre-T1 build is open (`patches.py` says when).
+- **Order.** One task builds P1, P2, P3, P4 in that order after 780 lands: P1 first because the code that moves a run
+  must be in the build the run waits on; P2 and P3 read what P1 keeps; P4 sends the move to flow runs.
 
-### The follow-up tasks
+### Built here, and left for later
 
-| Key | Task | Delivers | Blocked by |
+Each follow-up was checked against the failures of 26 Dec and against what breaks if it waits.
+
+| Part | What | Verdict | Why |
 |---|---|---|---|
-| T1 | A run's workflow stays open at a wait and takes the answer as an Update | D1 (open wait, both continue-as-new safe points, carried locals, a coalesced flow's hand-off), D2, `adopt_waits`, the replay history, engine.md §3 and §6 | none |
-| T2 | A waiting run is found and read in Temporal's own tools | `FactoryWait` at every wait, current details, the wait in the `status` Query, the reconcile report of a `FactoryWait` with no wait (780's `flow.wait_of` stays the owner) | T1, 780 |
-| T3 | A wait reminds, on a durable timer, from the run log's history, and a person is told | D4, `[waits]` settings, `run.late`, the `tell-waiting` flow and the `notify` block | T1 |
-| T4 | Open flow runs follow a deploy by continue-as-new | `move_upkeep` sends `build_current` to flow runs, the move tests, safe-deploys.md §3 | T1 |
-| T5 | Reruns are measured by cause on every face | D5: `runlog.reruns` and its read | none |
-| T6 | The engine's Temporal health: SDK metrics, starter alerts, Task Failures view | D8, engine.md §7 | none |
-| T7 | A schedule's policy is shown on every face | D7 | none |
-| T8 | 757 is built on the answer Update | D9 | T1 and 757's design |
-| T9 | The answer-starts-a-workflow path leaves | removes `trigger="answer"` and its fields and the old tests | T1, T4 |
+| P1 | an open wait and the answer as an Update (D1, D2), `adopt_waits`, the replay history | built here | the root cause: the workflow ended at the wait, the answer was not atomic |
+| P2 | a wait found in Temporal's tools (`FactoryWait`, current details) and read through `wait_of` | built here | "Completed" while the run waited, and a face saying "running" |
+| P3 | reminders and the `tell-waiting` flow (D4) | built here | nobody was told at 15:45 |
+| P4 | open flow runs follow a deploy by continue-as-new | built here | without it an open wait would stay on its first build for days |
+| L1 | reruns measured by cause on every face (D5) | later | nothing is lost without it; the run log has each rerun |
+| L2 | the engine's Temporal health: SDK metrics, starter alerts, Task Failures view (D8) | later | a monitoring addition; the three vitals work meanwhile; check Temporal's own rules first |
+| L3 | a schedule's policy shown on every face (D7) | later | no behaviour changes |
+| L4 | 757 built on the answer Update (D9) | later, its own task | a separate feature, blocked by this task |
+| L5 | the `trigger="answer"` path, its fields, `adopt` and `adopt_waits` leave | later, after this task | `patches.py` says when no run on an older build is open; removing them earlier would fail the replay check |
+
+Creating L1 to L5 as tasks needs a person's yes (see Open Questions).
 
 ### What does not change
 
@@ -397,15 +435,16 @@ the liveness interceptor and the awake hold; the feeds' continue-as-new and `mov
 | Where a person's wait lives | inside the run's workflow | the engine already waits there for every other cause; Temporal's approval pattern |
 | How an answer enters | Update with a validator, via Update-with-Start | synchronous result, rejection before history, atomic start-or-join |
 | Where answer rules are checked | the validator refuses on state at once; `flow_answer` checks the rule and writes, idempotent on the wait | validators cannot be async or do I/O; one owner of the rule (`answer_refusal`) |
-| How new code reaches an open run | pinned, continue-as-new (trigger `moved`) at step boundaries and on the `build_current` signal at waits, both in T1's build | Temporal's versioning table; patching stays the fallback |
+| How new code reaches an open run | pinned, continue-as-new (trigger `moved`) at step boundaries and on the `build_current` signal at waits, both in P1's build | Temporal's versioning table; patching stays the fallback |
 | A coalesced flow's waiting run | handed to its own workflow as an abandoned child | the flow's `/one` id stays free for its next pass |
 | Runs waiting at ship time | adopted by `reconcile` | they wait open and remind from the first day |
-| Reminder interval | the longest past answer time of the step, else the flow, else the project; then each time the wait doubles; none without history | rule 10: facts, and a written reason for the one chosen form |
+| Reminder interval | the longest past answer time of the step, else the flow, else the project; then the same gap again; none without history | rule 10: facts only, no chosen form |
 | Who is told | the `tell-waiting` flow the factory ships, on `run.waiting` and `run.late` | rule 9: a flow, not engine code; the factory's existing notification |
 | Retries | engine's once-per-cause, with Temporal's error classes; measured from the run log | Temporal cannot count distinct causes; one record of each rerun |
 | Start-to-close | none, the heartbeat bound is the liveness | rule 10; heartbeat timeout detects what the page's recommendation guards |
 | Activity pause | not now | no person's hold of a running step exists |
-| Monitoring | the SDK endpoint and the queue's stats judged into the engine's health | one place in every face, no second service, no port setting |
+| Monitoring | decided (the SDK endpoint, health parts), built later | no failure rests on it; L2 first checks Temporal's own alert rules |
+| Reading | every face reads `flow.wait_of`; the workflow's activities are the only writers; `reconcile` compares with Temporal | central places serve all faces; a conformance test holds it |
 
 ## Code Examples
 
@@ -544,7 +583,7 @@ class WaitFacts(BaseModel):
         answered: the loop goes on and flow_next reads where the run is. Goes on as new when `moving` (D1)."""
         self.wait, self.answered = facts, None
         reminded, gap = facts.reminded, facts.remind_after
-        self._show_wait(facts)  # T2: FactoryWait and the current details, copied from the run log's facts
+        self._show_wait(facts)  # P2: FactoryWait and the current details, copied from the run log's facts
         while self.answered is None:
             try:
                 await workflow.wait_condition(lambda: self.answered is not None or self.moving,
@@ -668,14 +707,14 @@ KEYS = (PROJECT, PROCESS, RUN, TRIGGER, READ, WAIT)
 - principles.a-flow: Who is told of a waiting or late run is the `tell-waiting` flow the factory ships to every project on `run.waiting` and `run.late`, not engine code; a department may write its own; the answer is a state change through the one service and a flow's workflow.
 - principles.generic: Names no project or domain; holds for every flow, repo and tracker; `run.late` is emitted for every run and the listener ships to every project; nothing of this system's name goes into `runtime/`; the 754 case is the evidence only.
 - principles.root-cause: The root cause is a wait modelled as the end of a workflow, and a wait nobody hears of; the class (any wait, any answer, any project) is fixed by one workflow per run, one Update, reminders from history and a shipped listener, not a retry or a patch for 754.
-- principles.simple: Each part is needed by a stated case (D1 to D10); no second reminder-gap activity, no new Query, no Temporal-side counters; activity pause, async completion and Temporal retry policies are not adopted, with the reason.
+- principles.simple: Each part is needed by a stated case (D1 to D10); no second reminder-gap activity, no new Query, no Temporal-side counters, no chosen reminder form; every row of the ledger names the Temporal primitive it uses and why anything is added; activity pause, async completion and Temporal retry policies are not adopted, with the reason.
 - principles.prior-art: Temporal's approval pattern, message passing, versioning, upgrade on continue-as-new, child workflows and parent close policy, schedules, error-handling, worker alerting pages and samples `message_passing/update_with_start/lazy_initialization` and `updatable_timer`, read on 27 Dec, cited per decision; what is taken and left is in each table.
 - principles.scales: One workflow shape for any number of runs and flows; the wait kinds have one owner (`flow.WAIT_KINDS`, from `runlog.HOLDS`) and `Vitals.parts` are data; a new hold kind needs no other change.
 - principles.a-setting: `[waits] remind` and `[waits] remind_after_seconds` (empty: derived) are settings of the `settings` kind; the metrics port is the OS's pick, recorded, not a setting; nothing else is tuned.
 - principles.one-owner: D3 is the table: the workflow owns execution; the run log owns whether and on what a run waits (`flow.wait_of`) and the answer record (written only by `flow.answer`); `FactoryWait`, the details and the Query are copies; the measures of waits, reminders and reruns are read from the run log only; `reconcile` keeps Temporal's copy and the run log in step.
 - principles.one-pattern: No page is drawn here; the Desk shows the new parts as the health parts, the reads and the settings it already has.
 - principles.decision-first: REVIEW.md leads with the verdict and the choices; the long tables stay here.
-- principles.no-magic-values: reminders from the run log's history, the doubling form with its written reason, none without history; `who` has no default; no start-to-close (the heartbeat bound is the liveness, written in D6); alerts from states and events, the queue from its own stats; no port setting; tests drive time with a time-skipping server.
+- principles.no-magic-values: reminders from the run log's history, one gap derived from the history, none without history; `who` has no default; no start-to-close (the heartbeat bound is the liveness, written in D6); alerts from states and events, the queue from its own stats; no port setting; tests drive time with a time-skipping server.
 - principles.code-over-agent: No agent step is added; the one new flow step is a script step; every part here (the wait, the answer check, the reminder gap, the alerts) is code.
 
 ## Constraints & Verification
@@ -712,18 +751,15 @@ build their worker as `engine/tests/test_flow_hold.py` does, but with the real `
 | 6 | A lost answer result closes the wait on the next click | `engine/tests/test_flow_wait.py` | integration (time-skipping; `flow_answer` fails once after its write) | the first Update fails as a failure; the next click closes the wait on the recorded answer and is told "already answered by" |
 | 7 | An answer in flight while the run moves or ends | `engine/tests/test_flow_wait.py` | integration (time-skipping; real) | an Update held by an adopting start whose run ends, and one sent as `build_current` comes: each is refused with its words or taken by the new execution; the workflow closes or moves and never hangs; "run is ending" is refused at once |
 | 8 | A coalesced flow's waiting run waits in its own workflow | `engine/tests/test_flow_wait.py` | integration (time-skipping; real) | the `/one` workflow hands the run to `<prefix>/<run>` and takes the next tick; the answer reaches the run by its own id; an answer naming another run is refused |
-| 9 | A late wait reminds, from the history, then goes on when answered | `engine/tests/test_flow_wait.py` | integration (time-skipping; real `flow_wait` and `flow_remind`, events to the fixture's sink) | past answer times of the step 100 s, 300 s and 200 s: the first reminder at 300 s (the longest), the next when the run has waited 600 s, then 1200 s (each when the wait doubles), one `run.late` each, ids by step and attempt; a step with none uses the flow's other steps; no answered wait in the project: no timer, the face says so; `remind_after_seconds` sets the first gap; `remind = false`: no reminder with the clock well past 300 s; the run log counts the reminders, and the count goes on after a move; a reminder that fails keeps the run waiting; the answer after a reminder is taken |
+| 9 | A late wait reminds, from the history, then goes on when answered | `engine/tests/test_flow_wait.py` | integration (time-skipping; real `flow_wait` and `flow_remind`, events to the fixture's sink) | past answer times of the step 100 s, 300 s and 200 s: the first reminder at 300 s (the longest), the next after 300 s again, then again (one gap each time), one `run.late` each, ids by step and attempt; a step with none uses the flow's other steps; no answered wait in the project: no timer, the face says so; `remind_after_seconds` sets the first gap; `remind = false`: no reminder with the clock well past 300 s; the run log counts the reminders, and the count goes on after a move; a reminder that fails keeps the run waiting; the answer after a reminder is taken |
 | 10 | Every kind of wait is found in Temporal's tools | `engine/tests/test_flow_wait.py` | integration (time-skipping; real) | a wait for the spend switch, a place, an event, the build and a person each sets `FactoryWait` and the current details from `flow.wait_of`'s result and shows in the `status` Query; both unset once the run moves on |
 | 11 | A run on an old build moves by continue-as-new | `engine/tests/test_flow_engine.py` | integration (`local_env`, a new two-build fixture: two versioned `make_worker` builds, the second made Current with `worker_fixture.current`) | the `build_current` signal at a wait, and the flag at a step boundary, each continue as new onto the new build with the same workflow id and `FactoryRun`; no step is cut; the run's pin is unchanged; a run whose agent step ran before the move still delivers its report; waits on `Ends.until`, never a sleep |
 | 12 | The recorded history replays | `engine/tests/test_flow_wait.py` | replay | `flow-wait-answer.json` replays on the new definition; `replay_check` reports a waiting run and its build |
 | 13 | `reconcile` adopts and checks | `engine/tests/test_upkeep.py` | integration | a run-log wait with no workflow is adopted, and a second pass starts nothing; a matched pair gives nothing; a Running workflow with `FactoryWait` whose run is not waiting gives a report line naming the run; a terminated one is not listed |
-| 14 | `wait_of` for each kind | `tests/test_flow.py` | unit | one case per kind of `WAIT_KINDS` and a run that is not waiting; an absent question is reported absent; `WAIT_KINDS` holds every key of `runlog.HOLDS` |
+| 14 | `wait_of` for each kind, and every face reads it | `tests/test_flow.py` | unit | with `wait_of` replaced by a stand-in returning a marker, the board, `task show` and the inbox show the marker (none has its own test of a human step); one case per kind of `WAIT_KINDS` and a run that is not waiting; an absent question is reported absent; `WAIT_KINDS` holds every key of `runlog.HOLDS` |
 | 15 | The `tell-waiting` flow tells a person | `tests/test_flow.py` | unit | the shipped flow loads, triggers on `run.late` and `run.waiting`, and its `notify` step runs `factory notify` with the run and its question (a stand-in runner) |
-| 16 | Past waits and reruns from the run log | `tests/test_runlog.py` | unit | `waits` by step: rows of 100 s, 300 s and 200 s give longest 300 (worked: the largest of the three), a person's wait at a human step counts, a row older than `retention_days` is left out (rows with fixed times, not the clock); `reruns`: two causes give one each by class, a cause with `ApplicationError.type` is counted by its type |
-| 17 | The starter alerts from fixed scrape text and queue stats | `engine/tests/test_metrics.py` | unit | each of the five: pollers 0 for a type, a non-determinism count, a message-too-large count, a RESOURCE_EXHAUSTED count, a backlog older than the latest poll; healthy text and stats give none; a missing endpoint or address is "unknown", not healthy |
-| 18 | The worker's endpoint is real | `engine/tests/test_metrics.py` | integration | the worker's `Runtime` started on an OS-picked port, its address recorded; `metrics.py` reads and parses the real scrape |
-| 19 | A down part holds a rollout | `engine/tests/test_rollout.py` | integration | a down `pollers`, `history` or `queue` part keeps the rollout unfinished |
-| 20 | Every face | `engine/tests/test_every_face.py` | contract | the Desk, API and CLI show and change `[waits]`; show the reruns read, the new health parts, and the schedule's overlap, catch-up window and time zone marked not changeable from a face with why |
+| 16 | Past waits from the run log | `tests/test_runlog.py` | unit | `waits` by step: rows of 100 s, 300 s and 200 s give longest 300 (worked: the largest of the three), a person's wait at a human step counts, a row older than `retention_days` is left out (rows with fixed times, not the clock); `reruns`: two causes give one each by class, a cause with `ApplicationError.type` is counted by its type |
+| 17 | Every face | `engine/tests/test_every_face.py` | contract | the Desk, API and CLI show and change `[waits]` |
 
 Fixtures to reuse: `engine/tests/repo_fixture.py` (the run log), `engine/tests/test_flow_hold.py` (a time-skipping worker
 to copy), `EngineCase` and `make_worker` in `engine/tests/test_flow_engine.py`, `engine/tests/worker_fixture.py` (`Ends`
@@ -732,22 +768,19 @@ existing one runs two worker builds.
 
 ## Implementation Checklist
 
-1. Create the follow-up tasks T1 to T9 of the table "The follow-up tasks", each with the files its letter names in the Files table and the blocked-by links, and sized from the rows (T1 L; T2, T3, T4 M; T5, T6, T7 S; T8 M; T9 S).
-2. Modify `engine/engine/models.py` (T1): `Carried`, `AnswerInput`, `Answered`, `WaitFacts`, `FlowInput.carried` and `handed_by`, and the triggers `adopt` and `moved`.
-3. Modify `engine/engine/activities/flows.py` (T1): `flow_answer` (idempotent on the wait), `flow_adopt`, and `flow_wait` returning `WaitFacts`.
-4. Modify `engine/engine/workflows/flow.py` (T1): `_refusal`, the Update and its validator, `_wait_for_person`, `_go_on_as_new` at both safe points, the carried locals, `placed` reset, the coalesced hand-off, and `ending` in `run()`'s `finally`.
-5. Modify `plugins/factory/sfactory/flow.py` (T1): `answer_refusal` called by `flow_answer`.
-6. Modify `engine/engine/ops.py` (T1): `answer_flow` through Update-with-Start, and `adopt_waits` in `reconcile`.
-7. Modify `runtime/factory_runtime/temporal/replay_check.py` (T1) to report waiting runs and their build.
-8. Create `engine/tests/test_flow_wait.py` and `engine/tests/histories/flow-wait-answer.json`; modify `engine/tests/test_flow_engine.py` (the two-build fixture) and `engine/tests/test_upkeep.py` (T1).
-9. Modify `plugins/factory/sfactory/flow.py` (`WAIT_KINDS`, using 780's `wait_of`), `engine/engine/attributes.py`, `engine/engine/workflows/flow.py`, `plugins/factory/sfactory/board.py`, `engine/engine/api.py` and `engine/engine/ops.py` (T2): `FactoryWait` at every wait, the current details, the `status` Query, the reconcile report; and their cases in `engine/tests/test_flow_wait.py`, `engine/tests/test_upkeep.py` and `tests/test_flow.py`.
-10. Modify `plugins/factory/sfactory/runlog.py` (`waits`), `engine/engine/activities/flows.py` (`flow_remind`), `engine/engine/workflows/flow.py`, `plugins/factory/sfactory/config.py`, `plugins/factory/sdlc/catalog.toml`, `docs/factory-toml.md` and `engine/engine/api.py`; create `plugins/factory/sdlc/flows/tell-waiting.json` and `plugins/factory/sdlc/blocks/notify.toml` (T3); with their cases in `engine/tests/test_flow_wait.py`, `tests/test_runlog.py`, `tests/test_flow.py` and `engine/tests/test_every_face.py`.
-11. Modify `engine/engine/ops.py` (`move_upkeep`), `docs/designs/safe-deploys.md` and `engine/tests/test_flow_engine.py` (T4): flow runs take `build_current`, and test 11.
-12. Modify `plugins/factory/sfactory/runlog.py` (`reruns`), `engine/engine/api.py`, `tests/test_runlog.py` and `engine/tests/test_every_face.py` (T5): the reruns read on every face.
-13. Create `engine/engine/metrics.py` and `engine/tests/test_metrics.py`; modify `engine/engine/worker.py`, `plugins/factory/sfactory/engine.py`, `engine/engine/health.py`, `engine/engine/api.py`, `engine/tests/test_rollout.py` and `engine/tests/test_every_face.py` (T6).
-14. Modify `engine/engine/schedules.py`, `engine/engine/api.py` and `engine/tests/test_every_face.py` (T7): the schedule's policy shown.
-15. Modify `docs/designs/engine.md` (T1, T6): sections 3, 6 and 7.
-16. Run the tests named in Testing Approach and fix what they report.
+1. Modify `engine/engine/models.py` (P1): `Carried`, `AnswerInput`, `Answered`, `WaitFacts`, `FlowInput.carried` and `handed_by`, and the triggers `adopt` and `moved`.
+2. Modify `plugins/factory/sfactory/flow.py` (P1, P2): `answer_refusal` called by `flow_answer`; `WAIT_KINDS`, using 780's `wait_of`.
+3. Modify `engine/engine/activities/flows.py` (P1, P3): `flow_answer` (idempotent on the wait), `flow_adopt`, `flow_wait` returning `WaitFacts`, and `flow_remind`.
+4. Modify `engine/engine/attributes.py` (P2): `WAIT` in `KEYS`.
+5. Modify `engine/engine/workflows/flow.py` (P1, P2, P3): `_refusal`, the Update and its validator, `_wait_for_person`, `_go_on_as_new` at both safe points, the carried locals, `placed` reset, the coalesced hand-off, `ending` in `run()`'s `finally`, `FactoryWait` and the current details at every wait, and the reminder timer.
+6. Modify `engine/engine/ops.py` (P1, P2, P4): `answer_flow` through Update-with-Start, `adopt_waits` in `reconcile`, the `FactoryWait` check and namespace registration, and `move_upkeep` for flow runs.
+7. Modify `plugins/factory/sfactory/runlog.py` (P3): `waits` counts a person's wait at a human step, by step.
+8. Modify `plugins/factory/sfactory/board.py` (P2): `mark()` reads `flow.wait_of`.
+9. Modify `plugins/factory/sfactory/config.py`, `plugins/factory/sdlc/catalog.toml`, `engine/engine/api.py` and `docs/factory-toml.md` (P2, P3): the `[waits]` settings, `run.late`, the waiting read; create `plugins/factory/sdlc/flows/tell-waiting.json` and `plugins/factory/sdlc/blocks/notify.toml`.
+10. Modify `runtime/factory_runtime/temporal/replay_check.py` (P1): report a waiting run and its build.
+11. Create `engine/tests/test_flow_wait.py` and `engine/tests/histories/flow-wait-answer.json`; modify `engine/tests/test_flow_engine.py` (the two-build fixture), `engine/tests/test_upkeep.py`, `engine/tests/test_every_face.py`, `tests/test_runlog.py` and `tests/test_flow.py`.
+12. Modify `docs/designs/engine.md` (sections 3 and 6) and `docs/designs/safe-deploys.md` (section 3).
+13. Run the tests named in Testing Approach and fix what they report.
 
 ## Acceptance Criteria
 
@@ -757,20 +790,16 @@ existing one runs two worker builds.
 - [ ] An Update in flight never keeps a workflow from ending or moving (test 7).
 - [ ] A coalesced flow's waiting run waits in its own workflow and the flow's next pass is not held (test 8).
 - [ ] A run on a build that is no longer Current continues as new onto the current one at a wait and at a step boundary, never mid-step, keeping its pin and what the run log does not hold (test 11).
-- [ ] A run that waits when T1 ships is adopted by `reconcile`; a `FactoryWait` with no wait in the run log is reported (test 13).
-- [ ] A wait with history reminds at the longest past answer time of its step (else its flow, else its project), then each time the wait doubles, and the `tell-waiting` flow tells a person; with no history it sets no timer and says so; `[waits]` is shown and changed on the Desk, the API and the CLI (tests 9, 15, 16, 20).
-- [ ] Reruns are counted by step and cause class from the run log and shown on every face (tests 16, 20).
-- [ ] The worker serves metrics at a recorded address; the five starter alerts show as health parts on every face and hold a rollout of the engine open while one is down (tests 17, 18, 19, 20).
-- [ ] A schedule's overlap policy, catch-up window and time zone are shown on every face with why they do not change from one (test 20).
+- [ ] A run that waits when P1 ships is adopted by `reconcile`; a `FactoryWait` with no wait in the run log is reported (test 13).
+- [ ] A wait with history reminds at the longest past answer time of its step (else its flow, else its project), then after the same gap again, and the `tell-waiting` flow tells a person; with no history it sets no timer and says so; `[waits]` is shown and changed on the Desk, the API and the CLI (tests 9, 15, 16, 20).
 - [ ] `engine/tests/histories/flow-wait-answer.json` replays on the new definition and `replay_check` names each waiting run and its build (test 12).
-- [ ] The follow-up tasks T1 to T9 exist, linked blocked-by as the table says, and 757 and 780 name which of them they use.
+- [ ] `flow.wait_of` is the one reader: the board, `task show`, the inbox and the API show what it returns and no other code tests a human step for "waits" (test 14).
 
 ## Open Questions
 
 - [ ] Upgrade on continue-as-new is public preview. Recommended: adopt it (the engine already uses `AUTO_UPGRADE` on continue-as-new in two places) and pin the SDK and server versions the engine runs; revisit when it is generally available.
 - [ ] Activity pause for a person's hold of a running step. Recommended: do not build until a person asks to hold a running step; D6 names the mechanism.
-- [ ] The Task Failures view's dynamic-config key was not read from the docs page for this design. Recommended: T6 reads it from [the Web UI page](https://docs.temporal.io/web-ui) and the server's compose file before it changes the server's config.
-- [ ] A person is told through `factory notify`, a desktop notification on the engine's machine. Recommended: ship it as the default channel in T3, because it is the one channel the factory has; a phone or chat channel is a department's own flow on the same events, or a task of its own.
+- [ ] A person is told through `factory notify`, a desktop notification on the engine's machine. Recommended: ship it as the default channel in P3, because it is the one channel the factory has; a phone or chat channel is a department's own flow on the same events, or a task of its own.
 - [ ] A coalesced flow's waiting run moves to its own workflow (a child with `ABANDON`). Recommended: yes, as written in D1, because otherwise a person's wait would hold every later pass of the flow.
-- [ ] `run.waiting` tells only runs on a task (`_freed`); a run on another subject is first told at its first reminder, and not at all when its project has no answered wait yet. Recommended: leave `run.waiting` as it is (dispatch listens to it) and decide in T3 whether `tell-waiting` should also hear a wait open on other subjects.
-- [ ] Task split: this task is a decision and builds nothing; creating T1 to T9 needs a person's yes (an unattended run never runs `factory task new`). Recommended: create them in the order of the table when this design is approved.
+- [ ] `run.waiting` tells only runs on a task (`_freed`); a run on another subject is first told at its first reminder, and not at all when its project has no answered wait yet. Recommended: leave `run.waiting` as it is (dispatch listens to it) and decide in P3 whether `tell-waiting` should also hear a wait open on other subjects.
+- [ ] Later tasks: L1 (reruns shown), L2 (SDK metrics and starter alerts, Task Failures view, using Temporal's own rules where they fit), L3 (schedule policy shown), L4 (757 on the answer Update) and L5 (remove the `answer` trigger, `adopt` and `adopt_waits`) are decided here, not built. An unattended run never runs `factory task new`. Recommended: create them, each blocked by this task (L5 also by the drain of older builds), when this design is approved.
