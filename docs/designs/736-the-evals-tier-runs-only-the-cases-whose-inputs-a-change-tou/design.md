@@ -231,11 +231,11 @@ Reuse the repo-less pattern of `tests/test_verify_gate.py` (temp repo, `config`)
 
 ## Acceptance Criteria
 
-- [ ] `plugins/factory/sfactory/evalselect.py` selects `skill:<name>` for a changed skill folder, None for `agentresult.py` or a file directly under `evals/`, `[]` for anything else (tests 1 to 3, 5, 6).
-- [ ] A change to `skills/design-task/` selects no `magic-value-design-*` case (test 1).
-- [ ] Every case's `tags` includes the skill its prompt calls, and every `skill:` tag names a plugin skill (`tests/test_evals.py`).
-- [ ] The `evals` tier's command in `.factory.toml` runs through `sfactory evals run --` and still does nothing where `CI` is set.
-- [ ] No threshold, `--runs` above 1, retry count or store is added; the flows are unchanged.
+- [x] `plugins/factory/sfactory/evalselect.py` selects `skill:<name>` for a changed skill folder, None for `agentresult.py` or a file directly under `evals/`, `[]` for anything else (tests 1 to 3, 5, 6).
+- [x] A change to `skills/design-task/` selects no `magic-value-design-*` case (test 1).
+- [x] Every case's `tags` includes the skill its prompt calls, and every `skill:` tag names a plugin skill (`tests/test_evals.py`).
+- [x] The `evals` tier's command in `.factory.toml` runs through `sfactory evals run --` and still does nothing where `CI` is set.
+- [x] No threshold, `--runs` above 1, retry count or store is added; the flows are unchanged.
 
 ## Open Questions
 
@@ -244,14 +244,14 @@ Reuse the repo-less pattern of `tests/test_verify_gate.py` (temp repo, `config`)
   help does not say, so the build ran it on a throwaway plugin with one case tagged `alpha`: `--tag alpha --tag zeta-none`
   selected the case (it stopped at the sandbox, before any model call), and `--tag zeta-none` alone found none. One
   command with every tag, as designed.
-- [ ] A tier that ran without writing its `result` fails the step (`flow.py` `gate.unwritten`, docs/factory-toml.md;
+- [x] A tier that ran without writing its `result` fails the step (`flow.py` `gate.unwritten`, docs/factory-toml.md;
   `tests/test_flow_causes.py` holds it), so "no case runs, passes" as designed would fail every flow-, block- or
   docs-only change with "did not write aggregate-result.json". Recommended, and built: when no case runs,
   `evalselect.run` still writes the tier's result with no case in it (`aggregate-result.json`, schemaVersion 1, `cases:
   []`) where the command's own `--output-dir` says, so the record reads "0 cases" and the step passes; no other file
   changes. The other way would be to teach `gate.unwritten` that a command may say it ran nothing, a wider change in
   files this design does not list.
-- [ ] As designed, `select` passes `--tag skill:<name>` for any touched skill folder, also a skill no case reads; then
+- [x] As designed, `select` passes `--tag skill:<name>` for any touched skill folder, also a skill no case reads; then
   `claude plugin eval` finds no case ("No eval cases found matching --tag") and writes no result, failing the step.
   Recommended, and built: `select` keeps only the tags some case carries, so such a change selects `[]` (as the
   module's own docstring and message say: "no skill a case reads changed"). Tested in `tests/test_evalselect.py`.
