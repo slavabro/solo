@@ -1,0 +1,92 @@
+# Review: #784 — The approval pages are the agent's again
+
+**Design:** [design.md](design.md)
+
+## What This Does
+
+Brings back the agent-made approval pages of #433, in one plain step, and makes the "read only" promise of a step true so that is safe.
+
+- The design approval and the merge approval each run the one `Write the report` step: it reads the facts it is given and writes only its page and its one-sentence ask.
+- A read-only step can now write only its own output folder; if it still changes the repo, the step fails, the change is undone and nothing is committed.
+- The flow check lets a read-only step sit after the review and CI, because it cannot change the head you approve.
+- The code that made the pages, its two blocks, its commands and its tests are deleted, and the docs say what is true now.
+
+## Data Changes
+
+Nothing stored changes.
+
+## New Files, Modified Files, Deleted Files and Totals
+
+> Drawn by the factory from the design's Files table.
+
+## New Files
+
+- `plugins/factory/evals/report-reads-its-inputs-is-done/case.yaml`
+  Eval case: the report skill with a real agent.
+- `plugins/factory/evals/report-reads-its-inputs-is-done/prompt.md`
+  The step's own prompt: the skill, its inputs, where to save.
+- `plugins/factory/evals/report-reads-its-inputs-is-done/scaffold.sh`
+  The repo and the input files the step reads.
+- `plugins/factory/evals/report-reads-its-inputs-is-done/graders/page-and-finding.md`
+  Graders: both files made, the result done.
+
+## Modified Files
+
+- `plugins/factory/sdlc/blocks/report.toml`
+  The report block is `read_only`; its `does` says it reads its inputs and writes only its page.
+- `plugins/factory/sdlc/flows/feature-delivery.json`
+  Both report steps run `factory:report`; the merge one gets the `diff` source as an input. Flows that extend it inherit this.
+- `plugins/factory/sfactory/cli.py`
+  Remove the `design-brief` and `merge-brief` step commands and `shown_inputs`, which only the merge page used.
+- `plugins/factory/sfactory/runner.py`
+  `READ_ONLY_TOOLS` gains `factory page` and `cp`; `agent_invocation` tells the sandbox the step is read-only.
+- `plugins/factory/sfactory/agentsandbox.py`
+  A read-only session's box: writable only in its output folders, the whole checkout and git's folders denied, `Write`/`Edit` refused there.
+- `plugins/factory/sfactory/outputs.py`
+  `restore`: put the working tree back to a snapshot, touching nothing else (index, HEAD).
+- `engine/engine/activities/agent.py`
+  After a read-only session, a changed checkout is restored and fails the step as its contract (cause `CONTRACT`).
+- `plugins/factory/sfactory/sdlc.py`
+  `unchecked_heads` does not count a `read_only` agent step as a writer; `head_problems` passes `read_only` to it.
+- `plugins/factory/skills/report/SKILL.md`
+  Reads its inputs instead of `gh pr view` and `factory task show`; no mention of code pages.
+- `docs/factory-sdlc.md`
+  "The report before an approval" and the `read_only` block key say what is true now.
+- `tests/test_flow.py`
+  Remove the test of `cli.shown_inputs`.
+- `tests/test_report_steps.py`
+  Both approvals run `factory:report` with the inputs; the code-page assertions go.
+- `tests/test_delivery_flow.py`
+  `unchecked_heads` passes a read-only step and still refuses any other agent step; the code-page block names go.
+- `tests/test_support.py`
+  The read-only tool list (with `factory page`, `cp`) and that the session's box is passed.
+- `tests/test_agentsandbox.py`
+  A read-only document: writable only in its folders, checkout denied, verified by the format's own verifier.
+- `tests/test_outputs.py`
+  `restore` returns a tree to a snapshot and leaves index and HEAD alone.
+- `engine/tests/test_activities.py`
+  A read-only step that changes the repo fails with nothing left; one that only writes its folder passes.
+
+## Deleted Files
+
+- `plugins/factory/sdlc/blocks/design-brief.toml`
+  The code page for the design approval goes.
+- `plugins/factory/sdlc/blocks/merge-brief.toml`
+  The code page for the merge approval goes.
+- `plugins/factory/sfactory/approvalpage.py`
+  The code that made both pages.
+- `tests/test_approval_pages.py`
+  Tests of the removed code pages.
+
+Totals: 4 new, 17 modified, 4 deleted
+
+## Key Decisions
+
+- Why enforce `read_only` instead of keeping the merge page as code? The safety reason holds, but the cause is that the property did not keep its word; fixing it also protects the support blocks that declare it.
+- Why a check of the tree after the step as well as a sandbox? The sandbox is per client; the tree check works for any client and any route, by state, with no list.
+- Why no new input for the design's review and mockup? They sit beside the design file the task already names.
+
+## Open Questions
+
+- REVIEW.md and the mockup stay read from beside the design file, not named inputs. Recommended: keep.
+- The before/after times are recorded after ten approvals have run, not tested. Recommended: keep.
