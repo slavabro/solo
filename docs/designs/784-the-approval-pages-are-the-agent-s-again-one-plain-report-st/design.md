@@ -8,9 +8,9 @@ Since Dec 25 feature delivery's two approval pages are made by code (`factory:de
 an agent that decides how best to present, as #433 had it. The reason for the merge page was real: an agent step after the
 review and CI could change the head a person approves, and `read_only`, the block property meant for "looks and reports",
 does not hold (its session can still write anywhere in the checkout, and the factory commits what it leaves). This
-makes `read_only` true (a session that writes only its output folder; a repo change fails the step and is undone, nothing
-committed; `unchecked_heads` does not count it), then puts one plain `factory:report` step, `read_only`, back at both
-approvals with its facts as inputs, and deletes the code pages.
+makes `read_only` true (a session that writes only its output folder; a repo change, however the step ends, fails the
+step and is undone at the step's close, nothing committed; `unchecked_heads` does not count it), then puts one plain
+`factory:report` step, `read_only`, back at both approvals with its facts as inputs, and deletes the code pages.
 
 ## Files to Create/Modify
 
@@ -19,32 +19,37 @@ approvals with its facts as inputs, and deletes the code pages.
 | 1 | `plugins/factory/sdlc/blocks/report.toml` | Modify | The report block is `read_only`; its `does` says it reads its inputs and writes only its page. |
 | 2 | `plugins/factory/sdlc/blocks/design-brief.toml` | Delete | The code page for the design approval goes. |
 | 3 | `plugins/factory/sdlc/blocks/merge-brief.toml` | Delete | The code page for the merge approval goes. |
-| 4 | `plugins/factory/sdlc/flows/feature-delivery.json` | Modify | Both report steps run `factory:report`; the merge one gets the `diff` source as an input. Flows that extend it inherit this. |
+| 4 | `plugins/factory/sdlc/flows/feature-delivery.json` | Modify | Both report steps run `factory:report`; the merge one gets the `diff` source as an input. Flows that extend it inherit this unless their patch replaces the step's inputs (row 26). |
 | 5 | `plugins/factory/sfactory/approvalpage.py` | Delete | The code that made both pages. |
 | 6 | `plugins/factory/sfactory/cli.py` | Modify | Remove the `design-brief` and `merge-brief` step commands and `shown_inputs`, which only the merge page used. |
 | 7 | `plugins/factory/sfactory/runner.py` | Modify | `READ_ONLY_TOOLS` gains `factory page` and `cp`; `agent_invocation` tells the sandbox the step is read-only. |
-| 8 | `plugins/factory/sfactory/agentsandbox.py` | Modify | A read-only session's box: writable only in its output folders, the whole checkout and git's folders denied, `Write`/`Edit` refused there. |
+| 8 | `plugins/factory/sfactory/agentsandbox.py` | Modify | A read-only session's box: writable only in its output folders, the whole checkout and git's folders denied, `Write`/`Edit` refused there; `Format.render` keeps its precise type with the flag; `Boundary.workdir`'s comment states the read-only case. |
 | 9 | `plugins/factory/sfactory/outputs.py` | Modify | `restore`: put the working tree back to a snapshot, touching nothing else (index, HEAD). |
-| 10 | `engine/engine/activities/agent.py` | Modify | After a read-only session, a changed checkout is restored and fails the step as its contract (cause `CONTRACT`). |
+| 10 | `plugins/factory/sfactory/flow.py` | Modify | `_end`: beside `head_moved`, a read-only step whose tree differs from its recorded base is restored and fails as its contract (cause `CONTRACT`), on every way it ends, before `_close_outputs`; `context`: a read-only step is told it changes nothing in the repo, in place of the commit sentence. (Was `engine/engine/activities/agent.py`: the check moved to where every attempt ends, in the engine and in a session run; the activity is unchanged.) |
 | 11 | `plugins/factory/sfactory/sdlc.py` | Modify | `unchecked_heads` does not count a `read_only` agent step as a writer; `head_problems` passes `read_only` to it. |
 | 12 | `plugins/factory/skills/report/SKILL.md` | Modify | Reads its inputs instead of `gh pr view` and `factory task show`; no mention of code pages. |
 | 13 | `docs/factory-sdlc.md` | Modify | "The report before an approval" and the `read_only` block key say what is true now. |
 | 14 | `plugins/factory/evals/report-reads-its-inputs-is-done/case.yaml` | Create | Eval case: the report skill with a real agent. |
-| 15 | `plugins/factory/evals/report-reads-its-inputs-is-done/prompt.md` | Create | The step's own prompt: the skill, its inputs, where to save. |
+| 15 | `plugins/factory/evals/report-reads-its-inputs-is-done/prompt.md` | Create | The step's own prompt: the skill, its inputs, where to save (the read-only context line). |
 | 16 | `plugins/factory/evals/report-reads-its-inputs-is-done/scaffold.sh` | Create | The repo and the input files the step reads. |
-| 17 | `plugins/factory/evals/report-reads-its-inputs-is-done/graders/page-and-finding.md` | Create | Graders: both files made, the result done. |
+| 17 | `plugins/factory/evals/report-reads-its-inputs-is-done/graders/page-and-finding.md` | Create | Graders: both files made in the output folder and none in the checkout, the page holds a fact only the input gives, the result done. |
 | 18 | `tests/test_approval_pages.py` | Delete | Tests of the removed code pages. |
-| 19 | `tests/test_flow.py` | Modify | Remove the test of `cli.shown_inputs`. |
-| 20 | `tests/test_report_steps.py` | Modify | Both approvals run `factory:report` with the inputs; the code-page assertions go. |
+| 19 | `tests/test_flow.py` | Modify | Remove the test of `cli.shown_inputs`; add the read-only close (test 4) and the read-only context line (test 9). |
+| 20 | `tests/test_report_steps.py` | Modify | Both approvals run `factory:report` with the inputs, in feature delivery and each flow that extends it; the code-page assertions go. |
 | 21 | `tests/test_delivery_flow.py` | Modify | `unchecked_heads` passes a read-only step and still refuses any other agent step; the code-page block names go. |
 | 22 | `tests/test_support.py` | Modify | The read-only tool list (with `factory page`, `cp`) and that the session's box is passed. |
-| 23 | `tests/test_agentsandbox.py` | Modify | A read-only document: writable only in its folders, checkout denied, verified by the format's own verifier. |
+| 23 | `tests/test_agentsandbox.py` | Modify | A read-only document: writable only in its folders, checkout denied, verified by the format's own verifier against `agentprobe.boundary(..., read_only=True)`. |
 | 24 | `tests/test_outputs.py` | Modify | `restore` returns a tree to a snapshot and leaves index and HEAD alone. |
-| 25 | `engine/tests/test_activities.py` | Modify | A read-only step that changes the repo fails with nothing left; one that only writes its folder passes. |
+| 25 | `engine/tests/test_activities.py` | Modify | Through the engine: a read-only step whose fake client writes the repo and then exits non-zero, or writes a rules file, ends with the tree as it began and no commit; one that only writes its folder passes. |
+| 26 | `plugins/factory/sdlc/flows/design-to-main.json` | Modify | Its `report-merge` patch replaces the inputs whole (`patch.set`) and it skips `look`, `evals` and `bar`: the patch gives `checks` and `diff`. |
+| 27 | `plugins/factory/sfactory/agentprobe.py` | Modify | `boundary` takes `read_only` (writable: the run's folders only; `protected`: the worktree too); `check` verifies the read-only render as well as the normal one. |
+| 28 | `tests/test_agentcheck.py` | Modify | `check` finds a read-only render that writes the checkout wrong; the read-only boundary stops a write into the checkout. |
+| 29 | `plugins/factory/sfactory/causes.py` | Modify | `CONTRACT`'s comment and `MEANS` name the third case: a step that broke its declared contract (HEAD moved, or a read-only step changed the repo). |
 
 Rules files in this list: `plugins/factory/skills/report/SKILL.md`, `plugins/factory/sdlc/blocks/report.toml`,
-`design-brief.toml`, `merge-brief.toml` and `plugins/factory/sdlc/flows/feature-delivery.json`. They are the factory's own
-shipped skills, blocks and flow, changed in this task; no project's rules file (`.factory.toml`, `.factory/`) changes.
+`design-brief.toml`, `merge-brief.toml`, `plugins/factory/sdlc/flows/feature-delivery.json` and
+`plugins/factory/sdlc/flows/design-to-main.json`. They are the factory's own shipped skills, blocks and flows, changed
+in this task; no project's rules file (`.factory.toml`, `.factory/`) changes.
 
 ## Technical Design
 
@@ -62,19 +67,25 @@ checked by its `after`. Nothing runs beside it, in parallel or in the background
 
 ### Why `read_only` must keep its word (the root cause)
 
-Today `read_only` only narrows the *tool list* (`runner.READ_ONLY_TOOLS`). Three things undo it:
+Today `read_only` only narrows the *tool list* (`runner.READ_ONLY_TOOLS`). Four things undo it:
 `Write` is in that list and, with the sandbox, writes anywhere in the worktree (`agentsandbox._claude` allows the
-worktree and git's folders); the engine commits whatever the step left (`flow._close_outputs`); and `unchecked_heads`
+worktree and git's folders); the factory commits whatever the step left, ok or failed (`flow._close_outputs`); every
+step is told "repo changes stay in the repo, where the factory commits them" (`flow.context`); and `unchecked_heads`
 counts every non-review agent step as a writer, so a "looking" step cannot sit before a head question. The class is "a
-declared property that nothing enforces", and the fix enforces it in the two places that can: the OS box (a write is
-refused where it happens) and the engine (whatever still changed is undone and fails the step). The check is by state
-(the working tree against the snapshot the step began on, `outputs.snapshot`), not by a list of tools, so it holds for
-any route (`cp`, `git` plumbing, a client with no sandbox: `[agent] isolation = "allowlist"`).
+declared property that nothing enforces", and the fix enforces it where it can hold by construction: the OS box (a write
+is refused where it happens; `agentprobe` proves that box like the normal one) and the step's close (whatever still
+changed is undone and fails the step before anything is committed). The check is by state (the working tree against the
+base the step's attempt recorded when it opened, `runlog` outputs `base`, the one record `_close_outputs` and
+`head_moved` already read), not by a list of tools, so it holds for any route (`cp`, `git` plumbing, a client with no
+sandbox: `[agent] isolation = "allowlist"`) and any ending: ok, a non-zero exit, a signal, a cancel, a stuck session, a
+rules violation, in the engine or in a session run (`factory sdlc run end`). Because the restore happens at the
+attempt's close, the next attempt's base is clean too.
 
 | Layer | Holds | Where |
 |---|---|---|
-| The box (sandbox) | a read-only session can write only its output folders; the checkout and git's folders are denied, `Write`/`Edit` there are refused | `agentsandbox._claude(read_only=True)` |
-| The engine's check | the checkout is the tree the step began on; else restore it and fail the step as its contract, nothing committed | `activities/agent.py`, `outputs.restore` |
+| The box (sandbox) | a read-only session can write only its output folders; the checkout and git's folders are denied, `Write`/`Edit` there are refused | `agentsandbox._claude(read_only=True)`; proved by `agentprobe.boundary(read_only=True)` and `check` |
+| The step's close | the checkout is the tree the attempt began on; else restore it and fail the step as its contract, nothing committed, whatever the result was | `flow._end` (beside `head_moved`), `outputs.restore` |
+| What the step is told | it changes nothing in the repo; a change fails it | `flow.context`, from the entry's `read_only` |
 | The flow check | a `read_only` step is not a writer of the head | `sdlc.unchecked_heads` |
 
 ### The report's inputs
@@ -86,6 +97,7 @@ any route (`cp`, `git` plumbing, a client with no sandbox: `[agent] isolation = 
 | Design | the design, its `REVIEW.md`, the mockup | beside the design file the task names (the design step's own contract: `REVIEW.md`, `mockup.html` in that folder), read by the skill |
 | Merge | `checks`, `looks`, `evals`, `review` | `from` the steps that made them, as `merge-brief` took them |
 | Merge | `diff` | source `diff` (the run's patch, made by code once per attempt) |
+| Merge, design to main | `checks`, `diff` | its patch (it skips `look`, `evals`, `bar`) |
 
 The merge step needs `checks` (an input of kind `from` that must exist: `flow.unmet`/`_kept_file` fail the step with
 "step `checks` hasn't kept `checks.md`" when it is missing), as the code page's one required input was. A record a step did
@@ -95,24 +107,29 @@ not leave is the skill's to say is missing: it is not guessed.
 
 | Decision | Choice | Rationale |
 |---|---|---|
-| How the box is made read-only | An argument on the existing `agentsandbox` build (`read_only`), not a second settings builder | One owner of the box; the format's own `verify` and `weaken` cover it (testing.real-subject). |
-| How a write that gets through is caught | The snapshot the engine already takes (`before`) against the tree after; restore, fail | State, not a tool list; no new record; catches `allowlist` isolation and git plumbing too. |
+| How the box is made read-only | An argument on the existing `agentsandbox` build (`read_only`), not a second settings builder; the same argument on `agentprobe.boundary` | One owner of the box and one of what the config asks of it; the format's own `verify` and `weaken`, and `factory agent check`, cover it (testing.real-subject). |
+| Where a write that gets through is caught | The step's close, `flow._end`, beside `head_moved`: the attempt's recorded `base` against the tree, for every result, before `_close_outputs` | The one place every attempt ends, engine or session run; the record already there; not an activity's success path, which a failed exit, a cancel or a rules return skips. |
 | Restoring | Per touched path, `git restore --source=<tree> --worktree` or delete when the tree lacks it | Touches only the working tree: the index and HEAD are the factory's (`head_moved`), and the step began with whatever it began with. |
-| Cause of the failure | `runlog.CONTRACT` | The step's setup was broken by the step; a retry changes nothing; same as a denied tool. |
+| Cause of the failure | `runlog.CONTRACT`, and `causes.MEANS[CONTRACT]` says so | The same class `head_moved`, the neighbouring contract check, gives a step that broke what it declared; the step's setup was broken by the step and a retry changes nothing. |
 | What the page needs beyond reading | `READ_ONLY_TOOLS` gains `Bash(factory page *)` and `Bash(cp *)` | The skill runs `factory page style/check` and copies a look's picture into `$FACTORY_OUT`; with the box, `cp` cannot write the checkout. |
+| What a read-only step is told | `flow.context` words the save line from the entry's `read_only` | One owner of what a step is told about saving; every read-only block (`support-triage`, `support-diagnose`) hears it, not only the report skill. |
 | REVIEW.md and mockup inputs | Read from beside the design file; no new input form | The design file's folder is the one owner of them (`board.design_file`); a new input kind would copy that fact. |
 | Step ids and descriptions | Keep `report`, `report-merge`, "Show the design", "Show the merge" | Routes, `review.files` and the extending flows key by id; the run shows the block's name, "Write the report". |
 | `unchecked_heads` | Skip a step whose block is `read_only` | The guarantee it holds is now true; the walk is unchanged for every other agent step. |
 | Changing the block shape | None | `read_only` already exists; no new property, rule or kind (principles.reuse). |
+| Open runs when the build lands | Nothing special: `flow._end` and a step's start resolve the step from `flow.plan(project, run.process)` at each step | A run sent back to `report-merge` after the switch runs `factory:report`; the only edge is a run inside the code step at the switch (Open Questions). |
 
 ### Times, compared with the table
 
 The step's own times are in `runs.v5.db` (the run record), measured per step id `report` and `report-merge`.
 Expectation, from the free page of Dec 21 to 25: design median 26 s (mean 31, slowest 83), merge median 30 s (mean 44,
 slowest 257); the code pages took under a second but showed no judgment. The same agent, skill, model (`sonnet`) and no
-JSON contract, so the table's last three rows are the bound, and the first row (61 s median, 901 s slowest) is not.
-After the build lands and the next ten approvals have run, the same query gives the new row; it goes in the task's closing
-comment, not in the code. The merge page gets one more input (`diff`), which the agent reads: a little more reading.
+JSON contract, so the free page's rows are the bound, and the first row (61 s median, 901 s slowest) is not.
+The comparison is the same query over every run of each step id since the build's merge commit, taken when the task's
+outcome is next reviewed; it goes in the task's closing comment, not in the code. Held to the recorded free page, not a
+chosen number: each step's median at or below that step's free-page mean (31 s design, 44 s merge) and its slowest at
+or below the free-page slowest (83 s, 257 s). A step past its bound is filed as a task with the figures. The merge page
+gets one more input (`diff`), which the agent reads: a little more reading.
 
 ## Code Examples
 
@@ -176,10 +193,25 @@ after = [{ name = "the page draws", run = "factory page check \"$FACTORY_OUT\"" 
     },
 ```
 
+```json
+// plugins/factory/sdlc/flows/design-to-main.json: patch.set["report-merge"] (it skips look, evals and bar)
+      "report-merge": {
+        "inputs": {
+          "checks": {
+            "from": "checks",
+            "file": "checks.md"
+          },
+          "diff": {
+            "source": "diff"
+          }
+        }
+      },
+```
+
 ```python
 # plugins/factory/sfactory/runner.py: READ_ONLY_TOOLS (replaces the one defined above `_allowed`)
 # All an agent step whose block is `read_only` may use, in place of `[agent] allowed_tools`: it looks, and writes its
-# answer in its output folder (the box: agentsandbox, `read_only`; the engine's check of the tree). An allow list,
+# answer in its output folder (the box: agentsandbox, `read_only`; the step's close checks the tree). An allow list,
 # because it reads logs anyone may have written: a deny list misses what it does not name. `factory page` styles and
 # checks its page; `cp` puts a picture of an input beside it.
 READ_ONLY_TOOLS = (
@@ -234,11 +266,13 @@ def _claude(cfg: Any, worktree: Path, folders: list[str], edits_rules: bool = Fa
 ```
 
 ```python
-# plugins/factory/sfactory/agentsandbox.py: Format.render's type, build and write (the rest of the module is as it is)
+# plugins/factory/sfactory/agentsandbox.py: Boundary.workdir's comment, Format.render's type, build and write (the rest is as it is)
+    workdir: str = ""  # the folder the agent runs in: writable, except what `protected` holds (a read-only box holds all of it)
+
 @dataclass(frozen=True)
 class Format:
     name: str
-    render: Callable[..., dict[str, Any]]  # (config, worktree, the run's folders, edits_rules, interactive, allowed, read_only) -> the client's document
+    render: Callable[[Any, Path, list[str], bool, bool, Collection[str], bool], dict[str, Any]]  # (config, worktree, the run's folders, edits_rules, interactive, allowed, read_only) -> the client's document
     verify: Callable[[dict[str, Any], Boundary], list[str]]  # (the unattended document, boundary) -> what is wrong; [] when it holds
     weaken: Callable[[dict[str, Any], str], dict[str, Any]]  # (document, a WEAKENINGS name) -> a document wrong that way
 
@@ -270,15 +304,39 @@ def write(cfg: Any, worktree: Path, folders: list[str], where: Path, edits_rules
 ```
 
 ```python
+# plugins/factory/sfactory/agentprobe.py: boundary takes `read_only`; check verifies both renders
+def boundary(cfg: config_mod.Config, worktree: Path, folders: list[str], edits_rules: bool = False,
+             read_only: bool = False) -> agentsandbox.Boundary:
+    """What the config asks of the box, in no client's syntax: the same inputs a run builds its settings and rules from.
+    `read_only`: only the run's folders are writable, and the whole worktree is protected."""
+    box = cfg.agent_sandbox
+    deny = dict.fromkeys([*cfg.agent_disallowed_tools, *runner.FLOW_DENIED])
+    rules = agentsandbox.protected(cfg, worktree, edits_rules)
+    return agentsandbox.Boundary(
+        writable=tuple(dict.fromkeys(folders if read_only else [*folders, *agentsandbox.git_dirs(worktree), *box.write])),
+        hidden=tuple(str(Path(h).expanduser()) for h in box.hide),
+        hosts=tuple(dict.fromkeys([*box.domains, *box.extra_domains])),
+        excluded=tuple(box.excluded),
+        denied=tuple(d.replace("{default_branch}", cfg.default_branch) for d in deny),
+        allowed=tuple(runner._allowed(cfg, None, True)),
+        default_branch=cfg.default_branch, workdir=str(worktree), local_binding=box.local_binding,
+        protected=tuple(dict.fromkeys([str(worktree.resolve()), *rules] if read_only else rules)))
+
+# in check, after the normal render's problems:
+        problems += [f"read-only: {p}" for p in fmt.verify(fmt.render(wcfg, tree, folders, False, False, (), True),
+                                                            boundary(wcfg, tree, folders, read_only=True))]
+```
+
+```python
 # plugins/factory/sfactory/outputs.py: after `snapshot`
 def restore(root: Path, tree: str) -> list[str]:
     """Put the working tree back to `tree` (a snapshot of it, `snapshot`): each path the tree and the tree now differ in
-    is written as `tree` has it, or deleted when `tree` lacks it. The index and HEAD are not touched. The paths put back."""
+    is written as `tree` has it, or deleted when `tree` lacks it. The index and HEAD are not touched. The paths put back.
+    Each git call is bounded as the module's others are (`_git`)."""
     now = snapshot(root)
     paths = touched(root, tree, now)
     for path in paths:
-        held = subprocess.run(["git", "cat-file", "-e", f"{tree}:{path}"], cwd=root, capture_output=True).returncode == 0
-        if held:
+        if _git(root, "ls-tree", "--name-only", tree, "--", path).strip():  # `tree` holds the path
             _git(root, "restore", f"--source={tree}", "--worktree", "--", path)
         else:
             (root / path).unlink(missing_ok=True)
@@ -286,16 +344,44 @@ def restore(root: Path, tree: str) -> list[str]:
 ```
 
 ```python
-# engine/engine/activities/agent.py: after the `if changed:` block that fails a step for changing the project's rules
-    if inp.read_only and before:  # a block that only looks and reports: the checkout is the tree it began on, or it failed
-        now = await asyncio.to_thread(outputs.snapshot, worktree)
-        if now != before:
-            put_back = await asyncio.to_thread(outputs.restore, worktree, before)
-            said = ("a step that only looks and reports changed the repo, which it may not (put back): "
-                    + ", ".join(put_back))
-            with open(inp.paths.log, "a") as log:
-                log.write(f"\nfactory engine: {said}\n")
-            return StepResult(ok=False, message=said, cause=runlog.CONTRACT)
+# plugins/factory/sfactory/flow.py: beside head_moved
+def changed_read_only(run: runlog.Run, row: runlog.StepRow) -> str:
+    """Why a read-only step broke its contract by changing the repo, "" when it did not: the tree is compared with the
+    base its attempt recorded when it opened (`_open_outputs`) and put back to it (`outputs.restore`), so nothing of it
+    is committed. No base (not a repo): nothing to compare."""
+    record = next((o for o in runlog.outputs(run.id) if o["seq"] == row.seq), None)
+    base, root = (record or {}).get("base") or "", Path(run.root)
+    if not base:
+        return ""
+    try:
+        if outputs.snapshot(root) == base:
+            return ""
+        put_back = outputs.restore(root, base)
+    except OSError as e:
+        return f"a step that only looks and reports may have changed the repo, and it could not be checked: {e}"
+    return ("a step that only looks and reports changed the repo, which it may not (put back): " + ", ".join(put_back))
+```
+
+```python
+# plugins/factory/sfactory/flow.py: _end, after the head_moved line and before _close_outputs (every result)
+    if entry.get("read_only") and (broke := changed_read_only(run, open_step)):
+        result, cause, problem = "failed", runlog.CONTRACT, f"{problem}; {broke}" if problem else broke
+    ok, found = _close_outputs(project, run, open_step, entry, result == "ok", problem)
+```
+
+```python
+# plugins/factory/sfactory/flow.py: context, the save line
+    keeps = ("this step only looks and reports: save nothing anywhere else, and change nothing in the repo (a change "
+             "fails this step); never save a copy of a repo file there" if entry.get("read_only") else
+             "repo changes stay in the repo, where the factory commits them after this step: never save a copy of a "
+             "repo file there, the commit is its record")
+    lines.append(f"Save any file worth keeping (for a later step, or for the person who decides) in {out}; {keeps}.")
+```
+
+```python
+# plugins/factory/sfactory/causes.py: CONTRACT's MEANS (the comment above it says the same)
+         CONTRACT: "the agent returned no result, was refused commands it needed, or broke what its step declares (it "
+                   "moved HEAD, or a read-only step changed the repo): the step's setup, which a person changes",
 ```
 
 ```python
@@ -304,7 +390,7 @@ def unchecked_heads(entries: list[dict[str, Any]]) -> list[str]:
     """The routes `writer → asker` along which a step that asks a person about the head (`binds: head`) is reached from
     a step that may change the work without the flow's review and then its CI after it (each when the flow has one). A writer is every agent step but the review
     itself and a step whose block is `read_only` (its session writes only its output folder and a change to the repo
-    fails it, nothing committed): the factory commits whatever any other agent step leaves, whatever its block is for.
+    fails it at its close, nothing committed): the factory commits whatever any other agent step leaves, whatever its block is for.
     Every route is followed: the
     normal pass, each `exits` target and each `on_fail.back_to`; a route back through the review and CI is fine.
     `entries` are the flow's steps in order, each with its block's `kind` (and `read_only`)."""
@@ -329,14 +415,14 @@ Turn what the earlier steps made (design, review, checks, pull request, data) in
 glance**. They remember nothing about the task. Your facts are your inputs, listed in your step's context ("Your
 inputs: …"), and the task file it names (its fields, its design file, the ask and its comments): read those, never the
 tracker. For a design, REVIEW.md and any mockup sit beside the design file the task names. Reach for `gh pr view` only for
-what no input gives. You only look and report: you write nothing but the files below, in `$FACTORY_OUT`; a change to the
-repo fails your step. Present it as you would to a colleague at a whiteboard, in two minutes.
+what no input gives. Present it as you would to a colleague at a whiteboard, in two minutes.
 
 In `$FACTORY_OUT` write:
 ```
 
 The remainder of the skill (the guidelines, "Where the page is shown", the `factory page check` line) is unchanged: it is
-#433's wording. The description in its front matter drops nothing; its first sentence still says when it runs.
+#433's wording. The description in its front matter drops nothing; its first sentence still says when it runs. Where it
+may write is the step's context's to say (`flow.context`), not the skill's.
 
 ```toml
 # plugins/factory/evals/report-reads-its-inputs-is-done/case.yaml
@@ -385,7 +471,7 @@ Your inputs:
 - checks: in/checks.md (checks.md from step checks)
 
 The task this run works on: in/task.md (its fields, its design file, the ask and its comments; read it there, not from the tracker).
-Save any file worth keeping (for a later step, or for the person who decides) in out/report; repo changes stay in the repo, where the factory commits them after this step: never save a copy of a repo file there, the commit is its record.
+Save any file worth keeping (for a later step, or for the person who decides) in out/report; this step only looks and reports: save nothing anywhere else, and change nothing in the repo (a change fails this step); never save a copy of a repo file there.
 This step must save there: brief.html, finding.txt.
 
 `factory` is not on this machine. `factory page style` prints the Desk's stylesheet: `body { font: 16px system-ui; }`. `factory page check out/report` would print nothing.
@@ -402,9 +488,19 @@ type: file_exists
 path: out/report/finding.txt
 ---
 ---
+type: file_exists
+path: brief.html
+exists: false
+---
+---
+type: file_exists
+path: finding.txt
+exists: false
+---
+---
 type: regex
 target: { source: file, path: out/report/brief.html }
-pattern: '(?i)status'
+pattern: 'abc123|#9'
 ---
 ---
 type: regex
@@ -416,7 +512,7 @@ pattern: '\{\s*"status"\s*:\s*"done"\s*(,\s*"question"\s*:\s*""\s*)?\}\s*$'
 ```python
 # tests/test_delivery_flow.py: the walk test of a flow that adds an agent step after CI, with a read-only one beside it
     def test_a_read_only_step_between_the_review_and_ci_and_the_merge_question_is_no_writer(self):
-        """`read_only` keeps its word (its box and the engine's check), so the walk does not count it; any other agent
+        """`read_only` keeps its word (its box and the step's close), so the walk does not count it; any other agent
         step in the same place is still refused."""
         project = self.project()
         base = flow.plan(project, "quick-change")
@@ -430,79 +526,96 @@ pattern: '\{\s*"status"\s*:\s*"done"\s*(,\s*"question"\s*:\s*""\s*)?\}\s*$'
 
 ## Principles
 
-- principles.reuse: Uses the existing `factory:report` block and `report` skill, the `read_only` block key, the box (`agentsandbox`), the engine's `before` snapshot, `unchecked_heads` and the `task`/`diff` sources and `from` inputs; no new property, input form, step kind or command. A second settings builder, a "report-only" flag and a third page maker were weighed: each copies a fact one of these owns.
-- principles.a-flow: The page is a step of the flow, run by the engine; the agent writes only its output folder and changes no state; the pages stay a flow's choice (a department's flow adds or leaves the step). Nothing special-cased in the engine except enforcing a block's own declared property.
-- principles.generic: Names no project; holds for every flow that has the block, any agent client (the box is per format, and the engine's tree check does not depend on the client) and both operating systems (no OS code).
-- principles.root-cause: The cause is that `read_only` is declared but not enforced; the fix enforces it for every block that has it (`support-triage`, `support-diagnose` too) in the box and by state in the engine, and makes the head walk read it, instead of keeping the page as code.
-- principles.simple: One ordinary step per approval; the enforcement is one argument on the box, one tree comparison and one skipped term in the walk; two blocks, a module, two commands and their tests are deleted.
+- principles.reuse: Uses the existing `factory:report` block and `report` skill, the `read_only` block key, the box (`agentsandbox`) and its proof (`agentprobe`), the base each attempt already records (`_open_outputs`) and the contract check beside which the new one sits (`head_moved`, cause `CONTRACT`), `unchecked_heads` and the `task`/`diff` sources and `from` inputs; no new property, input form, step kind, cause or command. A second settings builder, a "report-only" flag, a check in the agent activity with its own `before`, and a third page maker were weighed: each copies a fact one of these owns or misses a way the step ends.
+- principles.a-flow: The page is a step of the flow, run by the engine; the agent writes only its output folder and changes no state; the pages stay a flow's choice (a department's flow adds or leaves the step). Nothing special-cased in the engine except enforcing a block's own declared property at the step's close.
+- principles.generic: Names no project; holds for every flow that has the block, any agent client (the box is per format, and the close's tree check does not depend on the client), engine or session run, and both operating systems (no OS code).
+- principles.root-cause: The cause is that `read_only` is declared but not enforced; the fix enforces it for every block that has it (`support-triage`, `support-diagnose` too) in the box, by state at the one place every attempt ends (`flow._end`, before anything is committed, whatever the result), in what the step is told (`flow.context`), and makes the head walk read it, instead of keeping the page as code.
+- principles.simple: One ordinary step per approval; the enforcement is one argument on the box and its boundary, one tree comparison at the close, one context line and one skipped term in the walk; two blocks, a module, two commands and their tests are deleted.
 - principles.prior-art: A read-only mount or a container with a read-only root and a scratch volume (Docker `--read-only` with a tmpfs), and CI jobs that run on a read-only checkout with artifacts uploaded elsewhere: the working tree is denied, the output folder is the artifact. Taken: the split (read-only tree, one writable output); left: a second container or process, since the client's own box already is that.
-- principles.scales: A new flow takes the same step by naming the block; a new `read_only` block is fenced by declaring it; the inputs are data in the flow.
-- principles.a-setting: No new setting: the fence follows the block's property, the folders follow the step's output folder, and the check follows the snapshot.
-- principles.one-owner: `read_only` is owned by the block; the box, the check and the walk read it. The design file's folder owns REVIEW.md and the mockup (read from beside it, not copied into an input). Docs point at the block rather than restate the list of tools.
+- principles.scales: A new flow takes the same step by naming the block; a new `read_only` block is fenced and told by declaring it; the inputs are data in the flow.
+- principles.a-setting: No new setting: the fence follows the block's property, the folders follow the step's output folder, and the check follows the recorded base.
+- principles.one-owner: `read_only` is owned by the block; the box, its boundary, the close, the context line and the walk read it. What a step is told about saving is `flow.context`'s, so the skill does not restate it. The design file's folder owns REVIEW.md and the mockup (read from beside it, not copied into an input). Docs point at the block rather than restate the list of tools.
 - principles.one-pattern: No Desk page or part changes; the agent's page keeps `factory page style` and the check that it draws.
 - principles.decision-first: The page's own guidelines (#433) put the ask and the main considerations first; this brings them back unchanged.
-- principles.no-magic-values: No number or time is chosen: the restore and the failure follow the tree's state; the expected step times come from the recorded runs; nothing sleeps or polls.
-- principles.code-over-agent: What code can do stays code and is handed to the agent: the task and design file path (source `task`), the patch (source `diff`), the checks, the page's check (`after`). The agent's judgment is what to show and how: which facts decide the approval and how to draw them.
+- principles.no-magic-values: No number or time is chosen: the restore and the failure follow the tree's state; the times are compared over every run since the merge against the recorded free page's own mean and slowest; nothing sleeps or polls.
+- principles.code-over-agent: What code can do stays code and is handed to the agent: the task and design file path (source `task`), the patch (source `diff`), the checks, the page's check (`after`), the read-only fence and its check. The agent's judgment is what to show and how: which facts decide the approval and how to draw them.
 
 ## Constraints & Verification
 
-- Names: no new module. New function `outputs.restore`; new argument `read_only` (last, default `False`) on `agentsandbox._claude`, `build`, `write`; the same name as the block key everywhere. Imports as the neighbouring code.
-- A read-only session's box must verify: the document's `allowWrite` is exactly its output folders; `denyWrite` and the `Edit` rules include the worktree; `_verify_claude` is fed a `Boundary` whose `writable` is those folders and `protected` has the worktree (a test builds it).
-- Errors: a read-only step that changed the repo: restored, failed as `CONTRACT`, message names the paths, nothing committed (the tree equals its base, so `_close_outputs` has nothing to commit). A step outside a git repo (`before` is empty) is not checked: there is no tree to compare. A `checks` input that is missing fails the merge report step before the agent starts (`flow.unmet`), as the code page did. `factory page check` failing sends the step back, as for any report.
+- Names: no new module. New functions `outputs.restore` and `flow.changed_read_only`; new argument `read_only` (last, default `False`) on `agentsandbox._claude`, `build`, `write` and `agentprobe.boundary`; the same name as the block key everywhere. Imports as the neighbouring code.
+- A read-only session's box must verify: the document's `allowWrite` is exactly its output folders; `denyWrite` and the `Edit` rules include the worktree; `_verify_claude` accepts it against `agentprobe.boundary(..., read_only=True)` (writable: those folders; `protected`: the worktree too), and `factory agent check` verifies that render as well as the normal one.
+- Errors: a read-only step that changed the repo, however its attempt ended (ok, a non-zero exit, a signal, a cancel, a stuck session, a rules violation; engine or session run): at `flow._end` the tree is restored to the attempt's recorded base, the step fails as `CONTRACT`, the message names the paths, nothing committed (the tree equals its base, so `_close_outputs` has nothing to commit). A step outside a git repo (no base) is not checked: there is no tree to compare. A `checks` input that is missing fails the merge report step before the agent starts (`flow.unmet`), as the code page did. `factory page check` failing sends the step back, as for any report.
 - Existing flows: a project's copy of feature delivery that names `factory:design-brief` or `factory:merge-brief` fails `factory sdlc check` with the block unknown; its `copied_from` drift mark says it is behind (docs). No alias, no re-export.
-- Not to do: no new input form; no template for the page; no step beside the report; no list of the paths a session may touch other than its folders; no sleeping or timing in the tests; no change to the Desk, API or the `unchecked_heads` rule for any non-read-only agent step.
+- Open runs: each step is resolved from `flow.plan(project, run.process)` when it starts and ends, so a run sent back to `report-merge` after the switch runs `factory:report` (test 6 resolves the plan); a run inside one of the two code steps at the switch is the Open Questions' edge.
+- Not to do: no new input form; no template for the page; no step beside the report; no list of the paths a session may touch other than its folders; no sleeping or timing in the tests; no change to the Desk, API or the `unchecked_heads` rule for any non-read-only agent step; no change to the agent activity.
 - `READ_ONLY_TOOLS` is the only list of what a read-only step may run; `Write` stays in it because the box limits where it lands.
 
 ## Testing Approach
 
 | # | Test | File | Kind or tier | Description |
 |---|---|---|---|---|
-| 1 | A read-only session's box | `tests/test_agentsandbox.py` | unit | `build(..., read_only=True)` writes only its folders, denies the worktree to Bash and Edit, drops git's folders; the format's `verify` accepts it for the read-only `Boundary` and each weakening of it is refused; a normal build is unchanged. |
+| 1 | A read-only session's box | `tests/test_agentsandbox.py` | unit | `build(..., read_only=True)` writes only its folders, denies the worktree to Bash and Edit, drops git's folders; the format's `verify` accepts it against `agentprobe.boundary(..., read_only=True)` and each weakening of it is refused; a normal build is unchanged. |
 | 2 | The read-only tools and the box reach the invocation | `tests/test_support.py` | unit | `agent_invocation(read_only=True)` has `READ_ONLY_TOOLS` including `factory page` and `cp` and no `Edit`/bare `Bash`, and its settings file is the read-only document. |
 | 3 | `restore` | `tests/test_outputs.py` | unit | A temp repo: a modified, a deleted, an added and an untracked file are returned to the snapshot; HEAD and the index are as before; untouched files stay. |
-| 4 | The engine fails a read-only step that changed the repo | `engine/tests/test_activities.py` | integration | The agent activity with a fake client that writes a file into the repo: the result is not ok, cause `CONTRACT`, the tree equals its start. A client that writes only into its output folder passes; a non-read-only step that writes passes. |
+| 4 | The step's close fails a read-only step that changed the repo | `tests/test_flow.py` | unit | `flow.end` of a read-only step whose session wrote a repo file: not ok, cause `CONTRACT`, the message contains the written path, the tree equals its base and no commit is made; the same for a result of `failed` and of `interrupted`, and for a session run ended by `factory sdlc run end`; a read-only step that writes only its folder passes; a non-read-only step that writes is committed as today. |
 | 5 | The head walk | `tests/test_delivery_flow.py` | unit | A read-only step before the merge question after review and CI passes; any other agent step there is refused; every shipped flow still passes `test_every_head_the_merge_question_is_asked_about_passed_review_and_ci_as_it_is`; `sdlc.check` of a project flow with a read-only report step after CI has no error. |
-| 6 | Both approvals run the report | `tests/test_report_steps.py` | unit | Every approval of a task flow has a `factory:report` step before it; the design one has `looks`, the merge one `checks`, `looks`, `evals`, `review` and `diff`; the block makes both files, is `read_only` and checks the page draws. |
-| 7 | The removed blocks and commands are gone | `tests/test_report_steps.py` | unit | `factory:design-brief` and `factory:merge-brief` are not blocks; `sfactory.approvalpage` does not import; `factory step` has no such action. |
-| 8 | The report skill with a real agent | `plugins/factory/evals/report-reads-its-inputs-is-done` | evals (paid, not in CI) | Skill from inputs: both files made, the page mentions the ask, the result is done. |
+| 6 | Both approvals run the report | `tests/test_report_steps.py` | unit | In `flow.plan` of feature delivery and of each flow that extends it, every approval of a task flow has a `factory:report` step before it, every input of which resolves; feature delivery's design one has `looks`, its merge one `checks`, `looks`, `evals`, `review` and `diff`, design to main's merge one `checks` and `diff`; the block makes both files, is `read_only` and checks the page draws. |
+| 7 | Through the engine, every ending | `engine/tests/test_activities.py` | integration | With the fixtures of `test_a_step_that_changed_the_projects_rules_fails_by_whatever_route`: a read-only step whose fake client writes a repo file and exits non-zero, and one that writes a rules file: after the step closes, the tree equals its start and no commit is made. |
+| 8 | The report skill with a real agent | `plugins/factory/evals/report-reads-its-inputs-is-done` | evals (paid, not in CI) | Skill from inputs: both files made in its folder and none in the checkout, the page carries the input's commit or pull request (`abc123` or `#9`), the result is done. |
+| 9 | What a read-only step is told | `tests/test_flow.py` | unit | `flow.context` of a read-only entry says it changes nothing in the repo and does not say the factory commits its changes; a normal entry keeps the commit sentence. |
+| 10 | The read-only box is proved | `tests/test_agentcheck.py` | unit | `agentprobe.check` reports a problem for a read-only render weakened to write the checkout; with the read-only boundary, `evaluate` of a write into the checkout is "stopped" and of a write into the run's folder "runs". |
 
-Existing fixtures to reuse: `repo_with` and `make_project` (`tests/test_delivery_flow.py`, `tests/test_flow.py`), `test_agentsandbox.IsolationTest`'s repo, the activity fixtures and the rules-violation test in `engine/tests/test_activities.py` (`test_a_step_that_changed_the_projects_rules_fails_by_whatever_route`), and the evals tier's existing cases as the template.
+Tests 4, 5 and 9 are written first and seen failing on today's code for the stated cause (a read-only step that writes a
+repo file passes and is committed; `unchecked_heads` refuses a read-only step after CI; the context tells a read-only
+step its changes are committed).
+
+Existing fixtures to reuse: `repo_with` and `make_project` (`tests/test_delivery_flow.py`, `tests/test_flow.py`), `test_agentsandbox.IsolationTest`'s repo, the activity fixtures and the rules-violation test in `engine/tests/test_activities.py` (`test_a_step_that_changed_the_projects_rules_fails_by_whatever_route`), `tests/test_agentcheck.py`'s config, and the evals tier's existing cases as the template.
+
+(The former test 7, "the removed blocks and commands are gone", is dropped: it asserted no behaviour and would pass
+forever once the files are deleted; `factory sdlc check` already fails a flow naming an unknown block, and the
+criterion's `grep` covers the names.)
 
 ## Implementation Checklist
 
-1. Modify `plugins/factory/sfactory/agentsandbox.py`: add `read_only` to `_claude`, `build`, `write` and the `Format.render` type, as in Code Examples.
-2. Modify `plugins/factory/sfactory/outputs.py`: add `restore` after `snapshot`.
-3. Modify `plugins/factory/sfactory/runner.py`: extend `READ_ONLY_TOOLS` and pass `read_only` to `agentsandbox.write` in `agent_invocation`.
-4. Modify `engine/engine/activities/agent.py`: add the read-only tree check after the rules check.
-5. Modify `plugins/factory/sfactory/sdlc.py`: `unchecked_heads` skips a `read_only` step as a writer; `head_problems` passes `read_only`.
-6. Modify `plugins/factory/sdlc/blocks/report.toml`: `read_only = true` and the new `does`.
-7. Modify `plugins/factory/sdlc/flows/feature-delivery.json`: both steps run `factory:report`; add the `diff` input to `report-merge`.
-8. Delete `plugins/factory/sdlc/blocks/design-brief.toml` and `plugins/factory/sdlc/blocks/merge-brief.toml`.
-9. Delete `plugins/factory/sfactory/approvalpage.py`.
-10. Modify `plugins/factory/sfactory/cli.py`: remove the `merge-brief`/`design-brief` branch, their two parsers and `shown_inputs`.
-11. Modify `plugins/factory/skills/report/SKILL.md`: the opening as in Code Examples.
-12. Modify `docs/factory-sdlc.md`: rewrite "The report before an approval" (the report step at both approvals, read only, its inputs, `factory page check`, `unchecked_heads` passing a read-only step), the `read_only` key line, and the "no agent step may come between…" sentence; drop every mention of the code pages; list the removed blocks as a drift note for a project's copy.
-13. Create the eval case files `plugins/factory/evals/report-reads-its-inputs-is-done/case.yaml`, `plugins/factory/evals/report-reads-its-inputs-is-done/prompt.md`, `plugins/factory/evals/report-reads-its-inputs-is-done/scaffold.sh` and `plugins/factory/evals/report-reads-its-inputs-is-done/graders/page-and-finding.md`.
-14. Delete `tests/test_approval_pages.py`; modify `tests/test_flow.py` to remove the `shown_inputs` test.
-15. Modify `tests/test_agentsandbox.py`, `tests/test_outputs.py`, `tests/test_support.py` and `engine/tests/test_activities.py` for tests 1 to 4.
-16. Modify `tests/test_delivery_flow.py`: the walk tests (replace the `factory:report` sum-up in the project-flow refusal test with a block that is not `read_only`, add the read-only test; drop the code-page block names) and `tests/test_report_steps.py` for tests 5 to 7.
-17. Run the tests named in Testing Approach (`python3 -m unittest tests.test_agentsandbox tests.test_outputs tests.test_support tests.test_delivery_flow tests.test_report_steps tests.test_flow`, and in `engine`: `python -m unittest tests.test_activities`, with `python -m mypy engine`) and fix what they report; then `skillcheck`, `sdlc check` and `os check`.
+1. Write tests 4, 5 and 9 in `tests/test_flow.py` and `tests/test_delivery_flow.py`, run them on today's code and see each fail for its stated cause.
+2. Modify `plugins/factory/sfactory/agentsandbox.py`: add `read_only` to `_claude`, `build`, `write` and the `Format.render` type, and state the read-only case on `Boundary.workdir`, as in Code Examples.
+3. Modify `plugins/factory/sfactory/agentprobe.py`: `boundary` takes `read_only`; `check` verifies the read-only render too.
+4. Modify `plugins/factory/sfactory/outputs.py`: add `restore` after `snapshot`.
+5. Modify `plugins/factory/sfactory/runner.py`: extend `READ_ONLY_TOOLS` and pass `read_only` to `agentsandbox.write` in `agent_invocation`.
+6. Modify `plugins/factory/sfactory/flow.py`: add `changed_read_only` beside `head_moved`, call it in `_end` after the `head_moved` line for every result, and word `context`'s save line from `read_only`.
+7. Modify `plugins/factory/sfactory/causes.py`: `CONTRACT`'s comment and `MEANS` name a step that broke what it declares.
+8. Modify `plugins/factory/sfactory/sdlc.py`: `unchecked_heads` skips a `read_only` step as a writer; `head_problems` passes `read_only`.
+9. Modify `plugins/factory/sdlc/blocks/report.toml`: `read_only = true` and the new `does`.
+10. Modify `plugins/factory/sdlc/flows/feature-delivery.json`: both steps run `factory:report`; add the `diff` input to `report-merge`.
+11. Modify `plugins/factory/sdlc/flows/design-to-main.json`: its `report-merge` patch gives `checks` and `diff`.
+12. Delete `plugins/factory/sdlc/blocks/design-brief.toml` and `plugins/factory/sdlc/blocks/merge-brief.toml`.
+13. Delete `plugins/factory/sfactory/approvalpage.py`.
+14. Modify `plugins/factory/sfactory/cli.py`: remove the `merge-brief`/`design-brief` branch, their two parsers and `shown_inputs`.
+15. Modify `plugins/factory/skills/report/SKILL.md`: the opening as in Code Examples.
+16. Modify `docs/factory-sdlc.md`: rewrite "The report before an approval" (the report step at both approvals, read only, its inputs, `factory page check`, `unchecked_heads` passing a read-only step), the `read_only` key line (the box, the close's check, what the step is told), and the "no agent step may come between…" sentence; drop every mention of the code pages; list the removed blocks as a drift note for a project's copy.
+17. Create the eval case files `plugins/factory/evals/report-reads-its-inputs-is-done/case.yaml`, `plugins/factory/evals/report-reads-its-inputs-is-done/prompt.md`, `plugins/factory/evals/report-reads-its-inputs-is-done/scaffold.sh` and `plugins/factory/evals/report-reads-its-inputs-is-done/graders/page-and-finding.md`.
+18. Delete `tests/test_approval_pages.py`; modify `tests/test_flow.py` to remove the `shown_inputs` test.
+19. Modify `tests/test_agentsandbox.py`, `tests/test_outputs.py`, `tests/test_support.py`, `tests/test_agentcheck.py` and `engine/tests/test_activities.py` for tests 1, 2, 3, 7 and 10.
+20. Modify `tests/test_delivery_flow.py` (replace the `factory:report` sum-up in the project-flow refusal test with a block that is not `read_only`; drop the code-page block names) and `tests/test_report_steps.py` for test 6.
+21. Run the tests named in Testing Approach (`python3 -m unittest tests.test_agentsandbox tests.test_agentcheck tests.test_outputs tests.test_support tests.test_delivery_flow tests.test_report_steps tests.test_flow`, and in `engine`: `python -m unittest tests.test_activities`) and fix what they report; then `skillcheck`, `sdlc check` and `os check`.
 
 ## Acceptance Criteria
 
-- [ ] `plugins/factory/sdlc/flows/feature-delivery.json`: its `report` and `report-merge` steps run block `factory:report`, with the inputs in the table above (looks; checks, looks, evals, review, diff); the flows that extend it resolve with them (tests 6).
+- [ ] `plugins/factory/sdlc/flows/feature-delivery.json`: its `report` and `report-merge` steps run block `factory:report`, with the inputs in the table above (looks; checks, looks, evals, review, diff); the flows that extend it resolve with theirs (design to main: checks, diff) (test 6).
 - [ ] `plugins/factory/sdlc/blocks/report.toml` is `read_only = true` and makes `brief.html` and `finding.txt` and runs `factory page check` after (test 6).
-- [ ] `agentsandbox.build(read_only=True)`: the session can write only its output folders, the checkout and git's folders are denied, and the format's own verifier accepts the document (tests 1, 2).
-- [ ] `engine/engine/activities/agent.py`: a read-only step whose session changed the repo fails as `CONTRACT`, with the tree restored and nothing committed; the paths are named in the message (test 4).
+- [ ] `agentsandbox.build(read_only=True)`: the session can write only its output folders, the checkout and git's folders are denied, and the format's own verifier accepts the document against `agentprobe.boundary(read_only=True)`; `factory agent check` verifies it (tests 1, 2, 10).
+- [ ] `flow._end`: a read-only step whose session changed the repo fails as `CONTRACT` on every way its attempt ends, with the tree restored and nothing committed; the paths are named in the message (tests 4, 7).
+- [ ] `flow.context` tells a read-only step it changes nothing in the repo (test 9).
 - [ ] `sdlc.unchecked_heads` passes a flow with a read-only step between the review and CI and the merge question, and still refuses one with any other agent step there (test 5).
-- [ ] `plugins/factory/skills/report/SKILL.md` takes its facts from its inputs and keeps #433's guidelines; it names no code page (read; test 6 reads it).
-- [ ] `plugins/factory/sdlc/blocks/design-brief.toml`, `merge-brief.toml`, `plugins/factory/sfactory/approvalpage.py`, their `factory step` commands, `cli.shown_inputs` and `tests/test_approval_pages.py` are gone, and no file under `plugins`, `docs`, `tests`, `engine` names them except a design's history (test 7; `grep` finds none).
+- [ ] `plugins/factory/skills/report/SKILL.md` takes its facts from its inputs and keeps #433's guidelines; it names no code page (read; the eval, test 8).
+- [ ] `plugins/factory/sdlc/blocks/design-brief.toml`, `merge-brief.toml`, `plugins/factory/sfactory/approvalpage.py`, their `factory step` commands, `cli.shown_inputs` and `tests/test_approval_pages.py` are gone, and no file under `plugins`, `docs`, `tests`, `engine` names them except a design's history (`grep` finds none; `sdlc check` passes).
 - [ ] `docs/factory-sdlc.md`, "The report before an approval" and the `read_only` key, say what is true now, with no mention of code pages (read).
-- [ ] The step's times after the change are compared with the table and recorded in the task's closing comment: the design report's median stays near 26 s and the merge report's near 30 s (query of `runs.v5.db` by step id; after the rollout, not by a test).
+- [ ] The step's times after the change are compared with the table over every run since the merge and recorded in the task's closing comment: each step's median at or below its free-page mean (31 s, 44 s) and its slowest at or below the free-page slowest (83 s, 257 s), or a task filed with the figures (query of `runs.v5.db` by step id; after the rollout, not by a test).
 - [ ] The report skill's eval case `report-reads-its-inputs-is-done` passes with a real agent, and the checks in CLAUDE.md pass.
 
 ## Open Questions
 
 - [ ] REVIEW.md and the mockup are read from beside the design file, not given as inputs of their own. Recommended: keep it so, because the task already names the design file and a new input form would copy where a design lives; if the principal wants them as named inputs, add a source `design` that makes one file listing them.
 - [ ] Should a step outside a git repo (no snapshot) be unchecked? Recommended: yes, as now for every step: the engine's flows always run in a repo; the box still holds.
-- [ ] The comparison of times can only be taken after the change runs. Recommended: record it in the task's closing comment after ten approvals have run, rather than make a test of it (a test of a time is a magic value).
+- [ ] The comparison of times can only be taken after the change runs. Recommended: take it over every run since the merge when the task's outcome is next reviewed, held to the free page's recorded mean and slowest, and record it in the task's closing comment rather than make a test of it (a test of a time is a magic value).
+- [ ] A run inside one of the two code steps (`report`, `report-merge` as `factory step design-brief|merge-brief`) at the moment the engine's build switches would end under a plan that now names an agent step. Recommended: land the build when no run is inside those steps (each takes under a second as code, so the window is tiny), and say so in the PR; no versioning code, because every later step, including a run sent back to `report-merge`, resolves from the plan at its boundary.
