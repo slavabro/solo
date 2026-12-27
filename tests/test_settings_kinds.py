@@ -451,11 +451,11 @@ class ByHome(Fixture):
         after = config.load_committed(self.repo)
         same = lambda c: dataclasses.replace(c, strays=(), explicit=frozenset(), repo_config="")  # noqa: E731
         self.assertEqual(same(after), same(before))
-        self.assertEqual(config.lost(self.repo), confighome.unmarked())  # the window until the PR merges is shown
+        self.assertEqual(config.lost(self.repo), confighome.BranchState(confighome.UNMARKED, confighome.unmarked()))
         pre = git("rev-parse", "origin/main", cwd=self.repo)
         git("push", "-q", "origin", "origin/factory/move-run-move:refs/heads/main", cwd=self.repo)  # the PR merges
         git("fetch", "-q", "origin", cwd=self.repo)
-        self.assertEqual(config.lost(self.repo), "")
+        self.assertIsNone(config.lost(self.repo))
         merged = config.load_committed(self.repo)
         self.assertEqual(merged.repo_config, confighome.BRANCH)
         self.assertEqual(same(merged), same(before))  # the pair reads the same, with the stray copies gone
@@ -481,11 +481,14 @@ class ByHome(Fixture):
         git("fetch", "-q", "--prune", "origin", cwd=self.repo)
         self.assertFalse(config.marked(config.text_at(self.repo, "origin/main")))
         self.assertEqual(config.revision(self.repo).config, f"origin/{confighome.BRANCH}")
-        said = config.lost(self.repo)
-        self.assertEqual(said, confighome.unmarked())
-        self.assertIn("does not say the project has moved", said)
-        self.assertIn("reopen it", said)
+        state = config.lost(self.repo)
+        self.assertEqual(state, confighome.BranchState(confighome.UNMARKED, confighome.unmarked()))
+        self.assertFalse(state.saves_refused or state.reads_refused)  # its saves still land, its reads go on
+        self.assertIn("does not say the project has moved", state.words)
+        self.assertIn("reopen it", state.words)
         self.assertEqual(config.load_committed(self.repo).limits.window, 7)
+        settingskinds.publish(self.cfg, "limits", "", {"window": "9"}, "run-l", gh=str(self.gh))  # the writer agrees
+        self.assertEqual(config.load_committed(self.repo).limits.window, 9)
 
     def test_a_revert_writes_back_one_change_and_the_move_is_not_undone(self):
         self.write_main(TOML + "\n[limits]\nwindow = 20\n")

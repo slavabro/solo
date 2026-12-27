@@ -343,7 +343,12 @@ nothing where origin has none).
 
 **A move whose PR is not merged** (still open, or closed without merging) leaves the branch with a default branch that
 does not say `[repo] config`: every reader reads the branch, so each moment reads one value, and the `config-history`
-read shows the problem until the default branch says it.
+read shows the problem until the default branch says it; live saves still land.
+
+Each of these is one kind of problem (`lost`, `absent` or `unmarked`, `confighome.branch_state`, the rule the writer
+follows too), and the read carries the kind with its heading, its words and what it means for a save, so the Settings
+tab, the API and `factory config history` say the same: "Branch lost" (live saves are refused until the push restores
+it) or "Move not merged" (live saves still land).
 
 **A key in the wrong file** is refused, naming its home, for example: `verify.commands is in .factory/settings.toml on
 factory/config, which holds how the factory works here; it is what the code needs, so it belongs in .factory.toml and

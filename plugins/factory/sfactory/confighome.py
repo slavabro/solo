@@ -6,6 +6,7 @@ factory works on this repo; it sits in `<dir>/settings.toml` on the branch `fact
 from __future__ import annotations
 
 from collections.abc import Iterator
+from dataclasses import dataclass
 from typing import Any
 
 CODE = "code"
@@ -53,6 +54,56 @@ def unmarked() -> str:
             f"([{MARK[0]}] {MARK[1]}): every reader reads {BRANCH}, and the copies left in {CODE_FILE} are read by "
             f"nothing. Merge the move's pull request, which says it; if it was closed without merging, reopen it and "
             f"merge it")
+
+
+LOST = "lost"  # origin no longer has the branch this clone last saw: readers read that commit, saves are refused
+ABSENT = "absent"  # the code says the project has moved and this clone has no branch: reads and saves are refused
+UNMARKED = "unmarked"  # the branch is here and the code does not say the project has moved: reads and saves go on
+HEADINGS = {LOST: "Branch lost", ABSENT: "Branch lost", UNMARKED: "Move not merged"}
+CONSEQUENCES = {LOST: "Live saves are refused until that push restores it",
+                ABSENT: "Live saves are refused until that push restores it",
+                UNMARKED: f"Live saves still land on {BRANCH}"}
+
+
+@dataclass(frozen=True)
+class BranchState:
+    """Why a clone cannot trust a project's config branch: its `kind` (LOST, ABSENT, UNMARKED), which every behaviour
+    follows, and `words`, which name what restores it. The heading and the consequence every face shows are the
+    kind's."""
+    kind: str
+    words: str
+
+    @property
+    def saves_refused(self) -> bool:
+        """Whether the writer refuses a live save (configbranch fails closed rather than start a second history)."""
+        return self.kind in (LOST, ABSENT)
+
+    @property
+    def reads_refused(self) -> bool:
+        """Whether every reader of the project's settings refuses for this cause (nothing is read from the code
+        alone)."""
+        return self.kind == ABSENT
+
+    def shown(self) -> dict[str, Any]:
+        """What the `config-history` read carries, so every face says the same and follows the same rule: the kind,
+        the heading, the words, the consequence for a save, `said` (the words with the consequence), and whether
+        saves and reads are refused."""
+        consequence = CONSEQUENCES[self.kind]
+        return {"kind": self.kind, "heading": HEADINGS[self.kind], "words": self.words, "consequence": consequence,
+                "said": f"{self.words}. {consequence}.", "saves_refused": self.saves_refused,
+                "reads_refused": self.reads_refused}
+
+
+def branch_state(here: str, origin_has: bool, moved: bool | None) -> BranchState | None:
+    """The one rule for a config branch's trouble, None when there is none, from the facts its asker holds: `here`,
+    the branch's commit this clone has ("" when none); `origin_has`, whether origin has it as far as the asker knows;
+    `moved`, whether the code commit says the project has moved (None: no `.factory.toml` to say). The writer
+    (configbranch) asks it with origin's own answer, the reader (config.lost) with its last fetch."""
+    if here and not origin_has:
+        return BranchState(LOST, lost(here))
+    if not here:
+        return BranchState(ABSENT, lost()) if moved else None
+    return BranchState(UNMARKED, unmarked()) if moved is False else None
 
 
 SECTION_HOMES = {

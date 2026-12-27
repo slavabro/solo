@@ -100,15 +100,16 @@ def head(root: Path) -> str:
 def _lost(root: Path, tip: str, code: str) -> str:
     """`tip` (the remote's head); ConfigBranchError when the remote has none but the project has moved, by this clone's
     last sight of the branch or by the code commit `code`'s own word (confighome.MARK): the remote lost its branch,
-    so the writer fails closed rather than start a second history (confighome.lost names the push that restores it)."""
+    so the writer fails closed rather than start a second history. The rule is confighome.branch_state's, the one the
+    `config-history` read shows (config.lost), asked with origin's own answer; its words name the push that restores
+    it."""
     from . import config  # its reader of `.factory.toml` at a commit (config never imports this module)
 
-    if tip:
-        return tip
-    if seen := _local_head(root):
-        raise ConfigBranchError(confighome.lost(seen))
-    if code and config.marked(config.text_at(root, code)):
-        raise ConfigBranchError(confighome.lost())
+    text = config.text_at(root, code) if code else None
+    state = confighome.branch_state(tip or _local_head(root), bool(tip),
+                                    None if text is None else config.marked(text))
+    if state is not None and state.saves_refused:
+        raise ConfigBranchError(state.words)
     return tip
 
 

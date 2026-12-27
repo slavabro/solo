@@ -942,21 +942,18 @@ def fetch(root: Path, branch: str = "") -> None:
     outside(["git", "fetch", "--quiet", "origin", *wanted], cwd=root)
 
 
-def lost(root: Path, branch: str = "") -> str:
-    """Why this clone cannot trust the project's config branch, "" when it can: origin no longer has the branch this
-    clone still reads (its last fetch found none), or the default branch says the project has moved and this clone
-    has no branch at all (every reader refuses then). In confighome.lost's words, naming the push that restores it.
-    Or the branch is here and the default branch does not say the project has moved (confighome.unmarked): the move's
-    pull request is not merged, or was closed. What the `config-history` read shows, so every face does."""
+def lost(root: Path, branch: str = "") -> confighome.BranchState | None:
+    """Why this clone cannot trust the project's config branch, None when it can (confighome.branch_state, the rule
+    the writer asks too), from this clone's last fetch: origin no longer has the branch this clone still reads
+    (LOST), the default branch says the project has moved and this clone has no branch at all (ABSENT: every reader
+    refuses then), or the branch is here and the default branch does not say the project has moved (UNMARKED: the
+    move's pull request is not merged, or was closed). What the `config-history` read shows, so every face does."""
     ref = f"origin/{confighome.BRANCH}"
     seen = subprocess.run(["git", "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"], cwd=root,
                           capture_output=True, text=True).stdout.strip()
     code = text_at(root, f"origin/{branch or default_branch(root.resolve())}")
-    if seen and _has_commit(root, LOST):
-        return confighome.lost(seen)
-    if seen:
-        return confighome.unmarked() if code is not None and not marked(code) else ""
-    return confighome.lost() if marked(code) else ""
+    return confighome.branch_state(seen, not (seen and _has_commit(root, LOST)),
+                                   None if code is None else marked(code))
 
 
 def pinned_revision(root: Path, run_id: str) -> Revision | None:

@@ -185,18 +185,27 @@ class EveryKeyHasItsHome(unittest.TestCase):
                     contextlib.redirect_stdout(io.StringIO()) as said:
                 self.assertEqual(factory_cli.main(["--repo", tmp, "config", "history"]), 0)
             self.assertEqual(said.getvalue(), "No change yet on factory/config\n")
-            problem = "origin has no factory/config any more: push it back (git push origin abc:refs/heads/factory/config)"
-            for rows in ([undoable], []):  # the read's problem, first, with its rows and without any
+            from engine.desk import settings_pages
+            states = [confighome.branch_state("c" * 40, False, True), confighome.branch_state("", False, True),
+                      confighome.branch_state("c" * 40, True, False)]  # lost, absent, unmarked
+            for state, rows in ((s, r) for s in states for r in ([undoable], [])):  # first, with rows and without
+                assert state is not None
                 changes[:] = rows
+                read = {"changes": changes, "empty": "No change yet on factory/config", "problem": state.shown(),
+                        "saves_refused": state.saves_refused}
 
                 def troubled(target: str, values: dict | None = None) -> dict:
-                    return {"data": {"changes": changes, "empty": "No change yet on factory/config",
-                                     "problem": problem, "saves_refused": True}}
+                    return {"data": read}
                 with mock.patch.object(factory_engine, "get", troubled), \
                         contextlib.redirect_stdout(io.StringIO()) as said:
                     self.assertEqual(factory_cli.main(["--repo", tmp, "config", "history"]), 0)
                 printed = said.getvalue()
-                self.assertTrue(printed.startswith(f"Problem: {problem}\n"), printed)
+                heading, words = state.shown()["heading"], state.shown()["said"]
+                self.assertTrue(printed.startswith(f"{heading}: {words}\n"), printed)
+                self.assertIn(confighome.CONSEQUENCES[state.kind], printed)  # whether the next save is refused
+                desk = settings_pages.branch_problem(read)  # the Desk draws the same heading and the same words
+                self.assertIn(heading, desk)
+                self.assertIn(pages.e(words), desk)
                 self.assertEqual(f"{'a' * 12}  limits: window" in printed, bool(rows))
                 self.assertNotIn("No change yet", printed)  # the problem is what an empty history says
             asked = asked[:3]

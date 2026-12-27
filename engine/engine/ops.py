@@ -3217,18 +3217,20 @@ def config_history(settings: EngineSettings, project_id: str, page: tuple[int, i
     """Every change on the project's config branch as last fetched, newest first: when, its title, who and why, its
     run, kind, settings and files, and whether it can be undone (`undo`: why not, `blocked_by`: the change to undo
     first); `page` (where it starts, how many): only those. A project that has not moved has none, and says so.
-    `problem` (config.lost), "" when there is none: a branch origin has lost, with the push that restores it (the
-    readers having refused, on a clone with no branch, or read the commit last seen), and `saves_refused` then; or a
-    branch the default branch does not say the project has moved to (the move's pull request not merged), whose saves
-    still land. Shown here so every face shows it."""
+    `problem` (config.lost), None when there is none: its `kind` (confighome: a branch origin has lost, the readers
+    reading the commit last seen; a moved project's clone with no branch, the readers refusing; or a branch the
+    default branch does not say the project has moved to, the move's pull request not merged), its `heading`, its
+    `words` naming what restores it, the `consequence` for a save and `said` (the words with it), the same on every
+    face; `saves_refused`, the kind's."""
     root = _engine_repo(settings, project_id).root
-    problem = config.lost(root)
-    refused = bool(problem) and problem != factory_confighome.unmarked()  # the writer refuses a lost branch alone
-    if not refused:
+    state = config.lost(root)
+    if state is None or not state.reads_refused:
         _sdlc_repo(settings, project_id)  # any other reason its settings don't read is this read's refusal
+    problem = state.shown() if state is not None else None
+    refused = state is not None and state.saves_refused
     entries = factory_configbranch.log(root)  # the branch as last fetched: none on a clone that never had it
-    if not entries and not problem:
-        return {"project": project_id, "moved": False, "changes": [], "total": 0, "problem": "",
+    if not entries and problem is None:
+        return {"project": project_id, "moved": False, "changes": [], "total": 0, "problem": None,
                 "saves_refused": False,
                 "empty": f"Settings are read from {config.CONFIG_NAME}; moving them makes changes live"}
     blocked = factory_configbranch.blocked_by(entries)

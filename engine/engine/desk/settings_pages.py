@@ -174,14 +174,12 @@ def history(project: str, found: dict[str, Any] | None, args: Mapping[str, str],
 
 
 def branch_problem(found: dict[str, Any] | None) -> str:
-    """The config branch's problem (the `config-history` read's), read before anything else on the page: a lost branch
-    refuses every live save until the push it names restores it; a move whose pull request is not merged still saves."""
-    if not found or not found.get("problem"):
+    """The config branch's problem (the `config-history` read's), read before anything else on the page, in the read's
+    own heading and words, as every face shows them: a problem that refuses live saves fails; one whose saves still
+    land waits."""
+    if not found or not (problem := found.get("problem")):
         return ""
-    if found.get("saves_refused"):
-        return alert("failed", "Branch lost", e(found["problem"]) + ". Live saves are refused until that push "
-                                                                    "restores it.")
-    return alert("waiting", "Move not merged", e(found["problem"]) + ".")
+    return alert("failed" if problem["saves_refused"] else "waiting", problem["heading"], e(problem["said"]))
 
 
 def settings_page(settings: EngineSettings, project: str, view: dict[str, Any] | None, error: str, form: str,
@@ -189,8 +187,9 @@ def settings_page(settings: EngineSettings, project: str, view: dict[str, Any] |
                   args: Mapping[str, str] | None = None) -> str:
     title = f"{project_label(project)} · Settings"
     top = branch_problem(found)
-    if view is None:  # a lost branch is the cause the settings read refused with: said once, under one heading
-        unread = "" if top and found and found["problem"] in error else alert("failed", "Not read", e(error))
+    if view is None:  # a branch whose kind refuses every read is the cause the settings read refused with: said once
+        cause = (found or {}).get("problem") or {}
+        unread = "" if cause.get("reads_refused") else alert("failed", "Not read", e(error))
         return layout(title, "/projects", settings, None, top + unread, project=project, tab="settings")
     rows, moved = view["settings"], bool(view.get("moved"))
     note = top + (change_started(workflow=workflow) if done in ("settings-set", "config-revert") else "")

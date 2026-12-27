@@ -56,6 +56,38 @@ class EveryKeyHasAHome(unittest.TestCase):
         self.assertEqual(wrong, {}, "the reference names a setting the registry lacks or puts elsewhere")
 
 
+class BranchStates(unittest.TestCase):
+    """The one rule for a config branch's trouble (confighome.branch_state), which the writer and every face follow by
+    its kind, never by its words."""
+
+    def test_each_kind_follows_from_the_facts_and_carries_its_refusals_heading_and_consequence(self):
+        seen = "c" * 40
+        cases = {  # (here, origin has it, the code says it moved) -> kind, saves refused, reads refused
+            (seen, False, True): (confighome.LOST, True, False),
+            (seen, False, None): (confighome.LOST, True, False),
+            ("", False, True): (confighome.ABSENT, True, True),
+            ("", True, True): (confighome.ABSENT, True, True),
+            (seen, True, False): (confighome.UNMARKED, False, False),
+        }
+        for facts, (kind, saves, reads) in cases.items():
+            with self.subTest(facts):
+                state = confighome.branch_state(*facts)
+                assert state is not None
+                self.assertEqual((state.kind, state.saves_refused, state.reads_refused), (kind, saves, reads))
+                shown = state.shown()
+                self.assertEqual((shown["kind"], shown["heading"], shown["words"]),
+                                 (kind, confighome.HEADINGS[kind], state.words))
+                self.assertEqual(shown["said"], f"{state.words}. {confighome.CONSEQUENCES[kind]}.")
+                self.assertEqual((shown["saves_refused"], shown["reads_refused"]), (saves, reads))
+        self.assertEqual(confighome.branch_state(seen, False, True).words, confighome.lost(seen))
+        self.assertEqual(confighome.branch_state("", False, True).words, confighome.lost())
+        self.assertEqual(confighome.branch_state(seen, True, False).words, confighome.unmarked())
+        for facts in ((seen, True, True), (seen, True, None), ("", False, False), ("", False, None)):
+            self.assertIsNone(confighome.branch_state(*facts), facts)  # in step, or a project that never moved
+        self.assertIn("refused", confighome.CONSEQUENCES[confighome.LOST])
+        self.assertNotIn("refused", confighome.CONSEQUENCES[confighome.UNMARKED])
+
+
 class Refusals(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()

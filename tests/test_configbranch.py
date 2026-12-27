@@ -208,10 +208,10 @@ class Writer(unittest.TestCase):
                 write_it()
             self.assertIn(f"push it back (git push origin {seen}:refs/heads/{confighome.BRANCH})", str(caught.exception))
         self.assertEqual(git("ls-remote", "--heads", "origin", confighome.BRANCH, cwd=self.repo), "")  # nothing made
-        self.assertEqual(config.lost(self.repo), confighome.lost(seen))  # what the config-history read shows
+        self.assertEqual(config.lost(self.repo), confighome.BranchState(confighome.LOST, confighome.lost(seen)))
         git("push", "-q", "origin", f"{seen}:refs/heads/{confighome.BRANCH}", cwd=self.repo)  # the push it names
         config.fetch(self.repo)
-        self.assertEqual(config.lost(self.repo), "")
+        self.assertIsNone(config.lost(self.repo))
 
     def test_a_fresh_clone_of_a_moved_project_with_no_config_branch_refuses_naming_the_cause(self):
         (self.remote.base / "moved").mkdir()
@@ -231,7 +231,7 @@ class Writer(unittest.TestCase):
             self.assertEqual(str(caught.exception), confighome.lost())
         self.assertIn(f"git push origin <its head>:refs/heads/{confighome.BRANCH}", confighome.lost())
         self.assertIn("[repo] config", confighome.lost())
-        self.assertEqual(config.lost(fresh), confighome.lost())  # what the config-history read shows
+        self.assertEqual(config.lost(fresh), confighome.BranchState(confighome.ABSENT, confighome.lost()))
         for write_it in (lambda: configbranch.commit(fresh, ".factory", "origin/main", window(20), check, key="r",
                                                      run="r", kind="limits", who="", why=""),
                          lambda: configbranch.ensure(fresh, {SETTINGS: ""}, code="origin/main", key="run-m", who="",

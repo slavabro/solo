@@ -471,9 +471,9 @@ def config_change(cfg: config_mod.Config, args: argparse.Namespace) -> int:
         print(json.dumps(data, indent=2))
         return 0
     rows = data.get("changes", [])
-    if data.get("problem"):
-        print(f"Problem: {data['problem']}")  # what the Desk shows above the same read's rows
-    if not rows and not data.get("problem"):
+    if problem := data.get("problem"):
+        print(f"{problem['heading']}: {problem['said']}")  # the read's own heading and words, as the Desk shows them
+    if not rows and not problem:
         print(data.get("empty", "No change yet"))
     for row in rows:
         print(f"{row['day']}  {row['sha'][:12]}  {row['title']}")  # the day as the Desk shows the same read

@@ -543,17 +543,20 @@ class ConfigOnTheTableTest(unittest.TestCase, Isolated, Served):
 
     def test_a_branch_origin_lost_is_the_historys_problem_naming_the_push_that_restores_it(self):
         from engine.factory import config, confighome
-        from test_flow_pin import Remote, git
+        from test_flow_pin import git
 
         seen = subprocess_out(self.repo, "rev-parse", f"origin/{self.branch}")
         git("update-ref", "-d", f"refs/heads/{self.branch}", cwd=self.remote.bare)
         config.fetch(self.repo)  # what the engine's next fetch finds
         status, out = self.call("GET", f"/api/v1/projects/{self.project}/config-history")
         self.assertEqual(status, 200, out)
-        self.assertEqual(out["data"]["problem"], confighome.lost(seen))  # every face shows the read's problem
+        problem = out["data"]["problem"]  # every face shows the read's problem, by its kind
+        self.assertEqual((problem["kind"], problem["words"], problem["heading"]),
+                         (confighome.LOST, confighome.lost(seen), "Branch lost"))
         self.assertEqual(out["data"]["changes"][0]["sha"], self.second)  # still read: the commit last seen
         from engine.desk import settings_pages
         self.assertTrue(out["data"]["saves_refused"])
+        self.assertFalse(problem["reads_refused"])
         view = ops.project_settings(self.settings, self.project)
         page = settings_pages.settings_page(self.settings, self.project, view, "", "form-token", "",
                                             found=out["data"])  # signed in: its forms drawn
@@ -563,20 +566,53 @@ class ConfigOnTheTableTest(unittest.TestCase, Isolated, Served):
         self.assertIn(f"git push origin {seen}:refs/heads/{self.branch}", page)
         self.assertIn("Live saves are refused until that push restores it", page)
         self.assertEqual(page.count("Branch lost"), 1)  # and not again beside the history
-        # a fresh clone of a moved project, made after origin lost the branch: no history, the problem alone
-        (self.base / "marked").mkdir()
-        marked = Remote(self.base / "marked", {".factory.toml": f'[repo]\nconfig = "{self.branch}"\n'},
-                        settings="[limits]\nwindow = 30\n")
-        git("update-ref", "-d", f"refs/heads/{self.branch}", cwd=marked.bare)
-        fresh = marked.clone()
-        install.SETTINGS.write_text(f'repos = ["{fresh}"]\ntime_zone = "UTC"\nserver_port = 1\n')
-        shown = ops.config_history(settings_mod.load(), f"local/{fresh.name}")
-        self.assertEqual((shown["moved"], shown["changes"], shown["problem"]), (True, [], confighome.lost()))
-        with self.assertRaises(ops.OpError) as refused:  # the settings refuse to read, for the same cause
-            ops.project_settings(settings_mod.load(), f"local/{fresh.name}")
-        page = settings_pages.settings_page(self.settings, f"local/{fresh.name}", None, str(refused.exception), "", "",
-                                            found=shown)
+
+    def clone_of(self, name: str, code: str, lost: bool) -> str:
+        """A clone the engine reads, of a remote whose default branch has `code` and which has the config branch,
+        unless `lost` before the clone was made; its project's name."""
+        from test_flow_pin import Remote, git
+        (self.base / name).mkdir()
+        made = Remote(self.base / name, {".factory.toml": code}, settings="[limits]\nwindow = 30\n")
+        if lost:
+            git("update-ref", "-d", f"refs/heads/{self.branch}", cwd=made.bare)
+        clone = made.clone()
+        install.SETTINGS.write_text(f'repos = ["{clone}"]\ntime_zone = "UTC"\nserver_port = 1\n')
+        return f"local/{clone.name}"
+
+    def settings_route(self, project: str) -> str:
+        """The Desk's real /settings page for `project`, as a person signed in reads it."""
+        from urllib.parse import quote
+        self.sign_in()
+        status, _, page = self.get(f"/settings?project={quote(project, safe='')}")
+        self.assertEqual(status, 200, page)
+        return page
+
+    def test_a_fresh_moved_clone_with_no_branch_shows_one_branch_lost_on_the_desks_own_page(self):
+        from engine.factory import confighome
+        project = self.clone_of("marked", f'[repo]\nconfig = "{self.branch}"\n', lost=True)
+        shown = ops.config_history(settings_mod.load(), project)  # no history: the problem alone
+        self.assertEqual((shown["moved"], shown["changes"], shown["problem"]["kind"], shown["problem"]["words"]),
+                         (True, [], confighome.ABSENT, confighome.lost()))
+        self.assertTrue(shown["saves_refused"] and shown["problem"]["reads_refused"])
+        with self.assertRaises(ops.OpError):  # the settings refuse to read, for the same cause
+            ops.project_settings(settings_mod.load(), project)
+        page = self.settings_route(project)
         self.assertEqual((page.count("Branch lost"), "Not read" in page), (1, False))  # one heading for one cause
+        self.assertIn("Live saves are refused until that push restores it", page)
+
+    def test_a_branch_the_default_branch_does_not_say_it_moved_to_still_saves_and_says_move_not_merged(self):
+        from engine.factory import confighome
+        project = self.clone_of("unmarked", '[verify]\ncommands = ["true"]\n', lost=False)
+        shown = ops.config_history(settings_mod.load(), project)
+        self.assertEqual((shown["problem"]["kind"], shown["problem"]["words"], shown["saves_refused"]),
+                         (confighome.UNMARKED, confighome.unmarked(), False))
+        self.assertFalse(shown["problem"]["reads_refused"])
+        ops.project_settings(settings_mod.load(), project)  # its settings read: the branch's
+        page = self.settings_route(project)
+        self.assertEqual(page.count("Move not merged"), 1)
+        for wrong in ("Branch lost", "Live saves are refused", "Not read"):
+            self.assertNotIn(wrong, page)
+        self.assertIn(f"Live saves still land on {self.branch}", page)
 
     def test_the_engines_own_build_checks_a_change_and_refuses_a_block_it_lacks(self):
         from urllib.parse import urlencode
