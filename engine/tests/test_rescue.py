@@ -18,7 +18,7 @@ from temporalio.service import RPCError, RPCStatusCode
 
 from engine import ops, rescue, schedules
 from engine.desk import pages
-from engine.factory import deploy_releases, enginedeploy, enginesource, install
+from engine.factory import config as factory_config, deploy_releases, enginedeploy, enginesource, install
 from engine.factory import merge_github, merge_settings
 from engine.models import MACHINE
 from engine.rescue import Reason, Verdict
@@ -367,10 +367,10 @@ class KeptWithTheReadTest(unittest.TestCase):
         toml.write_text(toml.read_text() + '\n[land]\nwith = "skill:land"\n')  # refused by this build
         git("commit", "-qam", "a key this build predates", cwd=repo)
         git("push", "-q", "origin", "main", cwd=repo)
-        asked: list[tuple[Path, str]] = []
+        asked: list[tuple[Path, object]] = []
 
-        def source_reads(root: Path, ref: str) -> install.SourceRead:
-            asked.append((root, ref))
+        def source_reads(root: Path, rev: object) -> install.SourceRead:
+            asked.append((root, rev))
             return ours()
         with mock.patch.object(schedules.install, "source_reads", source_reads), \
                 mock.patch.object(schedules.install, "deploy_source_commit", lambda: "s1"), \
@@ -380,7 +380,7 @@ class KeptWithTheReadTest(unittest.TestCase):
         assert first.problem is not None
         self.assertEqual((first.problem.kind, first.source_ci), (schedules.BEHIND, ours()))
         self.assertIs(again, first)
-        self.assertEqual(asked, [(repo.resolve(), "origin/main")])  # one run of the source's code for both reads
+        self.assertEqual(asked, [(repo.resolve(), factory_config.Revision("origin/main", ""))])  # one run for both reads
 
 
 if __name__ == "__main__":

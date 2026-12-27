@@ -31,7 +31,6 @@ SETTINGS_INFO = {  # by whether the project has moved
     True: ("A live setting is saved as one commit on the config branch, read by every run that starts after it: no PR, "
            "CI run or deploy. One the code needs is saved as one PR to .factory.toml, which applies once you merge it. "
            + FORMS)}
-HISTORY_PER = 20  # the history's page: a screenful of changes on a desk, the rest a page away
 ELSEWHERE = {"ci": ("CI's settings", "/ci/project"), "deploy": ("Production", "/production/project")}
 
 
@@ -124,10 +123,9 @@ def section(project: str, title: str, rows: list[dict[str, Any]], form: str, lab
 
 
 def history_spec(project: str) -> ui_list.Spec[dict[str, Any]]:
-    """The history as a list: newest first, paged by the list's own paging."""
+    """The history as a list: newest first, paged by the list's own paging and its page size (`per`)."""
     return ui_list.Spec(settings_url(project), name=lambda c: str(c["title"]), groupings=(ui_list.ONE_LIST,),
-                        sorts=(ui_list.Sort("when", "When", lambda c: datetime.fromisoformat(c["when"]).timestamp()),),
-                        per=HISTORY_PER)
+                        sorts=(ui_list.Sort("when", "When", lambda c: datetime.fromisoformat(c["when"]).timestamp()),))
 
 
 def _undo(project: str, change: dict[str, Any], form: str) -> str:
