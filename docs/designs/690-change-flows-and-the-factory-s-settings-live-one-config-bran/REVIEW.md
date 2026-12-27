@@ -6,15 +6,18 @@
 
 Lets the factory's own settings and flows change in seconds instead of hours, with every change checked by code, recorded and undoable.
 
-- How the factory works on a repo (a step's model, a route, a limit, the delivery gate) moves to a branch of its own, `factory/config`. A change is one checked commit there, live at the next step, with no pull request, CI run or deploy.
-- What the code needs to be built, tested, run or shipped (`[verify]`, `[ci]`, `[repo]` and the rest of the left column) stays on the default branch and still changes by pull request.
-- Every change records who made it, why and which run; one action undoes it. The history is shown on the Desk, in the API and in the CLI.
+- How the factory works on a repo (a step's model, a route, a limit, the delivery gate, attaching or detaching a flow) moves to a branch of its own, `factory/config`. A change is one checked commit there, read by every run that starts after it, with no pull request, CI run or deploy. Runs already open keep what they started with until #695 makes them follow.
+- What the code needs to be built, tested, run or shipped (`[verify]`, `[ci]`, `[repo]` and the rest) stays on the default branch and still changes by pull request, from the same forms.
+- Every change records who made it, why, which run and which settings; one action undoes it, after a preview of what it writes back. The history is shown on the Desk, in the API and in the CLI, and each setting says who set it last.
+- Every place that reads settings today reads both homes, and fetches both, so no setting falls back to its default after the move and a change pushed from another machine is seen by the next run.
+- A code change that would break the live config is stopped in every project, by `factory sdlc check` and by the merge lane at the moment it lands.
 - No agent step can write the config: a guard rule and a test hold it.
 
 ## Data Changes
 
-- The branch `factory/config` (a plain branch behind a ruleset that blocks deletion and non-fast-forward pushes), holding the project's settings file, flows, guidance, task mapping and practice addenda. No database change.
-- A one-time move per project carries the keys across: one commit on the new branch, then one ordinary pull request removing them from the default branch.
+- The branch `factory/config` (a plain branch behind a ruleset that blocks deletion and non-fast-forward pushes, asked of the forge), holding the project's settings file, flows, guidance, task mapping and practice addenda. No database change.
+- A second pin per open run, so a run keeps both the code commit and the config commit it started on.
+- A one-time move per project carries the keys across: one commit on the new branch, then one ordinary pull request removing them from the default branch. Running it twice changes nothing more.
 
 ## New Files, Modified Files, Deleted Files and Totals
 
@@ -23,126 +26,161 @@ Lets the factory's own settings and flows change in seconds instead of hours, wi
 ## New Files
 
 - `plugins/factory/sfactory/confighome.py`
-  The registry of homes: each key's home (code or factory), the branch and file names, which paths the branch holds, and the check that a file holds only its own keys
+  The registry of homes: each key's home (code or factory) and each home's label for people, the branch and file names, which paths the branch holds, and the check that a file holds only its own keys
 - `plugins/factory/sfactory/configbranch.py`
-  The one writer and the history: a checked fast-forward commit on `factory/config`, its log, the inverse of a commit, creating the branch and its ruleset
-- `plugins/factory/sdlc/blocks/flow-change.toml`
-  The script step `factory step flow-change`: a flow's ops as one checked commit
-- `plugins/factory/sdlc/flows/flow-change.json`
-  The one-step flow the `flow.change` action starts
+  The one writer and the history: a checked fast-forward commit on `factory/config` with its error classes, its log, which changes can still be undone, the inverse of a commit, and creating the branch (asking the forge for its ruleset)
 - `tests/test_confighome.py`
-  The registry: every key has a home, the reference matches the registry, wrong-home refusals
+  The registry: every key has a home, the reference matches the registry, wrong-home refusals word for word, the split sections
 - `tests/test_configbranch.py`
-  The writer's contract: check, fast-forward, conflict, run-keyed retry, history, revert
+  The writer's contract: check, floors, fast-forward, a forced conflict, a push refused for another reason, run-keyed retry, history, undo state, revert
 - `tests/test_config_fence.py`
   An agent step cannot write the config
 - `engine/tests/test_config_live.py`
-  End to end on the engine's test environment: a change is live for the next run, a bad one is refused, two at once conflict
+  End to end on the scenarios harness: a change pushed from a second clone is live for the next run, a revert the same way, a refused change and a conflict end failed with their words, a schedule change is reconciled
 
 ## Modified Files
 
 - `plugins/factory/sfactory/config.py`
-  `Revision` (the code commit and the config commit), the one reader `revision` / `load_at`, `parse_raw` reading two files, the pair pinned and read back; `declared()` gains each key's home
+  `Revision` (the code commit and the config commit), the one reader `revision` / `load_at`, the one fetch of the pair `fetch`, `parse` reading two files; `governing`, `trusted`, `load_committed`, `governing_ref` and `load` read the pair, `load_ref` goes; `declared()` gains each key's home
 - `plugins/factory/sfactory/flow.py`
-  `at_ref`, `_extract`, `_pinned`, `pin_run`, `unpin_run` take the pair; `publish_change` ends in a commit for a factory-home change; `commit_ops` writes a flow change to the branch; the flow PR openers for flow edits go
+  `at_ref`, `_extract`, `_pinned`, `pin_run`, `unpin_run` take the pair, and a moved project's flows come from the config tree alone; `commit_change`, the seam a factory-home change ends in; the flow edit publishers end in a commit; its fetch fetches the pair
 - `plugins/factory/sfactory/settingskinds.py`
-  Each kind names its home; factory-home kinds write `<dir>/settings.toml`, are checked, and commit; code-home kinds still open a PR; the `revert` and `move` kinds
+  A kind's home is asked of `confighome` (from the settings it names or the files it writes); factory-home kinds write `<dir>/settings.toml`, are checked, and commit; code-home kinds still open a PR; each kind's commit title; the `revert` and `move` kinds
 - `plugins/factory/sfactory/sdlc.py`
-  `live_problems`: the check of a resolved flow set against the running build; `load` reads the overlaid folder
+  `live_problems`: the check of a resolved flow set against the running build; `load` reads the overlaid folder; `factory sdlc check` reads the pair (the code with the config branch's head), names stray keys and stray branch files on the default branch, and reads `.factory.toml` alone when there is no branch
 - `plugins/factory/sfactory/cli.py`
-  The `settings-change` and `flow-change` steps commit; `factory config history`, `factory config revert`, `factory config move`; `factory config` shows each key's home
+  The `settings-change` step commits and exits by the error's class; `factory config history`, `factory config revert`, `factory config move` as thin forms of the one table; `factory config` shows each key's home; its `trusted` reads go through the pair
 - `plugins/factory/sfactory/guard.py`
-  An agent step may never push, delete or write `factory/config`
+  An agent step may never push, delete or write `factory/config`; the agent's sandbox is read through the pair
 - `plugins/factory/sfactory/engine.py`
-  `newer_reads` asks about the pair
+  `newer_reads` asks about the pair; the writer's check asks it whether the engine's build reads the changed pair
 - `plugins/factory/sdlc/catalog.toml`
-  `settings.change` says it commits live (and takes the `revert` and `move` kinds); the new `flow.change` action
+  `settings.change` says a factory-home change commits live and a code-home change opens a PR (and takes the `revert` and `move` kinds); the new `flow.change` action on the `flow-apply` flow; `flow.attach`, `flow.detach`, `flow.configure` say they are live, not a PR
 - `plugins/factory/sdlc/blocks/settings-change.toml`
-  The step's words: commits or opens a PR by the kind's home
+  The step's words: commits or opens a PR by the kind's home; a refusal or a conflict is the change's failure, a git or network failure exits 75
+- `plugins/factory/sdlc/blocks/flow-apply.toml`
+  `factory flows step`: an attach, a detach, a flow's setting or a flow's ops as one checked commit on the config branch (a code-home key still a PR); the same exits as row 11
 - `plugins/factory/sdlc/flows/settings-change.json`
-  The flow's description: live for the next step, no PR for a factory-home kind
+  The flow's description: live for the next run, no PR for a factory-home kind
+- `plugins/factory/sdlc/flows/flow-apply.json`
+  The one flow every flow edit runs (`flow.change`, `flow.attach`, `flow.detach`, `flow.configure`): its description says it commits live
 - `engine/engine/api.py`
-  The `config-history` read; `config-revert` action; `flow-change` and `draft-publish` start `flow.change`; each setting's read carries its home, who, when, why
+  The `config-history` read; the `config-revert` action with its preview; `flow-change` and `draft-publish` start `flow.change`; each setting's read carries its home's label, its file drawn from `confighome`, and who, when and why; each action's words by home
 - `engine/engine/ops.py`
-  Its fifteen `at_ref(root, f"origin/{default}")` calls become `config.revision`; `publish_draft` and `flow-change` start the action; the history read
+  Its fifteen `at_ref(root, f"origin/{default}")` calls become `config.revision`; `publish_draft` and `flow-change` start the action; the history read with each change's undo state; `reconcile` reads the flows through the pair
 - `engine/engine/settings_change.py`
   `flow_change` beside `change`: starts `flow.change` and returns once the run is recorded
 - `engine/engine/desk/pages.py`
-  The history section of the project's Settings tab with its revert button; every setting form shows its home
+  The history section of the Settings tab (paged, with its empty states), each row's undo button through the preview or the reason it cannot; the result notice; every form's home label; the confirm, draft and notice words chosen by the change's home
 - `engine/engine/desk/server.py`
-  Posts of the revert form
+  Posts of the revert form and its confirm
 - `engine/engine/activities/flows.py`
-  Reads the pair through `config.revision`
+  `flow_start` and `flow_resume` fetch the pair (`config.fetch`) before pinning, and read through `config.revision`
 - `engine/engine/activities/repo.py`
-  Same
+  Reads the pair through `config.revision`
 - `engine/engine/activities/support.py`
-  Same
+  Reads the pair through `config.revision`
 - `engine/engine/feedkinds.py`
-  Same; a push to `factory/config` is a change the feed reads
+  Reads the pair; a push to `factory/config` is a change the feed reads, and it starts the project's schedules reconcile
 - `engine/engine/production.py`
-  Same
+  Reads the pair through `config.revision`
 - `engine/engine/schedules.py`
-  Same
+  `fetch_default` fetches the pair; the schedules are made from the flows read through the pair
 - `engine/engine/steps.py`
-  Same
+  Reads the pair through `config.revision`
 - `engine/engine/support/adapters.py`
-  Same
+  Reads the pair through `config.revision`
 - `engine/engine/support/cli.py`
-  Same
+  Reads the pair through `config.revision`
 - `engine/engine/support/service.py`
-  Same
+  Reads the pair through `config.revision`
 - `plugins/factory/sfactory/brief.py`
-  Same
+  Reads the pair through `config.revision`
 - `plugins/factory/sfactory/ci/control.py`
-  Same
+  Reads the pair through `config.revision`
 - `plugins/factory/sfactory/designscope.py`
-  Same
+  Reads the pair through `config.revision`
 - `plugins/factory/sfactory/dispatch_steps.py`
-  Same
+  Reads the pair through `config.revision`
 - `plugins/factory/sfactory/lenses.py`
-  Same
+  Reads the pair through `config.revision`
 - `plugins/factory/sfactory/runner.py`
-  Same
+  Reads the pair (the agent's sandbox among it) through `config.revision`; its fetch fetches the pair
 - `plugins/factory/sfactory/tasks/cli.py`
-  Same
+  Reads the pair through `config.revision`
 - `plugins/factory/sfactory/tasks/steps.py`
-  Same
+  Reads the pair through `config.revision`
 - `.github/workflows/ci.yml`
-  Fetches `factory/config` and runs `sdlc check` on the pair, so a code PR that would break the live config fails
+  Fetches `factory/config` when it exists and runs `factory sdlc check`, which reads the pair: this repo gets the check the same way as any project
 - `docs/BACKLOG.md`
   D-11 and D-14 amended (floors stay on the default branch; flows and factory settings live on `factory/config`); folds in #361
 - `docs/factory-toml.md`
   Every key names its home; the one-time move; a refusal names the home
 - `docs/factory-sdlc.md`
-  A settings change and a flow change are commits; history and revert; runs follow at the next step
+  A settings change and a flow change are commits; history and revert; new runs read the change, open runs follow with #695
 - `tests/test_settings_kinds.py`
-  Kinds by home, the `revert` and `move` kinds
+  Kinds by home, the `revert` kind, the `move` kind run twice
 - `tests/test_flow_pin.py`
-  The pair pinned, kept and let go
+  The pair pinned, kept and let go; a change pushed from a second clone is seen after the fetch
 - `engine/tests/test_every_face.py`
-  Each key's home is shown by its read and its action; a key with no home fails
+  Each key's home and file are shown by its read and its action as the registry says; a key with no home fails; `factory config revert` and `move` are forms of the table
 - `engine/tests/test_api.py`
-  The history read and the revert action
+  The history read, who set each setting, and the revert action
 - `engine/tests/test_flows_desk.py`
-  Reads through the one reader
+  Reads through the one reader; the flow confirm, draft and notice words by home
 - `engine/tests/test_support.py`
   Reads through the one reader
+- `plugins/factory/sfactory/merge/lane.py`
+  Before a candidate lands, its code is checked with the config branch's head at that moment: a code change that would break the live config does not land, in every project
+- `plugins/factory/sfactory/gh.py`
+  The ruleset of a branch: read it, and make it when it is missing (check, then act); a forge without rulesets says so
+- `plugins/factory/sfactory/flowsteps.py`
+  `factory flows step` ends an attach, a detach, a flow's setting and a flow's ops in `flow.commit_change` (a code-home key in `publish_change`)
+- `engine/engine/actions.py`
+  `act_flow_projects`: its words and result say the flow change is live, naming the commit, not a PR
+- `engine/engine/discuss.py`
+  Reads `merge`, `review` and `practices` through the pair
+- `plugins/factory/sfactory/machine/plan.py`
+  Reads `machine` through the pair
+- `plugins/factory/sfactory/cost.py`
+  Reads `cost` through the pair
+- `plugins/factory/sfactory/branches/tidy.py`
+  Reads `branches` through the pair
+- `plugins/factory/sfactory/agentprobe.py`
+  Reads the pair through `config.revision`
+- `plugins/factory/sfactory/sources.py`
+  Reads the pair through `config.revision`
+- `tests/test_sdlc.py`
+  `factory sdlc check` on a pair: a code tree missing a block the branch's flow names is refused, a matching pair passes, no branch reads one file, a stray branch file is named
+- `tests/test_lane.py`
+  A candidate that would break the live config does not land, naming the block and the flow
+- `tests/test_gh.py`
+  The ruleset is made once: a second ask finds it and makes none
+- `tests/test_flowlib.py`
+  An attach, a detach and a flow's setting each commit on the branch; a code-home setting opens a PR
+- `engine/tests/test_feeds.py`
+  A push to `factory/config` is read and starts the project's schedules reconcile
+- `engine/tests/test_desk.py`
+  The history's pages and empty states, the undo preview, a row that cannot be undone with its reason, the result notice, the settings forms' words by home
 
-Totals: 8 new, 43 modified, 0 deleted
+Totals: 6 new, 61 modified, 0 deleted
 
 ## Key Decisions
 
-- Why a pair of commits, not one? The code and the config move on their own; a run is pinned to both, and #695 will repin only the config.
-- Why is revert a kind of the same action? "Undo" is "apply an earlier revision"; it refuses, naming the path, when a later change touched it, instead of guessing a merge.
-- Why are stray keys ignored during the move? So the copy-then-remove move reads one value at every moment, the way retired keys already are.
+- Why a branch and not a faster PR lane? The hours come from policy and code sharing one judged home; splitting the homes by one rule (does the code need it?) fixes the class, and a registry makes every new setting declare its home.
+- Why one flow for every flow edit? Attaching, detaching, setting and editing a flow already had a flow (`flow-apply`); the new "change a flow" action uses it too, so there is one writer.
+- Why say "the next run" and not "the next step"? This task pins every run to what it started with; making open runs follow at their next step is #695's checked plan, and the words change when it lands.
 
 ## Open Questions
 
-- Build whole or in three slices? Recommended: whole; the reader, writer and faces only work together.
-- Where do `[machine]` and practice addenda live? Recommended: on the config branch.
-- Which `[deploy]` keys stay with the code? Recommended: the record, the service list and each environment's health path.
-- Who may push the branch? Recommended: block deletion and force now, restrict to the factory's identity with #444.
-- A form mixing both homes? Recommended: refused, naming both.
+- Split the work? Recommended: build it whole, since the reader, the writer and the faces only make sense together.
+- `[machine]`, `[departments]` and practice addenda are not in the ask's table. Recommended: all on the branch.
+- Mixed `[deploy]` keys. Recommended: the record, the services and each environment's health path stay with the code; the rest is live.
+- Who may push the branch. Recommended: the ruleset and the agent guard now; restricting pushes to the factory waits for #444.
+- A form mixing settings from both homes. Recommended: refused, naming both.
+- The move's pull request. Recommended: keep it as the one D-11 approval per project.
+- Which build checks a change made in a session. Recommended: the session's check plus asking whether the engine's running build can read it.
+- Undoing the move. Recommended: not by revert, since that would empty the branch every reader reads.
 
 ## Approval
 

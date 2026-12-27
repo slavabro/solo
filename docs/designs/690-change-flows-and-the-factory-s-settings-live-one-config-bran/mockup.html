@@ -1,35 +1,124 @@
 <!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>MOCKUP #690 — settings history</title>
+<title>MOCKUP #690 — live settings, their history and the undo</title>
 <style>
-:root{--bg:#fff;--fg:#1a1a1a;--muted:#5c6370;--border:#d8dbe0;--accent:#1f4fd8;--on-accent:#fff;--radius:6px}
-@media(prefers-color-scheme:dark){:root{--bg:#14161a;--fg:#e8e8e8;--muted:#9aa1ad;--border:#2c3038;--accent:#7aa2ff;--on-accent:#0b1020}}
-body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,sans-serif}
+/* token values copied from plugins/factory/sfactory/ui/tokens.py */
+:root{--bg:#ffffff;--card:#fbfbfa;--fg:#1e1d1b;--muted:#544e4c;--border:#1e1d1b1f;--head:#f1f0ee;--stripe:#f7f7f5;--accent:#3e63dd;--on-accent:#ffffff;--ink:#3a5bc7;--done:#00705f;--warn:#8f5300;--danger:#c01048;--pill-info:#e6edfe;--pill-neutral:#efeeec;--pill-done:#e0f5ef;--pill-attention:#fff1c2;--pill-negative:#ffe6ec;--sans:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;--mono:ui-monospace,SFMono-Regular,Menlo,monospace;--radius:4px;--tap:44px;--s:8px;--m:14px;--l:22px;color-scheme:light dark}
+@media (prefers-color-scheme:dark){:root{--bg:#111111;--card:#191919;--fg:#fbfbfa;--muted:#c3c2bb;--border:#fbfbfa24;--head:#222221;--stripe:#161616;--accent:#3e63dd;--on-accent:#ffffff;--ink:#9eb1ff;--done:#0bd8b6;--warn:#ffca16;--danger:#ff92ad;--pill-info:#182449;--pill-neutral:#2a2a28;--pill-done:#0d2d2a;--pill-attention:#302008;--pill-negative:#3a141e}}
+body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 var(--sans)}
 .banner{background:var(--fg);color:var(--bg);padding:6px 12px;font-weight:600}
-main{max-width:1100px;margin:0 auto;padding:16px}
-h2{font-size:1.1rem;margin:20px 0 8px}
+.frames{display:flex;gap:var(--l);padding:var(--m);align-items:flex-start;flex-wrap:wrap}
+.frame{border:1px solid var(--border);border-radius:var(--radius);background:var(--bg);overflow:hidden}
+.frame.desk{width:1040px;max-width:100%}.frame.phone{width:390px}
+.frame>.cap{background:var(--card);color:var(--muted);font-size:12px;padding:4px var(--s);border-bottom:1px solid var(--border)}
+.pane{padding:var(--m)}
+h2{font-size:16px;margin:var(--l) 0 var(--s)}h2:first-child{margin-top:0}
+.note{color:var(--muted);font-size:12px;max-width:62ch}
+code{font-family:var(--mono);font-size:12.5px}
 .wrap{overflow-x:auto;border:1px solid var(--border);border-radius:var(--radius)}
-table{border-collapse:collapse;width:100%;min-width:640px}
-th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--border);vertical-align:top}
-th{color:var(--muted);font-weight:600}
-code{font-family:ui-monospace,monospace;font-size:.9em}
-.tag{display:inline-block;border:1px solid var(--border);border-radius:var(--radius);padding:0 6px;font-size:.85em}
-button{font:inherit;font-weight:600;color:var(--on-accent);background:var(--accent);border:1px solid var(--accent);border-radius:var(--radius);padding:4px 10px}
-.refused{color:var(--muted)}
+table{border-collapse:collapse;width:100%}
+th,td{text-align:left;padding:6px var(--s);border-bottom:1px solid var(--border);vertical-align:top}
+th{background:var(--head);color:var(--muted);font-weight:600;font-size:12px}
+tr:nth-child(even) td{background:var(--stripe)}
+.pill{display:inline-block;border-radius:999px;padding:0 8px;font-size:12px;white-space:nowrap}
+.live{background:var(--pill-info)}.code{background:var(--pill-neutral)}
+button{font:inherit;font-weight:600;min-height:var(--tap);padding:0 var(--m);border-radius:var(--radius);border:1px solid var(--accent);background:var(--accent);color:var(--on-accent)}
+button.quiet{background:transparent;color:var(--ink)}
+.why{color:var(--muted);font-size:12px}
+a{color:var(--ink)}
+details summary{cursor:pointer;color:var(--ink);font-size:12px}
+.callout{border:1px solid var(--border);border-left-width:4px;border-radius:var(--radius);padding:var(--s) var(--m);margin:var(--s) 0}
+.callout.ok{border-left-color:var(--done)}.callout.bad{border-left-color:var(--danger)}.callout.warn{border-left-color:var(--warn)}
+.callout b{display:block}
+.form{border:1px solid var(--border);border-radius:var(--radius);padding:var(--m);margin:var(--s) 0}
+.row{display:flex;gap:var(--s);align-items:center;flex-wrap:wrap;margin:6px 0}
+input{font:inherit;font-size:16px;min-height:var(--tap);padding:0 var(--s);border:1px solid var(--border);border-radius:var(--radius);background:var(--bg);color:var(--fg);width:120px}
+.diff td:nth-child(2){text-decoration:line-through;color:var(--muted)}
+.empty{border:1px dashed var(--border);border-radius:var(--radius);padding:var(--m);color:var(--muted)}
+.bar{background:var(--card);border:1px solid var(--border);border-radius:var(--radius);padding:var(--s) var(--m);display:flex;gap:var(--m);align-items:center;flex-wrap:wrap}
+@media (max-width:520px){.desk-only{display:none}}
+.phone .desk-only{display:none}
 </style></head><body>
 <div class="banner">MOCKUP: not production code</div>
-<main>
-<h2>Settings · how the factory works here (live on factory/config)</h2>
-<div class="wrap"><table>
-<tr><th>Setting</th><th>In force</th><th>Home</th><th>Set by</th></tr>
-<tr><td><code>limits.window</code></td><td>20</td><td><span class="tag">config branch · live</span></td><td>slavab, 27 Dec, “fewer tasks in the window”</td></tr>
-<tr><td><code>dispatch.max_parallel</code></td><td>machine's own</td><td><span class="tag">config branch · live</span></td><td>default</td></tr>
-<tr><td><code>verify.commands</code></td><td>2 commands</td><td><span class="tag">code · by PR</span></td><td>change by pull request; it is shown, not editable here</td></tr>
-</table></div>
+
+<div class="frames">
+<section class="frame desk"><div class="cap">Desk · Settings tab · slavabro/solo · 1280</div><div class="pane">
+
+<h2>Limits</h2>
+<div class="form">
+  <div class="row"><code>limits.window</code> <span class="pill live">● live: config branch</span></div>
+  <div class="row"><input value="20" aria-label="limits.window"> <button>Change it live</button></div>
+  <div class="why">Set by slavab, 27 Dec 10:42 · “fewer tasks in the window”. Read by every run that starts after the change; runs already open keep what they started with.</div>
+</div>
+<div class="form">
+  <div class="row"><code>dispatch.max_parallel</code> <span class="pill live">● live: config branch</span></div>
+  <div class="row"><input value="3" aria-label="dispatch.max_parallel"> <button>Change it live</button></div>
+  <div class="why">Carried over by the move, 26 Dec.</div>
+</div>
+<div class="form">
+  <div class="row"><code>verify.commands</code> <span class="pill code">▲ with the code: by PR</span></div>
+  <div class="row"><input value="2 commands" aria-label="verify.commands"> <button>Open the PR</button></div>
+  <div class="why">What the code needs: the change opens a PR to the default branch and applies once it merges.</div>
+</div>
+
+<div class="callout ok"><b>✓ Committed: limits.window: 30 → 20</b>
+<span class="why"><code>a41c9e07d2b1</code> on factory/config · read by every run that starts now · <a href="#">the run</a></span></div>
+<div class="callout bad"><b>✕ Not changed: refused</b>
+<span class="why">feature-delivery: the step build routes “changes” to polish, which is not a step. Your values are kept in the form. <a href="#">the run</a></span></div>
+<div class="callout warn"><b>! Not changed: another change landed first</b>
+<span class="why">The form keeps your values: look at the change below and send it again. <a href="#">the run</a></span></div>
+
 <h2>History of changes</h2>
 <div class="wrap"><table>
-<tr><th>When</th><th>Change</th><th>Who and why</th><th>Run</th><th></th></tr>
-<tr><td>27 Dec 10:42</td><td>settings: <code>limits.window</code> 30 → 20</td><td>slavab · fewer tasks in the window</td><td>settings-change-91f2</td><td><button>Revert this change</button></td></tr>
-<tr><td>27 Dec 09:15</td><td>flow <code>feature-delivery</code>: step <code>build</code> model → sonnet</td><td>slavab · cheaper builds</td><td>flow-change-33ac</td><td><button>Revert this change</button></td></tr>
-<tr><td>26 Dec 18:03</td><td>flow <code>quick</code>: exit <code>changes</code> → missing step <code>polish</code></td><td class="refused">refused: no step <code>polish</code>; nothing committed</td><td>flow-change-1b07</td><td></td></tr>
+<tr><th>When</th><th>Change</th><th>Who and why</th><th class="desk-only">Commit and files</th><th></th></tr>
+<tr><td>27 Dec 10:42</td><td><code>limits.window: 30 → 20</code></td><td>slavab<div class="why">fewer tasks in the window</div></td>
+<td class="desk-only"><details><summary>a41c9e07d2b1</summary><code>.factory/settings.toml</code><br><a href="#">settings-change-91f2</a></details></td>
+<td><button class="quiet">Undo limits.window: 30 → 20</button></td></tr>
+<tr><td>27 Dec 09:15</td><td><code>feature-delivery · build: model opus → sonnet</code></td><td>slavab<div class="why">cheaper builds</div></td>
+<td class="desk-only"><details><summary>7be2d10c44f0</summary><code>.factory/processes/feature-delivery.json</code><br><a href="#">flow-apply-33ac</a></details></td>
+<td><button class="quiet">Undo feature-delivery · build: model opus → sonnet</button></td></tr>
+<tr><td>26 Dec 18:20</td><td><code>limits.window: 25 → 30</code></td><td>slavab<div class="why">a busy week</div></td>
+<td class="desk-only"><details><summary>c09e3b5a1f22</summary><code>.factory/settings.toml</code></details></td>
+<td class="why">Changed again on 27 Dec by slavab: <a href="#">undo that change first</a></td></tr>
+<tr><td>26 Dec 17:02</td><td><code>move: 23 settings and the flows to factory/config</code></td><td>slavab<div class="why">first move</div></td>
+<td class="desk-only"><details><summary>e51d0a9b7c13</summary>23 settings, 9 flows, guidance, tasks.toml</details></td>
+<td class="why">The move is not undone here.</td></tr>
 </table></div>
-</main></body></html>
+<div class="row"><span class="why">4 of 4 changes</span></div>
+
+<h2>Undo slavab's change of 27 Dec?</h2>
+<div class="form">
+  <div class="why">It undoes “limits.window: 30 → 20”, made because “fewer tasks in the window”. Read by every run that starts after it.</div>
+  <div class="wrap"><table class="diff"><tr><th>Setting</th><th>Now</th><th>After</th></tr>
+  <tr><td><code>limits.window</code></td><td>20</td><td>30</td></tr></table></div>
+  <div class="row"><input value="the window was too tight" aria-label="why" style="width:280px"> <button>Undo it live</button> <button class="quiet">Cancel</button></div>
+</div>
+
+<h2>Flow editor · draft bar</h2>
+<div class="bar"><span><b>2 changes</b> to feature-delivery · <span class="pill live">● live: config branch</span></span>
+<span class="why">Read by every run that starts after it; runs already open keep the flow they started with.</span>
+<button>Change it live…</button></div>
+
+<h2>History · not moved yet</h2>
+<div class="empty">Settings are read from <code>.factory.toml</code>; moving them makes changes live. <button class="quiet">Move settings to the config branch…</button></div>
+<h2>History · moved, nothing changed since</h2>
+<div class="empty">No change since the move on 26 Dec.</div>
+</div></section>
+
+<section class="frame phone"><div class="cap">Desk · Settings tab · 390</div><div class="pane">
+<div class="form">
+  <div class="row"><code>limits.window</code></div>
+  <div class="row"><span class="pill live">● live: config branch</span></div>
+  <div class="row"><input value="20" aria-label="limits.window"> <button>Change it live</button></div>
+  <div class="why">Set by slavab, 27 Dec · “fewer tasks in the window”</div>
+</div>
+<div class="callout ok"><b>✓ Committed: limits.window: 30 → 20</b><span class="why">read by every run that starts now</span></div>
+<h2>History of changes</h2>
+<div class="wrap"><table>
+<tr><th>When</th><th>Change</th><th></th></tr>
+<tr><td>27 Dec</td><td><code>limits.window: 30 → 20</code><div class="why">slavab · fewer tasks in the window</div></td><td><button class="quiet">Undo</button></td></tr>
+<tr><td>27 Dec</td><td><code>feature-delivery · build: model opus → sonnet</code><div class="why">slavab · cheaper builds</div></td><td><button class="quiet">Undo</button></td></tr>
+<tr><td>26 Dec</td><td><code>limits.window: 25 → 30</code><div class="why">Changed again on 27 Dec: <a href="#">undo that first</a></div></td><td></td></tr>
+</table></div>
+</div></section>
+</div>
+</body></html>
