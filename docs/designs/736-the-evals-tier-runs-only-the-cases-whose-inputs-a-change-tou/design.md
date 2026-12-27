@@ -43,7 +43,7 @@ against the default branch; `frontmatter.load(..., sequences=True)` reads the ta
 The failure path already exists: the `evals` step has `on_fail: back_to build`, which is once for each cause, the same
 cause again asking a person (docs/factory-sdlc.md). Nothing is added there. A case's own graders say what passes.
 
-**Selection** (`evalselect.select(changed, cases, root) -> list[str] | None`; None = every case, [] = none):
+**Selection** (`evalselect.select(changed, plugin, root) -> list[str] | None`; None = every case, [] = none):
 
 1. `changed` is None (git cannot tell) → None (never skipped for want of information).
 2. A shared input changed → None. Shared = `agentresult.__file__` (the `SCHEMA` every case's prompt repeats), and any file
