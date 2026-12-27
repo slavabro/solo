@@ -1764,6 +1764,88 @@ class InstructionsTests(Base):
         self.assertIn("task-246", flow.advance(p, runlog.get(run.id))["step"]["instructions"])  # the open step too
 
 
+LOOK_BLOCK = ('kind = "agent"\nname = "Look"\ndoes = "Looks and reports."\nskill = "design-task"\nread_only = true\n'
+              'runs_in = ["session", "engine"]\n')
+LOOK_FLOW = {"name": "Look", "description": "Looks, then builds.", "runs_in": ["session"],
+             "triggers": [{"manual": True}],
+             "steps": [{"id": "look", "block": "repo:look"}, {"id": "build", "block": "repo:build"}]}
+
+
+class ReadOnlyKeepsItsWord(Base):
+    """A `read_only` step (a block that only looks and reports) changes nothing in the repo: whatever its session left
+    there is put back at the step's close and fails it as its contract, however the attempt ended, so nothing of it is
+    committed; it is told so (`flow.context`)."""
+
+    def setUp(self):
+        super().setUp()
+        self.repo = make_project(self.base, {"look": LOOK_FLOW})
+        (self.repo / ".factory/blocks/look.toml").write_text(LOOK_BLOCK)
+        git("add", "-A", cwd=self.repo)
+        git("commit", "-qm", "a read-only block", cwd=self.repo)
+        git("push", "-q", "origin", "main", cwd=self.repo)
+        (self.repo / "kept.py").write_text("x = 0\n")  # a change the step began with: not the step's
+        at = flow.at_ref(self.repo, "origin/main")
+        self.p = at.__enter__()
+        self.addCleanup(at.__exit__, None, None, None)
+
+    def look(self, subject: str, files: dict[str, str], gone: tuple[str, ...] = ()) -> tuple[str, str, str]:
+        """A run whose read-only step has begun and whose session then wrote `files` and deleted `gone` in the repo:
+        (run id, the tree it began on, HEAD)."""
+        run = runlog.start(SHOP, str(self.repo), "look", target="task", subject=subject)
+        self.assertTrue(flow.begin(self.p, run.id, "look")["ok"])
+        base, head = outputs.snapshot(self.repo), git("rev-parse", "HEAD", cwd=self.repo)
+        for name, text in files.items():
+            (self.repo / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.repo / name).write_text(text)
+        for name in gone:
+            (self.repo / name).unlink()
+        return run.id, base, head
+
+    def test_a_read_only_step_that_changed_the_repo_fails_as_its_contract_however_it_ended(self):
+        for result in ("ok", "failed", "interrupted"):
+            with self.subTest(result=result):
+                run_id, base, head = self.look(f"T-{result}", {"notes.md": "mine\n", "scripts/ready.sh": "#!/bin/sh\n"},
+                                               gone=(".gitignore",))
+                done = flow.end(self.p, run_id, "look", result)
+                self.assertFalse(done["ok"])
+                row = runlog.get(run_id).steps[-1]
+                self.assertEqual((row.result, row.cause), ("failed", runlog.CONTRACT))
+                for path in ("notes.md", "scripts/ready.sh", ".gitignore"):
+                    self.assertIn(path, done["outputs"]["note"])
+                self.assertEqual(outputs.snapshot(self.repo), base)  # put back: the change it began with is kept
+                self.assertEqual((self.repo / "kept.py").read_text(), "x = 0\n")
+                self.assertEqual(git("rev-parse", "HEAD", cwd=self.repo), head)  # nothing committed
+                self.assertEqual(done["outputs"]["commit"], "")
+                runlog.finish(run_id, "failed")
+
+    def test_a_session_run_ended_by_its_command_is_held_to_it_too(self):
+        run_id, base, head = self.look("T-cli", {"notes.md": "mine\n"})
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            sdlc.main(["run", "end", run_id, "look", "--result", "ok"], config.load(self.repo))
+        row = runlog.get(run_id).steps[-1]
+        self.assertEqual((row.result, row.cause), ("failed", runlog.CONTRACT))
+        self.assertEqual((outputs.snapshot(self.repo), git("rev-parse", "HEAD", cwd=self.repo)), (base, head))
+
+    def test_a_read_only_step_that_wrote_only_its_folder_passes_and_a_writer_is_committed_as_ever(self):
+        run_id, _, head = self.look("T-own", {})
+        (outputs.folder(run_id, "look", 1) / "brief.html").write_text("<p>the page</p>\n")
+        self.assertTrue(flow.end(self.p, run_id, "look", "ok")["ok"])
+        self.assertTrue(flow.begin(self.p, run_id, "build")["ok"])
+        (self.repo / "code.py").write_text("x = 1\n")
+        done = flow.end(self.p, run_id, "build", "ok")
+        self.assertTrue(done["ok"], done)
+        self.assertEqual(git("rev-parse", "HEAD~1", cwd=self.repo), head)
+        self.assertIn("code.py", git("show", "--name-only", "--format=", "HEAD", cwd=self.repo))
+
+    def test_a_read_only_step_is_told_it_changes_nothing_in_the_repo(self):
+        run = runlog.start(SHOP, str(self.repo), "look", target="task", subject="T-9")
+        by = {e["id"]: e for e in flow.plan(self.p, "look")}
+        looks, builds = (flow.context(self.p, by[s], run, 1) for s in ("look", "build"))
+        self.assertIn("change nothing in the repo (a change fails this step)", looks)
+        self.assertNotIn("the factory commits them", looks)
+        self.assertIn("repo changes stay in the repo, where the factory commits them after this step", builds)
+
+
 class ReviseTests(Base):
     """Approve with a note, Revise and the Revise setting (#456), through a real run log on a project's flow and the
     shipped feature delivery; nothing runs an agent."""

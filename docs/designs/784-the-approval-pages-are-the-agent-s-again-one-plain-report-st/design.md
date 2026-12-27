@@ -1,6 +1,6 @@
 # #784: The approval pages are the agent's again: one plain report step that reads its inputs and writes only its page
 
-**Design:** drafting
+**Design:** approved
 
 ## Description
 
