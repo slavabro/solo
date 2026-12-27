@@ -1900,21 +1900,21 @@ wait = "#endings"
 
 ## Acceptance Criteria
 
-- [ ] `runlog.end` refuses a failed or interrupted step with no `Ending` and a `cause` whose class differs from the record's, `output_end` takes no `note`, and `grep -rn "note=" plugins engine` finds no write of the record as a string (`tests/test_runlog.py`, `tests/test_one_reader.py`).
-- [ ] `plugins/factory/sfactory/endings.toml` holds every kind an adapter declares and support's signal sentences; `engine/engine/support/catalog.py` has no `says` lambda; a project's `<sdlc dir>/endings.toml` adds a kind that `factory sdlc check` validates and that renders on every face (`tests/test_endings_sources.py`, `tests/test_endings.py`, `engine/tests/test_endings_faces.py`).
-- [ ] The `endings` settings kind is shown and changed from the Desk, the API and the CLI through `settings.change`, as a flow run that opens a PR (`engine/tests/test_every_face.py`, `engine/tests/test_endings_faces.py`).
-- [ ] Every adapter in `plugins/factory/sfactory/endingsources.py` is in `SOURCES` and passes `SourceContract`, and the agent's last words are read per client in `plugins/factory/sfactory/agentresult.py` (`tests/test_endings_sources.py`, `tests/test_agentresult.py`).
-- [ ] Every place of the table "Every place that ends badly" gives its record, no activity raises an `ApplicationError` without one, and no quote is in a workflow payload (`engine/tests/test_endings_faces.py`, `engine/tests/test_activities.py`, `tests/test_outputs.py`).
-- [ ] `runlog.why` is the only reader of the stored record for a step and a run, and `tests/test_one_reader.py` fails on a second one.
-- [ ] The run page, overview, task page, inbox, report, API read, CLI text and support's evidence show one sentence, the first line of the source's words, what happened next, what to do and the rest of the words, with no "Lost, failed" telling and no second "Why:" (`engine/tests/test_endings_faces.py`).
-- [ ] Support's evidence page and case summary read the record and support's choice still follows the class (`engine/tests/test_endings_faces.py`).
+- [x] `runlog.end` refuses a failed or interrupted step with no `Ending` and a `cause` whose class differs from the record's, `output_end` takes no `note`, and `grep -rn "note=" plugins engine` finds no write of the record as a string (`tests/test_runlog.py`, `tests/test_one_reader.py`).
+- [x] `plugins/factory/sfactory/endings.toml` holds every kind an adapter declares and support's signal sentences; `engine/engine/support/catalog.py` has no `says` lambda; a project's `<sdlc dir>/endings.toml` adds a kind that `factory sdlc check` validates and that renders on every face (`tests/test_endings_sources.py`, `tests/test_endings.py`, `engine/tests/test_endings_faces.py`).
+- [x] The `endings` settings kind is shown and changed from the Desk, the API and the CLI through `settings.change`, as a flow run that opens a PR (`engine/tests/test_every_face.py`, `engine/tests/test_endings_faces.py`).
+- [x] Every adapter in `plugins/factory/sfactory/endingsources.py` is in `SOURCES` and passes `SourceContract`, and the agent's last words are read per client in `plugins/factory/sfactory/agentresult.py` (`tests/test_endings_sources.py`, `tests/test_agentresult.py`).
+- [x] Every place of the table "Every place that ends badly" gives its record, no activity raises an `ApplicationError` without one, and no quote is in a workflow payload (`engine/tests/test_endings_faces.py`, `engine/tests/test_activities.py`, `tests/test_outputs.py`).
+- [x] `runlog.why` is the only reader of the stored record for a step and a run, and `tests/test_one_reader.py` fails on a second one.
+- [x] The run page, overview, task page, inbox, report, API read, CLI text and support's evidence show one sentence, the first line of the source's words, what happened next, what to do and the rest of the words, with no "Lost, failed" telling and no second "Why:" (`engine/tests/test_endings_faces.py`).
+- [x] Support's evidence page and case summary read the record and support's choice still follows the class (`engine/tests/test_endings_faces.py`).
 - [ ] Every catalogue entry has a sample on `/design`; a sentence holds no path, command, exit code, error class name or banned word (`tests/test_endings.py`, look:endings-design).
-- [ ] `ending-measure` shows complete records, fallbacks by step and legacy rows on the read and the overview, in the overview's window (`engine/tests/test_endings_faces.py`).
-- [ ] The frozen real failures replay through the adapters and the reader and match the table above (`tests/test_endings_real_failures.py`).
-- [ ] A Claude stream ending on the weekly limit reads exactly as test 8 writes it, and no Python code in `plugins/` or `engine/` contains a limit string or kind (`tests/test_endings_sources.py`).
-- [ ] A row written before the change, and an execution begun before it, display as `ending.legacy` and are counted (`tests/test_runlog.py`, `tests/test_endings.py`, `engine/tests/test_activities.py`).
+- [x] `ending-measure` shows complete records, fallbacks by step and legacy rows on the read and the overview, in the overview's window (`engine/tests/test_endings_faces.py`).
+- [x] The frozen real failures replay through the adapters and the reader and match the table above (`tests/test_endings_real_failures.py`).
+- [x] A Claude stream ending on the weekly limit reads exactly as test 8 writes it, and no Python code in `plugins/` or `engine/` contains a limit string or kind (`tests/test_endings_sources.py`).
+- [x] A row written before the change, and an execution begun before it, display as `ending.legacy` and are counted (`tests/test_runlog.py`, `tests/test_endings.py`, `engine/tests/test_activities.py`).
 - [ ] The part has no sideways scroll at phone width, reads in both themes, and every tone has a word or shape beside it (look:endings-design).
-- [ ] `runtime/factory_runtime/endings/core/model.py` equals `plugins/factory/sfactory/endings.py`, `runtime/factory_runtime/endings/testing/conformance.py` equals `plugins/factory/sfactory/endingscontract.py`, and the module passes the contract (`runtime/tests/test_endings_module.py`, `tests/test_endings.py`).
+- [x] `runtime/factory_runtime/endings/core/model.py` equals `plugins/factory/sfactory/endings.py`, `runtime/factory_runtime/endings/testing/conformance.py` equals `plugins/factory/sfactory/endingscontract.py`, and the module passes the contract (`runtime/tests/test_endings_module.py`, `tests/test_endings.py`).
 
 ## Open Questions
 
