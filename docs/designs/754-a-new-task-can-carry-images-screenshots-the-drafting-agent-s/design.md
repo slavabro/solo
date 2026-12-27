@@ -27,7 +27,7 @@ screen only.
 | 7 | `engine/engine/desk/act_pages.py` | Modify | `input_html` renders every `images` input with the `ui.form.images_field` part, given the plan's room; `confirm_act` passes it |
 | 8 | `engine/engine/desk/backlog_pages.py` | Modify | `words_form` and `new_task_page` pass the plan's room to `input_html`; no CSS or script of its own for images |
 | 9 | `engine/engine/desk/server.py` | Modify | The Desk's one CSP header allows `blob:` images (`img-src 'self' blob:`), for the thumbnails |
-| 10 | `engine/engine/desk/samples.py` | Modify | The `/design` sample of the image control, and `/sample/new-task-images`: the new-task page with two images added (one with a long screenshot name) and the drop target shown |
+| 10 | `engine/engine/desk/samples.py` | Modify | The `/design` sample of the image control, and the existing `/sample/new-task`: the new-task page drawn with two images added (one with a long screenshot name) and the drop target shown |
 | 11 | `plugins/factory/sfactory/ui/form.py` | Modify | `images_field`: the design-system part (label, help, "+", hidden field, status line, list of added images) and its styles in `FORM_CSS` |
 | 12 | `plugins/factory/sfactory/ui/html.py` | Modify | The part's behaviour in the shared `JS` (served in `/desk.js`): pick, drop, paste, thumbnail, remove, room check, drops elsewhere on the page caught |
 | 13 | `plugins/factory/sfactory/outputs.py` | Modify | `given(run_id)`: the run's folder of what it was started with (`outputs/<run>/given`), the one owner of that path |
@@ -431,13 +431,7 @@ Reuse: the engine tests' fake client and served-desk fixture; the kept histories
 ```toml
 [[look]]
 id = "new-task"
-page = "/backlog/new"
-widths = [390, 1280]
-schemes = ["light", "dark"]
-
-[[look]]
-id = "new-task-images"
-page = "/sample/new-task-images"
+page = "/sample/new-task"
 widths = [390, 1280]
 schemes = ["light", "dark"]
 ```
@@ -457,7 +451,7 @@ schemes = ["light", "dark"]
 11. Modify `plugins/factory/skills/draft-task/SKILL.md`: open the images in the inputs.
 12. Modify `engine/engine/cli.py` and `plugins/factory/sfactory/tasks/cli.py`: `--image`, paths passed on.
 13. Modify `plugins/factory/sfactory/ui/form.py` and `plugins/factory/sfactory/ui/html.py`: the `images_field` part, its styles and its script (pick, drop, paste, remove, room check, drops elsewhere), reusing the first build's script with `data-room` in place of the body limit.
-14. Modify `engine/engine/desk/act_pages.py`, `engine/engine/desk/backlog_pages.py`, `engine/engine/desk/server.py` and `engine/engine/desk/samples.py`: the part on every `images` input with the room, the CSP, the `/design` sample and `/sample/new-task-images`.
+14. Modify `engine/engine/desk/act_pages.py`, `engine/engine/desk/backlog_pages.py`, `engine/engine/desk/server.py` and `engine/engine/desk/samples.py`: the part on every `images` input with the room, the CSP, the `/design` sample and the `/sample/new-task` sample with two images added.
 15. Modify `docs/factory-sdlc.md` and `docs/designs/backlog.md`.
 16. Create `engine/tests/test_attachments.py` and `engine/tests/test_images_browser.py`; modify the other test files of the Files table.
 17. Run the tests named in Testing Approach and fix what they report.
@@ -465,9 +459,9 @@ schemes = ["light", "dark"]
 ## Acceptance Criteria
 
 - [ ] `task.capture` has an optional `images` input in `catalog.toml`, shown and changed on Desk, API and CLI through the one action table, with the room it has (`image_room`) on each.
-- [ ] A "+" opens a picker, and a file dropped on the box or pasted into it is added; the drag-over state is a dashed outline with words (look:new-task-images).
-- [ ] An added image shows a thumbnail, its name and Remove; the row does not push the main action out of view at 390 and 1280 px (look:new-task-images).
-- [ ] Without an image added, the new-task page gains only the images control (label, help, "+"); the words box, notes and buttons are as before (look:new-task).
+- [ ] A "+" opens a picker, and a file dropped on the box or pasted into it is added; the drag-over state is a dashed outline with words (look:new-task).
+- [ ] An added image shows a thumbnail, its name and Remove; the row does not push the main action out of view at 390 and 1280 px (look:new-task).
+- [ ] Besides the images control (label, help, "+", the added images), the new-task page keeps its words box, notes and buttons as before (look:new-task).
 - [ ] `FlowInput.images` carries the bytes; the run log's `data["images"]` and the action log hold names, types and sizes only.
 - [ ] The draft step's inputs folder holds the images when it starts, and so does `revise-draft` and a step run again after an answer, a resume or in a person's session; no file of them exists outside the run's `outputs` folder, and `stores.py` has no new entry.
 - [ ] An image of another type (checked by signature) or a start over the server's limit is refused with a message naming the image and the room in MB.

@@ -48,7 +48,7 @@ A person can add screenshots to a new task, with a small "+", by dropping a file
 - `engine/engine/desk/server.py`
   The Desk's one CSP header allows `blob:` images (`img-src 'self' blob:`), for the thumbnails
 - `engine/engine/desk/samples.py`
-  The `/design` sample of the image control, and `/sample/new-task-images`: the new-task page with two images added (one with a long screenshot name) and the drop target shown
+  The `/design` sample of the image control, and the existing `/sample/new-task`: the new-task page drawn with two images added (one with a long screenshot name) and the drop target shown
 - `plugins/factory/sfactory/ui/form.py`
   `images_field`: the design-system part (label, help, "+", hidden field, status line, list of added images) and its styles in `FORM_CSS`
 - `plugins/factory/sfactory/ui/html.py`
