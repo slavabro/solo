@@ -75,17 +75,38 @@ class BranchStates(unittest.TestCase):
                 assert state is not None
                 self.assertEqual((state.kind, state.saves_refused, state.reads_refused), (kind, saves, reads))
                 shown = state.shown()
-                self.assertEqual((shown["kind"], shown["heading"], shown["words"]),
-                                 (kind, confighome.HEADINGS[kind], state.words))
-                self.assertEqual(shown["said"], f"{state.words}. {confighome.CONSEQUENCES[kind]}.")
+                self.assertEqual((shown["kind"], shown["heading"], shown["words"]), (kind, state.heading, state.words))
+                self.assertEqual(shown["said"], f"{state.words}. {state.consequence}.")
+                self.assertEqual("refused" in state.consequence, saves)  # the words say what the writer does
+                self.assertEqual(state.heading == "Branch lost", saves)
                 self.assertEqual((shown["saves_refused"], shown["reads_refused"]), (saves, reads))
         self.assertEqual(confighome.branch_state(seen, False, True).words, confighome.lost(seen))
         self.assertEqual(confighome.branch_state("", False, True).words, confighome.lost())
         self.assertEqual(confighome.branch_state(seen, True, False).words, confighome.unmarked())
         for facts in ((seen, True, True), (seen, True, None), ("", False, False), ("", False, None)):
             self.assertIsNone(confighome.branch_state(*facts), facts)  # in step, or a project that never moved
-        self.assertIn("refused", confighome.CONSEQUENCES[confighome.LOST])
-        self.assertNotIn("refused", confighome.CONSEQUENCES[confighome.UNMARKED])
+
+    def test_a_reader_refuses_exactly_when_the_rule_says_reads_are_refused(self):
+        moved = '[repo]\nconfig = "factory/config"\n'
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for code in (moved, "", None):
+                for here in (True, False):
+                    with self.subTest(code=code, here=here):
+                        says = None if code is None else confighome.marked(config.tomllib.loads(code))
+                        state = confighome.read_state(here, says)
+                        writers = [confighome.branch_state("c" * 40 if here else "", has, says) for has in (True, False)]
+                        refused = state is not None and state.reads_refused
+                        self.assertTrue(all(refused == (w is not None and w.reads_refused) for w in writers))
+                        read = lambda: config.parse_pair(root, code, root / config.CONFIG_NAME, "o/r",
+                                                         settings="" if here else None)
+                        if refused:
+                            with self.assertRaises(config.ConfigError) as caught:
+                                read()
+                            self.assertEqual(str(caught.exception), state.words)
+                        else:
+                            read()
+                        self.assertEqual(refused, code == moved and not here)  # the moved project with no branch
 
 
 class Refusals(unittest.TestCase):

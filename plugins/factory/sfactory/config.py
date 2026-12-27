@@ -893,10 +893,18 @@ def parse_pair(root: Path, code: str | None, path: Path, project: str | None = N
                settings: str | None = None) -> Config:
     """`parse` for a reader of the settings a run works by: a code commit that says the project has moved is never read
     without the config branch's side (`settings` None), which would hand every factory key its default and every flow
-    to nothing; it is refused, naming the push that restores the branch (confighome.lost)."""
-    if settings is None and marked(code):
-        raise ConfigError(confighome.lost())
+    to nothing; it is refused, naming the push that restores the branch (`refuse_unread`)."""
+    refuse_unread(settings is not None, code)
     return parse(root, code, path, project, settings=settings)
+
+
+def refuse_unread(here: bool, code: str | None) -> None:
+    """ConfigError when the one rule (confighome.read_state, the kind the writer and the `config-history` read
+    follow) refuses every reader: `here`, whether the reader has the config branch's side; `code`, the
+    `.factory.toml` text it reads with (None: none)."""
+    state = confighome.read_state(here, None if code is None else marked(code))
+    if state is not None and state.reads_refused:
+        raise ConfigError(state.words)
 
 
 def text_at(root: Path, ref: str) -> str | None:
@@ -976,15 +984,14 @@ def revision(root: Path, branch: str = "", run: str = "") -> Revision:
 
 def merged_revision(root: Path, branch: str = "") -> Revision:
     """The default branch and the config branch as last fetched (`fetch`), whichever run asks: never a run's pin.
-    ConfigError, naming the push that restores it, when the default branch says the project has moved
-    (confighome.MARK) and this clone has no config branch. The branch with a default branch that does not say so is
-    still read (the move's window until its pull request merges), and `lost` names it."""
+    ConfigError, naming the push that restores it, when the one rule refuses every reader (`refuse_unread`: the
+    default branch says the project has moved, confighome.MARK, and this clone has no config branch). The branch with
+    a default branch that does not say so is still read (the move's window until its pull request merges), and `lost`
+    names it."""
     code, ref = f"origin/{branch or default_branch(root.resolve())}", f"origin/{confighome.BRANCH}"
-    if _has_commit(root, ref):
-        return Revision(code, ref)
-    if marked(text_at(root, code)):  # moved, by the code's own word, with no branch here: never read as not moved
-        raise ConfigError(confighome.lost())
-    return Revision(code, "")
+    here = _has_commit(root, ref)
+    refuse_unread(here, text_at(root, code))
+    return Revision(code, ref if here else "")
 
 
 def settings_text_at(root: Path, ref: str, folder: str) -> str | None:

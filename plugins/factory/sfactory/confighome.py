@@ -59,51 +59,80 @@ def unmarked() -> str:
 LOST = "lost"  # origin no longer has the branch this clone last saw: readers read that commit, saves are refused
 ABSENT = "absent"  # the code says the project has moved and this clone has no branch: reads and saves are refused
 UNMARKED = "unmarked"  # the branch is here and the code does not say the project has moved: reads and saves go on
-HEADINGS = {LOST: "Branch lost", ABSENT: "Branch lost", UNMARKED: "Move not merged"}
-CONSEQUENCES = {LOST: "Live saves are refused until that push restores it",
-                ABSENT: "Live saves are refused until that push restores it",
-                UNMARKED: f"Live saves still land on {BRANCH}"}
+SAVES_REFUSED = frozenset({LOST, ABSENT})  # the branch is lost, at origin or here: the writer fails closed
+READS_REFUSED = frozenset({ABSENT})  # no branch side to read: nothing is read from the code alone
+# The heading and the consequence every face shows, by whether a save is refused, so the words follow the behaviour
+# and each is written once.
+SHOWN = {True: ("Branch lost", "Live saves are refused until that push restores it"),
+         False: ("Move not merged", f"Live saves still land on {BRANCH}")}
+
+
+def kind(here: bool, origin_has: bool | None, moved: bool | None) -> str | None:
+    """The one rule for a config branch's trouble, None when there is none, from the facts its asker holds: `here`,
+    whether this clone has the branch (its side, for a reader); `origin_has`, whether origin has it (None: the asker
+    does not know, as a reader of what it holds); `moved`, whether the code commit says the project has moved (None:
+    no `.factory.toml` to say). The writer, the `config-history` read and every reader ask it."""
+    if here and origin_has is False:
+        return LOST
+    if not here:
+        return ABSENT if moved else None
+    return UNMARKED if moved is False else None
 
 
 @dataclass(frozen=True)
 class BranchState:
     """Why a clone cannot trust a project's config branch: its `kind` (LOST, ABSENT, UNMARKED), which every behaviour
-    follows, and `words`, which name what restores it. The heading and the consequence every face shows are the
-    kind's."""
+    follows, and `words`, which name what restores it. The heading and the consequence every face shows follow
+    whether a save is refused."""
     kind: str
     words: str
 
     @property
     def saves_refused(self) -> bool:
         """Whether the writer refuses a live save (configbranch fails closed rather than start a second history)."""
-        return self.kind in (LOST, ABSENT)
+        return self.kind in SAVES_REFUSED
 
     @property
     def reads_refused(self) -> bool:
-        """Whether every reader of the project's settings refuses for this cause (nothing is read from the code
-        alone)."""
-        return self.kind == ABSENT
+        """Whether every reader of the project's settings refuses (config.parse_pair and config.merged_revision raise
+        these words: nothing is read from the code alone)."""
+        return self.kind in READS_REFUSED
+
+    @property
+    def heading(self) -> str:
+        return SHOWN[self.saves_refused][0]
+
+    @property
+    def consequence(self) -> str:
+        return SHOWN[self.saves_refused][1]
 
     def shown(self) -> dict[str, Any]:
         """What the `config-history` read carries, so every face says the same and follows the same rule: the kind,
         the heading, the words, the consequence for a save, `said` (the words with the consequence), and whether
         saves and reads are refused."""
-        consequence = CONSEQUENCES[self.kind]
-        return {"kind": self.kind, "heading": HEADINGS[self.kind], "words": self.words, "consequence": consequence,
-                "said": f"{self.words}. {consequence}.", "saves_refused": self.saves_refused,
+        return {"kind": self.kind, "heading": self.heading, "words": self.words, "consequence": self.consequence,
+                "said": f"{self.words}. {self.consequence}.", "saves_refused": self.saves_refused,
                 "reads_refused": self.reads_refused}
 
 
+def _state(found: str | None, seen: str) -> BranchState | None:
+    if found is None:
+        return None
+    return BranchState(found, lost(seen) if found == LOST else lost() if found == ABSENT else unmarked())
+
+
 def branch_state(here: str, origin_has: bool, moved: bool | None) -> BranchState | None:
-    """The one rule for a config branch's trouble, None when there is none, from the facts its asker holds: `here`,
-    the branch's commit this clone has ("" when none); `origin_has`, whether origin has it as far as the asker knows;
-    `moved`, whether the code commit says the project has moved (None: no `.factory.toml` to say). The writer
-    (configbranch) asks it with origin's own answer, the reader (config.lost) with its last fetch."""
-    if here and not origin_has:
-        return BranchState(LOST, lost(here))
-    if not here:
-        return BranchState(ABSENT, lost()) if moved else None
-    return BranchState(UNMARKED, unmarked()) if moved is False else None
+    """The trouble of a config branch (`kind`) with its words, for an asker that knows origin's answer: `here`, the
+    branch's commit this clone has ("" when none). The writer (configbranch) asks it with origin's own answer, the
+    `config-history` read (config.lost) with this clone's last fetch."""
+    return _state(kind(bool(here), origin_has, moved), here)
+
+
+def read_state(here: bool, moved: bool | None) -> BranchState | None:
+    """The same rule for a reader of the settings, from what it holds: whether it has the branch's side and whether
+    the code says the project has moved; origin's answer is not a reader's to ask. Every reader raises its words when
+    `reads_refused` is set."""
+    return _state(kind(here, None, moved), "")
 
 
 SECTION_HOMES = {

@@ -202,7 +202,7 @@ class EveryKeyHasItsHome(unittest.TestCase):
                 printed = said.getvalue()
                 heading, words = state.shown()["heading"], state.shown()["said"]
                 self.assertTrue(printed.startswith(f"{heading}: {words}\n"), printed)
-                self.assertIn(confighome.CONSEQUENCES[state.kind], printed)  # whether the next save is refused
+                self.assertIn(state.consequence, printed)  # whether the next save is refused
                 desk = settings_pages.branch_problem(read)  # the Desk draws the same heading and the same words
                 self.assertIn(heading, desk)
                 self.assertIn(pages.e(words), desk)

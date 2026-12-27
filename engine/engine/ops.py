@@ -3221,7 +3221,8 @@ def config_history(settings: EngineSettings, project_id: str, page: tuple[int, i
     reading the commit last seen; a moved project's clone with no branch, the readers refusing; or a branch the
     default branch does not say the project has moved to, the move's pull request not merged), its `heading`, its
     `words` naming what restores it, the `consequence` for a save and `said` (the words with it), the same on every
-    face; `saves_refused`, the kind's."""
+    face, and `saves_refused` and `reads_refused`, the kind's (the readers raise these words on `reads_refused`:
+    config.refuse_unread); `saves_refused`, the kind's."""
     root = _engine_repo(settings, project_id).root
     state = config.lost(root)
     if state is None or not state.reads_refused:

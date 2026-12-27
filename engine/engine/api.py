@@ -1238,7 +1238,8 @@ READS: dict[str, Read] = {r.name: r for r in (
          "whether it can be undone (`undo`: why not; `blocked_by`: the change to undo first); `problem` (null: none): "
          "its `kind` (`lost`: origin lost the branch; `absent`: a moved project's clone has none; `unmarked`: the "
          "default branch does not say the project has moved), `heading`, `words` naming what restores it, "
-         "`consequence` for a save and `said` (the words with it); `saves_refused`, the kind's",
+         "`consequence` for a save, `said` (the words with it), and `saves_refused` and `reads_refused`, the kind's "
+         "(`reads_refused`: every reader of the settings refuses with these words); `saves_refused`, the kind's",
          lambda ctx, p: ops.config_history(ctx.settings, _project(ctx, p), _page(p))),
     Read("config-check", "/projects/{project}/config-check", "whether this engine's build reads a change of the "
          "config branch: `files` (a JSON object of the branch's files as text, by path) laid over the code commit "
