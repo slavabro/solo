@@ -19,7 +19,7 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import agentresult, agentsandbox, causes, confighome, envcache, identity, outputs, pin, runenv, stores
+from . import agentresult, agentsandbox, causes, envcache, identity, outputs, pin, runenv, stores
 from . import config as config_mod
 from .config import CONFIG_NAME, Config
 from .runenv import REPORT_REL, RUN_DIR
@@ -491,9 +491,11 @@ def prepare_worktree(
             shutil.rmtree(worktree, ignore_errors=True)
             _sh(["git", "worktree", "prune"], cfg.root, env, log)
             _sh(["git", "branch", "-D", branch], cfg.root, env, log)
-        wanted = [cfg.default_branch]
-        if config_mod.revision(cfg.root, cfg.default_branch).config:  # moved: the pair, as config.fetch takes it
-            wanted.append(f"+refs/heads/{confighome.BRANCH}:refs/remotes/origin/{confighome.BRANCH}")
+        try:
+            config_mod.fetch(cfg.root, cfg.default_branch)  # the pair, by its one fetcher (it asks for the config branch)
+        except subprocess.TimeoutExpired:
+            log.write("the fetch of the default branch and the config branch was not heard from; reading the last one\n")
+        wanted = [cfg.default_branch]  # the run's own start: a fetch it cannot make leaves no worktree
         if ref.startswith("origin/"):
             named = ref.removeprefix("origin/")
             wanted.append(f"+refs/heads/{named}:refs/remotes/origin/{named}")

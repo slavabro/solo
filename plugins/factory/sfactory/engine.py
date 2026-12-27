@@ -50,9 +50,12 @@ from collections.abc import Callable, Iterator
 from contextlib import ExitStack, closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from . import enginesource, hostos, locks, pin, stores
+
+if TYPE_CHECKING:  # a reader's pair; config is imported where it is read
+    from . import config as config_mod
 
 FACTORY = Path(__file__).resolve().parents[3]  # the checkout this command runs from
 CONFIG_DIR = Path(os.environ.get("FACTORY_ENGINE_CONFIG_DIR", "~/.config/solo")).expanduser()
@@ -567,12 +570,7 @@ def _said_ci(stdout: str) -> SourceRead:
     return SourceRead(None, str(problem or "the deploy source's code printed no CI settings"))
 
 
-def _revision(rev: Any) -> tuple[str, str]:
-    """(code, config) of a config.Revision, or of a ref alone (a code commit with no config branch)."""
-    return (rev, "") if isinstance(rev, str) else (rev.code, rev.config)
-
-
-def source_reads(root: Path, rev: Any) -> SourceRead | None:
+def source_reads(root: Path, rev: config_mod.Revision) -> SourceRead | None:
     """What the deploy source's code (what a deploy would build) reads of `rev` (config.Revision: the code commit and
     the config commit) of the repo at `root`, when it reads it
     without a refusal while the running build does not: the repo moved ahead of the engine (a key, a section, a flow
@@ -595,7 +593,7 @@ def source_reads(root: Path, rev: Any) -> SourceRead | None:
     except OSError:
         pass
     try:
-        done = subprocess.run([sys.executable, "-c", READS_CODE, str(plugin), str(root), *_revision(rev)],
+        done = subprocess.run([sys.executable, "-c", READS_CODE, str(plugin), str(root), rev.code, rev.config],
                               capture_output=True, text=True)
     except OSError:
         return None
@@ -604,7 +602,7 @@ def source_reads(root: Path, rev: Any) -> SourceRead | None:
     return _said_ci(done.stdout)
 
 
-def newer_reads(root: Path, rev: Any) -> bool:
+def newer_reads(root: Path, rev: config_mod.Revision) -> bool:
     """True when the deploy source's code reads `rev` (the pair, config.revision) of the repo at `root` and the running
     build does not: the repo moved ahead of the engine (`source_reads`)."""
     return source_reads(root, rev) is not None
@@ -614,12 +612,15 @@ def reads_change(project: str, code: str, files: dict[str, str]) -> list[str] | 
     """Whether the engine that serves `project` reads a config change with its running build: the table's
     `config-check` read (the code commit `code`, the changed branch's files as text), which the engine answers by
     laying them over its checkout of that commit. [] when it reads them, its problems when it does not; None when no
-    engine here serves the project (none installed, or the project is not one of its)."""
+    engine here serves the project (none installed, or the project is not one of its). An engine that gives no answer
+    (restarting, busy) is the world's, not the change's: configbranch.Transient, so the step's one rerun asks again."""
+    from . import configbranch
+
     if current_build() is None:
         return None
     answer, said = _table("get", f"/projects/{project}/config-check", {"code": code, "files": json.dumps(files)})
     if answer is None:
-        return [f"the engine could not be asked whether its build reads the change: {said}"]
+        raise configbranch.Transient(f"the engine could not be asked whether its build reads the change: {said}")
     if isinstance(error := answer.get("error"), dict):
         if error.get("code") == "not-found":
             return None

@@ -157,17 +157,35 @@ class EveryKeyHasItsHome(unittest.TestCase):
             (Path(tmp) / ".factory.toml").write_text("")
             asked: list[tuple[str, str, dict]] = []
 
+            undoable = {"sha": "a" * 40, "when": "2026-12-20T09:12:00+00:00", "day": "20 Dec", "title": "limits: window",
+                        "who": "pat", "why": "fewer at once", "run": "run-1", "undo": "", "blocked_by": ""}
+            blocked = {**undoable, "sha": "b" * 40, "title": "move", "why": "", "run": "",
+                       "undo": "the move is not undone: it carried the project's settings"}
+            changes: list[dict] = [undoable, blocked]
+
             def table(verb: str):
                 def answer(target: str, values: dict | None = None) -> dict:
                     asked.append((verb, target, values or {}))
-                    return {"data": {"workflow": "w", "changes": []}}
+                    return {"data": {"workflow": "w", "changes": changes, "empty": "No change yet on factory/config"}}
                 return answer
             with mock.patch.object(factory_engine, "do", table("do")), \
                     mock.patch.object(factory_engine, "get", table("get")), \
-                    contextlib.redirect_stdout(io.StringIO()):
+                    contextlib.redirect_stdout(io.StringIO()) as said:
                 for argv in (["config", "history"], ["config", "revert", "abc123", "--why", "wrong"],
                              ["config", "move"]):
                     self.assertEqual(factory_cli.main(["--repo", tmp, *argv]), 0, argv)
+            printed = said.getvalue()
+            self.assertIn(f"20 Dec  {'a' * 12}  limits: window\n  pat: fewer at once · run run-1\n", printed)
+            self.assertIn(f"  undo: factory config revert {'a' * 12}\n", printed)
+            self.assertIn(f"  {blocked['undo']}\n", printed)
+            self.assertNotIn(f"factory config revert {'b' * 12}", printed)
+            self.assertNotIn("2026-12-20T", printed)  # the day, as the Desk shows it
+            changes.clear()
+            with mock.patch.object(factory_engine, "get", table("get")), \
+                    contextlib.redirect_stdout(io.StringIO()) as said:
+                self.assertEqual(factory_cli.main(["--repo", tmp, "config", "history"]), 0)
+            self.assertEqual(said.getvalue(), "No change yet on factory/config\n")
+            asked = asked[:3]
         (_, history, _), (_, revert, given), (_, act, moved) = asked
         self.assertTrue(history.endswith("/config-history"))
         self.assertIsNotNone(api.match("GET", history))

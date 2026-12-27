@@ -27,7 +27,7 @@ class Retries(Base):
         self.repo = make_project(self.base, {"feature": FEATURE}, toml=SLOW)
         self.log = self.repo / "hooks.log"
         self.run_ = runlog.start(SHOP, str(self.repo), "feature", target="task", subject="T-7", executor="engine")
-        at = flow.at_ref(self.repo, "origin/main")
+        at = flow.at_ref(self.repo, config.Revision("origin/main", ""))
         self.project = at.__enter__()
         self.addCleanup(at.__exit__, None, None, None)
 
@@ -123,7 +123,7 @@ class RunSettings(Base):
     def setUp(self):
         super().setUp()
         self.repo = make_project(self.base, {"feature": FEATURE})
-        self.started = flow.pin_run(self.repo, "r1", "origin/main")
+        self.started = flow.pin_run(self.repo, "r1", config.Revision("origin/main", ""))
         newer = self.repo / ".factory.toml"
         newer.write_text(newer.read_text() + "\n[a_later_section]\nx = 1\n")
         for args in (["commit", "-qam", "a newer setting"], ["push", "-q", "origin", "HEAD:main"], ["fetch", "-q"]):

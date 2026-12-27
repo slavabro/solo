@@ -511,7 +511,8 @@ def _flow_projects_preview(ctx: Ctx, f: dict[str, str]) -> dict[str, Any]:
         return {"where": factory_identity.label(c.project), "setting": "",  # one flow: the title names it
                 "before": before, "after": "no change" if c.plan.refused else after, "means": c.means}
 
-    return {"changes": [row(c) for c in changes]}
+    # live: nothing of it opens a PR (each row's `means` names the ones that do), so the confirm asks in live words
+    return {"changes": [row(c) for c in changes], "live": all(c.live for c in changes)}
 
 
 def _flow_projects(ctx: Ctx, f: dict[str, str]) -> Any:

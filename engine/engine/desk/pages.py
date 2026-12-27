@@ -27,7 +27,7 @@ from engine.desk import figures
 from engine.desk.repos import CI, PR, RepoGitHub
 from engine import readings
 from engine.readings import Reading
-from engine.factory import configbranch
+from engine.factory import configbranch, confighome
 from engine.factory import display as display_mod
 from engine.factory import deploy_policy, enginesource, flowgraph, flowlib, flowstats, identity, install, outputs, report_model, runlog, sdlc, status, ui, ui_detail, ui_fmt, ui_form, ui_frame
 from engine.factory import flow as factory_flow
@@ -1507,7 +1507,8 @@ def settings_form(view: ops.FlowView, entry: dict[str, Any] | None, form: str,
         return str(ui_form.form_grid([rows])) + note
     where = {"project": view.project_id, "process": view.process, "step": entry["id"] if entry else ""}
     return draft_form(where, rows, "Add to the draft", form,
-                      note="Nothing is published yet: the draft gathers changes, you review them, one PR opens.")
+                      note="Nothing is published yet: the draft gathers changes, you review them, then "
+                           + ("one change goes live." if view.live else "one PR opens."))
 
 
 def settings_fact(view: ops.FlowView, entry: dict[str, Any]) -> str:
@@ -2430,8 +2431,10 @@ def flow_page(settings: EngineSettings, view: ops.FlowView, prs: Reading[tuple[P
                "step from the moment its skill starts; a run through <code>/factory:run</code> or the engine records "
                f"each step exactly. {usd(outside['cost']['plan'] + outside['cost']['billed'])} went to turns outside any "
                "step (before a step's skill started, after /clear, or in a step the flow has since dropped).</p><p>Read from "
-               f"<code>{e(view.ref)}</code>, what runs use. A change opens a PR in {e(project_label(view.project_id))}; it applies once "
-               "you merge it.</p>")
+               + (f"<code>{e(view.ref)}</code> and <code>{e(confighome.BRANCH)}</code>, what runs use. A change is one "
+                  "commit there, read by every run that starts after it.</p>" if view.live else
+                  f"<code>{e(view.ref)}</code>, what runs use. A change opens a PR in "
+                  f"{e(project_label(view.project_id))}; it applies once you merge it.</p>"))
     timing = schedule_state(scheduled or [], settings)
     meta = (f'{trigger_words(view)}{" · " + timing if timing else ""} · {e(view.department or "No department")}'
             f' · {count(total["tokens"])} tokens · {e(plural(total["sessions"], "session"))}{billed} · {last}')
@@ -2455,7 +2458,7 @@ STEPS_EXAMPLE = "design-task, review-design:opus, approve, implement-feature:opu
 
 
 def setup_page(settings: EngineSettings, project_id: str, skills: dict[str, str], scripts: dict[str, str], form: str,
-               values: dict[str, str] | None = None) -> str:
+               values: dict[str, str] | None = None, live: bool = False) -> str:
     """Set up a flow from the repo's own skills and the scripts it can run: pick the order; the next page shows what
     it makes. What code can do is a script step, never an agent's (engineering rules §7)."""
     v = {"process": "feature-delivery", "name": "Feature delivery", "steps": "", **(values or {})}
@@ -2479,7 +2482,9 @@ def setup_page(settings: EngineSettings, project_id: str, skills: dict[str, str]
     flow_form = ui_form.form_grid(fields, "/act/sdlc-init", hidden({"project": project_id, "form": form}),
                                   ui.actions('<button type="submit">Preview…</button>'))
     body = (lede(f"A flow is the order {e(project_id)}’s work goes through, from its own skills and scripts. You choose the steps; "
-                 "the next page shows what it makes, and confirming opens a PR in the repo.")
+                 "the next page shows what it makes, and confirming "
+                 + ("adds it live: one commit, read by every run that starts after it." if live else
+                    "opens a PR in the repo."))
             + part("Your flow", flow_form)
             + part("What it can use", table([Col("Step", phone=False), Col("What it does")], rows)))
     return layout("Add a flow", "/flows", settings, None, body, project=project_id, back=tab_back(project_id, "flows"))
@@ -3700,9 +3705,10 @@ PREVIEW_WORDS = {"now": "Runs now", "back_to": "Goes back to", "release": "Relea
                  "instance": "Instance", "waves": "Waves, in order", "soak_minutes": "Each wave stays healthy for",
                  "yes_within_days": "A wave waits for your yes for",
                  "asks_again": "Asks you again before", "paused": "Paused because", "until": "Until",
-                 "resumes": "Then", "then": "Then", "wave": "Wave"}
+                 "resumes": "Then", "then": "Then", "wave": "Wave", "undoes": "Undoes", "made_because": "Why it was made"}
 PREVIEW_UNITS = {"soak_minutes": " min", "yes_within_days": " days"}
 PREVIEW_HIDDEN = {"commit"}  # mechanics the API answers with; the page names the release instead
+PREVIEW_IN_TITLE = {"config-revert": {"who", "day"}}  # words an action's question already says: not drawn again
 
 
 def preview_rows(preview: dict[str, Any]) -> str:
@@ -3765,7 +3771,7 @@ def confirm_preview(settings: EngineSettings, says: str, action: str, preview: d
     person gives with their yes (CONFIRM_INPUTS)."""
     live = bool(preview.get("live"))
     asked = {**fields, **{k: str(v) for k, v in preview.items() if isinstance(v, str)}}  # the words a title names
-    preview = {k: v for k, v in preview.items() if k != "live"}
+    preview = {k: v for k, v in preview.items() if k != "live" and k not in PREVIEW_IN_TITLE.get(action, ())}
     changes = preview.get("changes")
     if isinstance(changes, list) and changes and all(isinstance(c, dict) and "after" in c for c in changes):
         preview = {k: v for k, v in preview.items() if k != "changes"}

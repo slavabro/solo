@@ -20,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from test_flow import FEATURE, SHOP, Base, make_project  # noqa: E402
 
-from sfactory import agentsession, causes, config, flow, outputs, runlog, sdlc  # noqa: E402
+from sfactory import agentsession, causes, config, flow, gate, outputs, runlog, sdlc  # noqa: E402
 
 
 EVAL_RESULT = Path(__file__).parent / "fixtures" / "plugin-eval-result.json"  # what `claude plugin eval` wrote, recorded once
@@ -44,7 +44,7 @@ class Cases(Base):
 
     @contextlib.contextmanager
     def merged(self, repo: Path):
-        with flow.at_ref(repo, "origin/main") as project:
+        with flow.at_ref(repo, config.Revision("origin/main", "")) as project:
             yield project
 
     def to_verify(self, p, run, work: str = ""):
@@ -247,6 +247,19 @@ class TierTests(Cases):
         self.assertFalse(done["ok"])
         self.assertEqual([h["name"] for h in done["hooks"]], ["true", "exit 9"])
 
+    def test_a_step_that_asks_every_tier_tells_each_tiers_command_so(self):
+        # the one decider (flow.every_tier): a tier's command that narrows what it runs runs all it has (gate.EVERY)
+        told = f'test "${gate.EVERY}" = 1 && test -z "${gate.TIER}"'
+        tier = f"[[verify.tier]]\nname = \"slow\"\nwhen = [\"slow/**\"]\ncommands = [{json.dumps(told)}]\n"
+        repo = self.project(process(verify={"inputs": {"tiers": "all"}}), f"test -z ${gate.EVERY}", tier + DOCS)
+        run = runlog.start(SHOP, str(repo), "feature")
+        with self.merged(repo) as p:
+            (Path(run.root) / "docs").mkdir()
+            self.to_verify(p, run, "docs/a.md")
+            done = flow.execute(p, run.id, "verify")
+        self.assertTrue(done["ok"], done)  # the gate's own command is told nothing
+        self.assertEqual([h["name"] for h in done["hooks"]], [f"test -z ${gate.EVERY}", told])
+
     def named(self, work: str) -> dict:
         """The verify step asked for the tier `slow` by name, on a change to `work`."""
         repo = self.project(process(verify={"inputs": {"tiers": "slow"}}), "exit 7", TIER + DOCS)
@@ -353,6 +366,19 @@ class TierTests(Cases):
         done, _ = self.ran_tier(tier)
         self.assertFalse(done["ok"])
         self.assertIn("aggregate-result.json was not written", self.kept(done))
+
+    def test_a_tier_whose_command_says_it_ran_nothing_passes_without_its_result_and_says_why(self):
+        # each command is told its tier (gate.TIER), and says it found nothing to run through gate.ran_nothing
+        say = ("PYTHONPATH=" + str(Path(gate.__file__).parents[1])
+               + " python3 -c 'from sfactory import gate; gate.ran_nothing(\"no case reads what changed\")'")
+        tier = ('[[verify.tier]]\nname = "slow"\nwhen = ["*.sql"]\nresult = "aggregate-result.json"\n'
+                f"commands = [{json.dumps(say)}]\n")
+        done, out = self.ran_tier(tier)
+        self.assertTrue(done["ok"], done)
+        self.assertFalse((out / "aggregate-result.json").exists())
+        said = self.kept(done)
+        self.assertIn("it found nothing of its own to run: no case reads what changed", said)
+        self.assertNotIn("was not written", said)
 
     def test_a_change_to_a_path_nobody_declared_runs_every_tier(self):
         done = self.verified("other.txt")

@@ -23,6 +23,7 @@
                                            project has moved, else as one PR
     factory spec check                     every capability spec ([specs] dir) is well formed and each cited test exists
     factory os check                       OS-specific code only in the repo's owners of it ([os] in .factory.toml)
+    factory evals run -- CMD...            the evals tier's command over the cases the change reads (sfactory/evalselect.py)
     factory notify TITLE MESSAGE           a desktop notification on this machine (printed where it can show none)
     factory page check PATH                a page made for a person draws as written where it is shown (keptpage.py)
     factory page style                     the Desk's look as CSS, to paste into such a page
@@ -197,7 +198,7 @@ def shown_inputs(cfg: config_mod.Config, run: Any, step: str) -> list[tuple[str,
     if run is None:
         return [(k.removeprefix("FACTORY_IN_").lower(), k.removeprefix("FACTORY_IN_").capitalize())
                 for k in sorted(os.environ) if k.startswith("FACTORY_IN_")]
-    with flow.at_ref(cfg.root, config_mod.governing_ref(cfg.root, cfg.default_branch, run.id)) as project:
+    with flow.at_ref(cfg.root, config_mod.revision(cfg.root, cfg.default_branch, run.id)) as project:
         entries = {e["id"]: e for e in flow.plan(project, run.process)}
     made = entries.get(step, {}).get("inputs", {})
     return [(name, entries[item["from"]]["name"] if isinstance(item, dict) and item.get("from") in entries
@@ -259,7 +260,7 @@ def step(cfg: config_mod.Config, args: argparse.Namespace) -> int:
 
             if run is None:
                 raise delivery.DeliveryError("this runs inside a flow run (no FACTORY_RUN)")
-            ref = config_mod.governing_ref(cfg.root, cfg.default_branch, run.id)
+            ref = config_mod.revision(cfg.root, cfg.default_branch, run.id)
             with flow.at_ref(cfg.root, ref) as project:  # the flow this run follows, not the one its branch may change
                 if step := given("step"):
                     moved, name = flow.changed_since_tests(project, run, step, os.environ.get("FACTORY_STEP", ""))
@@ -473,7 +474,7 @@ def config_change(cfg: config_mod.Config, args: argparse.Namespace) -> int:
     if not rows:
         print(data.get("empty", "No change yet"))
     for row in rows:
-        print(f"{row['when']}  {row['sha'][:12]}  {row['title']}")
+        print(f"{row['day']}  {row['sha'][:12]}  {row['title']}")  # the day as the Desk shows the same read
         print(f"  {row['who']}" + (f": {row['why']}" if row.get("why") else "")
               + (f" · run {row['run']}" if row.get("run") else ""))
         print(f"  {row['undo']}" if row.get("undo") else f"  undo: factory config revert {row['sha'][:12]}")
@@ -591,6 +592,10 @@ def main(argv: list[str] | None = None) -> int:
         from . import gate
 
         return gate.main(argv[lead + 1:], config_mod.trusted(_root(Path(argv[1]) if lead else None)))
+    if argv[lead:lead + 1] == ["evals"]:  # which eval cases a change runs: what the evals tier's command runs through
+        from . import evalselect
+
+        return evalselect.main(argv[lead + 1:], config_mod.trusted(_root(Path(argv[1]) if lead else None)))
     if argv[lead:lead + 1] == ["look"]:  # looking at the pages a design declares: what the flow's look step runs
         from .look import cli as look_cli
 
@@ -672,6 +677,7 @@ def main(argv: list[str] | None = None) -> int:
     ag.add_parser("check", help="the probes evaluated from the config, no model: what the settings and rules make of each")
     sub.add_parser("skillcheck", help="lint the repo's skills, commands, subagents and CLAUDE.md files: factory skillcheck --help")  # parsed by skillcheck.cli above
     sub.add_parser("verify", help="run the project's own gate for this branch's change ([verify] commands and the tiers it touches): factory verify --help")  # parsed by gate.main above
+    sub.add_parser("evals", help="run the evals tier's command over the cases the change reads: factory evals run -- CMD...")  # parsed by evalselect.main above
     sub.add_parser("look", help="look at the pages a design declares, at its widths and colour schemes: factory look --help")  # parsed by look.cli.main above
     sub.add_parser("practices", help="the practices (best practice for builders and reviewers) and which apply here: factory practices --help")  # parsed by practices.main
     sub.add_parser("lenses", help="which of the project's reviewers a change or a design calls for: factory lenses --help")  # parsed by lenses.main

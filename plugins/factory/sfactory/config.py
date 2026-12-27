@@ -391,6 +391,9 @@ RETIRED_KEYS = {
                              "timeout it declared is said in the run's log, and its spend cap stops it as it replies",
     "support.attempts": "support does a case's known operation once a round: the case is the cause, and its "
                         "coming back is the next rung",
+    "verify.tier.affected": "a build runs [verify] commands before its PR (`factory verify --no-tiers`); a tier's tests "
+                            "are the checks on the pull request",
+    "verify.tier.top": "it named where `affected` counted a tier's test modules from, and nothing reads that any more",
 }
 
 
@@ -682,11 +685,6 @@ class Tier:
     when: list[str]  # path globs (`common/**`, `*.sql`) a change must touch for it to run
     commands: list[str]  # empty: the paths it declares need only the gate
     result: str = ""  # the file its commands write in the step's folder ($FACTORY_OUT): its typed result, kept whole
-    # how to run some of its tests, before a change's PR (`factory verify --affected`, gate.affected): a command where
-    # `{modules}` stands for the test modules the change touches, named from `top` (the folder imports start in), or
-    # `{files}` for their files, as paths from `top`
-    affected: str = ""
-    top: str = "."
 
 
 def _tiers(raw: object, path: Path) -> list[Tier]:
@@ -698,8 +696,9 @@ def _tiers(raw: object, path: Path) -> list[Tier]:
         where = f"{path}: verify.tier #{n}"
         if not isinstance(body, dict):
             raise ConfigError(f"{where} must be a table")
-        if bad := sorted(set(body) - {"name", "when", "commands", "result", "affected", "top"}):
-            raise ConfigError(f"{where}: unknown key {', '.join(bad)} (known: name, when, commands, result, affected, top)")
+        body = {k: v for k, v in body.items() if f"verify.tier.{k}" not in RETIRED_KEYS}
+        if bad := sorted(set(body) - {"name", "when", "commands", "result"}):
+            raise ConfigError(f"{where}: unknown key {', '.join(bad)} (known: name, when, commands, result)")
         name = body.get("name")
         if not isinstance(name, str) or not name.strip():
             raise ConfigError(f"{where}.name must be text")
@@ -712,13 +711,7 @@ def _tiers(raw: object, path: Path) -> list[Tier]:
         if not isinstance(result, str) or (result and (Path(result).name != result or result in (".", ".."))):
             raise ConfigError(f"{where} ({name}).result must be a file name: the file its commands write in the step's "
                               "folder ($FACTORY_OUT)")
-        affected, top = body.get("affected", ""), body.get("top", ".")
-        if not isinstance(affected, str) or (affected and "{modules}" not in affected and "{files}" not in affected):
-            raise ConfigError(f"{where} ({name}).affected must be a command with {{modules}} or {{files}} where the "
-                              "test modules go")
-        if not isinstance(top, str) or not top.strip() or Path(top).is_absolute() or ".." in Path(top).parts:
-            raise ConfigError(f"{where} ({name}).top must be a folder of the repo: where its test modules are named from")
-        out.append(Tier(name, list(body["when"]), list(body["commands"]), result, affected, top))
+        out.append(Tier(name, list(body["when"]), list(body["commands"]), result))
     if len({t.name for t in out}) != len(out):
         raise ConfigError(f"{path}: verify.tier names must be distinct")
     return out
@@ -911,7 +904,9 @@ def _has_commit(root: Path, ref: str) -> bool:
 def fetch(root: Path, branch: str = "") -> None:
     """The one fetch of what a project's rules are read at: the default branch and, when the remote has it, the config
     branch, so a change pushed from any machine is seen by the next read. Best effort, as every fetch before a read:
-    offline, the last fetched refs stand. A config branch the remote no longer has is forgotten here too."""
+    offline, the last fetched refs stand. A config branch the remote no longer has is kept as this clone last saw it:
+    the project has moved, so its readers go on reading that commit (never `.factory.toml` alone, which no longer holds
+    the factory's keys or flows, and would read as defaults and no schedules), and its writer refuses, naming it."""
     from .runner import outside  # the one door every outside command goes through (runner imports this module)
 
     branch = branch or default_branch(root.resolve())
@@ -920,8 +915,6 @@ def fetch(root: Path, branch: str = "") -> None:
     wanted = [branch]
     if asked.returncode == 0:
         wanted.append(f"+refs/heads/{confighome.BRANCH}:{remote}")
-    elif asked.returncode == 2:  # source: git-ls-remote(1), --exit-code: "exit with status 2 when no matching refs"
-        subprocess.run(["git", "update-ref", "-d", remote], cwd=root, capture_output=True)
     outside(["git", "fetch", "--quiet", "origin", *wanted], cwd=root)
 
 
@@ -1000,12 +993,6 @@ def pinned(root: Path, run_id: str) -> str:
 # agent. The code that reads is the run's build, so reading the branch as it is now would hand old code new settings.
 # `run` names the run for the engine's own process; a step's processes carry it in FLOW_RUN.
 
-def governing_ref(root: Path, branch: str = "", run: str = "") -> Revision:
-    """What the repo's rules are read at: the run's pinned pair, else the default branch and the config branch as last
-    fetched (`revision`)."""
-    return revision(root, branch, run)
-
-
 def governing(root: Path, project: str | None = None, run: str = "") -> Config:
     """The settings a flow step works by: the run's pinned pair, else (outside a run) the checkout's own. Never for
     checking a tree (`factory config`, `os check`, a suite): that reads the files being checked (`load`)."""
@@ -1016,8 +1003,8 @@ def governing(root: Path, project: str | None = None, run: str = "") -> Config:
 
 def load_committed(root: Path, run: str = "") -> Config:
     """The config as committed (the default branch and the config branch, as last fetched): what every unattended run
-    uses. For a run, as it was when the run started (`governing_ref`)."""
-    return load_at(root, governing_ref(root, run=run))
+    uses. For a run, as it was when the run started (`revision`)."""
+    return load_at(root, revision(root, run=run))
 
 
 def committed(root: Path, ref: str) -> bool:
@@ -1088,7 +1075,9 @@ def parse(root: Path, text: str | None, path: Path, project: str | None = None,
     cfg.verify = list(raw.get("verify", {}).get("commands", cfg.verify))
     cfg.verify_tiers = _tiers(raw.get("verify", {}).get("tier", []), path)
     cfg.lenses = _lenses(raw.get("lens", []), path)
-    cfg.explicit = frozenset(f"{section}.{key}" for section, body in given.items() if isinstance(body, dict) for key in body)
+    cfg.explicit = frozenset(
+        [f"{section}.{key}" for section, body in given.items() if isinstance(body, dict) for key in body]
+        + [f"verify.tier.{key}" for tier in raw.get("verify", {}).get("tier", []) for key in tier])  # _tiers checked them
     tasks = raw.get("tasks", {})
     cfg.tasks_system = str(tasks.get("system", "commands" if {"new", "exists"} & set(tasks) else cfg.tasks_system))
     if cfg.tasks_system not in ("factory", "commands"):

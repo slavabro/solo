@@ -449,7 +449,7 @@ class ConfigOnTheTableTest(unittest.TestCase, Isolated, Served):
 
         def commit(n: int, who: str, why: str) -> str:
             made = configbranch.commit(self.repo, ".factory", "origin/main", window(n), lambda tree: [],
-                                       key=f"run-{n}/apply", kind="limits", who=who, why=why,
+                                       key=f"run-{n}/apply", run=f"run-{n}", kind="limits", who=who, why=why,
                                        settings=("limits.window",))
             return str(made["sha"])
         self.first = commit(20, "pat", "fewer tasks at once")
@@ -517,6 +517,29 @@ class ConfigOnTheTableTest(unittest.TestCase, Isolated, Served):
         self.assertNotEqual(status, 200)
         self.assertIn("undo that change first", out["error"]["message"])
         self.assertEqual(len(self.started), 1)  # refused: nothing started
+
+    def test_the_undo_preview_shows_each_setting_and_file_now_and_after(self):
+        from engine.factory import configbranch
+        from test_configbranch import SETTINGS, write
+
+        def preview(sha: str) -> dict:
+            return ops.config_revert_preview(self.settings, self.project, sha[:12])
+
+        shown = preview(self.second)
+        self.assertEqual(shown["changes"], [{"where": SETTINGS, "setting": "limits.window", "before": "25",
+                                             "after": "20"}])  # 25 followed 20: undoing it gives 20 back
+        self.assertEqual((shown["commit"], shown["who"], shown["made_because"]), (self.second, "sam", "a little more"))
+
+        def commit(change, key: str) -> str:
+            return str(configbranch.commit(self.repo, ".factory", "origin/main", change, lambda tree: [], key=key,
+                                           run=key, kind="limits", who="pat", why="", settings=())["sha"])
+        added = commit(write(SETTINGS, "[limits]\nwindow = 25\n\n[dispatch]\nmax_parallel = 2\n"), "run-add")
+        self.assertEqual(preview(added)["changes"], [{"where": SETTINGS, "setting": "dispatch.max_parallel",
+                                                      "before": "2", "after": "default"}])
+        other = ".factory/processes/other.json"
+        made = commit(write(other, json.dumps(self.demo)), "run-flow")
+        self.assertEqual(preview(made)["changes"], [{"where": other, "setting": "", "before": "as changed",
+                                                     "after": "absent"}])
 
     def test_the_engines_own_build_checks_a_change_and_refuses_a_block_it_lacks(self):
         from urllib.parse import urlencode
@@ -641,7 +664,7 @@ class FlowsReadTest(Fixture, unittest.TestCase):
         upgrade = read["flows"]["upgrade"]
         self.assertEqual((upgrade["runs_failed"], upgrade["classes"]), (1, {"world": 1}))
         cfg = factory_config.load(self.web)
-        with factory_flow.at_ref(self.web, "origin/main") as project:
+        with factory_flow.at_ref(self.web, factory_flow.config_mod.Revision("origin/main", "")) as project:
             direct = factory_flow.ruler(project, self.web, factory_flow.since_window(read["since"]),
                                         factory_flow.since_window(read["until"]), "upgrade")
         self.assertEqual(read["flows"], api.encode(direct["flows"]))
@@ -669,7 +692,7 @@ class FlowsReadTest(Fixture, unittest.TestCase):
         read = api.encode(api.run(entry, ctx, values))
         self.assertEqual([f["key"] for f in read["figures"]], list(factory_config.LIMIT_WORDS))
         self.assertEqual((read["window"], read["over"], read["says"]), (20, [], ""))
-        with factory_flow.at_ref(self.web, "origin/main") as project:
+        with factory_flow.at_ref(self.web, factory_flow.config_mod.Revision("origin/main", "")) as project:
             line = sorted(factory_limits.delivery_flows(project))
         self.assertTrue(line)
         write_run([{"id": "o1", "project": "local/web", "process": line[0], "target": "task", "subject": "7",

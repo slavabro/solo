@@ -216,7 +216,7 @@ class Delivery(unittest.TestCase):
 
     def test_a_flow_adds_its_notes_opens_its_pr_and_publishes_the_release(self):
         run = runlog.start("shop", str(self.repo), "notes", data={"tag": "v1.2.0"})  # the release's tag: run data
-        with flow.at_ref(self.repo, "origin/main") as p:
+        with flow.at_ref(self.repo, config.Revision("origin/main", "")) as p:
             began = flow.begin(p, run.id, "write")
             (Path(began["out"]) / "notes.md").write_text("## 1.2\n\n- Export to CSV.\n")
             flow.end(p, run.id, "write", "ok")
@@ -246,7 +246,7 @@ class Delivery(unittest.TestCase):
 
     def test_the_pr_body_is_the_runs_record_and_an_open_pr_is_updated(self):
         run = runlog.start("shop", str(self.repo), "notes", target="task", subject="T-7")
-        with flow.at_ref(self.repo, "origin/main") as p:
+        with flow.at_ref(self.repo, config.Revision("origin/main", "")) as p:
             began = flow.begin(p, run.id, "write")
             (self.repo / "src.py").write_text("x = 1\n")
             (Path(began["out"]) / "notes.md").write_text("- x\n")
@@ -273,7 +273,7 @@ class Delivery(unittest.TestCase):
                          {"id": "build", "block": "repo:design", "stage": "Build"}]}
         repo = make_project(self.base / "fix", {"fix": two})
         run = runlog.start("shop", str(repo), "fix")
-        with flow.at_ref(repo, "origin/main") as p:
+        with flow.at_ref(repo, config.Revision("origin/main", "")) as p:
             began = flow.begin(p, run.id, "review")
             self.assertNotIn("This run filed", began["context"])
             outputs.result_path(Path(began["out"])).write_text(
@@ -297,7 +297,7 @@ class Delivery(unittest.TestCase):
     def test_every_step_after_the_pr_is_open_renders_its_body_again_from_the_run(self):
         run = runlog.start("shop", str(self.repo), "notes", data={"tag": "v1.2.0"})
         body = Path(str(self.log) + ".body")
-        with flow.at_ref(self.repo, "origin/main") as p:
+        with flow.at_ref(self.repo, config.Revision("origin/main", "")) as p:
             began = flow.begin(p, run.id, "write")
             (Path(began["out"]) / "notes.md").write_text("## 1.2\n")
             flow.end(p, run.id, "write", "ok")

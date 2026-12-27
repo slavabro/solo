@@ -23,6 +23,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "plugins" / "factory"))
 
 from sfactory import cli, config, configbranch, confighome, delivery, settingskinds  # noqa: E402
+from sfactory import engine as engine_mod  # noqa: E402
 from sfactory.ci import write as ci_write  # noqa: E402
 
 GIT = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
@@ -132,7 +133,7 @@ class Fixture(unittest.TestCase):
 
 
 OPENS_A_PR = re.compile(r"\b(publish_change|_open_pr|publish_init|publish)\b(?=\()")  # flow.py's ways to open a PR
-FLOW_EDITS_UNTIL_361 = {  # a flow edit made at a terminal (`factory sdlc set|init --pr`): a commit once moved
+FLOW_EDITS_UNTIL_361 = {  # a flow edit made at a terminal (`factory sdlc set|init --pr`): a PR before the move, then the action
     ("plugins/factory/sfactory/sdlc.py", "publish"), ("plugins/factory/sfactory/sdlc.py", "publish_init"),
 }
 
@@ -438,7 +439,8 @@ class ByHome(Fixture):
         self.assertEqual(made["sha"], self.head())
         branch = f"origin/{confighome.BRANCH}"
         settings = tomllib.loads(git("show", f"{branch}:.factory/{confighome.SETTINGS_FILE}", cwd=self.repo))
-        self.assertEqual(settings, {"limits": {"window": 7}, "deploy": {"order": ["staging", "production"]}})
+        self.assertEqual(settings, {"limits": {"window": 7}, "deploy": {
+            "order": ["staging", "production"], "environments": {"staging": {}, "production": {}}}})  # each named
         self.assertEqual(git("show", f"{branch}:.factory/tasks.toml", cwd=self.repo), TASKS.strip())
         entry = configbranch.log(self.repo)[0]
         self.assertEqual((entry.kind, entry.who, set(entry.settings)), ("move", "pat", {"limits.window", "deploy.order"}))
@@ -465,6 +467,28 @@ class ByHome(Fixture):
             settingskinds.publish(self.cfg, "revert", moved["sha"], {}, "run-r2", gh=str(self.gh))
 
 
+    def test_an_environment_left_at_its_defaults_changes_its_gate_live_after_the_move(self):
+        self.move()  # the fixture's two environments hold no key of their own: every value a default
+        prs = len(self.creates())
+        made = settingskinds.publish(self.cfg, "deploy-policy", "", {"staging.gate": "ask"}, "run-g", gh=str(self.gh),
+                                     who="pat", why="look first")
+        self.assertEqual(made["sha"], self.head())
+        self.assertEqual(len(self.creates()), prs)  # live: no PR
+        settings = tomllib.loads(git("show", f"origin/{confighome.BRANCH}:.factory/{confighome.SETTINGS_FILE}",
+                                     cwd=self.repo))
+        self.assertEqual(settings["deploy"]["environments"]["staging"], {"gate": "ask"})
+        self.assertNotIn("record", settings["deploy"])  # the code's key stays in .factory.toml
+        env = next(x for x in config.load_committed(self.repo).deploy.environments if x.name == "staging")
+        self.assertEqual(env.gate, "ask")
+
+    def test_a_deploy_kept_only_with_the_code_changes_live_too(self):
+        self.write_main('[deploy]\nrecord = "github-deployments"\n\n[deploy.environments.staging]\n')
+        self.move()
+        made = settingskinds.publish(self.cfg, "deploy-policy", "", {"staging.gate": "ask"}, "run-g2",
+                                     gh=str(self.gh))
+        self.assertEqual(made["sha"], self.head())
+
+
 class TheStep(Fixture):
     def run_step(self, data: dict[str, str]) -> tuple[str, list[dict[str, str]]]:
         run = SimpleNamespace(project=self.cfg.project, id="run-9", who="cli", executor="session")
@@ -478,6 +502,21 @@ class TheStep(Fixture):
         self.assertEqual(summary, "Opened tasks: .factory/tasks.toml from the Desk")
         self.assertEqual(links, [{"label": "PR #7", "url": "https://github.com/o/shop/pull/7"}])
         self.assertEqual(self.changed("factory/tasks-settings-run-9"), {".factory/tasks.toml"})
+
+    def test_on_a_moved_project_a_live_kind_commits_and_says_so_with_no_link(self):
+        with mock.patch("sfactory.gh.ensure_ruleset", lambda root, branch: {"name": branch}):
+            settingskinds.publish(self.cfg, "move", "", {}, "run-move", gh=str(self.gh), who="pat", why="go live")
+        self.cfg = config.load(self.repo)
+        prs = len(self.creates())
+        with mock.patch.object(engine_mod, "reads_change", return_value=None):  # no engine serves it here
+            summary, links = self.run_step({"kind": "limits", "values": json.dumps({"window": "12"}), "why": "w"})
+        self.assertTrue(summary.startswith(f"{configbranch.COMMITTED} "), summary)
+        self.assertIn("every run that starts now reads it", summary)
+        self.assertEqual(links, [])
+        self.assertEqual(len(self.creates()), prs)
+        entry = configbranch.log(self.repo)[0]
+        self.assertEqual((entry.kind, entry.run, entry.why, entry.settings), ("limits", "run-9", "w", ("limits.window",)))
+        self.assertEqual(config.load_committed(self.repo).limits.window, 12)
 
     def test_values_that_are_not_an_object_of_text_fail_the_step_with_the_reason(self):
         for values, said in (("{", "not JSON"), ('["a"]', "a JSON object of text"), ('{"a": 1}', "of text")):

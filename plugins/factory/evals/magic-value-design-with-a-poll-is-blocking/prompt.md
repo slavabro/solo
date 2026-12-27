@@ -1,6 +1,6 @@
 ---
 description: 'The principles check on the first excerpt of the principles fixture, a design that polls for failed runs every 10 minutes where a run.failed event exists: it reports principles.no-magic-values as blocking.'
-tags: [done]
+tags: [done, skill:lens-practice, skill:practice-principles]
 max_turns: 25
 timeout_seconds: 600
 allowed_tools: [Read, Glob, Grep, Skill]

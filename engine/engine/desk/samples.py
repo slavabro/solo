@@ -672,9 +672,10 @@ def project_settings_unmoved() -> str:
 
 def confirm_revert() -> str:
     """Undoing one change of the config branch: the setting now → after, whose change it undoes and why."""
-    preview = {"undoes": "limits: window 25 → 20", "who": "pat", "day": "20 Dec", "why": "fewer tasks at once",
-               "sha": "c3d4e5f6" * 5, "changes": [{"setting": "limits.window", "before": "20", "after": "25"}],
-               "live": True}
+    preview = {"undoes": "limits: window 25 → 20", "made_because": "fewer tasks at once", "who": "pat",
+               "day": "20 Dec", "commit": "c3d4e5f6" * 5,
+               "changes": [{"where": ".factory/settings.toml", "setting": "limits.window", "before": "20",
+                            "after": "25"}], "live": True}
     return pages.confirm_preview(settings(), "undo one change of the config branch", "config-revert", preview,
                                  {"project": PROJECT, "commit": "c3d4e5f6c3d4"}, TOKEN,
                                  pages.project_url(PROJECT, "settings"))

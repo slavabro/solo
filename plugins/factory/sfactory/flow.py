@@ -36,7 +36,7 @@ import time
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from . import config as config_mod
 from . import configbranch, confighome
@@ -1588,7 +1588,8 @@ def _actions(run: runlog.Run, seq: int, attempt: int, step: str, phase: str,
     failed_log.unlink(missing_ok=True)  # each run of the phase says anew: one that now passes leaves no old failure's
     for n, action in enumerate(actions, 1):
         log = out / f"output-{n}.txt" if whole and phase == "run" else failed_log
-        result = run_action(Path(run.root), action, _env(run, step, phase, attempt, given), log, started,
+        result = run_action(Path(run.root), action, {**_env(run, step, phase, attempt, given), **action.get("env", {})},
+                            log, started,
                             always=whole and phase == "run", lines=lines)
         runlog.hook(run.id, seq, phase, str(result["name"]), result["kind"], result["code"], result["seconds"])
         results.append(result)
@@ -1892,9 +1893,14 @@ def _execute(project: sdlc.Project, run_id: str, step: str, act: Act | None,
         ok, said = (False, f"Not done: {problem}") if problem else _act_once(entry, _reload(run_id), row, given, act)
         outputs.result_path(outputs.folder(run.id, step, row.attempt)).write_text(json.dumps({"summary": said}))
     else:
-        actions = [{"run": c, "name": c} for c in step_commands(project, run, entry)]
-        outputs.result_path(outputs.folder(run.id, step, row.attempt)).unlink(missing_ok=True)  # each read says anew
+        from . import gate
+
         names = named_tiers(entry)
+        # each command of a named tier is told it (it may say it ran nothing), each of every tier asked whatever changed so
+        told = gate.told(project.cfg, names, every_tier(entry))
+        actions = [{"run": c, "name": c, **({"env": told[c]} if c in told else {})}
+                   for c in step_commands(project, run, entry)]
+        outputs.result_path(outputs.folder(run.id, step, row.attempt)).unlink(missing_ok=True)  # each read says anew
         ok, results = (False, []) if problem else _actions(run, row.seq, row.attempt, step, "run", actions, given,
                                                                    started, bool(entry.get("waits")), whole=bool(names),
                                                                    lines=project.cfg.logs.excerpt_lines)
@@ -1909,8 +1915,6 @@ def _execute(project: sdlc.Project, run_id: str, step: str, act: Act | None,
                     "announce": "", "events": outputs.read_events(outputs.folder(run.id, step, row.attempt)),
                     "starts": [], "hands_over": entry.get("hands_over", [])}
         if names and not problem:
-            from . import gate
-
             got = lenses.diff(Path(run.root), project.cfg.default_branch)
             out = outputs.folder(run.id, step, row.attempt)
             (out / gate.KEPT).write_text(gate.record(project.cfg, got[0] if got else None, names, results, out,
@@ -2018,13 +2022,27 @@ def branch_changed(project: sdlc.Project, run: runlog.Run) -> bool:
     return bool(got[0])
 
 
-def named_tiers(entry: dict[str, Any]) -> list[str]:
-    """The tiers a step of the project's gate names by its input `tiers` (`tiers: evals`), [] when it names none (or
-    `all`): such a step runs only those (`gate.named`) and keeps a record of them (`gate.record`)."""
-    asked = str(entry.get("inputs", {}).get("tiers") or "")
-    if entry.get("run_from") != "verify" or asked in ("", "all"):
+def asked_tiers(entry: dict[str, Any]) -> list[str] | Literal["all"]:
+    """What a step of the project's gate asks of the tiers by its input `tiers`: "all", every tier whatever changed (a
+    health check or the full test suite), or the tiers it names (`tiers: evals`), [] when it names none or is not a step
+    of the gate. The one reader of that input: `every_tier`, `named_tiers` and `step_commands` follow it."""
+    if entry.get("run_from") != "verify":
         return []
-    return asked.replace(",", " ").split()
+    asked = str(entry.get("inputs", {}).get("tiers") or "").strip()
+    return "all" if asked == "all" else asked.replace(",", " ").split()
+
+
+def every_tier(entry: dict[str, Any]) -> bool:
+    """Whether a step of the project's gate asks every tier whatever changed (`asked_tiers`), as `gate.commands` and
+    `gate.told` take it."""
+    return asked_tiers(entry) == "all"
+
+
+def named_tiers(entry: dict[str, Any]) -> list[str]:
+    """The tiers a step of the project's gate names (`asked_tiers`), [] when it names none (or asks every tier): such a
+    step runs only those (`gate.named`) and keeps a record of them (`gate.record`)."""
+    asked = asked_tiers(entry)
+    return [] if asked == "all" else asked
 
 
 def step_commands(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any]) -> list[str]:
@@ -2033,8 +2051,7 @@ def step_commands(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any])
     input `tiers: all` runs them all). An input that names tiers (`tiers: evals`) runs only those, when the change touches
     their own paths, and no gate: with none touched the step has nothing to run and passes."""
     commands = list(entry["commands"])
-    asked = str(entry.get("inputs", {}).get("tiers") or "")
-    if entry.get("run_from") == "verify" and (project.cfg.verify_tiers or asked not in ("", "all")):
+    if entry.get("run_from") == "verify" and (project.cfg.verify_tiers or named_tiers(entry)):
         from . import gate
 
         # the one owner of the gate's commands; a change git cannot tell about runs every tier
@@ -2042,7 +2059,7 @@ def step_commands(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any])
         if names := named_tiers(entry):
             return gate.named(project.cfg, got[0] if got else None, names)
         # a step may ask for every tier, change or not (a health check)
-        return gate.commands(project.cfg, got[0] if got else None, asked == "all", base=commands)
+        return gate.commands(project.cfg, got[0] if got else None, every_tier(entry), base=commands)
     return commands
 
 
@@ -2197,6 +2214,18 @@ def _answer_again(project: sdlc.Project, run: runlog.Run, step: str, outcome: st
     return {"step": step, "ok": True, "result": outcome}
 
 
+def asked_before_it_ran(run_id: str, step: str) -> bool:
+    """Whether the question `step` last asked was asked as its attempt began, before any session of that attempt ran
+    (`_no_progress`). Its answer then goes with the step's own prompt, as any attempt begins: no session holds this
+    attempt's context (where it keeps what it makes), and a session of an earlier attempt, told only the answer, makes
+    nothing where this attempt is read."""
+    found = agentsession.asks(run_id, step)
+    if not found or found[-1]["kind"] != AGAIN:
+        return False
+    kept = next((item for item in reversed(_cause_lines(run_id, step)) if not item.get("go_on")), None)
+    return kept is not None and kept.get("cause") == NO_PROGRESS and kept.get("why") == found[-1]["question"].split("\n")[0]
+
+
 def answer_prompt(run_id: str, step: str) -> str:
     """What an agent step's session is told when it goes on after a person answered its question; "" when its last
     question has no answer yet, or it asked none."""
@@ -2205,8 +2234,10 @@ def answer_prompt(run_id: str, step: str) -> str:
         return ""
     if found[-1]["kind"] == AGAIN:
         said = found[-1]["answer"]
-        return (f"{found[-1]['question'].rsplit(chr(10), 1)[0]}\n\nThe person says go on: fix what failed, then say you "
-                "are done." + (f"\n\nThey added:\n\n{said}" if said != CONTINUE else ""))
+        does = ("do the step again on the work as it stands, and make what it makes in this attempt's folder"
+                if asked_before_it_ran(run_id, step) else "fix what failed, then say you are done")
+        return (f"{found[-1]['question'].rsplit(chr(10), 1)[0]}\n\nThe person says go on: {does}."
+                + (f"\n\nThey added:\n\n{said}" if said != CONTINUE else ""))
     if found[-1]["kind"] == agentsession.OVER_BUDGET:
         said = found[-1]["answer"]
         return ("You were stopped where you were. The person says go on: continue the step from where you stopped."
@@ -3174,11 +3205,12 @@ def moved(cfg: Config) -> bool:
 def commit_change(cfg: Config, change: Any, key: str, *, kind: str, who: str, why: str, executor: str,
                   settings: tuple[str, ...] = ()) -> dict[str, str]:
     """`change(tree) -> (paths it may touch, title, body)` as one checked commit on the config branch, under `key`
-    (the run's id: a retried step commits once). The check is `sdlc.live_problems` on the folder the change wrote into,
+    (the run's id, its `Factory-Run` too: a retried step commits once). The check is `sdlc.live_problems` on the folder the change wrote into,
     which holds the code's files beside the branch's (`config.load` reads its `<dir>/settings.toml`), and, when the
     run's executor is not the engine, the engine's own answer to `config-check` (none when no engine serves the
-    project). {sha, branch, title}. Transient passes up: the step exits 75."""
-    code = config_mod.revision(cfg.root).code
+    project). {sha, branch, title}. Transient passes up (the remote, or an engine that gives no answer): the step
+    exits 75."""
+    code = _commit(cfg.root, config_mod.revision(cfg.root).code)  # a commit: the engine checks against the same code
 
     def check(tree: Path) -> list[str]:
         problems = [p.replace(f"{tree}/", "") for p in sdlc.live_problems(sdlc.load(config_mod.load(tree, cfg.project)))]
@@ -3190,29 +3222,23 @@ def commit_change(cfg: Config, change: Any, key: str, *, kind: str, who: str, wh
 
     try:
         return configbranch.commit(cfg.root, cfg.sdlc.dir, code, change, check,
-                                   key=key, kind=kind, who=who, why=why, settings=settings)
+                                   key=key, run=key, kind=kind, who=who, why=why, settings=settings)
     except configbranch.ConfigBranchError as e:
         raise FlowError(str(e)) from None
 
 
-def _by_hand(cfg: Config, prefix: str, change: Any, kind: str) -> dict[str, str]:
-    """A flow edit made at a terminal (`factory sdlc set|init --pr`): one checked commit on the config branch once the
-    project has moved, else a PR off the default branch as before. {url or sha, branch, title}."""
-    key = f"{prefix}-{_stamp()}"
-    if moved(cfg):
-        return {"url": "", **commit_change(cfg, change, key, kind=kind, who=os.environ.get("USER", ""), why="",
-                                           executor="session")}
-    return _open_pr(cfg, key, change, "gh")
+LIVE_BY_ACTION = ("once the project has moved its flows change live, by a run of the `{action}` action (the Desk, the "
+                  "API or `factory engine do act`), never from here")
 
 
 def publish(cfg: Config, pid: str, changes: list[Op], *, gh: str = "gh") -> dict[str, str]:
-    """The changes as one change of the flow: a commit on the config branch once the project has moved (every run
-    that starts after it reads it), else a PR whose merge the next run reads."""
+    """The changes as one change of the flow before the project has moved: a PR whose merge the next run reads. Once it
+    has, a flow changes only by a run of the `flow.change` action (its script step is the branch's one writer)."""
+    if moved(cfg):
+        raise FlowError(LIVE_BY_ACTION.format(action="flow.change"))
     first = changes[0] if changes else Change("", "flow", None)
     slug = (f"{first.step or 'flow'}-{first.key}" if isinstance(first, Change) else op_to_dict(first)["op"])
     slug = slug.replace("_", "-").replace(".", "-")
-    if moved(cfg):
-        return _by_hand(cfg, f"factory/sdlc-{pid}-{slug}", ops_change(pid, changes), "flow")
     return _open_pr(cfg, f"factory/sdlc-{pid}-{slug}-{_stamp()}", ops_change(pid, changes, live=False), gh)
 
 
@@ -3368,10 +3394,10 @@ def init_change(pid: str, name: str, steps: list[tuple[str, str]],
 
 
 def publish_init(cfg: Config, pid: str, name: str, steps: list[tuple[str, str]], *, gh: str = "gh") -> dict[str, str]:
-    """`init_flow` as one change: a commit on the config branch once the project has moved, else a PR off origin's
-    default branch."""
+    """`init_flow` as one PR off origin's default branch, before the project has moved; once it has, a flow is added
+    only by a run of the `flow.add` action."""
     if moved(cfg):
-        return _by_hand(cfg, f"factory/sdlc-init-{pid}", init_change(pid, name, steps), "flow")
+        raise FlowError(LIVE_BY_ACTION.format(action="flow.add"))
     return _open_pr(cfg, f"factory/sdlc-init-{pid}-{_stamp()}", init_change(pid, name, steps, live=False), gh)
 
 
@@ -3391,13 +3417,6 @@ class _Tree:
 
 _TREES: dict[tuple[str, tuple[str, str]], _Tree] = {}  # (repo, (code, config)) -> its tree, the most recent last
 _TREES_LOCK = threading.Lock()
-
-Ref = config_mod.Revision | str  # a ref alone is a code commit with no config branch (config.Revision(ref, ""))
-
-
-def _pair(rev: Ref) -> config_mod.Revision:
-    return rev if isinstance(rev, config_mod.Revision) else config_mod.Revision(rev, "")
-
 
 def _pinned(root: Path) -> set[tuple[str, str]]:
     """The (code, config) pairs the repo's open flow runs are pinned to: the trees still wanted besides the newest."""
@@ -3434,23 +3453,15 @@ def _extract(root: Path, code: str, config: str) -> _Tree:
     (confighome.FACTORY_PATHS) taken from the config commit alone, so a flow left on (or added to) the default branch
     after the move is never read, and the branch's `settings.toml` beside them (an empty one when it has none yet)."""
     cfg0 = config_mod.load_at(root, config_mod.Revision(code, config))
-    wanted = [config_mod.CONFIG_NAME, cfg0.sdlc.dir, *cfg0.sdlc.skills_dirs]  # skills: a step may name one
     folder = tempfile.TemporaryDirectory(prefix="factory-sdlc-ref-")
     try:
-        _archive(root, code, wanted, folder.name)
-        if config:
-            owned = [f"{cfg0.sdlc.dir}/{p}" for p in confighome.FACTORY_PATHS]
-            for rel in owned:
-                gone = Path(folder.name) / rel
-                if gone.is_dir():
-                    shutil.rmtree(gone)
-                elif gone.exists():
-                    gone.unlink()
-            _archive(root, config, owned, folder.name)
-            settings = Path(folder.name) / cfg0.sdlc.dir / confighome.SETTINGS_FILE
-            if not settings.is_file():
-                settings.parent.mkdir(parents=True, exist_ok=True)
-                settings.write_text("")
+        if config:  # the pair, laid the one way (configbranch.lay_pair)
+            try:
+                configbranch.lay_pair(root, cfg0.sdlc.dir, code, Path(folder.name), config=config)
+            except configbranch.ConfigBranchError as e:
+                raise FlowError(str(e)) from None
+        else:  # not moved: the code commit alone, skills too (a step may name one)
+            _archive(root, code, [config_mod.CONFIG_NAME, cfg0.sdlc.dir, *cfg0.sdlc.skills_dirs], folder.name)
     except BaseException:
         folder.cleanup()
         raise
@@ -3468,11 +3479,10 @@ def _commit(root: Path, ref: str) -> str:
     return found.stdout.strip()
 
 
-def pin_run(root: Path, run_id: str, rev: Ref) -> config_mod.Revision:
+def pin_run(root: Path, run_id: str, rev: config_mod.Revision) -> config_mod.Revision:
     """Pin a run to the pair `rev` is now (git is the store: no schema), so every step of it reads the flow, the config
     and the skills as they were when it started, however the branches move and whatever build runs the step. Returns
-    the commits pinned."""
-    rev = _pair(rev)
+    the commits pinned. Always a pair: a commit read before the move is `Revision(ref, "")`, said by its caller."""
     code = _commit(root, rev.code)
     config = _commit(root, rev.config) if rev.config else ""
     for namespace, sha in ((config_mod.PIN, code), (config_mod.PIN_CONFIG, config)):
@@ -3494,12 +3504,12 @@ def unpin_run(root: Path, run_id: str) -> None:
 
 
 @contextlib.contextmanager
-def at_ref(root: Path, rev: Ref) -> Iterator[sdlc.Project]:
+def at_ref(root: Path, rev: config_mod.Revision) -> Iterator[sdlc.Project]:
     """The project as committed at `rev` (config.revision: the code commit, and the config commit once the project has
     moved): what its runs use, whatever the checkout holds. Each pair is extracted once and kept while it is read,
     newest of its repo, or pinned by an open run (`_unwanted`), so reading it again is quick until a branch moves;
-    every call gets its own Project, so a change made to one in memory is never seen by another."""
-    rev = _pair(rev)
+    every call gets its own Project, so a change made to one in memory is never seen by another. Always a pair: a
+    commit read before the move is `Revision(ref, "")`, said by its caller, never guessed from a ref alone."""
     try:
         commits = (_commit(root, rev.code), _commit(root, rev.config) if rev.config else "")
     except FlowError:

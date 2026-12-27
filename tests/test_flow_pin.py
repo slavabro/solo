@@ -84,17 +84,17 @@ class Pin(unittest.TestCase):
         self.first = git("rev-parse", "HEAD", cwd=self.repo)
 
     def test_a_run_is_pinned_to_the_commit_the_branch_was_at_and_the_branch_moving_does_not_move_it(self):
-        self.assertEqual(flow.pin_run(self.repo, "r1", "main"), config.Revision(self.first, ""))
+        self.assertEqual(flow.pin_run(self.repo, "r1", config.Revision("main", "")), config.Revision(self.first, ""))
         (self.repo / "f").write_text("two")
         git("commit", "-qam", "two", cwd=self.repo)
         self.assertEqual(flow.pinned(self.repo, "r1"), self.first)
         self.assertNotEqual(git("rev-parse", "main", cwd=self.repo), self.first)
 
     def test_each_run_has_its_own_pin_and_it_goes_when_the_run_ends(self):
-        flow.pin_run(self.repo, "r1", "main")
+        flow.pin_run(self.repo, "r1", config.Revision("main", ""))
         (self.repo / "f").write_text("two")
         git("commit", "-qam", "two", cwd=self.repo)
-        second = flow.pin_run(self.repo, "r2", "main").code
+        second = flow.pin_run(self.repo, "r2", config.Revision("main", "")).code
         self.assertEqual((flow.pinned(self.repo, "r1"), flow.pinned(self.repo, "r2")), (self.first, second))
         flow.unpin_run(self.repo, "r1")
         self.assertEqual((flow.pinned(self.repo, "r1"), flow.pinned(self.repo, "r2")), ("", second))
@@ -105,7 +105,7 @@ class Pin(unittest.TestCase):
         self.assertEqual(flow.pinned(self.repo, ""), "")
         self.assertEqual(flow.pinned(self.repo, "never"), "")
         with self.assertRaises(flow.FlowError):
-            flow.pin_run(self.repo, "r1", "origin/main")  # no such ref here
+            flow.pin_run(self.repo, "r1", config.Revision("origin/main", ""))  # no such ref here
 
 
 class PinnedPair(unittest.TestCase):

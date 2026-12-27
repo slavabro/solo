@@ -11,7 +11,7 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -61,6 +61,24 @@ def _git(args: list[str], cwd: Path, error: type[Exception] = ConfigBranchError)
     return done.stdout.strip()
 
 
+def _remote(args: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
+    """A git call that asks the remote (ls-remote, fetch, push), through the one door every outside command takes
+    (runner.outside: no prompt, the liveness bound). Unheard for the bound: Transient, the step's one rerun is safe."""
+    from .runner import outside  # runner reads config, which reads this module's callers: imported when asked
+
+    try:
+        return outside(["git", *args], cwd=cwd)
+    except subprocess.TimeoutExpired as e:
+        raise Transient(f"git {args[0]} was not heard from for {e.timeout:.0f} s") from None
+
+
+def _fetch(root: Path) -> None:
+    fetched = _remote(["fetch", "--quiet", "origin", f"+refs/heads/{confighome.BRANCH}:{REMOTE_REF}"], root)
+    if fetched.returncode:
+        lines = (fetched.stderr or fetched.stdout).strip().splitlines()
+        raise Transient(f"git fetch failed: {lines[-1] if lines else f'exit {fetched.returncode}'}")
+
+
 def _local_head(root: Path) -> str:
     found = subprocess.run(["git", "rev-parse", "--verify", "--quiet", f"{REMOTE_REF}^{{commit}}"], cwd=root,
                            capture_output=True, text=True)
@@ -70,14 +88,23 @@ def _local_head(root: Path) -> str:
 def head(root: Path) -> str:
     """The branch's head as the remote has it now; "" when the remote has no such branch. Transient when the remote
     cannot be asked: a writer never falls back to the last fetch."""
-    asked = subprocess.run(["git", "ls-remote", "--exit-code", "origin", f"refs/heads/{confighome.BRANCH}"], cwd=root,
-                           capture_output=True, text=True)
+    asked = _remote(["ls-remote", "--exit-code", "origin", f"refs/heads/{confighome.BRANCH}"], root)
     if asked.returncode == 2:  # source: git-ls-remote(1), --exit-code: "exit with status 2 when no matching refs"
         return ""
     if asked.returncode:
         raise Transient(f"could not ask origin for {confighome.BRANCH}: {asked.stderr.strip()}")
-    _git(["fetch", "--quiet", "origin", f"+refs/heads/{confighome.BRANCH}:{REMOTE_REF}"], root, Transient)
+    _fetch(root)
     return _local_head(root)
+
+
+def _lost(root: Path, tip: str) -> str:
+    """`tip` (the remote's head); ConfigBranchError when the remote has none but this clone saw one: the project has
+    moved and the remote lost its branch, so the writer fails closed rather than start a second history."""
+    if not tip and (seen := _local_head(root)):
+        raise ConfigBranchError(f"origin has no {confighome.BRANCH} any more, which this clone last saw at {seen[:12]}: "
+                                f"push it back (git push origin {seen}:refs/heads/{confighome.BRANCH}); nothing else "
+                                "makes it again")
+    return tip
 
 
 def _landed(root: Path, tip: str, key: str) -> dict[str, str] | None:
@@ -93,13 +120,14 @@ def _message(title: str, body: str, trailers: dict[str, str]) -> str:
 
 
 def commit(root: Path, folder: str, sha_of_code: str, change: Callable[[Path], tuple[list[str], str, str]],
-           check: Callable[[Path], list[str]], *, key: str, kind: str, who: str, why: str,
+           check: Callable[[Path], list[str]], *, key: str, run: str, kind: str, who: str, why: str,
            settings: tuple[str, ...] = ()) -> dict[str, str]:
     """`change(tree) -> (paths it may touch, title, body)` applied on the branch's head, then
-    `check(tree) -> problems`, then committed and pushed. {sha, branch, title}. ConfigBranchError (Conflict, Refused)
+    `check(tree) -> problems`, then committed and pushed. `key` (the change's `Factory-Change`) is what a retry is found by;
+    `run` (its `Factory-Run`) the run whose script step writes it, the only kind of writer the branch has. {sha, branch, title}. ConfigBranchError (Conflict, Refused)
     says why it did not land; Transient when the remote could not be reached or the push failed on the transport. Safe to run again under the same `key`,
     one try after another or two at once."""
-    tip = head(root)
+    tip = _lost(root, head(root))
     if not tip:
         raise ConfigBranchError(f"{root.name} has no {confighome.BRANCH} branch: the settings change of kind `move` "
                                 f"makes it")
@@ -110,7 +138,7 @@ def commit(root: Path, folder: str, sha_of_code: str, change: Callable[[Path], t
     tree = scratch / "tree"
     _git(["worktree", "add", "--quiet", "--detach", str(tree), tip], root)
     try:
-        lay_code(root, sha_of_code, tree, folder)
+        lay_pair(root, folder, sha_of_code, tree)  # the branch's side is the worktree itself
         allowed, title, body = change(tree)
         outside = [p for p in allowed if confighome.path_home(p, folder) != confighome.FACTORY]
         if outside:
@@ -120,11 +148,10 @@ def commit(root: Path, folder: str, sha_of_code: str, change: Callable[[Path], t
         _git(["add", "--all", "--", *allowed], tree)
         if not _git(["diff", "--cached", "--name-only"], tree):
             raise ConfigBranchError("nothing to change: the branch already says that")
-        trailers = {"Factory-By": who, "Factory-Why": why, "Factory-Run": key.split("/")[0], "Factory-Change": key,
+        trailers = {"Factory-By": who, "Factory-Why": why, "Factory-Run": run, "Factory-Change": key,
                     "Factory-Kind": kind, "Factory-Settings": ",".join(settings)}
         _git(["commit", "--quiet", "-m", _message(title, body, trailers)], tree)
-        pushed = subprocess.run(["git", "push", "--porcelain", "origin", f"HEAD:refs/heads/{confighome.BRANCH}"],
-                                cwd=tree, capture_output=True, text=True)
+        pushed = _remote(["push", "--porcelain", "origin", f"HEAD:refs/heads/{confighome.BRANCH}"], tree)
         if pushed.returncode == 0:
             sha = _git(["rev-parse", "HEAD"], tree)
             _git(["update-ref", REMOTE_REF, sha], root)  # the branch as this clone last saw it: what it reads next
@@ -176,6 +203,43 @@ def lay_code(root: Path, sha: str, tree: Path, folder: str) -> None:
         lay(root, sha, wanted, tree)
 
 
+def lay_branch(root: Path, folder: str, into: Path, *, config: str = "",
+               files: Mapping[str, str] | None = None) -> None:
+    """The config branch's side of a pair laid into `into`, over the code side already there (lay_code, or a checkout's
+    mirror): its paths (confighome.FACTORY_PATHS) from the config commit `config`, or `files` (path from the repo's root
+    -> text: a change not yet committed), or neither when `into` is the branch's own worktree; then an empty
+    `settings.toml` when the branch has none, so `config.load(into)` reads this pair alone and never the last fetch."""
+    if config:
+        lay(root, config, [f"{folder}/{p}" for p in confighome.FACTORY_PATHS], into)
+    for rel, text in (files or {}).items():
+        (into / rel).parent.mkdir(parents=True, exist_ok=True)
+        (into / rel).write_text(text)
+    own = into / folder / confighome.SETTINGS_FILE
+    if not own.is_file():
+        own.parent.mkdir(parents=True, exist_ok=True)
+        own.write_text("")
+
+
+def lay_pair(root: Path, folder: str, code: str, into: Path, *, config: str = "",
+             files: Mapping[str, str] | None = None) -> None:
+    """The code commit `code` and the config branch laid into one folder to be read or written: the one way a pair is
+    laid (a run's tree, the writer's worktree, the engine's `config-check`). The code side is `lay_code`; the branch's
+    side is `lay_branch` (`config`, `files` or the worktree's own)."""
+    lay_code(root, code, into, folder)
+    lay_branch(root, folder, into, config=config, files=files)
+
+
+def undone(root: Path, sha: str) -> list[tuple[str, str | None, str | None]]:
+    """Each file commit `sha` changed: (its path, its text at `sha`, its text before it), None where it is absent.
+    What undoing the change writes back (`inverse`) and what its preview shows, read once here."""
+    def at(ref: str, path: str) -> str | None:
+        shown = subprocess.run(["git", "show", f"{ref}:{path}"], cwd=root, capture_output=True, text=True)
+        return shown.stdout if shown.returncode == 0 else None
+
+    paths = _git(["diff-tree", "--no-commit-id", "--name-only", "-r", sha], root).splitlines()
+    return [(path, at(sha, path), at(f"{sha}^", path)) for path in paths]
+
+
 def log(root: Path) -> list[Entry]:
     """Every change on the branch as last fetched, newest first: who, why, which run, its kind, the settings it
     changed and the files it touched. A read: it never fetches and never fails for a missing branch."""
@@ -225,20 +289,18 @@ def inverse(root: Path, folder: str, sha: str) -> Callable[[Path], tuple[list[st
     """The change that writes back what commit `sha` changed. Refuses, naming the path, one a later change touched.
     The revert kind commits it with the reverted entry's settings, so who set each one reads the revert."""
     def change(tree: Path) -> tuple[list[str], str, str]:
-        paths = _git(["diff-tree", "--no-commit-id", "--name-only", "-r", sha], root).splitlines()
-        for path in paths:
-            after = subprocess.run(["git", "show", f"{sha}:{path}"], cwd=root, capture_output=True, text=True)
+        files = undone(root, sha)
+        for path, made, before in files:
             now = (tree / path).read_text() if (tree / path).is_file() else None
-            if now != (after.stdout if after.returncode == 0 else None):
+            if now != made:
                 raise ConfigBranchError(f"{path} changed after {sha[:12]}: revert the later change first")
-            before = subprocess.run(["git", "show", f"{sha}^:{path}"], cwd=root, capture_output=True, text=True)
-            if before.returncode == 0:
+            if before is not None:
                 (tree / path).parent.mkdir(parents=True, exist_ok=True)
-                (tree / path).write_text(before.stdout)
+                (tree / path).write_text(before)
             else:
                 (tree / path).unlink()
         title = _git(["log", "-1", "--format=%s", sha], root)
-        return paths, f"undo: {title}", f"Reverts {sha}."
+        return [path for path, _, _ in files], f"undo: {title}", f"Reverts {sha}."
     return change
 
 
@@ -266,7 +328,7 @@ def ensure(root: Path, tree_files: dict[str, str], *, key: str, who: str, why: s
     text), of kind `move` under the run's `key`, and the forge's ruleset guards it. A branch the remote has already is
     pushed nothing: the move of this run is answered with its commit, another run's is refused naming its date, and a
     ruleset found by name is made again by none. {sha, branch, title, guarded}; Transient as `commit`."""
-    tip = head(root)
+    tip = _lost(root, head(root))
     if tip:
         made = _landed(root, tip, key)
         if made is None:
@@ -275,7 +337,7 @@ def ensure(root: Path, tree_files: dict[str, str], *, key: str, who: str, why: s
                                     f"{confighome.BRANCH} is there already, made by hand: nothing is moved onto it")
     else:
         made = _root_commit(root, tree_files, title, body, {
-            "Factory-By": who, "Factory-Why": why, "Factory-Run": key.split("/")[0], "Factory-Change": key,
+            "Factory-By": who, "Factory-Why": why, "Factory-Run": key, "Factory-Change": key,
             "Factory-Kind": "move", "Factory-Settings": ",".join(settings)})
     try:
         (forge or gh_mod.ensure_ruleset)(root, confighome.BRANCH)  # the forge provider's: the one code that asks it
@@ -306,10 +368,9 @@ def _root_commit(root: Path, tree_files: dict[str, str], title: str, body: str,
     finally:
         shutil.rmtree(index, ignore_errors=True)
     sha = _git(["commit-tree", tree, "-m", _message(title, body, trailers)], root)
-    pushed = subprocess.run(["git", "push", "--porcelain", "origin", f"{sha}:refs/heads/{confighome.BRANCH}"], cwd=root,
-                            capture_output=True, text=True)
+    pushed = _remote(["push", "--porcelain", "origin", f"{sha}:refs/heads/{confighome.BRANCH}"], root)
     if pushed.returncode == 0:
-        _git(["fetch", "--quiet", "origin", f"+refs/heads/{confighome.BRANCH}:{REMOTE_REF}"], root, Transient)
+        _fetch(root)
         return {"sha": sha, "branch": confighome.BRANCH, "title": title}
     now = head(root)
     if now and (landed := _landed(root, now, trailers["Factory-Change"])):

@@ -73,11 +73,11 @@ def scrubbed() -> dict[str, str]:
 
 @contextmanager
 def committed_tree(repo: Path) -> Iterator[Path]:
-    """A detached tree of the code commit the project's settings were read at (`config.governing_ref`), removed after: what
+    """A detached tree of the code commit the project's settings were read at (`config.revision`), removed after: what
     a project's own command runs in, never the served checkout with whatever branch or edits a person has there."""
     with tempfile.TemporaryDirectory(prefix="support-") as tmp:
         tree = Path(tmp) / "tree"
-        done = git(repo, "worktree", "add", "--detach", "--quiet", str(tree), config.governing_ref(repo).code)
+        done = git(repo, "worktree", "add", "--detach", "--quiet", str(tree), config.revision(repo).code)
         if done.returncode:
             raise RuntimeError(f"no tree at the default branch: {(done.stderr or done.stdout).strip()[-200:]}")
         try:

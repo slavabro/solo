@@ -3239,30 +3239,26 @@ def config_revert_preview(settings: EngineSettings, project_id: str, commit: str
     change = found[0]
     if change["undo"]:
         raise OpError(change["undo"])
-    root = repo_root(settings, project_id)
-    rows = []
-    for path in change["paths"]:
-        def at(ref: str) -> str:
-            shown = subprocess.run(["git", "show", f"{ref}:{path}"], cwd=root, capture_output=True, text=True)
-            return shown.stdout if shown.returncode == 0 else ""
-        now, after = at(change["sha"]), at(change["sha"] + "^")
-        rows.extend(_file_rows(path, now, after))
-    return {"undoes": change["title"], "who": change["who"], "day": change["day"], "why": change["why"] or "—",
-            "sha": change["sha"], "changes": [{"setting": w, "before": n, "after": a} for w, n, a in rows],
-            "live": True}
+    rows = [row for path, now, after in factory_configbranch.undone(repo_root(settings, project_id), change["sha"])
+            for row in _file_rows(path, now or "", after or "")]
+    # who and when are the confirm's question (LIVE_TITLES); the commit is what the action is given, never drawn
+    return {"undoes": change["title"], "made_because": change["why"] or "—", "who": change["who"], "day": change["day"],
+            "commit": change["sha"], "changes": [{"where": w, "setting": s, "before": n, "after": a}
+                                                 for w, s, n, a in rows], "live": True}
 
 
-def _file_rows(path: str, now: str, after: str) -> list[tuple[str, str, str]]:
-    """(what, now, after) for one file a change wrote: each setting of a settings file that differs, else the file."""
+def _file_rows(path: str, now: str, after: str) -> list[tuple[str, str, str, str]]:
+    """(where, what, now, after) for one file a change wrote: each setting of a settings file that differs, else the
+    file itself (`where` names the file either way)."""
     if path.endswith(factory_confighome.SETTINGS_FILE):
         try:
             before_d, after_d = (dict(factory_confighome.leaves(tomllib.loads(t))) for t in (now, after))
         except tomllib.TOMLDecodeError:
-            return [(path, "changed", "as before it")]
+            return [(path, "", "changed", "as before it")]
         names = sorted(set(before_d) | set(after_d))
-        return [(".".join(n), str(before_d.get(n, "default")), str(after_d.get(n, "default")))
+        return [(path, ".".join(n), str(before_d.get(n, "default")), str(after_d.get(n, "default")))
                 for n in names if before_d.get(n) != after_d.get(n)]
-    return [(path, "absent" if not now else "as changed", "absent" if not after else "as before it")]
+    return [(path, "", "absent" if not now else "as changed", "absent" if not after else "as before it")]
 
 
 async def config_revert(client: Client, settings: EngineSettings, project_id: str, commit: str, why: str = "",
@@ -3272,10 +3268,11 @@ async def config_revert(client: Client, settings: EngineSettings, project_id: st
     from engine import settings_change
 
     shown = await asyncio.to_thread(config_revert_preview, settings, project_id, commit)
-    made = await settings_change.change(client, settings, project_id, "revert", shown["sha"], {}, who, person, why=why)
+    made = await settings_change.change(client, settings, project_id, "revert", shown["commit"], {}, who, person,
+                                        why=why)
     log_action(settings, who, "config-revert", project_id,
-               [[c["setting"], c["before"], c["after"]] for c in shown["changes"]],
-               {"workflow": made["workflow"], "undoes": shown["sha"]})
+               [[c["setting"] or c["where"], c["before"], c["after"]] for c in shown["changes"]],
+               {"workflow": made["workflow"], "undoes": shown["commit"]})
     return made
 
 
@@ -3295,16 +3292,9 @@ def config_check(settings: EngineSettings, project_id: str, code: str, files: di
     with tempfile.TemporaryDirectory(prefix="factory-config-check-") as tmp:
         tree = Path(tmp).resolve()
         try:
-            factory_configbranch.lay_code(root, code, tree, folder)
+            factory_configbranch.lay_pair(root, folder, code, tree, files=files)  # the one way a pair is laid
         except factory_configbranch.ConfigBranchError as e:
             raise OpError(f"{code}: {e}") from None
-        for rel, text in files.items():
-            (tree / rel).parent.mkdir(parents=True, exist_ok=True)
-            (tree / rel).write_text(text)
-        own = tree / folder / factory_confighome.SETTINGS_FILE
-        if not own.is_file():
-            own.parent.mkdir(parents=True, exist_ok=True)
-            own.write_text("")
         try:
             project = factory_sdlc.load(config.load(tree, project_id))
             problems = factory_sdlc.live_problems(project)

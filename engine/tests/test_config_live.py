@@ -97,6 +97,22 @@ class LiveConfig(EngineCase):
                                           why="from the other laptop", executor="engine", settings=settings)
         return str(made["sha"])
 
+    async def changed(self, kind: str, name: str = "", values: dict[str, str] | None = None, why: str = "") -> str:
+        """One settings.change run on the engine (the action, its flow, its script step), live: the commit it made,
+        which its step's result names, and the branch's head now."""
+        acted = await actions.act(self.client, self.settings, PROJECT, "settings.change", who="desk", given={
+            "kind": kind, "name": name, "values": json.dumps(values or {}), "why": why})
+        await self.result(acted.workflow_id)
+        run = runlog.of_workflow(acted.workflow_id)
+        assert run is not None
+        self.assertEqual(run.result, "ok", runlog.why(run))
+        said = [str(o.get("summary") or "") for o in runlog.outputs(run.id)]
+        self.assertTrue(any(x.startswith(f"{configbranch.COMMITTED} ") for x in said), said)  # what the Desk reads
+        self.assertFalse([link for o in runlog.outputs(run.id) for link in o.get("links") or []])  # no PR
+        factory_config.fetch(self.repo, "main")
+        self.assertIn(self.head()[:12], " ".join(said))
+        return self.head()
+
     async def waiting(self, task: str) -> str:
         wid = await ops.run_flow(self.client, self.settings, str(self.repo), "two", "task", task)
         first = await self.result(wid)
@@ -121,10 +137,12 @@ class LiveConfig(EngineCase):
             before = self.head()
             model = self.from_the_other_clone(
                 factory_flow.ops_change("two", [factory_flow.Change("build", "model", "opus")]), "other-1", "flow")
-            self.from_the_other_clone(written(f"{FOLDER}/{confighome.SETTINGS_FILE}", self.settings_text(window=20)),
-                                      "other-2", "limits", ("limits.window",))
+            limit = await self.changed("limits", values={"window": "20"}, why="fewer at once")  # the action, the run
             self.assertEqual(out("rev-list", "--count", f"{before}..{confighome.BRANCH}",
                                  cwd=self.base / "origin.git"), "2")  # one commit each
+            entry = configbranch.log(self.repo)[0]
+            self.assertEqual((entry.sha, entry.kind, entry.why, entry.settings),
+                             (limit, "limits", "fewer at once", ("limits.window",)))
             self.assertEqual(self.window_of(first), 30)  # the open run keeps the pair it started on
             await self.finish(first)
             self.assertIn("/build-note T-1 --model haiku", self.calls())  # its build on the old model
@@ -135,13 +153,14 @@ class LiveConfig(EngineCase):
             # no PR, CI run or deploy: the remote holds the two branches it had
             self.assertEqual(sorted(out("for-each-ref", "--format=%(refname:short)", "refs/heads",
                                         cwd=self.base / "origin.git").split()), sorted(["main", confighome.BRANCH]))
-            # the undo is live the same way: one commit, read by the next run
-            factory_config.fetch(self.other, "main")
-            undo = configbranch.inverse(self.other, FOLDER, model)
-            self.from_the_other_clone(undo, "other-3", "revert", ("flows.two",))
+            # the undo is live the same way: one run of settings.change kind revert, one commit, read by the next run
+            undone = await self.changed("revert", name=model, why="back to haiku")
+            self.assertEqual(configbranch.log(self.repo)[0].sha, undone)
             third = await self.waiting("T-3")
             await self.finish(third)
             self.assertIn("/build-note T-3 --model haiku", self.calls())
+            self.assertEqual(sorted(out("for-each-ref", "--format=%(refname:short)", "refs/heads",
+                                        cwd=self.base / "origin.git").split()), sorted(["main", confighome.BRANCH]))
 
     async def test_a_change_the_check_refuses_ends_its_run_failed_with_its_words_and_the_branch_unmoved(self):
         async with self.worker:
@@ -171,8 +190,3 @@ class LiveConfig(EngineCase):
             self.assertTrue(result.ok, result.message)
             have = [s.id async for s in await self.client.list_schedules()]
             self.assertIn(nightly, have)  # no deploy, no reconcile by hand
-
-    def settings_text(self, window: int) -> str:
-        """The branch's settings file as the other clone has it, with `[limits] window` set."""
-        text = out("show", f"origin/{confighome.BRANCH}:{FOLDER}/{confighome.SETTINGS_FILE}", cwd=self.other)
-        return text.replace("window = 30", f"window = {window}") + "\n"

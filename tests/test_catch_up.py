@@ -22,7 +22,7 @@ class SentBack(Base):
         self.tree = self.base / "worktree"
         git("worktree", "add", "-q", "-b", "work", str(self.tree), "origin/main", cwd=repo)
         self.run_ = runlog.start(SHOP, str(self.tree), "feature", target="task", subject="T-7", executor="engine")
-        at = flow.at_ref(repo, "origin/main")
+        at = flow.at_ref(repo, flow.config_mod.Revision("origin/main", ""))
         self.project = at.__enter__()
         self.addCleanup(at.__exit__, None, None, None)
 

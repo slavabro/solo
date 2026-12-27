@@ -21,7 +21,7 @@ from urllib.parse import urlencode
 
 from engine.desk.pages import (Col, actions, alert, change_started, confirm_button, e, empty, info, layout, lede,
                                link, part, plural, project_label, run_url_of)
-from engine.factory import confighome, ui, ui_form, ui_list
+from engine.factory import confighome, ui, ui_fmt, ui_form, ui_list
 from engine.settings import EngineSettings
 
 FORMS = ("A list takes one item per line; a table is its TOML, with its header; an empty field puts the setting back to "
@@ -103,9 +103,11 @@ def _set_by(row: dict[str, Any]) -> str:
     return f' <span class="note">· {e(said["words"])}</span>' if said else ""
 
 
-def section(project: str, title: str, rows: list[dict[str, Any]], form: str, label: str = "") -> str:
-    """One section of the file, or of one home when the section splits (`label`: its home's): its settings as a form
-    (a table as its TOML), those another form owns shown."""
+def section(project: str, title: str, rows: list[dict[str, Any]], form: str, label: str = "", split: str = "") -> str:
+    """One section of the file, or of one home when the section splits (`label`: its home's words; `split`: the home's
+    key, confighome.CODE or FACTORY, when the section is drawn once per home): its settings as a form (a table as its
+    TOML), those another form owns shown. Its anchor is the section's (`s-limits`, what other pages link to), and a split
+    section's part adds its home's key (`s-sdlc-factory`): never words, so an id has no space."""
     changeable = [r for r in rows if r["writable"]]
     fixed = "".join(_fixed(r, project) for r in rows if not r["writable"])
     body = ""
@@ -119,7 +121,7 @@ def section(project: str, title: str, rows: list[dict[str, Any]], form: str, lab
         body += empty("Sign in with the link <code>factory engine desk</code> prints to change them.")
     who = "".join(f'<p class="note"><code>{e(r["name"])}</code>{_set_by(r)}</p>' for r in rows if r.get("set_by"))
     head = f"[{title}]" + (f" · {label}" if label else "")
-    return part(head, body + fixed + who, anchor=section_anchor(title + ("-" + label.split(":")[0] if label else "")))
+    return part(head, body + fixed + who, anchor=section_anchor(f"{title}-{split}" if split else title))
 
 
 def history_spec(project: str) -> ui_list.Spec[dict[str, Any]]:
@@ -156,7 +158,7 @@ def history(project: str, found: dict[str, Any] | None, args: Mapping[str, str],
         for c in shown:
             run = (link(run_url_of(project, c["process"], c["run"]), c["run"]) if c["process"] else
                    e(c["run"] or "—"))  # a run this engine did not record (another machine's) is named, not linked
-            fold = ui.facts([("Commit", f'<code>{e(c["sha"][:12])}</code>'),
+            fold = ui.facts([("Commit", f'<code>{e(ui_fmt.commit(c["sha"]))}</code>'),
                              ("Files", ", ".join(f"<code>{e(p)}</code>" for p in c["paths"]) or "—"),
                              ("Settings", ", ".join(f"<code>{e(n)}</code>" for n in c["settings"]) or "—"),
                              ("Run", run)])
@@ -187,7 +189,7 @@ def settings_page(settings: EngineSettings, project: str, view: dict[str, Any] |
         if moved and len(homes) > 1:  # a section that splits: one form per home, so no save mixes them
             for home in homes:
                 body += section(project, title_, [r for r in listed if r["home"] == home], form,
-                                confighome.LABELS[home])
+                                confighome.LABELS[home], split=home)
         else:
             body += section(project, title_, listed, form, listed[0]["label"] if moved and listed else "")
     body += history(project, found, args or {}, form)

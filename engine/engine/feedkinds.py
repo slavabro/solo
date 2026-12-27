@@ -166,7 +166,7 @@ async def _config_read(ctx: Context, ref: FeedRef, full_read: bool) -> tuple[Fee
     no deploy. Every run reads the new commit at its start by itself; the schedules are what has to follow."""
     said = await schedules.reconcile(ctx.client, ctx.settings)
     changed = [line for line in said if line.startswith(("created ", "updated ", "deleted ", "needs you: "))]
-    return FeedResult(ok=True, changed=len(changed), message="; ".join(changed[:3])), []
+    return FeedResult(ok=True, changed=len(changed), message="; ".join(changed)), []  # each schedule it changed
 
 
 def _config_hook(settings: EngineSettings, event: str, payload: dict[str, Any]) -> list[str]:

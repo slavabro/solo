@@ -290,9 +290,9 @@ class Lane:
         if self.git.tip(self.base) != entry.base:
             self.rebuild(train)
             return Turn.AGAIN, f"{self.base} moved outside the lane: building the candidate again"
-        if broken := self.breaks_config(entry.candidate):
+        if broken := self.breaks_config(entry.candidate, entry.base):
             self.put_out(entry, "rules", f"it would break the live config on {confighome.BRANCH}: "
-                         + "; ".join(broken[:8]) + (" …" if len(broken) > 8 else ""))
+                         + "; ".join(broken))  # each, whole: the PR's comment is where the author reads them
             self.rebuild(train[1:])  # built on top of it
             return Turn.AGAIN, f"#{entry.pr} put out: it would break the live config"
         refused = self.git.push(entry.candidate, self.base)
@@ -303,13 +303,19 @@ class Lane:
         self.landed(entry, pr.branch, pr.cross_repo)
         return Turn.AGAIN, f"#{entry.pr} landed as {short(entry.candidate)}"
 
-    def breaks_config(self, candidate: str) -> list[str]:
-        """What the candidate's code breaks in the live config: the config branch's head now (the remote's), read
-        with it. None (nothing) for a project with no config branch: its own checks read its one file."""
+    def breaks_config(self, candidate: str, base: str) -> list[str]:
+        """What the candidate's code breaks in the live config: the problems of the config branch's head now (the
+        remote's) read with it that the same head read with `base` does not already have, so a config already broken
+        on the default branch (a stricter engine, a change landed outside the lane) puts out no PR that did not cause
+        it. Nothing for a project with no config branch: its own checks read its one file."""
         if self.live is None or not (head := self.git.tip(confighome.BRANCH)):
             return []
         self.git.fetch(head)
-        return self.live(config_mod.Revision(candidate, head))
+        found = self.live(config_mod.Revision(candidate, head))
+        if not found:
+            return []
+        already = set(self.live(config_mod.Revision(base, head)))
+        return [p for p in found if p not in already]
 
     def follow(self) -> rollouts_mod.Rollout | None:
         """Record which rollout carries each landed change and how it went; the newest finished rollout when it
@@ -382,13 +388,14 @@ class Lane:
 
 
 def live_at(root: Path, rev: config_mod.Revision) -> list[str]:
-    """What keeps the pair `rev` of the repo at `root` from being live (sdlc.live_problems), each in words; a pair
-    that cannot be read at all says why."""
+    """What keeps the pair `rev` of the repo at `root` from being live (sdlc.live_problems), each in words, its files
+    named from the repo's root (never the folder the pair was read in, so two pairs' problems compare); a pair that
+    cannot be read at all says why."""
     from .. import flow, sdlc
 
     try:
         with flow.at_ref(root, rev) as project:
-            return sdlc.live_problems(project)
+            return [p.replace(f"{project.cfg.root}/", "") for p in sdlc.live_problems(project)]
     except (flow.FlowError, sdlc.SdlcError, config_mod.ConfigError) as e:
         return [str(e)]
 

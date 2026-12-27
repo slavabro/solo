@@ -157,6 +157,13 @@ def setting_home(name: str) -> str:
     return (confighome.home((*setting.table, setting.key)) or confighome.FACTORY) if setting else confighome.FACTORY
 
 
+def lands_by_pr(live: bool, verb: str, setting: str = "") -> bool:
+    """Whether a flow edit (`verb`, with the setting it sets) opens a PR rather than committing on the config branch:
+    every edit before the project has moved (`live`: flow.moved), and after it only a setting the code needs. The one
+    rule the action's preview and the step both ask, so the words said before match what the run does."""
+    return not live or (verb == "configure" and setting_home(setting) == confighome.CODE)
+
+
 def apply_step(env: Mapping[str, str], cwd: Path, gh: str = "gh") -> str:
     """The factory:flow-apply block: the run's action (FACTORY_DATA_ACTION) on its flow, as one checked commit on the
     config branch once the project has moved (a setting the code needs still as a PR), else as one PR. Safe to run
@@ -193,20 +200,19 @@ def apply_step(env: Mapping[str, str], cwd: Path, gh: str = "gh") -> str:
     else:
         change = attach_change(flow_id) if verb == "attach" else detach_change(flow_id)
         what = f"{verb} {flow_id}"
-    by_pr = not live or (verb == "configure" and setting_home(setting) == confighome.CODE)
-    if not by_pr:
-        later = ""
+    if not lands_by_pr(live, verb, setting):
+        later, committed = "", setting
         if verb == "attach" and setting:  # its setting: in the same commit when live, else its own PR
-            if setting_home(setting) == confighome.CODE:
+            if lands_by_pr(live, "configure", setting):
                 made = flow.publish_once(cfg, flowlib.branch("configure", flow_id, run.id),
                                          configure_change(cfg, setting, env.get("FACTORY_DATA_VALUE", "")), gh=gh)
-                later = f"; {setting} is the code's, so it opened a PR: {made['url']}"
+                later, committed = f"; {setting} is the code's, so it opened a PR: {made['url']}", ""
             else:
                 change = both(change, configure_change(cfg, setting, env.get("FACTORY_DATA_VALUE", "")))
                 what += f" with {setting} set"
         made = flow.commit_change(cfg, change, run.id, kind="flow", who=run.who,
                                   why=env.get("FACTORY_DATA_WHY", ""), executor=run.executor,
-                                  settings=(setting,) if setting else ())
+                                  settings=(committed,) if committed else ())
         return _said(f"{configbranch.COMMITTED} the change to {what} ({made['sha'][:12]} on {made['branch']}): every run that starts "
                      f"now reads it{later}", "")
     if verb in ("change", "add"):

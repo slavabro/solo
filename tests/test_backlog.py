@@ -632,7 +632,27 @@ class Steps(unittest.TestCase):
         self.assertEqual(steps.scope(self.env(run), self.repo), "1 files declared")
         self.design(key, ("desk/pages.py",), looks='```toml\n[[look]]\nid = "home"\npage = "/"\n```',
                     criteria="- [ ] the home page reads (look:home)")
+        # an app that will not start is no verdict on the design: the check passes and says its pages were not asked for
+        self.assertRegex(steps.scope(self.env(run), self.repo), r"^1 files declared; its looks' pages were not asked for "
+                                                                r"\(the app exited \(127\)")
+
+    def test_scope_refuses_a_look_whose_page_the_look_server_does_not_serve(self):
+        # seen live (27 Dec): three designs named a page that answered 404, and heard it only after the design's review
+        serve = f'exec "{sys.executable}" -m http.server "$PORT" --bind 127.0.0.1'
+        with (self.repo / ".factory.toml").open("a") as toml:
+            toml.write(f"\n[look]\nserve = '{serve}'\n")
+        git("commit", "-qam", "looks", cwd=self.repo)
+        git("push", "-q", "origin", "main", cwd=self.repo)
+        key = self.tracker.create(Draft(title="Six")).key
+        run = runlog.start(self.project, str(self.repo), "feature-delivery", target="task", subject=key)
+        look = '```toml\n[[look]]\nid = "home"\npage = "{page}"\n```'
+        self.design(key, looks=look.format(page="/no-such-page"), criteria="- [ ] the home page reads (look:home)")
+        with self.assertRaisesRegex(steps.StepError, r"look:home page /no-such-page answered 404; a look names a page the "
+                                                     r"look server serves"):
+            steps.scope(self.env(run), self.repo)
+        self.design(key, looks=look.format(page="/"), criteria="- [ ] the home page reads (look:home)")
         self.assertEqual(steps.scope(self.env(run), self.repo), "1 files declared")
+        self.assertEqual([p.name for p in self.repo.iterdir() if p.name == "serve.log"], [])  # nothing is kept
 
     def at(self, run: runlog.Run, step: str, result: str, cause: str = "") -> None:
         """A step of the run ends `result`, with the work committed as it stands (the head a later approval reads)."""
@@ -794,7 +814,7 @@ class Steps(unittest.TestCase):
         # the one end path (flow.close): a person's stop, a failure, any end files what the run kept and did not file
         run = runlog.start(self.project, str(self.repo), "upgrade")
         self.kept(run, "upgrade", [{"title": "Upgrade db 15 → 17", "body": "Needs a migration."}])
-        with flow.at_ref(self.repo, "origin/main") as project:
+        with flow.at_ref(self.repo, config.Revision("origin/main", "")) as project:
             ended = flow.close(project, run.id, "stopped")
             self.assertTrue(flow.close(project, run.id, "failed", cause=runlog.ENGINE)["already"])  # ends once
         self.assertEqual([t.title for t in self.tracker.tasks()], ["Upgrade db 15 → 17"])
@@ -805,7 +825,7 @@ class Steps(unittest.TestCase):
         run = runlog.start(self.project, str(self.repo), "upgrade")
         self.kept(run, "upgrade", [{"title": "Upgrade db", "body": "x"}])
         with mock.patch.object(memory.MemoryTracker, "create", side_effect=steps.TrackerError("the tracker is down")), \
-                flow.at_ref(self.repo, "origin/main") as project:
+                flow.at_ref(self.repo, config.Revision("origin/main", "")) as project:
             flow.close(project, run.id, "stopped")
         ended = runlog.get(run.id)
         self.assertEqual(ended.result, "stopped")

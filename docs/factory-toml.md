@@ -13,7 +13,10 @@ default_branch = "main"
 
 [verify]
 commands = ["make ci"]        # proves the code still works: the full test suite flow and the doctor run it. State it: a flow whose block
-                              # needs it (the doctor's gate, the test-suite flow) refuses to start here until the file says so
+                              # needs it (the doctor's gate, the test-suite flow) refuses to start here until the file says so.
+                              # A build step runs these, and no tier, after its agent and before the PR (`factory verify
+                              # --no-tiers`): state here what is worth that wait after every build, and put the rest
+                              # in a tier, which CI runs
 
 # The tests that go with each path: a tier runs when a change touches a path it declares, not for every change. `when` globs
 # match the whole repo-relative path of what the run changed against the default branch (`common/**`, `**/*.sql`); a path
@@ -22,12 +25,17 @@ commands = ["make ci"]        # proves the code still works: the full test suite
 # tier whatever changed (the input `tiers: all`: the full test suite and the health check's gate do). A step may instead
 # name tiers (`tiers: evals`, the block `factory:tiers`): it runs only those, each when the change touches its own `when`,
 # and not the gate. The delivery flows' `evals` step names `evals`: a tier for tests that run on this machine and never in
-# CI (a real agent's evals, paid calls); its command refuses to spend where CI is set. A project with no such tier, or a
+# CI (a real agent's evals, paid calls); its command refuses to spend where CI is set. A tier's command may narrow what
+# it runs from the change (this repo's `evals` tier runs only the cases that read a skill it touched,
+# plugins/factory/evals/README.md), but not where a step asks every tier ($FACTORY_EVERY_TIER is set: it runs all it
+# has). A project with no such tier, or a
 # change that touches none of its paths, passes that step at once. Such a step keeps each command's whole output
 # (`output-<n>.txt`) and `tiers.md`, the view of them the merge report reads: which tiers ran, each command's end and
 # file, a failed one's first failure and last line, or why none ran. A tier may declare `result`: the file its commands
 # write in the step's folder ($FACTORY_OUT), its typed result, kept whole; `tiers.md` shows every case of it (the shape
-# `claude plugin eval --output-dir` writes, `aggregate-result.json`). A tier that ran without writing it fails the step.
+# `claude plugin eval --output-dir` writes, `aggregate-result.json`). A tier that ran without writing it fails the step,
+# unless its command said it found nothing of its own to run: each command is told its tier ($FACTORY_TIER) and says
+# so with `gate.ran_nothing(why)` (`<tier>.ran-nothing` in $FACTORY_OUT); `tiers.md` shows why in place of the result.
 # Each kept file opens from the run's page on the Desk, and reads as text through the API's `kept` read
 # (`factory engine get /runs/<run>/kept/<seq> name=tiers.md`; offset= and limit= read it a page at a time). Its
 # case table lists the cases that missed first, and every case.
@@ -36,11 +44,6 @@ name = "temporal"
 when = ["common/**", "workflows/**", "tests/temporal/**"]
 commands = ["make test-temporal"]
 # result = "aggregate-result.json"   # its typed result, written in $FACTORY_OUT
-# How to run some of its tests, for the build's proof before its PR (`factory verify --affected`): a command where
-# {modules} stands for the test modules (its `test*.py` under `top`, named from there; {files}: their paths from `top`)
-# that import what the change touched, are touched themselves, or name a file it touched. A tier without it is left to CI.
-# top = "tests"
-# affected = "cd tests && python -m unittest {modules}"   # or "cd tests && python -m pytest {files}"
 
 [tasks]
 system = "factory"            # the factory's task system (docs/tasks.md); "commands" = the two commands below

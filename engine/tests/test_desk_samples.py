@@ -140,6 +140,22 @@ class LiveSamplesTest(unittest.TestCase):
         revert = samples.PAGES["confirm-revert"]()
         self.assertIn("Undo pat&#x27;s change of 20 Dec?", revert)
         self.assertIn('<td data-label="Now">20</td><td data-label="After"><strong>25</strong>', revert)
+        self.assertIn('<td data-label="Where">.factory/settings.toml</td>', revert)
+        self.assertNotIn("c3d4e5f6" * 5, revert)  # the commit is what the action is given, never a row
+
+    def test_a_moved_flow_page_promises_no_pr_and_its_settings_anchors_are_ids(self):
+        page = samples.PAGES["flow"]()
+        self.assertNotIn("one PR opens", page)
+        self.assertIn("then one change goes live", page)
+        self.assertNotIn("A change opens a PR", page)
+        self.assertIn("read by every run that starts after it", page)
+        settings = samples.PAGES["project-settings"]()
+        ids = re.findall(r'id="(s-[^"]*)"', settings)
+        self.assertTrue(ids)
+        self.assertEqual([i for i in ids if " " in i], [])  # an id with a space is no anchor
+        self.assertIn("s-limits", ids)  # what the Line page's "Change the limits" links to
+        self.assertIn("s-sdlc-factory", ids)
+        self.assertIn("s-sdlc-code", ids)
 
 
 class NoticesStayAnnouncedTest(unittest.TestCase):

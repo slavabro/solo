@@ -1996,18 +1996,48 @@ class LiveWordsTest(unittest.TestCase):
         self.assertNotIn("Undo limits: window 30 → 20…", page)  # blocked: its reason in place of the button
         self.assertIn("undo that change first.", page)
         self.assertIn(f'href="#c-{later[:12]}"', page)
-        self.assertIn(f'<code>{later[:12]}</code>', page)  # the commit, in the row's fold
+        self.assertIn(f'<code>{later[:7]}</code>', page)  # the commit, in the row's fold, as the Desk quotes one
 
     def test_the_undo_preview_shows_now_and_after_and_asks_in_live_words(self):
-        preview = {"undoes": "limits: window 20 → 25", "who": "sam", "day": "27 Dec", "why": "a little more",
-                   "sha": "b" * 40, "changes": [{"setting": "limits.window", "before": "25", "after": "20"}],
-                   "live": True}
+        preview = {"undoes": "limits: window 20 → 25", "made_because": "a little more", "who": "sam", "day": "27 Dec",
+                   "commit": "b" * 40, "changes": [{"where": ".factory/settings.toml", "setting": "limits.window",
+                                                    "before": "25", "after": "20"}], "live": True}
         page = pages.confirm_preview(self.settings, "undo one change of the config branch", "config-revert", preview,
                                      {"project": "local/demo", "commit": "b" * 12}, "tok", "/settings")
         self.assertIn("Undo sam&#x27;s change of 27 Dec?", page)
         self.assertIn('<td data-label="Now">25</td><td data-label="After"><strong>20</strong>', page)
+        self.assertIn('<td data-label="Where">.factory/settings.toml</td>', page)
+        self.assertIn("Why it was made", page)
+        self.assertNotIn("b" * 40, page)  # the commit is what the action is given, never a row
+        for repeated in ("<dt>Who</dt>", "<dt>Day</dt>", "<dt>Sha</dt>", "<dt>Commit</dt>"):
+            self.assertNotIn(repeated, page)  # the question already says who and when
         self.assertIn("Undo it", page)
         self.assertIn(pages.LIVE_NOTE, page)
+
+    def test_the_flow_projects_confirm_says_live_only_when_nothing_of_it_opens_a_pr(self):
+        from types import SimpleNamespace
+        from unittest import mock
+
+        from engine import actions, api
+        from engine.desk import flows_pages
+
+        def change(live: bool) -> actions.ProjectChange:
+            return actions.ProjectChange("o/web", "attach", "Upgrade", "live for every run that starts after it",
+                                         SimpleNamespace(refused=""), live=live)  # type: ignore[arg-type]
+        ctx = SimpleNamespace(settings=self.settings)
+        for lives, said, unsaid in (((True, True), "Change them", "Open the PRs"),
+                                    ((True, False), "Open the PRs", "Change them")):
+            with mock.patch.object(actions, "plan_flow_projects", lambda *a, lives=lives: tuple(map(change, lives))), \
+                    mock.patch.object(api, "_ticks", lambda f: ("upgrade", "", frozenset(), frozenset(), {})):
+                preview = api._flow_projects_preview(ctx, {})  # type: ignore[arg-type]
+            self.assertEqual(preview["live"], all(lives))
+            page = pages.confirm_preview(self.settings, "change which projects have a flow", "flow-projects", preview,
+                                         {"flow_name": "Upgrade"}, "tok", "/flows")
+            self.assertIn(said, page)
+            self.assertNotIn(unsaid, page)
+        sent = flows_pages.notices({"done": "act", "what": "2 projects to change"}, "")
+        self.assertNotIn("has not opened its PR", sent)
+        self.assertIn("read by every run that starts after it", sent)
 
     def test_a_live_confirm_says_change_it_live_and_a_code_one_keeps_the_pr_words(self):
         changes = [{"setting": "limits.window", "before": "30", "after": "20"}]

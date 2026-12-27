@@ -716,6 +716,44 @@ class FlowEngineTest(EngineCase):
         self.assertEqual(len(self.prompts()), 2)  # nothing ran after the stop
         self.assertEqual(runlog.get(run.id).result, "stopped")
 
+    async def test_go_on_at_a_return_with_nothing_changed_runs_the_step_with_its_own_prompt(self):
+        """A step that comes back to work exactly as its last attempt had it asks the person before it runs. Their
+        `continue` runs the step as any attempt does, its own prompt with their words: no session holds this attempt's
+        context, and a session of the last attempt, told only the answer, makes nothing in the new attempt's folder
+        (seen live, 27 Dec: `complete` did not make complete.md and the run ended failed)."""
+        # the check after the plan fails with a new word each time, and passes the third time: each is a new cause
+        check = ('n=$(ls "$(dirname "$FACTORY_OUT")" | grep -c "^check-")\n'
+                 'case $n in 1) echo "alpha is wrong";; 2) echo "beta is wrong";; *) exit 0;; esac\nexit 3\n')
+        self.commit({"check.sh": check,
+                     ".factory/blocks/check.toml": 'kind = "script"\nname = "Check"\ndoes = "Checks."\n'
+                                                  'run = ["sh check.sh"]\nruns_in = ["engine"]\n',
+                     ".factory/processes/round.json": json.dumps({
+                         "name": "Round", "runs_in": ["engine"], "triggers": [{"manual": True}],
+                         "steps": [{"id": "plan", "block": "repo:plan", "makes": ["plan.md"]},
+                                   {"id": "check", "block": "repo:check", "on_fail": {"back_to": "plan"}}]})})
+        async with self.worker:
+            await self.current()
+            res = await self.result(await ops.run_flow(self.client, self.settings, str(self.repo), "round"))
+            run = runlog.get(res["run_id"])
+            self.assertEqual(res["state"], "waiting", (res, [(s.step, s.attempt, s.result, s.cause) for s in run.steps]))
+            self.assertEqual([(s.step, s.attempt, s.result) for s in run.steps],
+                             [("plan", 1, "ok"), ("check", 1, "failed"), ("plan", 2, "ok"), ("check", 2, "failed"),
+                              ("plan", 3, None)])
+            [item] = ops.inbox(self.settings)
+            self.assertIn("Came back to `plan` with nothing changed since its last attempt (attempt 2)", item["question"])
+            self.assertEqual(len(self.prompts()), 2)  # asked before it ran: no session of the third attempt
+            done = await self.result(await ops.answer_flow(self.client, self.settings, run.id, "plan", "continue",
+                                                           note="try once more"))
+        self.assertEqual(done["state"], "ok")
+        went_on = self.prompts()[2]
+        self.assertTrue(went_on.startswith("/write-plan"), went_on[:80])  # the step's own prompt ...
+        self.assertIn("must save there: plan.md", went_on)  # ... with where this attempt keeps what it makes
+        self.assertIn("The person says go on: do the step again on the work as it stands", went_on)  # ... and their words
+        self.assertIn("try once more", went_on)
+        self.assertEqual(self.session(went_on)[0], "new")  # a session of its own, as any attempt
+        run = runlog.get(run.id)
+        self.assertEqual([(s.step, s.attempt, s.result) for s in run.steps][-2:], [("plan", 3, "ok"), ("check", 3, "ok")])
+
     async def test_no_extra_turn_once_the_runs_cost_cap_is_reached(self):
         def cost(run: runlog.Run) -> float:  # spent the cap once the step's check has run
             return 5.0 if any(h["phase"] == "after" for h in runlog.hooks(run.id)) else 0.0

@@ -32,6 +32,29 @@ class GuardRefusesTheBranch(unittest.TestCase):
         self.assertIn(confighome.BRANCH, why)
         self.assertIn("settings or flow change run", why)
 
+    def test_pushing_head_with_the_branch_checked_out_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            subprocess.run(["git", "init", "-q", "-b", confighome.BRANCH], cwd=tmp, check=True)
+            for command in ("git push origin HEAD", "git push -u origin HEAD"):
+                with self.subTest(command=command):
+                    why = guard.check(command, "main", cwd=tmp)
+                    self.assertEqual(why, guard.CONFIG)
+
+    def test_starting_a_config_change_from_an_agent_step_is_refused(self):
+        for command in ("factory sdlc set feature build model=haiku --pr", "factory sdlc init quick --steps a,b --pr",
+                        "factory --repo . sdlc set feature build model=haiku --pr",
+                        "python3 -m sfactory sdlc set feature build model=haiku --pr",
+                        "factory config revert abc123 --why x", "factory config move --why x",
+                        "cd x && factory sdlc set feature build model=haiku --pr"):
+            with self.subTest(command=command):
+                self.assertEqual(guard.check(command, "main"), guard.CONFIG)
+
+    def test_reading_the_config_and_editing_a_flow_in_the_worktree_are_not_refused(self):
+        for command in ("factory config history", "factory config", "factory sdlc set feature build model=haiku",
+                        'git commit -m "factory sdlc set x --pr"'):
+            with self.subTest(command=command):
+                self.assertIsNone(guard.check(command, "main", cwd=tempfile.gettempdir()), command)
+
     def test_reading_the_branch_and_pushing_a_run_branch_are_not_refused(self):
         for command in (f"git fetch origin {confighome.BRANCH}", f"git log origin/{confighome.BRANCH}",
                         f"git show origin/{confighome.BRANCH}:.factory/settings.toml",

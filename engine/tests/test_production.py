@@ -606,6 +606,25 @@ class ProductionActionsTest(unittest.TestCase, Isolated, Served):
         self.assertEqual(refused[0], 409)  # nothing to change
         self.assertIn("nothing to change", refused[2])
 
+    def test_the_policy_preview_says_when_it_applies_by_where_the_policy_lives(self):
+        fields = {"production.gate": "auto"}
+        unmoved = production.policy_preview(self.settings, "local/demo", fields)
+        self.assertEqual(unmoved["applies"], "once its PR merges: delivery reads the default branch")
+        with self.assertRaisesRegex(production.ProductionError, "changed on the default branch since you reviewed"):
+            production.policy_preview(self.settings, "local/demo", {**fields, "was.production.gate": "auto"})
+        real = production.config_mod.revision
+
+        def moved(root, branch="", run=""):  # the policy read from the config branch (its file empty: the defaults
+            return production.config_mod.Revision(real(root, branch, run).code, "a-config-commit")  # beside the code's)
+        with mock.patch.object(production.config_mod, "revision", moved), \
+                mock.patch.object(production.config_mod, "settings_text_at", lambda *a: ""):
+            live = production.policy_preview(self.settings, "local/demo", fields)
+            self.assertEqual(live["applies"], "at once: every delivery run that starts after it reads it")
+            self.assertNotIn("PR", live["applies"])
+            with self.assertRaisesRegex(production.ProductionError,
+                                        "changed on factory/config since you reviewed it"):
+                production.policy_preview(self.settings, "local/demo", {**fields, "was.production.gate": "auto"})
+
 
 VISIBLE_COMMIT = re.compile(r"\b[0-9a-f]{7,40}\b")
 

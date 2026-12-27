@@ -2351,10 +2351,7 @@ def overlaid(cfg: Config, config_ref: str) -> Iterator[Config]:
                 mirror(src / own[depth], dst / own[depth], depth + 1)
 
         mirror(root, base, 0)
-        configbranch.lay(root, config_ref, [f"{cfg.sdlc.dir}/{p}" for p in confighome.FACTORY_PATHS], base)
-        settings = base / cfg.sdlc.dir / confighome.SETTINGS_FILE
-        if not settings.is_file():
-            settings.write_text("")
+        configbranch.lay_branch(root, cfg.sdlc.dir, base, config=config_ref)  # the branch's side, the one way
         yield config_mod.load(base, cfg.project)
 
 
@@ -2587,7 +2584,8 @@ def main(argv: list[str], cfg: Config) -> int:
     st.add_argument("process")
     st.add_argument("step")
     st.add_argument("setting", help="KEY=VALUE, e.g. model=sonnet (VALUE as JSON when it parses)")
-    st.add_argument("--pr", action="store_true", help="branch off origin's default branch and open a PR")
+    st.add_argument("--pr", action="store_true", help="publish it: a PR off origin's default branch, or once the project "
+                    "has moved a run of the flow.change action, live")
     dp = sub.add_parser("diff", help="what a change does to the SDLC: settings only, or what runs (F-62)")
     dp.add_argument("base", help="e.g. origin/main")
     dp.add_argument("head", nargs="?", default="HEAD")
@@ -2600,7 +2598,8 @@ def main(argv: list[str], cfg: Config) -> int:
     ip.add_argument("--process", default="", help="the flow's id (default: the flow the project starts a task with, its "
                     "`task.start` binding or the catalog's)")
     ip.add_argument("--name", default="", help="its name (default from the id)")
-    ip.add_argument("--pr", action="store_true", help="branch off origin's default branch and open a PR")
+    ip.add_argument("--pr", action="store_true", help="publish it: a PR off origin's default branch, or once the project "
+                    "has moved a run of the flow.add action, live")
     rp = sub.add_parser("run", help="run a process in this session, step by step (the /factory:run skill drives it)")
     rs = rp.add_subparsers(dest="run_action", required=True)
     r1 = rs.add_parser("start", help="start a run of a process, as merged on the default branch")
@@ -2925,6 +2924,20 @@ def _entered(entries: list[dict[str, Any]], side: dict[str, Any]) -> str:
     return ", ".join(after + ([f"from {', '.join(froms)}"] if froms else []))
 
 
+def _started(action: str, values: dict[str, str]) -> int:
+    """A flow edit on a project that has moved: the engine's one table starts the action's run (its script step commits
+    on the config branch), as every face does; the CLI only says what was started or why it was refused."""
+    from . import engine
+
+    answer = engine.do("act", values)
+    if "error" in answer:
+        print(f"factory sdlc: {action}: {answer['error'].get('message', '')}", file=sys.stderr)
+        return 1
+    data = answer.get("data") or {}
+    print(data.get("notice") or f"started {data.get('workflow', '')}: live for every run that starts after it lands")
+    return 0
+
+
 def _flow_main(args: argparse.Namespace, cfg: Config, project: Project) -> int:
     """`plan`, `set`, `run …` and `show --spend`: the flow's commands (sfactory/flow.py). JSON out for `run`, which
     the /factory:run skill reads; exit 1 when a step or an action failed, or the request was refused."""
@@ -2992,11 +3005,12 @@ def _flow_main(args: argparse.Namespace, cfg: Config, project: Project) -> int:
             start = load_catalog().actions.get("task.start", {})
             process = args.process or bindings.load(cfg).flow("task.start", bindings.ANY, str(start.get("flow", "")))
             name = args.name or process.replace("-", " ").capitalize()
+            if args.pr and flow.moved(cfg):  # live: a run of the action, whose script step is the one writer
+                return _started("flow.add", {"project": cfg.project, "act": "flow.add", "in.process": process,
+                                             "in.name": name, "in.steps": json.dumps([list(s) for s in steps])})
             if args.pr:
                 made = flow.publish_init(cfg, process, name, steps)
-                print(f"opened {made['url']} ({made['title']})" if made.get("url") else
-                      f"committed {made['sha'][:12]} on {made['branch']}, live for every run that starts now "
-                      f"({made['title']})")
+                print(f"opened {made['url']} ({made['title']})")
             else:
                 for path in flow.init_flow(cfg.root, process, name, steps):
                     print(f"wrote {path}")
@@ -3007,11 +3021,12 @@ def _flow_main(args: argparse.Namespace, cfg: Config, project: Project) -> int:
                 raise flow.FlowError("give the setting as KEY=VALUE, e.g. model=sonnet")
             value = flow.parse_value(raw)
             change = flow.Change(args.step, key, value)
+            if args.pr and flow.moved(cfg):  # live: a run of the action, whose script step is the one writer
+                return _started("flow.change", {"project": cfg.project, "act": "flow.change", "in.process": args.process,
+                                                "in.ops": json.dumps([flow.op_to_dict(change)])})
             if args.pr:
                 made = flow.publish(cfg, args.process, [change])
-                print(f"opened {made['url']} ({made['title']})" if made.get("url") else
-                      f"committed {made['sha'][:12]} on {made['branch']}, live for every run that starts now "
-                      f"({made['title']})")
+                print(f"opened {made['url']} ({made['title']})")
             else:
                 path, done = flow.apply(project, args.process, [change])
                 print(f"{flow.change_words(done[0])} in {path}")

@@ -16,7 +16,7 @@ from collections.abc import Callable
 from typing import Any
 
 from engine import ops, schedules
-from engine.factory import (config as config_mod, deploy_health, deploy_inventory, deploy_policy, deploy_model,
+from engine.factory import (config as config_mod, confighome, deploy_health, deploy_inventory, deploy_policy, deploy_model,
                             deploy_records, deploy_releases, deploy_settings, deploy_write, identity,
                             install, merge_settings)
 from engine.readings import Reading, Readings
@@ -522,17 +522,23 @@ def policy_preview(settings: EngineSettings, project: str, fields: dict[str, str
     cfg = config_mod.load_committed(root)
     try:
         rev = config_mod.revision(root, cfg.default_branch)  # the policy is the factory's: the config branch once moved
-        text = config_mod.settings_text_at(root, rev.config, cfg.sdlc.dir) if rev.config else config_mod.text_at(root, rev.code)
-        _, changes = deploy_write.apply(text or "", fields)
+        code = config_mod.text_at(root, rev.code) or ""
+        if rev.config:  # [deploy] in two files: read together, the factory's keys written on the branch
+            text = config_mod.settings_text_at(root, rev.config, cfg.sdlc.dir) or ""
+            _, changes = deploy_write.apply(text, fields, f"{cfg.sdlc.dir}/{confighome.SETTINGS_FILE}", code)
+        else:
+            _, changes = deploy_write.apply(code, fields)
     except deploy_settings.DeploySettingsError as e:
         raise ProductionError(str(e)) from None
     if not changes:
         raise ProductionError("nothing to change: the form matches the project's [deploy]")
+    where = confighome.BRANCH if rev.config else "the default branch"
     moved = [c.field for c in changes if c.field in seen and seen[c.field] != str(c.before)]
     if moved:
-        raise ProductionError(f"{', '.join(moved)} changed on the default branch since you reviewed it: review again")
+        raise ProductionError(f"{', '.join(moved)} changed on {where} since you reviewed it: review again")
     return {"changes": [c.words() for c in changes],
-            "applies": "once its PR merges: delivery reads the default branch"}
+            "applies": ("at once: every delivery run that starts after it reads it" if rev.config else
+                        "once its PR merges: delivery reads the default branch")}
 
 
 async def policy_save(client: Any, settings: EngineSettings, project: str, fields: dict[str, str], who: str,

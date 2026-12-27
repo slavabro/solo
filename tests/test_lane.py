@@ -697,6 +697,18 @@ class TheLiveConfig(LaneCase):
         self.assertEqual(self.landing(self.lane()), 0)
         self.assertEqual(self.entry(1).state, queue.LANDED)
 
+    def test_a_config_already_broken_on_the_base_puts_out_no_candidate_that_did_not_cause_it(self):
+        broken = json.dumps({"name": "Gone", "runs_in": ["engine"], "triggers": [{"manual": True}],
+                             "steps": [{"id": "gone", "block": "repo:gone"}]})
+        (self.work / ".factory" / "processes" / "gone.json").write_text(broken)  # on the config checkout still
+        git(self.work, "add", "-A")
+        git(self.work, "commit", "-qm", "a flow whose block the default branch never had")
+        git(self.work, "push", "-q", "origin", "HEAD:factory/config")
+        git(self.work, "checkout", "-q", "-f", "-B", "main", "origin/main")
+        self.queued(1, "other", "b.txt", "b\n")
+        self.assertEqual(self.landing(self.lane()), 0)
+        self.assertEqual(self.entry(1).state, queue.LANDED, self.entry(1).reason)
+
     def test_with_no_config_branch_nothing_is_read(self):
         git(self.work, "push", "-q", "origin", ":factory/config")
         self.queued_removal(1, "drop-block", ".factory/blocks/mine.toml")

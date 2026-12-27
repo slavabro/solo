@@ -116,7 +116,7 @@ class StepsLeave(unittest.TestCase):
 
     @contextlib.contextmanager
     def merged(self):
-        with flow.at_ref(self.repo, "origin/main") as project:
+        with flow.at_ref(self.repo, config.Revision("origin/main", "")) as project:
             yield project
 
     def test_each_step_leaves_one_commit_its_files_by_kind_and_kept_files(self):

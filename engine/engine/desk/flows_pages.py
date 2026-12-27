@@ -266,11 +266,13 @@ def open_changes(view: ops.FlowsView, github: dict[str, RepoGitHub], flow_id: st
 
 
 def notices(args: dict[str, str], changes: str) -> str:
-    """One notice about a change just sent: the open PR when GitHub lists it (`changes`), else that the run is still
-    going, with a link to Runs. Never two notices for one PR."""
+    """One notice about a change just sent: the open PR when GitHub lists it (`changes`), else that the run is going,
+    with a link to Runs, worded as `pages.change_started` words a change whose run has not said yet. Never two notices
+    for one PR."""
     if changes or args.get("done") != "act":
         return changes
-    return str(ui_detail.callout("queued", f'{e(args.get("what", ""))}: the run has not opened its PR yet. '
+    return str(ui_detail.callout("queued", f'{e(args.get("what", ""))}: the run is going; a live change is read by '
+                                 "every run that starts after it, one the code needs opens a PR. "
                                  f'{link("/runs", "See Runs")}', "Sent", live=True))
 
 

@@ -922,7 +922,7 @@ class FlowsFiguresServedTest(Fixture, unittest.TestCase):
         since = got.since
         totals = []
         for root in (self.web, self.api):
-            with factory_flow.at_ref(root, "origin/main") as project:
+            with factory_flow.at_ref(root, factory_flow.config_mod.Revision("origin/main", "")) as project:
                 totals.append(factory_flow.project_spend(project, "upgrade", since)["total"])
         upgrade = got.by_flow[("", "upgrade")]
         self.assertEqual((upgrade.runs, upgrade.tokens, upgrade.counted), (1, sum(t["tokens"] for t in totals), 2))

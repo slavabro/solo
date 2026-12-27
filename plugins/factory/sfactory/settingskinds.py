@@ -120,8 +120,9 @@ def _deploy_policy(cfg: Config, name: str, fields: dict[str, str]) -> Change:
     rel = _rel(cfg)
 
     def change(tree: Path) -> tuple[list[str], str, str]:
-        path = tree / rel
-        text, changes = deploy_write.apply(path.read_text() if path.is_file() else "", fields, rel)
+        path, code = tree / rel, tree / CONFIG_NAME
+        beside = None if rel == CONFIG_NAME else code.read_text() if code.is_file() else ""  # moved: [deploy] in two files
+        text, changes = deploy_write.apply(path.read_text() if path.is_file() else "", fields, rel, beside)
         if not changes:
             raise KindError("nothing to change: the form matches the project's [deploy]")
         path.write_text(text)
@@ -550,6 +551,9 @@ def split(text: str) -> tuple[str, str, tuple[str, ...]]:
         for part in path[:-1]:
             node = node.setdefault(part, {})
         node[path[-1]] = config_mod.as_written(text, ".".join(path))
+    for env in (raw.get("deploy") or {}).get("environments") or {}:  # each environment named on the branch, even one
+        # whose keys all stay with the code (its health path) or are left at their defaults
+        factory.setdefault("deploy", {}).setdefault("environments", {}).setdefault(env, {})
     settings = "\n".join(tomledit.table_text((section,), body).strip("\n") + "\n" for section, body in factory.items())
     return code, settings, tuple(".".join(p) for p in carried)
 
@@ -562,7 +566,7 @@ def _moving(cfg: Config, key: str, who: str, why: str, gh: str) -> dict[str, str
     ref = f"origin/{cfg.default_branch}"
     text = config_mod.text_at(cfg.root, ref) or ""
     _, settings, carried = split(text)
-    with flow_mod.at_ref(cfg.root, ref):  # the default branch reads before anything moves
+    with flow_mod.at_ref(cfg.root, config_mod.Revision(ref, "")):  # the default branch, alone, reads before the move
         pass
     files = {f"{cfg.sdlc.dir}/{confighome.SETTINGS_FILE}": settings}
     with tempfile.TemporaryDirectory(prefix="factory-move-") as tmp:

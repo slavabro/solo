@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from .. import tomledit
+from .. import confighome, tomledit
 from . import policy
 from .settings import DeploySettings, DeploySettingsError, parse
 
@@ -68,13 +68,26 @@ def _value(setting: policy.Setting, raw: str) -> Any:
         raise DeploySettingsError(f"{setting.label}: a whole number of {setting.unit or 'units'}") from None
 
 
-def apply(text: str, fields: dict[str, str], path: Path | str = ".factory.toml") -> tuple[str, list[Change]]:
-    """`.factory.toml`'s text with the policy fields applied: (new text, what changed). A group given "", or its
-    environment's value, keeps no value of its own (its instances follow their environment). DeploySettingsError says
-    what is wrong."""
-    before = parse(tomllib.loads(text).get("deploy"), path)
+def apply(text: str, fields: dict[str, str], path: Path | str = ".factory.toml",
+          beside: str | None = None) -> tuple[str, list[Change]]:
+    """The policy fields applied to `text`, the file the policy is written in: (new text, what changed). Once the
+    project has moved `[deploy]` lives in two files, so `beside` is the code's `.factory.toml` (its record, services
+    and health paths, and the environments they name), read together with `text` (confighome.merged) for what is there
+    before and after, and never written: only the factory's keys land in `text`, each table made when it has none yet.
+    A group given "", or its environment's value, keeps no value of its own (its instances follow their environment).
+    DeploySettingsError says what is wrong."""
+    code = tomllib.loads(beside).get("deploy") if beside else None
+
+    def read(t: str) -> DeploySettings:
+        own = tomllib.loads(t).get("deploy")
+        if beside is None:
+            return parse(own, path)
+        return parse(confighome.merged(code or {}, own or {}) if code or own else None, path)
+
+    before = read(text)
     if not before.declared:
-        raise DeploySettingsError(f"{path} declares no [deploy]")
+        raise DeploySettingsError(f"{path} declares no [deploy]" if beside is None else
+                                  f"neither {confighome.CODE_FILE} nor {path} declares a [deploy]")
     new, changes = text, []
     for name, raw in sorted(fields.items()):
         where, _, key = name.rpartition(".")
@@ -82,7 +95,7 @@ def apply(text: str, fields: dict[str, str], path: Path | str = ".factory.toml")
         if setting is None or _level(where) not in setting.levels:
             raise DeploySettingsError(f"{name}: not a setting that can be set there "
                                       f"(settings: {', '.join(s.key for s in policy.SETTINGS)})")
-        now = parse(tomllib.loads(new).get("deploy"), path)  # as changed so far: an environment's change comes first
+        now = read(new)  # as changed so far: an environment's change comes first
         was = current(now, where, setting)
         inherited = current(now, where.partition("/")[0], setting) if _level(where) == policy.GROUP else None
         try:
@@ -92,11 +105,12 @@ def apply(text: str, fields: dict[str, str], path: Path | str = ".factory.toml")
         if after == was:
             continue  # already so
         try:  # a group's value equal to its environment's is not kept: it follows the environment again
-            new = tomledit.set_key(new, _table(where), key, None if after == inherited else after)
+            new = tomledit.set_key(new, _table(where), key, None if after == inherited else after,
+                                   create=beside is not None)  # an environment named only beside it: its table here
         except tomledit.TomlEditError as e:
             raise DeploySettingsError(str(e)) from None
         changes.append(Change(where, setting, was, after))
-    got = parse(tomllib.loads(new).get("deploy"), path)
+    got = read(new)
     for c in changes:  # read back as written: the reader and the writer agree, or nothing is written
         if current(got, c.where, c.setting) != c.after:
             raise DeploySettingsError(f"{c.field} could not be written as read; nothing changed")

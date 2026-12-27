@@ -58,7 +58,7 @@ class Writer(unittest.TestCase):
 
     def commit(self, change, key: str = "run-1", **kw):
         return configbranch.commit(self.repo, ".factory", "origin/main", change, kw.pop("check", check), key=key,
-                                   kind=kw.pop("kind", "limits"), who=kw.pop("who", "pat"),
+                                   run=key.split("/")[0], kind=kw.pop("kind", "limits"), who=kw.pop("who", "pat"),
                                    why=kw.pop("why", "fewer tasks"), settings=kw.pop("settings", ("limits.window",)))
 
     def test_a_change_lands_as_one_commit_carrying_who_why_the_run_its_kind_and_settings(self):
@@ -143,7 +143,7 @@ class Writer(unittest.TestCase):
         configbranch.head(self.repo)
         undo = configbranch.commit(self.repo, ".factory", "origin/main", configbranch.inverse(self.repo, ".factory",
                                                                                               made["sha"]), check,
-                                   key="run-7/apply", kind="revert", who="pat", why="too few",
+                                   key="run-7/apply", run="run-7", kind="revert", who="pat", why="too few",
                                    settings=("limits.window",))
         self.assertEqual(undo["title"], "undo: set .factory/settings.toml")
         self.assertEqual(config.load_committed(self.repo).limits.window, 30)
@@ -151,7 +151,7 @@ class Writer(unittest.TestCase):
         self.commit(window(15), key="run-8/apply")
         with self.assertRaises(configbranch.ConfigBranchError) as caught:
             configbranch.commit(self.repo, ".factory", "origin/main",
-                                configbranch.inverse(self.repo, ".factory", made["sha"]), check, key="run-9/apply",
+                                configbranch.inverse(self.repo, ".factory", made["sha"]), check, key="run-9/apply", run="run-9",
                                 kind="revert", who="pat", why="", settings=())
         self.assertIn(f"{SETTINGS} changed after {made['sha'][:12]}: revert the later change first",
                       str(caught.exception))
@@ -171,11 +171,26 @@ class Writer(unittest.TestCase):
         self.assertIn("nothing to change", str(caught.exception))
         self.assertEqual(self.remote_head(), before)
 
+    def test_a_branch_the_remote_lost_is_still_read_here_and_the_writer_fails_closed(self):
+        seen = git("rev-parse", f"origin/{confighome.BRANCH}", cwd=self.repo)
+        git("update-ref", "-d", f"refs/heads/{confighome.BRANCH}", cwd=self.remote.bare)  # lost on the remote alone
+        config.fetch(self.repo)
+        self.assertEqual(config.revision(self.repo).config, f"origin/{confighome.BRANCH}")  # still moved here
+        self.assertEqual(config.load_committed(self.repo).limits.window, 30)  # the last commit seen, not a default
+        for write_it in (lambda: self.commit(window(20)),
+                         lambda: configbranch.ensure(self.repo, {SETTINGS: ""}, key="run-m", who="", why="",
+                                                     settings=(), title="move", body="",
+                                                     forge=lambda root, branch: None)):
+            with self.assertRaises(configbranch.ConfigBranchError) as caught:
+                write_it()
+            self.assertIn(f"push it back (git push origin {seen}:refs/heads/{confighome.BRANCH})", str(caught.exception))
+        self.assertEqual(git("ls-remote", "--heads", "origin", confighome.BRANCH, cwd=self.repo), "")  # nothing made
+
     def test_a_project_with_no_branch_is_told_the_move_makes_it(self):
         (self.remote.base / "unmoved").mkdir()
         repo = Remote(self.remote.base / "unmoved", {".factory.toml": ""}).clone()
         with self.assertRaises(configbranch.ConfigBranchError) as caught:
-            configbranch.commit(repo, ".factory", "origin/main", window(20), check, key="r", kind="limits", who="",
+            configbranch.commit(repo, ".factory", "origin/main", window(20), check, key="r", run="r", kind="limits", who="",
                                 why="")
         self.assertIn("the settings change of kind `move` makes it", str(caught.exception))
 
