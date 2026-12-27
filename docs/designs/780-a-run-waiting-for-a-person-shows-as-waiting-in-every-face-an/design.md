@@ -153,7 +153,7 @@ Reuse the fixtures of `engine/tests/test_flow_engine.py` (a blocked agent step) 
 ```toml
 [[look]]
 id = "board-waits"
-page = "/sample/backlog-board"
+page = "/"
 widths = [1280, 390]
 schemes = ["light", "dark"]
 ```
@@ -178,9 +178,10 @@ schemes = ["light", "dark"]
 - [ ] `factory task show` prints "waits for you" with the step and the question for a run blocked on an agent's question.
 - [ ] The task page and board card show the same in words; `board_json` and the API board read carry `asks`.
 - [ ] `ops.inbox`, `factory engine inbox`, the Desk inbox and the API inbox list an agent step's question while it waits and drop it once answered.
-- [ ] The backlog board shows a run waiting on a question with its words, no sideways scroll at phone width, in both themes (look:board-waits).
+- [ ] The backlog board shows a run waiting on a question with its words, no sideways scroll at phone width, in both themes (look:board-waits, the Overview, the one served page that counts waits; the board has no page to look at until the sample of item 8 exists).
 - [ ] Tests 1–4 pass.
 
 ## Open Questions
 
 - [ ] The 26 Dec inbox gap's cause is not visible from the code (the reader already handles an agent's question). Recommended: reproduce first (checklist 1); if it is a stale reading or a run-log read that differs by process, fix that owner and note it in the PR.
+- [ ] The look can only name a page the preview serves now, and the board has none (`/backlog` is in `samples.UNSAMPLED`). Recommended: the look is `/` (Overview) for this step; the build adds the `backlog-board` sample (checklist 9), and a later change may point the look at `/sample/backlog-board`, because a look on a 404 fails the plan step.
