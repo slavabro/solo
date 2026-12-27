@@ -1,0 +1,35 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MOCKUP #690 — settings history</title>
+<style>
+:root{--bg:#fff;--fg:#1a1a1a;--muted:#5c6370;--border:#d8dbe0;--accent:#1f4fd8;--on-accent:#fff;--radius:6px}
+@media(prefers-color-scheme:dark){:root{--bg:#14161a;--fg:#e8e8e8;--muted:#9aa1ad;--border:#2c3038;--accent:#7aa2ff;--on-accent:#0b1020}}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,sans-serif}
+.banner{background:var(--fg);color:var(--bg);padding:6px 12px;font-weight:600}
+main{max-width:1100px;margin:0 auto;padding:16px}
+h2{font-size:1.1rem;margin:20px 0 8px}
+.wrap{overflow-x:auto;border:1px solid var(--border);border-radius:var(--radius)}
+table{border-collapse:collapse;width:100%;min-width:640px}
+th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--border);vertical-align:top}
+th{color:var(--muted);font-weight:600}
+code{font-family:ui-monospace,monospace;font-size:.9em}
+.tag{display:inline-block;border:1px solid var(--border);border-radius:var(--radius);padding:0 6px;font-size:.85em}
+button{font:inherit;font-weight:600;color:var(--on-accent);background:var(--accent);border:1px solid var(--accent);border-radius:var(--radius);padding:4px 10px}
+.refused{color:var(--muted)}
+</style></head><body>
+<div class="banner">MOCKUP: not production code</div>
+<main>
+<h2>Settings · how the factory works here (live on factory/config)</h2>
+<div class="wrap"><table>
+<tr><th>Setting</th><th>In force</th><th>Home</th><th>Set by</th></tr>
+<tr><td><code>limits.window</code></td><td>20</td><td><span class="tag">config branch · live</span></td><td>slavab, 27 Dec, “fewer tasks in the window”</td></tr>
+<tr><td><code>dispatch.max_parallel</code></td><td>machine's own</td><td><span class="tag">config branch · live</span></td><td>default</td></tr>
+<tr><td><code>verify.commands</code></td><td>2 commands</td><td><span class="tag">code · by PR</span></td><td>change by pull request; it is shown, not editable here</td></tr>
+</table></div>
+<h2>History of changes</h2>
+<div class="wrap"><table>
+<tr><th>When</th><th>Change</th><th>Who and why</th><th>Run</th><th></th></tr>
+<tr><td>27 Dec 10:42</td><td>settings: <code>limits.window</code> 30 → 20</td><td>slavab · fewer tasks in the window</td><td>settings-change-91f2</td><td><button>Revert this change</button></td></tr>
+<tr><td>27 Dec 09:15</td><td>flow <code>feature-delivery</code>: step <code>build</code> model → sonnet</td><td>slavab · cheaper builds</td><td>flow-change-33ac</td><td><button>Revert this change</button></td></tr>
+<tr><td>26 Dec 18:03</td><td>flow <code>quick</code>: exit <code>changes</code> → missing step <code>polish</code></td><td class="refused">refused: no step <code>polish</code>; nothing committed</td><td>flow-change-1b07</td><td></td></tr>
+</table></div>
+</main></body></html>
