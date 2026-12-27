@@ -9,7 +9,8 @@ A change to one skill no longer re-runs the paid evals of every other skill.
 - Each eval case is tagged with the skills it reads, and a test keeps that true for every new case.
 - Code works out, from the branch's diff, which skills changed and runs only those cases; a change to what every case reads (the result schema, the evals README) runs all of them; a docs-only change runs none and says so.
 - A failing case goes back to the build once for each cause, then asks the person: the flow's existing rule, unchanged.
-- By hand the same command runs the cases your uncommitted work reads, and `--case` or `--tag` on it runs the ones you name; when no case runs, the step's record says why instead of showing a result.
+- The change measured is always the work in hand, committed or not, in a flow as by hand; `--case` or `--tag` on the command runs the ones you name, and the full test suite and the health check (`tiers: all`) run every case; when no case runs, the step's record says why instead of showing a result.
+- A change to a flow or a block runs no evals: no case reads them, so the tier is not chosen for them.
 - No pass threshold, no extra runs, no retries, no new store.
 
 ## New Files, Modified Files, Deleted Files and Totals
@@ -57,5 +58,15 @@ A change to one skill no longer re-runs the paid evals of every other skill.
   The tag guard test
 - `docs/factory-toml.md`
   One sentence: a tier's command may narrow what it runs from the diff (the evals tier does)
+- `plugins/factory/sfactory/gate.py`
+  A tier's command may say it found nothing to run (`ran_nothing`); `unwritten` and `record` read it; `told` tells each tier's command its tier (`TIER`) or that every tier is asked (`EVERY`), the names it sets listed once (`TOLD`) (added by the build, review rounds 1 to 3)
+- `plugins/factory/sfactory/flow.py`
+  A gate step's commands get what `gate.told` tells them; `asked_tiers` is the one reader of a step's `tiers` input, which `every_tier`, `named_tiers` and `step_commands` follow (added by the build, review rounds 1 to 3)
+- `tests/test_flow_causes.py`
+  A tier that says it ran nothing passes without its result and its record says why; a step that asks every tier tells each tier's command so (added by the build, review rounds 1 and 2)
+- `tests/isolation.py`
+  `FACTORY_TIER` and `FACTORY_EVERY_TIER` (`gate.TOLD`) in `RUN_VARS`: what a run sets is cleared before a test reads it (added by the build, review round 2)
+- `tests/test_isolation.py`
+  The run's environment the test sets is built from `gate.TOLD`, and `gate.TOLD` is held to `RUN_VARS` and to what `gate.told` sets (added by the build, review rounds 2 and 3)
 
-Totals: 2 new, 16 modified, 0 deleted
+Totals: 2 new, 21 modified, 0 deleted

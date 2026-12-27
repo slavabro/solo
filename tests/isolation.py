@@ -19,7 +19,7 @@ from pathlib import Path
 # (the processes, the memory) and cannot have it inside a box.
 RUN_VARS = ("FACTORY_RUN", "FACTORY_FLOW_RUN", "FACTORY_TARGET", "FACTORY_SUBJECT", "FACTORY_BRANCH", "FACTORY_REPORT",
             "FACTORY_DEFAULT_BRANCH", "FACTORY_ATTEMPT", "FACTORY_OUT", "FACTORY_RESULT", "FACTORY_ENGINE_PYTHON",
-            "FACTORY_TIER", "FACTORY_EVERY_TIER")  # the last two: what a gate step tells a tier's command (sfactory/gate.py)
+            "FACTORY_TIER", "FACTORY_EVERY_TIER")  # the last two: sfactory gate.TOLD (held by test_isolation)
 IN_A_RUN = any(os.environ.get(name) for name in RUN_VARS)
 for name in [*RUN_VARS, *(n for n in os.environ if n.startswith(("FACTORY_IN_", "FACTORY_DATA_")))]:
     os.environ.pop(name, None)

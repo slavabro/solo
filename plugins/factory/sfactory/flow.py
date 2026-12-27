@@ -36,7 +36,7 @@ import time
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from . import config as config_mod
 from . import gh as gh_mod
@@ -2021,19 +2021,27 @@ def branch_changed(project: sdlc.Project, run: runlog.Run) -> bool:
     return bool(got[0])
 
 
+def asked_tiers(entry: dict[str, Any]) -> list[str] | Literal["all"]:
+    """What a step of the project's gate asks of the tiers by its input `tiers`: "all", every tier whatever changed (a
+    health check or the full test suite), or the tiers it names (`tiers: evals`), [] when it names none or is not a step
+    of the gate. The one reader of that input: `every_tier`, `named_tiers` and `step_commands` follow it."""
+    if entry.get("run_from") != "verify":
+        return []
+    asked = str(entry.get("inputs", {}).get("tiers") or "").strip()
+    return "all" if asked == "all" else asked.replace(",", " ").split()
+
+
 def every_tier(entry: dict[str, Any]) -> bool:
-    """Whether a step of the project's gate asks every tier whatever changed (its input `tiers: all`, a health check or the
-    full test suite): the one decider of it, which `gate.commands` and `gate.told` take."""
-    return entry.get("run_from") == "verify" and str(entry.get("inputs", {}).get("tiers") or "") == "all"
+    """Whether a step of the project's gate asks every tier whatever changed (`asked_tiers`), as `gate.commands` and
+    `gate.told` take it."""
+    return asked_tiers(entry) == "all"
 
 
 def named_tiers(entry: dict[str, Any]) -> list[str]:
-    """The tiers a step of the project's gate names by its input `tiers` (`tiers: evals`), [] when it names none (or
-    `all`): such a step runs only those (`gate.named`) and keeps a record of them (`gate.record`)."""
-    asked = str(entry.get("inputs", {}).get("tiers") or "")
-    if entry.get("run_from") != "verify" or asked in ("", "all"):
-        return []
-    return asked.replace(",", " ").split()
+    """The tiers a step of the project's gate names (`asked_tiers`), [] when it names none (or asks every tier): such a
+    step runs only those (`gate.named`) and keeps a record of them (`gate.record`)."""
+    asked = asked_tiers(entry)
+    return [] if asked == "all" else asked
 
 
 def step_commands(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any]) -> list[str]:
@@ -2042,8 +2050,7 @@ def step_commands(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any])
     input `tiers: all` runs them all). An input that names tiers (`tiers: evals`) runs only those, when the change touches
     their own paths, and no gate: with none touched the step has nothing to run and passes."""
     commands = list(entry["commands"])
-    asked = str(entry.get("inputs", {}).get("tiers") or "")
-    if entry.get("run_from") == "verify" and (project.cfg.verify_tiers or asked not in ("", "all")):
+    if entry.get("run_from") == "verify" and (project.cfg.verify_tiers or named_tiers(entry)):
         from . import gate
 
         # the one owner of the gate's commands; a change git cannot tell about runs every tier

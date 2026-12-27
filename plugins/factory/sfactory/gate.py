@@ -57,6 +57,7 @@ def _touched(cfg: config_mod.Config, changed: list[str] | None, names: list[str]
 KEPT = "tiers.md"  # what a step that names its tiers keeps: which ran and how they ended, or why none did
 TIER = "FACTORY_TIER"  # set for each command of a tier a step names: the tier it is one of
 EVERY = "FACTORY_EVERY_TIER"  # set for each tier's command when a step asks every tier whatever changed: run all it has
+TOLD = (TIER, EVERY)  # every name `told` sets: a test run clears each (tests/isolation.py, held by tests/test_isolation.py)
 NOTHING = "ran-nothing"  # `<tier>.ran-nothing` in the step's folder: the tier's command found nothing of its own to run
 
 
