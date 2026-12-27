@@ -56,7 +56,7 @@ def board(settings: EngineSettings, project_id: str, filters: Any, runs: list[An
     board's runs, board.runs_of, when the caller read them for more than one build)."""
     _, ref = _project(settings, project_id)
     with flow_acts.merged(ref) as project:
-        return _board_of(project, project_id, filters, runs)
+        return _board_of(settings, project, project_id, filters, runs)
 
 
 def board_if_any(settings: EngineSettings, project_id: str, filters: Any) -> BoardView | None:
@@ -69,12 +69,17 @@ def board_if_any(settings: EngineSettings, project_id: str, filters: Any) -> Boa
                 return None
         except tasks_settings.SettingsError as e:
             raise ops.OpError(str(e)) from None
-        return _board_of(project, project_id, filters)
+        return _board_of(settings, project, project_id, filters)
 
 
-def _board_of(project: Any, project_id: str, filters: Any, runs: list[Any] | None = None) -> BoardView:
+def _board_of(settings: EngineSettings, project: Any, project_id: str, filters: Any,
+              runs: list[Any] | None = None) -> BoardView:
+    """The board, with who waits on what from the engine's read of the one reader (ops.waits): every run that waits,
+    with the question an agent step asks."""
+    waits = ops.waits(settings)
     try:
-        built, task_settings, bindings = factory_board.load(project, filters, runs=runs)
+        built, task_settings, bindings = factory_board.load(project, filters, runs=runs,
+                                                            waits={i: waits.asks.get(i, "") for i in waits.ids})
     except factory_board.BoardError as e:
         raise ops.OpError(str(e)) from None
     try:

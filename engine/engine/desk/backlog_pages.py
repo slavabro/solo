@@ -163,10 +163,16 @@ def key_text(key: str) -> str:
     return str(factory_targets.TASK.display(key))
 
 
+def asks_html(m: factory_board.RunMark | None) -> str:
+    """After a run's "Waits for you" mark: the question its agent step waits on, in words (escaped); "" at a human
+    step or when it does not wait."""
+    return f": {e(m.asks)}" if m is not None and m.waits and m.asks else ""
+
+
 def card_marks(c: Card, b: Board) -> str:
     items = []
     if c.waits:
-        items.append(mark("waiting", f"Waits for you at {c.run.step}"))
+        items.append(mark("waiting", f"Waits for you at {c.run.step}") + asks_html(c.run))
     elif c.run:
         items.append(mark("running", f"{c.run.flow_name}: {c.run.step}"))
     if c.stopped:
@@ -507,7 +513,7 @@ def drawer_html(view: BoardView, b: Board, c: Card, project_id: str, expanded: b
             f'</a> {e(x.task.title)}' for x in blocks)))
     runs_rows = []
     for m in c.runs:
-        state = (mark("waiting", "Waits for you") if m.waits else mark("running", "Running") if not m.ended
+        state = (mark("waiting", "Waits for you") + asks_html(m) if m.waits else mark("running", "Running") if not m.ended
                  else mark({"ok": "done"}.get(m.result, m.result if m.result in ("failed", "interrupted") else "done"),
                            {"ok": "Done", "approved": "Approved"}.get(m.result, m.result.capitalize() or "Ended")))
         runs_rows.append([link(flow_url(project_id, m.flow), m.flow_name), e(m.stage or "—"), state,
@@ -534,7 +540,8 @@ def drawer_html(view: BoardView, b: Board, c: Card, project_id: str, expanded: b
     run_note = ""
     if c.run:
         run_note = (f'<p class="runnow">{mark("waiting" if c.waits else "running", "Waits for you" if c.waits else "Running")} '
-                    f'{e(c.run.flow_name)} is at <strong>{e(c.run.step)}</strong>. '
+                    f'{e(c.run.flow_name)} is at <strong>{e(c.run.step)}</strong>'
+                    + (f' and asks: <q>{e(c.run.asks)}</q> ' if c.waits and c.run.asks else '. ')
                     + (link("/inbox", "Answer it in the inbox") if c.waits else link(
                         run_url(project_id, c.run.flow, c.run.run), "Follow the run")) + "</p>")
     report_note = (f'<p class="note">{link(report_url(project_id, "task", t.key), "Open its report")}: the stage, the step times against their usual '

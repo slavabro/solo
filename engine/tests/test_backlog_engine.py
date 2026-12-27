@@ -682,7 +682,7 @@ class ApprovedOnTheDesk(unittest.TestCase):
                                  updated="2026-12-01T00:00:00Z") for k, s, kind in tasks]
         bound = factory_bindings.Bindings()
         built = factory_board.build("o/r", self.SETTINGS, made, [], None, [], {}, bound, "", factory_board.Filters(**filters),
-                                    {"engineering": "Engineering"}, now=self.NOW)
+                                    {"engineering": "Engineering"}, waits={}, now=self.NOW)
         return backlog.BoardView(board=built, settings=self.SETTINGS, bindings=bound, actions={}, default_flow="",
                                  can=frozenset({"create", "update"}))
 
@@ -727,7 +727,7 @@ class ApprovedOnTheDesk(unittest.TestCase):
                                 comments=({"author": "ana", "at": "2026-12-02T09:30:00Z", "body": "Also <the> rule."},))
         bound = factory_bindings.Bindings()
         built = factory_board.build("o/r", self.SETTINGS, [task], [], None, [], {}, bound, "", factory_board.Filters(),
-                                    {"engineering": "Engineering"}, now=self.NOW)
+                                    {"engineering": "Engineering"}, waits={}, now=self.NOW)
         v = backlog.BoardView(board=built, settings=self.SETTINGS, bindings=bound, actions={}, default_flow="",
                               can=frozenset({"create", "update"}))
         page = bp.drawer_html(v, built, built.card("1"), "o/r", False, "")

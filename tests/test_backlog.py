@@ -173,11 +173,11 @@ class Board(unittest.TestCase):
         return board.flows_of(project, KNOWN)
 
     def make(self, tasks: list[Task], runs: list = (), filters: board.Filters | None = None,
-             bindings: bindings_mod.Bindings | None = None) -> board.Board:
+             bindings: bindings_mod.Bindings | None = None, waits: dict[str, str] | None = None) -> board.Board:
         return board.build("o/r", SETTINGS, tasks, [Bucket("M1", due="2027-01-31"), Bucket("M0", state="closed")],
                            None, list(runs), self.flows(),
                            bindings or bindings_mod.Bindings(), "feature-delivery", filters or board.Filters(),
-                           {"engineering": "Engineering", "quality": "Quality"}, now=self.NOW)
+                           {"engineering": "Engineering", "quality": "Quality"}, waits=waits or {}, now=self.NOW)
 
     def test_stages_merge_keeping_the_first_order_and_placing_a_new_one_after_its_neighbour(self):
         self.assertEqual(board.merged_stages([]), [])
@@ -277,7 +277,7 @@ class Board(unittest.TestCase):
             b = self.make([task("1", status="approved")], [runlog.get(r.id)])
         self.assertEqual((b.card("1").column, b.card("1").stopped.result), ("approved", "failed"))
 
-    def test_a_run_in_flight_puts_its_card_in_its_stage_and_a_human_step_waits(self):
+    def test_a_run_in_flight_puts_its_card_in_its_stage_and_waits_when_the_reader_says_so(self):
         with runs_db():
             runs = []
             for key, pid in (("1", "feature-delivery"), ("2", "quality-fix")):
@@ -286,7 +286,8 @@ class Board(unittest.TestCase):
                 runlog.end(r.id, "ok")
                 runlog.begin(r.id, "approve")
                 runs.append(runlog.get(r.id))
-            b = self.make([task("1", status="in_progress"), task("2", kind="bug", status="in_progress")], runs)
+            b = self.make([task("1", status="in_progress"), task("2", kind="bug", status="in_progress")], runs,
+                          waits={r.id: "" for r in runs})  # brief.wait_marks: both open at their decision
         self.assertEqual([(c.column, c.waits) for c in b.cards], [("stage:Design", True)] * 2)
         self.assertEqual(b.column("stage:Design").count, 2)
         self.assertEqual(b.counts["in_flow"], 2)
@@ -300,7 +301,7 @@ class Board(unittest.TestCase):
 
         def names(runs: list) -> list[str]:
             b = board.build("o/r", SETTINGS, [task("1", status="in_progress")], [], None, runs, flows,
-                            bindings_mod.Bindings(), "feature-delivery", board.Filters(), {}, now=self.NOW)
+                            bindings_mod.Bindings(), "feature-delivery", board.Filters(), {}, waits={}, now=self.NOW)
             return [c.name for c in b.columns]
 
         stages = ["Open", "Approved · To do", "Design", "Build", "Land", "Done", "Dropped"]

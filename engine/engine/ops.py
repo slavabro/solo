@@ -2591,9 +2591,11 @@ def inbox(settings: EngineSettings, handled: bool = False) -> list[dict[str, Any
 class Waits:
     """The runs that wait, read once: `ids` every one (for a person, or on support's case), what run places and
     stalls go by; `support` those whose wait support's case asks the person about instead (brief.waiting's
-    `handled`), with that case's id (0 while it is being opened). What every mark of a run says it waits on."""
+    `handled`), with that case's id (0 while it is being opened); `asks` the question each one's agent step waits on
+    ("" at a human step: brief.wait_marks). What every mark of a run says it waits on."""
     ids: frozenset[str] = frozenset()
     support: Mapping[str, int] = field(default_factory=dict)
+    asks: Mapping[str, str] = field(default_factory=dict)  # run id → the question an agent step waits on
 
     def for_you(self, run_id: str) -> bool:
         return run_id in self.ids and run_id not in self.support
@@ -2608,11 +2610,10 @@ class Waits:
 def waits(settings: EngineSettings) -> Waits:
     from engine.support import service as support_service  # it reads ops: imported where it is used
 
-    items = [i for i in factory_brief.waiting(resolve=_resolver(settings), handled=True)
-             if not i.get("unread") and not i.get("working")]  # an overdue session works on: the run does not wait
-    handled = [str(i["run"]) for i in items if i.get("handled")]
-    return Waits(frozenset(str(i["run"]) for i in items),
-                 support_service.asking_cases(settings, handled) if handled else {})
+    found = factory_brief.waiting(resolve=_resolver(settings), handled=True)
+    marks = factory_brief.wait_marks(found)  # an overdue session works on: the run does not wait
+    handled = [str(i["run"]) for i in found if i.get("handled") and str(i["run"]) in marks]
+    return Waits(frozenset(marks), support_service.asking_cases(settings, handled) if handled else {}, marks)
 
 
 def waiting_ids(settings: EngineSettings) -> frozenset[str]:

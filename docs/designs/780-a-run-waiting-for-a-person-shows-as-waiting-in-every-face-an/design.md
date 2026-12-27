@@ -1,6 +1,6 @@
 # #780: A run waiting for a person shows as waiting in every face, and the inbox lists an agent step's question
 
-**Design:** drafting
+**Design:** approved
 
 ## Description
 
@@ -25,6 +25,9 @@ inbox gap is reproduced first by a failing test through the real reader and fixe
 | 8 | `engine/engine/desk/samples.py` | Modify | a sample of the Backlog board with one card whose run waits on an agent's question (`backlog-board`), served at `/sample/backlog-board`, so the page can be looked at |
 | 9 | `tests/test_board_waits.py` | Create | board marks a run waiting by the reader's answer, for a human step and an agent's question |
 | 10 | `engine/tests/test_agent_question_waits.py` | Create | one blocked run: inbox on the engine's read, the CLI, the Desk and the API; the board on all faces; answered, it leaves and runs |
+| 11 | `engine/engine/cli.py` | Modify | `factory engine inbox` prints an agent step's question and how to answer it (the gap checklist 1 found) |
+| 12 | `tests/test_backlog.py` | Modify | its board builds pass `waits` (now required); a run waits at a human step when the reader says so |
+| 13 | `engine/tests/test_backlog_engine.py` | Modify | its board builds pass `waits` (now required) |
 
 ## Technical Design
 
@@ -160,17 +163,17 @@ schemes = ["light", "dark"]
 
 ## Implementation Checklist
 
-1. Write `engine/tests/test_agent_question_waits.py` first for the inbox on all three faces and run it; where it fails is the 26 Dec gap: fix it at that line, in the file that holds it, and add that file to the Files table in a note on the PR.
-2. Add `wait_marks` to `plugins/factory/sfactory/brief.py`.
-3. Change `plugins/factory/sfactory/board.py`: `RunMark.asks`, `waits` parameter of `load`, delete the `kinds == "human"` rule.
-4. Pass `waits` in `plugins/factory/sfactory/dispatch.py`.
-5. Read and pass `waits` in `plugins/factory/sfactory/tasks/cli.py`, and word the runs line.
-6. Extend `Waits` and `waits()` in `engine/engine/ops.py`.
-7. Pass the engine's waits in `engine/engine/backlog.py`.
-8. Show the question beside the mark in `engine/engine/desk/backlog_pages.py`.
-9. Add the `backlog-board` sample to `engine/engine/desk/samples.py`, drawn by `backlog_pages` from a board whose card has a run with `waits` and `asks` set.
-10. Write `tests/test_board_waits.py`.
-11. Run the tests named in Testing Approach (and `python3 -m unittest tests.test_board_waits tests.test_dispatch tests.test_backlog`, `(cd engine && python -m unittest tests.test_agent_question_waits tests.test_backlog_engine tests.test_every_face)`) and fix what they report.
+- [x] 1. Write `engine/tests/test_agent_question_waits.py` first for the inbox on all three faces and run it; where it fails is the 26 Dec gap: fix it at that line, in the file that holds it, and add that file to the Files table in a note on the PR.
+- [x] 2. Add `wait_marks` to `plugins/factory/sfactory/brief.py`.
+- [x] 3. Change `plugins/factory/sfactory/board.py`: `RunMark.asks`, `waits` parameter of `load`, delete the `kinds == "human"` rule.
+- [x] 4. Pass `waits` in `plugins/factory/sfactory/dispatch.py`.
+- [x] 5. Read and pass `waits` in `plugins/factory/sfactory/tasks/cli.py`, and word the runs line.
+- [x] 6. Extend `Waits` and `waits()` in `engine/engine/ops.py`.
+- [x] 7. Pass the engine's waits in `engine/engine/backlog.py`.
+- [x] 8. Show the question beside the mark in `engine/engine/desk/backlog_pages.py`.
+- [x] 9. Add the `backlog-board` sample to `engine/engine/desk/samples.py`, drawn by `backlog_pages` from a board whose card has a run with `waits` and `asks` set.
+- [x] 10. Write `tests/test_board_waits.py`.
+- [x] 11. Run the tests named in Testing Approach (and `python3 -m unittest tests.test_board_waits tests.test_dispatch tests.test_backlog`, `(cd engine && python -m unittest tests.test_agent_question_waits tests.test_backlog_engine tests.test_every_face)`) and fix what they report.
 
 ## Acceptance Criteria
 
@@ -184,4 +187,22 @@ schemes = ["light", "dark"]
 ## Open Questions
 
 - [ ] The 26 Dec inbox gap's cause is not visible from the code (the reader already handles an agent's question). Recommended: reproduce first (checklist 1); if it is a stale reading or a run-log read that differs by process, fix that owner and note it in the PR.
+  Found by the build (checklist 1): through the real reader, `ops.inbox`, the Desk inbox and the API's `decisions`
+  read all list the blocked run with its question; `factory engine inbox` listed the run but not its question
+  (`engine/engine/cli.py`, `cmd_inbox`), fixed there: it prints "<step> asks: <question>" on one line and the answer
+  command with `--note`. That file joins the Files table in a note on the PR. The empty inbox itself did not reproduce
+  through the reader; the board's "running" did (its own `kinds == "human"` rule), and is gone.
 - [ ] The look can only name a page the preview serves now, and the board has none (`/backlog` is in `samples.UNSAMPLED`). Recommended: the look is `/` (Overview) for this step; the build adds the `backlog-board` sample (checklist 9), and a later change may point the look at `/sample/backlog-board`, because a look on a 404 fails the plan step.
+- [ ] `task show`'s runs line: the code example words it `{stage or step} · waits for you: {question}`, which drops the
+  step when the flow has stages, while the acceptance criterion asks for the step. Recommended, and built: `waits for
+  you at {step}: {question}`, the words `task board`'s card line and the Desk card already use (`tasks/cli.py`
+  `waits_words`, shared by both lines).
+- [ ] `plugins/factory/sfactory/reports/fill.py` (`engine_blocks`) still says "Needs you" from a step's kind being
+  `human`: a second derivation of "waits" outside this design's Files table, so a run blocked on an agent's question
+  reads "Running" in its report. `FlowInfo.kinds` stays for it. Recommended: a follow-up task that hands the report
+  the same `brief.wait_marks` answer; not built here.
+- [ ] Every board build now reads `ops.waits` (the inbox's reader over every open run; a kept brief answers without
+  opening a checkout). The Desk's `/backlog` builds the board twice per page. Recommended: keep it (one reader, no
+  cache of its own); if the page is slow, read `ops.waits` once per page and pass it to both builds.
+- [ ] The build added rows 11–13 to the Files table: `engine/engine/cli.py` (checklist 1's gap, as it asks), and the two
+  test files whose board builds had to pass the now-required `waits`. Recommended: keep them in scope.

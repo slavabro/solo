@@ -347,6 +347,12 @@ async def cmd_inbox(client: Client, settings: EngineSettings, a: argparse.Namesp
                   f"you is unknown: {i['unread']}")
             continue
         where = "" if i["executor"] == "engine" else " (in a developer's session: answer it there)"
+        if i.get("question"):  # an agent step is blocked on it: the question is the decision, the answer your words
+            words = i["outcomes"] == [factory_flow.ANSWERED]  # else: continue or stop (past a bound it was given)
+            print(f"{i['project']} · {i['name']} · {i['subject'] or i['run']}: {i['step_name']} asks: "
+                  f"{' '.join(str(i['question']).split())}{where}\n  factory engine flow answer {i['run']} {i['step']} "
+                  + (f"{factory_flow.ANSWERED} --note 'your answer'" if words else f"{' / '.join(i['outcomes'])}"))
+            continue
         print(f"{i['project']} · {i['name']} · {i['subject'] or i['run']}: {i['step_name']} — "
               f"{' / '.join(i['outcomes'])}{where}\n  factory brief {i['run']}\n"
               f"  factory engine flow answer {i['run']} {i['step']} OUTCOME"

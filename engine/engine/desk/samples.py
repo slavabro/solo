@@ -12,11 +12,13 @@ from typing import Any
 
 from engine import ops
 from engine.actions import Input, Plan
-from engine.backlog import SettingsView
+from engine.backlog import BoardView, SettingsView
 from engine.desk import act_pages, backlog_pages, ci_pages, flows_pages, inbox_pages, pages, review_pages
 from engine.desk import overview as overview_page
 from engine.desk.repos import CI, PR, RepoGitHub
 from engine.factory import ci_model, ci_settings, ci_view, ci_write, flowlib, flowstats, runlog
+from engine.factory import bindings as factory_bindings
+from engine.factory import board as factory_board
 from engine.factory import config as factory_config
 from engine.factory import flow as factory_flow
 from engine.factory import limits as factory_limits
@@ -572,6 +574,45 @@ def tasks_view() -> SettingsView:
                         (tasks_port.Bucket("Now", "2026-12-15"), tasks_port.Bucket("Next")), (("build", "Build"),))
 
 
+def backlog_view() -> BoardView:
+    """`acme/shop`'s board: task 7's build agent stopped to ask a question (its run waits for you, and the card says
+    what it asks), task 8's run works on, one task approved and one open."""
+    ts = tasks_view().settings
+    assert ts is not None
+    flow = factory_board.FlowInfo(
+        "feature-delivery", "Feature delivery", "build",
+        (("Design", ("design", "approve")), ("Build", ("build", "review")), ("Land", ("merge",))),
+        {"design": "agent", "approve": "human", "build": "agent", "review": "agent", "merge": "script"},
+        process={"name": "Feature delivery", "triggers": [{"manual": True, "on": "task"}]})
+    tasks = [tasks_model.Task("7", "Checkout total: one owner of rounding", "in_progress", kind="feature",
+                              bucket="Now", priority="P1", size="M"),
+             tasks_model.Task("8", "Refund rounding", "in_progress", kind="bug", bucket="Now", priority="P0", size="S"),
+             tasks_model.Task("9", "Export orders as CSV", "approved", kind="feature", bucket="Next", priority="P2"),
+             tasks_model.Task("10", "Rename the cart page", kind="feature", bucket="Next", priority="P3", size="S")]
+
+    def ran(rid: str, subject: str, step: str, minutes: float) -> runlog.Run:
+        return runlog.Run(rid, PROJECT, f"/srv/{PROJECT}", "feature-delivery", "task", subject, "desk", "", "engine",
+                          "plan", _at(minutes), steps=[runlog.StepRow(1, step, 1, _at(minutes / 2))])
+
+    asked = ran("feature-delivery-20261201-085000-1a2b", "7", "build", -40)
+    runs = [asked, ran("feature-delivery-20261201-091000-3c4d", "8", "review", -20)]
+    waits = {asked.id: "Round each line, or only the total? The design says both, and the refunds page needs one."}
+    bindings = factory_bindings.Bindings()
+    read = (datetime.now(timezone.utc) - timedelta(minutes=2)).isoformat()
+    board = factory_board.build(PROJECT, ts, tasks, [tasks_port.Bucket("Now", "2026-12-15"), tasks_port.Bucket("Next")],
+                                tasks_store.Feed(PROJECT, "GitHub Issues · acme/shop", read_at=read), runs,
+                                {flow.id: flow}, bindings, flow.id, factory_board.Filters(), {"build": "Build"},
+                                waits=waits, source="GitHub Issues · acme/shop",
+                                link="https://github.example/acme/shop/issues", now=NOW)
+    return BoardView(board, ts, bindings, {"task.start": {"flow": flow.id}}, flow.id, frozenset({"create", "update"}))
+
+
+def backlog_board() -> str:
+    """One project's Backlog board: a card whose run waits on its agent's question says so in words, with the question."""
+    view = backlog_view()
+    return backlog_pages.backlog_page(settings(), view, PROJECT, {}, TOKEN, whole=view.board)
+
+
 def tasks_settings_page() -> str:
     """The Tasks settings: the source as a choice, the fields beside what the tasks hold, kinds, the plan."""
     return backlog_pages.settings_page(settings(), tasks_view(), None, TOKEN, {})
@@ -716,6 +757,7 @@ PAGES: dict[str, Callable[[], str]] = {"run": run, "run-going": run_going, "flow
                                        "production-list": production_list, "costs": costs, "confirm": confirm,
                                        "message": message, "error": error,
                                        "act": act, "new-task": new_task, "settings": tasks_settings_page,
+                                       "backlog-board": backlog_board,
                                        "confirm-settings": confirm_settings, "decide": decide,
                                        "project-settings": project_settings, "review": review, "rules": rules,
                                        "line": line}
@@ -743,7 +785,8 @@ UNSAMPLED: dict[str, str] = {
     "/ci/project": "needs ?project: under /sample/ci",
     "/ci/pipeline": "needs ?project and ?id: under /sample/ci-pipeline",
     "/runs": "no sample yet: the page reads the run log",
-    "/backlog": "no sample yet: with no ?project the index of every repo's backlog, with one its board",
+    "/backlog": "with no ?project the index of every repo's backlog (no sample yet); with one its board, under "
+                "/sample/backlog-board",
     "/backlog/new": "needs ?project: under /sample/new-task",
     "/backlog/settings": "needs ?project: under /sample/settings",
     "/settings": "needs ?project: under /sample/project-settings",

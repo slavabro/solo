@@ -734,4 +734,11 @@ def _unread(run: runlog.Run, step: str, why: str) -> dict[str, Any]:
 def waiting_runs(resolve: Callable[[runlog.Run], Any] | None = None) -> set[str]:
     """The runs known to wait for a person: a run whose wait can't be read is not one (it holds its place), nor one whose
     session works on while it asks (`working`: overdue)."""
-    return {i["run"] for i in waiting(resolve, handled=True) if not i.get("unread") and not i.get("working")}
+    return set(wait_marks(waiting(resolve, handled=True)))
+
+
+def wait_marks(items: list[dict[str, Any]]) -> dict[str, str]:
+    """Run id → what the run asks, for the runs that wait for a person: an agent step's question, "" at a human step.
+    Items whose wait can't be read, or whose session works on (`working`), are no wait. What every face's mark of a run
+    is built from."""
+    return {str(i["run"]): str(i.get("question", "")) for i in items if not i.get("unread") and not i.get("working")}
