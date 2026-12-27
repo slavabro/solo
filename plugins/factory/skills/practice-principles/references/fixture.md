@@ -28,7 +28,9 @@ its failure was seen before, and resumes the run if not.
 ## Technical Design
 
 A failed run is a case of the existing support flow (its `run.failed` event); the support flow's L1 list gains one
-operation, "resume", tried once per distinct failure cause (the event's `cause`); the same cause a second time goes to
+operation, "resume". It resumes the same run from its failed step (no new run starts), so the run log goes on holding
+each of that run's failures with its `cause`. It is tried once per distinct failure cause of that run: when the event's
+`cause` equals the `cause` of an earlier failure of the same run in the run log, the case is not resumed and goes to
 the person who owns the project, as the existing support escalation does.
 
 ## Principles
@@ -41,10 +43,10 @@ the person who owns the project, as the existing support escalation does.
 - principles.prior-art: Kubernetes' pod failure policy and Argo's retry strategy, both a retry policy declared per job; ours keys it to the cause instead of a count.
 - principles.scales: an operation is a list entry; a hundred projects share it.
 - principles.a-setting: nothing a person tunes; who is asked is the existing escalation.
-- principles.one-owner: the run log owns the failure; support reads it.
+- principles.one-owner: the run log owns each failure of a run and its cause; support reads it and keeps no record of its own.
 - principles.one-pattern: no page.
 - principles.decision-first: no page or report.
-- principles.no-magic-values: the `run.failed` event starts the case, not a poll; a resume is keyed to its cause, not counted.
-- principles.code-over-agent: whether a cause was tried is a comparison of the event's `cause` with the run log's, so the
-  operation is a script step; no agent step is added.
+- principles.no-magic-values: the `run.failed` event starts the case, not a poll; a resume is keyed to its cause, not counted, and "once" is read from the run's own failures in the run log.
+- principles.code-over-agent: whether a cause was tried is a comparison of the event's `cause` with the causes of the
+  run's earlier failures in the run log, so the operation is a script step; no agent step is added.
 ```
