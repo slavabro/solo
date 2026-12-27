@@ -152,6 +152,10 @@ def digest(html: str) -> str:
     return hashlib.sha256(html.encode()).hexdigest()
 
 
+def row_of(html: str, seq: object) -> str:
+    return html.split(f'id="step-{seq}"')[1].split("</tr>")[0]
+
+
 class PinnedClock(datetime):
     """The page writes a run's age ("19 days ago") from the clock: the pinned HTML is read on one fixed day."""
 
@@ -363,6 +367,24 @@ class FlowRenderTest(unittest.TestCase):
         prod = dict(build, kind="script", face="production", touches="deploy: production", commands=["make deploy"])
         self.assertIn("Runs <code>make deploy</code>; a failure stops the flow. It touches production.",
                       pages.step_sentence(v, prod, {}))
+
+    def test_the_run_page_puts_resume_on_the_last_step_only_when_the_run_is_resumable(self):
+        settings = settings_mod.EngineSettings(time_zone="UTC")
+        v = view()
+        base = dict(v.spend["runs"][0])
+        for result, resumable, shown in (("failed", True, True), ("ok", False, False), ("failed", False, False)):
+            with self.subTest(result=result, resumable=resumable):
+                run = {**base, "result": result, "resumable": resumable,
+                       "steps": [*base["steps"][:-1], {**base["steps"][-1], "result": result}]}
+                html = pages.run_page(settings, v, run, [])
+                cell = row_of(html, base["steps"][-1]["seq"])
+                self.assertEqual(shown, "Resume…" in cell)
+                if shown:  # the existing confirm page, through a GET form
+                    self.assertIn('method="get" action="/confirm"', cell)
+                    self.assertIn('name="action" value="flow-resume"', cell)
+                    self.assertIn(f'name="run" value="{run["id"]}"', cell)
+                    for earlier in base["steps"][:-1]:
+                        self.assertNotIn("Resume…", row_of(html, earlier["seq"]))
 
     def test_the_run_page_says_first_where_its_machine_time_was_lost_and_marks_each_lost_attempt(self):
         settings = settings_mod.EngineSettings(time_zone="UTC")

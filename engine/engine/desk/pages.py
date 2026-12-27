@@ -2118,7 +2118,10 @@ def run_page(settings: EngineSettings, view: ops.FlowView, run: dict[str, Any], 
         if lost_here := figures.attempt_lost(run.get("lost"), int(s["seq"])):
             attempt += f'<br><span class="note">{e(lost_here)}</span>'
         did_html = f'<ul class="plain">{did}</ul>' if did else ""
-        rows.append([f'<a id="step-{e(s["seq"])}"></a>{e(s["seq"])}', f'<strong>{e(entry["name"])}</strong>{attempt}{did_html}', face(entry),
+        resume = (confirm_button("flow-resume", {"run": run["id"]}, "Resume…", quiet=True)
+                  if run.get("resumable") and s is run["steps"][-1] else "")
+        rows.append([f'<a id="step-{e(s["seq"])}"></a>{e(s["seq"])}',
+                     f'<strong>{e(entry["name"])}</strong>{attempt}{did_html}{resume}', face(entry),
                      when(datetime.fromisoformat(s["begun"]), settings), took(s["seconds"]),
                      e(model_word(s["model"])) if s["model"] else "—", count(s["tokens"]), usd(s["cost"]),
                      result_mark(s["result"], bool(s.get("auto")))])
