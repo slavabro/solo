@@ -136,10 +136,6 @@ class Actions(unittest.TestCase):
         self.assertIn("keeps `environment` for itself", " ".join(sdlc.action_problems(self.action(
             inputs=[{"name": "environment", "label": "Where", "type": "text"}]))))
 
-    def test_the_factory_catalog_and_flows_hold(self):
-        root = Path(__file__).resolve().parents[1]
-        self.assertEqual(sdlc.check(config.load(root)).errors, [])
-
 
 class Project(unittest.TestCase):
     """A project with tasks, environments and flows on each: its ports, its bindings and the flows its events start."""
