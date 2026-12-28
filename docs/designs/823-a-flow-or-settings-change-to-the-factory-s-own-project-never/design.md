@@ -1,6 +1,6 @@
 # #823: A flow or settings change to the factory's own project never turns its tests red
 
-**Design:** drafting
+**Design:** approved
 
 ## Description
 
@@ -16,13 +16,13 @@ Tests of what the factory ships load this repository's own project (`sdlc.load(c
 | 4 | `tests/test_report_steps.py` | Modify | 2 calls move to `shipped_project()` |
 | 5 | `tests/test_delivery_flow.py` | Modify | `QuickChange` reads `shipped_project()`; its `check` assertion leaves |
 | 6 | `tests/test_step_waits.py` | Modify | `CiWaits` reads `shipped_project()` |
-| 7 | `plugins/factory/sdlc/flows/flow-apply.json` | Modify | `apply` routes `opened` to a new `checks` then `queue` |
-| 8 | `plugins/factory/sdlc/flows/settings-change.json` | Modify | The same two steps after `publish` |
-| 9 | `plugins/factory/sdlc/blocks/flow-apply.toml` | Modify | Declares `outcomes = ["opened"]` |
-| 10 | `plugins/factory/sdlc/blocks/settings-change.toml` | Modify | Declares `outcomes = ["opened"]` |
-| 11 | `plugins/factory/sfactory/flowsteps.py` | Modify | A step that opened a PR reports the `opened` outcome beside its summary |
-| 12 | `plugins/factory/sfactory/settingsstep.py` | Modify | The same, where `factory step settings-change` opens its PR (build agent: find the module that holds that command) |
-| 13 | `tests/test_flow_apply_waits.py` | Create | The two flows wait on and queue the PR they open, and end at once when nothing was opened |
+| 7 | `tests/test_bindings.py` | Modify | Its module `CFG` reads `shipped_project().cfg`; the test pinning this project's own `decision` binding leaves (`sdlc check` runs `bindings.problems`) |
+| 8 | `tests/test_targets.py` | Modify | Its `sdlc.check` of the root leaves: CI's `sfactory sdlc check` runs it |
+
+Out of this change, by the principal's decision at the build: the waiting on the PR a flow or settings change opens (the
+`checks` and `queue` steps in `flow-apply.json` and `settings-change.json`, the `opened` outcome in `flowsteps.py`, `cli.py` and
+the two blocks, and `tests/test_flow_apply_waits.py`). Its root cause is a separate task: a step learns which PR is the run's by
+asking the checkout (`gh pr view`), not the run.
 
 ## Technical Design
 
@@ -42,7 +42,7 @@ Tests of what the factory ships load this repository's own project (`sdlc.load(c
 
 **The shipped-only project.** `shipped_project()` makes a temporary directory with a minimal `.factory.toml` and returns `sdlc.load(config.load(tmp))`; the folder is cached per process. No git needed if `config.load` accepts a plain folder (verify; else use `make_project` from `tests/test_flow.py` with `processes={}`).
 
-**What a change shows after "Opened the PR".** Today the apply step ends the run ok. Reuse the delivery flows' own steps: after `apply`/`publish`, when it opened a PR, the run goes on to `factory:ci-checks` (waits on `ci.branch_passed`, `ci.branch_failed`, `pr.merged`, `pr.closed`) and then `factory:queue` (the lane lands it, as every change does). A red PR fails the run `checks`, which the Desk and the inbox already show for any run; a green one waits in the lane and the run shows "waiting" until it lands. A change committed live on the config branch opens nothing and reports no outcome, so the run ends ok as before.
+**What a change shows after "Opened the PR".** *Out of this change (see the Files table): kept as the plan the separate task starts from.* Today the apply step ends the run ok. Reuse the delivery flows' own steps: after `apply`/`publish`, when it opened a PR, the run goes on to `factory:ci-checks` (waits on `ci.branch_passed`, `ci.branch_failed`, `pr.merged`, `pr.closed`) and then `factory:queue` (the lane lands it, as every change does). A red PR fails the run `checks`, which the Desk and the inbox already show for any run; a green one waits in the lane and the run shows "waiting" until it lands. A change committed live on the config branch opens nothing and reports no outcome, so the run ends ok as before.
 
 | Decision | Choice | Rationale |
 |---|---|---|
@@ -166,31 +166,53 @@ if __name__ == "__main__":
 | # | Test | File | Kind | Description |
 |---|---|---|---|---|
 | 1 | no test reads own settings | `tests/test_no_own_settings.py` | unit | the conformance, with the list rot check |
-| 2 | the moved tests pass with `.factory/processes/feature-delivery.json` patching `design.model` present and absent | the 4 moved modules | unit | run both ways once by hand-of-the-build, via a temp copy of the folder (never committing #819's file) |
-| 3 | opened PR is waited on and queued; live commit ends at once | `tests/test_flow_apply_waits.py` | unit | `flow.plan(shipped_project(), "flow-apply")`, and the routes |
+| 2 | the moved tests pass with `.factory/processes/feature-delivery.json` patching `design.model` present and absent | `tests/test_no_own_settings.py` (`APatchedProject`) | unit | runs every test that reads `shipped_project()` on a temp copy of the repository whose project carries #819's patch; absent is CI itself |
+| 3 | ~~opened PR is waited on and queued~~ (out of this change) | | | |
 
 Reuse `make_project` (`tests/test_flow.py`).
 
 ## Implementation Checklist
 
-1. Create `tests/shipped.py`.
-2. Modify `tests/test_backlog.py`, `tests/test_report_steps.py`, `tests/test_delivery_flow.py`, `tests/test_step_waits.py` to read `shipped_project()`; delete the two real-settings `check` assertions.
-3. Create `tests/test_no_own_settings.py`.
-4. Modify `plugins/factory/sfactory/flowsteps.py` and `plugins/factory/sfactory/settingsstep.py` to report `opened`; modify `plugins/factory/sdlc/blocks/flow-apply.toml` and `plugins/factory/sdlc/blocks/settings-change.toml` to declare it.
-5. Modify `plugins/factory/sdlc/flows/flow-apply.json` and `plugins/factory/sdlc/flows/settings-change.json` with the `checks` and `queue` steps.
-6. Create `tests/test_flow_apply_waits.py`.
-7. Run the tests named in Testing Approach and fix what they report, plus `sfactory sdlc check`.
+1. [x] Create `tests/shipped.py`.
+2. [x] Modify `tests/test_backlog.py`, `tests/test_report_steps.py`, `tests/test_delivery_flow.py`, `tests/test_step_waits.py` to read `shipped_project()`; delete the two real-settings `check` assertions.
+3. [x] Create `tests/test_no_own_settings.py`.
+4. [x] Modify `tests/test_bindings.py` and `tests/test_targets.py`, which the scan also found (Files rows 7 and 8).
+   The waiting on the opened PR (the former items 4 to 6) is out of this change: see the note under the Files table.
+5. [x] Run the tests named in Testing Approach and fix what they report, plus `sfactory sdlc check`.
 
 ## Acceptance Criteria
 
 - [ ] `tests/test_backlog.py`, `test_report_steps.py`, `test_delivery_flow.py`, `test_step_waits.py` pass with and without a project patch of `feature-delivery`.
 - [ ] `tests/test_no_own_settings.py` fails when a module outside `SELF_CHECKS` loads `ROOT`'s project.
 - [ ] All 14 calls are moved, deleted as a duplicate of the self-checks, or listed with a reason.
-- [ ] `flow-apply` and `settings-change` wait on the PR they opened (`checks`) and queue it (`queue`); a live commit ends the run at once.
+- [ ] ~~`flow-apply` and `settings-change` wait on the PR they opened (`checks`) and queue it (`queue`); a live commit ends the run at once.~~ Out of this change: the separate task on how a step learns the run's PR.
 - [ ] PR #819 is re-run on the new base (done when this lands, by the principal's flow, not by this change).
 
 ## Open Questions
 
-- [ ] Does `config.load` accept an empty plain folder? Recommended: yes; if not, use `make_project(processes={})`.
-- [ ] Should a green PR queue by itself or wait for the person? Recommended: queue by itself, because the person already asked for the change on the Desk.
-- [ ] Which module holds `factory step settings-change` (row 12)? The build agent finds it with `grep -rn settings-change plugins/factory/sfactory`.
+- [x] Does `config.load` accept an empty plain folder? Answered by the build: yes, `tests/shipped.py` uses one.
+- [x] Should a green PR queue by itself or wait for the person? Answered at the approval: it queues by itself; the change made on a face is the yes.
+- [x] Which module holds `factory step settings-change` (row 12)? Answered by the build: `plugins/factory/sfactory/cli.py` (`settings_change`, and `step`, which writes the outcome); there is no `settingsstep.py`.
+- [x] The scan finds more than the 14 calls (build). Following the root by what it is, not its name, it also finds
+  `Path(__file__).resolve().parents[1]` passed inline: `tests/test_bindings.py` (its module `CFG` and a test pinning this
+  repository's `decision` binding), `tests/test_targets.py` (an `sdlc.check` of the root), `tests/test_ci_suites.py` (2) and
+  `tests/test_engine_record.py`. Done in the design's own terms: `test_bindings` reads `shipped_project().cfg` and loses the
+  test that pinned this project's own binding (`sdlc check` already runs `bindings.problems`); `test_targets`' check of the root
+  is deleted as a duplicate of CI's `sfactory sdlc check`; `test_ci_suites` and `test_engine_record` ask about this repository's
+  own workflows and deploy config and are listed in `SELF_CHECKS` with their reasons. Two test files outside the Files table changed.
+- [x] **How the `checks` and `queue` steps find the PR (blocks items 5 and 6).** Answered by the principal: the narrower choice. The waiting
+  leaves this change whole (routes, the `opened` outcome, its test); `FACTORY_PR` is not added. A step learning the run's PR from the
+  run's record, as a declared input, is its own task and design, across the four blocks. What was found: `factory:ci-checks` and `factory:queue` run
+  `factory pr checks "$(gh pr view --json number -q .number)"`: the PR of the branch the run's checkout is on. `flow-apply` and
+  `settings-change` are light flows (no checkout: `test_task_flows_are_light_and_spend_nothing`), and the PR they open is on a
+  branch of its own (`flowlib.branch`, `settingskinds.publish`), so as designed the step reads the checkout's branch: on the
+  engine none (the step fails on an empty number), in a session on a feature branch someone else's PR. And ci-checks has no
+  `checkout = false`, so adding it would make both flows take a worktree. Recommended: every step is told its run's PR once a
+  step of the run left one (`FACTORY_PR`, set in `flow._env` from `delivery.run_pr` over the steps that left a PR link, and
+  cleared by `tests/isolation.py`); the four blocks that ask `gh pr view` (ci-checks, queue, landed, unasked) read
+  `${FACTORY_PR:-$(gh pr view --json number -q .number)}`; ci-checks and queue take `checkout = false`. Files added:
+  `plugins/factory/sfactory/flow.py`, the four blocks, `tests/isolation.py`, `tests/test_isolation.py`, docs/factory-sdlc.md.
+  The other way, if that is too wide: the two flows do not wait, and the open PR is only listed where the change was made.
+- [x] Task 808's `conflict` outcome on `factory:ci-checks` (approval note 4). Answered by the narrower scope: these two flows take no
+  `checks` step in this change, so they have nothing to route; the separate task routes it (`"conflict": "end"`, ending the run
+  with that reason) when it adds the steps.

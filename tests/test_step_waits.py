@@ -16,6 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factor
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from sfactory import config, flow, runlog, sdlc  # noqa: E402
+from shipped import shipped_project  # noqa: E402
 from test_flow import SHOP, Base, git, make_project  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -117,7 +118,7 @@ class CiWaits(unittest.TestCase):
     step waits on them, and CI on the lane's candidates is sent too, with the commit the lane's wait matches."""
 
     def test_the_steps_that_wait_for_ci_name_its_events_and_the_reader_reads_them(self):
-        project = sdlc.load(config.load(ROOT))
+        project = shipped_project()
         waited = flow.events_waited(project)
         self.assertLessEqual({"ci.branch_passed", "ci.branch_failed", "lane.landed", "lane.out"}, waited)
         for pid, step in (("feature-delivery", "checks"), ("quick-change", "checks"), ("landing", "land")):

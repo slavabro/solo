@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "plugins" / "factory"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from sfactory import config, flow, runlog, sdlc  # noqa: E402
+from shipped import shipped_project  # noqa: E402
 from test_flow import make_project, told  # noqa: E402
 
 DELIVERS = {"factory:design-task", "factory:implement-feature"}
@@ -30,7 +31,7 @@ class ReportSteps(unittest.TestCase):
         return {pid: sdlc.shipped(pid) for pid in sdlc.action_flows()}  # whole: a variant is a patch
 
     def resolved(self, step):
-        project = sdlc.load(config.load(ROOT))
+        project = shipped_project()
         return {k: v for k, (v, _) in sdlc.resolve(step, project.blocks["factory:report"], project.catalog).items()}
 
     def test_a_bare_report_step_makes_the_page_and_the_ask_and_checks_that_the_page_draws(self):
@@ -77,7 +78,7 @@ class ReportSteps(unittest.TestCase):
         self.assertGreaterEqual(seen, 2)  # the design approval and the merge approval of feature delivery
 
     def test_the_shipped_flows_load_without_a_problem_about_the_report(self):
-        project = sdlc.load(config.load(ROOT))
+        project = shipped_project()
         about = [p for p in project.report.errors if "report" in p or "brief" in p]
         self.assertEqual(about, [])
 

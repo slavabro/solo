@@ -11,15 +11,17 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "plugins" / "factory"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 import isolation  # noqa: F401,E402 — the user's state is never touched (tests/isolation.py)
 
 from sfactory import bindings, config, org, sdlc  # noqa: E402
+from shipped import shipped_project  # noqa: E402
 
 CATALOG = sdlc.load_catalog()
 FLOWS = {p.stem: json.loads(p.read_text()) for p in sdlc.action_flows().values()}
 DEPARTMENTS = [d.id for d in org.load().departments]
 START = CATALOG.actions["task.start"]
-CFG = config.load(Path(__file__).resolve().parent.parent)  # this repo's: its [sdlc] runs_in is the default, ["engine"]
+CFG = shipped_project().cfg  # every project's start: its [sdlc] runs_in is the default, ["engine"]
 
 
 MAIN = START["flow"]
@@ -100,14 +102,6 @@ class Flows(unittest.TestCase):
                 # and the pull request, which names the task from the run's record (delivery.pr_body), is open first
                 blocks = [s["block"] for s in process["steps"]]
                 self.assertLess(blocks.index("factory:open-pr"), blocks.index("factory:queue"))
-
-    def test_this_repos_bindings_hold_and_a_decision_is_written_up(self):
-        from sfactory import config
-
-        cfg = config.load(Path(__file__).resolve().parent.parent)
-        project = sdlc.load(cfg)
-        self.assertEqual(bindings.problems(cfg, project), [])
-        self.assertEqual(bindings.load(cfg).flow("task.start", "decision", MAIN), "design-to-main")
 
 
 def with_default(runs_in: list[str]) -> config.Config:
