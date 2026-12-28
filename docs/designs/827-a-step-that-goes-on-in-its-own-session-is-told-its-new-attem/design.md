@@ -181,10 +181,10 @@ Fixtures: `make_project` (`tests/test_flow.py`), the engine test base of `engine
 
 ## Acceptance Criteria
 
-- [ ] A step cut short by sleep, failed by the world, or gone on after a yes is told its new attempt's folder and files to make (`flow.go_on_after_sleep`, `go_on_after_world`, `goes_on`; tests 2 to 4).
-- [ ] Every session-continuing branch of `flow_next` carries the attempt's folder, held by `engine/tests/test_flow_next_attempt.py`.
-- [ ] `step.missing_file`'s sentence names the folder it looked in (`endings.toml`; test 6).
-- [ ] `context`'s first prompt is unchanged (test 1).
+- [x] A step cut short by sleep, failed by the world, or gone on after a yes is told its new attempt's folder and files to make (`flow.go_on_after_sleep`, `go_on_after_world`, `goes_on`; tests 2 to 4).
+- [x] Every session-continuing branch of `flow_next` carries the attempt's folder, held by `engine/tests/test_flow_next_attempt.py`.
+- [x] `step.missing_file`'s sentence names the folder it looked in (`endings.toml`; test 6).
+- [x] `context`'s first prompt is unchanged (test 1).
 
 ## Open Questions
 
