@@ -16,7 +16,7 @@ from pathlib import Path
 import isolation  # noqa: F401,E402 — the user's state is never touched (tests/isolation.py)
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
 
-from sfactory import config, costconfig, engine, gate, runlog, stores  # noqa: E402
+from sfactory import config, costconfig, engine, flow, gate, runenv, runlog, stores  # noqa: E402
 from sfactory.tasks import store  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -28,7 +28,7 @@ class Isolation(unittest.TestCase):
         import os
         import subprocess
         run = {"FACTORY_RUN": "a-run", "FACTORY_SUBJECT": "7", "FACTORY_IN_BODY": "x", "FACTORY_DATA_TASK": "7",
-               "FACTORY_RESULT": "/a/run/result.json",
+               "FACTORY_RESULT": "/a/run/result.json", "FACTORY_STEP": "build", "FACTORY_PROJECT": "a/project",
                "FACTORY_ENGINE_PYTHON": "/a/builds/python",
                **{name: "x" for name in gate.TOLD}}  # what a gate step tells a tier's command, from its owner
         env = {**os.environ, **run}
@@ -48,6 +48,24 @@ class Isolation(unittest.TestCase):
                                                   '[[verify.tier]]\nname = "evals"\nwhen = ["**"]\ncommands = ["e"]\n')
             told = gate.told(config.load(Path(tmp)), ["evals"], True)
         self.assertEqual({name for env in told.values() for name in env}, set(gate.TOLD))
+
+    def test_every_name_of_the_factorys_a_runs_environment_sets_is_cleared(self):
+        # held to the two places that say what a run's commands see: runenv.start (what a run begins with) and
+        # flow.step_env (what each step adds). A name either adds that isolation.py does not clear would hand a test
+        # launched inside a flow step that step's own run, step or project.
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            run = runlog.start("shop", tmp, "feature", target="task", subject="7", data={"pr": "7"}, executor="engine")
+            self.addCleanup(runlog.finish, run.id, "stopped")  # it leaves no open run for the tests after it
+            had = dict(os.environ)
+            sets = {**runenv.start(config.load(Path(tmp)), Path(tmp), run.id, "factory/a-branch"),
+                    **flow.step_env(run, "build", "run", 1, {"body": "x"})}
+        names = {name for name, value in sets.items() if name.startswith("FACTORY_") and had.get(name) != value}
+        self.assertLessEqual({"FACTORY_RUN", "FACTORY_BRANCH", "FACTORY_OUT", engine.RUN_PYTHON, flow.IN_FLOW,
+                              "FACTORY_IN_BODY", "FACTORY_DATA_PR", "FACTORY_DATA_TASK"}, names)  # both places, read
+        kept = sorted(name for name in names if name not in isolation.RUN_VARS
+                      and not name.startswith(("FACTORY_IN_", "FACTORY_DATA_")))
+        self.assertEqual(kept, [], "a run's environment sets these, and tests/isolation.py does not clear them")
 
     def test_the_run_log_the_tasks_and_the_engine_state_resolve_outside_the_users_state(self):
         for path in (runlog.db_path(), store.db_path(), stores.state_dir()):

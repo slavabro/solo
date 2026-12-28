@@ -16,10 +16,12 @@ from pathlib import Path
 # The tests may run inside a flow step (an agent proving its build runs `factory verify`), whose environment names its run: a test
 # that asks "am I inside a flow step?" must get the answer it sets up, not the one it was launched under. What a run's environment
 # sets is cleared before any module reads it; IN_A_RUN keeps whether the tests were launched from one, for the few that need the host
-# (the processes, the memory) and cannot have it inside a box.
+# (the processes, the memory) and cannot have it inside a box. This module runs before any sfactory module, so it names them itself:
+# test_isolation holds the list to their owners (runenv.start, flow.step_env, gate.TOLD), and fails on a name one adds and this lacks.
 RUN_VARS = ("FACTORY_RUN", "FACTORY_FLOW_RUN", "FACTORY_TARGET", "FACTORY_SUBJECT", "FACTORY_BRANCH", "FACTORY_REPORT",
             "FACTORY_DEFAULT_BRANCH", "FACTORY_ATTEMPT", "FACTORY_OUT", "FACTORY_RESULT", "FACTORY_ENGINE_PYTHON",
-            "FACTORY_TIER", "FACTORY_EVERY_TIER")  # the last two: sfactory gate.TOLD (held by test_isolation)
+            "FACTORY_PROCESS", "FACTORY_STEP", "FACTORY_PROJECT", "FACTORY_PHASE",
+            "FACTORY_TIER", "FACTORY_EVERY_TIER")  # the last two: sfactory gate.TOLD
 IN_A_RUN = any(os.environ.get(name) for name in RUN_VARS)
 for name in [*RUN_VARS, *(n for n in os.environ if n.startswith(("FACTORY_IN_", "FACTORY_DATA_")))]:
     os.environ.pop(name, None)
