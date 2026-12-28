@@ -2672,30 +2672,39 @@ def inbox(settings: EngineSettings, handled: bool = False) -> list[dict[str, Any
 
 @dataclass(frozen=True)
 class Waits:
-    """The runs that wait, read once: `ids` every one (for a person, or on support's case), what run places and
-    stalls go by; `support` those whose wait support's case asks the person about instead (brief.waiting's
-    `handled`), with that case's id (0 while it is being opened). What every mark of a run says it waits on."""
-    ids: frozenset[str] = frozenset()
+    """The runs that wait, read once: `asks` every one (for a person, or on support's case), by run, with the question
+    its agent step waits on ("" at a human step: brief.wait_marks), whose ids (`ids`) run places and stalls go by;
+    `support` those whose wait support's case asks the person about instead (brief.waiting's `handled`), with that
+    case's id (0 while it is being opened). What every mark of a run says it waits on."""
+    asks: Mapping[str, str] = field(default_factory=dict)
     support: Mapping[str, int] = field(default_factory=dict)
 
+    @property
+    def ids(self) -> frozenset[str]:
+        return frozenset(self.asks)
+
     def for_you(self, run_id: str) -> bool:
-        return run_id in self.ids and run_id not in self.support
+        return run_id in self.asks and run_id not in self.support
+
+    def for_you_marks(self) -> dict[str, str]:
+        """The runs that wait for the person themselves, by run, with what each asks: what a board marks "Waits for
+        you" (a wait support's case asks about is support's, as `mark` says)."""
+        return {i: q for i, q in self.asks.items() if self.for_you(i)}
 
     def mark(self, run_id: str) -> str:
         """What the run waits on, in a mark's words; "" when it does not wait."""
         if run_id in self.support:
             return f"Support case {self.support[run_id]}" if self.support[run_id] else "With support"
-        return "Waits for you" if run_id in self.ids else ""
+        return "Waits for you" if run_id in self.asks else ""
 
 
 def waits(settings: EngineSettings) -> Waits:
     from engine.support import service as support_service  # it reads ops: imported where it is used
 
-    items = [i for i in factory_brief.waiting(resolve=_resolver(settings), handled=True)
-             if not i.get("unread") and not i.get("working")]  # an overdue session works on: the run does not wait
-    handled = [str(i["run"]) for i in items if i.get("handled")]
-    return Waits(frozenset(str(i["run"]) for i in items),
-                 support_service.asking_cases(settings, handled) if handled else {})
+    found = factory_brief.waiting(resolve=_resolver(settings), handled=True)
+    marks = factory_brief.wait_marks(found)  # an overdue session works on: the run does not wait
+    handled = [str(i["run"]) for i in found if i.get("handled") and str(i["run"]) in marks]
+    return Waits(marks, support_service.asking_cases(settings, handled) if handled else {})
 
 
 def waiting_ids(settings: EngineSettings) -> frozenset[str]:

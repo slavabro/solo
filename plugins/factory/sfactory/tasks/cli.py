@@ -68,11 +68,16 @@ def _when(iso: str) -> str:
     return iso[:10] if iso else ""
 
 
+def waits_words(m: board_mod.RunMark) -> str:
+    """A run that waits for you, in words on one line: the step, and the question when an agent step asks one."""
+    return f"waits for you at {m.step}" + (f": {' '.join(m.asks.split())}" if m.asks else "")
+
+
 def card_line(c: board_mod.Card, board: board_mod.Board) -> str:
     t = c.task
     marks = []
     if c.run:
-        marks.append(f"◆ waits for you at {c.run.step}" if c.waits else f"▶ {c.run.flow_name}: {c.run.step}")
+        marks.append(f"◆ {waits_words(c.run)}" if c.waits else f"▶ {c.run.flow_name}: {c.run.step}")
     if c.stopped:
         marks.append(f"■ stopped at {c.stopped.stage or c.stopped.step} ({c.stopped.result})")
     if c.blocked:
@@ -149,7 +154,7 @@ def render_task(c: board_mod.Card, b: board_mod.Board, flows: list[tuple[board_m
         out.append("  PRs: " + ", ".join(f"#{p['number']} {p['state']}" for p in t.prs))
     if c.runs:
         out.append("  runs:")
-        out += [f"    {m.flow_name} · {m.stage or m.step} · {m.result or ('waits for you' if m.waits else 'running')} "
+        out += [f"    {m.flow_name} · {m.stage or m.step} · {m.result or (waits_words(m) if m.waits else 'running')} "
                 f"· {m.started[:16]} ({m.run})" for m in c.runs]
     out.append("  can run: " + ", ".join(f.name + (" (its kind's)" if bound else "") for f, bound in flows))
     if t.body:
@@ -328,15 +333,18 @@ def main(argv: list[str], cfg: Config) -> int:
         return _act(cfg, "task.drop", a.key.lstrip("#"), {"reason": a.reason}, preview=a.preview, as_json=a.json)
     if a.cmd in ("approve", "unapprove"):
         return _act(cfg, f"task.{a.cmd}", a.key.lstrip("#"), {}, preview=a.preview, as_json=a.json)
-    # board, show: the read model over the settings and flows as committed (the default branch and the config branch)
+    # board, show: the read model over the settings and flows as committed (the default branch and the config branch),
+    # and who waits on what from the one reader
+    from .. import brief
     from ..config import revision
     from ..flow import FlowError, at_ref
 
     filters = _filters(a) if a.cmd == "board" else board_mod.Filters(days=None)  # show: the task wherever it sits
     runs = None if a.cmd == "board" else board_mod.runs_of(cfg.project, board_mod.Filters().days, [a.key.lstrip("#")])
+    waits = brief.wait_marks(brief.waiting())  # the inbox's items: a wait support's case asks about is support's
     try:
         with at_ref(cfg.root, revision(cfg.root, cfg.default_branch)) as project:
-            built, settings, bindings = board_mod.load(project, filters, runs=runs, designs_root=cfg.root)
+            built, settings, bindings = board_mod.load(project, filters, runs=runs, designs_root=cfg.root, waits=waits)
             default = project.catalog.actions.get("task.start", {}).get("flow", "")
     except (board_mod.BoardError, FlowError) as e:
         print(f"factory task {a.cmd}: {e}", file=sys.stderr)

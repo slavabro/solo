@@ -84,7 +84,10 @@ engine's `flow_wait`; a session's `run start`, `next` and `answer`, without the 
 RUN` writes on request). The open human step is the wait: `factory inbox`, the Desk's Inbox and Waiting for you and
 `factory engine status` all read it through one reader (`brief.waiting`), so a session run that waits is listed after
 its conversation has ended, and is answered with its printed command (`factory sdlc run answer RUN STEP OUTCOME --repo
-ROOT`) from any shell. A wait has no deadline in either executor; the inbox shows how long it has waited.
+ROOT`) from any shell. A wait has no deadline in either executor; the inbox shows how long it has waited. The board,
+`factory task show` and the Desk's task page mark a run as waiting (with the step and, at an agent step, its question)
+from that same reader's answer (`brief.wait_marks`), never from a step's kind; a wait support's case asks the person
+about is the case's, so they leave it out, as the inbox does.
 **Every run works on a branch of its own.** A run of a flow that needs the code (below) gets a fresh worktree of the
 default branch (or of its `starts_at` branch) on the branch `factory/flow-<process>/<run>`, made, set up and checked
 by one piece of code in either executor (`runner.run_place`, `runner.prepare_run`): the engine before the first step
@@ -400,8 +403,14 @@ says the same role; one that replaces a factory block (`[sdlc] replace`) takes i
   an action on an environment, or `images`: pictures sent with it, at most one such input per action). An `images`
   input is a JSON list of `{"name", "data"}` (base64; the engine CLI's `--image FILE` and the Desk's "+", drop and
   paste build it): `plan` checks each by its signature (PNG, JPEG, GIF, WebP) and says the room a start has for them
-  (`image_room`, under Temporal's payload limit); `act` puts the bytes in the start's input and only their names,
-  types and sizes in the run's data, the plan every face shows and the action log (`engine/attachments.py`). The
+  (`image_room`, from the engine setting `image_bytes`, a derived default changed like any engine setting: the images'
+  base64 and the typed words, as the Desk's script counts them; `image_most`, how many references Temporal's error size
+  takes); `act` stores the bytes once, staged in the engine's file store and moved into the run's folder by its start,
+  and the flow carries only references (name, type, size, file), once: no image bytes are in any workflow input,
+  activity input, signal or Update. The run's data holds the references (`given_images`, written by its start); the
+  plan every face shows and the action log hold only names, types and sizes (`engine/attachments.py`). A start the
+  server refused discards its staged images; one whose outcome is unknown leaves them to the upkeep pass, which asks
+  Temporal first. The
   input is offered only when the flow it runs has a step that takes `{"images": true}` and does not run one at a time
   (`coalesce`); `factory sdlc check` refuses binding such an action to any other flow. `.factory/actions.toml` binds a flow of the
   project's to an action per filter value (`[task.start] feature = "feature-delivery"`; an environment's name; `*`
@@ -525,8 +534,9 @@ An agent or script step's `inputs` names what it is given, `{name: input}` (a na
 
 A script sees each as `$FACTORY_IN_<NAME>` (a file's absolute path, or the text). An agent gets the same list in
 its prompt, in a session and in the engine alike. Templates and sources go in `<step>-<attempt>.in/`, beside the
-output folder, never in it. The images a run was started with are written once, by its start, into the run's own
-folder (`<outputs>/<run>/given/images/`), and copied from there into each step that takes them, so a step run again
+output folder, never in it. The images a run was started with are stored once, staged when the start is accepted and moved by its start into the run's own
+folder (`<outputs>/<run>/given/images/`, checked against the recorded size: a missing or short file stops the step with
+the reason), and copied from there into each step that takes them, so a step run again
 after an answer, a resumed run and a person's discussion find the same ones; they go with the run. An input that can't be made (a kept file missing, `gh` absent) fails the step at its
 start with the reason. A block's `takes` lists inputs every step of it must give. Every agent step of a run on a task
 is also given the source `task` as `task.md` there, written by code when it starts and named first in its prompt: the

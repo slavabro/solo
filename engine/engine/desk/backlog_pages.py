@@ -163,10 +163,19 @@ def key_text(key: str) -> str:
     return str(factory_targets.TASK.display(key))
 
 
+def asks_html(m: factory_board.RunMark | None, clamp: bool = False) -> str:
+    """After a run's "Waits for you" mark: the question its agent step waits on, in words (escaped); "" at a human
+    step or when it does not wait. `clamp` (a board card): two lines at most, the whole question in its title; the
+    task page and the inbox show it whole."""
+    if m is None or not m.waits or not m.asks:
+        return ""
+    return f': <span class="pclamp" title="{e(m.asks)}">{e(m.asks)}</span>' if clamp else f": {e(m.asks)}"
+
+
 def card_marks(c: Card, b: Board) -> str:
     items = []
     if c.waits:
-        items.append(mark("waiting", f"Waits for you at {c.run.step}"))
+        items.append(mark("waiting", f"Waits for you at {c.run.step}") + asks_html(c.run, clamp=True))
     elif c.run:
         items.append(mark("running", f"{c.run.flow_name}: {c.run.step}"))
     if c.stopped:
@@ -507,13 +516,13 @@ def drawer_html(view: BoardView, b: Board, c: Card, project_id: str, expanded: b
             f'</a> {e(x.task.title)}' for x in blocks)))
     runs_rows = []
     for m in c.runs:
-        state = (mark("waiting", "Waits for you") if m.waits else mark("running", "Running") if not m.ended
+        state = (mark("waiting", "Waits for you") + asks_html(m) if m.waits else mark("running", "Running") if not m.ended
                  else mark({"ok": "done"}.get(m.result, m.result if m.result in ("failed", "interrupted") else "done"),
                            {"ok": "Done", "approved": "Approved"}.get(m.result, m.result.capitalize() or "Ended")))
         resume = confirm_button("flow-resume", {"run": m.run}, "Resume…", quiet=True) if m.resumable else ""
         runs_rows.append([link(flow_url(project_id, m.flow), m.flow_name), e(m.stage or "—"), state,
                           _when(m.started), actions(link(run_url(project_id, m.flow, m.run), "Open"), resume)])
-    runs = table([Col("Flow", phone=False), Col("Stage"), Col("Result"), Col("Started"), Col("")], runs_rows,
+    runs = table([Col("Flow", phone=False), Col("Stage"), Col("State"), Col("Started"), Col("")], runs_rows,
                  empty_text="No flow has run on this task yet.")
     start = ""
     flows = runnable(view, c) if "update" in view.can else []
@@ -535,7 +544,8 @@ def drawer_html(view: BoardView, b: Board, c: Card, project_id: str, expanded: b
     run_note = ""
     if c.run:
         run_note = (f'<p class="runnow">{mark("waiting" if c.waits else "running", "Waits for you" if c.waits else "Running")} '
-                    f'{e(c.run.flow_name)} is at <strong>{e(c.run.step)}</strong>. '
+                    f'{e(c.run.flow_name)} is at <strong>{e(c.run.step)}</strong>'
+                    + (f' and asks: <q>{e(c.run.asks)}</q>. ' if c.waits and c.run.asks else '. ')
                     + (link("/inbox", "Answer it in the inbox") if c.waits else link(
                         run_url(project_id, c.run.flow, c.run.run), "Follow the run")) + "</p>")
     report_note = (f'<p class="note">{link(report_url(project_id, "task", t.key), "Open its report")}: the stage, the step times against their usual '
@@ -804,7 +814,7 @@ def words_form(p: Plan, form: str, back: str, shown: ui_form.ImagesState = ui_fo
     held = (' The spend switch is off: it waits until you turn it on.' if p.held_for_spend else "")
     said = (f'<p class="note">An agent drafts the task and looks for duplicates and conflicts (it spends money). '
             f'Nothing is created until you approve it in the {link("/inbox", "Inbox")}.{held}</p>')
-    return str(ui_form.form_grid([input_html(i, p.given.get(i.name, ""), p.image_room, shown, has_box(p))
+    return str(ui_form.form_grid([input_html(i, p.given.get(i.name, ""), p.image_room, shown, has_box(p), p.image_most)
                                   for i in p.inputs], "/act/act",
                                  hidden(send), said + ui_form.sticky_actions(
                                      '<button type="submit" data-busy="Starting…">Draft the task</button>',
@@ -816,7 +826,7 @@ def new_task_page(settings: EngineSettings, p: Plan, form: str, words: Plan | No
     """A new task: the catalog action's inputs as a form (whatever the catalog asks for). A flow that spends nothing
     and touches no production runs on submit, with what it does said on the form; any other goes to its confirm
     page first. `shown`: the images a sample draws as added (a real page adds them in the browser)."""
-    inputs = [input_html(i, p.given.get(i.name, ""), p.image_room, shown, has_box(p)) for i in p.inputs]
+    inputs = [input_html(i, p.given.get(i.name, ""), p.image_room, shown, has_box(p), p.image_most) for i in p.inputs]
     back = backlog_url(p.project)
     direct = p.light and not p.spends and not p.production
     send = {"project": p.project, "act": "task.create"}

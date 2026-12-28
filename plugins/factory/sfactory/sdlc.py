@@ -1487,15 +1487,21 @@ def process_steps(project: "Project", pid: str, process: dict[str, Any]) -> dict
 def images_refusal(project: "Project", pid: str) -> str:
     """Why the flow can't be started with images (an action's `images` input), or "": no step of it, its calls
     expanded, takes them (`{"images": true}`), so nobody would read them; or it runs one at a time (`coalesce`), where a
-    start that joins its open run is dropped and a run goes on as new with its first start's input."""
+    start that joins its open run is dropped and a run goes on as new with its first start's input. A call that can't
+    be resolved proves nothing either way: unknown stays unknown, and `check` says what is wrong with the call."""
+    from . import callflow
+
     process = project.processes.get(pid)
     if not isinstance(process, dict):
         return ""
     if process.get("coalesce"):
         return f"flow `{pid}` runs one at a time (coalesce), so a start's images could be dropped"
+    expanded = callflow.expand(project, pid, process)
+    if expanded.problems:
+        return ""
     if not any(isinstance(step.get("inputs"), dict) and any(
             isinstance(item, dict) and item.get("images") is True for item in step["inputs"].values())
-            for step in _all_steps(process_steps(project, pid, process))):
+            for step in _all_steps({**process, "steps": expanded.steps})):
         return f"flow `{pid}` has no step that reads images ({{\"images\": true}})"
     return ""
 

@@ -50,7 +50,7 @@ from temporalio.client import Client
 from temporalio.service import RPCError
 
 from factory_runtime.temporal import get_client
-from engine import actions, api, backlog, hooks, ops, production, registry, reports, schedules, tokens
+from engine import actions, api, attachments, backlog, hooks, ops, production, registry, reports, schedules, tokens
 from engine import health as engine_health
 from engine import settings as settings_mod
 from engine.activities import flows as flow_acts
@@ -72,9 +72,10 @@ from engine.support import service as support_service
 
 T = TypeVar("T")
 
-# The most a request's body may hold: the largest a provider's webhook sends, the one body that comes before anything
-# says who sent it (a Desk form or the API's JSON is far smaller).
-BODY_LIMIT = max(p.payload_bytes for p in hooks.PROVIDERS.values())
+# The most a request's body may hold before it has shown who sent it: the largest a provider's webhook sends, the one
+# body that comes before anything says who sent it. An act that has shown it may carry images (`Desk.body_limit`).
+WEBHOOK_BYTES = max(p.payload_bytes for p in hooks.PROVIDERS.values())
+
 # Kept files served as they are (in a sandbox); every other kept file shows as text.
 KEPT_TYPES = {**dict.fromkeys(keptpage.PAGES, "text/html; charset=utf-8"), **keptpage.PICTURES, ".pdf": "application/pdf"}
 # The sign-in holds while desk.token stays the same (a changed token refuses it): kept as long as a browser keeps any.
@@ -156,6 +157,17 @@ def form_token(token: str) -> str:
     return hmac.new(token.encode(), b"desk-form|" + cookie_value(token).encode(), hashlib.sha256).hexdigest()
 
 
+def cookie_name(port: int) -> str:
+    """The sign-in cookie's name: one per desk port (a browser sends every localhost port's cookies to each)."""
+    return f"factory_desk_{port}"
+
+
+def signed_in(cookie: str | None, port: int, token: str) -> bool:
+    """The request carries this desk's sign-in cookie for `token`."""
+    sent = cookie_named(cookie, cookie_name(port))
+    return sent is not None and hmac.compare_digest(sent.encode(), cookie_value(token).encode())
+
+
 def cookie_named(header: str | None, name: str) -> str | None:
     """The cookie `name` from a Cookie header, parsed by hand: other localhost apps' cookies (JSON values, spaces,
     stray quotes) must not hide the desk's, as they would from http.cookies."""
@@ -224,7 +236,7 @@ def counted(settings: EngineSettings, project_id: str) -> overview.Tasks | None:
     tracker."""
     if not backlog.has_tracker(settings, project_id):
         return None
-    board = backlog.board(settings, project_id, factory_board.Filters()).board
+    board = backlog.board(settings, project_id, factory_board.Filters(), waits=ops.waits(settings)).board
     return overview.Tasks(dict(board.counts), {c.task.key: c.task.title for c in board.cards})
 
 
@@ -266,6 +278,17 @@ def refused(status: int, text: str) -> Response:
 def _short(error: BaseException) -> str:
     text = str(error).strip() or type(error).__name__
     return text.splitlines()[0][:300]
+
+
+def unreadable(error: BaseException) -> Response:
+    """The one answer when engine.toml can't be read, wherever it is read: said, never a dead server."""
+    return refused(500, f"Solo Desk: engine.toml could not be read: {_short(error)}\n")
+
+
+def bearer(settings: EngineSettings, authorization: str | None) -> tokens.Token | None:
+    """The API token an Authorization header names, when it is one (tokens.check); None otherwise."""
+    auth = (authorization or "").strip()
+    return tokens.check(settings, auth[7:].strip()) if auth.lower().startswith("bearer ") else None
 
 
 def changed_only(fields: dict[str, str]) -> dict[str, str]:
@@ -681,12 +704,37 @@ class Desk:
 
     # ---- the request path ---------------------------------------------------------------------------------------
 
-    def handle(self, req: Request) -> Response:
+    def body_limit(self, head: Request, settings: EngineSettings) -> int:
+        """The most this request's body may hold, told from its head before the body is read: the largest webhook
+        (`WEBHOOK_BYTES`), or, for an act that has shown who sent it (a change POSTed to `/act/` on a served host with
+        this desk's cookie, or the API's `act` with a token that may make it), the most an act may carry
+        (attachments.body_bytes of engine.toml's `image_bytes`: the images and words as a form encodes them)."""
+        return max(WEBHOOK_BYTES, attachments.body_bytes(settings.image_bytes)) if self._acts(head, settings) \
+            else WEBHOOK_BYTES
+
+    def _acts(self, head: Request, settings: EngineSettings) -> bool:
+        """The request is an act that may carry images, from someone `handle` would let make it."""
+        if head.method != "POST" or served_hosts(settings, head.port).get(head.host or "") is None:
+            return False
+        path = urlsplit(head.target).path
+        if path.startswith("/act/"):
+            token = install.read_desk_token()
+            return token is not None and signed_in(head.cookie, head.port, token)
+        found = api.match("POST", unquote(path[len(API_ROOT):]) or "/") if path.startswith(API_ROOT + "/") else None
+        if found is None or found[0] is not api.ACTIONS["act"]:
+            return False
+        who, needs = bearer(settings, head.authorization), "read" if found[2] else found[0].scope
+        return who is not None and api.allowed(who.scope, needs)  # type: ignore[arg-type]
+
+    def handle(self, req: Request, settings: EngineSettings | None = None) -> Response:
+        """The answer to a request; `settings`: engine.toml as the server read it for this request (read here when
+        not given)."""
         method, target, host, cookie, port = req.method, req.target, req.host, req.cookie, req.port
-        try:
-            settings = self.load_settings()
-        except Exception as e:  # noqa: BLE001 — a broken engine.toml: say so, don't crash
-            return refused(500, f"Solo Desk: engine.toml could not be read: {_short(e)}\n")
+        if settings is None:
+            try:
+                settings = self.load_settings()
+            except Exception as e:  # noqa: BLE001 — a broken engine.toml: say so, don't crash
+                return unreadable(e)
         # how fresh each reading is kept (engine.toml's, else its own), stale the liveness bound after
         self.readings.tune(settings.readings, settings.heartbeat_timeout_seconds)
         scheme = served_hosts(settings, port).get(host or "")
@@ -700,7 +748,7 @@ class Desk:
             return refused(403, "Solo Desk: there is no desk token yet; `factory engine desk` makes one.\n")
         parts = urlsplit(target)
         query = parse_qs(parts.query, keep_blank_values=True)
-        name = f"factory_desk_{port}"
+        name = cookie_name(port)
         if "token" in query:
             if not hmac.compare_digest(query["token"][-1].encode(), token.encode()):
                 return refused(403, "Solo Desk: that link's token is not this desk's (desk.token has changed). "
@@ -712,8 +760,7 @@ class Desk:
                 "Set-Cookie": f"{name}={cookie_value(token)}; HttpOnly; SameSite=Strict; Path=/; "
                               f"Max-Age={COOKIE_MAX_AGE}" + ("; Secure" if scheme == "https" else ""),
             })
-        sent = cookie_named(cookie, name)
-        if sent is None or not hmac.compare_digest(sent.encode(), cookie_value(token).encode()):
+        if not signed_in(cookie, port, token):
             return refused(403, REFUSED)
         if method not in ("GET", "POST"):
             return Response(405, "", "text/plain; charset=utf-8", {"Allow": "GET, POST"})
@@ -1060,17 +1107,19 @@ class Desk:
         return Response(404, pages.message_page(settings, "Not found", "The desk has no such page."))
 
     @staticmethod
-    def project_backlog(settings: EngineSettings, project_id: str) -> backlog_pages.ProjectBacklog:
+    def project_backlog(settings: EngineSettings, project_id: str, waits: ops.Waits) -> backlog_pages.ProjectBacklog:
         try:
             return backlog_pages.ProjectBacklog(project_id, backlog.board_if_any(settings, project_id,
-                                                                                 factory_board.Filters()))
+                                                                                 factory_board.Filters(), waits=waits))
         except Exception as err:  # noqa: BLE001 — one project that can't be read shows why; the others still show
             return backlog_pages.ProjectBacklog(project_id, None, str(err) or type(err).__name__)
 
     def backlogs(self, settings: EngineSettings, names: list[str]) -> list[backlog_pages.ProjectBacklog]:
-        """Every project's backlog at once, so the page waits for the slowest project, not the sum."""
-        found: list[backlog_pages.ProjectBacklog] = atonce.run(lambda n: self.project_backlog(settings, n), names,
-                                                               settings.at_once.remote)
+        """Every project's backlog at once, so the page waits for the slowest project, not the sum; who waits on what
+        read once for them all."""
+        waits = ops.waits(settings)
+        found: list[backlog_pages.ProjectBacklog] = atonce.run(lambda n: self.project_backlog(settings, n, waits),
+                                                               names, settings.at_once.remote)
         return found
 
     def backlog_page(self, path: str, args: dict[str, str], settings: EngineSettings, form: str) -> Response:
@@ -1089,7 +1138,7 @@ class Desk:
                 view = backlog.settings_view(settings, project_id)
                 board = None
                 if view.settings is not None and not view.problems:
-                    board = backlog.board(settings, project_id, factory_board.Filters())
+                    board = backlog.board(settings, project_id, factory_board.Filters(), waits=ops.waits(settings))
                 return Response(200, backlog_pages.settings_page(settings, view, board, form, args,
                                                                  ops.moved(settings, project_id)))
             if path == "/backlog/new":
@@ -1102,8 +1151,10 @@ class Desk:
                 runs = factory_board.runs_of(project_id, filters.days, [args["task"]] if args.get("task") else [])
                 # read once for the page's three builds: the whole board places a task closed before the window by
                 # its open runs, and the card a link opens (`task`) is whole wherever it sits
-                shown = backlog.board(settings, project_id, filters, runs)
-                whole = backlog.board(settings, project_id, backlog_pages.whole_filters(filters), runs).board  # counts
+                waits = ops.waits(settings)  # who waits on what, read once for both builds
+                shown = backlog.board(settings, project_id, filters, runs, waits=waits)
+                whole = backlog.board(settings, project_id, backlog_pages.whole_filters(filters), runs,  # counts
+                                      waits=waits).board
                 snap = self.live(settings).snap
                 dispatch = backlog.dispatch_flow(settings, project_id)
                 schedule = next((s for s in (snap.schedules if snap else []) if dispatch and s.project_id == project_id
@@ -1583,7 +1634,7 @@ class Desk:
             return answer(405, api.error_json(api.Refused("only GET (a read) and POST (an action)", 405,
                                                           "method-not-allowed")), {"Allow": "GET, POST"})
         auth = (req.authorization or "").strip()
-        who = tokens.check(settings, auth[7:].strip()) if auth.lower().startswith("bearer ") else None
+        who = bearer(settings, auth)
         if who is None and auth:
             return answer(401, api.error_json(api.Refused("this token is not taken: revoked, or not this control "
                                                           "plane's (factory engine token list)", 401, "unauthorized")),
@@ -1712,19 +1763,23 @@ class Handler(BaseHTTPRequestHandler):
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
             length = -1
-        if not 0 <= length <= BODY_LIMIT:
-            resp = refused(413, "Solo Desk: that request's body is not a form the desk takes.\n")
-            self.close_connection = True
+        head = Request(self.command, self.path, self.headers.get("Host"), self.headers.get("Cookie"), port,
+                       self.headers.get("Origin"), b"", self.headers.get("Authorization"),
+                       self.headers.get("Idempotency-Key"), self.headers.get("Referer"),
+                       {k.lower(): v for k, v in self.headers.items()})
+        try:
+            settings = self.desk.load_settings()  # once per request, for its body's limit and its answer
+        except Exception as e:  # noqa: BLE001 — a broken engine.toml: say so, don't crash
+            resp, self.close_connection = unreadable(e), True  # its body is never read
         else:
-            body = self.rfile.read(length) if length else b""
-            req = Request(self.command, self.path, self.headers.get("Host"), self.headers.get("Cookie"), port,
-                          self.headers.get("Origin"), body, self.headers.get("Authorization"),
-                          self.headers.get("Idempotency-Key"), self.headers.get("Referer"),
-                          {k.lower(): v for k, v in self.headers.items()})
-            try:
-                resp = self.desk.handle(req)
-            except Exception as e:  # noqa: BLE001 — a bug in a page: a short error, never a dead server
-                resp = refused(500, f"Solo Desk: this page failed: {_short(e)}\n")
+            if not 0 <= length <= self.desk.body_limit(head, settings):  # read per request: image_bytes is live
+                resp = refused(413, "Solo Desk: that request's body is not a form the desk takes.\n")
+                self.close_connection = True
+            else:
+                try:
+                    resp = self.desk.handle(replace(head, body=self.rfile.read(length) if length else b""), settings)
+                except Exception as e:  # noqa: BLE001 — a bug in a page: a short error, never a dead server
+                    resp = refused(500, f"Solo Desk: this page failed: {_short(e)}\n")
         body = resp.body if isinstance(resp.body, bytes) else resp.body.encode()
         if self.command == "GET" and resp.status == HTTPStatus.OK and resp.content_type.startswith("text/html"):
             tag = '"' + hashlib.sha256(body).hexdigest()[:20] + '"'  # a live region asks again: unchanged costs nothing

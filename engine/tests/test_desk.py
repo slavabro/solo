@@ -622,6 +622,50 @@ class SafetyTest(unittest.TestCase, Isolated, Served):
         self.assertEqual(status, 503)  # the engine is down here; a refusal (409) goes back the same way
         self.assertIn('<a href="/projects">Back</a>', page)
 
+    def test_the_body_limit_follows_what_an_act_may_carry_only_for_an_act_that_says_who_sent_it(self):
+        """Every body may be as big as the largest webhook; only an act that has shown who sent it (a change POSTed to
+        `/act/` with this desk's cookie, the API's `act` with a token that may make it) may carry `image_bytes` of
+        images and words as a form encodes them (attachments.body_bytes), checked from the head before the body is
+        read. A change to engine.toml is live. The webhook's size is made small here, so the bodies are."""
+        from engine import attachments, tokens
+        small = mock.patch.object(desk_server, "WEBHOOK_BYTES", 100)
+        small.start()
+        self.addCleanup(small.stop)
+        install.desk_token()
+        here = f"http://localhost:{self.port}"
+        written = install.SETTINGS.read_text()
+        api_token = tokens.make(self.settings, "laptop", "act", "person")
+
+        def sent(size: int, target: str = "/act/spend", **headers: str) -> int:
+            return self.get(target, method="POST", origin=here, body=b"x" * size, headers=headers)[0]
+
+        install.SETTINGS.write_text(written + "image_bytes = 30\n")  # base64 40, three times when a form posts it: 120
+        self.assertEqual(attachments.body_bytes(30), 120)
+        self.assertEqual(sent(101), 413)  # no cookie yet: a webhook's size, however it is sent
+        self.sign_in()
+        self.assertNotEqual(sent(120), 413)  # signed in, an act at the largest image size is read (and judged)
+        self.assertEqual(sent(121), 413)
+        self.assertEqual(sent(101, "/projects"), 413)  # signed in, but no act: a webhook's size
+        self.assertEqual(self.get("/act/spend", host="evil.example", method="POST", origin=here, body=b"x" * 101)[0],
+                         413)  # a host not served: before anything else
+        act = "/api/v1/projects/local/demo/act"
+        self.assertNotEqual(sent(120, act, Authorization=f"Bearer {api_token}"), 413)  # the API's act, its token good
+        self.assertEqual(sent(101, act, Authorization="Bearer solo_not-a-token"), 413)
+        self.assertEqual(sent(101, act), 413)  # no token
+        self.assertEqual(sent(101, "/api/v1/engine/reconcile", Authorization=f"Bearer {api_token}"), 413)  # no act
+        install.SETTINGS.write_text(written + "image_bytes = 1\n")  # lowered: the webhook's size bounds it, at once
+        self.assertEqual(sent(101), 413)
+        self.assertNotEqual(sent(100), 413)
+
+    def test_a_broken_engine_toml_is_said_once_in_one_sentence_naming_it(self):
+        """engine.toml is read once per request, for the body's limit and the answer; when it can't be read the answer
+        is the one sentence that names it, the body never read."""
+        install.SETTINGS.write_text("repos = [\n")  # not TOML
+        for method, body in (("GET", b""), ("POST", b"x" * 10)):
+            status, _, text = self.get("/", method=method, body=body)
+            self.assertEqual(status, 500)
+            self.assertTrue(text.startswith("Solo Desk: engine.toml could not be read: "), text)
+
     def test_a_request_never_makes_the_token(self):
         status, _, body = self.get("/?token=anything")
         self.assertEqual(status, 403)
