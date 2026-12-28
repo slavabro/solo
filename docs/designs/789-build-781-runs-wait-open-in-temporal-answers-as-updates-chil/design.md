@@ -25,47 +25,47 @@ Every file the build changes, once. `[P1]` to `[P4]` are 781's parts; `[G]` the 
 Activity pause, `[S]` runs in the engine (the session executor leaves), `[L5]` and `[L6]` the folded items, `[H]` the
 open-workflow health, `[V]` the version pins. The rule files (flows, blocks) and the tests that only follow `[S]` are
 listed last, one row each. Rules files this change touches: the factory's flows and blocks under `plugins/factory/sdlc/`
-(each loses its `runs_in` line; no grant is added), `plugins/factory/skills/run/SKILL.md` (the skill is rewritten for `[S]`)
-and no other (`.factory.toml` and `.factory/` are not changed).
+(each loses its `runs_in` line; no grant is added), `plugins/factory/skills/run/SKILL.md` (the skill is rewritten for `[S]`),
+`plugins/factory/hooks/hooks.json` (the guard's gate loses the `driven/` folder) and no other (`.factory.toml` and `.factory/` are not changed).
 
 | # | File | Action | Description |
 |---|---|---|---|
-| 1 | `engine/engine/models.py` | Modify | [P1] `AnswerInput`, `Answered`, `WaitFacts`, `Carried`, `FlowInput.carried`, trigger `moved`; [G] `WaitFacts` for every subject; [S] `Settling`; [L5] the trigger `answer` and the fields `answer_step`, `answer`, `answer_note` leave `FlowInput` |
-| 2 | `engine/engine/workflows/flow.py` | Modify | [P1] [P2] [P3] 781's wait, `answer` Update, moves by continue-as-new, `FactoryWait`; [G] every wait kind sets `FactoryWait`; [C] the hand-off child; [S] the `settled` Update; [L6] a start behind the repo waits in `_until` with `FactoryWait` `build` and no folder; [L5] the answer trigger branch goes |
-| 3 | `engine/engine/activities/flows.py` | Modify | [P1] `flow_answer`, `flow_resume` (also takes a session run over), `flow_wait` (`WaitFacts`); [P3] `flow_remind`; [G] `_freed` tells every subject, not only a task; [L6] `flow_start` records no waiter |
-| 4 | `engine/engine/activities/agent.py` | Modify | [A] a cancel whose `cancellation_details().paused` is true stops the session cleanly and raises the retryable `Paused` error; the retry that follows resumes the step's own session |
-| 5 | `engine/engine/ops.py` | Modify | [P1] `answer_flow` is one Update; `runs_without_workflow`, `keep_waits`; [P2] reconcile checks `FactoryWait`; [P4] `move_upkeep` also moves flow runs, at every reconcile; [A] `pause_run`, `unpause_run`, `pause_preview`; [S] `start_run` for a session's start and `watch_run`; [H] `stuck_runs`; [L6] `set_current` no longer tells a folder |
+| 1 | `engine/engine/models.py` | Modify | [P1] `AnswerInput`, `Answered`, `WaitFacts`, `Carried`, `FlowInput.carried`, trigger `moved`; [G] `WaitFacts` for every subject; [L6] `Carried.first_id` (the id a start held behind the repo first had); [A] `PauseNote`; [S] `Settling`, `SettledInput`; [L5] the trigger `answer` and the fields `answer_step`, `answer`, `answer_note` leave `FlowInput` |
+| 2 | `engine/engine/workflows/flow.py` | Modify | [P1] [P2] [P3] 781's wait, `answer` Update, moves by continue-as-new, `FactoryWait`; [G] every wait kind sets `FactoryWait`; [C] the hand-off child; [A] `STEP_ACTIVITIES`, `PAUSABLE`, `is_lost`, the `step_paused`/`step_unpaused` Signals (a paused step sets `FactoryWait` `paused` and opens 781's reminder); [S] the `settled` Update; [L6] a start behind the repo hands its wait to the `build-wait/<key>` workflow, which waits in `_until` with `FactoryWait` `build` and no folder; [L5] the answer trigger branch goes |
+| 3 | `engine/engine/activities/flows.py` | Modify | [P1] `flow_answer`, `flow_resume` (also takes a session run over), `flow_wait` (`WaitFacts`); [P3] `flow_remind`; [G] `_freed` tells every subject, not only a task; [A] `flow_exec`'s guard and paused exit; `flow_end` clears a pause fact of the step it ends; [L6] `flow_start` records no waiter: a start behind the repo starts `build-wait/<key>` with `USE_EXISTING` |
+| 4 | `engine/engine/activities/agent.py` | Modify | [A] a cancel whose `cancellation_details().paused` is true stops the session cleanly, beats once with the paused mark, records the pause fact `paused`, signals `step_paused` and raises the retryable `Paused` error; the retry that follows reads the mark from its heartbeat details and resumes the step's own session |
+| 5 | `engine/engine/ops.py` | Modify | [P1] `answer_flow` is one Update; `runs_without_workflow`, `keep_waits`; [P2] reconcile checks `FactoryWait` and the pause fact against Temporal; [P4] [L6] `move_upkeep` also moves flow and support runs (every Running workflow whose build is not current), at every reconcile; [A] `pause_run`, `unpause_run`, `pause_preview`; [S] `watch_run`; the flow editor's Runs-in field and its change, `FlowView.engine`, `runs_in_own`, `default_runs_in` and the block palette's `runs_in` filter go; [H] `stuck_runs` by visibility queries; [L6] `build_waiters`; `set_current` no longer tells a folder |
 | 6 | `engine/engine/behind.py` | Delete | [L6] the build-waiter folder (`state/builds/waiting`) and its lock: a run waiting for the build is found by `FactoryWait` |
 | 7 | `engine/engine/attributes.py` | Modify | [P2] `WAIT` (`FactoryWait`) in `KEYS` |
 | 8 | `engine/engine/health.py` | Modify | [H] part `runs`: an open run that cannot move (a failing workflow task, a pinned build with no poller) is `degraded`, naming each run and why |
-| 9 | `engine/engine/api.py` | Modify | [P1] the `reconcile` preview; [P2] the waiting read; [P3] the `waits` read and the `[waits]` settings named on it; [A] actions `flow-pause` and `flow-unpause`; [S] the `flow-run` action takes a session's start and a `watch` read; [H] the health read carries `runs` |
-| 10 | `engine/engine/cli.py` | Modify | [A] `factory engine flow pause|unpause RUN`; [S] `factory engine flow watch RUN`; [P1] the reconcile preview prints; the inbox no longer says "answer it in a session" |
-| 11 | `engine/engine/desk/pages.py` | Modify | [A] the run page's Pause and Unpause (forms of the two actions, a word beside any colour); [G] the waiting read; [S] "Ran in" lists engine only for new runs |
-| 12 | `engine/engine/desk/samples.py` | Modify | [A] [H] the `run` sample shows a paused run (Pause/Unpause, the paused word) and the `engine` sample shows the health with a stuck run, so the looks at `/sample/run` and `/engine` see them |
-| 13 | `engine/engine/desk/server.py` | Modify | [A] the two actions' forms go through the table; [S] the stop check no longer asks the executor |
-| 14 | `engine/engine/desk/inbox_pages.py` | Modify | [S] the three "answer it in a session" branches go: every wait is answered on the Desk |
+| 9 | `engine/engine/api.py` | Modify | [P1] the `reconcile` preview; [P2] the waiting read; [P3] the `waits` read and the `[waits]` settings named on it; [A] actions `flow-pause` and `flow-unpause`; [S] the `flow-watch` read (scope read, answers `still` at the liveness bound); [H] the health read carries `runs` and the stuck list |
+| 10 | `engine/engine/cli.py` | Modify | [A] `factory engine flow pause RUN` and `factory engine flow unpause RUN`; [S] `factory engine flow watch RUN` (asks again on `still`); [P1] the reconcile preview prints; the inbox no longer says "answer it in a session" |
+| 11 | `engine/engine/desk/pages.py` | Modify | [A] the run page's Pause (with its optional note) and Unpause (forms of the two actions, a word beside any colour), the refusal when no step runs, the board's paused mark; [G] the waiting read; [H] the engine page's table of runs that cannot move; [S] "Ran in" lists engine only for new runs |
+| 12 | `engine/engine/desk/samples.py` | Modify | [A] [H] the `run` sample shows a running run (Pause and its note), a pausing and a paused run (Unpause, the paused word) and the refusal; the `inbox` sample a paused run's item; the `engine` sample the health with two stuck runs, so the looks at `/sample/run` and `/engine` see them |
+| 13 | `engine/engine/desk/server.py` | Modify | [A] the two actions' forms go through the table; [S] the stop check no longer asks the executor; a read with `still` (a long poll) answers it at the liveness bound instead of 504 |
+| 14 | `engine/engine/desk/inbox_pages.py` | Modify | [S] the three "answer it in a session" branches go: every wait is answered on the Desk; [G] an item per kind: a decision offers its answer form, `paused` offers who, why, since when and Unpause, a hold says what it waits for and offers no action |
 | 15 | `engine/engine/desk/overview.py` | Modify | [S] the failed-run list no longer filters on the executor |
 | 16 | `engine/engine/discuss.py` | Modify | [S] no executor check |
 | 17 | `engine/engine/support/service.py` | Modify | [S] no executor filter |
 | 18 | `engine/engine/support/adapters.py` | Modify | [S] no executor filter |
-| 19 | `plugins/factory/sfactory/flow.py` | Modify | [G] `wait_of` (every kind, any subject), `WAIT_KINDS`; [P1] `answer_refusal` asked by `flow_answer`; [S] `session_next`, `block`, the session branches of `begin`/`end`/`answer` and `inside_step` use go; `flow.answer` stays the one writer; [A] `paused` is a kind |
-| 20 | `plugins/factory/sfactory/runlog.py` | Modify | [P3] `waits` by step, `late`, `wait_report`; [A] `pause`, `unpause` and the paused fact in the run's `data`; [S] `start` takes no executor (always the engine), `drive`, `driven`, `driven_dir` go |
-| 21 | `plugins/factory/sfactory/brief.py` | Modify | [G] the inbox item names the kind from `wait_of`; [S] the printed answer command is the engine's |
+| 19 | `plugins/factory/sfactory/flow.py` | Modify | [G] `wait_of` (every kind, any subject, `unread` when it cannot be read; takes over the body of `brief._wait_of`), `WaitOf`, `WAIT_KINDS`; [P1] `answer_refusal` asked by `flow_answer`; [S] `session_next`, `block`, the session branches of `begin`/`end`/`answer` and `inside_step` use go; `flow.answer` stays the one writer; [A] `paused` is a kind (`pausing` and `paused` in its sentence) |
+| 20 | `plugins/factory/sfactory/runlog.py` | Modify | [P3] `waits` by step, `late`, `wait_report`; [A] `pause`, `paused`, `unpause` (the pause fact, a projection of Temporal's, keyed by step and activity, written as a check-and-write under `BEGIN IMMEDIATE`); [G] `wait_of(held, data)` is renamed `event_wait` (the name is `flow.wait_of`'s); `why` asks `flow.wait_of`; [S] `start` takes no executor (always the engine), `drive`, `driven`, `driven_dir` go |
+| 21 | `plugins/factory/sfactory/brief.py` | Modify | [G] `_wait_of` goes into `flow.wait_of`; `waits` and `waiting_runs` call `flow.wait_of`; the inbox item names the kind and offers what the kind offers (`command_for`, one table both inboxes read); [S] the printed answer command is the engine's (`answer_command`, which `watch_run` returns too) |
 | 22 | `plugins/factory/sfactory/starts.py` | Modify | [S] `START_COMMANDS`, `allowed`, `refusal` and the executor argument go: one place a run begins |
-| 23 | `plugins/factory/sfactory/sdlc.py` | Modify | [S] `factory sdlc run start|next|status|stop|answer|outputs|watch` call the engine's table; `begin`, `end`, `exec` of a session go; `KNOWN_EXECUTORS` and `runs_in` leave the flow and block schema and `check` |
+| 23 | `plugins/factory/sfactory/sdlc.py` | Modify | [S] `factory sdlc run` keeps `status` and `outputs` (run log reads that work with the engine off); `start`, `next`, `answer`, `stop` and `begin`, `end`, `exec` of a session go (the engine's commands are the one spelling: `factory engine flow run`, `watch`, `answer`, `stop`); `KNOWN_EXECUTORS` and `runs_in` leave the flow and block schema, and `check` refuses a `runs_in` line with its reason |
 | 24 | `plugins/factory/sfactory/config.py` | Modify | [P3] `[waits] remind`, `[waits] remind_after_seconds` in `WRITABLE_FACTS`; [S] `[sdlc] runs_in` goes |
 | 25 | `plugins/factory/sfactory/settingskinds.py` | Modify | [S] the `executors` kind goes (nothing left to set) |
 | 26 | `plugins/factory/sfactory/bindings.py` | Modify | [S] no `runs_in` in a binding's facts |
-| 27 | `plugins/factory/sfactory/cli.py` | Modify | [G] [S] `factory inbox` prints the wait's kind and the engine's answer command; no "a session" wording |
+| 27 | `plugins/factory/sfactory/cli.py` | Modify | [G] [S] `factory inbox` prints the wait's kind and what the kind offers (the engine's answer command, or `factory engine flow unpause RUN`); no "a session" wording |
 | 28 | `plugins/factory/sfactory/doctor.py` | Modify | [S] the doctor's scratch run begins through the one start |
 | 29 | `plugins/factory/sfactory/guard.py` | Modify | [S] the hook that fenced a chat driving a session run goes (`runlog.driven`); a run's agent is fenced by the engine's settings |
 | 30 | `plugins/factory/sfactory/runner.py` | Modify | [S] its docstring and allow-list name the engine's answer command only |
 | 31 | `plugins/factory/sfactory/delivery.py` | Modify | [S] the hint names `factory engine flow run` only |
 | 32 | `plugins/factory/sfactory/outputs.py` | Modify | [S] its docstring: one executor |
 | 33 | `plugins/factory/sdlc/catalog.toml` | Modify | [P3] declares `run.late` and its data (run, target, subject, flow, step, attempt, reminded, waited); [G] `run.waiting` and `run.ended` say "a run" (any subject) and carry `target` and `subject` |
-| 34 | `plugins/factory/skills/run/SKILL.md` | Modify | [S] the skill starts the run in the engine, watches it, asks the principal at each wait and answers through the engine; no conversation or subagent step kind |
+| 34 | `plugins/factory/skills/run/SKILL.md` | Modify | [S] the skill starts the run with `factory engine flow run`, watches it with `factory engine flow watch`, asks the principal at each wait and answers with the command the watch returns; no conversation or subagent step kind |
 | 35 | `docs/factory-toml.md` | Modify | [P3] the `[waits]` section; [S] `[sdlc] runs_in` goes |
-| 36 | `docs/factory-sdlc.md` | Modify | "Where a run executes" becomes "Where a run executes: the engine"; one wait mechanism; pause; `runs_in` goes |
+| 36 | `docs/factory-sdlc.md` | Modify | "Where a run executes" becomes "Where a run executes: the engine"; one wait mechanism; pause; `runs_in` goes; `factory sdlc run start` and its siblings give way to the engine's commands |
 | 37 | `docs/designs/engine.md` | Modify | [P1] section 3 (one workflow per run, open across waits), section 6 (pinned, upgraded by continue-as-new); [S] the session executor leaves |
 | 38 | `docs/designs/safe-deploys.md` | Modify | [P4] section 3: patch markers are the fallback for an open run on an old build only |
 | 39 | `engine/tests/test_flow_wait.py` | Create | [P1] [P2] [P3] [G] [C] [A] the wait, answer, hand-off, reminder, pause and `FactoryWait` behaviours on a time-skipping server with the real flow activities |
@@ -75,12 +75,12 @@ and no other (`.factory.toml` and `.factory/` are not changed).
 | 43 | `engine/tests/test_pins.py` | Create | [V] the SDK and server versions are pinned exactly (lock file, compose images) |
 | 44 | `engine/tests/histories/flow-wait-answer.json` | Create | [P1] a recorded history of a run that waits, is answered and continues as new |
 | 45 | `engine/tests/histories/flow-input-moved.json` | Create | [P1] the `FlowInput` a continue-as-new hands over, as this build writes it |
-| 46 | `engine/tests/test_flow_engine.py` | Modify | [P1] [P4] [L5] [L6] the wait scenario on the new path; the two-build fixture; the answer-restarts-a-workflow and the build-waiter-folder cases go |
+| 46 | `engine/tests/test_flow_engine.py` | Modify | [P1] [P4] [L5] [L6] the wait scenario on the new path; the two-build fixture; the answer-restarts-a-workflow and the build-waiter-folder cases go; `test_a_history_recorded_before_images_replays_and_its_start_carries_none` stops replaying `flow-417.json` on the new definition and asserts its start input decodes into the new `FlowInput` (test 34) |
 | 47 | `engine/tests/test_behind.py` | Delete | [L6] it tests the folder |
 | 48 | `engine/tests/test_upkeep.py` | Modify | [P1] [P2] [H] reconcile starts a workflow for a waiting run, previews it first, reports a `FactoryWait` with no wait |
-| 49 | `engine/tests/test_every_face.py` | Modify | [P3] [A] the `[waits]` settings, the `waits` read and the two pause actions are held to every face |
-| 50 | `tests/test_runlog.py` | Modify | [P3] `waits` by step, `late`, `wait_report`; [A] the paused fact; [S] `start` has no executor |
-| 51 | `tests/test_flow.py` | Modify | [G] `wait_of` for each kind and every subject; a hook-time read needing no Temporal; `flow.answer` with the engine off is gone with the session driver |
+| 49 | `engine/tests/test_every_face.py` | Modify | [P3] the `[waits]` settings and the `waits` read are held to every face |
+| 50 | `tests/test_runlog.py` | Modify | [P3] `waits` by step, `late`, `wait_report`; [A] the pause fact: written once, keyed by step, unreadable told apart from absent; [S] `start` has no executor |
+| 51 | `tests/test_flow.py` | Modify | [G] `wait_of` for each kind and every subject, its precedence, `unread`, the paused mark on every face; a hook-time read needing no Temporal; `flow.answer` with the engine off is gone with the session driver |
 | 52 | `plugins/factory/sdlc/blocks/add-to-file.toml` | Modify | its `runs_in` line goes (one executor) [S] |
 | 53 | `plugins/factory/sdlc/blocks/approve.toml` | Modify | its `runs_in` line goes (one executor) [S] |
 | 54 | `plugins/factory/sdlc/blocks/changed-since.toml` | Modify | its `runs_in` line goes (one executor) [S] |
@@ -184,10 +184,10 @@ and no other (`.factory.toml` and `.factory/` are not changed).
 | 152 | `plugins/factory/sdlc/processes/upgrade.json` | Modify | its `runs_in` line goes (one executor) [S] |
 | 153 | `engine/tests/repo_fixture.py` | Modify | its session-run fixtures and flows with `runs_in` become engine runs [S] |
 | 154 | `engine/tests/test_actions.py` | Modify | its session-run fixtures and flows with `runs_in` become engine runs [S] |
-| 155 | `engine/tests/test_api.py` | Modify | its session-run fixtures and flows with `runs_in` become engine runs [S] |
+| 155 | `engine/tests/test_api.py` | Modify | its session-run fixtures and flows with `runs_in` become engine runs [S]; [A] `flow-pause` and `flow-unpause` are actions of the one table; [S] `flow-watch` is a read that answers `still` at the bound (test 30, 32) |
 | 156 | `engine/tests/test_backlog_engine.py` | Modify | its session-run fixtures and flows with `runs_in` become engine runs [S] |
 | 157 | `engine/tests/test_config_live.py` | Modify | its session-run fixtures and flows with `runs_in` become engine runs [S] |
-| 158 | `engine/tests/test_desk.py` | Modify | its session-run fixtures and flows with `runs_in` become engine runs [S] |
+| 158 | `engine/tests/test_desk.py` | Modify | its session-run fixtures and flows with `runs_in` become engine runs [S]; [A] `pages.ACTIONS` offers Pause and Unpause on the run page (test 30) |
 | 159 | `engine/tests/test_desk_design.py` | Modify | its session-run fixtures and flows with `runs_in` become engine runs [S] |
 | 160 | `engine/tests/test_desk_links.py` | Modify | its session-run fixtures and flows with `runs_in` become engine runs [S] |
 | 161 | `engine/tests/test_discuss.py` | Modify | its session-run fixtures and flows with `runs_in` become engine runs [S] |
@@ -197,7 +197,7 @@ and no other (`.factory.toml` and `.factory/` are not changed).
 | 165 | `engine/tests/test_production.py` | Modify | its session-run fixtures and flows with `runs_in` become engine runs [S] |
 | 166 | `engine/tests/test_production_flows.py` | Modify | its session-run fixtures and flows with `runs_in` become engine runs [S] |
 | 167 | `engine/tests/test_script_step.py` | Modify | its session-run fixtures and flows with `runs_in` become engine runs [S] |
-| 168 | `engine/tests/test_support.py` | Modify | its session-run fixtures and flows with `runs_in` become engine runs [S] |
+| 168 | `engine/tests/test_support.py` | Modify | its session-run fixtures and flows with `runs_in` become engine runs [S]; [L6] a support signal held behind the repo waits with `FactoryWait` `build` and goes on after a deploy; `OpenRuns.test_a_run_begun_before_support_goes_on_under_this_code` stops replaying `flow-417.json` on the new definition (test 34) |
 | 169 | `tests/test_bindings.py` | Modify | its session-run fixtures and flows with `runs_in` become engine runs [S] |
 | 170 | `tests/test_block_facts.py` | Modify | its session-run fixtures and flows with `runs_in` become engine runs [S] |
 | 171 | `tests/test_brief.py` | Modify | its session-run fixtures and flows with `runs_in` become engine runs [S] |
@@ -221,7 +221,7 @@ and no other (`.factory.toml` and `.factory/` are not changed).
 | 189 | `tests/test_reports.py` | Modify | its session-run fixtures and flows with `runs_in` become engine runs [S] |
 | 190 | `tests/test_ruler.py` | Modify | its session-run fixtures and flows with `runs_in` become engine runs [S] |
 | 191 | `tests/test_script_outcomes.py` | Modify | its session-run fixtures and flows with `runs_in` become engine runs [S] |
-| 192 | `tests/test_sdlc.py` | Modify | its session-run fixtures and flows with `runs_in` become engine runs [S] |
+| 192 | `tests/test_sdlc.py` | Modify | its session-run fixtures and flows with `runs_in` become engine runs [S]; a flow and a block with `runs_in` are refused by `check` with the reason, and a `session` executor on a new run is refused |
 | 193 | `tests/test_settings_kinds.py` | Modify | its session-run fixtures and flows with `runs_in` become engine runs [S] |
 | 194 | `tests/test_sfactory.py` | Modify | its session-run fixtures and flows with `runs_in` become engine runs [S] |
 | 195 | `tests/test_starts.py` | Modify | its session-run fixtures and flows with `runs_in` become engine runs [S] |
@@ -230,6 +230,11 @@ and no other (`.factory.toml` and `.factory/` are not changed).
 | 198 | `tests/test_support.py` | Modify | its session-run fixtures and flows with `runs_in` become engine runs [S] |
 | 199 | `tests/test_targets.py` | Modify | its session-run fixtures and flows with `runs_in` become engine runs [S] |
 | 200 | `tests/test_waits.py` | Modify | its session-run fixtures and flows with `runs_in` become engine runs [S] |
+| 201 | `engine/engine/activities/support.py` | Modify | [L6] `support_take` no longer calls `behind.wait` or `behind.went_on`: a signal held behind the repo waits in its own workflow |
+| 202 | `engine/engine/workflows/support.py` | Modify | [L6] its wait for the build after `BEHIND` sets `FactoryWait` `build`; `move_upkeep` wakes it with `build_current`, as it wakes a flow run |
+| 203 | `engine/engine/schedules.py` | Modify | [S] the engine-start check (`starts.allowed`) goes |
+| 204 | `plugins/factory/hooks/hooks.json` | Modify | [S] the guard hook's gate checks `FACTORY_RUN` only: the `driven/` folder it named goes |
+| 205 | `engine/engine/worker.py` | Modify | [A] the step-error interceptor beside `Liveness`: every exception of the two step activities but `Paused` is raised again as a non-retryable error that keeps its type and message |
 
 ## Technical Design
 
@@ -242,26 +247,48 @@ and no other (`.factory.toml` and `.factory/` are not changed).
 |---|---|
 | D1 open wait, B2 (pinned, upgrade on continue-as-new, woken by `build_current`), the coalesced hand-off | as written; the hand-off is the first of the child workflows of section "Child workflows" |
 | D2 answers (Update with validator, `flow_answer` idempotent on the wait, `ops.answer_flow` never starts a workflow) | as written, and `ops.answer_flow` no longer refuses a run "in a developer's session" |
-| D3 one owner per fact, `FactoryWait`, `reconcile` and `keep_waits`, previewed | as written; `keep_waits` also takes over open runs of the old session executor (section "Runs in the engine") |
-| D4 reminders on a durable timer, derived gap, `[waits]`, `wait_report`, `late` | as written. Dropped: the flow `tell-waiting` and the block `notify`. `run.late` stays an event any flow may listen to |
+| D3 one owner per fact, `FactoryWait`, `reconcile` and `keep_waits`, previewed | as written; `keep_waits` also takes over open runs of the old session executor (section "Runs in the engine"), and `reconcile` also repairs the pause mark (section "Activity pause") |
+| D4 reminders on a durable timer, derived gap, `[waits]`, `wait_report`, `late` | as written, and a standing pause is reminded the same way. Dropped: the flow `tell-waiting` and the block `notify`. `run.late` stays an event any flow may listen to |
 | D5 retries | as written |
 | D6 liveness; "Activity pause: not adopted" | the pause row is reversed: section "Activity pause" |
 | D7 schedules, D8 monitoring | unchanged; of L2 only the guard of open workflows is built (section "Open runs that cannot move") |
 | D9 757 and 695 on one `move_to` Update (L4) | not built; task 757 stays open, blocked by this task |
 | D10 migration, budgets, reliability, "a run that cannot read what it needs stops visibly" | as written, plus the open session runs, and the preview's output is kept (section "Migration") |
 | L5 old answer path; L6 build-waiter folder | built here (section "One mechanism left") |
-| 781's tests 1 to 22, 24 to 26 and its code examples | as written; test 23 (`tell-waiting`) is gone |
+| 781's tests 1 to 9, 11 to 13, 15 to 19, 21, 22, 24, 25 and its code examples | as written |
+| 781's test 10 (a wait for the build sets `FactoryWait` from `wait_of`) | amended: the build is a kind of the workflow only, so the case asserts `FactoryWait = build` and the current details set by `_until`'s kind on the `build-wait/<key>` workflow, and that `wait_of` returns None for that start (no run exists yet) |
+| 781's test 14 (every face shows what `wait_of` returns) | amended: held for every kind, `paused` and `unread` included, on runs on a task, an environment and a project |
+| 781's test 20 (Update latency against a bare workflow) | amended: no wall-clock comparison decides it. It asserts from the two recorded histories that the Update path adds no workflow execution and no more activities or workflow tasks than the bare path; the timings are printed as a measure only |
+| 781's test 23 (`tell-waiting`) | gone with the flow |
+| 781's test 26 (a session run waits and is answered with the engine off) | gone with the session executor; tests 32 and 33 take its place |
 
 ### One reader of every wait [G]
 
-Today a wait is read in three places that disagree: `flow.waiting` (a person), `runlog.waiting` (a script step's event)
-and `holds_words` (spend, place). `flow.wait_of(project, run)` is the one function that says whether a run waits, on
-what, since when and what it asks, for any run whatever its subject: it never reads `run.target`. The kinds are
-`WAIT_KINDS`: `person`, `agent-question`, the keys of `runlog.HOLDS`, and `paused` (a person's pause, section "Activity
-pause"). The build is a kind of the workflow only: a start held behind the repo has no run yet, so its record is the
-workflow itself (`FactoryWait` `build`), never a run-log row. The workflow's `FactoryWait`, its current details and
-its `status` Query, the board, `task show`, the inbox, the Desk and the API all show what `wait_of` returns
-(781's conformance test 14, held for every kind and for runs on a task, an environment and a project).
+Today a wait is read in four places that disagree: `flow.waiting` (a person), `brief._wait_of` (a person, from the kept
+brief, with an `unread` state), `runlog.wait_of` (a script step's event) and `holds_words` (spend, place).
+`flow.wait_of(run, resolve=None)` becomes the one function that says whether a run waits, on what, since when and what it
+asks, for any run whatever its subject: it never reads `run.target`. It takes over the body of `brief._wait_of` (the open
+step's kept brief first, then the merged flow through `resolve`, else the run's own checkout) and keeps its contract: a run
+whose wait cannot be read is listed as `unread` with the reason, never hidden. `brief.waits`, `brief.waiting_runs` and
+`runlog.why` call it, and `brief._wait_of` goes; `runlog.wait_of(held, data)` is renamed `runlog.event_wait`, so one name
+means one thing. Where 781's text says `flow.wait_of(project, run)`, read this signature.
+
+The kinds are `WAIT_KINDS`: `person`, `agent-question`, the keys of `runlog.HOLDS`, and `paused` (a person's pause, section
+"Activity pause"); `unread` is the reader's answer when it cannot tell, never a kind a workflow carries. The precedence is
+fixed and tested (test 41): a pause of the open step wins (a person holds the run), then a person's decision or an agent's
+question, then a hold; an agent step whose session works on past its budget (`working`) is no wait. The build is a kind
+of the workflow only: a start held behind the repo has no run yet, so its record is the workflow itself (`FactoryWait`
+`build`), never a run-log row. The workflow's `FactoryWait`, its current details and its `status` Query, the board,
+`task show`, the inbox, the Desk and the API all show what `wait_of` returns (781's test 14 as amended).
+
+What a face offers follows the kind, from one table in `brief` that the CLI's inbox and the Desk's inbox page both read:
+
+| Kind | The inbox item shows | It offers |
+|---|---|---|
+| `person`, `agent-question` | the step, the question, since when | the answer form; the command `brief.answer_command` prints |
+| `paused` | who paused it, why, since when; "pausing" until the step has stopped | Unpause (the Desk form of `flow-unpause`; `factory engine flow unpause RUN`) |
+| a hold (`runlog.HOLDS`) | what it waits for, in `holds_words`' sentence | nothing: the run goes on by itself |
+| `unread` | that the wait could not be read, and why | nothing; the reason names what to mend |
 
 The announcement is generic the same way: `_freed` (`activities/flows.py`) emits `run.waiting` and `run.ended` for every
 run, whatever its subject (today it returns early unless `run.target` is a task), with data `run`, `target`, `subject`,
@@ -279,67 +306,114 @@ waits on; a fixed child id) is applied wherever a flow starts work that has a li
 | Site | Decision | Why |
 |---|---|---|
 | A coalesced flow's run that reaches a person (`flow/<repo>/<process>/one` holds the flow's next pass) | child `<prefix>/<run>`, trigger `resume`, `ABANDON`, id fixed per run | independent work: the flow's id stays free (781 D1; the pattern of `vault_folder_sync_workflow.py:143` in FamilyOffice) |
+| A start that finds the repo ahead of this build (section "One mechanism left", L6) | child `build-wait/<key>`, `ABANDON`, id fixed per piece of work; "already started" is a join | the wait outlives the start that found it, and the fixed id makes two starts one waiter |
 | A flow step that runs a child workflow (`runtime/factory_runtime/process/steps.py`) | unchanged: it already names `parent_close_policy` (`abandon`, `terminate`, `request_cancel`) | the runtime supports it; no engine flow uses it |
 | A run started by an event or schedule of another flow (`emit`, `flow_start`) | stays a workflow of its own, started by an activity with a deduplicating id | the starter has many listeners across projects and does not decide the start; a child would tie a run's history and life to a parent it does not need. Independent by design, and the id keeps it once |
 | A run's cleanup after its end (`deliver_report`, `remove_worktree`) | stays activities | short, idempotent effects |
 | A run that waits for a run place, the spend switch or an event | stays a wait inside its own workflow | state of one run, no separate work |
 
 Rule for the next flow: work that must live on without its starter is a child with `ABANDON`; work the starter waits on is
-a child with `REQUEST_CANCEL`; short effects are activities. A test holds the first row (test 31).
+a child with `REQUEST_CANCEL`; short effects are activities. Tests 31 and 35 hold the first two rows.
 
 ### Activity pause [A]
 
 A person pauses a running step and unpauses it on every face. The mechanism is Temporal's: `PauseActivity` and
 `UnpauseActivity` on the step's pending activity, and in the activity `cancellation_details().paused` (SDK 1.38, server
-1.32.3). The engine adds only what Temporal does not hold for the stdlib side: a run-log fact, `runlog.pause`, so the
-board, `task show`, `wait_of` and the Desk show "paused by X since T" without asking Temporal (rule 9: faces read
-projections).
+1.32.3). **Temporal owns the pause**: whether a step is paused is the pending activity's paused state, wherever the pause
+was made (a face, or Temporal's own UI, which P2 puts runs in). The run log keeps a projection of it, the pause mark, so
+the board, `task show`, `wait_of` and the Desk show it without asking Temporal (rule 9: faces read projections). The mark
+names the step and the activity it is about and is written where Temporal's state is learned:
+
+| Who | When | Writes |
+|---|---|---|
+| `ops.pause_run` | before it calls `PauseActivity` (removed again if the call fails, and the failure is said) | `pausing`, who, why, the step and activity |
+| the step activity | when its beat returns `cancellation_details().paused`, from whatever source | `paused` (who "Temporal's UI" when no mark stood: a pause made there) |
+| the resumed attempt | first, once its guard has passed | removes the mark |
+| `ops.unpause_run` | after `UnpauseActivity`, or at once when Temporal holds no pause | removes the mark |
+| `flow_end` | when the step the mark names ends (a pause that landed as the step finished) | removes the mark |
+| `reconcile` | at every pass, for each run with a mark and each workflow the server lists with a paused activity (`TemporalPauseInfo`) | makes the mark equal Temporal's state: a mark with no paused activity of its step goes; a paused activity with no mark gets one, who and why from the pause info |
+
+Each write is a check-and-write in one `BEGIN IMMEDIATE` transaction, as `take` and `start` are, so the activity and a
+person acting at the same moment never lose each other's write. `wait_of` ignores a mark whose step is not the open
+step, so a stale mark never shows on a later step.
 
 ```
-person ── flow-pause ──► ops.pause_run: describe the run's workflow, find the pending step activity
-                        (run_agent_session or flow_exec), PauseActivity, runlog.pause(run, who, why)
-step activity ── next heartbeat ──► cancellation_details().paused: stop the agent group (as a cancel does),
-                        settle its digest, record `pause.owed = <attempt>`, raise ApplicationError("Paused") (retryable)
+person ── flow-pause ──► ops.pause_run: describe the workflow, find the pending step activity (STEP_ACTIVITIES),
+                        runlog.pause (pausing), PauseActivity
+step activity ── next beat ──► cancellation_details().paused: stop the agent group (as a cancel does), settle its digest,
+                        beat once more with {"paused_at": attempt}, runlog.pause_stopped (paused), signal step_paused,
+                        raise ApplicationError("Paused") (retryable)
+workflow ── step_paused ──► FactoryWait paused, current details, 781's reminder of a person's wait (derived gap, run.late)
 server ── holds the retry while paused (nothing runs, no timer of ours)
-person ── flow-unpause ──► ops.unpause_run: UnpauseActivity, runlog.unpause(run)
-server ── next attempt ──► the activity reads `pause.owed == attempt - 1`, consumes it, resumes the step's own session
+person ── flow-unpause ──► ops.unpause_run: describe; UnpauseActivity when Temporal holds the pause; runlog.unpause
+server ── next attempt ──► the guard reads heartbeat_details' paused_at == attempt - 1, removes the mark, signals
+                        step_unpaused (the reminder is cancelled, FactoryWait unset), resumes the step's own session
 ```
 
-The retry policy of the two step activities changes from one attempt to `PAUSABLE`: no attempt count, `Lost` and every
-error the activities raise except `Paused` non-retryable. The only retry is therefore the one a pause creates, and a
-guard states it: an attempt after the first runs only when `pause.owed` names the previous attempt; any other retry
-(Temporal retries a heartbeat timeout by its policy) raises the non-retryable `Lost` at once, before anything starts,
-and `is_lost` in the workflow counts it as the lost heartbeat it replaces, so the flow's rule for a lost session
-(once for each cause) is unchanged. No count is chosen: the retry exists only while a person's pause stands (state).
-A pause shows within one heartbeat (the activity learns on its beat, 0.8 of the heartbeat timeout); `pause_run` writes the
-fact at once, so a face reads its own write ("pausing" until the activity records it stopped, then "paused").
-A step that is not running (a wait, a place) has nothing to pause: `pause_run` says "run X is not running a step".
-Pausing a run does not stop its worktree's other state and holds its run place (it will go on).
+**A standing pause is a wait.** Only an unpause moves a paused run, and it holds its run place, so it is a wait for a
+person with the same deadline path as any other: the activity's `step_paused` Signal (sent through the client the worker
+gives its activities, as `_freed` uses) sets `FactoryWait` `paused` and the current details, and starts the reminder
+781's `_wait_for_person` runs (its derived gap, `flow_remind`, `run.late`) as a task beside the awaited activity;
+`step_unpaused` or the step's end cancels it. A forgotten pause is therefore reminded and late like a forgotten decision,
+and the workflow's copies agree with `wait_of` for this kind too.
+
+**The retry is bounded by state, whatever the code path.** The two step activities, `STEP_ACTIVITIES` (declared once in
+`workflows/flow.py`, beside `PAUSABLE`; `ops` imports it), get `PAUSABLE`: no attempt count, `Lost` non-retryable. A
+worker interceptor beside `Liveness` (`worker.py`, `StepErrors`) raises every exception of those two activities except
+`Paused` again as a non-retryable `ApplicationError` that keeps its type and message, so a bug, an `OSError` or a
+decoding failure ends the step once with its own cause. The only retry left is a heartbeat timeout's, which the server
+makes by its policy; the guard decides it from Temporal's own record, the previous attempt's last heartbeat details: an
+attempt after the first runs only when they say `paused_at` the previous attempt, and any other raises the non-retryable
+`Lost` before anything starts. `is_lost` counts it as the lost heartbeat it replaces, so the flow's rule for a lost
+session (once for each cause) is unchanged. The guard reads no file and no run log, so it cannot fail on its own; the
+mark writes in the activity are projections, and a failed one is logged and left to `reconcile`, never the step's end.
+
+A pause shows at once as "pausing" (a face reads its own write) and as "paused by X since T" once the step has stopped at
+its next check. A step that is not running (a wait, a place) has nothing to pause: `pause_run` says "run X is not running
+a step" and changes nothing. Pausing a run does not stop its worktree's other state and holds its run place (it will go on).
 
 ### Runs in the engine [S]
 
 Everything moves to the engine. A run a session starts is an engine run; the `session` executor, the conversation and
-subagent step kinds, `runs_in`, `[sdlc] runs_in` and the `executors` setting leave, because nothing is left to choose.
+subagent step kinds, `runs_in`, `[sdlc] runs_in` and the `executors` setting leave, because nothing is left to choose. A
+flow or block that still carries `runs_in` is refused by `factory sdlc check` and the loader with the reason ("`runs_in`
+is gone: every run executes in the engine"), and a start that asks for the `session` executor is refused the same way.
 
-**How a session drives and watches its run.** `/factory:run PROCESS` is now a driver of an engine run:
+**How a session drives and watches its run.** `/factory:run PROCESS` is now a driver of an engine run, through the
+engine's own commands, one spelling per action (the ones the inbox prints):
 
 | Command | What it does | Goes through |
 |---|---|---|
-| `factory sdlc run start PROCESS [--task ID] [--data N=V]` | starts the run in the engine, prints the run id, the plan and `next` | the `flow-run` action (the table), as `factory task run` does |
-| `factory sdlc run watch RUN` | returns when the run needs the person (a decision waits, with the question and the answer command), or ends, or fails; exit 0 for each, the JSON says which | the read `watch` and the Update `settled` |
-| `factory sdlc run answer RUN STEP OUTCOME [--note ..] [--ticked]` | the answer | the `answer` action, i.e. the `answer` Update |
-| `factory sdlc run status|outputs|stop RUN` | as today | the run log reads; `flow-stop` |
+| `factory engine flow run PROCESS` (target and data as today) | starts the run in the engine; prints the run id once the run log has it, and the plan | the `flow-run` action (the table), as `factory task run` does |
+| `factory engine flow watch RUN` | returns when the run waits for the person, ends or fails, and prints which: `state`, the wait's facts (`kind`, `step`, `says`, `asks`, `since`) and `command`, the exact command that answers it (`brief.answer_command`, or the unpause for `paused`) | the read `flow-watch` and the Update `settled` |
+| `factory engine flow answer …` | the answer, as `brief.answer_command` prints it | the `answer` action, i.e. the `answer` Update |
+| `factory engine flow stop RUN` | stops the run | `flow-stop` |
+| `factory sdlc run status RUN`, `factory sdlc run outputs RUN` | as today: run log reads that work with the engine off | the run log |
 
-The skill runs `watch` in the background (the harness tells the conversation when it returns), asks the principal the
-question the wait carries (`AskUserQuestion`, as the `ask` kind does today), sends the answer, and watches again until the
-run ends. The agent steps run in the engine on the project's `[agent]` client (headless, as every unattended run does);
-the principal's own conversation is for decisions and for `factory engine flow discuss`, the existing mechanism for a
-person's own session on a step. `settled` is a long-poll Update on the run's workflow, Temporal's primitive for "tell me
-when it has changed" without a poll loop (a face never polls a Query: 781 cites the APS best practice): it returns when
-the workflow holds a wait for a person (`self.wait`), is ending (a move to new code: the command sends it again), or is done.
-The engine off is a refusal with its reason, like every start ("the engine's worker is not running: `factory engine
-start`"), never a silent fallback; `status` and `outputs` read the run log and work with it off. A wait is answered
-from any shell, any face, with the one command the inbox prints.
+`factory sdlc run start`, `next`, `answer`, `stop`, `begin`, `end` and `exec` go: each wrapped an engine action or drove a
+session step, and an engine run has neither need. The skill runs `watch` in the background (the harness tells the
+conversation when it returns), asks the principal the question the watch returned (`AskUserQuestion`, as the `ask` kind
+does today), runs the `command` it returned with the reply, and watches again until the run ends. The agent steps run in
+the engine on the project's `[agent]` client (headless, as every unattended run does); the principal's own conversation
+is for decisions and for `factory engine flow discuss`, the existing mechanism for a person's own session on a step.
+
+`settled` is a long-poll Update on the run's workflow, Temporal's primitive for "tell me when it has changed" without a
+poll loop (a face never polls a Query: 781 cites the APS best practice): it returns when the workflow holds a wait for a
+person (`self.wait`), is ending (a move to new code: the watch asks again), or is done. It takes one input,
+`SettledInput(run_id)`, and its validator refuses a run that is not this execution's. Each call carries a fixed Update id
+drawn from the run's state as the run log has it at the call (`settled/<execution run id>/<run>/<number of steps>/<whether
+its open step waits>`), so a watch that is repeated or abandoned (a closed session, a Ctrl-C, a timed-out request) attaches
+to the one Update already in flight instead of adding another: an execution holds at most one `settled` and one `answer`
+in flight (a budget of section "Constraints", test 32). `watch_run` reads the run again at each pass, so a run that moved
+to its child (`<prefix>/<run>`) is followed there, and a `Settling.run_id` that is not the watched run reads as `moving`.
+
+`flow-watch` is a read (scope `read`: it changes nothing, so it claims no idempotency key and marks no reading changed).
+Its bound is each face's own: the CLI waits to the end (`engine.do` has no bound); the Desk server and the API hold the
+call to their existing liveness bound (`heartbeat_timeout_seconds`, the bound `on_engine` already keeps) and then answer
+`{"state": "still"}` instead of 504, and their caller asks again; the abandoned Update is the one the next call attaches
+to. No number is added. The engine off is a refusal with its reason, like every start ("the engine's worker is not
+running: `factory engine start`"), never a silent fallback; `status` and `outputs` read the run log and work with it off.
+A wait is answered from any shell, any face, with the one command the inbox prints.
 
 **How far this task goes: all of it.** Migration of what exists: an open run of the old executor is taken over by
 `keep_waits` (waiting or not: it has no workflow), with trigger `resume`, and `flow_resume` records the engine as its
@@ -347,7 +421,8 @@ executor under the run log's lock (`taking_over`); a closed run keeps `session` 
 "Ran in a session" for old runs only). The preview lists them first with the waiting runs (section "Migration"). Why one
 task and not two: a split would leave the system with two wait mechanisms between the two tasks, which the acceptance of
 789 refuses; the cost is size (about 150 mechanical file edits beside the engine's own change). If the principal prefers
-to split, `[S]` is a clean second task (blocked by `[P1]`..`[P4]`): see Open Questions.
+to split, `[S]` is a clean second task, blocked by `[P1]` to `[P4]` (its watch is the `settled` Update, which reads 781's
+open wait): see Open Questions.
 
 ### One mechanism left [L5] [L6]
 
@@ -355,26 +430,52 @@ to split, `[S]` is a clean second task (blocked by `[P1]`..`[P4]`): see Open Que
   `inp.trigger == "answer"` branch; `ops.answer_flow` has only the Update path; the check-then-start is gone. These leave in
   the same change that stops anything writing them, so no execution of this build can read them. An older build's open run
   keeps its own code (pinned). `runtime/factory_runtime/temporal/patches.py` says whether any run of an older build is open;
-  the replay check that runs before every deploy proves old histories still replay on the old build, which is not changed.
-  Recorded histories that carry `trigger: "answer"` stay valid because their build keeps its code.
-- **L6.** `engine/engine/behind.py` is deleted. A start that finds the repo ahead of this build (`flow_start` returns
-  `behind`) waits in `_until(lambda: self.build_current)` with `FactoryWait` `build`, a memo key `waits_for_build` (the start's
-  `flow_key`: project, process, target, subject) and no record of its own. The deploy's `move_upkeep` (level-triggered, at every
-  reconcile) signals every Running flow workflow whose build is not current, this one included, so `set_current` tells nobody.
-  "One waiter per piece of work" is kept at the start: `ops.start_flow` looks for a Running workflow with `FactoryWait =
-  'build'` whose memo key equals the start's, and joins it (answers its id) instead of starting a second. The engine status
-  read lists the starts waiting for the build from the same visibility query (`ops.build_waiters`).
+  the replay check that runs before every deploy (`replay_check`) proves old histories still replay on the build that wrote
+  them, which is not changed. A test of this build therefore does not replay `flow-417.json` on the new definition: it
+  asserts that history's start input still decodes into the new `FlowInput` (the removed fields are ignored), and the new
+  definition's replay is proven on `flow-wait-answer.json` (test 34). The two tests that replay `flow-417.json` today
+  change accordingly (Files table rows 46 and 168).
+- **L6.** `engine/engine/behind.py` is deleted, and with it both its users: the flow start and the support signal.
+  - *A flow start.* A start that finds the repo ahead of this build (`flow_start` returns `behind`) starts the child
+    `build-wait/<key>` (`<key>`: a hash of the start's `flow_key`: project, process, target, subject) with
+    `ParentClosePolicy.ABANDON`, takes "already started" as a join, and ends `joined build-wait/<key>`. Temporal
+    deduplicates the id atomically, and every start passes `FlowWorkflow` whatever began it (an action, an event, a
+    schedule), so two starts close together make one waiter, with no visibility read and no lock. The waiter waits in
+    `_until(lambda: self.build_current, "build", ...)` with `FactoryWait` `build` and no record of its own; woken on the
+    current build, it starts the start as its own abandoned child under the id the start first had, and ends, so its id
+    is free for the next piece of work.
+  - *A support signal.* `support_take` no longer calls `behind.wait` or `behind.went_on`; `SupportWorkflow`'s wait for the
+    build after `BEHIND` sets `FactoryWait` `build` the same way.
+  - *The wake-up.* The deploy's `move_upkeep` (level-triggered, at every reconcile) signals `build_current` to every
+    Running workflow of the engine, of any type, whose build is not current (a visibility query on
+    `TemporalWorkerDeploymentVersion`), so `set_current` tells nobody and a support run is never left on an old build.
+  - The engine status read lists the starts waiting for the build (`ops.build_waiters`: the Running `build-wait/`
+    workflows); a read that fails is said.
 
 ### Open runs that cannot move [H]
 
-A run open in Temporal that cannot move is never silent. `ops.stuck_runs(client, settings)` reads each Running
-`FlowWorkflow` once (concurrency from `settings.at_once.temporal`, never a number of ours) and reports a run when (1) its
-pending workflow task has been tried again (`pending_workflow_task.attempt > 1`: a non-determinism error or a failing task;
-the last failed event's cause is read from its history and named) or (2) the build it is pinned to has no poller (`ops.pollers`
-already knows who polls). Both are facts Temporal holds. `health.Vitals.parts` gains `runs` (`healthy`, `degraded`, `unknown`
-when the read failed, never healthy by absence), whose `why` names each run and the reason. The Desk's header, `GET
-/api/v1/health` and `factory engine status` render `parts` as data, so the new part reaches every face; the deploy's soak
-already holds a rollout while a part is down. 
+A run open in Temporal that cannot move is never silent. `ops.stuck_runs(client, settings)` asks Temporal's visibility,
+not each run, so the cost of the read does not grow with the number of open runs:
+
+1. a workflow whose task keeps failing (a non-determinism error or a failing task): `ExecutionStatus = 'Running' AND
+   TemporalReportedProblems IS NOT NULL`, the server's own attribute for it;
+2. a workflow pinned to a build no worker polls: for each version of the worker deployment (`describe_worker_deployment`)
+   that `ops.pollers` does not list, the Running workflows with that `TemporalWorkerDeploymentVersion`.
+
+Every workflow type is covered (flow and support runs alike). Only the workflows these queries return are described, with
+concurrency from `settings.at_once.temporal` (never a number of ours): for (1) the last `WorkflowTaskFailed` event's cause
+and message is read from the history and named ("its workflow task fails: non-determinism in step X"); for (2) the hint
+is what moves it: the run goes on as new on the current build at the next `factory engine reconcile`, or the old build's
+worker must be started for it to finish there. Each workflow is mapped to its run (`runlog.of_workflow`) and named by run
+id and flow, linked to its run page; a workflow with no run recorded is named by its workflow id, and the sentence says so.
+
+`health.Vitals.parts` gains `runs` (`healthy`, `degraded`, `unknown` when the read failed or an earlier part could not
+be read, never healthy by absence; every branch of `vitals` carries it), and `Vitals` gains `runs_why`: a count and the
+first run ("2 runs cannot move: feature-delivery-… (feature-delivery): its workflow task fails: …; see the engine page"),
+with the full list as data (`Live.stuck`) for the engine page's table. **The `runs` part does not decide the engine's
+overall `key`**, which the deploy's soak reads: one stuck run, or one run pinned to a retired build, must never hold the
+rollout of the build that would fix it. It is shown and named on every face: the Desk's header and engine page, `GET
+/api/v1/health` and `factory engine status` render `parts` and `runs_why` as data.
 
 ### Version pins [V]
 
@@ -397,15 +498,15 @@ that fails makes `reconcile` say so and start nothing.
 | Decision | Choice | Rationale |
 |---|---|---|
 | Plan | 781's design, amended; its code examples are the specification | one owner of the mechanism; this file states the delta |
-| The reader of every wait | new `flow.wait_of` on `flow.waiting` and `runlog.waiting`; never reads the subject | 780 landed the person-only reader; one function for every kind and subject |
+| The reader of every wait | `flow.wait_of` takes over `brief._wait_of` (kept brief, `unread`) and reads `flow.waiting` and `runlog.event_wait`; `brief.waits` and `runlog.why` call it; never reads the subject | four readers disagreed; one function for every kind and subject, keeping "never hidden" |
 | Notification | none shipped; `run.late` is declared and emitted for every run | principal's answer 3; Temporal's escalation pattern needs the timeout path; any department may listen |
 | Announcement for every subject | `_freed` emits `run.waiting`/`run.ended` for any target | no task-only path |
-| Child workflows | the hand-off child (ABANDON, fixed id per run); other sites audited and kept as they are | Temporal's practice, applied where work has a life of its own |
-| Pause | Temporal's `PauseActivity` plus `cancellation_details().paused`; one run-log fact for the faces; retry only while a pause stands (guard `Lost`) | principal's answer 2; no mechanism of ours for the hold |
-| Where session runs go | the engine, always; `watch` is a long-poll Update | principal's answer 6; no polling; one mechanism |
+| Child workflows | the hand-off child and the build-wait child (ABANDON, fixed ids); other sites audited and kept as they are | Temporal's practice, applied where work has a life of its own |
+| Pause | Temporal's `PauseActivity` plus `cancellation_details().paused`; Temporal owns it, the run-log mark is its projection repaired by `reconcile`; the attempt mark rides in heartbeat details; a standing pause is a reminded wait; every other error is non-retryable by an interceptor | principal's answer 2; one owner; no mechanism of ours for the hold |
+| Where session runs go | the engine, always; one CLI spelling per action, the engine's; `watch` is a deduplicated long-poll Update behind a read | principal's answer 6; no polling; one mechanism |
 | Open session runs at ship | taken over by `keep_waits` as `resume` runs | no run is stranded; previewed |
-| L5, L6 | built; the folder and the answer fields go | principal's answer 7 |
-| Health of open runs | `runs` part from Temporal's own facts (task attempts, pollers) | rule 10: no threshold of ours |
+| L5, L6 | built; the folder and the answer fields go; a build wait is deduplicated by a fixed workflow id, for flow and support runs | principal's answer 7; atomic, no check-then-start |
+| Health of open runs | `runs` part from Temporal's visibility (reported problems, deployment versions without pollers), shown everywhere, not part of the status the soak reads | rule 10: no threshold of ours; a stuck run never blocks its own fix |
 | Pins | exact lock and compose tags, a test | answer 1 |
 
 ## Code Examples
@@ -413,11 +514,11 @@ that fails makes `reconcile` say so and start nothing.
 781's code examples (models `Carried`, `AnswerInput`, `Answered`, `WaitFacts`, `FlowInput.carried`; `FlowWorkflow`
 `answer`, `_refusal`, `_wait_for_person`, `_go_on_as_new`; `_drive`'s wait; `flow_resume`; `answer_flow`; `waits_without_workflow`,
 `keep_waits`, `move_upkeep`; `attributes.WAIT`) are used as written, except: `waits_without_workflow` is named `runs_without_workflow`
-and also lists open runs whose executor is the old `session`; `answer_flow` loses its `run.executor != "engine"` refusal; and no
-`tell-waiting`/`notify`. What follows is everything new or changed.
+and also lists open runs whose executor is the old `session`; `answer_flow` loses its `run.executor != "engine"` refusal;
+`move_upkeep` signals Running workflows of every type; and no `tell-waiting`/`notify`. What follows is everything new or changed.
 
 ```python
-# engine/engine/models.py  (replaces `Trigger` and the answer fields of FlowInput; `Settling` is new, beside `Answered`)
+# engine/engine/models.py  (replaces `Trigger` and the answer fields of FlowInput; `Settling`, `SettledInput`, `PauseNote` are new, beside `Answered`)
 Trigger = Literal["manual", "schedule", "event", "resume", "moved"]
 
 
@@ -437,18 +538,29 @@ class FlowInput(BaseModel):
     carried: Carried = Field(default_factory=Carried)  # what a continue-as-new hands the next execution (781 D1)
 
 
+class SettledInput(BaseModel):
+    """What a watch asks `settled` about: the run it watches (the validator refuses another execution's run)."""
+    run_id: str
+
+
 class Settling(BaseModel):
     """What the `settled` Update returns: why a watch ends. The facts of the wait are read from the run log, never from here."""
     state: Literal["waits", "moving", "ended"]  # moving: the run goes on in a new execution: ask again
     run_id: str
+
+
+class PauseNote(BaseModel):
+    """What a step activity tells its workflow of a pause: the step, and the words a face shows."""
+    step: str
+    says: str = ""
 ```
 
 ```python
-# plugins/factory/sfactory/flow.py  (new, beside `waiting`; `runlog` and `dataclass` are imported in this module)
+# plugins/factory/sfactory/flow.py  (new, beside `waiting`; the body of brief._wait_of moves here; `runlog`, `dataclass` imported)
 @dataclass(frozen=True)
 class WaitOf:
     """Whether and on what one run waits: the one answer every face and the workflow's copies are made from."""
-    kind: str  # one of WAIT_KINDS
+    kind: str  # one of WAIT_KINDS, or "unread" when it could not be told (with the reason in `says`)
     step: str  # the open step; "" for a hold with no step
     says: str  # one line: what it asks, or what it waits for
     since: str  # ISO time
@@ -459,85 +571,108 @@ class WaitOf:
 WAIT_KINDS = ("person", "agent-question", *runlog.HOLDS, "paused")
 
 
-def wait_of(project: sdlc.Project, run: runlog.Run) -> WaitOf | None:
-    """The one answer to "does this run wait, on what": for any run, whatever its subject. A pause wins (a person
-    holds the run); then a person's decision or an agent's question; then a hold. An agent step whose session works on
-    past its budget (`working`) is no wait."""
+def wait_of(run: runlog.Run, resolve: Callable[[runlog.Run], Any] | None = None) -> WaitOf | None:
+    """The one answer to "does this run wait, on what": for any run, whatever its subject. A pause of the open step wins
+    (a person holds the run); then a person's decision or an agent's question (the kept brief first, then the merged
+    flow: brief._wait_of's reading, moved here); then a hold. A wait that cannot be read is "unread", never hidden. An
+    agent step whose session works on past its budget (`working`) is no wait."""
     if run.ended:
         return None
     step = run.open_step.step if run.open_step else ""
-    if (pause := runlog.paused(run)) is not None:
+    if (pause := runlog.paused(run)) is not None and pause.step in ("", step):
+        if pause.unread:
+            return WaitOf("paused", step, f"pause unreadable: {pause.unread}", pause.at)
+        if pause.state == "pausing":
+            return WaitOf("paused", step, f"pausing: the step stops at its next check (asked by {pause.who})", pause.at)
         return WaitOf("paused", step, f"paused by {pause.who}" + (f": {pause.why}" if pause.why else ""), pause.at)
-    if (item := waiting(project, run)) is not None and not item.get("working"):
+    if (item := _decision(run, resolve)) is not None and not item.get("working"):  # brief._wait_of's body
+        if item.get("unread"):
+            return WaitOf("unread", str(item.get("step", step)), str(item["unread"]), str(item.get("since", "")))
         question = str(item.get("question", ""))
         return WaitOf("agent-question" if question else "person", str(item["step"]),
                       question or str(item["step_name"]), str(item["since"]), question)
-    if run.held == runlog.EVENT and (event := runlog.waiting(run)) is not None:
-        return WaitOf(runlog.EVENT, step, event.words, event.since)
+    if run.held == runlog.EVENT and (event := runlog.event_wait(run.held, run.data)) is not None:
+        return WaitOf(runlog.EVENT, step, event.says, event.since)
     if run.held:
         return WaitOf(run.held, step, runlog.holds_words(run.held, run.data), run.started)
     return None
 ```
 
 ```python
-# plugins/factory/sfactory/runlog.py  (new, beside `hold`; `PAUSE` beside `SLOT`; `_set`, `_need`, `now` and `json` exist)
-PAUSE = "pause"  # run data: a person's pause of the running step ({"who", "why", "at"}); absent when none stands
-PAUSE_OWED = "pause.owed"  # run data: the attempt a step activity stopped for a pause; the next attempt consumes it
+# plugins/factory/sfactory/runlog.py  (new, beside `hold`; `PAUSE` beside `SLOT`; `_need`, `now` and `json` exist.
+# `_change(run_id, fn)` is new: it reads the run's data and writes `fn(data)` in one BEGIN IMMEDIATE transaction, as
+# `take` does; `fn` returning None writes nothing)
+PAUSE = "pause"  # run data: the projection of Temporal's pause of the running step; absent when none stands
 
 
 @dataclass(frozen=True)
 class Pause:
+    step: str
+    activity: str
+    state: str  # "pausing" (asked, the step still runs) | "paused" (the step has stopped)
     who: str
     why: str
     at: str
+    unread: str = ""  # why the mark could not be read; "" when it could
 
 
 def paused(run: Run) -> Pause | None:
-    """A person's pause that stands on this run, from its data; None when there is none (or it cannot be read)."""
-    try:
-        raw = json.loads(run.data.get(PAUSE, ""))
-        return Pause(str(raw["who"]), str(raw.get("why", "")), str(raw["at"]))
-    except (ValueError, KeyError, TypeError):
+    """The pause mark on this run: None when there is none; a Pause with `unread` set when one stands but cannot be read."""
+    if PAUSE not in run.data:
         return None
+    try:
+        raw = json.loads(run.data[PAUSE])
+        return Pause(str(raw["step"]), str(raw["activity"]), str(raw["state"]), str(raw["who"]),
+                     str(raw.get("why", "")), str(raw["at"]))
+    except (ValueError, KeyError, TypeError) as e:
+        return Pause("", "", "", "", "", "", unread=f"the run's pause mark cannot be read ({e})")
 
 
-def pause(run_id: str, who: str, why: str = "") -> None:
-    """Record a person's pause of the run's running step; asking again changes nothing."""
-    run = _need(run_id)
-    if run.ended:
-        raise RunLogError(f"run `{run_id}` has ended ({run.result})")
-    if paused(run) is None:
-        _set(run_id, data=json.dumps({**run.data, PAUSE: json.dumps({"who": who, "why": why, "at": now()})}))
+def _mark(step: str, activity: str, state: str, who: str, why: str) -> str:
+    return json.dumps({"step": step, "activity": activity, "state": state, "who": who, "why": why, "at": now()})
 
 
-def unpause(run_id: str) -> None:
-    """The pause is lifted; a run that is not paused is left as it is."""
-    run = _need(run_id)
-    if PAUSE in run.data:
-        _set(run_id, data=json.dumps({k: v for k, v in run.data.items() if k != PAUSE}))
+def pause(run_id: str, step: str, activity: str, who: str, why: str = "") -> bool:
+    """A person asks to pause the running step: mark it `pausing`, once; False when a mark already stands for it."""
+    def change(data: dict[str, str]) -> dict[str, str] | None:
+        return None if PAUSE in data else {**data, PAUSE: _mark(step, activity, "pausing", who, why)}
+    return _change(run_id, change, refuse_ended=True)
 
 
-def owe_pause(run_id: str, attempt: int) -> None:
-    """The step activity stopped its work for the pause at `attempt`: its next attempt may run (`pause_owed`)."""
-    run = _need(run_id)
-    _set(run_id, data=json.dumps({**run.data, PAUSE_OWED: str(attempt)}))
+def pause_stopped(run_id: str, step: str, activity: str) -> None:
+    """The step activity stopped for a pause: mark it `paused` (a pause made in Temporal's UI gets its first mark here)."""
+    def change(data: dict[str, str]) -> dict[str, str]:
+        old = json.loads(data[PAUSE]) if PAUSE in data else {"who": "Temporal's UI", "why": ""}
+        return {**data, PAUSE: _mark(step, activity, "paused", str(old.get("who", "")), str(old.get("why", "")))}
+    _change(run_id, change)
 
 
-def pause_owed(run_id: str, attempt: int) -> bool:
-    """Whether the previous attempt stopped for a pause (so this one resumes it); consumed by the asking."""
-    run = _need(run_id)
-    if run.data.get(PAUSE_OWED) != str(attempt - 1):
-        return False
-    _set(run_id, data=json.dumps({k: v for k, v in run.data.items() if k != PAUSE_OWED}))
-    return True
+def unpause(run_id: str, step: str = "") -> None:
+    """The pause is lifted (of `step`, or whatever stands); a run with no mark is left as it is."""
+    def change(data: dict[str, str]) -> dict[str, str] | None:
+        if PAUSE not in data:
+            return None
+        if step:
+            try:
+                if json.loads(data[PAUSE]).get("step") not in ("", step):
+                    return None  # a mark of another step: not this caller's
+            except (ValueError, TypeError, AttributeError):
+                pass  # an unreadable mark is cleared by whoever lifts the pause
+        return {k: v for k, v in data.items() if k != PAUSE}
+    _change(run_id, change)
 ```
 
 ```python
 # engine/engine/activities/agent.py  (run_agent_session: the guard is its first statement after `inp` is read; the cancel branch
-# inside the read loop and the paused exit after its `finally`. `activity`, `ApplicationError`, `runlog` are imported)
-    if activity.info().attempt > 1:  # the only retry is the one a person's pause makes (PAUSABLE): any other is a lost try
-        if not await asyncio.to_thread(runlog.pause_owed, inp.run_id, activity.info().attempt):
+# inside the read loop and the paused exit after its `finally`. `activity`, `ApplicationError`, `runlog` are imported;
+# `_projected` runs a run-log write and logs a failure, never raising: the mark is a projection `reconcile` repairs)
+    info = activity.info()
+    if info.attempt > 1:  # the only retry is the one a person's pause makes (PAUSABLE): any other is a lost try
+        mark = info.heartbeat_details[0] if info.heartbeat_details else None
+        if not (isinstance(mark, dict) and mark.get("paused_at") == info.attempt - 1):
             raise ApplicationError("the session was lost: its heartbeat stopped", type="Lost", non_retryable=True)
+        await _projected(runlog.unpause, inp.run_id, inp.step)
+        await self._signal(inp, "step_unpaused", PauseNote(step=inp.step))
         inp = inp.model_copy(update={"resume": True})  # it goes on in its own session, told so
 
             except asyncio.CancelledError:
@@ -550,13 +685,16 @@ def pause_owed(run_id: str, attempt: int) -> bool:
             finally:
                 ...  # settle, withdraw, keep and kill the group, exactly as today
             if stop == "paused":
-                await asyncio.to_thread(runlog.owe_pause, inp.run_id, activity.info().attempt)
+                activity.heartbeat({**beat, "paused_at": info.attempt})  # Temporal carries it to the next attempt
+                await _projected(runlog.pause_stopped, inp.run_id, inp.step, info.activity_id)
+                await self._signal(inp, "step_paused", PauseNote(step=inp.step, says=f"output {out_path}"))
                 raise ApplicationError(f"paused by a person; output {out_path}", type="Paused", non_retryable=False)
 ```
 
 ```python
 # engine/engine/workflows/flow.py  (module level, replacing the two uses of STEP_RETRY by the two step activities; the
 # rest of STEP_RETRY's uses stay: one try)
+STEP_ACTIVITIES = ("run_agent_session", "flow_exec")  # a step's running work: the one list (ops and worker.py import it)
 PAUSABLE = RetryPolicy(non_retryable_error_types=["Lost"])  # no count: the only retry is a person's pause (activities/agent.py)
 
 AGENT_OPTIONS: dict[str, Any] = {
@@ -574,15 +712,61 @@ def is_lost(e: ActivityError) -> bool:
 ```
 
 ```python
-# engine/engine/workflows/flow.py  (FlowWorkflow: the `settled` Update beside `answer`; the existing `done`, `ending`, `wait`
-# of 781 are its state; `Settling` is imported from engine.models)
+# engine/engine/worker.py  (beside Liveness in `interceptors=`; STEP_ACTIVITIES from engine.workflows.flow)
+class StepErrors(Interceptor):
+    """Every exception of a step activity but `Paused` ends the step once, with its own type and message: the only retry
+    of a step is the one a pause makes (PAUSABLE), so a bug is never retried into a false `Lost`."""
+    def intercept_activity(self, next: ActivityInboundInterceptor) -> ActivityInboundInterceptor:
+        return _StepErrorsInbound(next)
+
+
+class _StepErrorsInbound(ActivityInboundInterceptor):
+    async def execute_activity(self, input: ExecuteActivityInput) -> Any:
+        try:
+            return await super().execute_activity(input)
+        except ApplicationError as e:
+            if e.type == "Paused" or e.non_retryable or activity.info().activity_type not in STEP_ACTIVITIES:
+                raise
+            raise ApplicationError(e.message, *e.details, type=e.type, non_retryable=True) from e
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:  # noqa: BLE001 — any other failure ends the step with its cause
+            if activity.info().activity_type not in STEP_ACTIVITIES:
+                raise
+            raise ApplicationError(str(e), type=type(e).__name__, non_retryable=True) from e
+```
+
+```python
+# engine/engine/workflows/flow.py  (FlowWorkflow: the `settled` Update and the two pause Signals beside `answer`; the existing
+# `done`, `ending`, `wait` of 781 are its state; `Settling`, `SettledInput`, `PauseNote` are imported from engine.models;
+# `_remind_person(step)` is the reminder 781's `_wait_for_person` runs, factored so both use it)
     @workflow.update(name="settled")
-    async def settled(self) -> Settling:
+    async def settled(self, asked: SettledInput) -> Settling:
         """Returns when the run needs a person (a wait is open), goes on in a new execution, or has ended: what a session's
         `watch` waits for. No time decides it: the workflow's own state does."""
         await workflow.wait_condition(lambda: self.wait is not None or bool(self.ending) or self.done)
         state = "waits" if self.wait is not None and not self.ending else "moving" if self.leaving else "ended"
         return Settling(state=state, run_id=self.run_id)
+
+    @settled.validator
+    def _settled_for(self, asked: SettledInput) -> None:
+        if asked.run_id != self.run_id:
+            raise ValueError(f"this execution runs {self.run_id}, not {asked.run_id}")
+
+    @workflow.signal(name="step_paused")
+    async def step_paused(self, note: PauseNote) -> None:
+        """The step activity stopped for a pause: the run waits for a person's unpause, shown and reminded as any wait."""
+        self._show_kind("paused", note.says or f"step {note.step} is paused")
+        if self.pause_reminder is None:
+            self.pause_reminder = asyncio.create_task(self._remind_person(note.step))
+
+    @workflow.signal(name="step_unpaused")
+    async def step_unpaused(self, note: PauseNote) -> None:
+        """The step goes on: the wait is over (also called when the step's activity ends, paused or not)."""
+        self._show_kind("", "")
+        if self.pause_reminder is not None:
+            self.pause_reminder.cancel()
+            self.pause_reminder = None
 ```
 
 ```python
@@ -605,22 +789,37 @@ def is_lost(e: ActivityError) -> bool:
 ```
 
 ```python
+# engine/engine/workflows/flow.py  (_drive, where `flow_start` answers `behind`: the start hands its wait to the one waiter
+# of its piece of work; `build_wait_id(key)` is `build-wait/` + a hash of the flow key)
+        if started.behind:
+            waiter = build_wait_id(started.flow_key)
+            if workflow.info().workflow_id != waiter:
+                try:
+                    await workflow.start_child_workflow(FlowWorkflow.run, inp, id=waiter,
+                                                        parent_close_policy=ParentClosePolicy.ABANDON)
+                except WorkflowAlreadyStartedError:
+                    pass  # a waiter for this piece of work stands: this start joins it
+                return f"joined {waiter}"
+            await self._until(lambda: self.build_current, "build", f"build {started.wants} of the repo")
+            ...  # woken on the current build: continue as new, then start the run as an abandoned child under the id the
+                 # start first had (`inp.carried.first_id`) and end, so `waiter` is free for the next piece of work
+```
+
+```python
 # engine/engine/ops.py  (the pause; imports: `from temporalio.api.workflowservice.v1 import PauseActivityRequest,
-# UnpauseActivityRequest`; `WorkflowExecution`, `NAMESPACE`, `OpError`, `log_action` are in this module)
-STEP_ACTIVITIES = ("run_agent_session", "flow_exec")  # the activities that are a step's running work
-
-
+# UnpauseActivityRequest`; `WorkflowExecution`, `NAMESPACE`, `OpError`, `log_action` are in this module;
+# STEP_ACTIVITIES from engine.workflows.flow)
 def pause_preview(settings: EngineSettings, run_id: str) -> dict[str, Any]:
     """What a pause would do, from the run log alone: the step, and that its session keeps its work."""
     run = factory_runlog.get(run_id)
-    if run is None or run.ended or run.executor != "engine" or run.open_step is None:
+    if run is None or run.ended or run.open_step is None:
         raise OpError(f"run {run_id} is not running a step: there is nothing to pause")
     return {"pauses": f"step {run.open_step.step} of run {run_id}",
-            "effect": "its session stops within one heartbeat, its work is kept, and unpause continues it in the same session"}
+            "effect": "its session stops at its next check, its work is kept, and unpause continues it in the same session"}
 
 
-async def _step_activity(client: Client, run: Any) -> tuple[str, str]:
-    """(workflow id, activity id) of the run's running step activity; raises OpError when none runs."""
+async def _step_activity(client: Client, run: Any) -> tuple[str, Any | None]:
+    """(workflow id, the run's pending step activity or None) as Temporal describes it."""
     workflow_id = run.workflow or ""
     if not workflow_id:
         raise OpError(f"run {run.id} has no workflow: it cannot be paused")
@@ -630,42 +829,56 @@ async def _step_activity(client: Client, run: Any) -> tuple[str, str]:
         if e.status == RPCStatusCode.NOT_FOUND:
             raise OpError(f"run {run.id}'s workflow is not open") from e
         raise
-    for pending in described.raw_description.pending_activities:
-        if pending.activity_type.name in STEP_ACTIVITIES:
-            return workflow_id, pending.activity_id
-    raise OpError(f"run {run.id} is not running a step: it waits, or runs between steps")
+    pending = [p for p in described.raw_description.pending_activities if p.activity_type.name in STEP_ACTIVITIES]
+    return workflow_id, (pending[0] if pending else None)
 
 
 async def pause_run(client: Client, settings: EngineSettings, run_id: str, who: Who = "cli", note: str = "") -> dict[str, Any]:
-    """Pause the run's running step with Temporal's Activity pause. The run log records it at once (a face reads its own
-    write); the activity stops its session on its next heartbeat and a retry is held until `unpause_run`."""
+    """Pause the run's running step with Temporal's Activity pause. The mark is written first (`pausing`: a face reads its
+    own write) and removed if Temporal refuses; the activity stops at its next check and its retry is held until unpaused."""
     said = pause_preview(settings, run_id)
     run = factory_runlog.get(run_id)
-    assert run is not None
-    workflow_id, activity_id = await _step_activity(client, run)
-    await client.workflow_service.pause_activity(PauseActivityRequest(
-        namespace=NAMESPACE, execution=WorkflowExecution(workflow_id=workflow_id), id=activity_id,
-        identity=str(who), reason=note or "paused by a person"))
-    await asyncio.to_thread(factory_runlog.pause, run_id, str(who), note)
+    assert run is not None and run.open_step is not None
+    workflow_id, pending = await _step_activity(client, run)
+    if pending is None:
+        raise OpError(f"run {run_id} is not running a step: it waits, or runs between steps")
+    if not await asyncio.to_thread(factory_runlog.pause, run_id, run.open_step.step, pending.activity_id, str(who), note):
+        return {**said, "already": "a pause of this step stands"}
+    try:
+        await client.workflow_service.pause_activity(PauseActivityRequest(
+            namespace=NAMESPACE, execution=WorkflowExecution(workflow_id=workflow_id), id=pending.activity_id,
+            identity=str(who), reason=note or "paused by a person"))
+    except Exception:
+        await asyncio.to_thread(factory_runlog.unpause, run_id, run.open_step.step)
+        raise
     log_action(settings, who, "flow-pause", f"{run.project}/{run.process}/{run_id}", None, note or "paused")
     return said
 
 
 async def unpause_run(client: Client, settings: EngineSettings, run_id: str, who: Who = "cli") -> dict[str, Any]:
-    """Lift the pause: the held retry runs and the step goes on in its own session."""
+    """Lift the pause, as Temporal holds it: the held retry runs and the step goes on in its own session. A mark with no
+    pause in Temporal behind it is cleared and said."""
     run = factory_runlog.get(run_id)
-    if run is None or run.ended or factory_runlog.paused(run) is None:
+    if run is None or run.ended:
         raise OpError(f"run {run_id} is not paused")
-    workflow_id, activity_id = await _step_activity(client, run)
-    await client.workflow_service.unpause_activity(UnpauseActivityRequest(
-        namespace=NAMESPACE, execution=WorkflowExecution(workflow_id=workflow_id), id=activity_id, identity=str(who)))
+    workflow_id, pending = await _step_activity(client, run)
+    held = pending is not None and pending.paused
+    if not held and factory_runlog.paused(run) is None:
+        raise OpError(f"run {run_id} is not paused")
+    if held:
+        await client.workflow_service.unpause_activity(UnpauseActivityRequest(
+            namespace=NAMESPACE, execution=WorkflowExecution(workflow_id=workflow_id), id=pending.activity_id,
+            identity=str(who)))
     await asyncio.to_thread(factory_runlog.unpause, run_id)
     log_action(settings, who, "flow-unpause", f"{run.project}/{run.process}/{run_id}", None, "unpaused")
-    return {"unpauses": f"step {run.open_step.step if run.open_step else ''} of run {run_id}"}
+    step = run.open_step.step if run.open_step else ""
+    return {"unpauses": f"step {step} of run {run_id}"} if held else {"cleared": f"run {run_id} was not paused in Temporal: its mark is cleared"}
 ```
 
 ```python
-# engine/engine/api.py  (in the table of actions, after "flow-resume"; the watch is an action because it waits on the workflow)
+# engine/engine/api.py  (in the table of actions, after "flow-resume", and in the table of reads; `Read.still` is new: what a
+# read answers when the face's liveness bound passes before it returns (a long poll); None for every other read, which
+# answers 504 as today)
     Action("flow-pause", "/runs/pause", "pause a run's running step: its session stops and its work is kept until you unpause it",
            lambda ctx, f: ctx.on_engine(lambda c: ops.pause_run(c, ctx.settings, _need(f, "run")[0], who=ctx.who,
                                                                  note=f.get("note", ""))),
@@ -674,53 +887,65 @@ async def unpause_run(client: Client, settings: EngineSettings, run_id: str, who
     Action("flow-unpause", "/runs/unpause", "go on with a paused step, in its own session",
            lambda ctx, f: ctx.on_engine(lambda c: ops.unpause_run(c, ctx.settings, _need(f, "run")[0], who=ctx.who)),
            (Field("run", "the run's id"),)),
-    Action("flow-watch", "/runs/watch", "wait until a run needs a person, goes on in a new execution, ends or fails, then say which",
-           lambda ctx, f: ctx.on_engine(lambda c: ops.watch_run(c, ctx.settings, _need(f, "run")[0])),
-           (Field("run", "the run's id"),)),
+
+    Read("flow-watch", "/runs/watch", "wait until a run needs a person, ends or fails, then say which, what it asks and the command that answers it",
+         lambda ctx, p: ctx.on_engine(lambda c: ops.watch_run(c, ctx.settings, _need(p, "run")[0])),
+         still={"state": "still"}),
 ```
 
 ```python
 # engine/engine/ops.py  (the open runs that cannot move; `fanout`, `pollers`, `DescribeWorkflowExecutionRequest` are in this module)
 @dataclass(frozen=True)
 class Stuck:
-    run: str
+    workflow: str
+    run: str  # the run's id from the run log; "" when no run is recorded for the workflow
+    flow: str
     why: str
 
 
 async def stuck_runs(client: Client, settings: EngineSettings) -> list[Stuck]:
-    """Each Running run workflow that cannot move, from what Temporal holds: a workflow task tried again (a
-    non-determinism error or a failing task) or a pinned build no poller serves. A read that fails raises: the caller says
-    "unknown", never "none"."""
+    """Each Running workflow of the engine that cannot move, from what Temporal's visibility holds: a workflow task that
+    keeps failing (`TemporalReportedProblems`) or a pinned deployment version no worker polls. Only those are described.
+    A read that fails raises: the caller says "unknown", never "none"."""
     polled = set(await pollers(client))
-    running = [wf async for wf in client.list_workflows("WorkflowType = 'FlowWorkflow' AND ExecutionStatus = 'Running'")]
+    versions = [v for v in await deployment_versions(client) if v.build_id not in polled]
+    failing = [wf async for wf in client.list_workflows("ExecutionStatus = 'Running' AND TemporalReportedProblems IS NOT NULL")]
+    orphaned = [(wf, v) for v in versions async for wf in client.list_workflows(
+        f"ExecutionStatus = 'Running' AND TemporalWorkerDeploymentVersion = '{v.name}'")]
 
-    async def one(wf: Any) -> Stuck | None:
-        info = await client.workflow_service.describe_workflow_execution(DescribeWorkflowExecutionRequest(
-            namespace=NAMESPACE, execution=WorkflowExecution(workflow_id=wf.id, run_id=wf.run_id)))
-        build = info.workflow_execution_info.versioning_info.deployment_version.build_id
-        if info.pending_workflow_task.attempt > 1:
-            return Stuck(wf.id, f"its workflow task failed {info.pending_workflow_task.attempt - 1} times (Temporal's Task Failures view names why)")
-        if build and build not in polled:
-            return Stuck(wf.id, f"it is pinned to build {build}, which no worker polls (factory engine start)")
-        return None
+    async def named(wf: Any, why: str) -> Stuck:
+        run = await asyncio.to_thread(factory_runlog.of_workflow, wf.id)
+        return Stuck(wf.id, run.id if run else "", run.process if run else "", why)
 
-    found = await fanout.gather(settings.at_once.temporal, (one(wf) for wf in running))
-    return [s for s in found if s is not None]
+    async def failing_one(wf: Any) -> Stuck:
+        cause = await last_task_failure(client, wf.id, wf.run_id)  # the last WorkflowTaskFailed event's cause and message
+        return await named(wf, f"its workflow task fails: {cause}")
+
+    async def orphaned_one(wf: Any, v: Any) -> Stuck:
+        return await named(wf, f"it is pinned to build {v.build_id}, which no worker polls: the next "
+                               f"`factory engine reconcile` moves it to the current build, or start that build's worker")
+
+    return list(await fanout.gather(settings.at_once.temporal,
+                                    [failing_one(wf) for wf in failing] + [orphaned_one(wf, v) for wf, v in orphaned]))
 ```
 
 ```python
-# engine/engine/health.py  (the tail of `vitals`: a part `runs`; READING and the stopped Vitals gain `"runs": "unknown"`;
-# `Live` gains `stuck: list[Stuck]` and `stuck_error: str`, filled by the same read that fills `pollers_error`)
+# engine/engine/health.py  (`parts` starts with `"runs": "unknown"` beside the others, so every branch carries it; READING and the
+# stopped Vitals carry it too. `Vitals` gains `runs_why: str = ""`; `Live` gains `stuck: list[Stuck]` and `stuck_error: str`,
+# filled by the same read that fills `pollers_error`. The runs part never changes `key`: the soak reads `key`)
     parts["worker"] = "healthy"
     if live.stuck_error:
         parts["runs"] = "unknown"
-        return Vitals("degraded", "Engine degraded", f"whether open runs can move could not be read ({live.stuck_error})", parts)
-    if live.stuck:
+        runs_why = f"whether open runs can move could not be read ({live.stuck_error})"
+    elif live.stuck:
         parts["runs"] = "degraded"
-        return Vitals("degraded", "Engine degraded",
-                      "; ".join(f"run {s.run} cannot move: {s.why}" for s in live.stuck), parts)
-    parts["runs"] = "healthy"
-    return Vitals("running", "Engine running", "", parts)
+        first = live.stuck[0]
+        name = f"{first.run} ({first.flow})" if first.run else f"workflow {first.workflow} (no run recorded)"
+        runs_why = (f"{len(live.stuck)} run{'s' if len(live.stuck) > 1 else ''} cannot move: {name}: {first.why}"
+                    + ("; see the engine page" if len(live.stuck) > 1 else ""))
+    else:
+        parts["runs"], runs_why = "healthy", ""
+    return Vitals("running", "Engine running", "", parts, runs_why)
 ```
 
 ```python
@@ -742,105 +967,98 @@ async def stuck_runs(client: Client, settings: EngineSettings) -> list[Stuck]:
 ```
 
 ```python
-# plugins/factory/sfactory/sdlc.py  (`factory sdlc run start` and `watch`: the session's commands are the engine's; the branch
-# of `_flow_main` for `args.run_action == "start"` is replaced, `watch` is new; `engine.do` is what `_started` above uses)
-        if args.run_action == "start":
-            values = {"project": cfg.project, "process": args.process,
-                      **{f"data.{k}": v for k, v in run_data(args.data).items()}}
-            for target in targets.TARGETS:
-                if target.data and getattr(args, target.data):
-                    values[target.data] = getattr(args, target.data)
-            answer = engine.do("flow-run", values)  # returns once the run is in the run log (read your writes)
-            if "error" in answer:
-                raise flow.FlowError(answer["error"].get("message", "the engine refused the start"))
-            workflow = str((answer.get("data") or {}).get("workflow", ""))
-            run = runlog.of_workflow(workflow)
-            if run is None:
-                raise flow.FlowError(f"the engine started {workflow} but no run is recorded yet: `factory sdlc run watch` finds it")
-            out({"run": run.id, "workflow": workflow, "plan": flow.plan(project, args.process),
-                 "next": f"factory sdlc run watch {run.id}"})
-            return 0
-        if args.run_action == "watch":
-            answer = engine.do("flow-watch", {"run": args.run})
-            if "error" in answer:
-                raise flow.FlowError(answer["error"].get("message", "the engine could not be watched"))
-            out(answer.get("data") or {})
-            return 0
-```
-
-```python
-# engine/engine/ops.py  (`watch_run`: the read behind `flow-watch`; `Settling`, `FlowWorkflow` are imported)
+# engine/engine/ops.py  (`watch_run`: the read behind `flow-watch`; `Settling`, `SettledInput`, `FlowWorkflow` are imported;
+# `brief.command_for(wait, run)` is the one table of what each kind offers: the answer command, or the unpause)
 async def watch_run(client: Client, settings: EngineSettings, run_id: str) -> dict[str, Any]:
-    """Return when the run needs a person, goes on as new (asked again), ends or fails: the run log says which and what it
-    asks (`flow.wait_of`), never this function. No poll and no timer: the workflow's own state decides."""
+    """Return when the run needs a person, ends or fails, with what it asks and the command that answers it: the run log
+    says which (`flow.wait_of`). No poll and no timer: the workflow's own state decides; the face's bound answers `still`."""
     run = factory_runlog.get(run_id)
     if run is None:
         raise OpError(f"no run {run_id}")
     while not run.ended and run.workflow:
+        handle = client.get_workflow_handle(run.workflow)
+        execution = (await handle.describe()).run_id  # the current execution: a move to new code gives a new id
+        update_id = f"settled/{execution}/{run_id}/{len(run.steps)}/{int(flow.wait_of(run) is not None)}"
         try:
-            settling = await client.get_workflow_handle(run.workflow).execute_update(FlowWorkflow.settled, result_type=Settling)
+            settling = await handle.execute_update(FlowWorkflow.settled, SettledInput(run_id=run_id), id=update_id,
+                                                   result_type=Settling)
         except WorkflowUpdateFailedError as e:  # the workflow ended while it waited: the run log says how
             if not (isinstance(e.cause, ApplicationError) and e.cause.type == "AcceptedUpdateCompletedWorkflow"):
                 raise
             break
-        if settling.state != "moving":
+        if settling.state != "moving" and settling.run_id == run_id:
             break
+        run = factory_runlog.get(run_id) or run  # follow the run to its new execution or its child
     fresh = factory_runlog.get(run_id)
     assert fresh is not None
-    return {"run": run_id, "ended": bool(fresh.ended), "result": fresh.result or "", "next": f"factory inbox"}
+    if fresh.ended:
+        return {"run": run_id, "state": "failed" if fresh.result == "failed" else "ended", "result": fresh.result or ""}
+    wait = flow.wait_of(fresh)
+    if wait is None:
+        return {"run": run_id, "state": "still"}
+    return {"run": run_id, "state": "waits", "kind": wait.kind, "step": wait.step, "says": wait.says, "asks": wait.asks,
+            "since": wait.since, "command": brief.command_for(wait, fresh)}
 ```
 
 ## Principles
 
-- principles.reuse: Reuses 781's mechanisms (`wait_condition`, the `answer` Update, `build_current`, `move_upkeep`, `resume` take-over, `keep_waits`), `flow.waiting` and `brief.wait_marks` (780), the run log's `data`, `Vitals.parts`, `ops.pollers`, `fanout`, the `flow-run`, `answer` and `flow-stop` actions, `discuss` for a person's own session, Temporal's Activity pause, child workflows and Updates; weighed and not taken: a Signal for `settled`, a new executor flag, Temporal-side counters, a pause of our own, a polling watch. New only where none fits: `wait_of` (three readers disagreed), `settled`, the `runs` health part, the pause fact (faces cannot ask Temporal).
-- principles.a-flow: Every change is the one table's action and a workflow's step: pause and unpause are actions (like `flow-stop`), an answer is the `answer` Update, a session's start is the `flow-run` action; nobody is notified by engine code, and a department may listen to `run.late`, `run.waiting` or `run.ended` with a flow of its own.
-- principles.generic: No subject, project or flow is named: `wait_of` never reads `run.target`; `_freed` tells every subject; the child, the pause and the health part hold for any flow; the factory's own use is one project among them.
+- principles.reuse: Reuses 781's mechanisms (`wait_condition`, the `answer` Update, `build_current`, `move_upkeep`, `resume` take-over, `keep_waits`, the reminder of a person's wait), `flow.waiting`, `brief.wait_marks` and `brief._wait_of`'s reading (780 and before), the run log's `data` and its `BEGIN IMMEDIATE` writes, `Vitals.parts`, `ops.pollers`, `fanout`, the `Liveness` interceptor's place, the engine's existing CLI commands (`factory engine flow run`, `answer`, `stop`), `on_engine`'s liveness bound, `discuss` for a person's own session, and Temporal's Activity pause, heartbeat details, child workflows with fixed ids, Updates with ids, and visibility (`TemporalReportedProblems`, `TemporalPauseInfo`, deployment versions); weighed and not taken: a Signal for `settled`, a new executor flag, Temporal-side counters, a pause of our own, a polling watch, a run-log attempt counter, a lock or a visibility check for the build waiter. New only where none fits: `wait_of` (four readers disagreed), `settled`, `StepErrors`, the `runs` health part, the pause mark (faces cannot ask Temporal).
+- principles.a-flow: Every change is the one table's action and a workflow's step: pause and unpause are actions (like `flow-stop`), an answer is the `answer` Update, a session's start is the `flow-run` action, the watch is a read; the pause becomes a wait of the workflow through its own Signals; nobody is notified by engine code, and a department may listen to `run.late`, `run.waiting` or `run.ended` with a flow of its own.
+- principles.generic: No subject, project or flow is named: `wait_of` never reads `run.target`; `_freed` tells every subject; the child, the pause, the build wait and the health part hold for any flow and any workflow type; the factory's own use is one project among them.
 - principles.root-cause: The cause was a wait modelled as the end of a workflow, an answer that was not atomic, and a second, session-only way of running; the class is fixed by one workflow per run, one Update, one reader of waits and one executor, and the old paths are deleted, not kept beside the new.
-- principles.simple: Each part answers a stated ask of 27 Dec; dropped: `tell-waiting`, `notify`, L1 to L4, the other starter alerts; no retry count, no timeout and no poll are added; the session executor, `runs_in`, the build-waiter folder and the answer trigger are removed.
-- principles.prior-art: Temporal's approval pattern, message passing, versioning, upgrade on continue-as-new, child workflows, activity pause and unpause, limits, timers, search attributes, and the FamilyOffice children (`vault_folder_sync_workflow.py:143`, `cos_session_workflow.py:244`) as the principal named them; each taken or left in the tables above and in 781.
-- principles.scales: One workflow shape for any number of runs (781's tests 18, 19 hold it); a new wait kind is one entry of `runlog.HOLDS`; a new subject kind needs no code in `wait_of`, `_freed` or the health part; `stuck_runs` fans out under the engine's own concurrency setting.
-- principles.a-setting: `[waits] remind` and `[waits] remind_after_seconds` (781) shown and changed on every face; the `executors` setting goes with its subject; no number is added: the pause adds no retry count (the retry exists only while a pause stands) and the health part no threshold.
-- principles.one-owner: `flow.wait_of` owns whether a run waits; the run log owns the pause, the answer and the reminder count; the workflow's attributes, details and Queries are copies; the workflow itself is the only record of a start held behind the repo (the folder goes); `reconcile` keeps Temporal and the run log in step.
-- principles.one-pattern: Pause and Unpause are the run page's existing action forms (`flow-stop`'s pattern); the health part is a row of `Vitals.parts`; a paused run shows by the board's waiting mark with its word; both pages are looked at through their existing samples (`/sample/run`, `/engine`).
-- principles.decision-first: REVIEW.md leads with the verdict and the one decision (split `[S]` or not); the long tables stay here.
-- principles.no-magic-values: no timeout, count or threshold is chosen: the retry follows a pause (state), the health part follows Temporal's task attempts and pollers (facts), `watch` waits on the workflow's state, reminders follow the run log's history (781), concurrency is the engine's setting, versions are pinned exactly, tests skip time and never sleep.
-- principles.code-over-agent: No agent step is added or changed; every part here (pause, watch, health, migration, the wait reader) is code, and the `run` skill's agent only asks the principal what a wait asks and sends the answer.
+- principles.simple: Each part answers a stated ask of 27 Dec; dropped: `tell-waiting`, `notify`, L1 to L4, the other starter alerts; no retry count, no timeout and no poll are added; the session executor, `runs_in`, the build-waiter folder, the answer trigger and the `factory sdlc run` commands that only wrapped an engine action are removed: one CLI spelling per action.
+- principles.prior-art: Temporal's approval pattern, message passing, versioning, upgrade on continue-as-new, child workflows, activity pause and unpause, heartbeat details across attempts, Update ids, limits, timers, search attributes, and the FamilyOffice children (`vault_folder_sync_workflow.py:143`, `cos_session_workflow.py:244`) as the principal named them; each taken or left in the tables above and in 781.
+- principles.scales: One workflow shape for any number of runs (781's tests 18, 19 hold it); a new wait kind is one entry of `runlog.HOLDS`; a new subject kind needs no code in `wait_of`, `_freed` or the health part; the health read asks visibility, so its cost does not grow with open runs, and describes only what it reports, under the engine's own concurrency setting.
+- principles.a-setting: `[waits] remind` and `[waits] remind_after_seconds` (781) shown and changed on every face; the `executors` setting goes with its subject; no number is added: the pause adds no retry count (the retry exists only while a pause stands), the health part no threshold, the watch no timeout (each face's existing liveness bound).
+- principles.one-owner: `flow.wait_of` owns whether a run waits (`brief._wait_of` folds into it; `brief.waits` and `runlog.why` ask it); Temporal owns the pause and the run-log mark is its projection, written where Temporal's state is learned and repaired by `reconcile`; the attempt a pause stopped lives in Temporal's heartbeat details; the run log owns the answer and the reminder count; the workflow's attributes, details and Queries are copies; the `build-wait/<key>` workflow is the only record of a start held behind the repo (the folder goes); `STEP_ACTIVITIES` is declared once.
+- principles.one-pattern: Pause and Unpause are the run page's existing action forms (`flow-stop`'s pattern); the health part is a row of `Vitals.parts`; a paused run shows by the board's waiting mark with its word; the inbox's offer per kind is one table in `brief` both inboxes read; the pages are looked at through their existing samples (`/sample/run`, `/engine`).
+- principles.decision-first: REVIEW.md opens with the verdict and the one decision (split `[S]` or not, with its recommendation) in "What This Does", before any file list; the long tables stay here.
+- principles.no-magic-values: no timeout, count or threshold is chosen: the retry follows a pause (state), the health part follows Temporal's reported problems and pollers (facts), `watch` waits on the workflow's state and each face's existing bound, reminders follow the run log's history (781), concurrency is the engine's setting, versions are pinned exactly, tests skip time, derive their counts from settings and never sleep.
+- principles.code-over-agent: No agent step is added or changed; every part here (pause, watch, health, migration, the wait reader) is code; `watch` returns the wait's facts and the exact command that answers it, so the `run` skill's agent only asks the principal what the wait asks and runs that command with the reply.
 
 ## Constraints & Verification
 
-- Names: `flow.wait_of`, `flow.WaitOf`, `flow.WAIT_KINDS`; `runlog.paused`, `runlog.pause`, `runlog.unpause`, `runlog.owe_pause`, `runlog.pause_owed`; `ops.pause_run`, `ops.unpause_run`, `ops.pause_preview`, `ops.watch_run`, `ops.stuck_runs`, `ops.runs_without_workflow`, `ops.build_waiters`; Update `settled`; actions `flow-pause`, `flow-unpause` and the read `flow-watch`; part `runs`; error types `Paused` (retryable) and `Lost` (non-retryable); search attribute `FactoryWait`; event `run.late`. Messages take one object (`workflows.one-input`).
-- Every error the step activities raise, except `Paused`, is non-retryable. A test runs a failing agent and sees one try; a test lets a heartbeat time out and sees `Lost`, counted as lost by `is_lost`.
-- Workflow code reads no settings and no files; `Settling`, `WaitFacts` and `AnswerInput` carry no flow definition or revision.
-- `wait_of` never reads `run.target` or `run.subject`; nothing outside it decides that a run waits (781's test 14 for every kind).
+- Names: `flow.wait_of`, `flow.WaitOf`, `flow.WAIT_KINDS`; `runlog.paused`, `runlog.Pause`, `runlog.pause`, `runlog.pause_stopped`, `runlog.unpause`, `runlog.event_wait` (was `runlog.wait_of`); `brief.command_for`; `ops.pause_run`, `ops.unpause_run`, `ops.pause_preview`, `ops.watch_run`, `ops.stuck_runs`, `ops.Stuck`, `ops.deployment_versions`, `ops.last_task_failure`, `ops.runs_without_workflow`, `ops.build_waiters`; `STEP_ACTIVITIES`, `PAUSABLE`, `StepErrors`; Update `settled` (`SettledInput`), Signals `step_paused` and `step_unpaused` (`PauseNote`); workflow id `build-wait/<key>`; actions `flow-pause`, `flow-unpause` and the read `flow-watch` (`Read.still`); part `runs`, `Vitals.runs_why`; error types `Paused` (retryable) and `Lost` (non-retryable); search attribute `FactoryWait`; event `run.late`. Messages take one object (`workflows.one-input`).
+- Every exception the step activities raise, except `Paused`, is non-retryable, whatever its type (`StepErrors`). A test runs a step that raises a plain exception and sees one try, ended with its own cause and not counted as lost; a test lets a heartbeat time out and sees `Lost`, counted once by `is_lost` (test 29).
+- Budgets added to 781's: an execution holds at most one `settled` and one `answer` Update in flight (Update ids, test 32); a standing pause adds one timer (its reminder) and two Signals per pause; the health read is a fixed number of visibility queries plus one describe per run it reports (test 36).
+- Workflow code reads no settings and no files; `Settling`, `SettledInput`, `PauseNote`, `WaitFacts` and `AnswerInput` carry no flow definition or revision.
+- `wait_of` never reads `run.target` or `run.subject`; nothing outside it decides that a run waits (781's test 14 as amended, for every kind).
 - A handler never continues as new; `settled` returns when `ending` is set, so it never blocks a move, and `watch` asks again on `moving`.
-- `pause_run` pauses a step activity only; with none running it says so and changes nothing. `unpause_run` on a run not paused changes nothing and says so.
-- `workflows.timeouts` asks for a bounded retry policy: `PAUSABLE` has no attempt count, and its bound is stated and tested instead: a step activity is retried only while a person's pause stands (`pause.owed` names the previous attempt), so there is at most one retry per pause and none otherwise (tests 28, 29). A reviewer who wants a count in the policy too gets a chosen number with no signal behind it (rule 10).
-- A read of Temporal that fails (`stuck_runs`, `runs_without_workflow`, `build_waiters`) is said, never turned into "none".
-- The session executor leaves with no shim: no `session` value is accepted for a new run, `runs_in` is not read, and the removed functions have no remaining caller (a grep in the checklist). Closed runs keep their stored `session` value; nothing rewrites history.
-- A run that cannot read what it needs stops visibly (781's table), and the new reads follow it: an unreadable pause fact shows "pause unreadable: reason" on the run, never "running".
+- `pause_run` pauses a step activity only; with none running, on an ended run or a run with no workflow it says so and changes neither the run log nor Temporal. `unpause_run` decides from Temporal's describe: on a run Temporal does not hold paused and with no mark it changes nothing and says so; a mark with no pause behind it is cleared and said.
+- `workflows.timeouts` asks for a bounded retry policy: `PAUSABLE` has no attempt count, and its bound is stated and tested instead: a step activity is retried only while a person's pause stands (the previous attempt's heartbeat details say `paused_at`), so there is at most one retry per pause and none otherwise (tests 28, 29). A reviewer who wants a count in the policy too gets a chosen number with no signal behind it (rule 10).
+- A standing pause is a wait for a person with 781's deadline path: reminded after the derived gap and `run.late` (test 40).
+- A read of Temporal that fails (`stuck_runs`, `runs_without_workflow`, `build_waiters`, the pause repair of `reconcile`) is said, never turned into "none".
+- The `runs` health part never changes the engine's `key`: a stuck run does not hold a deploy (test 36).
+- The session executor leaves with no shim: no `session` value is accepted for a new run, `runs_in` is refused with its reason by `check` and the loader, and the removed functions have no remaining caller (checked by the grep of checklist step 24). Closed runs keep their stored `session` value; nothing rewrites history.
+- A run that cannot read what it needs stops visibly (781's table), and the new reads follow it: an unreadable pause mark shows "pause unreadable: reason" on the run, never "running"; a decision that cannot be read is `unread`, never hidden.
 - Do not: add a second record of a wait; poll a Query from a face; choose a retry count, timeout or threshold; keep a path "for old runs" in new code; start a workflow from an answer; notify from engine code; name a project or a subject kind in any of it.
-- Rules files changed are exactly the ones in the Files table: each factory flow and block loses its `runs_in` line and the `run` skill is rewritten; none gains a tool, permission or setting.
+- Rules files changed are exactly the ones in the Files table: each factory flow and block loses its `runs_in` line, the `run` skill is rewritten and `hooks.json`'s guard gate loses the `driven/` folder; none gains a tool, permission or setting.
 
 ## Testing Approach
 
-781's tests 1 to 22 and 24 to 26 are built as 781's table says (file names as in the Files table above; 24 and 25 are the `waits` read and settings). The tests below are the additions; each is real-workflow on a time-skipping server or `local_env` unless it is a unit test, with the real flow activities, and none sleeps.
+781's tests 1 to 22, 24 and 25 are built as 781's table says, with tests 10, 14 and 20 as amended in "What changes from 781" (file names as in the Files table above; 24 and 25 are the `waits` read and settings); 781's test 26 is dropped with the session executor, and tests 32 and 33 replace it. The tests below are the additions; each is real-workflow on a time-skipping server or `local_env` unless it is a unit test, with the real flow activities, and none sleeps: each step waits on a named event (a run-log write, a history event, a Temporal describe), never on a duration.
 
 | # | Test | File | Kind or tier | Description |
 |---|---|---|---|---|
 | 27 | A wait on any subject is one mechanism | `engine/tests/test_flow_wait.py` | integration (time-skipping; real) | runs on a task, an environment, a project and a support case wait for a person: each is Running with `FactoryWait`, answered by the same Update, tells `run.waiting` with `target` and `subject`, and reminds the same; `wait_of` returns the same shape for each |
-| 28 | Pause stops the session and unpause continues it | `engine/tests/test_flow_wait.py` | integration (`local_env`, a stand-in agent that heartbeats) | pause a running step: the activity stops within a heartbeat, `runlog.paused` shows who and when, the run log says `paused`, nothing runs while paused and the history is bounded; unpause: the same session resumes and the step ends ok; a pause then an unpause before the heartbeat leaves the step running |
-| 29 | A retry that is not a pause is `Lost` | `engine/tests/test_flow_wait.py` | integration (`local_env`) | a heartbeat that stops gives `Lost` on the retry before the agent starts, the flow counts it as lost (once for each cause); a failing agent is tried once |
-| 30 | Pause and unpause on every face | `engine/tests/test_every_face.py` | contract | `flow-pause` and `flow-unpause` are in the one table, so the Desk, the API and the CLI show and call them; a paused run is marked waiting with the word "paused" on the board, `task show` and the inbox |
+| 28 | Pause stops the session and unpause continues it | `engine/tests/test_flow_wait.py` | integration (`local_env`, a stand-in agent that beats only when the test releases it) | pause a running step: the mark reads `pausing`; release one beat and wait on the mark reading `paused`; the held state is asserted from Temporal's describe (the pending activity is paused, its attempt unchanged), not from a window of time; unpause: the same session resumes, the mark goes and the step ends ok. Pause then unpause with the beat held until both calls return, then released: the attempt is unchanged and the step ends ok. Refusals, each leaving the run log and Temporal unchanged: pause with no running step, on an ended run, on a run with no workflow; unpause on a run not paused. Drift: `PauseActivity` refused leaves no mark; a pause that lands as the step completes leaves no mark (`flow_end`); a pause and an unpause made through the raw Temporal API reach the mark on the next beat and the resumed attempt; unpause works when the mark is missing; `reconcile` clears a mark with no paused activity |
+| 29 | A retry that is not a pause is `Lost`; a failure is tried once | `engine/tests/test_flow_wait.py` | integration (time-skipping; the stand-in session's worker stopped so the server skips past the heartbeat timeout) | wait on the `Lost` activity failure in the history: it comes before the agent starts, and the flow counts it as lost once for its cause; a step activity that raises a plain exception is tried once, ends with that exception's type and message and is not counted as lost |
+| 30 | Pause and unpause are offered on every face | `engine/tests/test_api.py`, `engine/tests/test_desk.py` | contract | `flow-pause` and `flow-unpause` are actions of the one table, so the API and the CLI call them; `pages.ACTIONS` offers both on the run page, with the note field on Pause |
 | 31 | The hand-off child outlives its parent | `engine/tests/test_flow_wait.py` | integration (time-skipping; real) | a coalesced flow's run that reaches a person runs in `<prefix>/<run>` with `ABANDON` and a fixed id; the parent pass ends and the child keeps waiting; a second hand-off of the same run starts nothing |
-| 32 | A session's run runs in the engine | `engine/tests/test_session_in_engine.py` | integration (`local_env`) | `factory sdlc run start` starts an engine run and prints its id and plan; `watch` returns when a wait opens, the answer command is the engine's, `watch` again returns at the end; the engine off is refused with the reason and `status` still reads the run log |
+| 32 | A session's run runs in the engine | `engine/tests/test_session_in_engine.py` | integration (`local_env`) | `factory engine flow run` starts an engine run and prints its id and plan; `factory engine flow watch` returns `state` `waits` with `kind`, `step`, `says`, `asks` and the exact `command`, which answers it; `watch` again returns `ended` at the end; a run that fails gives `failed`; a run that ends while a watch waits gives `ended`; an unknown run is refused; the engine off is refused with the reason and `factory sdlc run status` still reads the run log; the API face answers `still` at its bound for a run that keeps waiting; three watches abandoned in turn leave one `settled` in flight and the `answer` Update accepted |
 | 33 | Open session runs are taken over, previewed first | `engine/tests/test_session_in_engine.py` | integration (`local_env`, run log fixture) | an open run with the old executor, waiting and not: the preview lists both ("taken over from a session"), nothing is started by the preview, `keep_waits` starts `resume` workflows that record the engine as executor, the second pass starts nothing |
-| 34 | The old answer path is gone | `engine/tests/test_flow_engine.py` | unit | `Trigger` has no `answer`, `FlowInput` no `answer_*` field; `ops.answer_flow` calls `start_workflow` never; histories with `answer` still replay on the build that wrote them (`flow-417.json`) |
-| 35 | A start behind the repo is found by `FactoryWait` | `engine/tests/test_flow_engine.py` | integration (`local_env`, two builds) | a start held behind the repo shows `FactoryWait = build` with its memo key; a second start of the same flow and subject joins it; `move_upkeep` signals it with the other flow runs, it continues as new on the current build; `engine/engine/behind.py` does not exist |
-| 36 | An open run that cannot move is shown | `engine/tests/test_run_health.py` | integration (`local_env`, a worker that raises on replay; a build with no poller) | a failing workflow task and a pinned build with no poller each give `runs` `degraded` naming the run and why; a read that fails gives `unknown`; healthy otherwise; 25 runs read in parallel under the setting |
+| 34 | The old answer path is gone | `engine/tests/test_flow_engine.py`, `engine/tests/test_support.py` | unit, and integration (time-skipping) for the answers | `Trigger` has no `answer`, `FlowInput` no `answer_*` field; `flow-417.json`'s start input decodes into the new `FlowInput`; the new definition replays `flow-wait-answer.json`; two answers to a waiting run add no workflow execution, counted from Temporal's visibility (the proof that an older build's histories replay on their own build is `replay_check`'s, not a CI test's) |
+| 35 | A start behind the repo is one waiter | `engine/tests/test_flow_engine.py` | integration (`local_env`, two builds) | a start held behind the repo runs as `build-wait/<key>` with `FactoryWait = build`; two starts of the same flow and subject sent together make one waiter, both answering its id; `move_upkeep` signals it with the other runs, it continues on the current build and starts the run under the start's own id, freeing `build-wait/<key>`; `engine/engine/behind.py` does not exist |
+| 36 | An open run that cannot move is shown and never holds a deploy | `engine/tests/test_run_health.py` | integration (`local_env`, a worker that raises on replay; a build with no poller) | a failing workflow task and a pinned build with no poller each give `runs` `degraded`, naming the run id, its flow and why (the failing task's cause from its last `WorkflowTaskFailed`; the pinned build's hint names `factory engine reconcile`); a workflow with no run recorded is named by its id; a read that fails gives `unknown`; an earlier part that cannot be read leaves `runs` `unknown`, never absent; healthy otherwise; the engine's `key` stays `running` with a stuck run; with the setting `at_once.temporal` set low, its value plus one stuck runs are all reported while no more describes than the setting are in flight (counted by a wrapper at the client boundary); several stuck runs give one sentence with the count and the first run |
 | 37 | The pins hold | `engine/tests/test_pins.py` | unit | `engine/requirements.lock` pins `temporalio` with `==`; the compose images of the server and admin tools are exact tags and equal each other |
 | 38 | The reconcile preview is kept | `engine/tests/test_upkeep.py` | integration | the preview text for a store with waiting runs, an old session run and none; the same list as the started set |
+| 39 | A support signal behind the repo waits for the build | `engine/tests/test_support.py` | integration (`local_env`, two builds) | a support signal taken while the repo is ahead waits with `FactoryWait = build`, and goes on after a deploy when `move_upkeep` signals `build_current` |
+| 40 | A standing pause is a wait | `engine/tests/test_flow_wait.py` | integration (time-skipping; real) | `step_paused` sets `FactoryWait = paused` and the current details; after 781's derived gap the reminder runs and `run.late` is told; `step_unpaused`, or the step's end, unsets it and cancels the reminder |
+| 41 | `wait_of` precedence, `unread` and the paused mark | `tests/test_flow.py` | unit (faces read `wait_of` through a stand-in, as 781's test 14) | a paused run with an open decision gives `paused`; a decision on a held run gives `person`; a `working` agent step gives None; a mark of an earlier step is ignored; `pausing` and `paused` give their two sentences; an unreadable mark gives "pause unreadable: reason"; an unreadable decision gives `unread`; the board, `task show` and the inbox mark a paused run waiting with the word "paused" and the inbox offers Unpause, not an answer |
+| 42 | `runs_in` is refused | `tests/test_sdlc.py` | unit | a flow and a block that carry `runs_in` are refused by `check` and the loader with the reason; a start asking for the `session` executor is refused with its reason |
+| 43 | The pause mark | `tests/test_runlog.py` | unit | `pause` writes `pausing` once and returns False when a mark stands; `pause_stopped` turns it `paused` and writes one with "Temporal's UI" when none stood; `unpause(step)` leaves another step's mark; `paused` tells an absent mark from an unreadable one |
 
-Fixtures to reuse: those of 781 (`engine/tests/repo_fixture.py`, `test_flow_hold.py`'s time-skipping worker, `EngineCase` and `make_worker` in `test_flow_engine.py`, `worker_fixture.py`'s `Ends` and `current()`, `histories/flow-417.json`); the two-build fixture of 781 is shared by tests 35 and 36. Tests 32 and 33 need the old executor's rows: written directly into the run log fixture, since `start` no longer makes one.
+Fixtures to reuse: those of 781 (`engine/tests/repo_fixture.py`, `test_flow_hold.py`'s time-skipping worker, `EngineCase` and `make_worker` in `test_flow_engine.py`, `worker_fixture.py`'s `Ends` and `current()`, `histories/flow-417.json`); the two-build fixture of 781 is shared by tests 35, 36 and 39. Tests 32 and 33 need the old executor's rows: written directly into the run log fixture, since `start` no longer makes one.
 
 ## Looks
 
@@ -856,41 +1074,45 @@ page = "/engine"
 
 ## Implementation Checklist
 
-1. Modify `engine/engine/models.py`: 781's types, `Trigger` and `FlowInput` without the answer fields, `Settling`.
-2. Modify `plugins/factory/sfactory/runlog.py`: `waits` by step, `late`, `wait_report`, `pause`, `unpause`, `paused`, `owe_pause`, `pause_owed`; `start` takes no executor; delete `drive`, `driven`, `driven_dir`.
-3. Modify `plugins/factory/sfactory/flow.py`: `WaitOf`, `WAIT_KINDS`, `wait_of`; `answer_refusal` asked by `flow_answer`; delete `session_next`, `block` and the session branches that have no caller.
-4. Modify `plugins/factory/sfactory/brief.py` and `plugins/factory/sfactory/starts.py`: the kind from `wait_of`, the engine's answer command; one place a run begins.
-5. Modify `plugins/factory/sfactory/sdlc.py`, `plugins/factory/sfactory/config.py`, `plugins/factory/sfactory/settingskinds.py` and `plugins/factory/sfactory/bindings.py`: the session commands call the engine, `runs_in` and the `executors` kind leave, `[waits]` settings enter.
-6. Modify `plugins/factory/sfactory/cli.py`, `plugins/factory/sfactory/doctor.py`, `plugins/factory/sfactory/guard.py`, `plugins/factory/sfactory/runner.py`, `plugins/factory/sfactory/delivery.py` and `plugins/factory/sfactory/outputs.py`: the engine's commands only; the driven-run guard goes.
+1. Modify `engine/engine/models.py`: 781's types, `Trigger` and `FlowInput` without the answer fields, `Carried.first_id`, `Settling`, `SettledInput`, `PauseNote`.
+2. Modify `plugins/factory/sfactory/runlog.py`: `waits` by step, `late`, `wait_report`; `_change`, `Pause`, `paused`, `pause`, `pause_stopped`, `unpause`; rename `wait_of` to `event_wait`; `why` asks `flow.wait_of`; `start` takes no executor; delete `drive`, `driven`, `driven_dir`.
+3. Modify `plugins/factory/sfactory/flow.py`: `WaitOf`, `WAIT_KINDS`, `wait_of` with the body of `brief._wait_of`; `answer_refusal` asked by `flow_answer`; delete `session_next`, `block` and the session branches that have no caller.
+4. Modify `plugins/factory/sfactory/brief.py` and `plugins/factory/sfactory/starts.py`: `waits` and `waiting_runs` call `flow.wait_of` and `_wait_of` goes; `command_for` and the table of what each kind offers; the engine's answer command; one place a run begins.
+5. Modify `plugins/factory/sfactory/sdlc.py`, `plugins/factory/sfactory/config.py`, `plugins/factory/sfactory/settingskinds.py` and `plugins/factory/sfactory/bindings.py`: `factory sdlc run` keeps `status` and `outputs` only; `runs_in` is refused with its reason and the `executors` kind leaves; `[waits]` settings enter.
+6. Modify `plugins/factory/sfactory/cli.py`, `plugins/factory/sfactory/doctor.py`, `plugins/factory/sfactory/guard.py`, `plugins/factory/sfactory/runner.py`, `plugins/factory/sfactory/delivery.py`, `plugins/factory/sfactory/outputs.py` and `plugins/factory/hooks/hooks.json`: the engine's commands only, the inbox's offer per kind; the driven-run guard and its `driven/` gate go.
 7. Modify `engine/engine/attributes.py`: `WAIT` in `KEYS`.
-8. Modify `engine/engine/workflows/flow.py`: 781's wait, Update, moves and `FactoryWait`; `PAUSABLE`, `is_lost`; `_until` with kinds; `settled`; the child hand-off; the build wait without a folder; delete the `answer` trigger branch.
-9. Modify `engine/engine/activities/agent.py` and `engine/engine/activities/flows.py`: the guard and paused exit, `flow_answer`, `flow_resume` (takes a session run over), `flow_wait`, `flow_remind`, generic `_freed`, `flow_start` with no waiter record.
-10. Delete `engine/engine/behind.py` and `engine/tests/test_behind.py`.
-11. Modify `engine/engine/ops.py`: `answer_flow` as one Update; `runs_without_workflow`, `keep_waits`, `move_upkeep`; `pause_run`, `unpause_run`, `pause_preview`; `watch_run`; `stuck_runs`; `build_waiters`; `set_current` tells nobody.
-12. Modify `engine/engine/health.py`, `engine/engine/api.py` and `engine/engine/cli.py`: the `runs` part, the actions and reads, the commands.
-13. Modify `engine/engine/desk/pages.py`, `engine/engine/desk/samples.py`, `engine/engine/desk/server.py`, `engine/engine/desk/inbox_pages.py` and `engine/engine/desk/overview.py`: Pause and Unpause, the samples, no executor branches.
-14. Modify `engine/engine/discuss.py`, `engine/engine/support/service.py` and `engine/engine/support/adapters.py`: no executor check.
-15. Modify `plugins/factory/sdlc/catalog.toml`: `run.late`, the generic `run.waiting` and `run.ended`.
-16. Modify every flow and block file in the Files table that names `runs_in`: delete the line.
-17. Modify `plugins/factory/skills/run/SKILL.md`: start, watch, ask, answer through the engine.
-18. Create `engine/tests/test_flow_wait.py`, `engine/tests/test_flow_limits.py`, `engine/tests/test_session_in_engine.py`, `engine/tests/test_run_health.py`, `engine/tests/test_pins.py` and the two histories; modify `engine/tests/test_flow_engine.py`, `engine/tests/test_upkeep.py`, `engine/tests/test_every_face.py`, `tests/test_runlog.py` and `tests/test_flow.py`.
-19. Modify each test file in the Files table that builds a session run or a flow with `runs_in`: engine runs and flows without the line.
-20. Modify `docs/factory-toml.md`, `docs/factory-sdlc.md`, `docs/designs/engine.md` and `docs/designs/safe-deploys.md`.
-21. Run the preview of `factory engine reconcile --preview` against this machine's run store and keep its output with the run's outputs.
-22. Run the tests named in Testing Approach and fix what they report.
+8. Modify `engine/engine/workflows/flow.py`: 781's wait, Update, moves and `FactoryWait`; `STEP_ACTIVITIES`, `PAUSABLE`, `is_lost`; `_until` with kinds; `settled` and its validator; `step_paused`, `step_unpaused` and the pause's reminder; the child hand-off; the `build-wait/<key>` child; delete the `answer` trigger branch.
+9. Modify `engine/engine/worker.py`: `StepErrors` beside `Liveness`.
+10. Modify `engine/engine/activities/agent.py` and `engine/engine/activities/flows.py`: the heartbeat-details guard, the paused exit and the two Signals; `flow_answer`, `flow_resume` (takes a session run over), `flow_wait`, `flow_remind`, generic `_freed`, `flow_end` clearing the step's mark, `flow_start` with no waiter record.
+11. Modify `engine/engine/activities/support.py` and `engine/engine/workflows/support.py`: no `behind` call; the build wait sets `FactoryWait` `build`.
+12. Delete `engine/engine/behind.py` and `engine/tests/test_behind.py`.
+13. Modify `engine/engine/ops.py`: `answer_flow` as one Update; `runs_without_workflow`, `keep_waits`, `move_upkeep` for every workflow type, the pause repair in `reconcile`; `pause_run`, `unpause_run`, `pause_preview`; `watch_run`; `Stuck`, `stuck_runs`, `deployment_versions`, `last_task_failure`; `build_waiters`; `set_current` tells nobody; delete the flow editor's Runs-in field and its change, `FlowView.engine`, `runs_in_own`, `default_runs_in` and the palette's `runs_in` filter.
+14. Modify `engine/engine/schedules.py`: the engine-start check goes.
+15. Modify `engine/engine/health.py`, `engine/engine/api.py` and `engine/engine/cli.py`: the `runs` part and `runs_why` outside `key`; the actions, `Read.still` and the `flow-watch` read; `factory engine flow pause`, `unpause`, `watch`, and `run` printing the run id and plan.
+16. Modify `engine/engine/desk/pages.py`, `engine/engine/desk/samples.py`, `engine/engine/desk/server.py`, `engine/engine/desk/inbox_pages.py` and `engine/engine/desk/overview.py`: Pause with its note, Unpause, the refusal and the board's paused mark; the inbox's offer per kind; the engine page's stuck table; the samples; `still` at the bound; no executor branches.
+17. Modify `engine/engine/discuss.py`, `engine/engine/support/service.py` and `engine/engine/support/adapters.py`: no executor check.
+18. Modify `plugins/factory/sdlc/catalog.toml`: `run.late`, the generic `run.waiting` and `run.ended`.
+19. Modify every flow and block file in the Files table that names `runs_in`: delete the line.
+20. Modify `plugins/factory/skills/run/SKILL.md`: start, watch, ask, answer through the engine's commands.
+21. Create `engine/tests/test_flow_wait.py`, `engine/tests/test_flow_limits.py`, `engine/tests/test_session_in_engine.py`, `engine/tests/test_run_health.py`, `engine/tests/test_pins.py` and the two histories; modify `engine/tests/test_flow_engine.py`, `engine/tests/test_support.py`, `engine/tests/test_upkeep.py`, `engine/tests/test_every_face.py`, `engine/tests/test_api.py`, `engine/tests/test_desk.py`, `tests/test_runlog.py`, `tests/test_flow.py` and `tests/test_sdlc.py`.
+22. Modify each test file in the Files table that builds a session run or a flow with `runs_in`: engine runs and flows without the line.
+23. Modify `docs/factory-toml.md`, `docs/factory-sdlc.md`, `docs/designs/engine.md` and `docs/designs/safe-deploys.md`.
+24. Run `git grep -nE "runs_in|KNOWN_EXECUTORS|session_next|driven_dir|runlog\.driven|behind\.|_wait_of|answer_step|answer_note|START_COMMANDS|starts\.allowed|sdlc run (start|next|answer|stop)"` and remove every remaining caller outside the closed-run history and this design.
+25. Run the preview of `factory engine reconcile --preview` against this machine's run store and keep its output with the run's outputs.
+26. Run the tests named in Testing Approach and fix what they report.
 
 ## Acceptance Criteria
 
-- [ ] `engine/engine/workflows/flow.py`: a run that waits for a person or an agent's question is a Running workflow until it ends, with `FactoryWait` set only while it waits; every wait kind sets it (tests 1, 2, 10, 27).
-- [ ] `engine/engine/ops.py` `answer_flow` sends one Update and starts no workflow; two answers give one record; a lost result never leaves the wait stuck; a run waiting with no workflow is opened by `reconcile`, previewed first (781's tests 3 to 6, 13; test 38).
-- [ ] `flow.wait_of` is the one reader for every kind and subject; `run.waiting` and `run.ended` reach every subject (tests 14, 27).
-- [ ] A person pauses and unpauses a running step through Temporal's Activity pause on the Desk, the API and the CLI; the session stops and its work resumes; any other retry is `Lost` (tests 28, 29, 30).
+- [ ] `engine/engine/workflows/flow.py`: a run that waits for a person or an agent's question is a Running workflow until it ends, with `FactoryWait` set only while it waits; every wait kind sets it, a standing pause included (tests 1, 2, 10, 27, 40).
+- [ ] `engine/engine/ops.py` `answer_flow` sends one Update and starts no workflow; two answers give one record; a lost result never leaves the wait stuck; a run waiting with no workflow is opened by `reconcile`, previewed first (781's tests 3 to 6, 13; tests 34, 38).
+- [ ] `flow.wait_of` is the one reader for every kind and subject, with a fixed precedence and an `unread` answer; `brief.waits` and `runlog.why` ask it; `run.waiting` and `run.ended` reach every subject (tests 14, 27, 41).
+- [ ] A person pauses and unpauses a running step through Temporal's Activity pause on the Desk, the API and the CLI; Temporal owns the pause and the run-log mark follows it from any source; the session stops and its work resumes; a standing pause is reminded; any other retry is `Lost` and any other failure is tried once (tests 28, 29, 30, 40, 43).
 - [ ] A coalesced flow's waiting run is an abandoned child with a fixed id; the other sites are audited in the design (test 31).
-- [ ] No run executes anywhere but the engine; `factory sdlc run start` and `watch` go through it; open old session runs are taken over and previewed (tests 32, 33).
-- [ ] The old answer trigger and its fields, `engine/engine/behind.py` and `runs_in` are gone, and a start held behind the repo is found by `FactoryWait` (tests 34, 35).
-- [ ] An open run that cannot move, and a pinned build with no worker, show in the engine's health on every face (test 36); the SDK and server versions are pinned exactly (test 37).
-- [ ] 781's budgets and reliability tests hold (781's tests 15 to 22); lateness is derived from past waits and reminds on a durable timer (781's tests 9, 17, 24, 25).
-- [ ] The run page and the health part have no sideways scroll at phone width and read in both themes (look:run-paused, look:health-stuck-run).
+- [ ] No run executes anywhere but the engine; a session starts, watches and answers its run through the engine's commands, and `watch` returns the wait and the command that answers it; open old session runs are taken over and previewed; `runs_in` is refused with its reason (tests 32, 33, 42).
+- [ ] The old answer trigger and its fields, `engine/engine/behind.py` and `runs_in` are gone; a start held behind the repo is one `build-wait/<key>` waiter however many starts arrive, and a support signal waits for the build the same way (tests 34, 35, 39).
+- [ ] An open run that cannot move, and a pinned build with no worker, show in the engine's health on every face, named by run and cause, without holding a deploy (test 36); the SDK and server versions are pinned exactly (test 37).
+- [ ] 781's budgets and reliability tests hold (781's tests 15 to 22, test 20 as amended); lateness is derived from past waits and reminds on a durable timer (781's tests 9, 17, 24, 25).
+- [ ] The run page, the inbox item of a paused run and the health part have no sideways scroll at phone width and read in both themes (look:run-paused, look:health-stuck-run).
 - [ ] Every rules file changed is listed in the Files table; none grants a tool, permission or setting; no AI attribution anywhere.
 
 ## Open Questions
@@ -898,10 +1120,11 @@ page = "/engine"
 - [x] Upgrade on continue-as-new (preview). Decided by the principal on 27 Dec: adopt, with the SDK and server pinned (test 37).
 - [x] Activity pause. Decided: built here (section "Activity pause").
 - [x] Notification. Decided: none by default; `tell-waiting` and `notify` are dropped; `run.late` stays an event any flow may listen to, because the reminder's timeout path needs it and it costs nothing when nobody listens.
-- [x] Child workflows. Decided: used; the hand-off and the audit of every site.
+- [x] Child workflows. Decided: used; the hand-off, the build wait and the audit of every site.
 - [x] Waits on every subject. Decided: one mechanism (`wait_of`, `_freed`, the same Update).
 - [x] Runs in a session. Decided: everything moves to the engine; how a session drives and watches is "Runs in the engine".
 - [x] Later tasks. Decided: L5 and L6 and the open-workflow guard are built; L1, the rest of L2, L3 and L4 are dropped for now.
-- [ ] Split `[S]` (runs in the engine) into a second task? It touches about 150 files, mostly one-line edits to flows, blocks and test fixtures, and nothing of it depends on `[P1]` to `[P4]`'s code. Recommended: do not split, because a split leaves two wait mechanisms between the two tasks and this task's acceptance refuses that; if review finds the size unmanageable, split `[S]` out (the files tagged `[S]`), blocked by this task. An unattended run never runs `factory task new`.
-- [ ] Temporal's pause when a step's retries are all non-retryable but `Paused`: the design assumes the server holds the retry of a paused activity and runs it on unpause (781 cites the page: "stops scheduling retries"). Recommended: the build proves it first with test 28 on the dev server (SDK 1.38.0, server 1.32.3); if the server behaves otherwise, the build stops and reports it, and the fallback is the `interrupted` path (`flow_end` records the step interrupted and `flow_next` runs it again) held by the run-log pause fact, which changes this section only.
+- [ ] Split `[S]` (runs in the engine) into a second task? It touches about 150 files, mostly one-line edits to flows, blocks and test fixtures, and it depends on `[P1]`: its watch is the `settled` Update, which reads 781's open wait, so a split-out `[S]` follows `[P1]` to `[P4]`. Recommended: do not split, because a split leaves two wait mechanisms between the two tasks and this task's acceptance refuses that; if review finds the size unmanageable, split `[S]` out (the files tagged `[S]`), blocked by this task. An unattended run never runs `factory task new`.
+- [ ] Temporal's pause when a step's retries are all non-retryable but `Paused`: the design assumes the server holds the retry of a paused activity and runs it on unpause (781 cites the page: "stops scheduling retries"), and that the beat the activity sends after the pause's cancel is kept as the next attempt's heartbeat details. Recommended: the build proves both first with test 28 on the dev server (SDK 1.38.0, server 1.32.3); if the server behaves otherwise, the build stops and reports it, and the fallback is the `interrupted` path (`flow_end` records the step interrupted and `flow_next` runs it again) held by the run-log pause mark, which changes this section only.
+- [ ] The visibility attributes the design reads (`TemporalReportedProblems` for a failing workflow task, `TemporalPauseInfo` for a paused activity, `TemporalWorkerDeploymentVersion` for a pinned run) on the pinned server 1.32.3. Recommended: the build confirms each with tests 28 and 36 before building on it; if one is missing on the pinned server, the build stops and reports which, because the fallback (a describe of every open run) is the cost the health read was changed to avoid.
 - [ ] `run.waiting` and `run.ended` lose the `task` key (replaced by `target` and `subject`). Recommended: yes; no flow of the factory reads `task` (dispatch listens to the events as nets), and the build greps every project flow shipped to confirm.

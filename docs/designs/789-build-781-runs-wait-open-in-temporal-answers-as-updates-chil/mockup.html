@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>MOCKUP #789: a paused run, and an engine with a run that cannot move</title>
+<title>MOCKUP #789: pausing a step, a paused run in the inbox, and runs that cannot move</title>
 <style>
 :root{--bg:#fff;--card:#fbfbfa;--fg:#1e1d1b;--muted:#544e4c;--border:#1e1d1b1f;--head:#f1f0ee;--accent:#3e63dd;--on-accent:#fff;--ink:#3a5bc7;--done:#00705f;--warn:#8f5300;--danger:#c01048;--pill-info:#e6edfe;--pill-attention:#fff1c2;--pill-negative:#ffe6ec;--pill-neutral:#efeeec;--mono:ui-monospace,SFMono-Regular,Menlo,monospace;--r:4px;color-scheme:light dark}
 @media (prefers-color-scheme:dark){:root{--bg:#111;--card:#191919;--fg:#fbfbfa;--muted:#c3c2bb;--border:#fbfbfa24;--head:#222221;--ink:#9eb1ff;--done:#0bd8b6;--warn:#ffca16;--danger:#ff92ad;--pill-info:#182449;--pill-attention:#302008;--pill-negative:#3a141e;--pill-neutral:#2a2a28}}
@@ -21,17 +21,42 @@ button{min-height:44px;padding:0 16px;border-radius:var(--r);border:1px solid va
 button.primary{background:var(--accent);color:var(--on-accent);border-color:var(--accent)}
 .scroll{overflow-x:auto}table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:6px 10px;border-bottom:1px solid var(--border);vertical-align:top}th{background:var(--head);font-size:12px}
 .parts{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0}
+label{display:block;font-size:12px;color:var(--muted);margin:8px 0 4px}input{width:100%;min-height:44px;padding:0 10px;border:1px solid var(--border);border-radius:var(--r);background:var(--bg);color:var(--fg);font:inherit}
+.card{border:1px solid var(--border);border-radius:var(--r);background:var(--card);padding:10px 12px;margin:8px 0}
+.refusal{border:1px solid var(--border);border-left:4px solid var(--muted);background:var(--card);border-radius:var(--r);padding:8px 12px;margin:8px 0}
+.cap{font-size:12px;color:var(--muted);margin:0 0 6px;font-weight:600}
 </style></head><body>
-<div class="banner">MOCKUP: not production code. Data shapes: runlog.paused (who, why, at), flow.wait_of kinds, Vitals.parts with the new `runs` part.</div>
+<div class="banner">MOCKUP: not production code. Data shapes: runlog.Pause (step, activity, state pausing|paused, who, why, at), flow.WaitOf (kind, step, says, since), the inbox's offer per kind (brief.command_for), Vitals.parts with the new `runs` part and Vitals.runs_why, ops.Stuck (workflow, run, flow, why).</div>
 <div class="wrap">
 
-<section class="frame desk" aria-label="Run page at desk width, paused">
+<section class="frame desk" aria-label="Run page at desk width, a step running, with Pause">
   <div class="top"><b>Runs</b><span class="note">feature-delivery-20261228-193226-macbook-pro-m4-0000</span></div>
   <main>
+    <p class="cap">1. A step is running: Pause, with an optional note</p>
+    <h1>Build 781</h1>
+    <div><span class="pill info">&#9654; Running</span> <span class="pill info">step: build (agent)</span></div>
+    <form>
+      <label for="note">Why (for whoever unpauses it; optional)</label>
+      <input id="note" value="checking the migration before it goes on">
+      <div class="actions"><button class="primary" type="button">Pause&hellip;</button><button type="button">Stop&hellip;</button></div>
+    </form>
+    <p class="note">Confirm step (the action's preview): "Pauses step build of run feature-delivery-&hellip;0000. Its session stops at its next check, its work is kept, and unpause continues it in the same session."</p>
+    <div class="refusal"><b>When no step runs</b><br><span class="note">Run quality-fix-20261227-092300-macbook-pro-m4-0000 is not running a step: it waits, or runs between steps. Nothing was changed.</span></div>
+  </main>
+</section>
+
+<section class="frame desk" aria-label="Run page at desk width, pausing then paused">
+  <div class="top"><b>Runs</b><span class="note">feature-delivery-20261228-193226-macbook-pro-m4-0000</span></div>
+  <main>
+    <p class="cap">2. Just after Pause: the step has not stopped yet</p>
+    <div><span class="pill warn">&#8987; Pausing</span> <span class="pill info">step: build (agent)</span></div>
+    <div class="finding"><b>Pausing: the step stops at its next check (asked by slavab)</b>
+      <span class="note">The agent may still be writing until then.</span></div>
+    <p class="cap" style="margin-top:16px">3. The step has stopped</p>
     <h1>Build 781</h1>
     <div><span class="pill warn">&#9208; Paused</span> <span class="pill info">step: build (agent)</span> <span class="pill ok">waits for you to unpause</span></div>
-    <div class="finding"><b>Paused by slavab, 14 min ago: "checking the migration before it goes on"</b>
-      <span class="note">The session stopped on its last heartbeat and its work is kept. Unpause continues it in the same session.</span></div>
+    <div class="finding"><b>Paused by slavab: checking the migration before it goes on</b>
+      <span class="note">Since 12:41 (14 min). The session stopped; its work is kept. Unpause continues it in the same session.</span></div>
     <div class="actions">
       <form><button class="primary" type="button">Unpause</button></form>
       <form><button type="button">Stop&hellip;</button></form>
@@ -43,9 +68,7 @@ button.primary{background:var(--accent);color:var(--on-accent);border-color:var(
       <tr><td>approve design</td><td>human</td><td><span class="pill ok">&#10003; approved by slavab</span></td><td>11:20</td></tr>
       <tr><td>build</td><td>agent</td><td><span class="pill warn">&#9208; paused</span></td><td>12:41</td></tr>
     </table></div>
-    <p class="note">Same words on the board, <span class="mono">factory task show</span> and the inbox: "paused by slavab". A run that waits on a person reads "waits for you: &lt;question&gt;".</p>
-    <h2>From the CLI</h2>
-    <p class="mono">factory engine flow pause RUN --note "why" &middot; factory engine flow unpause RUN</p>
+    <p class="note">A pause left standing is reminded and shown late like any wait for a person. From the CLI: <span class="mono">factory engine flow pause RUN --note "why"</span>, <span class="mono">factory engine flow unpause RUN</span>. An old run reads "Ran in a session"; a new one has no "Ran in" line.</p>
   </main>
 </section>
 
@@ -64,21 +87,58 @@ button.primary{background:var(--accent);color:var(--on-accent);border-color:var(
   </main>
 </section>
 
-<section class="frame desk" aria-label="Engine health with a run that cannot move">
-  <div class="top"><b>Engine degraded</b> <span class="pill bad">&#9888; 1 run cannot move</span></div>
+<section class="frame desk" aria-label="Inbox and board, a paused run beside a decision">
+  <div class="top"><b>Inbox</b> <span class="pill warn">2 wait for you</span></div>
+  <main>
+    <div class="card"><span class="pill warn">&#10067; Decision</span> <b>Approve the design</b> <span class="note">&middot; task 812 &middot; since 10:05</span>
+      <div class="actions"><button class="primary" type="button">Answer&hellip;</button></div>
+      <span class="note mono">factory engine flow answer &hellip; (as the inbox prints it)</span></div>
+    <div class="card"><span class="pill warn">&#9208; Paused</span> <b>Build 781, step build</b> <span class="note">&middot; paused by slavab: checking the migration before it goes on &middot; since 12:41</span>
+      <div class="actions"><button class="primary" type="button">Unpause</button></div>
+      <span class="note mono">factory engine flow unpause feature-delivery-20261228-193226-macbook-pro-m4-0000</span></div>
+    <div class="card"><span class="pill ok">&#8987; Waits for a run place</span> <b>Quality fix</b> <span class="note">&middot; goes on by itself when a place is free</span></div>
+    <h2>Board card</h2>
+    <div class="card" style="max-width:280px"><b>#789 Build 781</b><br><span class="pill warn">&#9208; waiting: paused</span> <span class="note">by slavab</span></div>
+  </main>
+</section>
+
+<section class="frame phone" aria-label="Inbox at 390 px, a paused run">
+  <div class="top"><b>Inbox</b></div>
+  <main>
+    <div class="card"><span class="pill warn">&#9208; Paused</span><br><b>Build 781, step build</b><br><span class="note">paused by slavab: checking the migration before it goes on &middot; since 12:41</span>
+      <div class="actions"><button class="primary" type="button">Unpause</button></div></div>
+  </main>
+</section>
+
+<section class="frame desk" aria-label="Engine page with three runs that cannot move">
+  <div class="top"><b>Engine running</b> <span class="pill bad">&#9888; runs: 3 cannot move</span></div>
   <main>
     <div class="parts">
       <span class="pill ok">&#10003; temporal healthy</span><span class="pill ok">&#10003; build healthy</span>
       <span class="pill ok">&#10003; worker healthy</span><span class="pill bad">&#9888; runs degraded</span>
     </div>
-    <div class="finding" style="border-left-color:var(--danger)"><b>run feature-delivery-20261227-091809-macbook-pro-m4-0000 cannot move</b>
-      <span class="note">its workflow task failed 6 times (Temporal's Task Failures view names why). Until it is fixed the run waits open and nobody is told by a push: it is shown here, on the Inbox and in the API.</span></div>
+    <div class="finding" style="border-left-color:var(--danger)"><b>3 runs cannot move: feature-delivery-20261227-091809-macbook-pro-m4-0000 (feature-delivery): its workflow task fails: non-determinism in step build; see the engine page</b>
+      <span class="note">The engine itself is running and deploys go on: a stuck run never holds the build that would fix it. Shown here, in <span class="mono">GET /api/v1/health</span> and in <span class="mono">factory engine status</span>; nobody is pushed.</span></div>
     <div class="scroll"><table>
-      <tr><th>Run</th><th>Why it cannot move</th><th>Build</th></tr>
-      <tr><td class="mono">feature-delivery-2026&hellip;0000</td><td>workflow task failed 6 times</td><td class="mono">d5851b349e76</td></tr>
-      <tr><td class="mono">quality-fix-2026&hellip;0000</td><td>pinned to build 9c1f0a77be2d, which no worker polls</td><td class="mono">9c1f0a77be2d</td></tr>
+      <tr><th>Run</th><th>Flow</th><th>Why it cannot move</th><th>What moves it</th></tr>
+      <tr><td class="mono"><a href="#">feature-delivery-2026&hellip;0000</a></td><td>feature-delivery</td><td>its workflow task fails: non-determinism in step build</td><td>a fix of the flow's code; then the run goes on</td></tr>
+      <tr><td class="mono"><a href="#">quality-fix-2026&hellip;0000</a></td><td>quality-fix</td><td>pinned to build 9c1f0a77be2d, which no worker polls</td><td>the next <span class="mono">factory engine reconcile</span> moves it to the current build, or start that build's worker</td></tr>
+      <tr><td class="mono">workflow support/acme/4412 (no run recorded)</td><td>&mdash;</td><td>pinned to build 9c1f0a77be2d, which no worker polls</td><td>the next <span class="mono">factory engine reconcile</span></td></tr>
     </table></div>
-    <p class="note">Same part, same words in <span class="mono">GET /api/v1/health</span> and <span class="mono">factory engine status</span>.</p>
+  </main>
+</section>
+
+<section class="frame phone" aria-label="Engine page at 390 px, runs that cannot move">
+  <div class="top"><b>Engine running</b></div>
+  <main>
+    <div class="parts"><span class="pill ok">&#10003; temporal</span><span class="pill ok">&#10003; build</span><span class="pill ok">&#10003; worker</span><span class="pill bad">&#9888; runs: 3</span></div>
+    <div class="finding" style="border-left-color:var(--danger)"><b>3 runs cannot move</b><span class="note">feature-delivery-&hellip;0000 (feature-delivery): its workflow task fails: non-determinism in step build; see the engine page</span></div>
+    <div class="scroll"><table>
+      <tr><th>Run</th><th>Why</th></tr>
+      <tr><td class="mono">feature-delivery-&hellip;0000</td><td>workflow task fails</td></tr>
+      <tr><td class="mono">quality-fix-&hellip;0000</td><td>build without a worker</td></tr>
+      <tr><td class="mono">support/acme/4412</td><td>build without a worker</td></tr>
+    </table></div>
   </main>
 </section>
 
