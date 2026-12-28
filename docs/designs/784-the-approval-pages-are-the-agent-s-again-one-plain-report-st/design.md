@@ -24,8 +24,8 @@ step and is undone at the step's close, nothing committed; `unchecked_heads` doe
 | 6 | `plugins/factory/sfactory/cli.py` | Modify | Remove the `design-brief` and `merge-brief` step commands and `shown_inputs`, which only the merge page used. |
 | 7 | `plugins/factory/sfactory/runner.py` | Modify | `READ_ONLY_TOOLS` gains `factory page` and `cp`; `agent_invocation` tells the sandbox the step is read-only. |
 | 8 | `plugins/factory/sfactory/agentsandbox.py` | Modify | A read-only session's box: writable only in its output folders, the whole checkout and git's folders denied, `Write`/`Edit` refused there; `Format.render` keeps its precise type with the flag; `Boundary.workdir`'s comment states the read-only case. |
-| 9 | `plugins/factory/sfactory/outputs.py` | Modify | `restore`: put the working tree back to a snapshot, touching nothing else (index, HEAD). |
-| 10 | `plugins/factory/sfactory/flow.py` | Modify | `_end`: beside `head_moved`, a read-only step whose tree differs from its recorded base is restored and fails as its contract (cause `CONTRACT`), on every way it ends, before `_close_outputs`; `context`: a read-only step is told it changes nothing in the repo, in place of the commit sentence. (Was `engine/engine/activities/agent.py`: the check moved to where every attempt ends, in the engine and in a session run; the activity is unchanged.) |
+| 9 | `plugins/factory/sfactory/outputs.py` | Modify | `restore`: put the working tree back to a snapshot, touching nothing else (index, HEAD); returns the tree it found (so what it put back can be had again) and the paths. |
+| 10 | `plugins/factory/sfactory/flow.py` | Modify | `_end`: beside `head_moved`, a read-only step whose tree differs from its recorded base is restored and fails as its contract (cause `CONTRACT`), on every way it ends, before `_close_outputs`, which never commits a read-only step (a put back that failed leaves its changes in the tree, named in the note); the note names the tree it left; `context`: a read-only step is told it changes nothing in the repo, in place of the commit sentence. (Was `engine/engine/activities/agent.py`: the check moved to where every attempt ends, in the engine and in a session run; the activity is unchanged.) |
 | 11 | `plugins/factory/sfactory/sdlc.py` | Modify | `unchecked_heads` does not count a `read_only` agent step as a writer; `head_problems` passes `read_only` to it. |
 | 12 | `plugins/factory/skills/report/SKILL.md` | Modify | Reads its inputs instead of `gh pr view` and `factory task show`; no mention of code pages. |
 | 13 | `docs/factory-sdlc.md` | Modify | "The report before an approval" and the `read_only` block key say what is true now. |
@@ -84,7 +84,7 @@ attempt's close, the next attempt's base is clean too.
 | Layer | Holds | Where |
 |---|---|---|
 | The box (sandbox) | a read-only session can write only its output folders; the checkout and git's folders are denied, `Write`/`Edit` there are refused | `agentsandbox._claude(read_only=True)`; proved by `agentprobe.boundary(read_only=True)` and `check` |
-| The step's close | the checkout is the tree the attempt began on; else restore it and fail the step as its contract, nothing committed, whatever the result was | `flow._end` (beside `head_moved`), `outputs.restore` |
+| The step's close | the checkout is the tree the attempt began on; else restore it and fail the step as its contract; nothing is committed by construction (`_close_outputs` skips the commit of a read-only step, so a put back that fails cannot commit), whatever the result was; the note names the tree it left (`git restore --source=<tree> -- <path>`) | `flow._end` (beside `head_moved`), `outputs.restore` |
 | What the step is told | it changes nothing in the repo; a change fails it | `flow.context`, from the entry's `read_only` |
 | The flow check | a `read_only` step is not a writer of the head | `sdlc.unchecked_heads` |
 
@@ -329,10 +329,10 @@ def boundary(cfg: config_mod.Config, worktree: Path, folders: list[str], edits_r
 
 ```python
 # plugins/factory/sfactory/outputs.py: after `snapshot`
-def restore(root: Path, tree: str) -> list[str]:
+def restore(root: Path, tree: str) -> tuple[str, list[str]]:
     """Put the working tree back to `tree` (a snapshot of it, `snapshot`): each path the tree and the tree now differ in
-    is written as `tree` has it, or deleted when `tree` lacks it. The index and HEAD are not touched. The paths put back.
-    Each git call is bounded as the module's others are (`_git`)."""
+    is written as `tree` has it, or deleted when `tree` lacks it. The index and HEAD are not touched. The tree it found, already in git's object store, so what it put back can be had
+    again with `git restore --source=<it> -- <path>`; the paths put back. Each git call is bounded as the module's others are (`_git`)."""
     now = snapshot(root)
     paths = touched(root, tree, now)
     for path in paths:
@@ -340,7 +340,7 @@ def restore(root: Path, tree: str) -> list[str]:
             _git(root, "restore", f"--source={tree}", "--worktree", "--", path)
         else:
             (root / path).unlink(missing_ok=True)
-    return paths
+    return now, paths
 ```
 
 ```python
