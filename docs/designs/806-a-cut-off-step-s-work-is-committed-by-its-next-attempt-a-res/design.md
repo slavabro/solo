@@ -1,6 +1,6 @@
 # #806: A cut-off step's work is committed by its next attempt: a resumed build ended ok and left its changes uncommitted
 
-**Design:** drafting
+**Design:** approved
 
 ## Description
 
@@ -124,10 +124,10 @@ Reuse the repo and run fixtures of `tests/test_flow.py` (`make_project`, `write_
 
 ## Implementation Checklist
 
-1. Add `carried_base` to `plugins/factory/sfactory/flow.py` and use it in `_open_outputs`.
-2. Add the leftover-paths guard to `_close_outputs` in `plugins/factory/sfactory/flow.py`.
-3. Add tests 1–4 to `tests/test_flow.py`.
-4. Run `python3 -m unittest tests.test_flow tests.test_flow_retries` and fix what they report.
+1. [x] Add `carried_base` to `plugins/factory/sfactory/flow.py` and use it in `_open_outputs`.
+2. [x] Add the leftover-paths guard to `_close_outputs` in `plugins/factory/sfactory/flow.py`.
+3. [x] Add tests 1–4 to `tests/test_flow.py`.
+4. [x] Run `python3 -m unittest tests.test_flow tests.test_flow_retries` and fix what they report.
 
 ## Acceptance Criteria
 
@@ -139,3 +139,5 @@ Reuse the repo and run fixtures of `tests/test_flow.py` (`make_project`, `write_
 ## Open Questions
 
 - [ ] Should the dirty-worktree guard also run for steps that make no commit by design (script steps with `after` actions)? Recommended: yes for agent steps only, as `_close_outputs` is their close; script steps are not changed here, because they have no begin-tree.
+- [ ] The question above assumes `_close_outputs` closes only agent steps. It closes script steps too (`_close_script`), and they do record a begin-tree (`_execute` calls `_open_outputs`). Built as the Code Examples place it: the guard is in `_close_outputs`, so it holds for both kinds, which matches the ask's "no later step starts on top of a step's uncommitted work". Recommended: keep it.
+- [ ] `tests/test_outputs.py` (not in the Files table) asserted the old contract the guard reverses: a developer's edit made before the step stays uncommitted and the step still ends ok (`StepsLeave.test_each_step_leaves_one_commit_its_files_by_kind_and_kept_files`). Recommended, and built: drop that scratch edit from that test (its subject is the commit and kept files, which stand), and assert in test 4 that the step's own edit is committed without the edit that was not its own, which stays and is named.

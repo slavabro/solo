@@ -1471,16 +1471,30 @@ def _write_reentry(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any]
         pass
 
 
+def carried_base(run: runlog.Run, row: runlog.StepRow) -> str:
+    """The tree an attempt starts from when the attempt before it, of the same step, left its work uncommitted (cut off,
+    or ended with nothing committed) and nothing was committed since: that attempt's own begin-tree, so its work is this
+    step's work and this attempt's commit holds it. "" when there is nothing to carry (take a fresh snapshot)."""
+    earlier = next((s for s in reversed(run.steps) if s.seq < row.seq and s.step == row.step), None)
+    if earlier is None:
+        return ""
+    record = next((o for o in runlog.outputs(run.id) if o["seq"] == earlier.seq), None)
+    root = Path(run.root)
+    if not record or not record["base"] or record["commit_sha"] or not outputs.is_repo(root):
+        return ""
+    return record["base"] if record["head"] == outputs.head(root) else ""
+
+
 def _open_outputs(run: runlog.Run, row: runlog.StepRow, base: str = "") -> None:
     """A step attempt starts: its output folder, the working tree it starts from (`base`: the tree a person's
-    session started from, when the step's work is already done) and the commit it starts on (`head_moved` reads it)."""
+    session started from, when the step's work is already done; else the tree an earlier attempt of this step left
+    uncommitted began on, `carried_base`; else the tree as it is) and the commit it starts on (`head_moved` reads it)."""
     outputs.folder(run.id, row.step, row.attempt).mkdir(parents=True, exist_ok=True)
     root, head = Path(run.root), ""
-    if not base:
-        try:
-            base = outputs.snapshot(root)
-        except OSError:
-            base = ""
+    try:
+        base = base or carried_base(run, row) or outputs.snapshot(root)
+    except OSError:
+        base = ""
     with contextlib.suppress(OSError):
         head = outputs.head(root) if outputs.is_repo(root) else ""
     runlog.output_begin(run.id, row.seq, row.step, row.attempt, base, head)
@@ -1563,13 +1577,17 @@ def _close_outputs(project: sdlc.Project, run: runlog.Run, row: runlog.StepRow, 
     unsaved: endings.Ending | None = None
     files: list[dict[str, Any]] = []
     after = made = ""
+    left: list[str] = []
     try:
         after = outputs.snapshot(root)
         files = outputs.changes(root, record["base"], after, outputs.sort_rules(project.cfg))
         made = outputs.commit(root, outputs.touched(root, record["base"], after),
                               commit_message(project, run, row, entry, ok, files))
+        if ok and outputs.is_repo(root) and not outputs.merging(root) and (left := outputs.uncommitted(root, ["."])):
+            raise OSError("left uncommitted: " + ", ".join(left))  # no later step or review starts on top of it
     except OSError as e:
-        ok = ok and not outputs.merging(root)  # a step that left the merge open has not done its work
+        # a step that left the merge open, or its worktree dirty, has not done its work
+        ok = False if left else ok and not outputs.merging(root)
         notes.append(f"repo changes not committed: {e}")
         unsaved = endingsources.StepSource().ending(endingsources.StepFact(name, "not_committed", runlog.CHANGE, lines,
                                                                            said=str(e)))
