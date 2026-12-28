@@ -124,10 +124,10 @@ Reuse `git` and the temp-repo helpers from `tests/test_flow.py` (`make_project`)
 
 ## Acceptance Criteria
 
-- [ ] `outputs.commit` commits a `git rm` deletion, a `git mv` rename, a staged-then-edited file and a staged-then-deleted file, in the ordinary and the open-merge path, leaving the worktree clean of them (`tests/test_outputs.py`).
-- [ ] `outputs.statuses` is the only reader of `git status` letters and `commit` never adds a path whose status is `D ` (read the code).
-- [ ] The `git rm` test fails on the old code with the pathspec error.
-- [ ] A resume of runs 784 and 786 can commit their left files once deployed (follows from the first criterion; no code of its own).
+- [x] `outputs.commit` commits a `git rm` deletion, a `git mv` rename, a staged-then-edited file and a staged-then-deleted file, in the ordinary and the open-merge path, leaving the worktree clean of them (`tests/test_outputs.py`).
+- [x] `outputs.statuses` is the only reader of `git status` letters and `commit` never adds a path whose status is `D ` (read the code).
+- [x] The `git rm` test fails on the old code with the pathspec error.
+- [x] A resume of runs 784 and 786 can commit their left files once deployed (follows from the first criterion; no code of its own).
 
 ## Open Questions
 
