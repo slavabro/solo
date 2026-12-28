@@ -30,11 +30,11 @@ Stops a new task's screenshots from being copied into Temporal's history, and cl
 - `engine/engine/activities/flows.py`
   `flow_start` promotes the staged files into the run's folder instead of writing bytes from its input
 - `engine/engine/activities/upkeep.py`
-  The upkeep pass removes staged folders no open or finished start owns (a crash between staging and start)
+  The upkeep pass removes staged folders no open or finished start owns (a crash between staging and start); `act` discards one itself only when the start is known not to have happened
 - `engine/engine/settings.py`
   `image_bytes`: key, field with derived default, validation, reference line in the docstring
 - `engine/engine/desk/server.py`
-  `body_limit(settings)` derives the request body limit from the largest webhook and from what an `act` may carry; the wrong comment goes
+  `body_limit(settings)` derives the request body limit from the largest webhook and, only for an act from a signed-in page or a token that may make it, from what an `act` may carry; the wrong comment goes
 - `plugins/factory/sfactory/stores.py`
   A `Place` for the engine's staged uploads, with what removes them
 - `plugins/factory/sfactory/outputs.py`
