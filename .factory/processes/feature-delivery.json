@@ -1,0 +1,10 @@
+{
+  "extends": "factory:feature-delivery",
+  "patch": {
+    "set": {
+      "design": {
+        "model": "opus"
+      }
+    }
+  }
+}
