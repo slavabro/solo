@@ -57,9 +57,42 @@ def given(run_id: str) -> Path:
 
 
 def given_images(run_id: str) -> Path:
-    """The images the run was started with: written by the engine (attachments.keep), copied into each step that reads
-    them (flow._copy_images). The one owner of the folder's name."""
+    """The images the run was started with: moved there by the engine (attachments.promote), copied into each step
+    that reads them (flow._copy_images, through `restore_images`). The one owner of the folder's name."""
     return given(run_id) / "images"
+
+
+GIVEN_KEY = "given_images"  # the run data key of the start's image references (JSON): `actions.start_input` writes it
+
+
+def uploads(upload: str) -> Path:
+    """Images `act` staged for a start that has no run yet: `attachments.stage` writes them, `attachments.promote` moves
+    them into `given_images` once `flow_start` has made the run. The one owner of the folder's name; its id is a
+    generated hex string, which the caller never takes from a person."""
+    return stores.place(runlog.db_path().parent, "uploads") / upload
+
+
+def restore_images(run_id: str, recorded: str) -> tuple[list[Path], str]:
+    """The run's images as files, read from its record (`recorded`: the run data's `GIVEN_KEY`) and checked against it:
+    (the files, "") or ([], the reason a person reads, naming the image). Unknown stays unknown: a missing or short file
+    is a reason, never an empty list. A run with no record has the files its folder holds (a run started before images
+    travelled by reference kept them there unrecorded), so none at all when none were given."""
+    home = given_images(run_id)
+    if not recorded:
+        return (sorted(p for p in home.iterdir() if p.is_file()) if home.is_dir() else []), ""
+    files = []
+    for item in json.loads(recorded):
+        file = home / item["file"]
+        try:
+            ok = file.stat().st_size == item["size"]
+        except OSError as e:
+            return [], (f"{item['name']}: its stored image can't be read ({e.strerror or e}); add it again by starting "
+                        "the task anew")
+        if not ok:
+            return [], (f"{item['name']}: its stored image is not the size recorded ({item['size']} bytes); add it again "
+                        "by starting the task anew")
+        files.append(file)
+    return files, ""
 
 
 def result_path(out: Path) -> Path:

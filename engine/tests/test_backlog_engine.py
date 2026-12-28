@@ -436,9 +436,9 @@ class BacklogEngineTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
 
     async def test_the_cli_reads_image_files_into_the_start_and_refuses_what_it_cannot_send(self):
         """The CLI's face of an `images` input (#754): `factory task new --ask … --image PATH` hands the engine's CLI
-        the path; the engine reads the file into task.capture's start (FlowInput.images), the run records its name,
-        type and size, and the plan names it and the room, never its bytes. `--image` on an action that takes none, or
-        a path it can't read, is refused in words."""
+        the path; the engine reads the file and stages it for task.capture's start (FlowInput.images holds its
+        reference), the run records its name, type and size, and the plan names it and the room, never its bytes.
+        `--image` on an action that takes none, or a path it can't read, is refused in words."""
         from engine import attachments
         from engine.factory import outputs as factory_outputs, ui_fmt
         from engine.models import FlowInput
@@ -478,8 +478,11 @@ class BacklogEngineTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
             history = await self.client.get_workflow_handle(started["workflow"]).fetch_history()
             [inp] = await self.client.data_converter.decode(
                 history.events[0].workflow_execution_started_event_attributes.input.payloads, [FlowInput])
-            self.assertEqual([(i.name, i.type, base64.b64decode(i.data)) for i in inp.images],
-                             [("Screenshot 09.14.png", "image/png", raw)])
+            self.assertEqual([(i.name, i.type, i.size) for i in inp.images],  # references: the bytes are on disk
+                             [("Screenshot 09.14.png", "image/png", len(raw))])
+            self.assertNotIn(encoded.encode(), b"".join(p.data for p in
+                                                       history.events[0].workflow_execution_started_event_attributes
+                                                       .input.payloads))
             said = [{"name": "Screenshot 09.14.png", "type": "image/png", "size": len(raw)}]
             self.assertEqual(json.loads(inp.data["images"]), said)
             self.assertEqual(json.loads(runlog.get(started["run"]).data["images"]), said)

@@ -56,7 +56,7 @@ class EverySamplePageTest(unittest.TestCase):
         row = re.search(r"<template>(.*?)</template>", ui_form.images_field(
             "in.x", "X", "", 1000, ["image/png"], attachments.words(1000)), re.S).group(1)
         empty_row = re.sub(r'(src|class)="[^"]*"', "", row)
-        for address, dropping in (("/sample/new-task", 1), ("/design?part=images", 1)):
+        for address, dropping in (("/sample/new-task", 0), ("/design?part=images", 1)):
             with self.subTest(address):
                 page = preview.answer(address)[0]
                 drawn = re.sub(r"<template>.*?</template>", "", page, flags=re.S)
@@ -66,7 +66,25 @@ class EverySamplePageTest(unittest.TestCase):
                     self.assertEqual(re.sub(r'(src|class)="[^"]*"', "", re.sub(r'(<span[^>]*>)[^<]*', r"\1", r)),
                                      empty_row)
                 self.assertEqual(drawn.count('class="images-field dropping"'), dropping)
-                self.assertIn("Drop the image here to add it.", drawn)
+                self.assertEqual("Drop the image here to add it." in drawn, bool(dropping))
+
+    def test_a_refusal_is_drawn_as_the_script_draws_one(self):
+        """`ImagesState.refused`: the status line the script marks `refused` (FORM_CSS: the warning sign, the attention
+        tint) with the refusal's words, on `/design` and on the new-task sample; the script's own toggle is the same
+        class on the same element."""
+        import html
+        from engine.desk import design_page
+        from engine.factory import ui, ui_form
+        said = html.escape(design_page.REFUSED, quote=False)
+        self.assertIn('.images-field>.note.refused::before{content:"⚠ "}', ui_form.FORM_CSS)
+        self.assertIn('say.classList.toggle("refused", refused)', ui.JS)
+        for address in ("/design?part=images", "/sample/new-task"):
+            with self.subTest(address):
+                page = re.sub(r"<template>.*?</template>", "", preview.answer(address)[0], flags=re.S)
+                [note] = re.findall(r'<span class="note refused" role="status"[^>]*data-images-say>([^<]*)</span>', page)
+                self.assertEqual(note, said)
+                self.assertIn("does not fit", note)
+        self.assertIn("A file refused", preview.answer("/design?part=images")[0])
 
     def test_every_picture_a_sample_draws_is_served_and_allowed_by_the_policy_it_is_sent_with(self):
         addresses = [f"/sample/{k}" for k in samples.PAGES] + ["/design", "/design?part=images"]

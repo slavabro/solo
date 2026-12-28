@@ -90,10 +90,11 @@ def sticky_actions(*buttons: str) -> str:
 
 @dataclass(frozen=True)
 class ImagesState:
-    """What the part shows drawn on the server: nothing on a real page (the script adds rows); a sample's images and
-    drop target, so a look sees the states the script makes, from the same markup."""
+    """What the part shows drawn on the server: nothing on a real page (the script adds rows); a sample's images, drop
+    target and refusal, so a look sees the states the script makes, from the same markup."""
     added: tuple[tuple[str, str], ...] = ()  # (name, thumbnail src from 'self')
     dropping: bool = False
+    refused: str = ""  # a refusal's words, drawn as the script draws one (`note refused`)
 
 
 @dataclass(frozen=True)
@@ -123,7 +124,8 @@ def images_field(name: str, label: str, help: str, room: int, types: Sequence[st
     the help names. Without script the control is absent and the form still sends words."""
     add = "Add one with +, or drop or paste it on the box." if box else "Add one with +, or drop it here."
     how = (f"{help.rstrip('.')}. " if help else "") + f"{add} Up to about {words.room} in all."
-    say = "Drop the image here to add it." if shown.dropping else ""
+    say = shown.refused or ("Drop the image here to add it." if shown.dropping else "")
+    mark = " refused" if shown.refused else ""
     return field(label, (
         f'<div class="images-field{" dropping" if shown.dropping else ""}" data-images data-room="{room}" '
         f'data-types="{ui.e(",".join(types))}" data-says-type="{ui.e(words.wrong_type)}" '
@@ -131,7 +133,7 @@ def images_field(name: str, label: str, help: str, room: int, types: Sequence[st
         f'<input type="hidden" name="{ui.e(name)}" value="">'
         '<button type="button" class="images-add quiet" aria-label="Add an image">+</button>'
         f'<input type="file" class="images-pick" accept="{ui.e(",".join(types))}" multiple hidden>'
-        f'<span class="note" role="status" aria-live="polite" data-images-say>{ui.e(say)}</span>'
+        f'<span class="note{mark}" role="status" aria-live="polite" data-images-say>{ui.e(say)}</span>'
         f'<template>{_row("", "")}</template>'
         f'<ul class="images-list">{"".join(_row(n, src) for n, src in shown.added)}</ul></div>'), help=how, wide=True)
 

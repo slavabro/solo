@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from engine.settings import EngineSettings
 
@@ -77,10 +77,11 @@ def schedule_of(schedule_id: str) -> tuple[str, str, int] | None:
 
 
 class Image(BaseModel):
-    """One image an action's `images` input carried (engine/attachments.py)."""
-    name: str
+    """One image an action's `images` input carried, by reference: the bytes are in a file (engine/attachments.py)."""
+    name: str  # what the person named it
     type: str  # image/png, image/jpeg, image/gif, image/webp: what `attachments.kind_of` found
-    data: str  # base64
+    size: int  # raw bytes
+    file: str  # the stored file's name (`attachments.names`)
 
 
 class FlowInput(BaseModel):
@@ -99,7 +100,19 @@ class FlowInput(BaseModel):
     answer_step: str = ""  # with trigger "answer": the human step answered, and how
     answer: str = ""
     answer_note: str = ""  # what the person said with it, for the step that runs again
-    images: list[Image] = Field(default_factory=list)  # what an action's `images` input carried; `flow_start` keeps them
+    images: list[Image] = Field(default_factory=list)  # the references of what an action's `images` input carried
+    upload: str = ""  # the staged folder those files wait in until `flow_start` moves them into the run's folder
+    # a start recorded before images travelled by reference (task 754) carried each one's base64 in `images`: only such
+    # a start, continued as new on this build (a `behind` wait), has any here, and `flow_start` writes them as it did then
+    old_images: list[dict[str, str]] = Field(default_factory=list)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _old_images(cls, raw: Any) -> Any:
+        """An old start's images ({name, type, data}) are read into `old_images`, never into a reference."""
+        if isinstance(raw, dict) and any(isinstance(i, dict) and "data" in i for i in raw.get("images") or ()):
+            return {**raw, "images": [], "old_images": raw["images"]}
+        return raw
 
 
 class FlowStart(BaseModel):

@@ -622,6 +622,33 @@ class SafetyTest(unittest.TestCase, Isolated, Served):
         self.assertEqual(status, 503)  # the engine is down here; a refusal (409) goes back the same way
         self.assertIn('<a href="/projects">Back</a>', page)
 
+    def test_the_body_limit_follows_what_an_act_may_carry_read_at_each_request(self):
+        """The most a body may hold is the larger of the largest webhook and an `act` carrying `image_bytes` of images
+        and words as a form encodes them (attachments.body_bytes); a change to engine.toml is live. The webhook's size
+        is made small here, so the bodies are."""
+        from types import SimpleNamespace
+        from engine import attachments, hooks
+        self.assertEqual(desk_server.body_limit(EngineSettings(image_bytes=1)),
+                         max(p.payload_bytes for p in hooks.PROVIDERS.values()))  # a small setting: the webhook's
+        self.assertEqual(desk_server.body_limit(EngineSettings()), attachments.body_bytes(EngineSettings().image_bytes))
+        small = mock.patch.dict(hooks.PROVIDERS, {"github": SimpleNamespace(payload_bytes=100)}, clear=True)
+        small.start()
+        self.addCleanup(small.stop)
+        here = f"http://localhost:{self.port}"
+        written = install.SETTINGS.read_text()
+
+        def sent(size: int) -> int:
+            return self.get("/act/spend", method="POST", origin=here, body=b"x" * size)[0]
+
+        install.SETTINGS.write_text(written + "image_bytes = 30\n")  # base64 40, three times when a form posts it: 120
+        self.assertEqual(desk_server.body_limit(settings_mod.load()), 120)
+        self.assertNotEqual(sent(120), 413)  # an act at the largest image size is read (and judged as a form)
+        self.assertNotEqual(sent(100), 413)  # a webhook's size still is
+        self.assertEqual(sent(121), 413)
+        install.SETTINGS.write_text(written + "image_bytes = 1\n")  # lowered: the webhook's size bounds it, at once
+        self.assertEqual(sent(101), 413)
+        self.assertNotEqual(sent(100), 413)
+
     def test_a_request_never_makes_the_token(self):
         status, _, body = self.get("/?token=anything")
         self.assertEqual(status, 403)

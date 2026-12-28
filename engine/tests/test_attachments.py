@@ -1,6 +1,7 @@
 """The images a start carries (engine/attachments.py), unit tier: what is accepted (by the bytes' signature), how a
-value and the CLI's files are read, the names they are kept under, what the run's record says of them, where the run
-keeps them, and the room a start has for them under the server's payload limit."""
+value and the CLI's files are read, the names they are kept under, what the run's record says of them, how they are
+staged at accept and moved into the run's folder (references in the start, never the bytes), and the engine's own
+limits: `image_bytes` in all, and as many references as Temporal's error size takes."""
 
 from __future__ import annotations
 
@@ -13,7 +14,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from factory_runtime.temporal import TemporalSettings
+from factory_runtime.temporal.converter import data_converter
 
 from engine import attachments
 from engine.factory import outputs
@@ -36,7 +37,11 @@ def value(*items: tuple[str, bytes]) -> str:
 
 
 def image(name: str, raw: bytes = PNG) -> Image:
-    return Image(name=name, type=attachments.kind_of(raw), data=b64(raw))
+    return Image(name=name, type=attachments.kind_of(raw), size=len(raw), file="")
+
+
+def decoded(name: str, raw: bytes = PNG) -> attachments.Decoded:
+    return attachments.Decoded(image(name, raw), raw)
 
 
 def start(**over: object) -> FlowInput:
@@ -50,7 +55,7 @@ class Accepted(unittest.TestCase):
         for raw, kind in ((PNG, "image/png"), (JPEG, "image/jpeg"), (GIF, "image/gif"), (WEBP, "image/webp")):
             self.assertEqual(attachments.kind_of(raw), kind)
             [got] = attachments.parse(value(("x", raw)))
-            self.assertEqual(got.type, kind)
+            self.assertEqual(got.image.type, kind)
         for raw in (WAV, b"plain words", b""):
             self.assertEqual(attachments.kind_of(raw), "")
         with self.assertRaises(ValueError) as caught:
@@ -59,7 +64,8 @@ class Accepted(unittest.TestCase):
 
     def test_the_bytes_say_the_type_not_the_name(self):
         [got] = attachments.parse(value(("shot.jpg", PNG)))
-        self.assertEqual((got.name, got.type, got.data), ("shot.jpg", "image/png", b64(PNG)))
+        self.assertEqual((got.image.name, got.image.type, got.image.size, got.raw),
+                         ("shot.jpg", "image/png", len(PNG), PNG))
 
     def test_a_bad_value_is_refused_in_words(self):
         for bad, said in (("not json", "not a list"), ('{"name": "a"}', "not a list"),
@@ -78,13 +84,13 @@ class Accepted(unittest.TestCase):
 
     def test_a_name_is_kept_without_its_folders(self):
         [got] = attachments.parse(value(("../../etc/shot.png", PNG)))
-        self.assertEqual(got.name, "shot.png")
+        self.assertEqual(got.image.name, "shot.png")
 
     def test_a_name_that_would_be_hidden_empty_or_hold_control_characters_is_made_safe(self):
         for given, kept in ((".png", "image.png"), ("", "image"), ("  ", "image"), ("a\x00b\nc.png", "abc.png"),
                             ("C:\\shots\\win.png", "win.png")):
             [got] = attachments.parse(value((given, PNG)))
-            self.assertEqual(got.name, kept, repr(given))
+            self.assertEqual(got.image.name, kept, repr(given))
 
 
 class Files(unittest.TestCase):
@@ -100,7 +106,7 @@ class Files(unittest.TestCase):
         shot = self.base / "shot.jpg"
         shot.write_bytes(PNG)  # a PNG under a .jpg name
         [got] = attachments.parse(attachments.from_files([str(shot)]))
-        self.assertEqual((got.name, got.type, base64.b64decode(got.data)), ("shot.jpg", "image/png", PNG))
+        self.assertEqual((got.image.name, got.image.type, got.raw), ("shot.jpg", "image/png", PNG))
         gone = str(self.base / "gone.png")
         with self.assertRaises(ValueError) as caught:
             attachments.from_files([str(shot), gone])
@@ -124,62 +130,159 @@ class Files(unittest.TestCase):
         self.assertEqual(len({m.casefold() for m in made}), 3, made)
         self.assertTrue(all(len(m.encode()) <= 255 for m in made), [len(m.encode()) for m in made])
         self.assertEqual([m.rsplit(".", 1)[1] for m in made], ["png", "png", "gif"])
-        attachments.keep("r-long", images)  # the disk takes every name `keep` makes
-        self.assertEqual(len(list(outputs.given_images("r-long").iterdir())), 3)
+        refs = attachments.stage("u-long", "flow/o/r/p/x", [decoded(long), decoded(long), decoded(long, GIF)])
+        self.assertEqual(sorted(p.name for p in outputs.uploads("u-long").iterdir()),  # the disk takes every name
+                         sorted([*(r.file for r in refs), attachments.MARKER]))
+        self.assertTrue(all(len(r.name.encode()) <= 255 for r in refs))  # the name a person reads is cut to it too
 
-    def test_the_run_keeps_one_file_per_image_in_its_own_folder_and_none_when_given_none(self):
-        images = [image("shot.png", PNG), image("Shot.PNG", PNG), image("shot-2.png", JPEG)]
-        attachments.keep("r-1", images)
+    def test_stage_then_promote_moves_each_file_into_the_runs_folder_once_and_twice_is_safe(self):
+        given = [decoded("shot.png", PNG), decoded("Shot.PNG", PNG), decoded("shot-2.png", JPEG)]
+        refs = attachments.stage("u1", "flow/o/r/task-intake/k", given)
+        staged = outputs.uploads("u1")
+        self.assertEqual((staged / attachments.MARKER).read_text(), "flow/o/r/task-intake/k")  # who owns the folder
+        self.assertEqual([(r.name, r.type, r.size) for r in refs], [(d.image.name, d.image.type, d.image.size)
+                                                                    for d in given])
+        self.assertEqual(len({r.file.casefold() for r in refs}), 3)
+        attachments.promote("r-1", "u1", refs)
         folder = outputs.given_images("r-1")
-        kept = sorted(folder.iterdir())
-        self.assertEqual(len(kept), len(images))
-        self.assertEqual(sorted(f.read_bytes() for f in kept), sorted([PNG, PNG, JPEG]))
         self.assertTrue(folder.is_relative_to(outputs.root() / "r-1"))
-        attachments.keep("r-2", [])
-        self.assertFalse(outputs.given("r-2").exists())
+        self.assertEqual(sorted((folder / r.file).read_bytes() for r in refs), sorted([PNG, PNG, JPEG]))
+        self.assertFalse(staged.exists())  # the staged folder goes once its files are home
+        before = sorted((f.name, f.stat().st_mtime_ns) for f in folder.iterdir())
+        attachments.promote("r-1", "u1", refs)  # an activity's retry: the files are there at their sizes
+        self.assertEqual(sorted((f.name, f.stat().st_mtime_ns) for f in folder.iterdir()), before)
+        attachments.promote("r-2", "", [])
+        self.assertFalse(outputs.given("r-2").exists())  # given none: nothing made
+
+    def test_a_file_in_neither_the_staged_nor_the_runs_folder_is_a_failure_naming_it(self):
+        [ref] = attachments.stage("u2", "flow/o/r/p/k", [decoded("basket.png")])
+        (outputs.uploads("u2") / ref.file).unlink()
+        with self.assertRaises(ValueError) as caught:
+            attachments.promote("r-3", "u2", [ref])
+        self.assertIn("basket.png", str(caught.exception))
+        with self.assertRaises(ValueError):
+            attachments.promote("r-3", "", [ref])  # no staged folder named at all
+
+    def test_a_start_recorded_before_references_is_written_as_it_was_then(self):
+        attachments.keep_old("r-old", [{"name": "shot.png", "type": "image/png", "data": b64(PNG)}])
+        self.assertEqual([f.read_bytes() for f in outputs.given_images("r-old").iterdir()], [PNG])
+        files, problem = outputs.restore_images("r-old", "")  # no record: the folder's files, as that build left them
+        self.assertEqual(([f.read_bytes() for f in files], problem), ([PNG], ""))
+        attachments.keep_old("r-none", [])
+        self.assertFalse(outputs.given("r-none").exists())
+
+    def test_discard_removes_a_staged_folder_and_staged_lists_them(self):
+        attachments.stage("u3", "flow/o/r/p/a", [decoded("a.png")])
+        attachments.stage("u4", "flow/o/r/p/b", [decoded("b.png")])
+        self.assertEqual(list(attachments.staged()), ["u3", "u4"])
+        attachments.discard("u3")
+        attachments.discard("")  # no folder named: nothing to do
+        self.assertEqual(list(attachments.staged()), ["u4"])
 
     def test_the_record_says_names_types_and_sizes_never_the_bytes(self):
         images = [image("shot.png", PNG), image("photo.jpg", JPEG)]
-        said = attachments.summary(images)
+        said = attachments.summary(images)  # from the references alone
         self.assertEqual(json.loads(said), [{"name": "shot.png", "type": "image/png", "size": len(PNG)},
                                             {"name": "photo.jpg", "type": "image/jpeg", "size": len(JPEG)}])
         self.assertNotIn(b64(PNG), said)
 
 
-class Room(unittest.TestCase):
-    def test_the_room_is_the_servers_error_size_less_the_start_without_images(self):
-        big = 10 ** 7
-        rest = big - attachments.room(start(), TemporalSettings(task_queue="q", error_bytes=big))
-        self.assertGreater(rest, 0)
-        for error, room in ((rest, 0), (max(1, rest - 1), 0), (1, 0), (rest + 1000, 1000)):
-            self.assertEqual(attachments.room(start(), TemporalSettings(task_queue="q", error_bytes=error)), room,
-                             error)
-        settings = TemporalSettings(task_queue="q", error_bytes=rest + 1000)
-        self.assertEqual(attachments.room(start(images=[image("a.png")]), settings), 1000)  # images are not counted
-        longer = start(data={"action": "task.capture", "ask": "match this screen" + "!" * 100})
-        self.assertEqual(attachments.room(longer, settings), 900)  # the words take their room
+class Sweep(unittest.TestCase):
+    """The upkeep pass removes a staged folder no start owns (activities/upkeep.py `sweep_uploads`): its marked workflow
+    is unknown to Temporal or closed, or it has no marker. One whose workflow is open, whose lock `act` holds, or whose
+    workflow Temporal could not tell about stays: what can't be told is never removed."""
 
-    def test_a_start_over_the_servers_error_size_is_measured_as_the_client_sends_it(self):
-        with_images = start(images=[image("a.png")])
-        self.assertGreater(asyncio.run(attachments.over(with_images, TemporalSettings(task_queue="q", error_bytes=10))),
-                           0)
-        self.assertLessEqual(asyncio.run(attachments.over(with_images, TemporalSettings(task_queue="q"))), 0)
+    setUp = Files.setUp
 
-    def test_the_refusal_names_the_largest_image_and_the_room_as_a_file_size(self):
-        images = [image("small.png", PNG), image("Screenshot 09.14.png", PNG + b"x" * 300)]
-        # 2,000,000 bytes of base64 hold 2,000,000 * 3 // 4 = 1,500,000 raw bytes; / 1,048,576 = 1.43 → "1.4 MB"
-        said = attachments.too_big(images, 2_000_000)
-        self.assertEqual(said, "Screenshot 09.14.png does not fit: the images may be about 1.4 MB in all, with the "
-                               "words. Use a smaller or cropped image.")
+    def test_an_orphan_goes_and_an_owned_one_stays(self):
+        from temporalio.client import WorkflowExecutionStatus
+        from temporalio.service import RPCError, RPCStatusCode
+        from engine.activities import upkeep
+        from engine.factory import locks
+
+        answers = {"wf-open": WorkflowExecutionStatus.RUNNING, "wf-closed": WorkflowExecutionStatus.COMPLETED,
+                   "wf-unknown": RPCError("not found", RPCStatusCode.NOT_FOUND, b""),
+                   "wf-unanswered": RPCError("unavailable", RPCStatusCode.UNAVAILABLE, b""),
+                   "wf-held": WorkflowExecutionStatus.COMPLETED}
+
+        class Client:
+            def get_workflow_handle(self, workflow_id: str) -> object:
+                class Handle:
+                    async def describe(self) -> object:
+                        got = answers[workflow_id]
+                        if isinstance(got, Exception):
+                            raise got
+                        return mock.Mock(status=got)
+                return Handle()
+
+        for upload in ("open", "closed", "unknown", "unanswered", "held"):
+            attachments.stage(upload, f"wf-{upload}", [decoded(f"{upload}.png")])
+        outputs.uploads("unmarked").mkdir(parents=True)  # a crash before the marker: nothing can own it
+        with locks.held(attachments.lock_of("held")):  # `act` between staging and starting
+            gone = asyncio.run(upkeep.sweep_uploads(Client()))  # type: ignore[arg-type]
+        self.assertEqual(gone, 3)
+        self.assertEqual(list(attachments.staged()), ["held", "open", "unanswered"])
+
+
+def payload(start_: FlowInput, error_bytes: int) -> bytes:
+    """The start as the client serializes it, before compression."""
+    return data_converter(error_bytes, error_bytes).payload_converter.to_payloads([start_])[0].SerializeToString()
+
+
+def with_refs(start_: FlowInput, refs: list[Image]) -> FlowInput:
+    """The start as `actions.start_input` makes it: the references in `images` and in the run's record."""
+    return start_.model_copy(update={"images": refs, "upload": "f" * 32, "data": {
+        **start_.data, outputs.GIVEN_KEY: json.dumps([r.model_dump() for r in refs])}})
+
+
+class Limits(unittest.TestCase):
+    def test_the_largest_allowed_start_fits_temporals_error_size_and_one_more_reference_would_not(self):
+        error = 20_000  # small, so the count is small: the bound is the same at the server's own 2 MiB
+        most = attachments.count_room(start(), error, 255)
+        self.assertGreater(most, 1)
+        worst = Image(name='"' * 255, type="image/webp", size=2**63, file='"' * 255)  # JSON grows `"` the most
+        self.assertLessEqual(len(payload(with_refs(start(), [worst] * most), error)), error)
+        self.assertGreater(len(payload(with_refs(start(), [worst] * (most + 1)), error)), error)
+        self.assertEqual(attachments.count_room(start(), 10, 255), 0)  # no room at all: none
+        longer = start(data={"action": "task.capture", "ask": "match this screen" + "!" * 5000})
+        self.assertLess(attachments.count_room(longer, error, 255), most)  # the words take their room
+
+    def test_the_start_holds_references_whose_size_does_not_grow_with_the_images(self):
+        settings_bytes = 24 * 1024 * 1024
+        small, large = image("a.png", PNG), image("a.png", PNG).model_copy(update={"size": settings_bytes})
+        sizes = [len(payload(with_refs(start(), [i.model_copy(update={"file": "a.png"})]), 2**21))
+                 for i in (small, large)]
+        self.assertLess(sizes[1] - sizes[0], 20)  # only the size's digits differ, twice: no bytes travel
+        self.assertNotIn(b64(PNG).encode(), payload(with_refs(start(), [small]), 2**21))
+
+    def test_over_the_bytes_or_the_count_is_refused_in_the_screens_words(self):
+        two = [decoded("small.png", PNG), decoded("Screenshot 09.14.png", PNG + b"x" * 300)]
+        total = sum(d.image.size for d in two)
+        self.assertEqual(attachments.limit_problem(two, 10, total + 10, 2), "")
+        # 1,500,000 raw bytes; / 1,048,576 = 1.43 → "1.4 MB": the largest image named, the limit as a file's size
+        self.assertEqual(attachments.limit_problem(two, 1_500_000 - total + 1, 1_500_000, 2),
+                         "Screenshot 09.14.png does not fit: the images may be about 1.4 MB in all, with the words. "
+                         "Use a smaller or cropped image.")
+        self.assertIn("does not fit", attachments.limit_problem(two, 11, total + 10, 2))  # the words count too
+        self.assertEqual(attachments.limit_problem(two, 0, total, 1), "no more than 1 images can be added to one start.")
+
+    def test_the_room_and_the_body_follow_the_setting(self):
+        self.assertEqual(attachments.room(3), 4)
+        self.assertEqual(attachments.room(4), 8)  # base64 pads a partial group
+        self.assertEqual(attachments.body_bytes(3), 12)  # each base64 byte may be `%2B`: three in a form
+        self.assertEqual(attachments.room_words(attachments.room(1_500_000)), "1.4 MB")
 
     def test_the_screens_words_are_these_with_the_name_left_for_its_script(self):
-        words = attachments.words(2_000_000)
+        words = attachments.words(attachments.room(1_500_000))
         self.assertEqual(words.room, "1.4 MB")
         self.assertEqual(words.too_big.replace("{name}", "big.png"),
-                         attachments.too_big([image("big.png")], 2_000_000))
+                         attachments.limit_problem([decoded("big.png", PNG + b"x" * 1_500_000)], 0, 1_500_000, 1))
         with self.assertRaises(ValueError) as caught:
             attachments.parse(value(("notes.txt", b"plain words")))
         self.assertEqual(words.wrong_type.replace("{name}", "notes.txt"), f"{caught.exception}.")
+
+    def test_the_disks_own_name_limit_is_read(self):
+        self.assertGreaterEqual(attachments.name_max(), 14)  # POSIX's least _POSIX_NAME_MAX
 
 
 if __name__ == "__main__":

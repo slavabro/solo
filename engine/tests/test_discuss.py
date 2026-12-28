@@ -223,16 +223,19 @@ class DiscussFindsTheRunsImages(DiscussCase):
     run's own folder, as the engine's step would."""
 
     async def test_a_discussed_revision_has_the_images_the_run_was_started_with(self):
-        import base64
+        from engine import attachments
         from engine.activities import flows as flow_acts
+        from engine.factory import outputs
         from engine.models import FlowInput, FlowRef, Image
         from tests.test_flow_engine import PICTURES, SHOT
         self.commit({".factory/processes/pictures.json": json.dumps(PICTURES)})
         async with self.worker:
             await self.current()
-            inp = FlowInput(ref=FlowRef(repo=str(self.repo), project_id="local/demo", process="pictures"),
-                            target="project", trigger="manual", person=True,
-                            images=[Image(name="shot.png", type="image/png", data=base64.b64encode(SHOT).decode())])
+            ref = FlowRef(repo=str(self.repo), project_id="local/demo", process="pictures")
+            refs = attachments.stage("discussed", f"{ref.workflow_prefix}/pictures-discussed", [attachments.Decoded(
+                Image(name="shot.png", type="image/png", size=len(SHOT), file=""), SHOT)])  # as `act` stages them
+            inp = FlowInput(ref=ref, target="project", trigger="manual", person=True, images=refs, upload="discussed",
+                            data={outputs.GIVEN_KEY: json.dumps([r.model_dump() for r in refs])})
             first = await self.result(await flow_acts.start_flow(self.client, inp, "pictures-discussed"))
             self.assertEqual(first["state"], "waiting", first)
             run_id = first["run_id"]

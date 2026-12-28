@@ -60,6 +60,7 @@ from temporalio.service import RPCError, RPCStatusCode
 from engine import attachments, attributes, behind, discuss, factory
 from engine import prlisten, process, sleeps
 from factory_runtime.temporal import liveness
+from engine.activities import upkeep
 from engine.activities.repo import gone_on
 from factory_runtime.temporal.liveness import heard
 from engine import settings as settings_mod
@@ -293,9 +294,14 @@ class FlowActivities:
                         execution=activity.info().workflow_run_id)
                 except (runlog.Busy, factory_starts.StartRefused) as e:
                     return FlowStart(ok=False, reason=str(e))
-            # the start's images into the run's own folder, once (a retry finds the same run and writes the same files);
-            # an OSError here fails the start like any other error of this activity
-            attachments.keep(run.id, inp.images)
+            # the start's images, staged by `act`, move into the run's own folder, once: a retry finds them there
+            # and moves nothing. A file in neither place fails the start as the engine's own, with its name. A start
+            # recorded before references (task 754) still carries its bytes: they are written as they were then
+            try:
+                attachments.promote(run.id, inp.upload, inp.images)
+            except ValueError as e:
+                raise ApplicationError(str(e), non_retryable=True) from None
+            attachments.keep_old(run.id, inp.old_images)
             paths = flow_paths(self.settings, ref, run.id)  # the worktree is named after the run
             Path(paths.log).parent.mkdir(parents=True, exist_ok=True)
             Path(paths.worktree).mkdir(parents=True, exist_ok=True)  # where steps before the checkout run
@@ -937,10 +943,12 @@ class FlowActivities:
     @activity.defn(name="send_missed")
     async def send_missed(self) -> list[str]:
         """The upkeep pass's net for what could not be sent when it happened: the news owed (`send_owed`), then the
-        signals a waiting run missed (ops.tell_waiters). The runs told."""
+        signals a waiting run missed (ops.tell_waiters); and, as it holds the client the probe needs, the staged image
+        folders no start owns (upkeep.sweep_uploads). The runs told."""
         from engine import ops  # it imports this module
 
         await send_owed(self.client, self.settings)
+        await upkeep.sweep_uploads(self.client)
         return await ops.tell_waiters(self.client, self.settings)
 
     @activity.defn(name="poll_events")

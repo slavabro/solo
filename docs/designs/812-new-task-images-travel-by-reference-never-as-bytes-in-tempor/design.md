@@ -1,6 +1,6 @@
 # #812: New-task images travel by reference, never as bytes in Temporal history; and 754's three open findings
 
-**Design:** drafting
+**Design:** approved
 
 ## Description
 
@@ -475,21 +475,21 @@ schemes = ["light", "dark"]
 
 ## Implementation Checklist
 
-1. Modify `engine/engine/settings.py`: add `image_bytes` (key, field, validation, docstring line).
-2. Modify `plugins/factory/sfactory/stores.py`: declare the `uploads` place.
-3. Modify `plugins/factory/sfactory/outputs.py`: add `uploads`, `GIVEN_KEY` and `restore_images`.
-4. Modify `engine/engine/models.py`: `Image` as the reference; `FlowInput.upload`.
-5. Modify `engine/engine/attachments.py`: add `Decoded`, `limit_problem`, `count_room`, `stage`, `promote`, `discard`, `staged`, `owned`, `room`, `body_bytes`, `name_max`, `names_of`, `TOO_MANY`; delete `keep`, the Temporal `room`, `over`, `too_big`; adapt `summary` and `words`.
-6. Modify `engine/engine/actions.py`: `start_input`, `room_of`, `plan` and `act` as above.
-7. Modify `engine/engine/activities/flows.py`: `flow_start` promotes; version old histories with `workflow.patched`.
-8. Modify `engine/engine/activities/upkeep.py`: add `sweep_uploads` to the pass.
-9. Modify `engine/engine/desk/server.py`: `body_limit` replaces `BODY_LIMIT`.
-10. Modify `plugins/factory/sfactory/flow.py`: `_copy_images` reads the record and returns the problem.
-11. Modify `plugins/factory/sfactory/ui/form.py`: `ImagesState.refused` and the status line.
-12. Modify `engine/engine/desk/design_page.py`: `ROOM` from `image_bytes`; add the refused section.
-13. Modify `engine/engine/desk/samples.py`: the new-task sample draws the refused note and takes the room from the setting.
-14. Modify `engine/tests/test_attachments.py`, `engine/tests/test_actions.py`, `engine/tests/test_flow_engine.py`, `engine/tests/test_desk.py`, `engine/tests/test_desk_samples.py`, `tests/test_inputs.py`, `tests/test_stores.py` as the Testing Approach says.
-15. Run the tests named in Testing Approach and fix what they report.
+1. [x] Modify `engine/engine/settings.py`: add `image_bytes` (key, field, validation, docstring line).
+2. [x] Modify `plugins/factory/sfactory/stores.py`: declare the `uploads` place.
+3. [x] Modify `plugins/factory/sfactory/outputs.py`: add `uploads`, `GIVEN_KEY` and `restore_images`.
+4. [x] Modify `engine/engine/models.py`: `Image` as the reference; `FlowInput.upload`.
+5. [x] Modify `engine/engine/attachments.py`: add `Decoded`, `limit_problem`, `count_room`, `stage`, `promote`, `discard`, `staged`, `owned`, `room`, `body_bytes`, `name_max`, `names_of`, `TOO_MANY`; delete `keep`, the Temporal `room`, `over`, `too_big`; adapt `summary` and `words`.
+6. [x] Modify `engine/engine/actions.py`: `start_input`, `room_of`, `plan` and `act` as above.
+7. [x] Modify `engine/engine/activities/flows.py`: `flow_start` promotes; version old histories with `workflow.patched`.
+8. [x] Modify `engine/engine/activities/upkeep.py`: add `sweep_uploads` to the pass.
+9. [x] Modify `engine/engine/desk/server.py`: `body_limit` replaces `BODY_LIMIT`.
+10. [x] Modify `plugins/factory/sfactory/flow.py`: `_copy_images` reads the record and returns the problem.
+11. [x] Modify `plugins/factory/sfactory/ui/form.py`: `ImagesState.refused` and the status line.
+12. [x] Modify `engine/engine/desk/design_page.py`: `ROOM` from `image_bytes`; add the refused section.
+13. [x] Modify `engine/engine/desk/samples.py`: the new-task sample draws the refused note and takes the room from the setting.
+14. [x] Modify `engine/tests/test_attachments.py`, `engine/tests/test_actions.py`, `engine/tests/test_flow_engine.py`, `engine/tests/test_desk.py`, `engine/tests/test_desk_samples.py`, `tests/test_inputs.py`, `tests/test_stores.py` as the Testing Approach says.
+15. [x] Run the tests named in Testing Approach and fix what they report.
 
 ## Acceptance Criteria
 
@@ -507,3 +507,23 @@ schemes = ["light", "dark"]
 - [ ] The default of `image_bytes`. Recommended: 24 MiB raw (the drafting agent's 32 MiB request limit less base64's third), because no state or probe tells what the agent client accepts and the limit is a cited fact of its API; a person lowers it in the Desk. The Desk then reads up to about 96 MiB for one request at the worst case of urlencoding.
 - [ ] Runs in flight at deploy that hold 754's byte-carrying start. Recommended: version `flow_start` with `workflow.patched` and keep writing the old bytes for them, because only `task.capture` starts of the last day are affected and the replay test proves it.
 - [ ] The staged-folder sweep's owner. Recommended: the existing upkeep pass, with a probe of the marked workflow and the stage's lock, because it already removes leftover files the engine owns and needs no timer.
+- [ ] Build: `images_refusal` refused a flow whose call cannot be resolved (the test in `tests/test_inputs.py` failed
+  first), and its home, `plugins/factory/sfactory/sdlc.py`, is not in the Files table. Recommended and done: it returns
+  `""` when the expansion has problems (unknown stays unknown; `check` already reports the bad call), a one-function
+  change the finding itself names.
+- [ ] Build: `workflow.patched` cannot be called in an activity, and replay never compares activity inputs, so it does
+  not apply. Recommended and done: a 754 start (bytes in `images`) is read by a `FlowInput` before-validator into
+  `old_images` (no bytes in `Image`), `flow_start` writes them as 754 did (`attachments.keep_old`), and
+  `outputs.restore_images` gives a run with no record the files its folder holds (a 754 run answered after the
+  deploy). The replay test starts a 754-shaped input on the test server and replays its own history, so no recorded
+  history file is added.
+- [ ] Build: the pass's `sweep_test_servers` has no client; `sweep_uploads` lives in `activities/upkeep.py` and runs in
+  `send_missed`, the pass's activity that holds the engine's client (no workflow change). The probe is
+  `attachments.start_is_open` (the code example's name; the checklist said `owned`). Its test is in
+  `engine/tests/test_attachments.py`: `tests/test_stores.py` (the plugin's) cannot import the engine.
+- [ ] Build: `count_room` measures one more reference in both places a start holds it (`images` and the run data's
+  record) with a name of `"` (the character JSON grows most), and `stage` cuts a person's image name to the disk's
+  file-name limit, so the bound holds for any name. `room_words` keeps taking the base64 room (callers pass
+  `room(image_bytes)`), so the CLI's line is unchanged.
+- [ ] Build: the new-task sample now shows the refused note in place of the drop target (one status line says one
+  thing); `/design` keeps the drop target and adds "A file refused".

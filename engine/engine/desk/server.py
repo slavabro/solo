@@ -50,7 +50,7 @@ from temporalio.client import Client
 from temporalio.service import RPCError
 
 from factory_runtime.temporal import get_client
-from engine import actions, api, backlog, hooks, ops, production, registry, reports, schedules, tokens
+from engine import actions, api, attachments, backlog, hooks, ops, production, registry, reports, schedules, tokens
 from engine import health as engine_health
 from engine import settings as settings_mod
 from engine.activities import flows as flow_acts
@@ -72,9 +72,14 @@ from engine.support import service as support_service
 
 T = TypeVar("T")
 
-# The most a request's body may hold: the largest a provider's webhook sends, the one body that comes before anything
-# says who sent it (a Desk form or the API's JSON is far smaller).
-BODY_LIMIT = max(p.payload_bytes for p in hooks.PROVIDERS.values())
+
+def body_limit(settings: EngineSettings) -> int:
+    """The most a request's body may hold, before anything says who sent it: the larger of the largest provider webhook
+    and the most an `act` may carry (attachments.body_bytes: the images and typed words in all, as a form encodes
+    them)."""
+    return max(max(p.payload_bytes for p in hooks.PROVIDERS.values()), attachments.body_bytes(settings.image_bytes))
+
+
 # Kept files served as they are (in a sandbox); every other kept file shows as text.
 KEPT_TYPES = {**dict.fromkeys(keptpage.PAGES, "text/html; charset=utf-8"), **keptpage.PICTURES, ".pdf": "application/pdf"}
 # The sign-in holds while desk.token stays the same (a changed token refuses it): kept as long as a browser keeps any.
@@ -1712,7 +1717,15 @@ class Handler(BaseHTTPRequestHandler):
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
             length = -1
-        if not 0 <= length <= BODY_LIMIT:
+        limit: int | None = None  # None: engine.toml can't be read, and the request is refused saying so
+        try:
+            limit = body_limit(self.desk.load_settings())  # read per request: a changed image_bytes is live
+        except Exception as e:  # noqa: BLE001 — engine.toml can't be read: said, never a dead server
+            resp = refused(500, f"Solo Desk: the engine's settings can't be read: {_short(e)}\n")
+            self.close_connection = True
+        if limit is None:
+            pass
+        elif not 0 <= length <= limit:
             resp = refused(413, "Solo Desk: that request's body is not a form the desk takes.\n")
             self.close_connection = True
         else:

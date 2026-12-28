@@ -6,10 +6,10 @@ plan starts nothing."""
 from __future__ import annotations
 
 import base64
+import dataclasses
 import html
 import json
 import os
-import random
 import re
 import subprocess
 import tempfile
@@ -400,10 +400,11 @@ def shots(*items: tuple[str, bytes]) -> str:
     return json.dumps([{"name": n, "data": base64.b64encode(raw).decode()} for n, raw in items])
 
 
-class ImagesTravelInTheStart(Base):
-    """An action's `images` input: `plan` checks it and says the room a start has; `act` puts the bytes in the start's
-    input (FlowInput.images), only names, types and sizes in the run's data and the action log, and refuses a start
-    over the server's payload limit before Temporal sees it. The same on the API's face."""
+class ImagesTravelByReference(Base):
+    """An action's `images` input: `plan` checks it and says the room a start has (engine.toml's `image_bytes`, read at
+    each call); `act` writes the bytes once into the file store and puts only references in the start's input
+    (FlowInput.images), names, types and sizes in the run's data and the action log, and refuses a start over the limit
+    or the count before anything is staged. A start that fails leaves no staged folder. The same on the API's face."""
 
     def setUp(self):
         super().setUp()
@@ -421,6 +422,10 @@ class ImagesTravelInTheStart(Base):
         engine = Engine()
         asyncio.run(actions.act(engine, settings, PROJECT, "proj.picture", given=given, who="desk"))  # type: ignore[arg-type]
         return engine
+
+    def staged(self) -> list[str]:
+        from engine import attachments
+        return list(attachments.staged())
 
     def test_a_bad_image_is_refused_by_the_plan_naming_the_input_and_the_image(self):
         settings = self.settings()
@@ -447,36 +452,39 @@ class ImagesTravelInTheStart(Base):
                 with self.assertRaisesRegex(ops.OpError, re.escape(why)):
                     asyncio.run(actions.act(Engine(), settings, PROJECT, "proj.picture", flow=flow,  # type: ignore[arg-type]
                                             given=given))
+        self.assertEqual(self.staged(), [])
 
-    def test_the_plan_says_the_room_and_the_refusal_and_the_desks_help_say_it_in_mb(self):
-        settings = self.settings()
-        big = random.Random(754).randbytes(1_400_000)  # the same bytes every run; no compression shrinks them enough
-        sent = {"shots": shots(("Screenshot 09.14.png", b"\x89PNG\r\n\x1a\n" + big))}
-        with self.limit(10 ** 7):
-            rest = 10 ** 7 - actions.plan(settings, PROJECT, "proj.picture", given=sent).image_room
-        self.assertGreater(rest, 0)
-        # error_bytes = rest + 1,398,102 leaves the start with this image (its summary in the data) 1,398,102 bytes of
-        # base64: * 3 // 4 = 1,048,576 raw bytes = "1.0 MB"
-        with self.limit(rest + 1_398_102):
-            self.assertEqual(actions.plan(settings, PROJECT, "proj.picture", given=sent).image_room, 1_398_102)
+    def test_the_limit_is_the_setting_said_in_mb_and_a_changed_setting_is_live(self):
+        from engine import attachments
+        from engine.desk import act_pages
+        settings = dataclasses.replace(self.settings(), image_bytes=1_048_576)  # "1.0 MB"
+        sent = {"shots": shots(("Screenshot 09.14.png", b"\x89PNG\r\n\x1a\n" + b"x" * 1_048_576))}
+        checked = actions.plan(settings, PROJECT, "proj.picture")
+        self.assertEqual(checked.image_room, attachments.room(1_048_576))  # base64 bytes, as the screen's script counts
+        with mock.patch.object(flow_acts, "start_flow", side_effect=AssertionError("started")):
             with self.assertRaises(ops.OpError) as caught:
                 self.act(settings, sent)
-            checked = actions.plan(settings, PROJECT, "proj.picture")  # the screen's, before an image: the summary's more
-            self.assertGreater(checked.image_room, 1_398_102)
-            from engine.desk import act_pages
-            [field] = [act_pages.input_html(i, "", checked.image_room) for i in checked.inputs if i.type == "images"]
-            self.assertIn("Up to about 1.0 MB in all.", field)
-            self.assertIn(f'data-room="{checked.image_room}"', field)
         said = ("Screenshot 09.14.png does not fit: the images may be about 1.0 MB in all, with the words. Use a smaller "
                 "or cropped image.")
         self.assertEqual(str(caught.exception), said)
+        self.assertEqual(self.staged(), [])  # refused before anything was written
+        [field] = [act_pages.input_html(i, "", checked.image_room) for i in checked.inputs if i.type == "images"]
+        self.assertIn("Up to about 1.0 MB in all.", field)
+        self.assertIn(f'data-room="{checked.image_room}"', field)
         self.assertIn(html.escape(said.replace("Screenshot 09.14.png", "{name}")), field)  # the screen's own words
+        bigger = dataclasses.replace(settings, image_bytes=2 * 1_048_576)  # the next call reads it: no restart
+        self.assertEqual(len(self.act(bigger, sent).started), 1)
 
-    def test_the_bytes_go_in_the_start_and_the_record_holds_names_types_and_sizes(self):
+    def test_references_go_in_the_start_and_the_bytes_once_in_the_file_store(self):
+        from engine.factory import outputs
         settings = self.settings()
         [(_, inp)] = self.act(settings, {"note": "like this", "shots": shots(("shot.png", PNG), ("b.png", PNG))}).started
-        self.assertEqual([(i.name, i.type, base64.b64decode(i.data)) for i in inp.images],
-                         [("shot.png", "image/png", PNG), ("b.png", "image/png", PNG)])
+        self.assertEqual([(i.name, i.type, i.size) for i in inp.images],
+                         [("shot.png", "image/png", len(PNG)), ("b.png", "image/png", len(PNG))])
+        self.assertNotIn("data", inp.images[0].model_dump())
+        self.assertEqual([(outputs.uploads(inp.upload) / i.file).read_bytes() for i in inp.images], [PNG, PNG])
+        self.assertEqual(json.loads(inp.data[outputs.GIVEN_KEY]), [i.model_dump() for i in inp.images])  # the record
+        self.assertNotIn(base64.b64encode(PNG).decode(), inp.model_dump_json())
         said = [{"name": "shot.png", "type": "image/png", "size": len(PNG)},
                 {"name": "b.png", "type": "image/png", "size": len(PNG)}]
         self.assertEqual(json.loads(inp.data["shots"]), said)
@@ -486,31 +494,48 @@ class ImagesTravelInTheStart(Base):
         self.assertNotIn(base64.b64encode(PNG).decode(), json.dumps(logged.after))
 
     def test_words_alone_start_with_no_images_and_no_images_in_the_data(self):
+        from engine.factory import outputs
         [(_, inp)] = self.act(self.settings(), {"note": "just words"}).started
-        self.assertEqual(inp.images, [])
+        self.assertEqual((inp.images, inp.upload), ([], ""))
         self.assertNotIn("shots", inp.data)
+        self.assertNotIn(outputs.GIVEN_KEY, inp.data)
+        self.assertEqual(self.staged(), [])
 
-    def test_a_start_just_over_the_servers_error_size_is_refused_before_temporal_and_one_at_it_starts(self):
+    def test_more_images_than_temporals_error_size_takes_as_references_are_refused_before_staging(self):
+        from engine import attachments
+        settings = self.settings()
+        given = {"note": "x", "shots": shots(("a.png", PNG), ("b.png", PNG))}
+        bare = actions.start_input(actions.plan(settings, PROJECT, "proj.picture", given=given),
+                                   actions._project(settings, PROJECT), "desk")
+        lo, hi = 1, 10 ** 6  # the least error size that takes one reference: it takes no second
+        while lo < hi:
+            mid = (lo + hi) // 2
+            lo, hi = (lo, mid) if attachments.count_room(bare, mid, attachments.name_max()) >= 1 else (mid + 1, hi)
+        self.assertEqual(attachments.count_room(bare, lo, attachments.name_max()), 1)
+        with self.limit(lo):
+            with mock.patch.object(flow_acts, "start_flow", side_effect=AssertionError("started")):
+                with self.assertRaisesRegex(ops.OpError, "no more than 1 images"):
+                    self.act(settings, given)
+        self.assertEqual(self.staged(), [])
+
+    def test_a_start_that_fails_or_is_refused_leaves_no_staged_folder(self):
         settings = self.settings()
         given = {"note": "x", "shots": shots(("shot.png", PNG))}
-        [(_, sent)] = self.act(settings, given).started
-        size = asyncio.run(flow_acts_converter_size(sent))
-        with self.limit(size - 1):
-            with mock.patch.object(flow_acts, "start_flow", side_effect=AssertionError("started")) as start:
-                with self.assertRaisesRegex(ops.OpError, "shot.png does not fit"):
+        for failure, said in ((RuntimeError("the server went away"), "the server went away"),
+                              (RPCError("exists", RPCStatusCode.ALREADY_EXISTS, b""), "is already starting")):
+            with mock.patch.object(flow_acts, "start_flow", side_effect=failure):
+                with self.assertRaisesRegex(Exception, said):
                     self.act(settings, given)
-            start.assert_not_called()
-        with self.limit(size):
-            self.assertEqual(len(self.act(settings, given).started), 1)
+            self.assertEqual(self.staged(), [], said)
 
     def test_the_api_starts_the_same_run(self):
+        from engine.factory import outputs
         settings = self.settings()
         engine = Engine()
         ctx = api.Ctx(settings, "api", lambda op: asyncio.run(op(engine)))
         values = {"project": PROJECT, "act": "proj.picture", "in.note": "like this", "in.shots": shots(("shot.png", PNG))}
         shown = api.encode(api.perform(api.ACTIONS["act"], ctx, values, preview=True))
-        self.assertEqual(shown["image_room"], actions.plan(settings, PROJECT, "proj.picture", given={
-            "note": "like this", "shots": shots(("shot.png", PNG))}).image_room)  # the plan's figure, its summary counted
+        self.assertEqual(shown["image_room"], actions.plan(settings, PROJECT, "proj.picture").image_room)
         self.assertNotIn(base64.b64encode(PNG).decode(), json.dumps(shown))  # the preview says the summary only
         # the act's answer, kept for its Idempotency-Key as the Desk keeps it (server.py: claim, then settle)
         asked = "the fields' hash"
@@ -523,17 +548,11 @@ class ImagesTravelInTheStart(Base):
                          [{"name": "shot.png", "type": "image/png", "size": len(PNG)}])
         self.assertNotIn(base64.b64encode(PNG).decode(), kept[1])
         [(_, inp)] = engine.started
-        self.assertEqual([(i.name, base64.b64decode(i.data)) for i in inp.images], [("shot.png", PNG)])
+        self.assertEqual([(i.name, (outputs.uploads(inp.upload) / i.file).read_bytes()) for i in inp.images],
+                         [("shot.png", PNG)])
         self.assertEqual(json.loads(inp.data["shots"]), [{"name": "shot.png", "type": "image/png", "size": len(PNG)}])
         with self.assertRaises(api.Refused):
             api.perform(api.ACTIONS["act"], ctx, {**values, "in.shots": "not images"})
-
-
-async def flow_acts_converter_size(start: FlowInput) -> int:
-    """The start's size as the client sends it (the runtime's converter, compressed when large)."""
-    from factory_runtime.temporal import TemporalSettings
-    from engine import attachments
-    return await attachments.over(start, TemporalSettings(task_queue="factory", error_bytes=1)) + 1
 
 
 class StartTest(Base):

@@ -1,9 +1,13 @@
 """The images a start carries: one owner of what is accepted, how it is read, where the run keeps them and what the
 record says of them.
 
-An action input of type `images` is a JSON list of {"name", "data"} (base64). The bytes travel in the flow's start
-request (`FlowInput.images`); `flow_start` keeps them in the run's own folder (`keep`), from which each step that
-declares the `images` input form gets a copy (sfactory/flow.py `_copy_images`). The run log holds only `summary`.
+An action input of type `images` is a JSON list of {"name", "data"} (base64). `act` writes each file once
+(`stage`) and the flow carries references (`models.Image`) and the staged folder's id; `flow_start` moves the files into
+the run's own folder (`promote`), and each step that declares the `images` input form gets a copy from there
+(sfactory/flow.py `_copy_images`, which reads them through `outputs.restore_images`). No bytes are in any workflow,
+activity, signal, Update or continue-as-new input. The run log holds only `summary` and the references
+(`outputs.GIVEN_KEY`). The limits are the engine's own: `image_bytes` in all (engine.toml), and as many images as
+Temporal's error size takes as references (`count_room`).
 """
 
 from __future__ import annotations
@@ -12,13 +16,17 @@ import base64
 import binascii
 import json
 import os
-from collections.abc import Mapping, Sequence
+import shutil
+from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
+from typing import NamedTuple
 
-from factory_runtime.temporal import TemporalSettings
+from temporalio.client import Client, WorkflowExecutionStatus
+from temporalio.service import RPCError, RPCStatusCode
+
 from factory_runtime.temporal.converter import data_converter
 
-from engine.factory import outputs as factory_outputs, ui_fmt, ui_form
+from engine.factory import flow as factory_flow, outputs as factory_outputs, ui_fmt, ui_form
 from engine.models import FlowInput, Image
 
 KIND = "images"  # the action input type and the input form
@@ -33,6 +41,14 @@ SIGNATURES: Mapping[str, tuple[tuple[bytes, ...], str]] = {
 
 WRONG_TYPE = "{name}: only PNG, JPEG, GIF and WebP images can be added."  # the types of SIGNATURES, as people name them
 TOO_BIG = "{name} does not fit: the images may be about {room} in all, with the words. Use a smaller or cropped image."
+TOO_MANY = "no more than {most} images can be added to one start."
+MARKER = "workflow"  # in a staged folder, written first: the workflow id of the start that owns it (`sweep_uploads`)
+
+
+class Decoded(NamedTuple):
+    """An image `parse` read: its reference (no file yet) and its bytes, which only `stage` writes."""
+    image: Image
+    raw: bytes
 
 
 def kind_of(raw: bytes) -> str:
@@ -43,9 +59,9 @@ def kind_of(raw: bytes) -> str:
     return ""
 
 
-def parse(value: str) -> list[Image]:
-    """The images an `images` input holds; ValueError says what is wrong, in the words a person reads. One bad image
-    refuses the whole value, naming it."""
+def parse(value: str) -> list[Decoded]:
+    """The images an `images` value holds, decoded; ValueError says what is wrong, in the words a person reads. One bad
+    image refuses the whole value, naming it."""
     if not value.strip():
         return []
     try:
@@ -54,7 +70,7 @@ def parse(value: str) -> list[Image]:
         raise ValueError("the images are not a list of {name, data}") from None
     if not isinstance(got, list):
         raise ValueError("the images are not a list of {name, data}")
-    images: list[Image] = []
+    out: list[Decoded] = []
     for item in got:
         if not isinstance(item, dict) or not isinstance(item.get("name"), str) or not isinstance(item.get("data"), str):
             raise ValueError("each image needs a name and its data")
@@ -65,8 +81,8 @@ def parse(value: str) -> list[Image]:
             raise ValueError(f"{name}: its data is not base64") from None
         if not (kind := kind_of(raw)):
             raise ValueError(WRONG_TYPE.format(name=name).rstrip("."))
-        images.append(Image(name=name, type=kind, data=item["data"]))
-    return images
+        out.append(Decoded(Image(name=name, type=kind, size=len(raw), file=""), raw))
+    return out
 
 
 def safe_name(given: str) -> str:
@@ -91,12 +107,12 @@ def from_files(paths: Sequence[str]) -> str:
 
 def summary(images: Sequence[Image]) -> str:
     """What the run's record says of them: names, types and sizes, never the bytes."""
-    return json.dumps([{"name": i.name, "type": i.type, "size": len(base64.b64decode(i.data))} for i in images])
+    return json.dumps([{"name": i.name, "type": i.type, "size": i.size} for i in images])
 
 
 def names(images: Sequence[Image], limit: int) -> list[str]:
     """One file name per image, all distinct, each with the suffix its type needs (two screenshots share a name), and
-    each at most `limit` bytes (the folder's file-name limit: `keep` asks the disk), the stem cut to leave room for the
+    each at most `limit` bytes (the folder's file-name limit: `stage` asks the disk), the stem cut to leave room for the
     suffix and a counter."""
     used: set[str] = set()  # case-folded: "Shot.png" and "shot.png" are one file on a case-insensitive disk (macOS)
     out = []
@@ -113,41 +129,147 @@ def names(images: Sequence[Image], limit: int) -> list[str]:
     return out
 
 
-def keep(run_id: str, images: Sequence[Image]) -> None:
-    """Write the start's images into the run's own folder (`outputs.given_images`), once, from `flow_start`. Goes with its
-    run; an empty start writes nothing."""
+def limit_problem(decoded: Sequence[Decoded], words: int, image_bytes: int, most: int) -> str:
+    """Why the images and the typed words (`words` raw bytes) can't be taken, in the screen's words, or "": more than
+    `image_bytes` in all, or more images than `most` (`count_room`)."""
+    if len(decoded) > most:
+        return TOO_MANY.format(most=most)
+    if sum(d.image.size for d in decoded) + words > image_bytes:
+        return TOO_BIG.format(name=max(decoded, key=lambda d: d.image.size).image.name,
+                              room=room_words(room(image_bytes)))
+    return ""
+
+
+def count_room(start: FlowInput, error_bytes: int, name_max: int) -> int:
+    """The most images a start may carry as references: Temporal's error size less the start serialized without images,
+    over the serialized size of one more reference, in `images` and in the run data's record (`outputs.GIVEN_KEY`), with
+    the longest name the store's files take (`name_max`, probed from the disk) made of the character JSON grows most.
+    A lower bound: compression only shrinks it."""
+    converter = data_converter(error_bytes, error_bytes).payload_converter  # below the compress limit: uncompressed
+
+    def size(images: list[Image]) -> int:
+        record = {factory_outputs.GIVEN_KEY: json.dumps([i.model_dump() for i in images])} if images else {}
+        made = start.model_copy(update={"images": images, "upload": "f" * 32 if images else "",
+                                        "data": {**start.data, **record}})
+        return converter.to_payloads([made])[0].ByteSize()
+    one = Image(name='"' * name_max, type="image/webp", size=2**63, file='"' * name_max)
+    each = size([one, one]) - size([one])
+    return max(0, (error_bytes - size([one]) + each) // each)
+
+
+def name_max() -> int:
+    """The disk's own file-name limit where the images are kept (the nearest folder of the staged place that exists)."""
+    here = factory_outputs.uploads("x").parent
+    while not here.exists():
+        here = here.parent
+    return os.pathconf(here, "PC_NAME_MAX")
+
+
+def names_of(plan: object) -> set[str]:
+    """The names of a plan's `images` inputs (actions.Plan)."""
+    return {i.name for i in getattr(plan, "inputs", ()) if i.type == KIND}
+
+
+def lock_of(upload: str) -> Path:
+    """The lock `act` holds from staging until its start is made, so the sweep leaves the folder alone meanwhile."""
+    folder: Path = factory_flow.held_folder()
+    return folder / f"upload-{upload}"
+
+
+def stage(upload: str, workflow_id: str, decoded: Sequence[Decoded]) -> list[Image]:
+    """Write each image into the staged folder `upload` (`outputs.uploads`) under its distinct file name, and return the
+    references, each name cut to what the disk takes (so `count_room` bounds them). The `workflow` marker, the id of the
+    start that owns the folder, is written first (`sweep_uploads`)."""
+    folder = factory_outputs.uploads(upload)
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / MARKER).write_text(workflow_id)
+    limit = os.pathconf(folder, "PC_NAME_MAX")
+    files = names([d.image for d in decoded], limit)
+    refs = [d.image.model_copy(update={"name": d.image.name.encode()[:limit].decode(errors="ignore") or "image",
+                                       "file": f}) for d, f in zip(decoded, files)]
+    for ref, d in zip(refs, decoded):
+        (folder / ref.file).write_bytes(d.raw)
+    return refs
+
+
+def promote(run_id: str, upload: str, images: Sequence[Image]) -> None:
+    """Move the staged files into the run's own folder (`outputs.given_images`), then remove the staged folder. Safe to
+    run twice: a file already there at its recorded size is done; one in neither place is a permanent failure naming it
+    (ValueError, which the activity raises as non-retryable)."""
     if not images:
+        return
+    staged, home = factory_outputs.uploads(upload), factory_outputs.given_images(run_id)
+    home.mkdir(parents=True, exist_ok=True)
+    for image in images:
+        target = home / image.file
+        if target.is_file() and target.stat().st_size == image.size:
+            continue
+        source = staged / image.file
+        if not upload or not source.is_file():
+            raise ValueError(f"{image.name}: the image was not kept ({image.file} is in neither the staged folder nor "
+                             "the run's)")
+        shutil.move(source, target)
+    shutil.rmtree(staged, ignore_errors=True)
+
+
+def keep_old(run_id: str, old: Sequence[Mapping[str, str]]) -> None:
+    """Write the images of a start recorded before references (task 754: `FlowInput.old_images`, each with its base64)
+    into the run's own folder, as that build did; `outputs.restore_images` finds them there with no record."""
+    if not old:
         return
     folder = factory_outputs.given_images(run_id)
     folder.mkdir(parents=True, exist_ok=True)
-    for name, image in zip(names(images, os.pathconf(folder, "PC_NAME_MAX")), images):
-        (folder / name).write_bytes(base64.b64decode(image.data))
+    raws = [base64.b64decode(i["data"]) for i in old]
+    refs = [Image(name=i["name"], type=i["type"], size=len(raw), file="") for i, raw in zip(old, raws)]
+    for name, raw in zip(names(refs, os.pathconf(folder, "PC_NAME_MAX")), raws):
+        (folder / name).write_bytes(raw)
 
 
-def room(start: FlowInput, temporal: TemporalSettings) -> int:
-    """How many bytes of base64 images a start may still carry: the server's error size minus the start serialized
-    without images and uncompressed (a lower bound: compression only shrinks it)."""
-    rest = data_converter(temporal.compress_min_bytes, temporal.warn_bytes).payload_converter.to_payloads(
-        [start.model_copy(update={"images": []})])[0].ByteSize()
-    return max(0, temporal.error_bytes - rest)
+def discard(upload: str) -> None:
+    """Remove a staged folder: its start was refused, or no start owns it."""
+    if upload:
+        shutil.rmtree(factory_outputs.uploads(upload), ignore_errors=True)
 
 
-async def over(start: FlowInput, temporal: TemporalSettings) -> int:
-    """How many bytes the start is over the server's error size as the client sends it (encoded and compressed); <= 0
-    when it fits."""
-    converter = data_converter(temporal.compress_min_bytes, temporal.warn_bytes)
-    payloads = await converter.encode([start])
-    return payloads[0].ByteSize() - temporal.error_bytes
+def staged() -> Iterator[str]:
+    """The staged folders there are, by id."""
+    place = factory_outputs.uploads("x").parent
+    if place.is_dir():
+        yield from sorted(p.name for p in place.iterdir() if p.is_dir())
+
+
+async def start_is_open(client: Client, upload: str) -> bool:
+    """The start that owns the staged folder may still move it: its marker names a workflow Temporal says is running
+    (a probe). No marker, or a workflow Temporal does not know or that closed: False. Any other answer keeps it (True):
+    what can't be told is never removed."""
+    try:
+        workflow_id = (factory_outputs.uploads(upload) / MARKER).read_text().strip()
+    except OSError:
+        return False
+    if not workflow_id:
+        return False
+    try:
+        described = await client.get_workflow_handle(workflow_id).describe()
+    except RPCError as e:
+        return e.status != RPCStatusCode.NOT_FOUND
+    return described.status == WorkflowExecutionStatus.RUNNING
+
+
+def room(image_bytes: int) -> int:
+    """The room the screen's script counts in: base64 bytes, 4 for every 3 raw."""
+    return (image_bytes + 2) // 3 * 4
+
+
+def body_bytes(image_bytes: int) -> int:
+    """The most a request carrying `image_bytes` of images and words may weigh: base64 of them, each of its `+ / =`
+    percent-encoded as three bytes when a form posts them (the WHATWG urlencoded serializer), so three times in the
+    worst case."""
+    return 3 * room(image_bytes)
 
 
 def room_words(start_room: int) -> str:
     """The room as a person reads a file's size: raw bytes (base64 carries 3 in 4), `fmt.size`."""
     return str(ui_fmt.size(start_room * 3 // 4))
-
-
-def too_big(images: Sequence[Image], start_room: int) -> str:
-    """The refusal a person reads, the screen's words: the largest image named, the room in raw bytes."""
-    return TOO_BIG.format(name=max(images, key=lambda i: len(i.data)).name, room=room_words(start_room))
 
 
 def words(start_room: int) -> ui_form.ImagesWords:

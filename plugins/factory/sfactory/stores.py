@@ -129,6 +129,9 @@ PLACES = (
           "it goes on"),
     Place("events", "engine/activities/flows.py", "kept: what was seen, one file per project, rewritten by each read; "
           "news owed (events/owed) goes once sent, or dropped once its repo is no longer served or it can't be read"),
+    Place("uploads", "sfactory/outputs.py", "a start's staged images go as `flow_start` moves them into its run's folder "
+          "(attachments.promote), or as the start is refused (attachments.discard); the engine's upkeep pass removes "
+          "the folder of a start Temporal does not know (upkeep.sweep_uploads)"),
 )
 PLACE = {p.name: p for p in PLACES}
 

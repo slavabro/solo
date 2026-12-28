@@ -217,8 +217,9 @@ class Inputs(unittest.TestCase):
         self.assertEqual(set(values), set(self.SAMPLES))
 
     def test_the_images_a_run_was_started_with_are_copied_into_each_step_that_takes_them(self):
-        """`{"images": true}`: the run's own `given/images/` folder (written by the engine's start), copied into the
-        step's inputs folder when it starts; an empty folder when the run was given none, and its context says so."""
+        """`{"images": true}`: the run's own `given/images/` folder (moved there by the engine's start), copied into the
+        step's inputs folder when it starts, as the run's record lists them; an empty folder when the run was given
+        none, and its context says so. A run with no record keeps what its folder holds (started before references)."""
         project = sdlc.load(config.load(self.repo))
         entry = {"id": "write", "inputs": {"shots": {"images": True}}}
         bare = runlog.start("shop", str(self.repo), "notes")
@@ -229,18 +230,37 @@ class Inputs(unittest.TestCase):
         self.assertIn("an empty folder when none were given", flow.context(project, entry, bare, 1))
         self.assertFalse(outputs.given(bare.id).exists())
         runlog.finish(bare.id, "ok")
-        run = runlog.start("shop", str(self.repo), "notes")
-        kept = outputs.given_images(run.id)
-        kept.mkdir(parents=True)
         shots = {"shot.png": b"\x89PNG\r\n\x1a\none", "shot-2.png": b"\x89PNG\r\n\x1a\ntwo"}
-        for name, raw in shots.items():
-            (kept / name).write_bytes(raw)
-        for attempt in (1, 2):  # the step run again finds the same ones
-            values, problem = flow.prepare_inputs(project, run, entry, attempt)
-            self.assertEqual(problem, "")
-            got = Path(values["shots"])
-            self.assertEqual({f.name: f.read_bytes() for f in got.iterdir()}, shots)
-        self.assertEqual({f.name for f in kept.iterdir()}, set(shots))  # copied, not moved
+        recorded = json.dumps([{"name": n.replace("-2", ""), "type": "image/png", "size": len(raw), "file": n}
+                               for n, raw in shots.items()])
+        for record in (recorded, ""):  # its record (this build's start), and none (a start before references)
+            run = runlog.start("shop", str(self.repo), "notes", data={outputs.GIVEN_KEY: record} if record else None)
+            kept = outputs.given_images(run.id)
+            kept.mkdir(parents=True)
+            for name, raw in shots.items():
+                (kept / name).write_bytes(raw)
+            for attempt in (1, 2):  # the step run again finds the same ones
+                values, problem = flow.prepare_inputs(project, run, entry, attempt)
+                self.assertEqual(problem, "", record)
+                got = Path(values["shots"])
+                self.assertEqual({f.name: f.read_bytes() for f in got.iterdir()}, shots)
+            self.assertEqual({f.name for f in kept.iterdir()}, set(shots))  # copied, not moved
+            runlog.finish(run.id, "ok")
+
+    def test_a_stored_image_missing_or_of_another_size_stops_the_step_naming_it(self):
+        """The run's record says which images it was given: one missing from its folder, or not the size recorded, is
+        the problem that stops the step, naming the image; never an empty folder the step goes on with."""
+        project = sdlc.load(config.load(self.repo))
+        entry = {"id": "write", "inputs": {"shots": {"images": True}}}
+        record = json.dumps([{"name": "Basket screenshot.png", "type": "image/png", "size": 12, "file": "basket.png"}])
+        run = runlog.start("shop", str(self.repo), "notes", data={outputs.GIVEN_KEY: record})
+        _, problem = flow.prepare_inputs(project, run, entry, 1)
+        self.assertIn("input `shots`: Basket screenshot.png: its stored image can't be read", problem)
+        self.assertIn("add it again by starting the task anew", problem)
+        outputs.given_images(run.id).mkdir(parents=True)
+        (outputs.given_images(run.id) / "basket.png").write_bytes(b"short")
+        _, problem = flow.prepare_inputs(project, run, entry, 2)
+        self.assertIn("Basket screenshot.png: its stored image is not the size recorded (12 bytes)", problem)
 
     def test_the_images_input_and_an_actions_images_input_are_checked(self):
         self.assertEqual(sdlc.input_shape_problems({"shots": {"images": True}}), [])
@@ -272,6 +292,32 @@ class Inputs(unittest.TestCase):
             [said] = sdlc.images_binding_problems(cfg, sdlc.load(cfg))
             self.assertIn(f'[actions."task.capture"] takes images, but {why}', said)
             self.assertIn(said, sdlc.check(cfg).errors)
+
+    def test_images_reached_through_a_called_flow_are_judged_by_the_called_steps_and_unknown_stays_unknown(self):
+        """`images_refusal` reads a flow with its calls expanded: a call of a flow that reads images reads them; a call
+        of one that reads none is refused naming the flow started; a call that cannot be resolved is no proof that
+        nothing reads them, so it refuses nothing; a called flow that runs one at a time does not make the flow
+        started one."""
+        reads = {"name": "Reads", "runs_in": ["engine"], "triggers": [{"manual": True}],
+                 "steps": [{"id": "look", "block": "factory:approve", "inputs": {"shots": {"images": True}}}]}
+        blind = {**reads, "name": "Blind", "steps": [{"id": "look", "block": "factory:approve"}]}
+
+        def calling(target: str) -> dict:
+            return {"name": f"Calls {target}", "runs_in": ["engine"], "triggers": [{"manual": True}],
+                    "steps": [{"id": "inner", "block": "factory:flow", "flow": target}]}
+
+        flows = {"reads": reads, "blind": blind, "reads-one": {**reads, "coalesce": True},
+                 "calls-reads": calling("reads"), "calls-blind": calling("blind"),
+                 "calls-nothing": calling("no-such-flow"), "calls-one": calling("reads-one")}
+        for flow_id, definition in flows.items():
+            (self.repo / f".factory/processes/{flow_id}.json").write_text(json.dumps(definition))
+        project = sdlc.load(config.load(self.repo))
+        self.assertEqual(sdlc.images_refusal(project, "calls-reads"), "")
+        self.assertEqual(sdlc.images_refusal(project, "calls-blind"),
+                         "flow `calls-blind` has no step that reads images ({\"images\": true})")
+        self.assertEqual(sdlc.images_refusal(project, "calls-nothing"), "")  # unknown stays unknown
+        self.assertEqual(sdlc.images_refusal(project, "calls-one"), "")
+        self.assertIn("coalesce", sdlc.images_refusal(project, "reads-one"))  # the flow started is what joins a run
 
     def test_an_agent_step_on_a_task_is_handed_the_task_and_its_design_file_by_code(self):
         """Engineering rules §7: where the task's ask and its design live is code's to find, once, for every agent step
