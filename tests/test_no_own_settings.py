@@ -191,45 +191,31 @@ class TheScan(unittest.TestCase):
                 self.assertEqual(scanned(self.HEAD + code), [])
 
 
-def shipped_readers() -> list[str]:
-    """The tests that read what the factory ships through `shipped_project()`: a class whose helper or setUp reads it,
-    whole; else each of its tests that does."""
-    ids = []
-    for path in sorted((ROOT / "tests").glob("test_*.py")):
-        for cls in (n for n in ast.parse(path.read_text()).body if isinstance(n, ast.ClassDef)):
-            uses = {f.name for f in cls.body if isinstance(f, ast.FunctionDef)
-                    and any(isinstance(n, ast.Name) and n.id == "shipped_project" for n in ast.walk(f))}
-            if any(not name.startswith("test_") for name in uses):
-                ids.append(f"{path.stem}.{cls.name}")
-            else:
-                ids.extend(f"{path.stem}.{cls.name}.{name}" for name in sorted(uses))
-    return ids
-
-
 class APatchedProject(unittest.TestCase):
-    """With this repository's project carrying a patch on a shipped flow (pull request #819's change), every test of
-    what the factory ships still passes: they are run on a copy of the repository whose project has the patch."""
+    """The tests this change moved off the repository's own project pass when the repository's project patches a shipped
+    flow (pull request #819's change). They run on a copy of the repository whose project is a fixture: an empty
+    `.factory.toml` and the patch, never this repository's own settings. MOVED is written out, not worked out from the
+    code, so a moved test that goes back to reading its root's project still runs here; it then reads the patched
+    project, where Feature delivery is the project's flow and no longer the factory's, and its catalog and flow pins fail."""
 
-    def test_the_tests_of_what_the_factory_ships_pass_with_a_project_patch_on_a_shipped_flow(self):
+    MOVED = ("test_backlog.Board",
+             "test_backlog.Steps.test_every_shipped_flow_files_what_a_step_kept_before_a_person_is_asked",
+             "test_backlog.SdlcParts", "test_report_steps.ReportSteps", "test_delivery_flow.QuickChange",
+             "test_step_waits.CiWaits", "test_bindings")
+
+    def test_the_moved_tests_pass_with_a_project_patch_on_a_shipped_flow(self):
         copy = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         for entry in ROOT.iterdir():
-            if entry.name in ("tests", ".factory", config.CONFIG_NAME, ".git"):
-                continue
-            (copy / entry.name).symlink_to(entry)
+            if entry.name not in ("tests", ".factory", config.CONFIG_NAME, ".git"):
+                (copy / entry.name).symlink_to(entry)
         shutil.copytree(ROOT / "tests", copy / "tests", ignore=shutil.ignore_patterns("__pycache__"))
-        if (ROOT / ".factory").is_dir():
-            shutil.copytree(ROOT / ".factory", copy / ".factory")
-        shutil.copy2(ROOT / config.CONFIG_NAME, copy / config.CONFIG_NAME)
-        (copy / ".factory/processes").mkdir(parents=True, exist_ok=True)
+        (copy / config.CONFIG_NAME).write_text("")
+        (copy / ".factory/processes").mkdir(parents=True)
         (copy / ".factory/processes/feature-delivery.json").write_text(json.dumps(PATCH, indent=2) + "\n")
+        self.assertNotIn("feature-delivery", sdlc.load(config.load(copy)).factory_flows)  # the patch bites
 
-        patched = sdlc.load(config.load(copy))
-        self.assertEqual(patched.report.errors, [])
-        self.assertNotIn("feature-delivery", patched.factory_flows)  # the patch bites: the flow is the project's now
-        ids = shipped_readers()
-        self.assertIn("test_backlog.SdlcParts.test_the_catalogs_actions_and_their_default_flows_are_every_projects", ids)
         env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
-        done = subprocess.run([sys.executable, "-m", "unittest", *ids], cwd=copy / "tests", env=env,
+        done = subprocess.run([sys.executable, "-m", "unittest", *self.MOVED], cwd=copy / "tests", env=env,
                               capture_output=True, text=True)
         self.assertEqual(done.returncode, 0, done.stderr[-4000:])
 

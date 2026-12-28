@@ -40,7 +40,7 @@ asking the checkout (`gh pr view`), not the run.
 
 **Conformance.** `tests/test_no_own_settings.py` parses each `tests/test_*.py` (and `engine/tests`, `runtime/tests`) with `ast`, and finds a call `config.load(...)`/`config.load_committed(...)`/`sdlc.load(...)`/`sdlc.check(...)` whose argument mentions `ROOT` (by name, directly or through a local assigned from it). Modules in `SELF_CHECKS = {"test_oscheck.py": "...", "test_evals.py": "..."}` (each with its reason) are exempt; a listed module that no longer loads ROOT fails too, so the list cannot rot. Same shape as `tests/test_every_test_runs.py`.
 
-**The shipped-only project.** `shipped_project()` makes a temporary directory with a minimal `.factory.toml` and returns `sdlc.load(config.load(tmp))`; the folder is cached per process. No git needed if `config.load` accepts a plain folder (verify; else use `make_project` from `tests/test_flow.py` with `processes={}`).
+**The shipped-only project.** `shipped_project()` makes a temporary directory with a minimal `.factory.toml` and returns `sdlc.load(config.load(tmp))`; the folder is cached per process, the project loaded fresh on each call. No git needed if `config.load` accepts a plain folder (verify; else use `make_project` from `tests/test_flow.py` with `processes={}`).
 
 **What a change shows after "Opened the PR".** *Out of this change (see the Files table): kept as the plan the separate task starts from.* Today the apply step ends the run ok. Reuse the delivery flows' own steps: after `apply`/`publish`, when it opened a PR, the run goes on to `factory:ci-checks` (waits on `ci.branch_passed`, `ci.branch_failed`, `pr.merged`, `pr.closed`) and then `factory:queue` (the lane lands it, as every change does). A red PR fails the run `checks`, which the Desk and the inbox already show for any run; a green one waits in the lane and the run shows "waiting" until it lands. A change committed live on the config branch opens nothing and reports no outcome, so the run ends ok as before.
 
@@ -166,7 +166,7 @@ if __name__ == "__main__":
 | # | Test | File | Kind | Description |
 |---|---|---|---|---|
 | 1 | no test reads own settings | `tests/test_no_own_settings.py` | unit | the conformance, with the list rot check |
-| 2 | the moved tests pass with `.factory/processes/feature-delivery.json` patching `design.model` present and absent | `tests/test_no_own_settings.py` (`APatchedProject`) | unit | runs every test that reads `shipped_project()` on a temp copy of the repository whose project carries #819's patch; absent is CI itself |
+| 2 | the moved tests pass with `.factory/processes/feature-delivery.json` patching `design.model` present and absent | `tests/test_no_own_settings.py` (`APatchedProject`) | integration | runs a written-out list of the moved tests on a temp copy of the repository whose project is a fixture (an empty `.factory.toml` and #819's patch, none of this repository's settings); absent is CI itself |
 | 3 | ~~opened PR is waited on and queued~~ (out of this change) | | | |
 
 Reuse `make_project` (`tests/test_flow.py`).

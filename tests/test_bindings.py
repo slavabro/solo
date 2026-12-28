@@ -105,7 +105,7 @@ class Flows(unittest.TestCase):
 
 
 def with_default(runs_in: list[str]) -> config.Config:
-    """This repo's config with `[sdlc] runs_in` set: where a flow that names no executor runs."""
+    """The shipped project's config with `[sdlc] runs_in` set: where a flow that names no executor runs."""
     return dataclasses.replace(CFG, sdlc=dataclasses.replace(CFG.sdlc, runs_in=runs_in))
 
 

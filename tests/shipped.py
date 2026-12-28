@@ -16,9 +16,15 @@ from sfactory import config, sdlc
 
 
 @lru_cache(maxsize=1)
-def shipped_project() -> sdlc.Project:
-    """The project of an empty folder: every flow, block and catalog entry is the factory's own."""
+def _empty_folder() -> Path:
+    """One empty project folder per process, removed when the process exits."""
     folder = Path(tempfile.mkdtemp(prefix="shipped-"))
     atexit.register(shutil.rmtree, folder, True)
     (folder / config.CONFIG_NAME).write_text("")
-    return sdlc.load(config.load(folder))
+    return folder
+
+
+def shipped_project() -> sdlc.Project:
+    """The project of an empty folder: every flow, block and catalog entry is the factory's own. Loaded fresh on each
+    call, so a test that changes what it gets changes no other test's project."""
+    return sdlc.load(config.load(_empty_folder()))
