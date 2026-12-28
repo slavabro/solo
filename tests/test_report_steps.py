@@ -141,8 +141,8 @@ class ReportStepRun(unittest.TestCase):
             self.assertTrue(flow.check(p, run.id, "report", attempt=1)["ok"])  # nothing to draw is not the check's to say
             ended = flow.end(p, run.id, "report", "ok", attempt=1, checked=True)
         self.assertFalse(ended["ok"])
-        self.assertIn(f"did not leave brief.html in {outputs.folder(run.id, 'report', 1)}, which it must make",
-                      told(run.id, "report"))
+        self.assertIn("did not leave brief.html in its folder, which it must make", told(run.id, "report"))
+        self.assertIn(f"Looked for brief.html in {outputs.folder(run.id, 'report', 1)}.", told(run.id, "report"))
 
 
 if __name__ == "__main__":

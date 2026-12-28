@@ -369,8 +369,8 @@ class Routing(Outcomes):
         self.gate("conflict", 0)  # the command passes and names a word, but leaves no gate.md
         done = self.step(run_id, "check")
         self.assertFalse(done["ok"])
-        self.assertIn(f"did not leave gate.md in {outputs.folder(run_id, 'check', 1)}, which it must make",
-                      told(run_id, "check"))
+        self.assertIn("did not leave gate.md in its folder, which it must make", told(run_id, "check"))
+        self.assertIn(f"Looked for gate.md in {outputs.folder(run_id, 'check', 1)}.", told(run_id, "check"))
         row = runlog.get(run_id).steps[-1]
         self.assertEqual((row.result, row.cause), ("failed", runlog.CHANGE))  # the work's failure: on_fail takes it and counts it
         self.assertEqual(self.next(run_id), "work")
@@ -1078,8 +1078,9 @@ class TheirRecords(Outcomes):
 
     def test_a_step_that_leaves_no_file_it_must_make(self):
         run_id, row, told = self.ended("makes", "-", 0)
-        self.assertEqual((told.kind, told.sentence, told.also), ("step.missing_file", f"Gate did not leave gate.md in "
-                         f"{outputs.folder(run_id, 'check', row.attempt)}, which it must make.", ()))
+        self.assertEqual((told.kind, told.sentence, told.quote, told.also),
+                         ("step.missing_file", "Gate did not leave gate.md in its folder, which it must make.",
+                          f"Looked for gate.md in {outputs.folder(run_id, 'check', row.attempt)}.", ()))
         _, _, told = self.ended("makes", "-", 1)  # its check failed: a file is asked only of a step that passed
         self.assertEqual((told.kind, told.sentence, told.also), ("check.failed", "At Gate, its check was not met.", ()))
 

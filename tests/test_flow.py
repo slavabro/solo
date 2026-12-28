@@ -1621,12 +1621,40 @@ class AttemptToldTests(Base):
                     "This step must write in the repo: docs/architecture.md; the factory keeps it as committed after "
                     "this step."]))
 
+    def looked(self, attempt: int) -> str:
+        """What the engine says it looked in for PLAN's two files in `attempt`, the home folder written `~`."""
+        return endings.redact(f"Looked for plan.md in {outputs.folder(self.run_id, 'plan', attempt)} and "
+                              f"docs/architecture.md in {self.repo}.", endingsources.HOME)
+
     def test_each_file_not_made_is_told_with_the_place_it_was_looked_for_in(self):
         run = runlog.get(self.run_id)
         e = flow.not_made("Plan", 20, flow.to_make(run, self.entry, 3))
-        self.assertEqual(endingsources.catalogue(Path("")).sentence(e)[0],
-                         f"Plan did not leave plan.md in {outputs.folder(self.run_id, 'plan', 3)} and "
-                         f"docs/architecture.md in {self.repo}, which it must make.")
+        told = endingsources.catalogue(Path("")).told(e)
+        self.assertEqual((told.sentence, told.quote), ("Plan did not leave plan.md in its folder and "
+                                                       "docs/architecture.md in the repo, which it must make.",
+                                                       self.looked(3)))
+        # the names are its identity (what failures are grouped by): the same in another attempt, the folder only quoted
+        self.assertEqual(flow.not_made("Plan", 20, flow.to_make(run, self.entry, 4)).facts(), e.facts())
+
+    def test_a_discussed_step_that_left_no_file_is_told_the_attempt_it_checked(self):
+        """The engine's check of a step a person's session did (`check` then `check_record`, as flow_check calls
+        them): the files missing in the attempt it checked, never another's; an attempt not said names no folder."""
+        runlog.begin(self.run_id, "plan")
+        runlog.end(self.run_id, "failed", cause=runlog.CHANGE, ending=ending_for("failed", runlog.CHANGE))
+        runlog.begin(self.run_id, "plan")  # attempt 2, open: its session says it is done and left nothing
+        done = flow.check(self.p, self.run_id, "plan", discussed=True)
+        self.assertEqual((done["ok"], done["missing"], done["attempt"]), (False, ["plan.md", "architecture.md"], 2))
+        e = flow.check_record(self.p, self.run_id, "plan", done, False)
+        told = endingsources.catalogue(Path("")).told(e)
+        self.assertEqual((e.kind, told.sentence, told.quote),
+                         ("step.missing_file", "Design did not leave plan.md in its folder and "
+                          "docs/architecture.md in the repo, which it must make.", self.looked(2)))  # its block's name
+        unsaid = flow.check_record(self.p, self.run_id, "plan", {k: v for k, v in done.items() if k != "attempt"},
+                                   False)
+        # absent: its folder is not named (never attempt 0's); the worktree, which no attempt changes, still is
+        self.assertEqual((unsaid.names, unsaid.said.text if unsaid.said else ""),
+                         (e.names, endings.redact(f"Looked for docs/architecture.md in {self.repo}.",
+                                                  endingsources.HOME)))
 
 
 class PreapprovedTests(Base):

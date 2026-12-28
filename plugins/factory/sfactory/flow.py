@@ -1159,30 +1159,42 @@ class Made:
     """A file a step must make in an attempt, and the place it is looked for in (`to_make`)."""
     name: str  # its name among the step's kept files
     path: str  # as the step makes it: that name, in the attempt's folder, or the repo path it writes
-    where: str  # the attempt's folder, or the worktree for a file it writes in the repo
+    where: str  # the attempt's folder ("" when its attempt is not known), or the worktree for a repo file
     in_repo: bool
 
+    @property
+    def place(self) -> str:
+        """The kind of place, the same in every attempt and run (an ending's name: what its failures are grouped by)."""
+        return "the repo" if self.in_repo else "its folder"
 
-def to_make(run: runlog.Run, entry: dict[str, Any], attempt: int, names: Sequence[str] | None = None) -> list[Made]:
+
+def to_make(run: runlog.Run, entry: dict[str, Any], attempt: int | None,
+            names: Sequence[str] | None = None) -> list[Made]:
     """What a step must make in an attempt, and where: the one owner the prompt (`attempt_lines`) and the ending of a
     file not made (`not_made`) both read, so the two never disagree. Each of `names` (by default its `makes`; a gate's
     typed results) is saved in the attempt's folder, but for one it writes in the repo (`sdlc.made_from_repo`), which is
-    looked for in the worktree."""
-    out = str(outputs.folder(run.id, entry["id"], attempt))
+    looked for in the worktree. `attempt` None: not known, so no folder is named (never another attempt's)."""
+    out = "" if attempt is None else str(outputs.folder(run.id, entry["id"], attempt))
     from_repo = sdlc.made_from_repo(entry.get("makes", []), entry.get("inputs", {}))
     return [Made(n, from_repo[n], run.root, True) if n in from_repo else Made(n, n, out, False)
             for n in (entry.get("makes", []) if names is None else names)]
 
 
 def not_made(name: str, lines: int, missing: Sequence[Made]) -> endings.Ending:
-    """The ending of a step that did not make files it must (`to_make`): each told with the place it was looked for in,
-    the files of one place together ("build.md in …/build-3 and docs/a.md in …/worktree")."""
-    places: dict[str, list[str]] = {}
-    for m in missing:
-        places.setdefault(m.where, []).append(m.path)
+    """The ending of a step that did not make files it must (`to_make`): its sentence tells each file with the kind of
+    place it was looked for in ("build.md in its folder and docs/a.md in the repo"), names that stay the same
+    from one attempt or run to the next; the folders themselves are what the engine says it looked in (the quote, with
+    the home folder written `~`)."""
+    def grouped(by: Callable[[Made], str]) -> str:
+        places: dict[str, list[str]] = {}
+        for m in missing:
+            places.setdefault(by(m), []).append(m.path)
+        return " and ".join(f"{', '.join(paths)} in {where}" for where, paths in places.items() if where)
+
+    looked = grouped(lambda m: m.where)
     return endingsources.StepSource().ending(endingsources.StepFact(
         name, "missing_file", runlog.CHANGE, lines, files=", ".join(m.path for m in missing),
-        where=" and ".join(f"{', '.join(paths)} in {where}" for where, paths in places.items())))
+        said=f"Looked for {looked}." if looked else "", where=grouped(lambda m: m.place)))
 
 
 def attempt_lines(project: sdlc.Project, entry: dict[str, Any], run: runlog.Run, attempt: int) -> list[str]:
@@ -1796,7 +1808,9 @@ def check_record(project: sdlc.Project, run_id: str, step: str, done: dict[str, 
     if failed := check_ending(name, done.get("hooks") or [], runlog.CHANGE, lines, "cost_cap" if capped else "", why):
         return failed
     entry = {e["id"]: e for e in plan(project, run.process)}[step]
-    return not_made(name, lines, to_make(run, entry, int(done.get("attempt") or 0), done.get("missing") or []))
+    attempt = done.get("attempt")  # absent: no folder is named, never attempt 0's
+    return not_made(name, lines, to_make(run, entry, None if attempt is None else int(attempt),
+                                         done.get("missing") or []))
 
 
 def not_ready(name: str, cls: str, problem: str, lines: int) -> endings.Ending:

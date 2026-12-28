@@ -1,10 +1,11 @@
 """A step's own session that goes on into a new attempt is told that attempt's folder and the files it must make there
 (flow.attempt_lines, the one owner). By the code's syntax tree: every prompt that continues a session (a FlowNext that
-resumes one) is built by a function of the owner's, and each of those tells the attempt's lines; a new way to continue a
-session that builds its own text fails here, by file and line, whether or not a test reaches it. By the real flow_next,
-with no Temporal server and no agent: a run in each state that continues a session (the world failed its last try, the
-machine slept through it, a person's yes with nothing sent back) gets a prompt naming the new attempt's folder; an
-answer to the step's own question (the same attempt) keeps its words; a fresh step resumes nothing.
+resumes one, built only in the engine) comes from one of the flow's go-on prompts, whose text tests/test_flow.py holds;
+a new way to continue a session that builds its own text fails here, by file and line, whether or not a test reaches
+it. By the real flow_next, with no Temporal server and no agent: a run in each state that continues a session (the world
+failed its last try, the machine slept through it, a person's yes with nothing sent back) gets a prompt naming the new
+attempt's folder; an answer to the step's own question (the same attempt) keeps its words; a fresh step resumes
+nothing.
 Run: (cd engine && python -m unittest tests.test_flow_next_attempt)"""
 
 from __future__ import annotations
@@ -29,19 +30,14 @@ from tests.repo_fixture import git
 from tests.test_flow_engine import as_workflow, make_flow_repo
 
 ROOT = Path(__file__).resolve().parents[2]
-TREES = (ROOT / "plugins" / "factory" / "sfactory", ROOT / "engine" / "engine", ROOT / "runtime" / "factory_runtime")
-FLOW = "plugins/factory/sfactory/flow.py"
-CONTINUES = {"go_on_after_world", "go_on_after_sleep", "goes_on"}  # each continues a session into a new attempt
+ENGINE = ROOT / "engine" / "engine"  # FlowNext is the engine's: no other code builds one
+CONTINUES = {"go_on_after_world", "go_on_after_sleep", "goes_on"}  # flow's prompts that continue into a new attempt
 SAME_ATTEMPT = {"answer_prompt"}  # a person's answer to the step's own question: its session's attempt goes on
-TELLS = "_continued"  # what each of CONTINUES builds its text with: the said words, then the attempt's lines
-OWNER = "attempt_lines"
 
 
 def modules() -> Iterator[tuple[str, ast.Module]]:
-    for top in TREES:
-        for path in sorted(top.rglob("*.py")):
-            if "tests" not in path.parts:
-                yield str(path.relative_to(ROOT)), ast.parse(path.read_text(), str(path))
+    for path in sorted(ENGINE.rglob("*.py")):
+        yield str(path.relative_to(ROOT)), ast.parse(path.read_text(), str(path))
 
 
 def called(node: ast.AST) -> str:
@@ -49,10 +45,6 @@ def called(node: ast.AST) -> str:
     if not isinstance(node, ast.Call):
         return ""
     return node.func.attr if isinstance(node.func, ast.Attribute) else node.func.id if isinstance(node.func, ast.Name) else ""
-
-
-def calls(fn: ast.AST) -> set[str]:
-    return {called(n) for n in ast.walk(fn)} - {""}
 
 
 def keyword(call: ast.Call, name: str) -> ast.AST | None:
@@ -101,19 +93,7 @@ class EveryContinuedSessionIsToldItsAttempt(unittest.TestCase):
     def test_every_prompt_that_resumes_a_session_comes_from_the_owner(self):
         breaches = [f"{name}:{line}: {why}" for name, tree in modules() for line, why in resumed_prompts(tree)]
         self.assertEqual(breaches, [], "a prompt that continues a session into a new attempt is built by a function "
-                                       "that tells the attempt's lines (flow._continued)")
-
-    def test_each_continuing_prompt_tells_the_attempts_lines_and_the_first_prompt_does_too(self):
-        tree = ast.parse((ROOT / FLOW).read_text())
-        fns = {n.name: n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}
-        for name in sorted(CONTINUES):
-            with self.subTest(name):
-                self.assertIn(TELLS, calls(fns[name]))
-        self.assertIn(OWNER, calls(fns[TELLS]))
-        self.assertIn(OWNER, calls(fns["context"]))
-        self.assertIn("to_make", calls(fns[OWNER]))  # what must be made, and where: told as the ending tells it
-        self.assertIn("to_make", {called(n) for f in ("_close_outputs", "check_record", "_execute")
-                                  for n in ast.walk(fns[f])})
+                                       f"of the flow's that tells the attempt's lines ({sorted(CONTINUES)})")
 
     def test_the_guard_sees_a_new_way_to_continue_a_session(self):
         """The guard itself, on code that adds a branch with its own text: it is not silent because it sees nothing."""

@@ -303,7 +303,7 @@ class StepFact:
     files: str = ""
     said: str = ""  # the words of what refused it (the setup's output, git's, the factory's own)
     evidence: str = ""
-    where: str = ""  # `missing_file`: each file with the place it was looked for in (flow.not_made)
+    where: str = ""  # `missing_file`: each file with the kind of place it was looked for in (flow.not_made)
 
     def __post_init__(self) -> None:
         if self.how not in StepSource.HOWS:  # a new place gets its own kind first, never the fallback
@@ -315,7 +315,8 @@ class StepSource:
     HOWS = ("missing_file", "unprepared", "no_worktree", "not_ready", "not_caught_up", "moved_head", "not_committed",
             "not_done", "said_failed")
     kinds = tuple(f"step.{how}" for how in HOWS)
-    BY = {"not_ready": "engine", "moved_head": "engine", "no_worktree": "engine", "said_failed": "agent"}  # whose
+    BY = {"not_ready": "engine", "moved_head": "engine", "no_worktree": "engine", "said_failed": "agent",
+          "missing_file": "engine"}  # whose
     # words; else a command's
 
     def ending(self, fact: StepFact) -> endings.Ending:
