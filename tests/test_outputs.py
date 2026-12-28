@@ -236,6 +236,87 @@ class StepsLeave(unittest.TestCase):
         self.assertIn("notes.md", done.stdout)
 
 
+class ACommitHoldsHowEverTheStepStaged(unittest.TestCase):
+    """`outputs.commit` takes a step's work whatever the agent staged itself: a deletion by `git rm` (gone from index
+    and tree, which `git add` refuses as a pathspec), a rename by `git mv`, a file staged and then edited, a file staged
+    and then deleted from the tree; in an ordinary close and in a merge `catch_up` left open (task 821)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name).resolve()
+        self.repo = make_project(self.base)
+        for name in ("keep.txt", "gone.txt", "old.txt"):
+            (self.repo / name).write_text(f"{name}\n")
+        git("add", "-A", cwd=self.repo)
+        git("commit", "-qm", "files", cwd=self.repo)
+
+    def held(self, commit: str, against: str = "") -> set[tuple[str, str]]:
+        shown = (git("diff", "--name-status", "--no-renames", against, commit, cwd=self.repo) if against
+                 else git("show", "--name-status", "--no-renames", "--format=", commit, cwd=self.repo))
+        return {tuple(line.split("\t")) for line in shown.splitlines() if line}
+
+    def assertClean(self):
+        self.assertEqual(git("status", "--porcelain", "--untracked-files=all", cwd=self.repo), "")
+
+    def test_a_deletion_staged_by_git_rm_is_committed_with_the_rest(self):
+        git("rm", "-q", "gone.txt", cwd=self.repo)
+        (self.repo / "keep.txt").write_text("edited\n")
+        (self.repo / "added.txt").write_text("new\n")
+        commit = outputs.commit(self.repo, ["gone.txt", "keep.txt", "added.txt"], "step")
+        self.assertEqual(self.held(commit), {("D", "gone.txt"), ("M", "keep.txt"), ("A", "added.txt")})
+        self.assertClean()
+
+    def test_a_rename_staged_by_git_mv_commits_both_paths(self):
+        git("mv", "old.txt", "new.txt", cwd=self.repo)
+        commit = outputs.commit(self.repo, ["new.txt", "old.txt"], "step")
+        self.assertEqual(self.held(commit), {("D", "old.txt"), ("A", "new.txt")})
+        self.assertClean()
+
+    def test_a_file_staged_then_edited_is_committed_as_it_ends(self):
+        (self.repo / "added.txt").write_text("first\n")
+        (self.repo / "keep.txt").write_text("first\n")
+        git("add", "added.txt", "keep.txt", cwd=self.repo)
+        (self.repo / "added.txt").write_text("last\n")
+        (self.repo / "keep.txt").write_text("last\n")
+        commit = outputs.commit(self.repo, ["added.txt", "keep.txt"], "step")
+        self.assertEqual(self.held(commit), {("A", "added.txt"), ("M", "keep.txt")})
+        self.assertEqual([git("show", f"{commit}:{p}", cwd=self.repo) for p in ("added.txt", "keep.txt")],
+                         ["last", "last"])
+        self.assertClean()
+
+    def test_a_file_staged_then_deleted_from_the_tree(self):
+        (self.repo / "fresh.txt").write_text("brief\n")
+        git("add", "fresh.txt", cwd=self.repo)
+        (self.repo / "fresh.txt").unlink()  # new, staged, gone: in no commit, and out of the index
+        self.assertEqual(outputs.commit(self.repo, ["fresh.txt"], "step"), "")
+        self.assertClean()
+        (self.repo / "keep.txt").write_text("edited\n")
+        git("add", "keep.txt", cwd=self.repo)
+        (self.repo / "keep.txt").unlink()  # tracked, staged, gone: its deletion is the commit
+        commit = outputs.commit(self.repo, ["keep.txt"], "step")
+        self.assertEqual(self.held(commit), {("D", "keep.txt")})
+        self.assertClean()
+
+    def test_a_merge_left_open_commits_a_git_rm_with_it(self):
+        seed = self.base / "seed"
+        (seed / "theirs.txt").write_text("from main\n")
+        git("add", "-A", cwd=seed)
+        git("commit", "-qm", "theirs", cwd=seed)
+        git("push", "-q", "origin", "main", cwd=seed)
+        git("fetch", "-q", "origin", cwd=self.repo)
+        git("merge", "-q", "--no-commit", "--no-ff", "origin/main", cwd=self.repo)
+        self.assertTrue(outputs.merging(self.repo))
+        git("rm", "-q", "gone.txt", cwd=self.repo)
+        (self.repo / "keep.txt").write_text("edited\n")
+        commit = outputs.commit(self.repo, ["gone.txt", "keep.txt"], "merge")
+        self.assertEqual(len(git("log", "-1", "--format=%P", commit, cwd=self.repo).split()), 2)
+        self.assertEqual(self.held(commit, f"{commit}^1"),
+                         {("D", "gone.txt"), ("M", "keep.txt"), ("A", "theirs.txt")})
+        self.assertFalse(outputs.merging(self.repo))
+        self.assertClean()
+
+
 class KeptFromTheRepo(unittest.TestCase):
     """A file the step `makes` that one of its `path` inputs names (by its file name) is the factory's to keep: copied
     from the repo as the step's commit left it, so the kept copy is always the committed one (seen live, 24 Dec: an

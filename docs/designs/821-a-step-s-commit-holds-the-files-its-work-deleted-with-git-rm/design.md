@@ -1,6 +1,6 @@
 # #821: A step's commit holds the files its work deleted with git rm
 
-**Design:** drafting
+**Design:** approved
 
 ## Description
 
@@ -118,9 +118,9 @@ Reuse `git` and the temp-repo helpers from `tests/test_flow.py` (`make_project`)
 
 ## Implementation Checklist
 
-1. Modify `plugins/factory/sfactory/outputs.py`: add `changes`, rewrite `uncommitted` on it, add `_stage`, rewrite `commit` to use both.
-2. Add the five tests to `tests/test_outputs.py`.
-3. Run `python3 -m unittest tests.test_outputs` and fix what it reports.
+1. [x] Modify `plugins/factory/sfactory/outputs.py`: add `changes`, rewrite `uncommitted` on it, add `_stage`, rewrite `commit` to use both.
+2. [x] Add the five tests to `tests/test_outputs.py`.
+3. [x] Run `python3 -m unittest tests.test_outputs` and fix what it reports.
 
 ## Acceptance Criteria
 
@@ -132,3 +132,6 @@ Reuse `git` and the temp-repo helpers from `tests/test_flow.py` (`make_project`)
 ## Open Questions
 
 - [ ] `--no-renames` on status changes `uncommitted`'s output for renames (old path now included when named). Recommended: accept, because `touched` already names both paths and the old path's deletion must be committed.
+- [ ] (Build) `outputs.py` already has a public `changes(root, before, after, rules)` (called by `flow.py` and `engine/engine/discuss.py`), so the reader the design calls `changes(root, paths)` would replace it. Built as `statuses(root, paths)`, with the same body, contract and docstring; the second acceptance criterion reads "`outputs.statuses`". Recommended: keep that name.
+- [ ] (Build) With `commit` reading `statuses` directly, as the code example has it, `uncommitted` has no caller left (no test reads it either). Kept as the checklist says, as the list-of-paths view for the guard of task 806 ("a step that would end ok with uncommitted paths fails"). Recommended: 806 uses `uncommitted`, or removes it if it reads `statuses`.
+- [ ] (Build) A new file that is staged and then deleted from the tree (`AD`) is cleared from the index only when `commit` is given its path. The flow gives `commit` the paths from `outputs.touched`, which compares two snapshots of the tree, and such a file is in neither. So a step that leaves one still leaves an `AD` entry in the index, and no commit. Nothing is lost (the file is gone), but `git status` is not clean. Recommended: a small follow-up task, outside this design's files.

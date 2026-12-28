@@ -245,22 +245,29 @@ def touched(root: Path, before: str, after: str) -> list[str]:
     return [p for p in _git(root, "diff", "--name-only", "--no-renames", before, after).splitlines() if p]
 
 
-def uncommitted(root: Path, paths: list[str]) -> list[str]:
-    """Which of `paths` differ from HEAD in the working tree (what a step left for the factory to commit)."""
+def statuses(root: Path, paths: list[str]) -> list[tuple[str, str]]:
+    """(status letters, path) of each of `paths` that differs from HEAD in the working tree, as git says it:
+    the index letter then the tree letter ("D " is a deletion already staged). Renames are read as the deletion
+    and the addition they are, so each path stands alone."""
     if not paths:
         return []
-    found = _git(root, "status", "--porcelain", "-z", "--untracked-files=all", "--", *paths)
-    out = []
-    entries = found.split("\0")
-    i = 0
-    while i < len(entries):
-        entry = entries[i]
-        if len(entry) > 3:
-            out.append(entry[3:])
-            if entry[0] in "RC":  # a rename names its source next
-                i += 1
-        i += 1
-    return out
+    found = _git(root, "status", "--porcelain", "-z", "--untracked-files=all", "--no-renames", "--", *paths)
+    return [(entry[:2], entry[3:]) for entry in found.split("\0") if len(entry) > 3]
+
+
+def uncommitted(root: Path, paths: list[str]) -> list[str]:
+    """Which of `paths` differ from HEAD in the working tree (what a step left for the factory to commit)."""
+    return [path for _, path in statuses(root, paths)]
+
+
+def _stage(root: Path, found: list[tuple[str, str]], extra: list[str] | None = None) -> list[str]:
+    """Stage what needs staging and name what the commit holds. A deletion already staged needs no `git add` (git
+    refuses a pathspec that matches nothing). A file added and then deleted ("AD") is cleared from the index and is
+    in no commit."""
+    add = [path for xy, path in found if xy != "D "]
+    if add := list(dict.fromkeys([*(extra or []), *add])):
+        _git(root, "add", "-A", "--", *add)
+    return [path for xy, path in found if xy != "AD"]
 
 
 def merging(root: Path) -> bool:
@@ -298,14 +305,12 @@ def commit(root: Path, paths: list[str], message: str) -> str:
                   and re.search(rb"(?m)^(<<<<<<<|>>>>>>>) ", (root / p).read_bytes())]
         if marked:
             raise OSError("conflicts left unresolved in " + ", ".join(marked))
-        if touch := [*open_, *uncommitted(root, paths)]:
-            _git(root, "add", "-A", "--", *dict.fromkeys(touch))
+        _stage(root, statuses(root, paths), open_)
         _git(root, "commit", "-q", "-m", message)
         return _git(root, "rev-parse", "HEAD").strip()
-    left = uncommitted(root, paths)
+    left = _stage(root, statuses(root, paths))
     if not left:
         return ""
-    _git(root, "add", "-A", "--", *left)
     _git(root, "commit", "-q", "-m", message, "--only", "--", *left)
     return _git(root, "rev-parse", "HEAD").strip()
 
