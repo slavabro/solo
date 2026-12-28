@@ -302,7 +302,7 @@ flow = "gh-run"
 needs = "client"
 inputs = [
   { name = "argv", label = "Arguments", type = "long", required = true, help = "the arguments of gh, as a JSON list of text" },
-  { name = "cwd", label = "Folder", type = "text", help = "the folder gh runs in (its checkout names the repo); the CLI sends its own" },
+  { name = "cwd", label = "Folder", type = "text", help = "the folder gh runs in, and only that: a call that names no repo lands in the tracker's repo, which gh is given as GH_REPO; the CLI sends its own" },
   { name = "stdin", label = "Standard input", type = "long", help = "what gh reads when an argument is -" },
 ]
 ```
@@ -687,7 +687,9 @@ class Write:
 class Found:
     write: Write
     key: str  # the task the command names, or "KEY"
-    target: str  # the tracker the command names (GitHub: owner/name); "" when it names none: the checkout's own
+    target: str  # the tracker the command names (GitHub: owner/name); "" when it names none: the route runs it in the
+    # tracker's own (the adapter's place, which the client is given; GitHub: as GH_REPO), so the hook routes it only
+    # where the client as typed would take it there too (`ours`); the folder is only where the client runs
 
 
 @dataclass(frozen=True)
