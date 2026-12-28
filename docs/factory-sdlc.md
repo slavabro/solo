@@ -490,9 +490,12 @@ leaves its decision.
   the factory's defaults) and its added and removed lines. It then commits what the step left as one
   commit. Its subject names the run's subject and the step (`#12 Build: Export to CSV`), its body the files it
   changed, the run and step it came from, and last the subject's reference as the PR gives it (`Part of #12`, where
-  a trailer is read): the lane fast-forwards main, so this is what main keeps. Only the paths the step touched go in; an attempt that follows a cut-off attempt of the same step starts from that
-  attempt's begin-tree (`flow.carried_base`: no commit recorded, HEAD unmoved), so the cut-off work goes in too. A step
-  that would end ok with the worktree still holding uncommitted paths fails as `step.not_committed`, naming them. This
+  a trailer is read): the lane fast-forwards main, so this is what main keeps. Only the paths the step touched go in, together with
+  what earlier attempts of the same step left uncommitted (`flow.carried`: its latest attempts that committed nothing,
+  cut off or with a failed commit, less what a commit or merge since brought in), so cut-off work is committed by the
+  attempt that ends. Each attempt still records the tree it began on. A step that would end ok while its commit leaves
+  other paths uncommitted fails as `step.left_uncommitted`, class `contract`, naming them: a person commits or removes
+  them. Its own work is still committed, and the commit says it failed. This
   is every commit of a run: an agent never commits. The git commands that move HEAD are denied to it, and an agent
   step during which HEAD moved anyway fails with the cause `contract`.
 - **Kept files:** whatever the step saved in its output folder, `$FACTORY_OUT`

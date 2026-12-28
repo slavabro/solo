@@ -1475,30 +1475,52 @@ def _write_reentry(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any]
         pass
 
 
-def carried_base(run: runlog.Run, row: runlog.StepRow) -> str:
-    """The tree an attempt starts from when the attempt before it, of the same step, left its work uncommitted (cut off,
-    or ended with nothing committed) and nothing was committed since: that attempt's own begin-tree, so its work is this
-    step's work and this attempt's commit holds it. "" when there is nothing to carry (take a fresh snapshot)."""
-    earlier = next((s for s in reversed(run.steps) if s.seq < row.seq and s.step == row.step), None)
-    if earlier is None:
-        return ""
-    record = next((o for o in runlog.outputs(run.id) if o["seq"] == earlier.seq), None)
-    root = Path(run.root)
-    if not record or not record["base"] or record["commit_sha"] or not outputs.is_repo(root):
-        return ""
-    return record["base"] if record["head"] == outputs.head(root) else ""
+def carried(run: runlog.Run, row: runlog.StepRow, record: dict[str, Any]) -> tuple[str, list[str]]:
+    """What earlier attempts of this step left uncommitted, which this attempt's commit takes in as the step's work:
+    the tree the earliest of them began on, and each path that differs from it in the tree this attempt began on
+    (`record`, its outputs record), less a path a commit since brought in (another step's, the catch-up merge of the
+    default branch: `head` moved) or a merge left open brings in (MERGE_HEAD): those are not this step's. The attempts
+    are the step's latest ones before this, in a row, that committed nothing (cut off before their outputs closed, or
+    their commit failed), so it chains across any number of them. Read at the close (`_close_outputs`): each attempt's
+    `base` stays the tree it began on, which `_no_progress` and changes.md read. ("", []) when there is none."""
+    root, records = Path(run.root), {o["seq"]: o for o in runlog.outputs(run.id)}
+    first: dict[str, Any] | None = None
+    for earlier in reversed([s for s in run.steps if s.step == row.step and s.seq < row.seq]):
+        found = records.get(earlier.seq)
+        if not found or not found.get("base") or found.get("commit_sha"):
+            break
+        first = found
+    if first is None or not record.get("base") or not outputs.is_repo(root):
+        return "", []
+    theirs = set(outputs.touched(root, first.get("head") or "", record.get("head") or ""))
+    if outputs.merging(root):
+        meets = outputs._git(root, "merge-base", "HEAD", "MERGE_HEAD", check=False).strip()
+        theirs |= set(outputs.touched(root, meets, "MERGE_HEAD"))
+    return first["base"], [p for p in outputs.touched(root, first["base"], record["base"]) if p not in theirs]
+
+
+def _left(root: Path, paths: list[str]) -> list[str]:
+    """The paths the worktree holds uncommitted that a step's commit of `paths` leaves out (a merge left open is
+    committed whole: what it holds goes in too): what no later step or review may start on top of. [] outside a repo."""
+    if not outputs.is_repo(root):
+        return []
+    taken = set(paths)
+    if outputs.merging(root):
+        taken |= set(outputs.conflicted(root))
+        taken |= {p for p in outputs._git(root, "diff", "--cached", "--name-only", "-z").split("\0") if p}
+    return [p for p in outputs.uncommitted(root, ["."]) if p not in taken]
 
 
 def _open_outputs(run: runlog.Run, row: runlog.StepRow, base: str = "") -> None:
     """A step attempt starts: its output folder, the working tree it starts from (`base`: the tree a person's
-    session started from, when the step's work is already done; else the tree an earlier attempt of this step left
-    uncommitted began on, `carried_base`; else the tree as it is) and the commit it starts on (`head_moved` reads it)."""
+    session started from, when the step's work is already done) and the commit it starts on (`head_moved` reads it)."""
     outputs.folder(run.id, row.step, row.attempt).mkdir(parents=True, exist_ok=True)
     root, head = Path(run.root), ""
-    try:
-        base = base or carried_base(run, row) or outputs.snapshot(root)
-    except OSError:
-        base = ""
+    if not base:
+        try:
+            base = outputs.snapshot(root)
+        except OSError:
+            base = ""
     with contextlib.suppress(OSError):
         head = outputs.head(root) if outputs.is_repo(root) else ""
     runlog.output_begin(run.id, row.seq, row.step, row.attempt, base, head)
@@ -1584,14 +1606,19 @@ def _close_outputs(project: sdlc.Project, run: runlog.Run, row: runlog.StepRow, 
     left: list[str] = []
     try:
         after = outputs.snapshot(root)
-        files = outputs.changes(root, record["base"], after, outputs.sort_rules(project.cfg))
-        made = outputs.commit(root, outputs.touched(root, record["base"], after),
-                              commit_message(project, run, row, entry, ok, files))
-        if ok and outputs.is_repo(root) and not outputs.merging(root) and (left := outputs.uncommitted(root, ["."])):
-            raise OSError("left uncommitted: " + ", ".join(left))  # no later step or review starts on top of it
+        rules = outputs.sort_rules(project.cfg)
+        files = outputs.changes(root, record["base"], after, rules)
+        paths = outputs.touched(root, record["base"], after)
+        began, earlier = carried(run, row, record)  # an earlier attempt's work left uncommitted is the step's too
+        if earlier:
+            whole = {f["path"]: f for f in outputs.changes(root, began, after, rules)}  # both attempts', as committed
+            files = sorted([*(f for f in files if f["path"] not in earlier), *(whole[p] for p in earlier if p in whole)],
+                           key=lambda f: (outputs.KINDS.index(f["kind"]), f["path"]))
+            paths += [p for p in earlier if p not in paths]
+        left = _left(root, paths) if ok else []  # what its commit leaves out: the step fails, and its commit says so
+        made = outputs.commit(root, paths, commit_message(project, run, row, entry, ok and not left, files))
     except OSError as e:
-        # a step that left the merge open, or its worktree dirty, has not done its work
-        ok = False if left else ok and not outputs.merging(root)
+        ok = ok and not outputs.merging(root)  # a step that left the merge open has not done its work
         notes.append(f"repo changes not committed: {e}")
         unsaved = endingsources.StepSource().ending(endingsources.StepFact(name, "not_committed", runlog.CHANGE, lines,
                                                                            said=str(e)))
@@ -1610,6 +1637,11 @@ def _close_outputs(project: sdlc.Project, run: runlog.Run, row: runlog.StepRow, 
         parts.append(endingsources.StepSource().ending(endingsources.StepFact(
             name, "missing_file", runlog.CHANGE, lines, files=", ".join(from_repo.get(m, m) for m in missing))))
     parts.append(unsaved)
+    if left:  # no later step or review starts on top of paths no step committed: a person commits or removes them
+        ok = False
+        notes.append("left uncommitted: " + ", ".join(left))
+        parts.append(endingsources.StepSource().ending(endingsources.StepFact(
+            name, "left_uncommitted", runlog.CONTRACT, lines, files=", ".join(left))))
     how = agentsession.how(run.id, row.step)
     session = ""
     with contextlib.suppress(OSError):
@@ -1927,8 +1959,8 @@ def _end(project: sdlc.Project, run_id: str, step: str, result: str, problem: st
         ending = endingsources.StepSource().ending(endingsources.StepFact(name, "said_failed", cause or runlog.CHANGE,
                                                                           lines, said=problem))
     ok, found, closed_ending = _close_outputs(project, run, open_step, entry, result == "ok", problem, ending)
-    if result == "ok" and not ok:
-        result = "failed"
+    if result == "ok" and not ok:  # its close failed it: the record of how decides the class
+        result, cause = "failed", cause or (closed_ending.cls if closed_ending is not None else "")
     cls = (cause or runlog.CHANGE) if result == "failed" else ""
     record = endingsources.compose([closed_ending or ending], asked=asked) if result in runlog.ENDED_BADLY else None
     asks = _failed_again(run_id, open_step, cls, failure_cause(results, problem), problem, ends="failed",
@@ -2131,8 +2163,9 @@ def _close_script(project: sdlc.Project, run: runlog.Run, row: runlog.StepRow, e
     ok, found, ending = _close_outputs(project, run, row, entry, ok, problem or ("" if ok else _why(results)), failure)
     if ok:
         why = word if word in entry.get("outcomes", ()) and word in (entry.get("exits") or {}) else ""
-    elif not why:  # its commands passed and it failed after them (a file it must make)
-        why = runlog.WORLD if lost_try else cause(entry, results, "" if commands_ok else word)
+    elif not why:  # its commands passed and it failed after them (a file it must make, paths it left): its record's class
+        why = runlog.WORLD if lost_try else ending.cls if ending is not None and ending.cls else \
+            cause(entry, results, "" if commands_ok else word)
     window = None if ok else _window(slept, row.begun)
     result = "ok" if ok else "interrupted" if window else "failed"
     if window:  # no verdict: the machine slept through it
