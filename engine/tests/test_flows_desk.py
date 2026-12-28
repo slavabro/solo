@@ -1286,6 +1286,18 @@ class RunPictureTest(unittest.TestCase):
         self.assertIn("Support case 12", drawn)
         self.assertNotIn("Running", drawn)
 
+    def test_a_call_holding_a_wait_support_handles_says_what_the_step_inside_says(self):
+        """A call box says the run's own mark, as the step inside it does: never "Waits for you" around a step that is
+        with support."""
+        plan = run_picture_view([entry("make", "script", "Make"), entry("go.ok", "agent", "OK", (("go", "called"),))],
+                                (("", ("make", "go.ok")),), {"called": "Called"})
+        steps = [step_row("make", "ok"), step_row("go.ok", None)]
+        for case, words in ((12, "Support case 12"), (0, "With support")):
+            with self.subTest(words):
+                drawn = pages.run_picture(plan, steps, ops.Waits({"r": "Again?"}, {"r": case}).mark("r"))
+                self.assertEqual(drawn.count(words), 2)  # the step, and the call holding it
+                self.assertNotIn("Waits for you", drawn)
+
 
 class EngineFlowsTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
     """Attaching, detaching and setting a flow's setting through the real worker: each a light run of flow-apply whose

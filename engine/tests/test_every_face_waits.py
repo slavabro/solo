@@ -21,7 +21,7 @@ from urllib.parse import urlencode
 
 from engine import ops
 from engine.activities import flows as flow_acts
-from engine.factory import flow as factory_flow, report_model, runlog
+from engine.factory import brief as factory_brief, flow as factory_flow, report_model, runlog
 from sfactory.reports import fill as report_fill
 from tests import test_agent_question_waits as question
 from tests.test_desk import Isolated, Served
@@ -34,9 +34,9 @@ FACES = ("plugins/factory/sfactory/reports/fill.py", "engine/engine/desk/*.py", 
 WAITING_WORDS = ("Waits for you", "Needs you", "Waiting for you")
 
 
-def stand_in(handled: str = "", none: bool = False) -> Any:
-    """In place of flow.waiting: the open step waits on MARKER (support's case takes it when `handled`), or, `none`,
-    the run does not wait, whatever its open step's kind."""
+def stand_in(handled: str = "", none: bool = False, working: bool = False) -> Any:
+    """In place of flow.waiting: the open step waits on MARKER (support's case takes it when `handled`; its session
+    still works on, overdue, when `working`), or, `none`, the run does not wait, whatever its open step's kind."""
     def waiting(project: Any, run: runlog.Run) -> dict[str, Any] | None:
         open_step = run.open_step
         if none or run.ended or open_step is None:
@@ -46,7 +46,7 @@ def stand_in(handled: str = "", none: bool = False) -> Any:
                 "step": open_step.step, "step_name": open_step.step, "shows": "", "outcomes": [], "exits": {},
                 "since": open_step.begun, "executor": run.executor, "approve_note": False, "author": "",
                 "goes_on": "", "goes_to": "", "discuss": False, "question": MARKER, "handled": handled,
-                "working": False}
+                "working": working}
     return waiting
 
 
@@ -124,6 +124,9 @@ class EveryFaceReadsTheOneReader(unittest.TestCase, Isolated, Served):
                 self.assertIn(mark, said[face])
         for face in ("api board", "api task"):
             self.assertEqual(json.loads(said[face]), {"waits": False, "asks": ""})
+        for face, words in said.items():  # the question is the case's: no face asks the person it
+            with self.subTest(face):
+                self.assertNotIn(MARKER, words)
 
     def test_a_run_the_reader_does_not_hold_waiting_is_running_on_every_face(self):
         """Test 3: the stand-in says nothing waits: the open agent step is running on every face."""
@@ -137,6 +140,60 @@ class EveryFaceReadsTheOneReader(unittest.TestCase, Isolated, Served):
         self.assertTrue(said["report"].startswith("Running"), said["report"])
         for face in ("run page", "step picture"):
             self.assertIn("Running", said[face])
+
+    def test_a_wait_whose_session_works_on_is_running_on_every_face(self):
+        """The reader's item says the session still works on (`working`, overdue): no wait, on every face, the report
+        too (brief.person_wait), as the board says it (brief.wait_marks)."""
+        self.reading(stand_in(working=True))
+        said = self.faces()
+        for face, words in said.items():
+            with self.subTest(face):
+                self.assertNotIn(MARKER, words)
+                self.assertNotIn("Waits for you", words)
+                self.assertNotIn("waits for you", words)
+        self.assertTrue(said["report"].startswith("Running"), said["report"])
+
+    def test_the_reports_wait_is_none_when_its_session_works_on_or_it_cannot_be_read(self):
+        """brief.person_wait, the report's one gate: an item whose session works on, one that cannot be read, and a
+        reader that fails are each no wait (the run is running), never a lost report."""
+        run = runlog.get(self.run_id)
+        assert run is not None
+        unread = {**stand_in()(None, run), "unread": "its checkout is removed"}
+
+        def fails(project: Any, run: runlog.Run) -> dict[str, Any] | None:
+            raise OSError("the flow file is gone")
+        for case, reader in (("working", stand_in(working=True)), ("unread", lambda project, run: unread),
+                             ("fails", fails)):
+            with self.subTest(case), mock.patch.object(factory_flow, "waiting", reader), \
+                    flow_acts.merged(self.ref) as project:
+                self.assertIsNone(factory_brief.person_wait(project, run))
+        with mock.patch.object(factory_flow, "waiting", stand_in()), flow_acts.merged(self.ref) as project:
+            self.assertEqual((factory_brief.person_wait(project, run) or {}).get("question"), MARKER)
+
+    def test_who_waits_not_read_is_said_on_each_page_and_no_page_is_lost(self):
+        """ops.waits fails: the run and flow pages still draw, the run as its own state says, and say they couldn't
+        read who waits, with the cause; the project's backlog says so on its error page, every project's backlog on
+        each project's card. None says the run is not found, and none says nothing waits."""
+        cause = "the case log is locked"
+        patch = mock.patch.object(ops, "waits", side_effect=OSError(cause))
+        patch.start()
+        self.addCleanup(patch.stop)
+        query = {"project": PROJECT, "process": "demo"}
+        for page, path in (("run", "/run?" + urlencode({**query, "id": self.run_id})),
+                           ("flow", "/flow?" + urlencode(query))):
+            with self.subTest(page):
+                status, _, body = self.get(path)
+                self.assertEqual(status, 200)
+                self.assertIn("Couldn’t read", body)
+                self.assertIn(cause, body)
+                self.assertNotIn("Waits for you", body)
+        status, _, body = self.get(f"/backlog?project={PROJECT}")
+        self.assertEqual(status, 409)
+        self.assertIn("Couldn’t read who waits on what", body)
+        self.assertIn(cause, body)
+        status, _, body = self.get("/backlog")
+        self.assertEqual(status, 200)
+        self.assertIn(cause, body)
 
 
 def decides_from_kind(source: str) -> list[str]:

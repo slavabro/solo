@@ -22,6 +22,7 @@ from engine import ops, schedules
 from engine.desk import assets, design_page, pages, preview, repos
 from engine.desk.server import Desk, make_server
 from engine.factory import flow as factory_flow, runlog, ui, ui_frame
+from engine.readings import Reading
 from engine.settings import EngineSettings
 from tests import STATE
 from tests.repo_fixture import git, make_repo
@@ -306,7 +307,7 @@ class PlacesTest(DeskOf):
             drawn = {target: self.page(target) for target in below}
         shown = pages.framed(self.settings, ops.frame_state(self.settings))
         kept = replace(flow_view(), project_id=SHOP)
-        drawn["the run"] = pages.run_page(shown, kept, kept.spend["runs"][0], [], ops.Waits())
+        drawn["the run"] = pages.run_page(shown, kept, kept.spend["runs"][0], [], Reading(ops.Waits(), time.time()))
         below["the run"] = pages.project_url(SHOP, "runs")
         drawn["the skill"] = pages.skill_page(shown, view, "approve", "a-skill", "the repo", "Do it.")
         below["the skill"] = flow

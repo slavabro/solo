@@ -1935,17 +1935,41 @@ class WaitsReadOnceTest(unittest.TestCase):
         desk = Desk(load_settings=lambda: EngineSettings(), github=repos.GitHub(background=False), background=False)
         self.addCleanup(desk.close)
         with mock.patch.object(ops, "waits", side_effect=OSError("the run log is locked")):
-            with self.assertRaisesRegex(ops.OpError, "the run log is locked"):
+            with self.assertRaisesRegex(ops.OpError, "Couldn’t read who waits on what: .*the run log is locked"):
                 desk.waits_kept(EngineSettings())
+            self.assertIn("the run log is locked", desk.waits_read(EngineSettings()).error)
+
+    def test_who_waits_is_a_reading_of_its_own_and_an_old_answer_after_a_failed_refresh_is_never_current(self) -> None:
+        """Kept under `run.waits` (the inbox's source and freshness), not inside the engine's state; a refresh that
+        failed keeps the last answer with why, which the run page says as not current and a board refuses."""
+        desk = Desk(load_settings=lambda: EngineSettings(), github=repos.GitHub(background=False), background=False)
+        self.addCleanup(desk.close)
+        settings = EngineSettings()
+        one = ops.Waits({"r-1": ""})
+        with mock.patch.object(ops, "waits", return_value=one):
+            self.assertIs(desk.waits_kept(settings), one)
+        read = desk.readings.of("run.waits").peek(settings.repos)
+        self.assertIs(read.value, one)
+        self.assertEqual(read.source, READERS["inbox"].source)
+        self.assertEqual(READERS["run.waits"].fresh, READERS["inbox"].fresh)
+        self.assertIsNone(desk.readings.of("engine.state").peek("waits").value)  # no second fact in the engine's state
+        desk.readings.tune({"run.waits": {"fresh_seconds": 0}})  # its freshness over: the next look reads again
+        with mock.patch.object(ops, "waits", side_effect=OSError("the case log is locked")):
+            kept = desk.waits_read(settings)
+            self.assertIs(kept.value, one)  # the last good answer, with why the refresh failed
+            self.assertIn("the case log is locked", kept.error)
+            with self.assertRaisesRegex(ops.OpError, "the case log is locked"):
+                desk.waits_kept(settings)
 
     def test_the_backlog_samples_are_read_on_the_sample_clock(self) -> None:
+        """The feed was read two minutes before the samples' moment, and the pages age it at that moment."""
         from engine.desk import samples
 
         read_at = samples.backlog_view().board.feed.read_at
         self.assertEqual(datetime.fromisoformat(read_at), samples.NOW - timedelta(minutes=2))
         self.assertEqual(samples.tasks_view().feed.read_at, read_at)
-        self.assertEqual(samples.backlog_board(), samples.backlog_board())  # the same look, drawn twice
-        self.assertEqual(samples.backlog_task(), samples.backlog_task())
+        for page in (samples.backlog_board(), samples.backlog_task(), samples.tasks_settings_page()):
+            self.assertIn("read 2 min ago", page)
 
 
 class EngineReadsTest(unittest.TestCase):

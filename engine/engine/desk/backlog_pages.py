@@ -32,6 +32,7 @@ from engine.desk.pages import (Col, actions, ago, alert, change_started, confirm
 from engine.factory import bindings as factory_bindings, ui, ui_detail, ui_form, ui_list
 from engine.factory import board as factory_board
 from engine.factory import identity, tasks_model, tasks_port, tasks_settings
+from engine.factory import brief as factory_brief
 from engine.factory import targets as factory_targets
 from engine.settings import EngineSettings
 
@@ -175,7 +176,7 @@ def asks_html(m: factory_board.RunMark | None, clamp: bool = False) -> str:
 def card_marks(c: Card, b: Board) -> str:
     items = []
     if c.waits:
-        items.append(mark("waiting", f"Waits for you at {c.run.step}") + asks_html(c.run, clamp=True))
+        items.append(mark("waiting", f"{factory_brief.WAITS_FOR_YOU} at {c.run.step}") + asks_html(c.run, clamp=True))
     elif c.run:
         items.append(mark("running", f"{c.run.flow_name}: {c.run.step}"))
     if c.stopped:
@@ -305,7 +306,7 @@ def list_html(view: BoardView, b: Board, project_id: str) -> str:
     for c in cards:
         t = c.task
         here = backlog_url(project_id, {**b.filters.query(), "task": t.key})
-        state = (mark("waiting", "Waits for you") if c.waits else mark("running", c.run.step) if c.run else
+        state = (mark("waiting", factory_brief.WAITS_FOR_YOU) if c.waits else mark("running", c.run.step) if c.run else
                  mark("stopped", "Stopped") if c.stopped else "")
         blocked = ", ".join(key_text(k) for k, _, _ in c.blocked)
         rows.append([f'<a href="{e(here)}"><code>{e(key_text(t.key))}</code></a>', f'<a href="{e(here)}">{e(t.title)}</a>',
@@ -460,16 +461,11 @@ def finding(b: Board, project_id: str) -> str:
     return lede(text)
 
 
-def freshness(b: Board, project_id: str, form: str, view: BoardView) -> str:
+def freshness(b: Board, project_id: str, form: str, view: BoardView, now: dt.datetime | None = None) -> str:
+    """Where the board's tasks come from and how long ago the feed read them, at `now` (the page's moment; the clock
+    when None)."""
     feed = b.feed
-    if feed is None or not feed.read_at:
-        age = "not read yet"
-    else:
-        try:
-            read = dt.datetime.fromisoformat(feed.read_at.replace("Z", "+00:00"))
-            age = f"read {ago((dt.datetime.now(dt.timezone.utc) - read).total_seconds())}"
-        except ValueError:
-            age = f"read {feed.read_at}"
+    age = read_age(b, now)
     where = link(b.link, b.source, external=True) if b.link else e(b.source)
     warn = f' {mark("failed", "Last read failed")} <span class="note">{e(feed.error)}</span>' if feed and feed.error else ""
     sync = post_form("task-sync", {"project": project_id}, "Read now", form, css="quiet", busy="Reading…") if form else ""
@@ -516,7 +512,7 @@ def drawer_html(view: BoardView, b: Board, c: Card, project_id: str, expanded: b
             f'</a> {e(x.task.title)}' for x in blocks)))
     runs_rows = []
     for m in c.runs:
-        state = (mark("waiting", "Waits for you") if m.waits else mark("running", "Running") if not m.ended
+        state = (mark("waiting", factory_brief.WAITS_FOR_YOU) if m.waits else mark("running", "Running") if not m.ended
                  else mark({"ok": "done"}.get(m.result, m.result if m.result in ("failed", "interrupted") else "done"),
                            {"ok": "Done", "approved": "Approved"}.get(m.result, m.result.capitalize() or "Ended")))
         resume = confirm_button("flow-resume", {"run": m.run}, "Resume…", quiet=True) if m.resumable else ""
@@ -543,7 +539,7 @@ def drawer_html(view: BoardView, b: Board, c: Card, project_id: str, expanded: b
         start = f'<span class="note">{e(why or "Its kind’s flow is not one of the project’s.")}</span>'
     run_note = ""
     if c.run:
-        run_note = (f'<p class="runnow">{mark("waiting" if c.waits else "running", "Waits for you" if c.waits else "Running")} '
+        run_note = (f'<p class="runnow">{mark("waiting" if c.waits else "running", factory_brief.WAITS_FOR_YOU if c.waits else "Running")} '
                     f'{e(c.run.flow_name)} is at <strong>{e(c.run.step)}</strong>'
                     + (f' and asks: <q>{e(c.run.asks)}</q>. ' if c.waits and c.run.asks else '. ')
                     + (link("/inbox", "Answer it in the inbox") if c.waits else link(
@@ -654,15 +650,15 @@ def confirm_dispatch_on(settings: EngineSettings, queue: Any, project_id: str, s
 
 
 def backlog_page(settings: EngineSettings, view: BoardView, project_id: str, args: Mapping[str, str], form: str,
-                 dispatch: str = "", whole: Board | None = None) -> str:
+                 dispatch: str = "", whole: Board | None = None, now: dt.datetime | None = None) -> str:
     """One project's backlog: the finding, dispatch, the toolbar, the view and a task's details. `whole`: the board
     with nothing narrowing it (`whole_filters`), which the toolbar counts over and a task outside the filters is
-    found on."""
+    found on. `now`: the page's moment, which the feed's age is taken at (the clock when None)."""
     b = view.board
     can_create = "create" in view.can
     new = f'<a class="button" href="{e(new_url(project_id))}">+ New task</a>' if can_create else ""
     head = (f'<div class="bhead">{views_html(b, project_id)}<div class="btools">{new}</div></div>'
-            f'{freshness(b, project_id, form, view)}{filters_html(b, project_id, whole)}')
+            f'{freshness(b, project_id, form, view, now)}{filters_html(b, project_id, whole)}')
     problems = "".join(alert("failed", "Can’t read", e(p)) for p in b.problems)
     body = {"board": lambda: board_html(view, b, project_id), "list": lambda: list_html(view, b, project_id),
             "plan": lambda: plan_html(b, project_id)}[b.filters.view]()
@@ -686,15 +682,12 @@ class ProjectBacklog:
     problem: str = ""
 
 
-def read_age(b: Board) -> str:
+def read_age(b: Board, now: dt.datetime | None = None) -> str:
+    """How long ago the board's feed read its tracker, at `now` (the page's moment; the clock when None)."""
     feed = b.feed
     if feed is None or not feed.read_at:
         return "not read yet"
-    try:
-        read = dt.datetime.fromisoformat(feed.read_at.replace("Z", "+00:00"))
-    except ValueError:
-        return f"read {feed.read_at}"
-    return f"read {ago((dt.datetime.now(dt.timezone.utc) - read).total_seconds())}"
+    return f"read {read_age_of(feed.read_at, now)}"
 
 
 def next_lane(b: Board) -> tuple[Any, int] | None:
@@ -874,10 +867,11 @@ def field_reading(key: str, tasks: tuple[Any, ...], label: Mapping[str, str]) ->
 
 
 def settings_page(settings: EngineSettings, v: SettingsView, view: BoardView | None, form: str,
-                  args: Mapping[str, str], live: bool = False) -> str:
+                  args: Mapping[str, str], live: bool = False, now: dt.datetime | None = None) -> str:
     """Where a project's tasks live and how they read, each setting beside what the tasks hold now; the whole form
     is reviewed once (before → after) and is one commit on the config branch, read by every run that starts after it
-    (`live`: the project has moved), else one PR."""
+    (`live`: the project has moved), else one PR. `now`: the page's moment, which the feed's age is taken at (the
+    clock when None)."""
     ts = v.settings
     kind = args.get("kind", "") if args.get("kind", "") in v.kinds_known else ts.tracker_kind if ts else "github"
     same = ts is not None and ts.tracker_kind == kind
@@ -900,7 +894,7 @@ def settings_page(settings: EngineSettings, v: SettingsView, view: BoardView | N
                            f" named here: {e(', '.join(unnamed))}." if unnamed else ""))
     health = (mark("done", "Settings hold") if ts is not None and not v.problems else
               mark("failed", plural(len(v.problems), "problem")) if v.problems else mark("unknown", "Not set up"))
-    read = (f"read {e(read_age_of(feed.read_at))}" if feed and feed.read_at else "not read yet")
+    read = (f"read {e(read_age_of(feed.read_at, now))}" if feed and feed.read_at else "not read yet")
     every = f"reads changes every {e(v.pull_seconds)} s, everything every {e(round(v.reconcile_seconds / 60))} min"
     sync = ""
     if ts is not None and form:
@@ -1051,12 +1045,13 @@ def settings_page(settings: EngineSettings, v: SettingsView, view: BoardView | N
                   back=tab_back(v.project, "backlog"))
 
 
-def read_age_of(iso: str) -> str:
+def read_age_of(iso: str, now: dt.datetime | None = None) -> str:
+    """How long before `now` (the page's moment; the clock when None) an ISO time was: "2 min ago"."""
     try:
         read = dt.datetime.fromisoformat(iso.replace("Z", "+00:00"))
     except ValueError:
         return iso
-    return ago((dt.datetime.now(dt.timezone.utc) - read).total_seconds())
+    return ago(((now or dt.datetime.now(dt.timezone.utc)) - read).total_seconds())
 
 
 def confirm_settings(settings: EngineSettings, project_id: str, before: str, after: str,

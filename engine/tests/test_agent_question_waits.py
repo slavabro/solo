@@ -104,10 +104,12 @@ class AnAgentsQuestionWaitsOnEveryFace(unittest.TestCase, Isolated, Served):
         self.assertIsNotNone(found, page[-2000:])
         return found.group() if found else ""
 
-    def task_board(self, columns: int) -> str:
-        """`factory task board` in a terminal `columns` wide (COLUMNS, what shutil.get_terminal_size reads first)."""
+    def task_board(self, columns: int | None) -> str:
+        """`factory task board` in a terminal `columns` wide (COLUMNS, what shutil.get_terminal_size reads first);
+        None: no COLUMNS, into a pipe (not a terminal), as an agent's shell or a script reads it."""
         out, err = io.StringIO(), io.StringIO()
-        with mock.patch.dict(os.environ, {"COLUMNS": str(columns)}), contextlib.redirect_stdout(out), \
+        env = {k: v for k, v in os.environ.items() if k != "COLUMNS"} | ({"COLUMNS": str(columns)} if columns else {})
+        with mock.patch.dict(os.environ, env, clear=True), contextlib.redirect_stdout(out), \
                 contextlib.redirect_stderr(err):
             code = tasks_cli.main(["board"], factory_config.load(self.repo))
         self.assertEqual(code, 0, err.getvalue())
@@ -215,6 +217,8 @@ class AnAgentsQuestionWaitsOnEveryFace(unittest.TestCase, Isolated, Served):
         self.assertTrue(LINE.startswith(line.split("waits for you at plan: ", 1)[1][:-1].rstrip()), line)
         wide = [x for x in self.task_board(400).splitlines() if "waits for you" in x]
         self.assertTrue(wide and wide[0].endswith(f"waits for you at plan: {LINE}"), wide)  # room enough: whole
+        piped = [x for x in self.task_board(None).splitlines() if "waits for you" in x]
+        self.assertTrue(piped and piped[0].endswith(f"waits for you at plan: {LINE}"), piped)  # no terminal: whole
         self.assertIn(f"waits for you at plan: {LINE}", self.task_show())
 
     def test_a_question_supports_case_asks_about_is_not_shown_waiting_for_you_on_any_face(self):

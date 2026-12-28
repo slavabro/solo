@@ -110,13 +110,14 @@ def run_told() -> dict[int | None, Any]:
 
 def run() -> str:
     """The run page for one finished run: four steps, the last that failed with a reason."""
-    return pages.run_page(settings(), flow_view(), run_record(), [], ops.Waits(), None, told=run_told())
+    return pages.run_page(settings(), flow_view(), run_record(), [], Reading(ops.Waits(), _read_now()), None,
+                          told=run_told())
 
 
 def run_going() -> str:
     """A run still going and resumable: the page shows Stop, Resume and the log behind "More actions"."""
     return pages.run_page(settings(), flow_view(), run_record(ended=False, resumable=True, executor="engine"), [],
-                          ops.Waits(), None)
+                          Reading(ops.Waits(), _read_now()), None)
 
 
 # ---- the flow designer and the pages under it -------------------------------------------------------------------
@@ -137,7 +138,8 @@ def flow() -> str:
     weekly = ops.FlowSchedule(PROJECT, "feature-delivery", 0, ops.ScheduleView(
         "schedule/acme-shop/flow-feature-delivery-0", PROJECT, "flow-feature-delivery-0", False, "",
         NOW + timedelta(days=6)))
-    return pages.flow_page(settings(), view, None, form=TOKEN, scheduled=[weekly], just_added="build", waits=ops.Waits())
+    return pages.flow_page(settings(), view, None, form=TOKEN, scheduled=[weekly], just_added="build",
+                           waits=Reading(ops.Waits(), _read_now()))
 
 
 def add_step() -> str:
@@ -620,19 +622,19 @@ def backlog_view() -> BoardView:
 def backlog_board() -> str:
     """One project's Backlog board: a card whose run waits on its agent's question says so in words, with the question."""
     view = backlog_view()
-    return backlog_pages.backlog_page(settings(), view, PROJECT, {}, TOKEN, whole=view.board)
+    return backlog_pages.backlog_page(settings(), view, PROJECT, {}, TOKEN, whole=view.board, now=NOW)
 
 
 def backlog_task() -> str:
     """The same board with task 7's details open (`?task=7`): its run note and runs table say the run waits for you,
     with the question its build agent asks."""
     view = backlog_view()
-    return backlog_pages.backlog_page(settings(), view, PROJECT, {"task": "7"}, TOKEN, whole=view.board)
+    return backlog_pages.backlog_page(settings(), view, PROJECT, {"task": "7"}, TOKEN, whole=view.board, now=NOW)
 
 
 def tasks_settings_page() -> str:
     """The Tasks settings: the source as a choice, the fields beside what the tasks hold, kinds, the plan."""
-    return backlog_pages.settings_page(settings(), tasks_view(), None, TOKEN, {})
+    return backlog_pages.settings_page(settings(), tasks_view(), None, TOKEN, {}, now=NOW)
 
 
 def confirm_settings() -> str:

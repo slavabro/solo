@@ -371,7 +371,7 @@ page = "/sample/backlog-task"
 ## Open Questions
 
 - [ ] The report cannot say the support case's number the engine's faces say ("Support case 12"): the plugin may not import the engine. Recommended: accept "With support" in the report, because the case is one click away on the task page and the words' owner stays one place; a later change can pass the engine's mark into `refresh` from `activities/flows.py` if the principal wants the number there.
-- [ ] `Desk.waits_kept` rides the `engine.state` reader (its freshness) rather than a new reading kind. Recommended: keep it, because a new reading kind would add one more chosen freshness value (rule 10) for the same fact.
+- [x] `Desk.waits_kept` rode the `engine.state` reader. Resolved after review: one reading kind held two facts of different types, under the wrong source. The waits have a reader of their own, `run.waits` = `replace(INBOX, kind="run.waits")` in `readings.py` (the inbox's source and freshness, `local`), so no new chosen value; `Desk.waits_read` returns that reading.
 - [ ] (build) `flow_page`/`flow_body` had no wait to pass to `runs_html`, which the design makes take `waits`. Filled in
   the repo's pattern: `flow_page` takes `waits` (keyword, required; the `/flow` route reads `Desk.waits_kept`), and
   `flow_body` takes `waits` optional, refusing (ValueError) a project's view without it; the base flow lists no runs
@@ -379,14 +379,24 @@ page = "/sample/backlog-task"
 - [ ] (build) `Desk.waits_kept` reads with `until_read=True`: a cold key otherwise returns "being read" at once, and a
   background count (`counted`, run by `warm`) would keep that as its failure until the reader's freshness passes.
   Recommended: keep (it waits only for the first read, as `counted`'s own `ops.waits` call did before).
-- [ ] (build) The run page's head says the run's mark too (`ui.pill("waiting", Waits.mark)`), so the page's state and
-  its step picture agree; the steps table's Result cell for the open step still reads the step row's own result
-  ("Running"), which no step kind decides. Recommended: keep; a later change may make that cell read the mark too.
+- [x] (build) The run page's head says the run's mark too (`ui.pill("waiting", Waits.mark)`), so the page's state and
+  its step picture agree. Resolved after review: the open step's Result cell says the same mark, and the page shows
+  the question whole ("Asks you"); a call box holding the wait says the run's mark, as the step inside it does
+  (`CALL_WORDS` has no "waiting" entry).
+- [ ] (build, after review) The run page, the flow page, `runs_html` and `run_state` take the waits as the kept
+  `Reading[ops.Waits]` (`Desk.waits_read`), not a bare `ops.Waits`: an open run says how current that read is
+  (`pages.as_of`), and a failed first read draws the page with the run's own state and the cause, never a 404. The
+  counts and the Backlog pages, which show no reading's age, read `Desk.waits_kept`, which raises when the read failed
+  or its last refresh did (their own "couldn't read" path); every project's Backlog says it on each card.
+  Recommended: keep.
 - [ ] (build) Three tests outside the Files table pinned words this design changes and were updated by one line each:
   `tests/test_board_waits.py` (the card line is now cut to the terminal: the test sets `COLUMNS=200` for "whole"),
   `engine/tests/test_backlog_engine.py` (the report says "Waits for you at You decide", not "Needs you: …").
   `pages.support_case_words` duplicated `brief.support_words` and was deleted (its one caller reads the owner), and
   the report sample in `samples.py` says the new words. Recommended: keep (one owner of the words).
-- [ ] (build) The backlog samples now read `read_at` on the sample clock (`_at(-2)`), but the pages age it against the
-  real clock, so the looks say "read N days ago". Recommended: a later change passes the sample's `NOW` to the
-  pages' age (they take no `now` today); out of this design's scope.
+- [x] (build) The backlog samples read `read_at` on the sample clock (`_at(-2)`). Resolved after review:
+  `backlog_page`, `settings_page`, `freshness`, `read_age` and `read_age_of` take the page's moment (`now`, the clock
+  when None) and the samples pass `samples.NOW`, so the looks say "read 2 min ago" on any day.
+- [ ] (build, after review) `factory task board` cuts the question only when there is a width to fit (a terminal on
+  stdout, or `COLUMNS`); piped or captured, the line is whole (rule 10: no fallback of 80 columns deciding it).
+  Recommended: keep.

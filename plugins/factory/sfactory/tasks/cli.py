@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import shutil
 import sys
 from collections.abc import Sequence
@@ -82,10 +83,17 @@ def waits_words(m: board_mod.RunMark, room: int | None = None) -> str:
     return f"{said}: {question}"
 
 
+def _width() -> int | None:
+    """The width a board line must fit, when there is one: a terminal on stdout, or COLUMNS saying it (the probe
+    shutil.get_terminal_size answers). A pipe, a file or an agent's shell has none: None, and the line is whole."""
+    if "COLUMNS" not in os.environ and not sys.stdout.isatty():
+        return None
+    return shutil.get_terminal_size().columns
+
+
 def card_line(c: board_mod.Card, board: board_mod.Board) -> str:
     """A card on one line: its key, title, what it is and its marks. A run that waits for you says its question in
-    what the terminal's width leaves after the rest of the line (shutil.get_terminal_size: COLUMNS, the terminal, else
-    80)."""
+    what the terminal's width leaves after the rest of the line (`_width`); with no terminal to fit, whole."""
     t = c.task
     marks = []
     if c.run and not c.waits:
@@ -102,7 +110,8 @@ def card_line(c: board_mod.Card, board: board_mod.Board) -> str:
     head = f"  {t.key:>6}  {t.title}" + (f"  [{what}]" if what else "")
     if c.run and c.waits:  # first among the marks, in the width the rest leaves: "  ◆ " and the words
         rest = head + ("  " + "  ".join(marks) if marks else "")
-        marks.insert(0, f"◆ {waits_words(c.run, shutil.get_terminal_size().columns - len(rest) - len('  ◆ '))}")
+        room = None if (columns := _width()) is None else columns - len(rest) - len("  ◆ ")
+        marks.insert(0, f"◆ {waits_words(c.run, room)}")
     return head + ("  " + "  ".join(marks) if marks else "")
 
 

@@ -417,13 +417,20 @@ class Desk:
             return pages.Live(None, reading=True, read=got)
         return replace(got.value or pages.Live(None, got.error), read=got)  # the pages say how old it is (pages.as_of)
 
+    def waits_read(self, settings: EngineSettings) -> Reading[ops.Waits]:
+        """Who waits on what (ops.waits), read once and kept behind the pages (`run.waits`: the inbox's source and
+        freshness), whichever of the projects' counts, the Backlog pages, the run page or the flow page asks first. The
+        reading carries its age and why its last try failed: the run and flow pages say them (pages.as_of)."""
+        kept: Kept[ops.Waits] = self.readings.of("run.waits")
+        return kept.get(settings.repos, partial(ops.waits, settings), until_read=True)
+
     def waits_kept(self, settings: EngineSettings) -> ops.Waits:
-        """Who waits on what, read once and kept with the engine's own state (its reader's freshness), whichever of
-        the projects' counts, the Backlog pages or the inbox asks first. A read that failed is raised: a page says why."""
-        read: Reading[ops.Waits] = self.readings.of("engine.state").get("waits", partial(ops.waits, settings),
-                                                                        until_read=True)
-        if read.value is None:
-            raise ops.OpError(read.error or "who waits on what is being read")
+        """Who waits on what, as `waits_read` keeps it, for a face that shows no reading's age (a board, its counts). A
+        read that failed, or whose last try failed, is raised: that page's own "couldn't read" path says why, and no
+        face takes an old answer for a current one."""
+        read = self.waits_read(settings)
+        if read.value is None or read.error:
+            raise ops.OpError(f"Couldn’t read who waits on what: {read.error or 'it is being read'}")
         return read.value
 
     def catalogue(self, settings: EngineSettings) -> tuple[ops.FlowsView, Reading[ops.FlowsView]]:
@@ -982,9 +989,9 @@ class Desk:
         if path == "/run":
             try:
                 view = self.flow(settings, args.get("project", ""), args.get("process", ""))
-                waits = self.waits_kept(settings)  # who waits on what: the run's state and its open step say it
             except ops.OpError as e:
                 return Response(404, pages.error_page(settings, "Run", str(e), "/projects"))
+            waits = self.waits_read(settings)  # who waits on what: the run's state and open step; a failure is said
             run = next((r for r in view.spend.get("runs", []) if r["id"] == args.get("id")), None)
             if run is None:
                 return Response(404, pages.error_page(settings, "Run", "no such run of this flow",
@@ -1003,9 +1010,9 @@ class Desk:
         if path == "/flow":
             try:
                 view = self.flow(settings, args.get("project", ""), args.get("process", ""), ui_list.window(args.get("days")))
-                waits = self.waits_kept(settings)  # who waits on what: its runs table says it
             except ops.OpError as e:
                 return Response(404, pages.error_page(settings, "Flow", str(e), "/projects"))
+            waits = self.waits_read(settings)  # who waits on what: its runs table says it; a failure is said there
             prs = self.github.repo(Path(view.root)).prs
             notice = (pages.flow_notice(args.get("workflow", ""), args.get("step", ""))
                       if done == "flow-change" else pages.untrust_notice(args.get("step", "")) if done == "trust-stop"
@@ -1130,8 +1137,11 @@ class Desk:
 
     def backlogs(self, settings: EngineSettings, names: list[str]) -> list[backlog_pages.ProjectBacklog]:
         """Every project's backlog at once, so the page waits for the slowest project, not the sum; who waits on what
-        read once for them all."""
-        waits = self.waits_kept(settings)
+        read once for them all: when it can't be, each project says why."""
+        try:
+            waits = self.waits_kept(settings)
+        except ops.OpError as err:
+            return [backlog_pages.ProjectBacklog(n, None, str(err)) for n in names]
         found: list[backlog_pages.ProjectBacklog] = atonce.run(lambda n: self.project_backlog(settings, n, waits),
                                                                names, settings.at_once.remote)
         return found

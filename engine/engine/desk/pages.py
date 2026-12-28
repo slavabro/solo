@@ -2048,16 +2048,20 @@ def run_url_of(project_id: str, process: str, run_id: str) -> str:
     return "/run?" + urlencode({"project": project_id, "process": process, "id": run_id})
 
 
-def run_state(run: dict[str, Any], waits: ops.Waits) -> str:
-    """The run's state in the flow's table and on its page: its end, else what it waits on (the one reader, as the
-    board says it), else running."""
-    if run["result"] is None and (said := waits.mark(run["id"])):
-        return mark("waiting", said) + (f": {e(asked)}" if (asked := waits.asks_of(run["id"])) else "")
+def run_state(run: dict[str, Any], waits: Reading[ops.Waits]) -> str:
+    """The run's state in the flow's table: its end, else what it waits on (the one reader, as the board says it) with
+    the question an agent step asks, clamped as a board card clamps it, else running. Who waits on what not read: the
+    run's own result says it, and the table says why once (`runs_html`)."""
+    known = waits.value
+    if run["result"] is None and known is not None and (said := known.mark(run["id"])):
+        return mark("waiting", said) + (f": {ui.clamp(asked)}" if (asked := known.asks_of(run["id"])) else "")
     return result_mark(run["result"])
 
 
-def runs_html(view: ops.FlowView, runs: list[dict[str, Any]], settings: EngineSettings, waits: ops.Waits) -> str:
-    """The flow's latest runs, each with its state as `run_state` says it from `waits`, the one read the page made."""
+def runs_html(view: ops.FlowView, runs: list[dict[str, Any]], settings: EngineSettings,
+              waits: Reading[ops.Waits]) -> str:
+    """The flow's latest runs, each with its state as `run_state` says it from `waits`, the one read the page made;
+    while one of them is open, how current that read is (as_of), which its state depends on."""
     if not runs:
         return part("Runs", empty(f"No run yet. A run through <code>/factory:run {e(view.process)} --task ID</code> "
                                   "records each step exactly: its time, model, tokens and cost."))
@@ -2067,21 +2071,22 @@ def runs_html(view: ops.FlowView, runs: list[dict[str, Any]], settings: EngineSe
              run_state(r, waits), f'{len({s["step"] for s in r["steps"]})} of {total_steps}',
              took((datetime.fromisoformat(r["ended"]) - datetime.fromisoformat(r["started"])).total_seconds())
              if r["ended"] else "—", count(r["tokens"]), usd(r["cost"])] for r in runs[:10]]
-    return part("Runs", table([Col("Task", phone=False), Col("Started"), Col("Result"), Col("Steps", num=True),
-                               Col("Took", num=True), Col("Tokens", num=True), Col("Cost", num=True)], rows))
+    said = as_of(waits) if any(r["result"] is None for r in runs[:10]) else ""
+    return part("Runs", said + table([Col("Task", phone=False), Col("Started"), Col("Result"), Col("Steps", num=True),
+                                      Col("Took", num=True), Col("Tokens", num=True), Col("Cost", num=True)], rows))
 
 
 STEP_STATES = {"ok": ("done", "Done"), "approved": ("done", "Approved"), "changes": ("degraded", "Changes asked"),
                "revise": ("degraded", "Revision asked"),
                "rejected": ("stopped", "Rejected"), "failed": ("failed", "Failed"), "skipped": ("skipped", "Skipped")}
-CALL_WORDS = {"waiting": factory_brief.WAITS_FOR_YOU, "running": "Running", "failed": "Failed", "done": "Done"}
+CALL_WORDS = {"running": "Running", "failed": "Failed", "done": "Done"}  # a waiting call says the run's own mark
 
 
 def run_picture(plan: ops.EntryPlan, steps: list[dict[str, Any]], waiting: str) -> str:
     """The run's own plan drawn with each step's state from its latest attempt, one word per state; a call shows the
     state of the steps inside it (flowgraph.call_state), opened when that is live. No key: every box has its word.
     `waiting`: what the run waits on in a mark's words (Waits.mark), "" when it does not: the open step is drawn
-    with it."""
+    with it, and so is a call that holds it."""
     if not plan.entries:
         return f'<p class="note">{e(plan.problem)}</p>' if plan.problem else ""
     latest: dict[str, dict[str, Any]] = {}
@@ -2105,7 +2110,8 @@ def run_picture(plan: ops.EntryPlan, steps: list[dict[str, Any]], waiting: str) 
     def node_face(node: flowgraph.Node) -> ui.NodeFace:
         if node.kind == "flow":
             state = flowgraph.call_state(leaves(node))
-            return ui.NodeFace(state=state, word=CALL_WORDS.get(state, ""), open=state in flowgraph.LIVE)
+            word = waiting if state == "waiting" else CALL_WORDS.get(state, "")  # the step inside says the same
+            return ui.NodeFace(state=state, word=word, open=state in flowgraph.LIVE)
         state, word, attempts = state_of(node)
         notes = [f"attempt {attempts}"] if attempts > 1 else []
         return ui.NodeFace(state=state, word=word, notes=notes)
@@ -2123,11 +2129,16 @@ def hook_line(a: dict[str, Any], settings: EngineSettings) -> str:
 
 
 def run_page(settings: EngineSettings, view: ops.FlowView, run: dict[str, Any], actions_done: list[dict[str, Any]],
-             waits: ops.Waits, plan: ops.EntryPlan | None = None, slept: ops.Slept | None = None,
+             waits: Reading[ops.Waits], plan: ops.EntryPlan | None = None, slept: ops.Slept | None = None,
              heard: ops.Heard | None = None, told: Mapping[int | None, Any] | None = None) -> str:
     """`told`: how each step attempt and the run ended (ops.run_told, the one reader), drawn once each. `waits`: who
-    waits on what (ops.waits, the one reader), read once by the request: the run's state and its open step say it."""
+    waits on what (ops.waits, the one reader), read once by the request: the run's head, its question, its open step's
+    result and its picture say it alike, and an open run says how current that read is (as_of); one not read leaves
+    the run's own state, and says why."""
     told = told or {}
+    known = waits.value
+    said = known.mark(run["id"]) if known is not None and not run["result"] else ""
+    asked = known.asks_of(run["id"]) if known is not None and said else ""
     by_id = {x["id"]: x for x in view.plan}
     acts: dict[int, list[dict[str, Any]]] = {}
     for a in actions_done:
@@ -2149,7 +2160,9 @@ def run_page(settings: EngineSettings, view: ops.FlowView, run: dict[str, Any], 
                      f'<strong>{e(entry["name"])}</strong>{attempt}{resume}{did_html}', face(entry),
                      when(datetime.fromisoformat(s["begun"]), settings), took(s["seconds"]),
                      e(model_word(s["model"])) if s["model"] else "—", count(s["tokens"]), usd(s["cost"]),
-                     ui_detail.ending_mark(ended) if bad else result_mark(s["result"], bool(s.get("auto")))])
+                     ui_detail.ending_mark(ended) if bad
+                     else mark("waiting", said) if said and not s["result"] and s is run["steps"][-1]  # the open step
+                     else result_mark(s["result"], bool(s.get("auto")))])
         if ended is not None:  # why it ended badly, or the words kept with it (a person's note, a handover)
             rows.append(ui.Wide(ending_html(run, int(s["seq"]), ended,
                                             (k["name"] for k in (s.get("outputs") or {}).get("kept") or []))))
@@ -2160,13 +2173,15 @@ def run_page(settings: EngineSettings, view: ops.FlowView, run: dict[str, Any], 
     on = f'{run["target"]} {run["subject"]}' if run["subject"] else "the project"
     if run.get("held") and not run["ended"]:
         state = ui.pill("paused", runlog_holds(run["held"], run.get("data")))
-    elif not run["result"] and (said := waits.mark(run["id"])):
+    elif said:
         state = ui.pill("waiting", said)
     elif not run["result"]:
         state = ui.pill("running", "Running")
     else:
         state = ui.pill(*RESULT_MARKS.get(run["result"], ("unknown", run["result"])))
-    facts_ = [("Flow", e(view.name)), ("On", f"<strong>{e(on)}</strong>"), ("Started by", e(run.get("who") or "—")),
+    facts_ = [("Flow", e(view.name)), ("On", f"<strong>{e(on)}</strong>"),
+              *([("Asks you", e(asked))] if asked else []),  # what its agent step waits on, whole on its own page
+              ("Started by", e(run.get("who") or "—")),
               ("Took", length), ("Cost", f'{usd(run["cost"])} <span class="note">({e(run["billing"])})</span>'),
               ("Tokens", count(run["tokens"]))]
     if slept is not None:  # sleep held it up: said beside how long it took, which it explains
@@ -2186,8 +2201,11 @@ def run_page(settings: EngineSettings, view: ops.FlowView, run: dict[str, Any], 
                    Col("Took", num=True), Col("Model"), Col("Tokens", num=True), Col("Cost", num=True),
                    Col("Result")], rows)
     lost = figures.lost_words(run.get("lost"))
-    body = live_region("run", readings.every(), (lede(e(lost)) if lost else "") + ui.facts(facts_, grid=True) + because + why
-                       + part("Steps", (run_picture(plan, run["steps"], waits.mark(run["id"])) if plan else "") + steps,
+    open_ = not run["ended"]  # its state depends on who waits on what: how current that read is, and kept so
+    body = live_region("run", readings.every(waits) if open_ else readings.every(),
+                       (lede(e(lost)) if lost else "") + ui.facts(facts_, grid=True) + because + why
+                       + part("Steps", (as_of(waits) if open_ else "")
+                              + (run_picture(plan, run["steps"], said) if plan else "") + steps,
                               ui_detail.info(RUN_EXPLAINED.format(id=e(run["id"])))))
     menu_items = []
     if run.get("executor") == "engine":  # its agent sessions' output stays where it ran, in the run's log
@@ -2359,7 +2377,7 @@ def step_spends(view: ops.FlowView) -> tuple[dict[str, Any], dict[str, Any]]:
 
 def flow_body(settings: EngineSettings, view: ops.FlowView, prs: Reading[tuple[PR, ...]] | None, form: str,
               scheduled: list[ops.FlowSchedule], just_added: str = "",
-              refused: tuple[str, str] | None = None, waits: ops.Waits | None = None) -> str:
+              refused: tuple[str, str] | None = None, waits: Reading[ops.Waits] | None = None) -> str:
     """One flow's page body, in either scope: its flow settings, the picture, a step's panel for every box, and what
     sits under them (a project's runs, or where they are for the base flow). `form` is blanked unless `can_edit`.
     `waits`: who waits on what (ops.waits), which the project's runs table says; the base scope lists no runs and
@@ -2430,7 +2448,8 @@ def checked(view: ops.FlowView) -> str:
 def flow_page(settings: EngineSettings, view: ops.FlowView, prs: Reading[tuple[PR, ...]] | None, form: str = "",
               notice: str = "", scheduled: list[ops.FlowSchedule] | None = None, just_added: str = "",
               refused: tuple[str, str] | None = None, spend_read: Reading[Any] | None = None,
-              goals: tuple[tuple[ops.GoalView, ...], tuple[str, ...]] = ((), ()), *, waits: ops.Waits) -> str:
+              goals: tuple[tuple[ops.GoalView, ...], tuple[str, ...]] = ((), ()), *,
+              waits: Reading[ops.Waits]) -> str:
     """The process as its building blocks, stage by stage; a block opens into its panel (a disclosure). Above them
     one sentence and one line of numbers; every explanation behind an ⓘ; then "Time and rework" (where the time
     goes, the flow's figures, the tasks tracking them: `goals`, `ops.flow_goals`). The body is `flow_body`, the same

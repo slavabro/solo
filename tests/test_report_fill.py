@@ -69,7 +69,7 @@ class Blocks(unittest.TestCase):
     def test_a_wait_support_handles_reads_as_with_support(self):
         r = run([step(1, "start", 0, 1, "ok"), step(2, "plan", 1)])
         self.assertEqual(blocks(r, wait=waits_at("plan", "Again?", handled="support"))["states"],
-                         [{"word": "waiting", "text": "With support at Plan the fix: Again?"}])
+                         [{"word": "waiting", "text": "With support at Plan the fix"}])  # the question is the case's
 
     def test_a_run_the_reader_does_not_hold_waiting_is_running_even_at_a_human_step(self):
         """The reader drops a wait whose session works on (brief.person_wait gives None): the step's kind decides nothing."""
