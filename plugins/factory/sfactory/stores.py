@@ -44,6 +44,7 @@ from collections.abc import Iterable, Mapping
 from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 SIDECARS = ("-wal", "-shm", "-journal")  # SQLite's files beside a database
 STATE_VAR = "FACTORY_ENGINE_STATE"  # names another state folder (tests, a second engine); services get it by name
@@ -130,8 +131,8 @@ PLACES = (
           "it goes on"),
     Place("events", "engine/activities/flows.py", "kept: what was seen, one file per project, rewritten by each read; "
           "news owed (events/owed) goes once sent, or dropped once its repo is no longer served or it can't be read"),
-    Place("live.sock", "engine/live.py", "the Desk's change-notice socket: made when the Desk starts, removed as it "
-          "stops; one a crash left, the next Desk's start replaces"),
+    Place("live.sock", "sfactory/stores.py", "the Desk's change-notice socket (`notice_path`): made when the Desk "
+          "starts, removed as it stops; one a crash left, the next Desk's start replaces"),
     Place("uploads", "sfactory/outputs.py", "a start's staged images go as `flow_start` moves them into its run's folder "
           "(attachments.promote), or as the start is refused (attachments.discard); the engine's upkeep pass removes "
           "the folder of a start Temporal does not know (upkeep.sweep_uploads)"),
@@ -194,20 +195,30 @@ def parse_notice(data: bytes) -> tuple[str, str]:
 
 
 class NoticingConnection(sqlite3.Connection):
-    """A store's connection that tells the Desk when a commit changed rows (`announce`, every local kind): every write
-    to the factory's own record goes through `open_db`, so each is heard by construction. A commit that changed
-    nothing says nothing."""
+    """A store's connection that tells the Desk when rows it changed are committed (`announce`, every local kind),
+    however the commit came: `commit()`, a `with` block, a statement outside a transaction, an explicit `COMMIT` after
+    `BEGIN IMMEDIATE`, or the close that follows. A commit that changed nothing says nothing. A notice only brings a
+    page's next read forward (the hub reads every viewed key again at its period), so one lost costs only time."""
 
     _told = 0
 
     def _changed(self) -> None:
-        if self.total_changes != self._told:
+        if not self.in_transaction and self.total_changes != self._told:
             self._told = self.total_changes
             announce()
 
     def commit(self) -> None:
         super().commit()
         self._changed()
+
+    def execute(self, *args: Any, **kwargs: Any) -> sqlite3.Cursor:
+        out = super().execute(*args, **kwargs)
+        self._changed()  # an explicit COMMIT, or a write outside a transaction, ends with rows committed
+        return out
+
+    def close(self) -> None:
+        self._changed()
+        super().close()
 
     def __exit__(self, *exc: object) -> bool:  # type: ignore[override]
         out = super().__exit__(*exc)  # type: ignore[arg-type]

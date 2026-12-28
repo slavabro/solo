@@ -64,7 +64,8 @@ from engine.factory import board as factory_board
 from engine.factory import brief as factory_brief
 from engine.factory import report_page as factory_report_page
 from engine.factory import targets as factory_targets
-from engine.readings import Kept, Reading, Readings, Stamped, Unanswered, days_of, parts, scope
+from engine.readings import (Kept, Reading, Readings, Stamped, Unanswered, days_of, is_days, parts, scope,
+                             key_subject)
 from engine.factory import agent as factory_agent
 from engine.factory import flow as factory_flow
 from engine.factory import usage as factory_usage
@@ -320,9 +321,9 @@ class Desk:
         # every live read, kept and refreshed behind the pages (readings.py); each read kept and each change told to the
         # live hub, which pushes it to the pages that show it (engine/live.py)
         self.readings = Readings(background, kept=lambda kind, reading: self.producer.answer(kind, reading),
-                                 on_change=lambda kind, subject: self.hub.changed(kind, subject))
+                                 on_change=lambda kind, subject: self.hub.changed(kind, subject), version=live_mod.version)
         self.hub, self.producer = live_mod.build(self.readings, runner.liveness_bound, ThreadTicker(), SystemClock())
-        self.github = github or repos.GitHub(self.readings)
+        self.github = github or repos.GitHub(self.readings, roots=lambda: self.load_settings().repo_paths())
         self.declare_reads()
         self._stop_notices: Callable[[], None] | None = None
         self._flows_lock = threading.Lock()
@@ -339,24 +340,34 @@ class Desk:
     def declare_reads(self) -> None:
         """How each kind the Desk shows is read, once: pages, the API and the live producer read a key through it, so a
         key no page has drawn since the Desk started (a tab reconnecting after a restart, a CLI watch) is read like any
-        other. Each fetch reads the settings as loaded at the call."""
+        other. Each fetch reads the settings as loaded at the call, and a kind read per project or per window says which
+        of its scopes exist now (a served project, a number of days), so the live hub refuses any other."""
         now, declare = self.load_settings, self.readings.declare
+
+        def served(key: str) -> bool:
+            return key in {project for _, project in ops.ci_projects(now())}
+
+        def usage(key: str) -> bool:
+            project, days = parts(key, 2)
+            return served(project or "") and (days is None or is_days(days))
         declare("engine.state", lambda key: self._live_read(now()))
         declare("flows.catalogue", lambda key: ops.flows_view(now()))
         declare("engine.feeds", lambda key: self._feeds_read(now()))
-        declare("flow.usage", lambda key: self._usage_read(now(), key))
-        declare("fleet", lambda key: ops.fleet(now()))
-        declare("costs", lambda key: ops.costs_view(now(), days=days_of(key), kept=self.usage_kept("costs", key)))
-        declare("ci.snapshot", lambda key: ops.ci_snapshot(now(), key or ""))
-        declare("backlog.counts", lambda key: counted(now(), key or ""))
-        declare("flow.steps", lambda key: ops.flow_step_names(now(), key or ""))
-        declare("flow.runs", lambda key: ops.open_flow_runs(now(), key or ""))
+        declare("flow.usage", lambda key: self._usage_read(now(), key), usage)
+        declare("fleet", lambda key: self._fleet_read(now()))
+        declare("costs", lambda key: ops.costs_view(now(), days=days_of(key), kept=self.usage_kept("costs", key)),
+                is_days)
+        declare("ci.snapshot", lambda key: ops.ci_snapshot(now(), key or ""), served)
+        declare("backlog.counts", lambda key: counted(now(), key or ""), served)
+        declare("flow.steps", lambda key: ops.flow_step_names(now(), key or ""), served)
+        declare("flow.runs", lambda key: ops.open_flow_runs(now(), key or ""), served)
         declare("production", lambda key: self.production_read(now()))
         declare("inbox", lambda key: self._inbox_read(now()))
-        declare("answered", lambda key: ops.answered(now(), days=days_of(key)))
+        declare("answered", lambda key: ops.answered(now(), days=days_of(key)), is_days)
         declare("overview.runs", lambda key: self._runs_read(now().retention_days))
         declare("overview.plan", lambda key: ops.deploy_plan(now()))
-        declare("flows.figures", lambda key: self.flows_figures(now(), self.catalogue(now())[0], days_of(key)))
+        declare("flows.figures", lambda key: self.flows_figures(now(), self.catalogue(now())[0], days_of(key)),
+                is_days)
         declare("frame", lambda key: ops.frame_state(now()))
         declare("frame.health", lambda key: self._frame_health(now()))
 
@@ -561,6 +572,13 @@ class Desk:
         if got.value is None:
             raise ops.OpError(got.error or "the machines were not read")
         return list(got.value)
+
+    @staticmethod
+    def _fleet_read(settings: EngineSettings) -> list[Any]:
+        """Every machine with its state as of this read (`read_state`): silence comes with time alone and writes
+        nothing, so the read carries it, and the hub's re-read at the reader's `fresh` finds it."""
+        at = time.time()
+        return [replace(m, read_state=pages.machine_state(m, at)[1]) for m in ops.fleet(settings)]
 
     def fleet_reading(self) -> Reading[Any]:
         """The machines' kept read itself, for the page part that names it."""
@@ -782,6 +800,7 @@ class Desk:
                 return unreadable(e)
         # how fresh each reading is kept (engine.toml's, else its own), stale the liveness bound after
         self.readings.tune(settings.readings, settings.heartbeat_timeout_seconds)
+        ui.ZONE.set(settings.zone)  # every moment this request's page says, in the engine's zone
         scheme = served_hosts(settings, port).get(host or "")
         if scheme is None:
             return refused(403, "Solo Desk: this host name is not served here; use the link `factory engine "
@@ -1632,7 +1651,7 @@ class Desk:
                                                                           "workflow": result["workflow"]})
         if action.startswith("production-"):
             for kind in ("deploy.record", "deploy.paused", "rollout.run"):
-                for key in [k for k in self.readings.of(kind).keys() if parts(k, 1)[0] == project]:
+                for key in [k for k in self.readings.of(kind).keys() if key_subject(k) == project]:
                     self.readings.of(kind).forget(key)  # read again: the next page shows what it did
             self.readings.of("production").forget(None)  # the next page composes the view again, from what it changed
             done = {"done": action} | ({"workflow": result["workflow"]} if action == "production-settings" else {})

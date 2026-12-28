@@ -6,15 +6,18 @@ import json
 from dataclasses import asdict
 
 from .. import events
-from ..core.model import Beat, Push
+from ..core.model import Beat, Push, Still
 
 VERSION_MARK = "@"
 
 
-def frame(item: Push | Beat) -> bytes:
-    """One SSE message. A push's `id` is its version; a beat names the bound a client may stay unheard."""
+def frame(item: Push | Still | Beat) -> bytes:
+    """One SSE message. A push's `id` is its version; a beat names the bound a client may stay unheard; a still says
+    a read's new times."""
     if isinstance(item, Beat):
         return f"event: {events.BEAT}\ndata: {json.dumps(asdict(item))}\n\n".encode()
+    if isinstance(item, Still):
+        return f"event: {events.STILL}\ndata: {json.dumps(asdict(item))}\n\n".encode()
     return f"id: {item.version}\nevent: {events.READ}\ndata: {json.dumps(asdict(item), default=str)}\n\n".encode()
 
 

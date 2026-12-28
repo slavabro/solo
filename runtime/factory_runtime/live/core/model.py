@@ -5,11 +5,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
 SEPARATOR = ":"
-PATH = "."
 
 
 class UnknownRead(ValueError):
@@ -47,18 +47,33 @@ class ReadKey:
 class ReadSpec:
     """One kind of read, declared once.
 
+    - `reread_every`: seconds between reads while it is viewed. Every read has one, whatever tells it of a change: a
+      notice only brings the next read forward and never replaces reading again, so a change no notice told (another
+      machine, a write no hook sees, a value that turns with time alone, as a machine falling silent) reaches the page
+      within this, and a same-version answer carries its later `stale_at` to the page (`Still`)
     - `scope`: a `Scope` value: whether the key takes a scope
-    - `clock_fields`: dotted paths of fields stamped with a clock on every answer, left out of the change test
-    - `probe_every`: seconds between probes while viewed, the reader's own declared freshness; None when the
-      source tells (events) and nothing is probed
+    - `accepts(scope)`: whether a scope exists now (a served project, a configured repo, a number of days that
+      parses); a read that takes a scope declares it, and the hub refuses any other before it subscribes
+    - `clock_fields`: names of the fields, at any depth of the value, stamped with a clock on every answer (a nested
+      reading's own `read_at`), left out of the change test
     - `send_value`: the push carries the value (a component binding draws it); off for a server-rendered page
     """
 
     kind: str
+    reread_every: float
     scope: str = Scope.NONE
+    accepts: Callable[[str], bool] | None = None
     clock_fields: frozenset[str] = frozenset()
-    probe_every: float | None = None
     send_value: bool = True
+
+    def __post_init__(self) -> None:
+        if not self.reread_every or self.reread_every <= 0:
+            raise ValueError(f"{self.kind}: every read is read again while viewed (reread_every > 0), never only on a "
+                             "notice")
+        if self.scope not in Scope.ALL:
+            raise ValueError(f"{self.kind}: scope is one of {Scope.ALL}")
+        if self.scope != Scope.NONE and self.accepts is None:
+            raise ValueError(f"{self.kind}: a read that takes a scope says which scopes exist (accepts)")
 
 
 @dataclass(frozen=True)
@@ -84,6 +99,18 @@ class Push:
 
 
 @dataclass(frozen=True)
+class Still:
+    """A read was answered again with the same version: nothing a person reads changed, so the page is not redrawn,
+    but when it was read (`as_of`) and when it turns stale with no new answer (`stale_at`) moved on, and the page's
+    state follows them."""
+
+    key: str
+    version: str
+    as_of: float | None = None
+    stale_at: float | None = None
+
+
+@dataclass(frozen=True)
 class Beat:
     """Nothing changed and the stream is alive; `bound` is how long silence may last before a client calls the
     connection lost, `every` how often a beat comes, `at` the server's wall time (what a client compares `stale_at`
@@ -94,18 +121,12 @@ class Beat:
     at: float
 
 
-def strip(value: Any, paths: frozenset[str]) -> Any:
-    """`value` without the fields at `paths` (dotted); a list is walked item by item."""
+def strip(value: Any, names: frozenset[str]) -> Any:
+    """`value` without the fields named `names`, at any depth; a list is walked item by item."""
     if isinstance(value, dict):
-        here = {p for p in paths if PATH not in p}
-        deeper: dict[str, set[str]] = {}
-        for p in paths:
-            head, dot, rest = p.partition(PATH)
-            if dot:
-                deeper.setdefault(head, set()).add(rest)
-        return {k: strip(v, frozenset(deeper.get(k, ()))) for k, v in value.items() if k not in here}
+        return {k: strip(v, names) for k, v in value.items() if k not in names}
     if isinstance(value, list):
-        return [strip(v, paths) for v in value]
+        return [strip(v, names) for v in value]
     return value
 
 

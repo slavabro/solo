@@ -4,8 +4,8 @@ on threads, `bindings/web/` holds the browser client and its page bindings, `tes
 suite every binding passes."""
 
 from .core.hub import Frame, Hub, Measures, Subscription
-from .core.model import Answer, Beat, Push, ReadKey, ReadSpec, Scope, UnknownRead
+from .core.model import Answer, Beat, Push, ReadKey, ReadSpec, Scope, Still, UnknownRead
 from .ports import ChangeSource, Clock, Producer, Ticker
 
 __all__ = ["Answer", "Beat", "ChangeSource", "Clock", "Frame", "Hub", "Measures", "Producer", "Push", "ReadKey",
-           "ReadSpec", "Scope", "Subscription", "Ticker", "UnknownRead"]
+           "ReadSpec", "Scope", "Still", "Subscription", "Ticker", "UnknownRead"]

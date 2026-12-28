@@ -20,7 +20,9 @@ from __future__ import annotations
 import html as _html
 import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from contextvars import ContextVar
 from dataclasses import dataclass
+from datetime import tzinfo
 from typing import Generic, TypeVar
 from urllib.parse import parse_qsl, urlencode
 
@@ -560,10 +562,22 @@ def reading(value_html: str, read_at: float | None, error: str = "", stale: bool
     return value_html if quiet else f'{value_html} <span class="reading note">{when}</span>'
 
 
+# The zone every moment on a page is said in: the engine's (`time_zone`, "today" on the Desk), set by the face once per
+# request (`ZONE.set`); None, this machine's. One zone on a page: the server writes it, and the page names it
+# (`zone_name`, `data-zone`) so its one script writes a time again in the same zone, never the browser's.
+ZONE: ContextVar[tzinfo | None] = ContextVar("zone", default=None)
+
+
+def zone_name() -> str:
+    """The page's zone by its IANA name ("" for this machine's, or a zone with no name)."""
+    return str(getattr(ZONE.get(), "key", "") or "")
+
+
 def clock(at: float) -> str:
-    """A time of day the page's one script writes in the browser's zone (`clockText`); the server's own text is the
-    fallback. What `as_of` and every live time use: one formatter on the page."""
-    return f'<time datetime="{e(fmt.iso(at))}" data-clock>{e(fmt.clock(at))}</time>'
+    """A moment on a page: a time of day today, else its day too (`fmt.clock`), in the page's zone (`ZONE`). The one
+    formatter of a moment a live part shows; the page's one script writes it again after a swap (`clockText`), in the
+    zone the page names, so "today" moves on without a redraw."""
+    return f'<time datetime="{e(fmt.iso(at))}" data-clock>{e(fmt.clock(at, tz=ZONE.get()))}</time>'
 
 
 def as_of(read_at: float | None, source: str, error: str = "", stale: bool = False) -> str:

@@ -1,7 +1,8 @@
 """The live hub: who views which read, what was last answered, and what each viewer is owed next.
 
-One channel per key in the process, whatever the number of viewers; one producer and at most one ticker per channel,
-started with the first viewer and stopped with the last. A subscription holds only the latest push per key. Nothing
+One channel per key in the process, whatever the number of viewers; one producer and one ticker per channel, started
+with the first viewer and stopped with the last. The hub is level-triggered: every viewed key is read again at its
+declared period, and a change told (`changed`) only brings a read forward; it never assumes it heard every change. A subscription holds only the latest push per key. Nothing
 here blocks or does I/O: a binding waits (`Subscription.next_beat_in`) and carries frames to a person."""
 
 from __future__ import annotations
@@ -12,9 +13,9 @@ from dataclasses import dataclass, field
 from functools import partial
 
 from ..ports import Clock, Producer, Ticker
-from .model import Answer, Beat, Push, ReadKey, ReadSpec, Scope, UnknownRead, version_of
+from .model import Answer, Beat, Push, ReadKey, ReadSpec, Scope, Still, UnknownRead, version_of
 
-Frame = Push | Beat
+Frame = Push | Still | Beat
 
 
 @dataclass(frozen=True)
@@ -23,12 +24,13 @@ class Measures:
 
     viewers: int  # streams open: a tab, an API client or a CLI watch each
     keys: int  # reads watched
-    probed: int  # reads checked on a timer: one ticker per viewed key whose source cannot tell
+    probed: int  # reads read again on a timer: one ticker per viewed key (every one of them)
     changes: int  # changes told (`changed`): one per key named, or one per kind when it names none
     pushes: int
     lag_last: float | None  # seconds from a change to its push being taken by a viewer; None: no push yet
     lag_max: float | None
     reconnects: int  # subscriptions that came with versions already seen
+    since: float  # wall time the hub started: what the counts are counted since
 
 
 @dataclass(eq=False)
@@ -48,12 +50,14 @@ class Subscription:
         self._hub, self.wake = hub, wake
         self.keys: set[ReadKey] = set()
         self.pending: dict[str, Push] = {}
+        self.still: dict[str, Still] = {}  # new times of a version this viewer holds: no redraw, its state follows
+        self.told: dict[str, tuple[float | None, float | None]] = {}  # the (as_of, stale_at) last sent per key
         self.seen: dict[str, str] = {}  # the version of each key this viewer holds: never pushed again
         self.sent: float | None = None
 
     def take(self) -> list[Frame]:
-        """The frames owed now: a beat first when nothing was ever sent (it carries the bound), the pending pushes,
-        or a beat when `every` has passed since the last frame; else none."""
+        """The frames owed now: a beat first when nothing was ever sent (it carries the bound), the pending pushes and
+        new times (`Still`), or a beat when `every` has passed since the last frame; else none."""
         return self._hub._take(self)
 
     def next_beat_in(self) -> float:
@@ -77,14 +81,18 @@ class Hub:
         self._pushes = 0
         self._reconnects = 0
         self._lag: tuple[float | None, float | None] = (None, None)
+        self._since = clock.wall()
 
     def key(self, raw: str) -> ReadKey:
+        """`raw` as a key of a declared read whose scope exists now (`ReadSpec.accepts`); UnknownRead else."""
         key = ReadKey.parse(raw)
         spec = self._spec_of(key.kind)
         if spec.scope == Scope.NEEDED and not key.scope:
             raise UnknownRead(f"{key.kind} needs a scope ({key.kind}:<scope>)")
         if key.scope and spec.scope == Scope.NONE:
             raise UnknownRead(f"{key.kind} takes no scope")
+        if key.scope and (spec.accepts is None or not spec.accepts(key.scope)):
+            raise UnknownRead(f"{key.kind} has no {key.scope!r}")
         return key
 
     def subscribe(self, keys: Iterable[str], seen: Mapping[str, str], wake: Callable[[], None]) -> Subscription:
@@ -101,8 +109,8 @@ class Hub:
                 if channel is None:
                     spec = self._spec_of(key.kind)
                     channel = self._channels[key] = _Channel(key, spec)
-                    if spec.probe_every is not None:  # each tick reads again: the tick is the reason, never an age
-                        channel.cancel = self._ticker.every(spec.probe_every, partial(self._producer.produce, key))
+                    # every viewed key is read again at its period: the tick is the reason, never an age
+                    channel.cancel = self._ticker.every(spec.reread_every, partial(self._producer.produce, key))
                     begin.append(key)
                 channel.viewers.add(sub)
                 sub.keys.add(key)
@@ -110,13 +118,17 @@ class Hub:
                     sub.seen[str(key)] = seen[str(key)]
                 if channel.latest is not None and channel.latest.version != seen.get(str(key)):
                     sub.pending[str(key)] = channel.latest
+                elif channel.latest is not None:  # it holds this version: its times may be newer than the page's
+                    sub.still[str(key)] = Still(str(key), channel.latest.version, channel.latest.as_of,
+                                                channel.latest.stale_at)
         for key in begin:
             self._producer.produce(key, again=False)  # a current value held is answered as it is
         sub.wake()
         return sub
 
     def changed(self, kind: str, scope: str | None = None) -> None:
-        """An event said `kind` changed (only `scope` when given): every viewed key of it is read again now."""
+        """An event said `kind` changed (only `scope` when given): every viewed key of it is read now, ahead of its
+        period, which goes on as before."""
         now = self._clock.now()
         with self._lock:
             self._changes += 1
@@ -128,8 +140,10 @@ class Hub:
             self._producer.produce(key, again=True)  # a change: read again, whatever is held
 
     def publish(self, key: ReadKey, answer: Answer) -> None:
-        """A producer's answer. Nobody views the key: dropped. The same version as the last: kept for new viewers,
-        pushed to none. A new version: the latest push of every viewer is replaced, never queued."""
+        """A producer's answer. Nobody views the key: dropped. A new version: the latest push of every viewer that
+        does not hold it is replaced, never queued. A viewer that holds the answer's version is owed no push (and one
+        it was owed for another version is dropped: the value came back to what it holds), only the answer's new
+        times when they moved (`Still`), so its state follows without a redraw."""
         with self._lock:
             channel = self._channels.get(key)
             if channel is None:
@@ -137,14 +151,20 @@ class Hub:
             push = Push(str(key), version_of(answer, channel.spec.clock_fields),
                         answer.value if channel.spec.send_value else None, answer.error, answer.stale, answer.as_of,
                         answer.stale_at)
-            same = channel.latest is not None and channel.latest.version == push.version
-            channel.latest = push
-            if same:
+            if channel.latest is not None and channel.latest.version == push.version:
                 channel.asked_at = None  # the change it answered found nothing new: no later push is measured from it
-            # a viewer that came back holding this version (a restart lost the hub's own) is owed nothing
-            woken = [] if same else [s for s in channel.viewers if s.seen.get(push.key) != push.version]
-            for sub in woken:
-                sub.pending[push.key] = push
+            channel.latest = push
+            woken = []
+            for sub in channel.viewers:
+                if sub.seen.get(push.key) != push.version:
+                    sub.pending[push.key] = push
+                    sub.still.pop(push.key, None)
+                    woken.append(sub)
+                    continue
+                sub.pending.pop(push.key, None)
+                if sub.told.get(push.key) != (push.as_of, push.stale_at):
+                    sub.still[push.key] = Still(push.key, push.version, push.as_of, push.stale_at)
+                    woken.append(sub)
         for sub in woken:
             sub.wake()
 
@@ -152,7 +172,7 @@ class Hub:
         with self._lock:
             return Measures(len({s for c in self._channels.values() for s in c.viewers}), len(self._channels),
                             sum(1 for c in self._channels.values() if c.cancel is not None), self._changes,
-                            self._pushes, self._lag[0], self._lag[1], self._reconnects)
+                            self._pushes, self._lag[0], self._lag[1], self._reconnects, self._since)
 
     def _every(self) -> tuple[float, float]:
         bound = self._bound()
@@ -163,11 +183,16 @@ class Hub:
             now = self._clock.now()
             bound, every = self._every()
             frames: list[Frame] = []
-            if sub.sent is None or (not sub.pending and now - sub.sent >= every):
+            if sub.sent is None or (not sub.pending and not sub.still and now - sub.sent >= every):
                 frames.append(Beat(bound, every, self._clock.wall()))
+            for still in sub.still.values():
+                frames.append(still)
+                sub.told[still.key] = (still.as_of, still.stale_at)
+            sub.still = {}
             for push in sub.pending.values():
                 frames.append(push)
                 sub.seen[push.key] = push.version
+                sub.told[push.key] = (push.as_of, push.stale_at)
                 self._pushes += 1
                 channel = self._channels.get(ReadKey.parse(push.key))
                 if channel is not None and channel.asked_at is not None:
@@ -181,7 +206,7 @@ class Hub:
 
     def _next_beat_in(self, sub: Subscription) -> float:
         with self._lock:
-            if sub.sent is None or sub.pending:
+            if sub.sent is None or sub.pending or sub.still:
                 return 0.0
             return max(0.0, sub.sent + self._every()[1] - self._clock.now())
 

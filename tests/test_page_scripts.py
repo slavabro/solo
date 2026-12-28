@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from zoneinfo import ZoneInfo
 from datetime import datetime, timedelta, timezone
 from html.parser import HTMLParser
 from pathlib import Path
@@ -127,7 +128,7 @@ const make = (node, parent) => new (node.tag === "input" ? HTMLInputElement : El
 const given = JSON.parse(fs.readFileSync(process.argv[3], "utf8"));
 const heard = {};
 const document = make(given.tree, null);
-Object.assign(document, {activeElement: null, hidden: false,
+Object.assign(document, {activeElement: null, hidden: false, documentElement: {dataset: {zone: given.zone}},
   addEventListener: (kind, f) => { (heard[kind] ||= []).push(f); },
   dispatchEvent: (ev) => { (heard[ev.type] || []).forEach((f) => f(ev)); }});
 const window = {addEventListener: (kind, f) => { (heard[kind] ||= []).push(f); }};
@@ -458,17 +459,25 @@ class ClockTest(unittest.TestCase):
 
     def test_today_is_the_time_alone_and_any_other_day_says_its_date(self):
         said = {what: fmt.clock(at, now=TODAY, tz=self.UTC) for what, at in self.TIMES.items()}
-        self.assertEqual(said, {"same day": "14:03", "a minute before midnight, the day before": "19 Nov 23:59",
+        self.assertEqual(said, {"same day": "14:03", "a minute before midnight, the day before": "Thu 19 Nov 23:59",
                                 "midnight, its own day": "00:00"})
         plus_two = timezone(timedelta(hours=2))  # the same instant in another zone: 16:03 there
         self.assertEqual(fmt.clock(AT, now=TODAY, tz=plus_two), "16:03")
 
-    def test_the_browser_writes_what_the_server_writes(self):
+    def test_the_browser_writes_what_the_server_writes_in_the_zone_the_page_names(self):
+        """The browser runs in UTC (`run`); the page names the engine's zone, five hours behind in November, where
+        14:03 UTC is 09:03 and UTC's midnight is 19:00 the day before: the browser's own zone never decides."""
+        zone = ZoneInfo("America/New_York")
+        token = ui.ZONE.set(zone)
+        self.addCleanup(ui.ZONE.reset, token)
         page = "".join(f'<p id="t{i}">{ui.clock(at)}</p>' for i, at in enumerate(self.TIMES.values()))
+        server = [fmt.clock(at, tz=zone) for at in self.TIMES.values()]  # its own today: the page's fallback text
+        self.assertEqual([re.sub(r"<[^>]+>", "", p) for p in re.findall(r"<p[^>]*>(.*?)</p>", page)], server)
         got = run(page, STUBS + assembled(), r"""
   out.said = [0, 1, 2].map((i) => document.getElementById("t" + i).textContent);
-""", today=TODAY)  # node runs in UTC (`run`)
-        self.assertEqual(got["said"], [fmt.clock(at, now=TODAY, tz=self.UTC) for at in self.TIMES.values()])
+""", today=TODAY, zone=ui.zone_name())
+        self.assertEqual(got["said"], [fmt.clock(at, now=TODAY, tz=zone) for at in self.TIMES.values()])
+        self.assertEqual((got["said"][0], got["said"][2]), ("09:03", "Thu 19 Nov 19:00"))
 
 
 if __name__ == "__main__":

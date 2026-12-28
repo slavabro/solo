@@ -37,6 +37,8 @@ class FakeEventSource {
 globalThis.EventSource = FakeEventSource;
 const open = () => sources.filter((s) => !s.closed);
 const beat = (at, bound = 60) => open()[0].emit("beat", { bound, every: bound / 2, at });
+const still = (key, extra = {}) => open()[0].emit("still", { key, version: key + "-" + (extra.v || 1),
+  as_of: extra.as_of ?? null, stale_at: extra.stale_at ?? null });
 const push = (key, extra = {}) => open()[0].emit("read", { key, version: key + "-" + (extra.v || 1), value: extra.value ?? null,
   error: extra.error || "", stale: false, as_of: extra.as_of ?? null, stale_at: extra.stale_at ?? null });
 
@@ -227,6 +229,20 @@ it("stale once a beat's time passes a read's stale_at with no new push", async (
   eq(page.state(), { state: "stale", at: 900 }, "after");
 });
 
+it("read again unchanged: a later stale_at keeps the page live, with nothing redrawn", async () => {
+  const page = mount(["a"]);
+  beat(1000);
+  push("a", { as_of: 900, stale_at: 1100 });
+  const drawn = fetched.length;
+  still("a", { as_of: 1050, stale_at: 1250 });
+  beat(1100);
+  eq(page.state(), { state: "live", at: 1100 }, "past the old stale_at");
+  beat(1250);
+  eq(page.state(), { state: "stale", at: 1050 }, "past the new one");
+  await flush();
+  eq(fetched.length, drawn, "no redraw for a still");
+});
+
 it("failed for a read whose last try failed; the earliest time, or none", async () => {
   const page = mount(["a", "b", "c"]);
   beat(1000);
@@ -279,6 +295,19 @@ it("hidden, shown again and no frame comes: lost after the bound", async () => {
 });
 
 if (which === "regions") {
+  it("a page drawn with its versions owes nothing it shows: the stream resumes from them, a matching push no fetch", async () => {
+    const page = mount(["a@a-1 b%3Asome%20dir%40x@b-4"]);
+    eq(open()[0].url, "/live?read=a&read=b%3Asome%20dir%40x&seen=a%40a-1&seen=b%3Asome%20dir%40x%40b-4", "seen");
+    beat(1000);
+    push("a", { v: 1 });
+    await flush();
+    eq([fetched.length, page.parts[0].innerHTML], [0, "plain"], "the version drawn");
+    served = { "live-0": "v2" };
+    push("a", { v: 2 });
+    await flush();
+    eq([fetched.length, page.parts[0].innerHTML], [1, "v2"], "a newer one");
+  });
+
   it("a push redraws the page once and swaps the part", async () => {
     const page = mount(["a"]);
     beat(1000);
@@ -426,6 +455,29 @@ if (which === "regions") {
     eq([page.inst.out.values, page.inst.out.updated], [{ a: 1 }, true], "held");
     page.inst.out.show();
     eq([page.inst.out.values, page.inst.out.updated], [{ a: 2 }, false], "shown");
+  });
+
+  it("a value held back, then a newer one once the part is free: the newer stays, nothing is offered", async () => {
+    const page = mount(["a"]);
+    beat(1000);
+    document.activeElement = page.box.kids[0];
+    push("a", { value: 2, v: 2 });
+    document.activeElement = null;
+    push("a", { value: 3, v: 3 });
+    eq([page.inst.out.values, page.inst.out.updated], [{ a: 3 }, false], "newer");
+    page.inst.out.show();
+    eq(page.inst.out.values, { a: 3 }, "show brings no older value back");
+  });
+
+  it("unmounted: its stream is closed and showing the tab again opens none", async () => {
+    const { unmount } = await import(new URL("react_stub.js", here).href);
+    const page = mount(["a"]);
+    eq(open().length, 1, "mounted");
+    unmount(page.inst);
+    eq(open().length, 0, "closed");
+    setHidden(true);
+    setHidden(false);
+    eq(open().length, 0, "no stream after unmount");
   });
 }
 

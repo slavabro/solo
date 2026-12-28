@@ -12,7 +12,7 @@ import json
 import os
 import re
 import subprocess
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -152,10 +152,14 @@ class GitHub:
     """The per-repo `gh` reads, kept and refreshed behind the pages (engine/readings.py: `github.ci`, `github.prs`),
     shared by the desk's request threads."""
 
-    def __init__(self, readings: Readings | None = None, background: bool = True) -> None:
+    def __init__(self, readings: Readings | None = None, background: bool = True,
+                 roots: Callable[[], Iterable[Path]] = lambda: ()) -> None:
+        """`roots()`: the checkouts the engine serves now (the Desk's settings); a key names one of them, and the live
+        hub refuses any other path before it runs `gh` or `git` there."""
         self._readings = readings or Readings(background)
         for kind, fetch in READS.items():  # each kind's one fetch, its key the checkout's path
-            self._readings.declare(f"github.{kind}", partial(_guarded, fetch))
+            self._readings.declare(f"github.{kind}", partial(_guarded, fetch),
+                                   lambda key: key in {str(root) for root in roots()})
 
     def _get(self, root: Path, kind: str) -> Reading[Any]:
         return self._readings.read(f"github.{kind}", str(root))

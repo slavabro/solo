@@ -18,6 +18,10 @@ export function useLive(reads, { url = "/live", part = null } = {}) {
         onPush: (push) => {
           const busy = part && part.current && holds(part.current, document.activeElement);
           if (busy) { held.current[push.key] = push.value; setPending({ ...held.current }); return; }
+          if (push.key in held.current) {  // a newer value than the one held back: the held one is never shown
+            delete held.current[push.key];
+            setPending({ ...held.current });
+          }
           setValues((v) => ({ ...v, [push.key]: push.value }));
         },
       },

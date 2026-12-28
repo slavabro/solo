@@ -44,11 +44,12 @@ function liveEdited(f) {
 // Connect the page's reads. `env` carries what the page gives: timer(fn, ms) -> handle, clear(handle), onPush(push),
 // onState({state, at, closed}); `open(url)` only in a test (the client opens the one EventSource itself). `bound`: the
 // liveness bound as the page was drawn with it, until a beat says it; each stream opened is lost after that much
-// silence. Returns {visible(bool), reads(list), close()}: `reads` reopens the stream for other reads, with the
+// silence. `seen`: the version of each read the page was drawn from, so the first stream owes nothing it already
+// shows. Returns {visible(bool), reads(list), close()}: `reads` reopens the stream for other reads, with the
 // versions held.
-export function connect({ url, reads, env, visible = true, bound: drawn = null }) {
+export function connect({ url, reads, env, visible = true, bound: drawn = null, seen: drawnFrom = {} }) {
   const open = env.open || ((u) => new EventSource(u));
-  const seen = {};
+  const seen = { ...drawnFrom };
   const meta = {};
   let source = null, silence = null, bound = drawn, heardAt = null, now = null;
   let heard = false, lost = false, closed = false;
@@ -67,10 +68,17 @@ export function connect({ url, reads, env, visible = true, bound: drawn = null }
     source.addEventListener("beat", (e) => { const b = JSON.parse(e.data); bound = b.bound; frame(b.at); });
     source.addEventListener("read", (e) => {
       const push = JSON.parse(e.data);
+      const held = seen[push.key] === push.version;  // the version the page shows already: nothing to redraw
       seen[push.key] = push.version;
       meta[push.key] = push;
       frame(now);  // a push carries no time of its own: the last beat's stands
-      env.onPush(push);
+      if (!held) env.onPush(push);
+    });
+    source.addEventListener("still", (e) => {  // read again and unchanged: only its times moved, nothing is redrawn
+      const still = JSON.parse(e.data);
+      meta[still.key] = { ...(meta[still.key] || { key: still.key, version: still.version }),
+                          as_of: still.as_of, stale_at: still.stale_at };
+      frame(now);
     });
     source.onerror = () => {
       // The browser retries by itself, and silence past `bound` says lost. It never retries a refused stream (a 401

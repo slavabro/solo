@@ -8,7 +8,9 @@ stale once its refresh has not come back within the liveness bound after that (e
 No page waits a set time for a read. A key a person's change expired (`Readings.changed`) is read before the next
 page, to the read's end: they see what they did. Any other key with no value, or an old one, is read behind the
 page, which shows what is kept (none: being read); the read's end is kept (the `kept` hook), and the live hub pushes it
-to every page that shows it (engine/live.py), never a timer of the page's. After that a face gets the last answer at
+to every page that shows it (engine/live.py), never a timer of the page's. The hub reads every viewed key again each
+`fresh` whatever told it of a change (a notice only brings that read forward), so a change no notice told, or a value
+that turns with time alone, reaches an open page within `fresh`. After that a face gets the last answer at
 once; one older than `fresh` starts a single refresh in the background, and its end is pushed the same way. A key is
 its wire scope (`scope`): a string, or None for a kind read once, and each kind's fetch is declared once
 (`Readings.declare`), so the pages, the API and the live producer read a key the same way. A failed read
@@ -24,7 +26,7 @@ import threading
 import time
 from collections.abc import Callable, Mapping
 from contextlib import AbstractContextManager, nullcontext
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Any, Generic, TypeVar
 
 from factory_runtime.live.core.model import ReadKey, Scope, UnknownRead
@@ -54,14 +56,24 @@ def days_of(scope: str | None) -> int | None:
     return int(scope) if scope else None
 
 
+def is_days(scope: str) -> bool:
+    """A scope that is a window in days: a whole number of days, one or more."""
+    return scope.isdigit() and int(scope) > 0
+
+
+def key_subject(key: str | None) -> str:
+    """A key's subject: the key itself, or a compound key's first part (`project` of `project|days`)."""
+    return (key or "").split(SCOPE_PARTS)[0]
+
+
 @dataclass(frozen=True)
 class Reader:
     """One kind of reading, declared once."""
 
     kind: str
     source: str  # where it comes from, as a page says it: "GitHub", "the session transcripts"
-    fresh: float  # seconds: read again behind the page after this long
-    local: bool = False  # read from the factory's own record: a change makes the next look read it again
+    fresh: float  # seconds: read again behind the page after this long, and while viewed, at this period
+    local: bool = False  # read from the factory's own record: a change (a notice) brings its next read forward
     heavy: bool = False  # parses every transcript: shares the machine's `at_once.local` slots with the others
     bound: float = install.Shared.heartbeat_timeout_seconds  # the liveness bound (`Readings.tune` gives engine.toml's)
     scope: str = Scope.NONE  # factory_runtime.live Scope: NEEDED for a read per project or per run, OPTIONAL for both
@@ -75,7 +87,7 @@ class Reader:
 
 # its builds, schedules and what waits for you
 ENGINE = Reader("engine.state", "the engine",
-                fresh=60,  # chosen: the Desk hears its own writes, not a worker's: how old one may look is a person's
+                fresh=60,  # chosen: notices bring a read forward: how late a change none told may show is a person's
                 local=True)
 READERS: dict[str, Reader] = {r.kind: r for r in (
     replace(ENGINE, kind="flow.reads", local=False, scope=Scope.NEEDED),  # a flow's reads at its trigger, counted: kept as the engine's state
@@ -94,51 +106,56 @@ READERS: dict[str, Reader] = {r.kind: r for r in (
     Reader("flows.figures", scope=Scope.OPTIONAL, source="the session transcripts and the run log", heavy=True,  # every flow's runs and spend
            fresh=120),  # chosen: no event says new spend, and a read parses every transcript: a person's
     Reader("flows.catalogue", "the repos' flows", local=True,  # every flow, at its merge
-           fresh=30),  # chosen: the Desk hears its own writes, not a worker's: how old one may look is a person's
+           fresh=30),  # chosen: notices bring a read forward: how late a change none told may show is a person's
     ENGINE,
     Reader("engine.feeds", "the engine", local=True,  # every running feed and what it last read
-           fresh=60),  # chosen: the Desk hears its own writes, not a worker's: how old one may look is a person's
+           fresh=60),  # chosen: notices bring a read forward: how late a change none told may show is a person's
     Reader("deploy.record", scope=Scope.NEEDED, source="the deploy record", local=True,  # an instance's rollouts
-           fresh=120),  # chosen: the Desk hears its own writes, not a worker's: how old one may look is a person's
+           fresh=120),  # chosen: notices bring a read forward: how late a change none told may show is a person's
     Reader("rollout.run", scope=Scope.NEEDED, source="the engine", local=True,  # an environment's rollout, as it goes
-           fresh=15),  # chosen: the Desk hears its own writes, not a worker's: how old one may look is a person's
+           fresh=15),  # chosen: notices bring a read forward: how late a change none told may show is a person's
     Reader("deploy.releases", scope=Scope.NEEDED, source="GitHub",  # what can ship, with CI's verdict on each
            fresh=60),  # chosen: GitHub sends no change: its calls against a value's age are a person's
     Reader("deploy.paused", scope=Scope.NEEDED, source="the deploy record", local=True,  # an instance paused, and why
-           fresh=60),  # chosen: the Desk hears its own writes, not a worker's: how old one may look is a person's
+           fresh=60),  # chosen: notices bring a read forward: how late a change none told may show is a person's
     Reader("deploy.inventory", scope=Scope.NEEDED, source="the deploy record",  # the instances that joined
            fresh=60),  # chosen: a joining machine sends no change: its calls against a value's age are a person's
     Reader("instance.health", scope=Scope.NEEDED, source="its health check",  # an instance's health, from outside
            fresh=30),  # chosen: a health check sends no change: its calls against a value's age are a person's
     Reader("flow.runs", scope=Scope.NEEDED, source="the run log", local=True,  # a project's open flow runs, named
-           fresh=15),  # chosen: the Desk hears its own writes, not a worker's: how old one may look is a person's
+           fresh=15),  # chosen: notices bring a read forward: how late a change none told may show is a person's
     Reader("flow.steps", scope=Scope.NEEDED, source="the project's flows",  # each flow's step names, by id
            fresh=300),  # chosen: a project's repo sends no change: its calls against a value's age are a person's
     Reader("environment.flows", scope=Scope.NEEDED, source="the project's flows and the run log", local=True,  # Start… on one
-           fresh=30),  # chosen: the Desk hears its own writes, not a worker's: how old one may look is a person's
+           fresh=30),  # chosen: notices bring a read forward: how late a change none told may show is a person's
     Reader("machine.report", scope=Scope.NEEDED, source="each machine's own report",  # silent past `stale`: said so
            fresh=30),  # chosen: a machine sends no change: its calls against a value's age are a person's
     Reader("backlog.counts", scope=Scope.NEEDED, source="the tracker", local=True,  # a project's tasks: open, waiting, blocked
-           fresh=60),  # chosen: the Desk hears its own writes, not a worker's: how old one may look is a person's
+           fresh=60),  # chosen: notices bring a read forward: how late a change none told may show is a person's
     Reader("production", "each product's record and health check",  # every product, at once
            fresh=30),  # chosen: a health check sends no change: its calls against a value's age are a person's
     Reader("frame", "the repos and the run log", local=True,  # the sidebar and top bar
-           fresh=15),  # chosen: the Desk hears its own writes, not a worker's: how old one may look is a person's
+           fresh=15),  # chosen: notices bring a read forward: how late a change none told may show is a person's
     Reader("inbox", "the run log, the repos and the case logs",  # what waits for you, and every project's support
            local=True,
-           fresh=15),  # chosen: the Desk hears its own writes, not a worker's: how old one may look is a person's
+           fresh=15),  # chosen: notices bring a read forward: how late a change none told may show is a person's
     Reader("answered", scope=Scope.OPTIONAL, source="the action log", local=True,  # decisions answered, by days back
-           fresh=15),  # chosen: the Desk hears its own writes, not a worker's: how old one may look is a person's
+           fresh=15),  # chosen: notices bring a read forward: how late a change none told may show is a person's
     Reader("overview.runs", "the run log", local=True,  # the Overview's run trend
-           fresh=15),  # chosen: the Desk hears its own writes, not a worker's: how old one may look is a person's
+           fresh=15),  # chosen: notices bring a read forward: how late a change none told may show is a person's
     Reader("fleet", "the machine registry", local=True,  # every machine and its roles
-           fresh=15),  # chosen: the Desk hears its own writes, not a worker's: how old one may look is a person's
+           fresh=15),  # chosen: notices bring a read forward: how late a change none told may show is a person's
     Reader("overview.plan", "the deploy record", local=True,  # its deploy plan
-           fresh=15),  # chosen: the Desk hears its own writes, not a worker's: how old one may look is a person's
+           fresh=15),  # chosen: notices bring a read forward: how late a change none told may show is a person's
     Reader("frame.health", "the engine",  # its health, on every page: not `local`, since a change would make every
            fresh=30),  # chosen: the engine sends no change: its calls against a value's age are a person's
     # next page wait for the engine to answer
 )}
+
+
+READING_CLOCK = frozenset({"read_at", "age_seconds"})  # a reading's own clock, as a face writes it (`api.reading_meta`):
+# it moves at every read whatever the value, so the live hub's change test leaves it out (engine/live.py); its
+# staleness stays, since a page says "Stale" and turning so is a change a person sees
 
 
 @dataclass(frozen=True)
@@ -153,6 +170,8 @@ class Reading(Generic[T]):
     reader: Reader | None = None
     rereading: bool = False  # what a face was given while a read of it runs behind the page: its end is pushed
     wire: str = ""  # "kind" or "kind:scope": the live key a page part subscribes to
+    version: str = field(default="", compare=False)  # the live hub's version of it as kept ("" never answered): a page
+    # part draws it beside its key, so the tab's stream owes it nothing it already shows
 
     def age(self, now: float | None = None) -> float | None:
         return None if self.read_at is None else (time.time() if now is None else now) - self.read_at
@@ -205,11 +224,13 @@ class Kept(Generic[T]):
     time. Each read kept is told to `kept(kind, reading)`: the live hub's producer, so its end is a push."""
 
     def __init__(self, reader: Reader, background: bool = True, heavy: AbstractContextManager[Any] | None = None,
-                 kept: Callable[[str, "Reading[Any]"], None] = lambda kind, reading: None) -> None:
-        self.reader, self.background, self._kept = reader, background, kept
+                 kept: Callable[[str, "Reading[Any]"], None] = lambda kind, reading: None,
+                 version: Callable[["Reading[Any]"], str] = lambda reading: "") -> None:
+        self.reader, self.background, self._kept, self._version = reader, background, kept, version
         self.declared, self.fresh = reader, reader.fresh
         self._heavy = heavy if reader.heavy else None  # slots shared by every heavy reader (Readings makes them)
         self._fetch: Fetch | None = None  # declared once by the house that reads it (Readings.declare)
+        self._exists: Callable[[str], bool] | None = None  # which scopes exist now, declared with the fetch
         self._lock = threading.Lock()  # guards the dicts
         self._settled = threading.Condition(self._lock)  # a refresh ended: pages waiting on it look again
         self._reads: dict[Key, Reading[T]] = {}
@@ -222,8 +243,17 @@ class Kept(Generic[T]):
     def declared_fetch(self) -> bool:
         return self._fetch is not None
 
-    def declare(self, fetch: Fetch) -> None:
-        self._fetch = fetch
+    def declare(self, fetch: Fetch, exists: Callable[[str], bool] | None = None) -> None:
+        """How a key is read, and, for a reader that takes a scope, which scopes exist now (`exists`): a served
+        project, a configured repo, a number of days. A reader that takes a scope and says none is refused here."""
+        if self.reader.scope != Scope.NONE and exists is None:
+            raise ValueError(f"{self.reader.kind} takes a scope: its fetch says which exist (exists=)")
+        self._fetch, self._exists = fetch, exists
+
+    def accepts(self, scope: str) -> bool:
+        """Whether `scope` exists now, by the rule declared with the fetch; none declared: none does."""
+        exists = self._exists
+        return exists is not None and exists(scope)
 
     def fetch_of(self, key: Key) -> Callable[[], T | Stamped[T]]:
         """The declared fetch for `key`; UnknownRead when the kind has none."""
@@ -257,6 +287,7 @@ class Kept(Generic[T]):
             return have
         except Exception as e:  # noqa: BLE001 — a read that fails keeps the last good value, with why
             got = Reading(have.value, have.read_at, _reason(e), now, self.reader, wire=wire)
+        got = replace(got, version=self._version(got))
         with self._lock:
             self._reads[key] = got
         self._kept(self.reader.kind, got)  # the hub is told a read of this key is kept: a change or its end is a push
@@ -421,14 +452,15 @@ class Kept(Generic[T]):
 class Readings:
     """Every reader's kept reads, by kind: what the Desk's request threads share. `kept(kind, reading)` hears each read
     kept and `on_change(kind, scope)` what a change expired: the live hub's producer and its `changed`, given as
-    callables so this imports no hub. `scope` is one key it expired (its wire scope, "" for a kind read once), or None
+    callables so this imports no hub; `version(reading)` is the hub's version of a reading, stamped on it as kept. `scope` is one key it expired (its wire scope, "" for a kind read once), or None
     when it expired every key of the kind; a kind with no key kept or being read is not told."""
 
     def __init__(self, background: bool = True, readers: dict[str, Reader] | None = None,
                  kept: Callable[[str, Reading[Any]], None] = lambda kind, reading: None,
-                 on_change: Callable[[str, str | None], None] = lambda kind, subject: None) -> None:
+                 on_change: Callable[[str, str | None], None] = lambda kind, subject: None,
+                 version: Callable[[Reading[Any]], str] = lambda reading: "") -> None:
         heavy = atonce.slots(atonce.machine().local)  # the heavy readers' reads of every transcript at once
-        self._kept: dict[str, Kept[Any]] = {k: Kept(r, background, heavy, kept)
+        self._kept: dict[str, Kept[Any]] = {k: Kept(r, background, heavy, kept, version)
                                             for k, r in (readers or READERS).items()}
         self._on_change = on_change
         self._until_read = False
@@ -440,10 +472,11 @@ class Readings:
         view._until_read = True
         return view
 
-    def declare(self, kind: str, fetch: Fetch) -> None:
-        """How `kind` is read, once: the Desk declares every kind it shows when it starts (its fetches read its
-        settings as loaded at the call), and pages, the API and the live producer all read through it."""
-        self._kept[kind].declare(fetch)
+    def declare(self, kind: str, fetch: Fetch, exists: Callable[[str], bool] | None = None) -> None:
+        """How `kind` is read, once, and which of its scopes exist now (`Kept.declare`): the Desk declares every kind
+        it shows when it starts (its fetches read its settings as loaded at the call), and pages, the API and the live
+        producer all read through it; the live hub refuses a scope that does not exist before it subscribes."""
+        self._kept[kind].declare(fetch, exists)
 
     def changed(self, wait: bool = True) -> None:
         """A change was made: what is read from the factory's own record is read again. `wait`: before it is next
@@ -487,7 +520,7 @@ class Readings:
         key a subject picked, by its exact scope (the hub matches scopes exactly; the subject rule is this one's), or
         the kind once when there is no subject."""
         def of(key: Key) -> bool:
-            return not subject or key == subject or (key or "").split(SCOPE_PARTS)[0] == subject
+            return not subject or key == subject or key_subject(key) == subject
         for name, kept in self._kept.items():
             if kind and name != kind:
                 continue

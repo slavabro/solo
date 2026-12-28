@@ -7,7 +7,7 @@ import unittest
 
 from factory_runtime.live.bindings import sse, threaded
 from factory_runtime.live.core.hub import Hub
-from factory_runtime.live.core.model import Answer, Beat, Push, ReadKey, UnknownRead
+from factory_runtime.live.core.model import Answer, Beat, Push, ReadKey, Still, UnknownRead
 from factory_runtime.live.testing.conformance import TickerContract, spec_of
 from factory_runtime.live.testing.fakes import FakeClock, FakeProducer, FakeTicker
 
@@ -21,6 +21,10 @@ class FramingTest(unittest.TestCase):
         self.assertEqual(json.loads(push.split("data: ", 1)[1])["value"], {"n": 1})
         beat = sse.frame(Beat(60.0, 30.0, 7.0)).decode()
         self.assertEqual(beat, 'event: beat\ndata: {"bound": 60.0, "every": 30.0, "at": 7.0}\n\n')
+
+    def test_a_still_names_its_key_version_and_new_times_and_no_id(self):
+        still = sse.frame(Still("per:a", "v1", 5.0, 9.0)).decode()
+        self.assertEqual(still, 'event: still\ndata: {"key": "per:a", "version": "v1", "as_of": 5.0, "stale_at": 9.0}\n\n')
 
     def test_seen_keeps_keys_with_a_colon_and_ignores_one_with_no_version(self):
         self.assertEqual(sse.parse_seen(["flow.usage:p|7@abc", "plain", "x@", "@v", "per:a@1@2"]),

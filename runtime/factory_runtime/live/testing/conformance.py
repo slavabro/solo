@@ -1,7 +1,8 @@
 """The conformance cases every runner of the live hub passes (docs/designs/modules.md §4).
 
-`HubContract`: one producer and one ticker per key whatever the viewers, stopped with the last; no push without a
-change; the latest wins; the heartbeat from the bound, read at each use; resume by versions; scopes; measures; nobody
+`HubContract`: one producer and one ticker per key whatever the viewers, stopped with the last; every read is read
+again at its period, a change only brings a read forward; no push without a change, and a same-version answer's new
+times reach the viewer without a redraw (`Still`); the latest wins; the heartbeat from the bound, read at each use; resume by versions; scopes; measures; nobody
 viewing. `TickerContract`: a ticker calls again and again and never after its cancel. Each is a mixin: a TestCase
 supplies the factories and runs the cases on its own binding."""
 
@@ -11,14 +12,14 @@ from collections.abc import Callable
 from typing import Any
 
 from ..core.hub import Hub, Subscription
-from ..core.model import Answer, Beat, Push, ReadKey, ReadSpec, Scope, UnknownRead
+from ..core.model import Answer, Beat, Push, ReadKey, ReadSpec, Scope, Still, UnknownRead
 from .fakes import FakeClock, FakeProducer, FakeTicker
 
 SPECS = {
-    "plain": ReadSpec("plain", Scope.NONE, frozenset({"read_at", "rows.at"})),
-    "probed": ReadSpec("probed", Scope.NONE, probe_every=30.0),
-    "per": ReadSpec("per", Scope.NEEDED),
-    "both": ReadSpec("both", Scope.OPTIONAL),
+    "plain": ReadSpec("plain", 60.0, clock_fields=frozenset({"read_at", "at"})),
+    "probed": ReadSpec("probed", 30.0),
+    "per": ReadSpec("per", 60.0, Scope.NEEDED, accepts=lambda scope: scope != "gone"),  # every scope but "gone"
+    "both": ReadSpec("both", 60.0, Scope.OPTIONAL, accepts=str.isdigit),  # a number of days
 }
 
 
@@ -67,9 +68,18 @@ class HubContract:
         b.close()
         self.assertEqual((len(self.ticker.running), self.hub.measures().keys), (0, 0))
 
-    def test_a_read_that_tells_starts_no_ticker(self) -> None:
+    def test_every_read_is_read_again_at_its_period_whatever_tells_it(self) -> None:
         self.sub("plain")
-        self.assertEqual(self.ticker.running, [])
+        self.assertEqual([t.seconds for t in self.ticker.running], [60.0])
+        self.hub.changed("plain")  # a change brings a read forward; the period goes on
+        self.ticker.advance(60.0)
+        self.assertEqual(self.producer.again, [False, True, True])
+
+    def test_a_read_without_a_period_or_a_scope_rule_is_refused_where_it_is_declared(self) -> None:
+        for bad in (lambda: ReadSpec("x", None), lambda: ReadSpec("x", 0.0),  # type: ignore[arg-type]
+                    lambda: ReadSpec("x", 1.0, Scope.NEEDED), lambda: ReadSpec("x", 1.0, Scope.OPTIONAL)):
+            with self.assertRaises(ValueError):
+                bad()
 
     def test_a_probe_produces_the_key_at_its_interval(self) -> None:
         self.sub("probed")
@@ -100,6 +110,34 @@ class HubContract:
         for changed in (Answer({"n": 2}), Answer({"n": 2}, error="down"), Answer({"n": 2}, error="down", stale=True)):
             self.hub.publish(key, changed)
             self.assertEqual(len(self.pushes(sub)), 1)
+
+    def test_a_same_version_answer_with_later_times_keeps_the_page_live(self) -> None:
+        sub = self.sub("plain")
+        sub.take()
+        key = ReadKey("plain")
+        self.hub.publish(key, Answer({"n": 1}, as_of=1, stale_at=5))
+        [push] = sub.take()
+        self.hub.publish(key, Answer({"n": 1}, as_of=4, stale_at=9))  # read again, nothing new: only its times moved
+        frames = sub.take()
+        self.assertEqual(frames, [Still("plain", push.version, 4, 9)])  # no push: nothing to redraw
+        self.hub.publish(key, Answer({"n": 1}, as_of=4, stale_at=9))  # the same times: owed nothing
+        self.assertEqual(sub.take(), [])
+        self.clock.advance(self.BOUND / 2)
+        self.assertEqual([type(f) for f in sub.take()], [Beat])
+        late = self.sub("plain", seen={"plain": push.version})  # a page drawn from this version: only its times
+        self.assertEqual([f for f in late.take() if not isinstance(f, Beat)], [Still("plain", push.version, 4, 9)])
+
+    def test_a_value_that_came_back_to_what_a_viewer_holds_is_not_pushed(self) -> None:
+        sub = self.sub("plain")
+        sub.take()
+        key = ReadKey("plain")
+        self.hub.publish(key, Answer(1))
+        [one] = self.pushes(sub)
+        self.hub.publish(key, Answer(2))
+        self.hub.publish(key, Answer(1))  # back before the viewer took the push of 2
+        self.assertEqual(self.pushes(sub), [])
+        self.hub.publish(key, Answer(1))
+        self.assertEqual((self.pushes(sub), one.value), ([], 1))
 
     # row 3
     def test_latest_wins(self) -> None:
@@ -155,7 +193,7 @@ class HubContract:
 
     # row 6
     def test_scopes_and_unknown_reads_are_refused_before_anything_starts(self) -> None:
-        for keys in (["nothing"], ["plain:x"], ["per"], ["plain", "nothing"]):
+        for keys in (["nothing"], ["plain:x"], ["per"], ["plain", "nothing"], ["per:gone"], ["both:x"]):
             with self.assertRaises(UnknownRead):
                 self.sub(*keys)
         self.assertEqual((self.producer.asked, self.hub.measures().keys), ([], 0))
@@ -181,7 +219,7 @@ class HubContract:
         self.clock.advance(0.25)
         a.take()  # taken 0.5 + 0.25 = 0.75 s after its change: the last, smaller than the worst
         m = self.hub.measures()
-        self.assertEqual((m.viewers, m.keys, m.probed, m.changes, m.pushes, m.reconnects), (2, 2, 1, 2, 2, 1))
+        self.assertEqual((m.viewers, m.keys, m.probed, m.changes, m.pushes, m.reconnects), (2, 2, 2, 2, 2, 1))
         self.assertEqual((m.lag_last, m.lag_max), (0.75, 2.0))
 
     def test_a_change_that_found_nothing_new_is_not_the_start_of_a_later_push(self) -> None:

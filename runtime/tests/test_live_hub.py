@@ -26,9 +26,9 @@ class FakeTickerTest(TickerContract, unittest.TestCase):
 
 
 class ModelTest(unittest.TestCase):
-    def test_strip_walks_dicts_and_lists(self):
-        value = {"a": 1, "at": 2, "rows": [{"v": 1, "at": 3}, {"v": 2}]}
-        self.assertEqual(strip(value, frozenset({"at", "rows.at"})), {"a": 1, "rows": [{"v": 1}, {"v": 2}]})
+    def test_strip_drops_a_clock_field_at_any_depth(self):
+        value = {"a": 1, "at": 2, "rows": [{"v": 1, "at": 3}, {"v": 2, "deep": {"at": 4}}]}
+        self.assertEqual(strip(value, frozenset({"at"})), {"a": 1, "rows": [{"v": 1}, {"v": 2, "deep": {}}]})
 
     def test_the_version_ignores_clock_fields_and_key_order(self):
         clock = frozenset({"at"})

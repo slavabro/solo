@@ -415,7 +415,8 @@ def document(title: str, here: str, main: str, nav: Sequence[ui_frame.NavSection
     """The one HTML document every page is, the preview's included (desk/preview.py). `templates`: the `<template>`s
     the page's script copies (the held part's "Updated" note), in the head, so no page's body carries a control it is
     not showing."""
-    return ('<!doctype html><html lang="en"><head><meta charset="utf-8">'
+    zone = f' data-zone="{e(ui.zone_name())}"' if ui.zone_name() else ""  # what the script writes a time in
+    return (f'<!doctype html><html lang="en"{zone}><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1">'
             f'<title>{e(title)} · Solo Desk</title><link rel="stylesheet" href="/desk.css">'
             f'<script src="/desk.js" defer></script>{templates}</head><body>'
@@ -2658,14 +2659,18 @@ document.querySelectorAll("form[data-dirty]").forEach((f) => {
 // person is using. This block names no stream and sets no timer: it formats times of day, keeps the Desk's folded
 // groups and ticks across a redraw, and draws the page's state word in the top bar.
 (() => {
-  // the Desk's one time-of-day formatter in the browser: the form of `fmt.clock` (HH:MM, 24-hour; the date too when it
-  // is not today), in the browser's zone
+  // the Desk's one formatter of a moment in the browser: the form of `fmt.clock` (HH:MM, 24-hour, today; else
+  // "Thu 19 Nov 23:59"), in the zone the page names (`data-zone`, the engine's), so it says what the server says
   const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-  const two = (n) => String(n).padStart(2, "0");
+  const zone = document.documentElement.dataset.zone || undefined;
+  const parts = (d) => Object.fromEntries(new Intl.DateTimeFormat("en-US", {timeZone: zone, weekday: "short",
+    year: "numeric", month: "numeric", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23"})
+    .formatToParts(d).map((p) => [p.type, p.value]));
   const clockText = (at) => {
-    const d = new Date(at * 1000), today = new Date();
-    const hm = two(d.getHours()) + ":" + two(d.getMinutes());
-    return d.toDateString() === today.toDateString() ? hm : d.getDate() + " " + MONTHS[d.getMonth()] + " " + hm;
+    const d = parts(new Date(at * 1000)), today = parts(new Date());
+    const hm = d.hour + ":" + d.minute;
+    const same = d.year === today.year && d.month === today.month && d.day === today.day;
+    return same ? hm : d.weekday + " " + d.day + " " + MONTHS[d.month - 1] + " " + hm;
   };
   const clocks = () => document.querySelectorAll("time[data-clock]").forEach(
     (t) => { t.textContent = clockText(Date.parse(t.dateTime) / 1000); });

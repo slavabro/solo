@@ -6,48 +6,43 @@ Every write to the factory's own record is a flow's (CLAUDE.md rule 9), so it ha
 step's CLI, in a process the Desk does not hear. Each announces itself (`stores.announce`): a store's commit
 (`stores.open_db`), an activity's end (`Announcing`, the worker's interceptor) and a feed's stale pairs. The Desk's
 listener (`Notices`) hears them on its socket in the state folder, expires what they name, and the hub reads again only
-the keys a page views; the version drops a re-read that found nothing new."""
+the keys a page views; the version drops a re-read that found nothing new. A notice only brings a read forward: the hub
+reads every viewed key again at its reader's `fresh` too, so a change no notice told (a schedule's workflow, another
+machine, a value that turns with time alone) reaches the page within that, and a re-read that found nothing new still
+carries its later `stale_at` to the page (`Still`)."""
 
 from __future__ import annotations
 
 import socket
 import threading
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from typing import Any
 
 from temporalio import worker as temporal_worker
 
 from factory_runtime.live.core.hub import Hub
-from factory_runtime.live.core.model import Answer, ReadKey, ReadSpec, UnknownRead
+from factory_runtime.live.core.model import Answer, ReadKey, ReadSpec, Scope, UnknownRead, version_of
 from factory_runtime.live.ports import Clock, Ticker
 
 from engine.factory import stores
-from engine.readings import Reading, Readings
+from engine.readings import READING_CLOCK, Reading, Readings
 
 
-# The hub's measures as every face says them (the System page, `factory engine live`): each field and its label, in
-# the order shown; `lag` is the pair lag_last / lag_max, said by `lag_text`.
-MEASURES = (("viewers", "Streams open"), ("keys", "Reads watched"), ("probed", "Reads checked on a timer"),
-            ("changes", "Changes heard"), ("pushes", "Pushes"), ("lag", "From change to page, last / worst"),
-            ("reconnects", "Reconnects"))
-NO_PUSH = "no push yet"  # the lag before any push: never 0
+def answer_of(reading: Reading[Any]) -> Answer:
+    """A kept reading as the hub's answer: its value as a face encodes it (with the clocks of the readings it nests,
+    which the spec's `clock_fields` leave out of the change test), its error and staleness, and its own clock as
+    `as_of` and `stale_at`."""
+    from engine import api  # the table imports most of the engine: not needed by a worker that only announces
+
+    return Answer(api.encode(reading.value), reading.error, reading.stale(), reading.read_at, reading.stale_at())
 
 
-def seconds_text(seconds: float) -> str:
-    """A lag as a person reads it: seconds to 0.1 s (Python's rounding of the float: 0.44 is "0.4 s")."""
-    return f"{seconds:.1f} s"
-
-
-def lag_text(m: Mapping[str, Any]) -> str:
-    """The lag pair, last / worst, or NO_PUSH before any push."""
-    last, worst = m.get("lag_last"), m.get("lag_max")
-    return NO_PUSH if last is None or worst is None else f"{seconds_text(last)} / {seconds_text(worst)}"
-
-
-def measure_rows(m: Mapping[str, Any]) -> list[tuple[str, str]]:
-    """(label, value) for each measure, from the `live` read's answer (a Measures' fields): whole counts as they are,
-    the lag by `lag_text`."""
-    return [(label, lag_text(m) if key == "lag" else f"{m[key]}") for key, label in MEASURES]
+def version(reading: Reading[Any]) -> str:
+    """The version the hub gives this reading when it is kept (`version_of` over `answer_of`): what a page draws next
+    to the read it shows, so its stream owes it nothing it already shows; "" for a read never answered."""
+    if reading.under_way:
+        return ""
+    return version_of(answer_of(reading), READING_CLOCK)
 
 
 class DeskProducer:
@@ -62,21 +57,16 @@ class DeskProducer:
         self.readings.of(key.kind).produce(key.scope or None, again)
 
     def answer(self, kind: str, reading: Reading[Any]) -> None:
-        """A read of `kind` was kept: the hub gets it as an answer. Its own clock is the answer's `as_of` and
-        `stale_at`, and the value is encoded without the clocks of the readings it nests (`api.encode`, `clocks`
-        off), so the version changes only when something a person reads does."""
+        """A read of `kind` was kept: the hub gets it as an answer (`answer_of`)."""
         if self.hub is None or not reading.wire:
             return
-        from engine import api  # the table imports most of the engine: not needed by a worker that only announces
-
-        self.hub.publish(ReadKey.parse(reading.wire),
-                         Answer(api.encode(reading.value, clocks=False), reading.error, reading.stale(), reading.read_at,
-                                reading.stale_at()))
+        self.hub.publish(ReadKey.parse(reading.wire), answer_of(reading))
 
 
 class Specs:
-    """`spec_of(kind)` for the hub, from the readers as they are declared and tuned now: the scope is the reader's
-    own; a reader that is not local is probed at its own freshness; a local one is told by notices and never probed."""
+    """`spec_of(kind)` for the hub, from the readers as they are declared and tuned now: every reader is read again
+    while viewed at its own `fresh`, local or not (a notice only brings that read forward); its scope is the reader's
+    own, and which scopes exist is the rule declared with its fetch; a nested reading's clock is no change."""
 
     def __init__(self, readings: Readings) -> None:
         self.readings = readings
@@ -88,9 +78,9 @@ class Specs:
             raise UnknownRead(f"no read named {kind}") from None
         if not kept.declared_fetch:
             raise UnknownRead(f"{kind} is not read by this Desk")
-        # no clock fields: `answer` encodes the value without its readings' clocks
-        return ReadSpec(kind, scope=kept.reader.scope,
-                        probe_every=None if kept.reader.local else kept.fresh, send_value=False)
+        scoped = kept.reader.scope != Scope.NONE
+        return ReadSpec(kind, kept.fresh, scope=kept.reader.scope, accepts=kept.accepts if scoped else None,
+                        clock_fields=READING_CLOCK, send_value=False)
 
 
 class Notices:
@@ -101,7 +91,7 @@ class Notices:
         self.readings = readings
 
     def listen(self, changed: Callable[[str, str | None], None]) -> Callable[[], None]:
-        path = stores.place(stores.state_dir(), "live.sock")
+        path = stores.notice_path()
         path.parent.mkdir(parents=True, exist_ok=True)
         path.unlink(missing_ok=True)  # one a stopped Desk left: this Desk's own replaces it
         sock = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)

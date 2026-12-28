@@ -132,6 +132,9 @@ class StateFolderTest(unittest.TestCase):
                                  "in the call, declared in sfactory/stores.py)")
             found += [f"{path.relative_to(ROOT)}:{n}: {name!r} is no store of STORES" for n, name in
                       named(tree, "path") if name is not None and name not in stores.BY_NAME]
+        given[OWN] = {node.args[1].value for node in ast.walk(ast.parse(OWN.read_text()))  # stores.py's own `place`
+                      if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "place"
+                      and len(node.args) > 1 and isinstance(node.args[1], ast.Constant)}
         for p in stores.PLACES:
             if p.name not in given.get(owner_file(p.owner), set()):
                 found.append(f"{p.name}: its owner {p.owner} names it with no stores.place call")
@@ -371,6 +374,24 @@ class NoticeTest(unittest.TestCase):
             with closing(stores.open_db(self.state / "a.db", "CREATE TABLE t(x);")) as con, con:
                 con.execute("INSERT INTO t VALUES (1)")
         self.assertEqual((out.getvalue(), err.getvalue()), ("", ""))
+
+    def test_an_explicit_commit_after_begin_immediate_announces_once(self):
+        told = []
+        with mock.patch.object(stores, "announce", lambda *a: told.append(a)):
+            with closing(stores.open_db(self.state / "a.db", "CREATE TABLE t(x);")) as con:
+                con.execute("BEGIN IMMEDIATE")  # as the run log's start and its refusals write
+                con.execute("INSERT INTO t VALUES (1)")
+                self.assertEqual(told, [])  # not committed yet: nothing a page could read
+                con.execute("COMMIT")
+                self.assertEqual(told, [()])
+                con.execute("BEGIN IMMEDIATE")
+                con.execute("SELECT * FROM t").fetchall()
+                con.execute("COMMIT")
+            self.assertEqual(told, [()])  # a commit that changed nothing, and the close after it: silent
+            with closing(stores.open_db(self.state / "a.db", "CREATE TABLE t(x);")) as con:
+                con.execute("BEGIN IMMEDIATE")
+                con.execute("INSERT INTO t VALUES (2)")
+            self.assertEqual(told, [()])  # closed before its commit: rolled back, nothing to tell
 
     def test_a_cache_that_is_not_the_record_says_nothing_and_the_usage_cache_is_one(self):
         told = []

@@ -61,26 +61,23 @@ VERSION = 1
 
 # ---- the one encoder -----------------------------------------------------------------------------------------------
 
-def encode(value: Any, clocks: bool = True) -> Any:
+def encode(value: Any) -> Any:
     """Any value the service returns, as JSON-ready data: a value that says what it carries (`as_dict`: the flow
     figures, never their samples) by that, dataclasses and the engine's models by their fields, paths and times as
-    text, a Reading as its value with where it came from and how old it is. `clocks` off: a nested Reading leaves out
-    when it was read and its age (`READING_CLOCK`), which move at every read and encode whatever the value: the form
-    the live hub's change test reads, so a re-read that found nothing new is no push (engine/live.py)."""
+    text, a Reading as its value with where it came from and how old it is (`reading_meta`; the live hub leaves its
+    clock, `readings.READING_CLOCK`, out of its change test)."""
     if isinstance(value, Reading):
-        meta = reading_meta(value)
-        return {"value": encode(value.value, clocks),
-                "reading": meta if clocks else {k: v for k, v in meta.items() if k not in READING_CLOCK}}
+        return {"value": encode(value.value), "reading": reading_meta(value)}
     if callable(getattr(value, "as_dict", None)) and not isinstance(value, type):
-        return encode(value.as_dict(), clocks)
+        return encode(value.as_dict())
     if dataclasses.is_dataclass(value) and not isinstance(value, type):
-        return {f.name: encode(getattr(value, f.name), clocks) for f in dataclasses.fields(value)}
+        return {f.name: encode(getattr(value, f.name)) for f in dataclasses.fields(value)}
     if isinstance(value, BaseModel):  # the engine's own models (a rollout run): by their fields, never their repr
-        return encode(value.model_dump(mode="json"), clocks)
+        return encode(value.model_dump(mode="json"))
     if isinstance(value, dict):
-        return {str(k): encode(v, clocks) for k, v in value.items()}
+        return {str(k): encode(v) for k, v in value.items()}
     if isinstance(value, (list, tuple, set, frozenset)):
-        return [encode(v, clocks) for v in value]
+        return [encode(v) for v in value]
     if isinstance(value, Path):
         return str(value)
     if isinstance(value, datetime):
@@ -88,10 +85,6 @@ def encode(value: Any, clocks: bool = True) -> Any:
     if value is None or isinstance(value, (str, int, float, bool)):
         return value
     return str(value)
-
-
-READING_CLOCK = frozenset({"read_at", "age_seconds"})  # a reading's own clock in `reading_meta`; its staleness stays,
-# since a page says "Stale" and turning so is a change a person sees
 
 
 def reading_meta(r: Reading[Any]) -> dict[str, Any]:

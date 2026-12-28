@@ -238,7 +238,7 @@ async def deliver(client: Any, settings: EngineSettings, readings: Readings) -> 
                 for kind in ("deploy.record", "deploy.paused", "deploy.releases", "instance.health"):
                     kept = readings.of(kind)
                     for key in kept.keys():
-                        if (key or "").split(readings_mod.SCOPE_PARTS)[0] == p.project:
+                        if readings_mod.key_subject(key) == p.project:
                             kept.forget(key)
                 again = await asyncio.to_thread(production.read, settings, readings, None,
                                                 lambda project, d: project == p.project, False)

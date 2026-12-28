@@ -1,5 +1,7 @@
 // The server-rendered binding: the page's parts marked `data-live` name their reads (`data-reads`); a push makes the
-// page fetch itself once and swap each part's new HTML in, unless the person is using it.
+// page fetch itself once and swap each part's new HTML in, unless the person is using it. `data-reads` is a list of
+// `key@version` separated by spaces: each key percent-encoded (a scope may hold a space or an @), and the version the
+// part was drawn from, so the stream owes the page nothing it already shows.
 import { connect, holds } from "./client.js";
 
 // The note a held part shows when the page gives none of its own: "Updated" and a Show button.
@@ -25,7 +27,12 @@ export function liveRegions({ url, keep = () => () => {}, onState, note = liveNo
                               viewKey = (el) => el.textContent, bound = null, env = {} }) {
   const regions = () => [...document.querySelectorAll("[data-live]")];
   if (!regions().length) return null;
-  const readsOf = () => [...new Set(regions().flatMap((r) => (r.dataset.reads || "").split(" ").filter(Boolean)))];
+  const drawn = () => regions().flatMap((r) => (r.dataset.reads || "").split(" ").filter(Boolean)).map((entry) => {
+    const at = entry.lastIndexOf("@");
+    return at < 0 ? [decodeURIComponent(entry), null] : [decodeURIComponent(entry.slice(0, at)), entry.slice(at + 1)];
+  });
+  const readsOf = () => [...new Set(drawn().map(([key]) => key))];
+  const versions = () => Object.fromEntries(drawn().filter(([, version]) => version));
   let reads = readsOf();
   let busy = false, again = false, tag = null;
   const latest = new WeakMap();  // a held region's newest version: what "Show" puts in
@@ -87,7 +94,7 @@ export function liveRegions({ url, keep = () => () => {}, onState, note = liveNo
     } finally { busy = false; }
   };
   const link = connect({
-    url, reads, bound, visible: !document.hidden,
+    url, reads, bound, seen: versions(), visible: !document.hidden,
     env: {timer: (f, ms) => setTimeout(f, ms), clear: (h) => clearTimeout(h), onState, onPush: () => { redraw(); },
           ...env},
   });
