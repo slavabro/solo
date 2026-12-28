@@ -317,13 +317,14 @@ def main(argv: list[str], cfg: Config) -> int:
         return _act(cfg, "task.drop", a.key.lstrip("#"), {"reason": a.reason}, preview=a.preview, as_json=a.json)
     if a.cmd in ("approve", "unapprove"):
         return _act(cfg, f"task.{a.cmd}", a.key.lstrip("#"), {}, preview=a.preview, as_json=a.json)
-    # board, show: the read model over the default branch's settings and flows
+    # board, show: the read model over the settings and flows as committed (the default branch and the config branch)
+    from ..config import revision
     from ..flow import FlowError, at_ref
 
     filters = _filters(a) if a.cmd == "board" else board_mod.Filters(days=None)  # show: the task wherever it sits
     runs = None if a.cmd == "board" else board_mod.runs_of(cfg.project, board_mod.Filters().days, [a.key.lstrip("#")])
     try:
-        with at_ref(cfg.root, f"origin/{cfg.default_branch}") as project:
+        with at_ref(cfg.root, revision(cfg.root, cfg.default_branch)) as project:
             built, settings, bindings = board_mod.load(project, filters, runs=runs, designs_root=cfg.root)
             default = project.catalog.actions.get("task.start", {}).get("flow", "")
     except (board_mod.BoardError, FlowError) as e:

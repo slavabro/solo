@@ -44,7 +44,7 @@ class Cases(Base):
 
     @contextlib.contextmanager
     def merged(self, repo: Path):
-        with flow.at_ref(repo, "origin/main") as project:
+        with flow.at_ref(repo, config.Revision("origin/main", "")) as project:
             yield project
 
     def to_verify(self, p, run, work: str = ""):

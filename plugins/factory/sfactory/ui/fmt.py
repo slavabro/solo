@@ -141,6 +141,16 @@ def clip(text: str, chars: int) -> str:
     return (cut.rsplit(" ", 1)[0] if " " in cut else cut).rstrip(" ,;:([") + "…"
 
 
+def day(iso: str | None) -> str:
+    """A day as people say it, from an ISO 8601 time: `27 Dec`; a dash for none or one that is not a time."""
+    from datetime import datetime
+
+    try:
+        return datetime.fromisoformat(iso or "").strftime("%-d %b")
+    except ValueError:
+        return DASH
+
+
 def commit(sha: str | None) -> str:
     """A commit as people quote it: seven characters."""
     return sha[:7] if sha else DASH

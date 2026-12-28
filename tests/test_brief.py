@@ -69,7 +69,7 @@ class Brief(unittest.TestCase):
 
     def waiting_run(self):
         run = runlog.start("shop", str(self.repo), "ship", target="task", subject="2.1")
-        with flow.at_ref(self.repo, "origin/main") as p:
+        with flow.at_ref(self.repo, config.Revision("origin/main", "")) as p:
             began = flow.begin(p, run.id, "build")
             (self.repo / "src").mkdir()
             (self.repo / "src/export.py").write_text("import csv\n\ndef export(rows):\n    return rows\n")
@@ -134,7 +134,7 @@ class Brief(unittest.TestCase):
 
     def test_documents_are_found_by_kind_titled_and_opened_from_the_record_never_by_name(self):
         run = self.waiting_run()
-        with flow.at_ref(self.repo, "origin/main") as p:
+        with flow.at_ref(self.repo, config.Revision("origin/main", "")) as p:
             d = self.repo / "docs" / "designs" / "7-x"
             d.mkdir(parents=True)
             (d / "design.md").write_text("# The export design\n\nIt adds CSV.\n")
@@ -176,7 +176,7 @@ class Brief(unittest.TestCase):
 
     def test_the_written_pass_reads_the_clients_reply_not_its_envelope(self):
         run = self.waiting_run()
-        with flow.at_ref(self.repo, "origin/main") as p:
+        with flow.at_ref(self.repo, config.Revision("origin/main", "")) as p:
             made = brief.build(p, run, "approve", records=None)
         summary = {v["id"]: v for v in made["views"]}["summary"]
         self.assertEqual((summary["text"], summary.get("pending")), ("Adds export to CSV.", None))
@@ -192,7 +192,7 @@ class Brief(unittest.TestCase):
 
     def test_the_brief_shows_facts_written_views_files_and_the_form(self):
         run = self.waiting_run()
-        with flow.at_ref(self.repo, "origin/main") as p:
+        with flow.at_ref(self.repo, config.Revision("origin/main", "")) as p:
             made = brief.build(p, run, "approve", records=None)
             views = {v["id"]: v for v in made["views"]}
             self.assertEqual(list(views), ["summary", "stored_data", "blast_radius", "code_diff", "tests_ci", "risks",
@@ -223,7 +223,7 @@ class Brief(unittest.TestCase):
     def test_the_writer_reads_the_whole_change_inline_when_it_fits_its_models_window(self):
         run = self.waiting_run()
         long = "".join(f"+# line {n}\n" for n in range(5000))  # past the 60 KB the patch was once cut at
-        with flow.at_ref(self.repo, "origin/main") as p, mock.patch.object(brief, "_patch", return_value=long):
+        with flow.at_ref(self.repo, config.Revision("origin/main", "")) as p, mock.patch.object(brief, "_patch", return_value=long):
             rec, kept = brief.record(run), brief._kept(p, run)
             prompt = brief._prompt(p, run, rec, kept, None)
         self.assertEqual(p.catalog.windows["haiku"], (1_000_000, 128_000))  # the catalog's one owner of the fact
@@ -233,7 +233,7 @@ class Brief(unittest.TestCase):
 
     def test_what_does_not_fit_is_given_as_a_path_and_size_the_stat_first(self):
         run = self.waiting_run()
-        with flow.at_ref(self.repo, "origin/main") as p:
+        with flow.at_ref(self.repo, config.Revision("origin/main", "")) as p:
             rec, kept = brief.record(run), brief._kept(p, run)
             p.catalog.windows["haiku"] = (len(brief._prompt(p, run, rec, kept, None).encode()) - 1, 0)
             prompt = brief._prompt(p, run, rec, kept, None)
@@ -246,21 +246,21 @@ class Brief(unittest.TestCase):
 
     def test_the_writer_runs_on_the_catalogs_cheap_model_whatever_a_project_adds(self):
         run = self.waiting_run()
-        with flow.at_ref(self.repo, "origin/main") as p:
+        with flow.at_ref(self.repo, config.Revision("origin/main", "")) as p:
             p.catalog.models = [*p.catalog.models, "projects-own"]
             brief.build(p, run, "approve", records=None)
         self.assertIn(f"--model {p.catalog.cheap_model}", self.log.read_text())
 
     def test_a_file_the_decision_lists_but_the_run_did_not_keep_is_said_missing_not_blank(self):
         run = self.waiting_run()
-        with flow.at_ref(self.repo, "origin/main") as p, mock.patch.object(brief, "_kept", return_value=[]):
+        with flow.at_ref(self.repo, config.Revision("origin/main", "")) as p, mock.patch.object(brief, "_kept", return_value=[]):
             made = brief.build(p, run, "approve", write=False, records=None)
         self.assertTrue(made["files"][0]["missing"])
         self.assertIn("== notes.md from build: not kept in this run ==", brief.text(made))
 
     def test_with_the_spend_switch_off_the_brief_is_built_without_its_agent_pass_and_says_so(self):
         run = self.waiting_run()
-        with flow.at_ref(self.repo, "origin/main") as p:
+        with flow.at_ref(self.repo, config.Revision("origin/main", "")) as p:
             made = brief.build(p, run, "approve", write=False, unwritten=brief.SPEND_OFF, records=None)
         self.assertFalse(self.log.exists() and self.log.read_text().strip())  # no agent ran
         self.assertEqual(made["written"], brief.SPEND_OFF)
@@ -269,7 +269,7 @@ class Brief(unittest.TestCase):
 
     def test_everything_shows_the_whole_diff_and_the_mockup(self):
         run = self.waiting_run()
-        with flow.at_ref(self.repo, "origin/main") as p:
+        with flow.at_ref(self.repo, config.Revision("origin/main", "")) as p:
             p.processes["ship"]["steps"][2]["review"] = {"set": "everything"}
             made = brief.build(p, run, "approve", records=None)
         views = {v["id"]: v for v in made["views"]}
@@ -290,7 +290,7 @@ class Brief(unittest.TestCase):
         base.mkdir()
         repo = make_project(base, {"ship": process}, (self.repo / ".factory.toml").read_text())
         run = runlog.start("shop", str(repo), "ship", target="task", subject="2.1")
-        with flow.at_ref(repo, "origin/main") as p:
+        with flow.at_ref(repo, config.Revision("origin/main", "")) as p:
             for step, files in (("build", {"mockup.html": "<p>screen</p>"}),
                                 ("report", {"brief.html": "<p>page</p>", "chart.png": "png",
                                             "finding.txt": "Approve the CSV export.\n"})):
@@ -316,7 +316,7 @@ class Brief(unittest.TestCase):
 
     def test_with_only_a_summary_there_is_no_finding(self):
         run = self.waiting_run()
-        with flow.at_ref(self.repo, "origin/main") as p:
+        with flow.at_ref(self.repo, config.Revision("origin/main", "")) as p:
             made = brief.build(p, run, "approve", records=None)
         case = brief.case(run, made)
         self.assertEqual((made["finding"], case["finding"], case["headline"]), ("", "", "Adds export to CSV."))
@@ -343,7 +343,7 @@ class Brief(unittest.TestCase):
 
     def test_a_run_with_no_checkout_shows_the_brief_kept_when_it_started_waiting(self):
         run = self.waiting_run()
-        with flow.at_ref(self.repo, "origin/main") as p:
+        with flow.at_ref(self.repo, config.Revision("origin/main", "")) as p:
             brief.save(brief.build(p, run, "approve", write=False, records=None))
         folder = self.base / "light-run"  # a light run's own folder: no checkout in it
         folder.mkdir()
@@ -368,7 +368,7 @@ class Brief(unittest.TestCase):
         base.mkdir()
         repo = make_project(base, {"incident": process}, (self.repo / ".factory.toml").read_text())
         run_id = runlog.start("shop", str(repo), "incident", target="task", subject="9").id
-        with flow.at_ref(repo, "origin/main") as p:
+        with flow.at_ref(repo, config.Revision("origin/main", "")) as p:
             out = Path(flow.begin(p, run_id, "write")["out"])
             (out / "incident.md").write_text("# Outage\n\nThe first draft.\n")
             self.assertTrue(flow.end(p, run_id, "write", "ok")["ok"])
@@ -400,7 +400,7 @@ class Brief(unittest.TestCase):
         self.assertEqual(brief.revised(p, runlog.get(run_id), "approve"), "")  # answered since: nothing new to say
 
     def test_unticked_boxes(self):
-        with flow.at_ref(self.repo, "origin/main") as p:
+        with flow.at_ref(self.repo, config.Revision("origin/main", "")) as p:
             self.assertEqual(brief.unticked(p, "ship", "approve", "approved", {0}), ["No rule of the repository is broken"])
             self.assertEqual(brief.unticked(p, "ship", "approve", "approved", {0, 1}), [])
             self.assertEqual(brief.unticked(p, "ship", "approve", "rejected", set()), [])

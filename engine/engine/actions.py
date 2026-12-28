@@ -26,7 +26,9 @@ from engine import ops
 from engine.activities import flows as flow_acts
 from engine.factory import bindings as factory_bindings
 from engine.factory import delivery as factory_delivery
+from engine.factory import config as factory_config
 from engine.factory import flow as factory_flow
+from engine.factory import flowsteps as factory_flowsteps
 from engine.factory import flowlib as factory_flowlib
 from engine.factory import org as factory_org
 from engine.factory import runlog as factory_runlog
@@ -289,6 +291,7 @@ class ProjectChange:
     means: str  # what a person loses or gains, or why it can't be done
     plan: Plan
     setting: str = ""  # the label of the setting the run sets, "" none
+    live: bool = False  # nothing of it opens a PR: a commit on the config branch, read by every run that starts after it
 
 
 def plan_flow_projects(settings: EngineSettings, flow_id: str, home: str, picked: frozenset[str],
@@ -315,14 +318,21 @@ def plan_flow_projects(settings: EngineSettings, flow_id: str, home: str, picked
             checked = dataclasses.replace(checked, refused=checked.refused or f"GitHub could not be read: {e}")
         if found is not None:
             checked = dataclasses.replace(checked, refused=factory_flowlib.open_words(found))
+        moved = bool(factory_config.revision(Path(view.roots[project])).config) if project in view.roots else False
+        by_pr = factory_flowsteps.lands_by_pr(moved, verb, change.setting)  # the step's own rule
+        setting_pr = (not by_pr and verb == "attach" and bool(change.setting)
+                      and factory_flowsteps.lands_by_pr(moved, "configure", change.setting))
+        how = ("a PR you merge" if by_pr else "live for every run that starts after it"
+               + ("; its setting, the code's, by a PR you merge" if setting_pr else ""))
         if checked.refused:
             means = f"can't: {checked.refused}"
         elif verb == "detach":
-            means = f"{uses[project].remove[1]}; a PR you merge"
+            means = f"{uses[project].remove[1]}; {how}"
         else:
             sets = f"sets {labels.get(change.setting, change.setting)}; " if change.setting else ""
-            means = f"{sets}a PR you merge" + (f"; still to set: {', '.join(left)}" if verb == "attach" and left else "")
-        out.append(ProjectChange(project, verb, entry.name, means, checked, labels.get(change.setting, "")))
+            means = f"{sets}{how}" + (f"; still to set: {', '.join(left)}" if verb == "attach" and left else "")
+        out.append(ProjectChange(project, verb, entry.name, means, checked, labels.get(change.setting, ""),
+                                 live=not (by_pr or setting_pr)))
     return tuple(out)
 
 
@@ -341,7 +351,7 @@ async def act_flow_projects(client: Client, settings: EngineSettings, flow_id: s
         raise ops.OpError("nothing to change: tick, untick or set something first")
     started, failed = [], []
     for change in changes:
-        if change.plan.refused:  # refused by the model (an open PR of this flow there): never started
+        if change.plan.refused:  # refused by the model (an open change of this flow there): never started
             failed.append(f"{change.verb} in {change.project}: {change.plan.refused}")
             continue
         try:

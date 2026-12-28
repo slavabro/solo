@@ -12,7 +12,7 @@ its forms to the same actions. So a setting has its faces when
 A setting no face may change (`api.SHOWN_ONLY`) is still shown, and says why it is fixed.
 
 Every setting a reader declares counts, taken from the readers' own key sets, so a new one can't be left out: each
-file's (`.factory.toml` through config.declared(), tasks.toml, engine.toml, deploy-source.toml and the user's
+file's (`.factory.toml` and the config branch's settings.toml through config.declared(), each key by its home; tasks.toml, engine.toml, deploy-source.toml and the user's
 factory.toml). What has no face today is in engine/tests/faces_gaps/, one file per group, each naming the face that
 closes it: "read" (no read shows it), "change" (no action changes it) or "change on the Desk" (an action does, but the
 Desk does not offer it). The list only shrinks: a setting short of a face and not listed fails, and so does a line
@@ -21,16 +21,21 @@ whose face has landed.
 
 from __future__ import annotations
 
+import contextlib
 import fnmatch
+import io
+import subprocess
+import tempfile
 import tomllib
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from engine import api
 from engine import settings as settings_mod
 from engine.desk import pages
-from engine.factory import config, enginesource, endingsources, tasks_settings
-from sfactory import costconfig, org
+from engine.factory import config, confighome, enginesource, endingsources, tasks_settings
+from sfactory import cli as factory_cli, costconfig, engine as factory_engine, org
 from sfactory.machine import settings as machine_settings
 
 GAPS = Path(__file__).with_name("faces_gaps")  # one file per group
@@ -40,7 +45,7 @@ def declared() -> set[str]:
     """Every setting a reader takes, as `<file>:<section>.<key>`."""
     user = {*(f"cost.{k}" for k in costconfig.COST_KEYS), *(f"org.{k}" for k in org.ORG_KEYS), "budgets",
             *(f"machine.{k}" for k in machine_settings.LOCAL_KEYS)}
-    return {*(f".factory.toml:{n}" for n in config.declared()),
+    return {*(api.setting(n) for n in config.declared()),  # its file by its home: .factory.toml or settings.toml
             *(f"tasks.toml:{k}" for k in tasks_settings.TOP_KEYS),
             *(f"engine.toml:{k}" for k in settings_mod.KEYS),
             *(f"deploy-source.toml:{s.key}" for s in enginesource.SETTINGS),
@@ -130,6 +135,88 @@ class EverySettingHasEveryFace(unittest.TestCase):
         self.assertEqual(named((".factory.toml:limits.*",), every),
                          {".factory.toml:limits.window", ".factory.toml:limits.lead_hours"})
         self.assertEqual(named(("engine.toml:*",), every), {"engine.toml:repos"})
+
+
+class EveryKeyHasItsHome(unittest.TestCase):
+    """Each project setting has a home in the registry, the faces name its file as the registry says, and the CLI's
+    `factory config history|revert|move` are forms of the one table."""
+
+    def test_every_key_has_a_home_and_the_table_names_its_file(self):
+        for name, home in config.declared().items():
+            with self.subTest(name):
+                self.assertIn(home, (confighome.CODE, confighome.FACTORY), "a setting with no home: confighome")
+                file = api.setting(name).split(":")[0]
+                self.assertTrue(confighome.file_of(home, ".factory").removeprefix(".factory/").startswith(file))
+
+    def test_the_settings_read_carries_each_keys_home(self):
+        rows = config.settings_shown(config.Config(root=Path(".")), "")
+        self.assertEqual({r["name"]: r["home"] for r in rows}, config.declared())
+
+    def test_the_clis_config_forms_go_through_the_table(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            subprocess.run(["git", "init", "-q", tmp], check=True)
+            (Path(tmp) / ".factory.toml").write_text("")
+            asked: list[tuple[str, str, dict]] = []
+
+            undoable = {"sha": "a" * 40, "when": "2026-12-20T09:12:00+00:00", "day": "20 Dec", "title": "limits: window",
+                        "who": "pat", "why": "fewer at once", "run": "run-1", "undo": "", "blocked_by": ""}
+            blocked = {**undoable, "sha": "b" * 40, "title": "move", "why": "", "run": "",
+                       "undo": "the move is not undone: it carried the project's settings"}
+            changes: list[dict] = [undoable, blocked]
+
+            def table(verb: str):
+                def answer(target: str, values: dict | None = None) -> dict:
+                    asked.append((verb, target, values or {}))
+                    return {"data": {"workflow": "w", "changes": changes, "empty": "No change yet on factory/config"}}
+                return answer
+            with mock.patch.object(factory_engine, "do", table("do")), \
+                    mock.patch.object(factory_engine, "get", table("get")), \
+                    contextlib.redirect_stdout(io.StringIO()) as said:
+                for argv in (["config", "history"], ["config", "revert", "abc123", "--why", "wrong"],
+                             ["config", "move"]):
+                    self.assertEqual(factory_cli.main(["--repo", tmp, *argv]), 0, argv)
+            printed = said.getvalue()
+            self.assertIn(f"20 Dec  {'a' * 12}  limits: window\n  pat: fewer at once · run run-1\n", printed)
+            self.assertIn(f"  undo: factory config revert {'a' * 12}\n", printed)
+            self.assertIn(f"  {blocked['undo']}\n", printed)
+            self.assertNotIn(f"factory config revert {'b' * 12}", printed)
+            self.assertNotIn("2026-12-20T", printed)  # the day, as the Desk shows it
+            changes.clear()
+            with mock.patch.object(factory_engine, "get", table("get")), \
+                    contextlib.redirect_stdout(io.StringIO()) as said:
+                self.assertEqual(factory_cli.main(["--repo", tmp, "config", "history"]), 0)
+            self.assertEqual(said.getvalue(), "No change yet on factory/config\n")
+            from engine.desk import settings_pages
+            states = [confighome.branch_state("c" * 40, False, True), confighome.branch_state("", False, True),
+                      confighome.branch_state("c" * 40, True, False)]  # lost, absent, unmarked
+            for state, rows in ((s, r) for s in states for r in ([undoable], [])):  # first, with rows and without
+                assert state is not None
+                changes[:] = rows
+                read = {"changes": changes, "empty": "No change yet on factory/config", "problem": state.shown(),
+                        "saves_refused": state.saves_refused}
+
+                def troubled(target: str, values: dict | None = None) -> dict:
+                    return {"data": read}
+                with mock.patch.object(factory_engine, "get", troubled), \
+                        contextlib.redirect_stdout(io.StringIO()) as said:
+                    self.assertEqual(factory_cli.main(["--repo", tmp, "config", "history"]), 0)
+                printed = said.getvalue()
+                heading, words = state.shown()["heading"], state.shown()["said"]
+                self.assertTrue(printed.startswith(f"{heading}: {words}\n"), printed)
+                self.assertIn(state.consequence, printed)  # whether the next save is refused
+                desk = settings_pages.branch_problem(read)  # the Desk draws the same heading and the same words
+                self.assertIn(heading, desk)
+                self.assertIn(pages.e(words), desk)
+                self.assertEqual(f"{'a' * 12}  limits: window" in printed, bool(rows))
+                self.assertNotIn("No change yet", printed)  # the problem is what an empty history says
+            asked = asked[:3]
+        (_, history, _), (_, revert, given), (_, act, moved) = asked
+        self.assertTrue(history.endswith("/config-history"))
+        self.assertIsNotNone(api.match("GET", history))
+        self.assertEqual((revert, given["commit"], given["why"]), ("config-revert", "abc123", "wrong"))
+        self.assertIn(revert, api.ACTIONS)
+        self.assertEqual((act, moved["act"], moved["in.kind"]), ("act", "settings.change", "move"))
+        self.assertIn(act, api.ACTIONS)
 
 
 if __name__ == "__main__":

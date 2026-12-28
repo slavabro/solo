@@ -1331,6 +1331,25 @@ class AProjectsCommand(Adapters):
         trees = adapters.git(self.repo, "worktree", "list", "--porcelain").stdout.count("worktree ")
         self.assertEqual(trees, 1)  # the tree it ran in is gone
 
+    def test_a_moved_project_reads_support_from_the_config_branch_and_its_command_runs_in_the_codes_tree(self) -> None:
+        from engine.factory import confighome
+        adapters.git(self.repo, "checkout", "-q", "--orphan", confighome.BRANCH)
+        adapters.git(self.repo, "rm", "-rqf", ".")
+        (self.repo / ".factory").mkdir(exist_ok=True)
+        (self.repo / f".factory/{confighome.SETTINGS_FILE}").write_text("[support]\nenabled = true\n")
+        adapters.git(self.repo, "add", "-A")
+        adapters.git(self.repo, "commit", "-qm", "move")
+        adapters.git(self.repo, "push", "-q", "origin", confighome.BRANCH)
+        adapters.git(self.repo, "checkout", "-q", "-f", "main")
+        adapters.git(self.repo, "fetch", "-q", "origin")
+        self.assertTrue(config.load_committed(self.repo).support.enabled)  # the branch's, through the pair
+        cfg = dataclasses.replace(config.load_committed(self.repo), support=supportsettings.parse({"operation": [
+            {"id": "committed", "says": "look", "kinds": ["lamp"], "run": ["test", "-e", ".factory.toml"]}]}, "x"))
+        operator = adapters.EngineOperator(mock.Mock(), EngineSettings(repos=(str(self.repo),)), cfg, self.repo,
+                                           loop=mock.Mock())
+        case = model.Case(1, PROJECT, "k", "lamp", "s", "", "")
+        self.assertTrue(operator.run(Operation("committed", "look", ("lamp",)), case).done)  # the code's commit
+
 
 class TheEnginesTickets(Adapters, TicketCases):
     def setUp(self) -> None:

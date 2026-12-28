@@ -597,7 +597,7 @@ class RealConflict(Base):
         git("fetch", "-q", "origin", cwd=self.repo)
         self.tree = self.base / "worktree"
         git("worktree", "add", "-q", "-b", "work", str(self.tree), "origin/main", cwd=self.repo)
-        at = flow.at_ref(self.repo, "origin/main")
+        at = flow.at_ref(self.repo, config.Revision("origin/main", ""))
         self.p = at.__enter__()
         self.addCleanup(at.__exit__, None, None, None)
         self.assertEqual(sdlc.check(config.load(self.tree)).errors, [])  # the tree is origin's main

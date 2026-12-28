@@ -169,7 +169,7 @@ class Inputs(unittest.TestCase):
 
     def test_a_steps_inputs_reach_it_as_files_and_text_and_a_check_reads_what_the_writer_kept(self):
         run = runlog.start("shop", str(self.repo), "notes", target="task", subject="1.2", data={"tag": "v1.2.0"})
-        with flow.at_ref(self.repo, "origin/main") as p:
+        with flow.at_ref(self.repo, config.Revision("origin/main", "")) as p:
             began = flow.begin(p, run.id, "write")
             self.assertTrue(began["ok"], began)
             for line in ("- template: ", "(the template release-notes)", "- facts: ", "- audience: users"):
@@ -186,7 +186,7 @@ class Inputs(unittest.TestCase):
         # the second attempt of write keeps a better draft; the check reads the latest
         runlog.finish(run.id, "failed")  # one open run on a task at a time
         run = runlog.start("shop", str(self.repo), "notes", target="task", subject="1.2")
-        with flow.at_ref(self.repo, "origin/main") as p:
+        with flow.at_ref(self.repo, config.Revision("origin/main", "")) as p:
             began = flow.begin(p, run.id, "write")
             (Path(began["out"]) / "notes.md").write_text(NOTES)
             flow.end(p, run.id, "write", "ok")
@@ -244,7 +244,7 @@ class Inputs(unittest.TestCase):
         folder = flow.inputs_folder(run.id, "write", 1)
         self.assertIn(f"The task this run works on: {folder / 'task.md'}", flow.context(
             sdlc.load(config.load(self.repo)), entry, run, 1))
-        with flow.at_ref(self.repo, "origin/main") as p:
+        with flow.at_ref(self.repo, config.Revision("origin/main", "")) as p:
             began = flow.begin(p, run.id, "write")
         self.assertIn(f"The task this run works on: {folder / 'task.md'}", began["context"])
         self.assertIn("Excel opens it too.", (folder / "task.md").read_text())  # written by code before the agent starts
@@ -255,7 +255,7 @@ class Inputs(unittest.TestCase):
 
     def test_a_missing_kept_file_or_source_stops_the_step_with_the_reason(self):
         run = runlog.start("shop", str(self.repo), "notes")
-        with flow.at_ref(self.repo, "origin/main") as p:
+        with flow.at_ref(self.repo, config.Revision("origin/main", "")) as p:
             began = flow.begin(p, run.id, "write")
             (Path(began["out"]) / "notes.md").write_text(NOTES)
             flow.end(p, run.id, "write", "ok")

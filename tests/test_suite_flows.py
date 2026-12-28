@@ -272,7 +272,7 @@ class Condition(Suite):
     def test_the_pinned_flow_is_read_not_the_one_merged_since(self):
         self.make({"proved": PROVED})
         self.start("proved")
-        flow.pin_run(self.repo, self.run_id, "origin/main")
+        flow.pin_run(self.repo, self.run_id, config.Revision("origin/main", ""))
         self.to_the_docs(**{"b.txt": "a fix\n"})
         gone = json.loads(json.dumps(PROVED))
         gone["steps"] = [x for x in gone["steps"] if x["id"] not in ("docs", "docs-changed", "tests-after-docs")]

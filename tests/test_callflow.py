@@ -272,7 +272,7 @@ class RunThroughACallTests(Base):
 
     def test_the_run_walks_the_called_steps_and_a_called_decision_goes_back_inside_it(self):
         run = runlog.start(SHOP, str(self.repo), "outer")
-        with flow.at_ref(self.repo, "origin/main") as p:
+        with flow.at_ref(self.repo, config.Revision("origin/main", "")) as p:
             self.assertTrue(flow.has_agents(p, "outer"))
             self.assertTrue(flow.needs_checkout(p, "outer"))
             self.assertEqual(flow.advance(p, run)["step"]["id"], "review.write")
@@ -292,7 +292,7 @@ class RunThroughACallTests(Base):
             self.assertEqual(entry["name"], "Approve")
         runlog.finish(run.id, "stopped")
         second = runlog.start(SHOP, str(self.repo), "outer")
-        with flow.at_ref(self.repo, "origin/main") as p:
+        with flow.at_ref(self.repo, config.Revision("origin/main", "")) as p:
             flow.begin(p, second.id, "review.write")
             flow.end(p, second.id, "review.write", "ok")
             flow.answer(p, second.id, "review.approve", "rejected")

@@ -39,6 +39,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from . import config as config_mod
+from . import configbranch, confighome
 from . import gh as gh_mod
 from . import engine as engine_mod
 from . import lenses
@@ -2754,15 +2755,24 @@ def flow_figures(project: sdlc.Project, read: Usage) -> dict[str, Figures]:
 
 def settings_changes(project: sdlc.Project, repo: Path, since: dt.datetime | None,
                      until: dt.datetime) -> list[dict[str, str]]:
-    """The settings changes that landed on the default branch in the window, oldest first: each commit of
-    `origin/<default>`'s own line (a merge is one) that changed the project's config or its SDLC folder (its flows,
-    tasks and actions), with when it landed and its title. Every way a setting changes ends there: a face's
-    `settings.change` run, a flow edited on the Flows page, a change by hand. Read from `repo`'s git, so it works
-    with the engine down; [] when the branch can't be read. `since` None: from the first commit."""
-    branch = f"origin/{project.cfg.default_branch}"
+    """The settings changes that landed in the window, oldest first: each commit of `origin/<default>`'s own line (a
+    merge is one) that changed the project's config or its SDLC folder (its flows, tasks and actions), and once the
+    project has moved each commit of its config branch, with when it landed and its title. Every way a setting changes
+    ends there: a face's `settings.change` or flow change run, a change by hand. Read from `repo`'s git, so it works
+    with the engine down; [] when the branches can't be read. `since` None: from the first commit."""
+    rev = config_mod.revision(repo, project.cfg.default_branch)
+    lines = [(rev.code, [config_mod.CONFIG_NAME, project.cfg.sdlc.dir]), *([(rev.config, [])] if rev.config else [])]
+    out: list[dict[str, str]] = []
+    for branch, paths in lines:
+        out += _changes_on(repo, branch, paths, since, until)
+    return sorted(out, key=lambda c: c["landed"])
+
+
+def _changes_on(repo: Path, branch: str, paths: list[str], since: dt.datetime | None,
+                until: dt.datetime) -> list[dict[str, str]]:
     found = subprocess.run(["git", "log", "--first-parent", "--format=%H%x1f%cI%x1f%P%x1f%s%x1f%b%x1e",
-                            *([f"--since={since.isoformat()}"] if since else []), f"--until={until.isoformat()}", branch, "--",
-                            config_mod.CONFIG_NAME, project.cfg.sdlc.dir], cwd=repo, capture_output=True, text=True)
+                            *([f"--since={since.isoformat()}"] if since else []), f"--until={until.isoformat()}", branch,
+                            *(["--", *paths] if paths else [])], cwd=repo, capture_output=True, text=True)
     if found.returncode:
         return []
     out = []
@@ -3275,7 +3285,7 @@ def _open_pr(cfg: Config, branch: str, change: Any, gh: str, force: bool = False
     it may touch, a title and a body), committed, pushed and opened as a PR. The checkout itself is never touched.
     `force`: the branch is one run's own, so a push left by an earlier try is replaced."""
     root = cfg.root
-    _git(["fetch", "--quiet", "origin", cfg.default_branch], root)
+    config_mod.fetch(root, cfg.default_branch)
     tree = Path(tempfile.mkdtemp(prefix="factory-sdlc-")).resolve() / "tree"
     _git(["worktree", "add", "--quiet", "-b", branch, str(tree), f"origin/{cfg.default_branch}"], root)
     try:
@@ -3349,24 +3359,66 @@ def change_words(done: Done) -> str:
     return f"{done.what}: {done.before} → {done.after}" if done.before != "—" else f"{done.what}: {done.after}"
 
 
-def publish(cfg: Config, pid: str, changes: list[Op], *, gh: str = "gh") -> dict[str, str]:
-    """The changes as one PR: a branch off origin's default branch with only the process file changed, validated by
-    the same writer. Runs read the default branch (D-14), so the next run uses them once it merges."""
+def ops_change(pid: str, changes: list[Op], live: bool = True) -> Callable[[Path], tuple[list[str], str, str]]:
+    """The changes to flow `pid` as a repo change: only its process file changes, validated by sdlc's one writer.
+    `live`: a commit on the config branch (its title is the history's line); else a PR's."""
     def change(tree: Path) -> tuple[list[str], str, str]:
         project = sdlc.load(config_mod.load(tree))
         path, done = apply(project, pid, changes)
         rel = str(path.relative_to(tree))
         lines = "\n".join(f"- {change_words(d)}" for d in done)
-        body = (f"Changes the `{pid}` flow:\n\n{lines}\n\nOnly `{rel}` changes. Runs read the default branch, so the "
-                "next run uses it once this merges.")
-        title = (f"sdlc({pid}): {change_words(done[0])}" if len(done) == 1
-                 else f"sdlc({pid}): {len(done)} changes to the flow")
+        body = f"Changes the `{pid}` flow:\n\n{lines}\n\nOnly `{rel}` changes." + (
+            "" if live else " Runs read the default branch, so the next run uses it once this merges.")
+        head = f"{pid} · " if live else f"sdlc({pid}): "
+        title = f"{head}{change_words(done[0])}" if len(done) == 1 else f"{head}{len(done)} changes to the flow"
         return [rel], title, body
+    return change
 
+
+def moved(cfg: Config) -> bool:
+    """Whether the project has a config branch (as last fetched): its flows and the factory's settings change there,
+    live, and no longer by a PR."""
+    return bool(config_mod.revision(cfg.root).config)
+
+
+def commit_change(cfg: Config, change: Any, key: str, *, kind: str, who: str, why: str, executor: str,
+                  settings: tuple[str, ...] = ()) -> dict[str, str]:
+    """`change(tree) -> (paths it may touch, title, body)` as one checked commit on the config branch, under `key`
+    (the run's id, its `Factory-Run` too: a retried step commits once). The check is `sdlc.live_problems` on the folder the change wrote into,
+    which holds the code's files beside the branch's (`config.load` reads its `<dir>/settings.toml`), and, when the
+    run's executor is not the engine, the engine's own answer to `config-check` (none when no engine serves the
+    project). {sha, branch, title}. Transient passes up (the remote, or an engine that gives no answer): the step
+    exits 75."""
+    code = _commit(cfg.root, config_mod.revision(cfg.root).code)  # a commit: the engine checks against the same code
+
+    def check(tree: Path) -> list[str]:
+        problems = [p.replace(f"{tree}/", "") for p in sdlc.live_problems(sdlc.load(config_mod.load(tree, cfg.project)))]
+        if not problems and executor != "engine":
+            said = engine_mod.reads_change(cfg.project, code, configbranch.files(tree, cfg.sdlc.dir))
+            if said:  # None: no engine serves the project; []: its build reads the change
+                problems += [f"{p}: deploy the engine first" for p in said]
+        return problems
+
+    try:
+        return configbranch.commit(cfg.root, cfg.sdlc.dir, code, change, check,
+                                   key=key, run=key, kind=kind, who=who, why=why, settings=settings)
+    except configbranch.ConfigBranchError as e:
+        raise FlowError(str(e)) from None
+
+
+LIVE_BY_ACTION = ("once the project has moved its flows change live, by a run of the `{action}` action (the Desk, the "
+                  "API or `factory engine do act`), never from here")
+
+
+def publish(cfg: Config, pid: str, changes: list[Op], *, gh: str = "gh") -> dict[str, str]:
+    """The changes as one change of the flow before the project has moved: a PR whose merge the next run reads. Once it
+    has, a flow changes only by a run of the `flow.change` action (its script step is the branch's one writer)."""
+    if moved(cfg):
+        raise FlowError(LIVE_BY_ACTION.format(action="flow.change"))
     first = changes[0] if changes else Change("", "flow", None)
     slug = (f"{first.step or 'flow'}-{first.key}" if isinstance(first, Change) else op_to_dict(first)["op"])
     slug = slug.replace("_", "-").replace(".", "-")
-    return _open_pr(cfg, f"factory/sdlc-{pid}-{slug}-{_stamp()}", change, gh)
+    return _open_pr(cfg, f"factory/sdlc-{pid}-{slug}-{_stamp()}", ops_change(pid, changes, live=False), gh)
 
 
 # ---- setting a flow up: `factory sdlc init` -----------------------------------------------------------------------
@@ -3506,18 +3558,26 @@ def init_flow(root: Path, pid: str, name: str, steps: list[tuple[str, str]]) -> 
     return written
 
 
-def publish_init(cfg: Config, pid: str, name: str, steps: list[tuple[str, str]], *, gh: str = "gh") -> dict[str, str]:
-    """`init_flow` as a PR off origin's default branch: only .factory.toml (when missing) and the SDLC folder."""
+def init_change(pid: str, name: str, steps: list[tuple[str, str]],
+                live: bool = True) -> Callable[[Path], tuple[list[str], str, str]]:
+    """`init_flow` as a repo change: only .factory.toml (when missing) and the SDLC folder."""
     def change(tree: Path) -> tuple[list[str], str, str]:
         written = init_flow(tree, pid, name, steps)
         rels = [str(p.relative_to(tree)) for p in written]
         order = " → ".join(f"{i}{':' + m if m else ''}" for i, m in steps)
         body = (f"Sets up the `{pid}` flow ({name}): {order}.\n\nFiles: " + ", ".join(f"`{r}`" for r in rels) +
-                ".\n\nA step with a model runs on its own context; the others run in the conversation. Once this "
-                "merges, the Desk shows the flow with its spend per step, and `/factory:run " + pid + " --task ID` runs it.")
-        return rels, f"sdlc: set up the {pid} flow", body
+                ".\n\nA step with a model runs on its own context; the others run in the conversation. The Desk shows "
+                "the flow with its spend per step, and `/factory:run " + pid + " --task ID` runs it.")
+        return rels, f"add the {pid} flow" if live else f"sdlc: set up the {pid} flow", body
+    return change
 
-    return _open_pr(cfg, f"factory/sdlc-init-{pid}-{_stamp()}", change, gh)
+
+def publish_init(cfg: Config, pid: str, name: str, steps: list[tuple[str, str]], *, gh: str = "gh") -> dict[str, str]:
+    """`init_flow` as one PR off origin's default branch, before the project has moved; once it has, a flow is added
+    only by a run of the `flow.add` action."""
+    if moved(cfg):
+        raise FlowError(LIVE_BY_ACTION.format(action="flow.add"))
+    return _open_pr(cfg, f"factory/sdlc-init-{pid}-{_stamp()}", init_change(pid, name, steps, live=False), gh)
 
 
 def _words(value: Any) -> str:
@@ -3534,86 +3594,114 @@ class _Tree:
     users: int = 0
 
 
-_TREES: dict[tuple[str, str], _Tree] = {}  # (repo, commit) -> its tree, the most recent last
+_TREES: dict[tuple[str, tuple[str, str]], _Tree] = {}  # (repo, (code, config)) -> its tree, the most recent last
 _TREES_LOCK = threading.Lock()
 
+def _pinned(root: Path) -> set[tuple[str, str]]:
+    """The (code, config) pairs the repo's open flow runs are pinned to: the trees still wanted besides the newest."""
+    def refs(namespace: str) -> dict[str, str]:
+        try:
+            out = subprocess.run(["git", "for-each-ref", "--format=%(refname) %(objectname)", namespace], cwd=root,
+                                 capture_output=True, text=True)
+        except OSError:  # the repo is gone: none of its runs is open
+            return {}
+        rows = (line.split() for line in out.stdout.splitlines()) if out.returncode == 0 else iter(())
+        return {r[0].removeprefix(f"{namespace}/"): r[1] for r in rows if len(r) == 2}
 
-def _pinned(root: Path) -> set[str]:
-    """The commits the repo's open flow runs are pinned to (config.PIN): the trees still wanted besides the newest."""
-    try:
-        out = subprocess.run(["git", "for-each-ref", "--format=%(objectname)", config_mod.PIN], cwd=root,
-                             capture_output=True, text=True)
-    except OSError:  # the repo is gone: none of its runs is open
-        return set()
-    return set(out.stdout.split()) if out.returncode == 0 else set()
+    code, config = refs(config_mod.PIN), refs(config_mod.PIN_CONFIG)
+    return {(sha, config.get(run, "")) for run, sha in code.items()}
 
 
-def _unwanted(trees: Mapping[tuple[str, str], _Tree], pinned: Mapping[str, set[str]]) -> list[tuple[str, str]]:
+def _unwanted(trees: Mapping[tuple[str, Any], _Tree], pinned: Mapping[str, set[Any]]) -> list[tuple[str, Any]]:
     """The trees to let go, by state: none a reader holds, the newest of each repo, nor one an open run is pinned to
     (`pinned`: each repo's pins). No count of trees."""
     newest = {repo: (repo, commit) for repo, commit in trees}  # the most recent last
     return [k for k, t in trees.items() if t.users == 0 and newest[k[0]] != k and k[1] not in pinned.get(k[0], set())]
 
 
-def _extract(root: Path, commit: str) -> _Tree:
-    cfg0 = config_mod.load_ref(root, commit)
-    wanted = [config_mod.CONFIG_NAME, cfg0.sdlc.dir, *cfg0.sdlc.skills_dirs]  # skills: a step may name one
-    listed = subprocess.run(["git", "ls-tree", "--name-only", commit, "--", *wanted], cwd=root, capture_output=True,
-                            text=True)
-    present = [p for p in listed.stdout.split() if p] if listed.returncode == 0 else []
+def _archive(root: Path, commit: str, paths: list[str], into: str) -> None:
+    """`paths` of `commit` (those it has) laid into the folder `into`."""
+    try:
+        configbranch.lay(root, commit, paths, Path(into))
+    except configbranch.ConfigBranchError as e:
+        raise FlowError(str(e)) from None
+
+
+def _extract(root: Path, code: str, config: str) -> _Tree:
+    """The code commit's config, flows and skills; when the project has a config branch, every path the branch holds
+    (confighome.FACTORY_PATHS) taken from the config commit alone, so a flow left on (or added to) the default branch
+    after the move is never read, and the branch's `settings.toml` beside them (an empty one when it has none yet)."""
+    cfg0 = config_mod.load_at(root, config_mod.Revision(code, config))
     folder = tempfile.TemporaryDirectory(prefix="factory-sdlc-ref-")
-    if present:
-        archive = subprocess.run(["git", "archive", "--format=tar", commit, "--", *present], cwd=root,
-                                 capture_output=True)
-        if archive.returncode:
-            folder.cleanup()
-            raise FlowError(f"git archive {commit} failed")
-        with tarfile.open(fileobj=io.BytesIO(archive.stdout)) as tar:
-            tar.extractall(folder.name, filter="data")
+    try:
+        if config:  # the pair, laid the one way (configbranch.lay_pair)
+            try:
+                configbranch.lay_pair(root, cfg0.sdlc.dir, code, Path(folder.name), config=config)
+            except configbranch.ConfigBranchError as e:
+                raise FlowError(str(e)) from None
+        else:  # not moved: the code commit alone, skills too (a step may name one)
+            _archive(root, code, [config_mod.CONFIG_NAME, cfg0.sdlc.dir, *cfg0.sdlc.skills_dirs], folder.name)
+    except BaseException:
+        folder.cleanup()
+        raise
     return _Tree(folder, cfg0.project)
 
 
 pinned = config_mod.pinned  # the one reader of a run's pin
 
 
-def pin_run(root: Path, run_id: str, ref: str) -> str:
-    """Pin a run to the commit `ref` is now (git is the store: no schema), so every step of it reads the flow, the config and
-    the skills as they were when it started, however the branch moves and whatever build runs the step. Returns the commit."""
-    found = subprocess.run(["git", "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"], cwd=root, capture_output=True, text=True)
-    if found.returncode:
-        raise FlowError(f"{ref} is not a commit in {root}")
-    sha = found.stdout.strip()
-    done = subprocess.run(["git", "update-ref", f"{config_mod.PIN}/{run_id}", sha], cwd=root, capture_output=True, text=True)
-    if done.returncode:
-        raise FlowError(f"could not pin run {run_id}: {done.stderr.strip()}")
-    return sha
-
-
-def unpin_run(root: Path, run_id: str) -> None:
-    """The run has ended: its pin goes (never an error: a pin already gone is the same end)."""
-    if run_id:
-        subprocess.run(["git", "update-ref", "-d", f"{config_mod.PIN}/{run_id}"], cwd=root, capture_output=True, text=True)
-
-
-@contextlib.contextmanager
-def at_ref(root: Path, ref: str) -> Iterator[sdlc.Project]:
-    """The project as committed at `ref` (e.g. origin/main): what its runs use, whatever the checkout holds. Each
-    commit is extracted once and kept while it is read, newest of its repo, or pinned by an open run (`_unwanted`), so
-    reading it again is quick until `ref` moves; every call
-    gets its own Project, so a change made to one in memory is never seen by another."""
+def _commit(root: Path, ref: str) -> str:
     found = subprocess.run(["git", "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"], cwd=root,
                            capture_output=True, text=True)
     if found.returncode:
-        config_mod.load_ref(root, ref)  # its own words for a ref that isn't there
         raise FlowError(f"{ref} is not a commit in {root}")
-    key = (str(root), found.stdout.strip())
+    return found.stdout.strip()
+
+
+def pin_run(root: Path, run_id: str, rev: config_mod.Revision) -> config_mod.Revision:
+    """Pin a run to the pair `rev` is now (git is the store: no schema), so every step of it reads the flow, the config
+    and the skills as they were when it started, however the branches move and whatever build runs the step. Returns
+    the commits pinned. Always a pair: a commit read before the move is `Revision(ref, "")`, said by its caller."""
+    code = _commit(root, rev.code)
+    config = _commit(root, rev.config) if rev.config else ""
+    for namespace, sha in ((config_mod.PIN, code), (config_mod.PIN_CONFIG, config)):
+        if not sha:
+            continue
+        done = subprocess.run(["git", "update-ref", f"{namespace}/{run_id}", sha], cwd=root, capture_output=True,
+                              text=True)
+        if done.returncode:
+            raise FlowError(f"could not pin run {run_id}: {done.stderr.strip()}")
+    return config_mod.Revision(code, config)
+
+
+def unpin_run(root: Path, run_id: str) -> None:
+    """The run has ended: its pins go (never an error: a pin already gone is the same end)."""
+    if run_id:
+        for namespace in (config_mod.PIN, config_mod.PIN_CONFIG):
+            subprocess.run(["git", "update-ref", "-d", f"{namespace}/{run_id}"], cwd=root, capture_output=True,
+                           text=True)
+
+
+@contextlib.contextmanager
+def at_ref(root: Path, rev: config_mod.Revision) -> Iterator[sdlc.Project]:
+    """The project as committed at `rev` (config.revision: the code commit, and the config commit once the project has
+    moved): what its runs use, whatever the checkout holds. Each pair is extracted once and kept while it is read,
+    newest of its repo, or pinned by an open run (`_unwanted`), so reading it again is quick until a branch moves;
+    every call gets its own Project, so a change made to one in memory is never seen by another. Always a pair: a
+    commit read before the move is `Revision(ref, "")`, said by its caller, never guessed from a ref alone."""
+    try:
+        commits = (_commit(root, rev.code), _commit(root, rev.config) if rev.config else "")
+    except FlowError:
+        config_mod.load_at(root, rev)  # its own words for a ref that isn't there
+        raise
+    key = (str(root), commits)
     with _TREES_LOCK:
         tree = _TREES.pop(key, None)
         if tree is not None:
             _TREES[key] = tree  # the most recent last
             tree.users += 1
     if tree is None:
-        made = _extract(root, key[1])
+        made = _extract(root, *commits)
         with _TREES_LOCK:
             repos = {repo for repo, _ in _TREES}
         pinned = {repo: _pinned(Path(repo)) for repo in repos | {key[0]}}  # read off the lock: git may be slow

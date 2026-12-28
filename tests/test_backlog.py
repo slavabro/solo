@@ -835,7 +835,7 @@ class Steps(unittest.TestCase):
         # the one end path (flow.close): a person's stop, a failure, any end files what the run kept and did not file
         run = runlog.start(self.project, str(self.repo), "upgrade")
         self.kept(run, "upgrade", [{"title": "Upgrade db 15 → 17", "body": "Needs a migration."}])
-        with flow.at_ref(self.repo, "origin/main") as project:
+        with flow.at_ref(self.repo, config.Revision("origin/main", "")) as project:
             ended = flow.close(project, run.id, "stopped")
             self.assertTrue(flow.close(project, run.id, "failed", cause=runlog.ENGINE)["already"])  # ends once
         self.assertEqual([t.title for t in self.tracker.tasks()], ["Upgrade db 15 → 17"])
@@ -846,7 +846,7 @@ class Steps(unittest.TestCase):
         run = runlog.start(self.project, str(self.repo), "upgrade")
         self.kept(run, "upgrade", [{"title": "Upgrade db", "body": "x"}])
         with mock.patch.object(memory.MemoryTracker, "create", side_effect=steps.TrackerError("the tracker is down")), \
-                flow.at_ref(self.repo, "origin/main") as project:
+                flow.at_ref(self.repo, config.Revision("origin/main", "")) as project:
             flow.close(project, run.id, "stopped")
         ended = runlog.get(run.id)
         self.assertEqual(ended.result, "stopped")

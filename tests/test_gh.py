@@ -103,6 +103,45 @@ class ApiAllTest(unittest.TestCase):
         self.assertEqual((len(got), len(asked)), (200, 2))
 
 
+class RulesetTest(unittest.TestCase):
+    """A branch's ruleset is asked for, check then act: one found by its name makes none; a missing one is made once."""
+
+    def forge(self, held: list[dict]):
+        asked: list[tuple[str, str]] = []
+
+        def runner(argv, **kw):
+            method, path = argv[argv.index("-X") + 1], argv[argv.index("-X") + 2]
+            asked.append((method, path))
+            if method == "POST":
+                made = json.loads(kw["input"])
+                held.append({**made, "id": len(held) + 1})
+                return subprocess.CompletedProcess(argv, 0, json.dumps(held[-1]), "")
+            return subprocess.CompletedProcess(argv, 0, json.dumps(held), "")
+        return runner, asked
+
+    def test_a_ruleset_found_by_name_makes_none(self):
+        runner, asked = self.forge([{"id": 9, "name": "factory/config"}])
+        self.assertEqual(gh.ensure_ruleset(Path("."), "factory/config", run_=runner)["id"], 9)
+        self.assertEqual([m for m, _ in asked], ["GET"])
+
+    def test_a_missing_ruleset_is_made_once_guarding_deletion_and_non_fast_forward(self):
+        held: list[dict] = []
+        runner, asked = self.forge(held)
+        made = gh.ensure_ruleset(Path("."), "factory/config", run_=runner)
+        self.assertEqual([r["type"] for r in made["rules"]], ["deletion", "non_fast_forward"])
+        self.assertEqual(made["conditions"]["ref_name"]["include"], ["refs/heads/factory/config"])
+        gh.ensure_ruleset(Path("."), "factory/config", run_=runner)
+        self.assertEqual([m for m, _ in asked], ["GET", "POST", "GET"])
+        self.assertEqual(len(held), 1)
+
+    def test_a_forge_without_rulesets_says_so(self):
+        def runner(argv, **kw):
+            return subprocess.CompletedProcess(argv, 1, "", "gh: Upgrade to GitHub Pro or make this repository public "
+                                                            "to enable this feature. (HTTP 403)\n")
+        with self.assertRaises(gh.NoRulesets):
+            gh.ensure_ruleset(Path("."), "factory/config", run_=runner)
+
+
 class MergedPullRequestsTest(unittest.TestCase):
     def test_merged_ones_are_read_past_any_search_cap_and_only_back_to_the_cursor(self):
         from sfactory import cost

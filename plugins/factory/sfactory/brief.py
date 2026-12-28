@@ -709,7 +709,7 @@ def _wait_of(run: runlog.Run, resolve: Callable[[runlog.Run], Any] | None = None
         root = Path(run.root)
         if not root.is_dir():
             raise FileNotFoundError(f"its checkout {root} is removed")
-        return flow.at_ref(root, f"origin/{config.load(root).default_branch}")
+        return flow.at_ref(root, config.revision(root, config.load(root).default_branch))
 
     open_step = run.open_step
     if run.ended or open_step is None:

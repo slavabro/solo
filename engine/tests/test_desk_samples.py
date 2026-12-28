@@ -16,7 +16,8 @@ from engine.factory import report_page
 
 KEYS = ("run", "run-going", "flow", "add-step", "skill", "setup", "templates", "overview", "flows", "ci", "ci-pipeline",
         "engine", "deploy", "production", "fleet", "costs", "confirm", "confirm-settings", "message", "error", "act",
-        "new-task", "settings", "decide", "report")  # the design's sample keys; each has a look
+        "new-task", "settings", "decide", "report", "project-settings", "confirm-revert", "confirm-flow-live",
+        "project-settings-unmoved")  # the designs' sample keys; each has a look, or will once served (#690)
 HEX = re.compile(r"(?<![&\w])#(?:(?=[0-9]*[a-fA-F])[0-9a-fA-F]{3,8}|[0-9]{6}|[0-9]{8})\b")  # not "#209", a task
 
 
@@ -108,6 +109,53 @@ class EverySamplePageTest(unittest.TestCase):
         page = samples.PAGES["flow"]()
         self.assertRegex(page, r'data-state="draft"><svg[^>]*>.*?</svg><span>(?:new|changed|moved)</span>')
         self.assertNotIn("Unknown", page.split('data-state="draft"', 1)[1][:400])
+
+
+class LiveSamplesTest(unittest.TestCase):
+    """Test 28 (#690): the samples hold what the looks of the config branch show."""
+
+    def test_a_moved_projects_settings_show_both_homes_split_forms_and_the_history_with_its_undo_states(self):
+        from engine.factory import confighome
+        page = samples.PAGES["project-settings"]()
+        for label in confighome.LABELS.values():
+            self.assertIn(f"[sdlc] · {label}", page)  # one form per home
+        self.assertIn("Undo limits: window 25 → 20…", page)
+        self.assertIn("undo that change first", page)
+        self.assertIn("the move is not undone here", page)
+        self.assertIn("pat, 20 Dec: fewer tasks at once", page)
+        self.assertNotIn("Open the PR", page)
+        unmoved = samples.PAGES["project-settings-unmoved"]()
+        self.assertIn("moving them makes changes live", unmoved)
+        self.assertIn("applies once you merge it", unmoved)
+
+    def test_the_flow_draft_and_the_confirms_of_a_moved_project_say_the_change_is_live(self):
+        bar = samples.PAGES["flow"]().split('<section class="pending"', 1)[1].split("</section>", 1)[0]
+        self.assertIn("live for every run that starts after it", bar)
+        for words in ("Open the PR", "reviewed as code"):
+            self.assertNotIn(words, bar)
+        tasks = samples.PAGES["confirm-settings"]()
+        self.assertIn("Change these 2 live?", tasks)  # two changes; the button: "Change it live"
+        self.assertIn(">Change it live</button>", tasks)
+        self.assertIn("Change it live?", samples.PAGES["confirm-flow-live"]())
+        revert = samples.PAGES["confirm-revert"]()
+        self.assertIn("Undo pat&#x27;s change of 20 Dec?", revert)
+        self.assertIn('<td data-label="Now">20</td><td data-label="After"><strong>25</strong>', revert)
+        self.assertIn('<td data-label="Where">.factory/settings.toml</td>', revert)
+        self.assertNotIn("c3d4e5f6" * 5, revert)  # the commit is what the action is given, never a row
+
+    def test_a_moved_flow_page_promises_no_pr_and_its_settings_anchors_are_ids(self):
+        page = samples.PAGES["flow"]()
+        self.assertNotIn("one PR opens", page)
+        self.assertIn("then one change goes live", page)
+        self.assertNotIn("A change opens a PR", page)
+        self.assertIn("read by every run that starts after it", page)
+        settings = samples.PAGES["project-settings"]()
+        ids = re.findall(r'id="(s-[^"]*)"', settings)
+        self.assertTrue(ids)
+        self.assertEqual([i for i in ids if " " in i], [])  # an id with a space is no anchor
+        self.assertIn("s-limits", ids)  # what the Line page's "Change the limits" links to
+        self.assertIn("s-sdlc-factory", ids)
+        self.assertIn("s-sdlc-code", ids)
 
 
 class NoticesStayAnnouncedTest(unittest.TestCase):

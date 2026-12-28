@@ -510,7 +510,11 @@ def prepare_worktree(
             shutil.rmtree(worktree, ignore_errors=True)
             _sh(["git", "worktree", "prune"], cfg.root, env, log)
             _sh(["git", "branch", "-D", branch], cfg.root, env, log)
-        wanted = [cfg.default_branch]
+        try:
+            config_mod.fetch(cfg.root, cfg.default_branch)  # the pair, by its one fetcher (it asks for the config branch)
+        except subprocess.TimeoutExpired:
+            log.write("the fetch of the default branch and the config branch was not heard from; reading the last one\n")
+        wanted = [cfg.default_branch]  # the run's own start: a fetch it cannot make leaves no worktree
         if ref.startswith("origin/"):
             named = ref.removeprefix("origin/")
             wanted.append(f"+refs/heads/{named}:refs/remotes/origin/{named}")

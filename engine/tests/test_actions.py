@@ -681,7 +681,7 @@ class TheFacesOwnSavesOpenTheKindsPR(Base):
                               parallel=True)
         runlog.finish(failed.id, "failed", says=factory_flow.not_ready("The run", runlog.CHANGE,
                                                                          "the form no longer matches", 20))
-        self.assertIn("opened no PR", pages.change_started(workflow="flow/w 2"))
+        self.assertIn("the change was not made", pages.change_started(workflow="flow/w 2"))
 
     def test_a_project_settings_save_opens_its_pr_reads_back_and_its_desk_form_shows_every_setting(self):
         from engine.desk import settings_pages

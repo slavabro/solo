@@ -110,7 +110,7 @@ class Session(Base):
     def setUp(self):
         super().setUp()
         self.repo = make_project(self.base, FLOWS)
-        at = flow.at_ref(self.repo, "origin/main")
+        at = flow.at_ref(self.repo, config.Revision("origin/main", ""))
         self.p = at.__enter__()
         self.addCleanup(at.__exit__, None, None, None)
 
@@ -515,7 +515,7 @@ class TheGateIsForCode(Session):
         base.mkdir()
         repo = make_project(base, flows, toml)
         (repo / "design.md").write_text("the design\n")  # what the design review's plan reads
-        with flow.at_ref(repo, "origin/main") as p:
+        with flow.at_ref(repo, config.Revision("origin/main", "")) as p:
             entry = flow.plan(p, "one")[0]
             run_id = runlog.start(SHOP, str(repo), "one", target="task", subject=base.name).id
             flow.begin(p, run_id, "design")
@@ -584,7 +584,7 @@ class Engine(Base):
         self.seed = self.base / "seed"
         self.tree = self.base / "worktree"
         git("worktree", "add", "-q", "-b", "work", str(self.tree), "origin/main", cwd=self.repo)
-        at = flow.at_ref(self.repo, "origin/main")
+        at = flow.at_ref(self.repo, config.Revision("origin/main", ""))
         self.p = at.__enter__()
         self.addCleanup(at.__exit__, None, None, None)
 

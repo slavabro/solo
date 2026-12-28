@@ -50,9 +50,12 @@ from collections.abc import Callable, Iterator
 from contextlib import ExitStack, closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from . import enginesource, hostos, locks, pin, stores
+
+if TYPE_CHECKING:  # a reader's pair; config is imported where it is read
+    from . import config as config_mod
 
 FACTORY = Path(__file__).resolve().parents[3]  # the checkout this command runs from
 CONFIG_DIR = Path(os.environ.get("FACTORY_ENGINE_CONFIG_DIR", "~/.config/solo")).expanduser()
@@ -523,9 +526,10 @@ import json, sys
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
 from sfactory import config, flow
-root, ref = Path(sys.argv[2]), sys.argv[3]  # a folder, as the readers take it
-cfg = config.load_ref(root, ref)
-with flow.at_ref(root, ref):
+root = Path(sys.argv[2])  # a folder, as the readers take it
+rev = config.Revision(sys.argv[3], sys.argv[4])  # the code commit and the config commit ("": not moved)
+cfg = config.load_at(root, rev)
+with flow.at_ref(root, rev):
     pass
 try:  # the exit code alone says whether the code reads the repo; what CI's verdict depends on is said after, or why not
     from sfactory.merge import settings
@@ -566,11 +570,12 @@ def _said_ci(stdout: str) -> SourceRead:
     return SourceRead(None, str(problem or "the deploy source's code printed no CI settings"))
 
 
-def source_reads(root: Path, ref: str) -> SourceRead | None:
-    """What the deploy source's code (what a deploy would build) reads of `ref` of the repo at `root`, when it reads it
+def source_reads(root: Path, rev: config_mod.Revision) -> SourceRead | None:
+    """What the deploy source's code (what a deploy would build) reads of `rev` (config.Revision: the code commit and
+    the config commit) of the repo at `root`, when it reads it
     without a refusal while the running build does not: the repo moved ahead of the engine (a key, a section, a flow
     field this build predates), which is not the repo's mistake and is put right by a deploy. The one runner of the
-    source's code. Whether it reads is its exit code alone (`load_ref` and `at_ref`): it asks the code, never reads the
+    source's code. Whether it reads is its exit code alone (`load_at` and `at_ref`): it asks the code, never reads the
     error's words, so it holds for any change the factory makes to what it reads; the CI fields it says after are
     optional (`SourceRead.ci`). None when nothing can be said (no deploy source, none on disk, a source already at this
     build's commit, the check failing). A read of our own code: the activity that asks it bounds how long."""
@@ -588,7 +593,7 @@ def source_reads(root: Path, ref: str) -> SourceRead | None:
     except OSError:
         pass
     try:
-        done = subprocess.run([sys.executable, "-c", READS_CODE, str(plugin), str(root), ref],
+        done = subprocess.run([sys.executable, "-c", READS_CODE, str(plugin), str(root), rev.code, rev.config],
                               capture_output=True, text=True)
     except OSError:
         return None
@@ -597,10 +602,31 @@ def source_reads(root: Path, ref: str) -> SourceRead | None:
     return _said_ci(done.stdout)
 
 
-def newer_reads(root: Path, ref: str) -> bool:
-    """True when the deploy source's code reads `ref` of the repo at `root` and the running build does not: the repo
-    moved ahead of the engine (`source_reads`)."""
-    return source_reads(root, ref) is not None
+def newer_reads(root: Path, rev: config_mod.Revision) -> bool:
+    """True when the deploy source's code reads `rev` (the pair, config.revision) of the repo at `root` and the running
+    build does not: the repo moved ahead of the engine (`source_reads`)."""
+    return source_reads(root, rev) is not None
+
+
+def reads_change(project: str, code: str, files: dict[str, str]) -> list[str] | None:
+    """Whether the engine that serves `project` reads a config change with its running build: the table's
+    `config-check` read (the code commit `code`, the changed branch's files as text), which the engine answers by
+    laying them over its checkout of that commit. [] when it reads them, its problems when it does not; None when no
+    engine here serves the project (none installed, or the project is not one of its). An engine that gives no answer
+    (restarting, busy) is the world's, not the change's: configbranch.Transient, so the step's one rerun asks again."""
+    from . import configbranch
+
+    if current_build() is None:
+        return None
+    answer, said = _table("get", f"/projects/{project}/config-check", {"code": code, "files": json.dumps(files)})
+    if answer is None:
+        raise configbranch.Transient(f"the engine could not be asked whether its build reads the change: {said}")
+    if isinstance(error := answer.get("error"), dict):
+        if error.get("code") == "not-found":
+            return None
+        return [str(error.get("message") or error)]
+    data = answer.get("data")
+    return [str(p) for p in data.get("problems", [])] if isinstance(data, dict) else []
 
 
 def deploy_source_config() -> enginesource.Config:
@@ -656,21 +682,39 @@ def engine_cli(python: Path, *args: str, capture: bool = False) -> subprocess.Co
     return _run([str(python), "-m", "engine.cli", *args], env=env, capture_output=capture)
 
 
-def do(action: str, values: dict[str, str]) -> dict:
-    """One action of the engine's one table (engine/api.py) on the current build, as the API answers it: {"data": …}
-    or, when refused, {"error": {"code", "message"}}. A face's CLI reads what the action did from it."""
+def _table(verb: str, target: str, values: dict[str, str]) -> tuple[dict | None, str]:
+    """One read (`get`, a path) or action (`do`, its name) of the engine's one table (engine/api.py) on the current
+    build, as the API answers it: ({"data": …} or {"error": {"code", "message"}}, ""), or (None, the last line it said)
+    when it gave no answer."""
     build = current_build()
     if build is None:
         raise SystemExit("factory engine: not installed; run `factory engine install --repo PATH`")
-    proc = engine_cli(BUILDS / build / ".venv" / "bin" / "python", "do", action,
+    proc = engine_cli(BUILDS / build / ".venv" / "bin" / "python", verb, target,
                       *(f"{k}={v}" for k, v in values.items()), capture=True)
     try:
         answer = json.loads(proc.stdout)
     except json.JSONDecodeError:
         answer = None
-    if not isinstance(answer, dict):
-        said = (proc.stderr or proc.stdout or "").strip().splitlines()
-        raise SystemExit(f"factory engine: {action}: {said[-1] if said else 'no answer'}")
+    if isinstance(answer, dict):
+        return answer, ""
+    said = (proc.stderr or proc.stdout or "").strip().splitlines()
+    return None, said[-1] if said else "no answer"
+
+
+def do(action: str, values: dict[str, str]) -> dict:
+    """One action of the engine's one table (engine/api.py) on the current build, as the API answers it: {"data": …}
+    or, when refused, {"error": {"code", "message"}}. A face's CLI reads what the action did from it."""
+    answer, said = _table("do", action, values)
+    if answer is None:
+        raise SystemExit(f"factory engine: {action}: {said}")
+    return answer
+
+
+def get(path: str, values: dict[str, str] | None = None) -> dict:
+    """One read of the engine's one table on the current build, as the API answers it (`do`'s twin)."""
+    answer, said = _table("get", path, values or {})
+    if answer is None:
+        raise SystemExit(f"factory engine: {path}: {said}")
     return answer
 
 

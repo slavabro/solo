@@ -322,6 +322,55 @@ class CliTest(unittest.TestCase):
         self.assertEqual(self.ci("shard", "count", "nope")[0], 1)
         self.assertEqual(self.ci("shard", "run", "demo", "4", "3")[0], 2)
 
+    def test_a_moved_project_reads_in_ci_once_the_jobs_fetch_step_ran_and_refuses_without_it(self):
+        """A CI checkout holds only the ref it ran for: the workflow's fetch step (github.FETCH_CONFIG, run here as the
+        job runs it) brings the config branch beside it, and a moved checkout without it refuses rather than read the
+        factory's keys as defaults."""
+        from sfactory import confighome
+        from sfactory.ci import github
+
+        def git(*a, cwd=self.root):
+            return subprocess.run(["git", *a], cwd=cwd, check=True, capture_output=True, text=True).stdout
+
+        cfg = self.root / ".factory.toml"
+        cfg.write_text(cfg.read_text().replace("[repo]\n", f'[repo]\nconfig = "{confighome.BRANCH}"\n'))
+        git("-c", "user.name=t", "-c", "user.email=t@t", "add", "-A")
+        git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "moved")
+        git("checkout", "-q", "--orphan", confighome.BRANCH)
+        git("rm", "-rq", "--cached", ".")
+        settings = self.root / ".factory" / confighome.SETTINGS_FILE
+        settings.parent.mkdir()
+        settings.write_text("[limits]\nwindow = 7\n")
+        git("add", str(settings))
+        git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "config")
+        git("checkout", "-qf", "main")
+        origin = self.root.parent / f"{self.root.name}-origin.git"
+        self.addCleanup(lambda: subprocess.run(["rm", "-rf", str(origin)]))
+        git("clone", "-q", "--bare", str(self.root), str(origin), cwd=self.root.parent)
+        job = self.root.parent / f"{self.root.name}-job"  # what actions/checkout leaves: the one ref, at depth 1
+        self.addCleanup(lambda: subprocess.run(["rm", "-rf", str(job)]))
+        git("clone", "-q", "--depth=1", "--single-branch", "--branch", "main", f"file://{origin}", str(job),
+            cwd=self.root.parent)
+        self.root = job
+        code, _, err = self.ci("shard", "count", "demo")
+        self.assertEqual(code, 1)
+        self.assertIn(f"git fetch origin {confighome.BRANCH}", err)  # refused, naming the fetch: never defaults
+        subprocess.run(["sh", "-ec", github.FETCH_CONFIG], cwd=job, check=True, capture_output=True)
+        code, out, err = self.ci("shard", "count", "demo")
+        self.assertEqual((code, out.strip()), (0, "4"), err)
+        from sfactory import config
+        self.assertEqual(config.load(job).limits.window, 7)  # the factory's keys, from the fetched branch
+
+    def test_the_fetch_step_fetches_nothing_and_succeeds_where_origin_has_no_config_branch(self):
+        from sfactory.ci import github
+        origin = self.root.parent / f"{self.root.name}-origin.git"
+        self.addCleanup(lambda: subprocess.run(["rm", "-rf", str(origin)]))
+        subprocess.run(["git", "init", "-q", "--bare", str(origin)], check=True)
+        subprocess.run(["git", "remote", "add", "origin", str(origin)], cwd=self.root, check=True)
+        done = subprocess.run(["sh", "-ec", github.FETCH_CONFIG], cwd=self.root, capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.ci("shard", "count", "demo")[0], 0)  # not moved: the code alone
+
 
 class SuiteWorkflowTest(unittest.TestCase):
     """The reusable workflow `factory ci init` writes, and what `factory ci check` says about it and its callers."""
@@ -365,6 +414,22 @@ class SuiteWorkflowTest(unittest.TestCase):
         self.assertTrue(any("no job calls" in p and "engine" in p for p in github.suite_problems(s, self.files(s, caller=False))))
         other = self.settings("engine", "unit")  # a second suite nobody calls
         self.assertTrue(any("suite: unit" in p for p in github.suite_problems(other, self.files(other))))
+
+    def test_every_job_fetches_the_config_branch_before_it_reads_the_projects_settings(self):
+        """A moved checkout refuses to be read without the config branch, and a CI checkout holds only its own ref: so
+        each job of the suite workflow, and this repo's own checks, fetch it before the first command that reads
+        `.factory.toml`."""
+        import re
+        from sfactory.ci import github
+        jobs = re.split(r"^  (?=\w+:\n)", github.render_suite().split("\njobs:\n", 1)[1], flags=re.M)[1:]
+        self.assertEqual(len(jobs), 3)
+        for job in jobs:
+            self.assertIn(github.FETCH_CONFIG_STEP, job)
+            self.assertLess(job.index(github.FETCH_CONFIG_STEP), job.index("python3 -m sfactory"), job[:40])
+        ci = (Path(__file__).resolve().parents[1] / ".github/workflows/ci.yml").read_text()
+        test_job = ci.split("\n  test:\n", 1)[1].split("\n  runtime:\n", 1)[0]
+        for reader in ("sfactory ci check", "sfactory os check", "sfactory sdlc check"):
+            self.assertLess(test_job.index(github.FETCH_CONFIG_STEP), test_job.index(reader), reader)
 
     def test_this_repos_workflow_is_the_generated_one_and_its_callers_grant_what_it_asks_for(self):
         import re

@@ -104,7 +104,7 @@ class OneWriter(WaitBase):
 
     def test_advance_alone_writes_no_wait(self):
         run = self.at_the_build_end()
-        with flow.at_ref(self.repo, "origin/main") as p:
+        with flow.at_ref(self.repo, config.Revision("origin/main", "")) as p:
             nxt = flow.advance(p, run)
         self.assertEqual((nxt["step"]["id"], nxt["how"], nxt["open"]), ("approve", "ask", False))
         self.assertIsNone(runlog.get(run.id).open_step)
@@ -112,7 +112,7 @@ class OneWriter(WaitBase):
 
     def test_session_next_opens_the_decision_and_keeps_its_brief_once(self):
         run = self.at_the_build_end()
-        with flow.at_ref(self.repo, "origin/main") as p:
+        with flow.at_ref(self.repo, config.Revision("origin/main", "")) as p:
             nxt = flow.session_next(p, run)
             self.assertEqual((nxt["step"]["id"], nxt["open"], nxt["attempt"]), ("approve", True, 1))
             opened = runlog.get(run.id).open_step
@@ -133,7 +133,7 @@ class OneWriter(WaitBase):
 
     def test_a_brief_that_fails_never_stops_the_wait(self):
         run = self.at_the_build_end()
-        with flow.at_ref(self.repo, "origin/main") as p, \
+        with flow.at_ref(self.repo, config.Revision("origin/main", "")) as p, \
                 mock.patch.object(brief, "build", side_effect=RuntimeError("the diff can't be read")):
             said = flow.wait_for_person(run.id, "approve", p)
         self.assertEqual(said, "no brief: the diff can't be read")

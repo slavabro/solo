@@ -259,7 +259,7 @@ def allowed(run_id: str, root: Path, branch: str = "") -> tuple[str, ...]:
     if run is None or not run.on("task"):
         return ()
     try:
-        with flow.at_ref(root, config_mod.governing_ref(root, branch, run_id)) as project:
+        with flow.at_ref(root, config_mod.revision(root, branch, run_id)) as project:
             scope = approved(project, run, root)
             return tuple(rules(project.cfg, scope.files)) if scope else ()
     except (flow.FlowError, config_mod.ConfigError, OSError, ValueError):

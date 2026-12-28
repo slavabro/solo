@@ -5,6 +5,7 @@ second PR."""
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import re
 import subprocess
@@ -21,7 +22,8 @@ import isolation  # noqa: F401 — the user's state is never touched (tests/isol
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "plugins" / "factory"))
 
-from sfactory import cli, config, delivery, settingskinds  # noqa: E402
+from sfactory import cli, config, configbranch, confighome, delivery, settingskinds  # noqa: E402
+from sfactory import engine as engine_mod  # noqa: E402
 from sfactory.ci import write as ci_write  # noqa: E402
 
 GIT = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
@@ -132,15 +134,15 @@ class Fixture(unittest.TestCase):
 
 
 OPENS_A_PR = re.compile(r"\b(publish_change|_open_pr|publish_init|publish)\b(?=\()")  # flow.py's ways to open a PR
-FLOW_EDITS_UNTIL_361 = {  # flow definitions still open their own PR: #361 moves them onto a flow run, then empties this
-    ("engine/engine/ops.py", "publish"), ("engine/engine/ops.py", "publish_init"),
+FLOW_EDITS_UNTIL_361 = {  # a flow edit made at a terminal (`factory sdlc set|init --pr`): a PR before the move, then the action
     ("plugins/factory/sfactory/sdlc.py", "publish"), ("plugins/factory/sfactory/sdlc.py", "publish_init"),
 }
 
 
 class NoFaceOpensAPrItself(unittest.TestCase):
     def test_only_the_flow_module_and_the_registry_open_a_pr_with_flow_edits_named_until_361(self):
-        allowed = {ROOT / "plugins/factory/sfactory/flow.py", ROOT / "plugins/factory/sfactory/settingskinds.py"}
+        allowed = {ROOT / "plugins/factory/sfactory/flow.py", ROOT / "plugins/factory/sfactory/settingskinds.py",
+                   ROOT / "plugins/factory/sfactory/flowsteps.py"}  # the flow-apply block: a flow's step, not a face
         found = {(str(p.relative_to(ROOT)), m.group(1)) for folder in ("plugins/factory/sfactory", "engine/engine")
                  for p in (ROOT / folder).rglob("*.py") if p not in allowed
                  for m in re.finditer(r"\b\w*flow\w*\." + OPENS_A_PR.pattern, p.read_text())}
@@ -151,7 +153,8 @@ class NoFaceOpensAPrItself(unittest.TestCase):
 
 class EveryKindKeepsOneContract(Fixture):
     def test_every_kind_has_a_case_here(self):
-        self.assertLessEqual(set(settingskinds.KINDS), set(CASES))  # a new kind keeps the same contract
+        # a new kind keeps the same contract; revert and move act on the config branch itself (ByHome)
+        self.assertLessEqual(set(settingskinds.KINDS) - {"revert", "move"}, set(CASES))
 
     def test_each_kind_touches_only_its_paths_says_what_it_did_and_refuses_a_bad_field_and_no_change(self):
         for key, (name, fields, bad) in CASES.items():
@@ -335,7 +338,7 @@ class EveryKindKeepsOneContract(Fixture):
             with self.subTest(name):
                 config.in_force(self.cfg, name)  # every name resolves on Config
                 self.assertEqual(settingskinds.writable(name), name not in {f"ci.{k}" for k in ci_write.FORM_KEYS}
-                                 and name != "deploy.release")  # CI's own form; the delivery policy
+                                 and name not in ("deploy.release", "repo.config"))  # CI's form; the policy; the move
         rows = {r["name"]: r for r in config.settings_shown(self.cfg, (self.repo / ".factory.toml").read_text())}
         self.assertEqual(set(rows), set(config.declared()))
         self.assertEqual(rows["deploy.record"]["written"], "github-deployments")
@@ -387,12 +390,162 @@ class ARetryOpensNoSecondPr(Fixture):
         self.assertIn("Only `.factory.toml` changes", create[create.index("--body") + 1])  # the body, from its commit
 
 
+class ByHome(Fixture):
+    """Once the project has moved, a change of how the factory works here is one commit on the config branch and no
+    PR; what the code needs still opens a PR; a form mixing both is refused by their labels."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.forge = mock.patch("sfactory.gh.ensure_ruleset", self.ruleset)
+        self.forge.start()
+        self.addCleanup(self.forge.stop)
+        self.rulesets: list[str] = []
+
+    def ruleset(self, root, branch):
+        if branch not in self.rulesets:
+            self.rulesets.append(branch)
+        return {"name": branch}
+
+    def head(self) -> str:
+        return git("rev-parse", f"refs/heads/{confighome.BRANCH}", cwd=self.base / "origin.git")
+
+    def write_main(self, text: str) -> None:
+        (self.repo / ".factory.toml").write_text(text)
+        git("commit", "-qam", "settings", cwd=self.repo)
+        git("push", "-q", "origin", "main", cwd=self.repo)
+
+    def move(self, who: str = "pat", key: str = "run-move") -> dict[str, str]:
+        made = settingskinds.publish(self.cfg, "move", "", {}, key, gh=str(self.gh), who=who, why="go live")
+        self.cfg = config.load(self.repo)
+        return made
+
+    def test_factory_kinds_commit_live_and_verify_still_opens_a_pr(self):
+        self.write_main(TOML + "\n[limits]\nwindow = 20\n")
+        self.move()
+        prs = len(self.creates())
+        made = settingskinds.publish(self.cfg, "limits", "", {"window": "30"}, "run-l", gh=str(self.gh), who="pat",
+                                     why="steadier")
+        self.assertEqual((made["sha"], made["title"]), (self.head(), "limits.window: 20 → 30"))
+        settingskinds.publish(self.cfg, "dispatch", "", {"max_parallel": "2"}, "run-d", gh=str(self.gh))
+        self.assertEqual(len(self.creates()), prs)  # no PR for either
+        self.assertEqual(config.load_committed(self.repo).dispatch.max_parallel, 2)
+        made = settingskinds.publish(self.cfg, "verify", "", {"commands": "make test"}, "run-v", gh=str(self.gh))
+        self.assertTrue(made["url"].startswith("https://github.com/o/shop/pull/"))
+        self.assertEqual(len(self.creates()), prs + 1)
+
+    def test_a_form_mixing_homes_is_refused_naming_both_by_their_labels(self):
+        self.move()
+        with self.assertRaises(settingskinds.KindError) as caught:
+            settingskinds.publish(self.cfg, "settings", "", {"limits.window": "3", "verify.commands": "make"}, "run-x",
+                                  gh=str(self.gh))
+        said = str(caught.exception)
+        self.assertIn(f"limits.window ({confighome.LABELS[confighome.FACTORY]})", said)
+        self.assertIn(f"verify.commands ({confighome.LABELS[confighome.CODE]})", said)
+
+    def test_a_file_kinds_home_is_its_files(self):
+        self.assertEqual(settingskinds.home_of(self.cfg, settingskinds.KINDS["tasks"], "", {}), confighome.FACTORY)
+        self.assertEqual(settingskinds.home_of(self.cfg, settingskinds.KINDS["template"], "release-notes", {}),
+                         confighome.CODE)
+        self.assertEqual(settingskinds.home_of(self.cfg, settingskinds.KINDS["verify"], "", {}), confighome.CODE)
+
+    def test_the_move_carries_every_factory_key_and_file_once_and_reads_the_same_before_and_after(self):
+        self.write_main(TOML + '\n[limits]\nwindow = 7\n\n[verify]\ncommands = ["make ci"]\n')
+        before = config.load_committed(self.repo)
+        made = self.move()
+        self.assertEqual(made["sha"], self.head())
+        branch = f"origin/{confighome.BRANCH}"
+        settings = tomllib.loads(git("show", f"{branch}:.factory/{confighome.SETTINGS_FILE}", cwd=self.repo))
+        self.assertEqual(settings, {"limits": {"window": 7}, "deploy": {
+            "order": ["staging", "production"], "environments": {"staging": {}, "production": {}}}})  # each named
+        self.assertEqual(git("show", f"{branch}:.factory/tasks.toml", cwd=self.repo), TASKS.strip())
+        entry = configbranch.log(self.repo)[0]
+        self.assertEqual((entry.kind, entry.who, set(entry.settings)), ("move", "pat", {"limits.window", "deploy.order"}))
+        self.assertEqual(self.rulesets, [confighome.BRANCH])
+        self.assertEqual(self.changed("factory/move-run-move"), {".factory.toml", ".factory/tasks.toml"})
+        pr_code = git("show", "origin/factory/move-run-move:.factory.toml", cwd=self.repo)
+        self.assertTrue(config.marked(pr_code), pr_code)  # the PR writes the code's own word that it has moved
+        after = config.load_committed(self.repo)
+        same = lambda c: dataclasses.replace(c, strays=(), explicit=frozenset(), repo_config="")  # noqa: E731
+        self.assertEqual(same(after), same(before))
+        self.assertEqual(config.lost(self.repo), confighome.BranchState(confighome.UNMARKED, confighome.unmarked()))
+        pre = git("rev-parse", "origin/main", cwd=self.repo)
+        git("push", "-q", "origin", "origin/factory/move-run-move:refs/heads/main", cwd=self.repo)  # the PR merges
+        git("fetch", "-q", "origin", cwd=self.repo)
+        self.assertIsNone(config.lost(self.repo))
+        merged = config.load_committed(self.repo)
+        self.assertEqual(merged.repo_config, confighome.BRANCH)
+        self.assertEqual(same(merged), same(before))  # the pair reads the same, with the stray copies gone
+        # the step run again, inside its run (pinned at the commit it started at, before the move): it checks the
+        # default branch as just fetched with the branch, never the pin; one branch, one ruleset, one commit, one PR
+        git("update-ref", f"{config.PIN}/run-move", pre, cwd=self.repo)
+        read, at_ref = [], settingskinds.flow_mod.at_ref
+        with mock.patch.dict("os.environ", {config.FLOW_RUN: "run-move"}), mock.patch.object(
+                settingskinds.flow_mod, "at_ref", lambda root, rev: (read.append(rev), at_ref(root, rev))[1]):
+            again = self.move()
+        self.assertEqual(read, [config.Revision("origin/main", f"origin/{confighome.BRANCH}")])
+        self.assertEqual((again["sha"], self.head(), len(self.rulesets), len(self.creates())),
+                         (made["sha"], made["sha"], 1, 1))
+        with self.assertRaisesRegex(settingskinds.KindError, "already moved on"):
+            self.move(key="run-other")
+
+    def test_a_move_whose_pr_was_closed_unmerged_is_the_historys_problem_until_the_default_branch_says_it(self):
+        """The branch is there and the code never said it moved: every reader still reads the branch (one value at
+        every moment), and the problem says so, naming what makes it right, until the default branch says it."""
+        self.write_main(TOML + "\n[limits]\nwindow = 7\n")
+        self.move()
+        git("push", "-q", "origin", ":factory/move-run-move", cwd=self.repo)  # the PR closed, its branch deleted
+        git("fetch", "-q", "--prune", "origin", cwd=self.repo)
+        self.assertFalse(config.marked(config.text_at(self.repo, "origin/main")))
+        self.assertEqual(config.revision(self.repo).config, f"origin/{confighome.BRANCH}")
+        state = config.lost(self.repo)
+        self.assertEqual(state, confighome.BranchState(confighome.UNMARKED, confighome.unmarked()))
+        self.assertFalse(state.saves_refused or state.reads_refused)  # its saves still land, its reads go on
+        self.assertIn("does not say the project has moved", state.words)
+        self.assertIn("reopen it", state.words)
+        self.assertEqual(config.load_committed(self.repo).limits.window, 7)
+        settingskinds.publish(self.cfg, "limits", "", {"window": "9"}, "run-l", gh=str(self.gh))  # the writer agrees
+        self.assertEqual(config.load_committed(self.repo).limits.window, 9)
+
+    def test_a_revert_writes_back_one_change_and_the_move_is_not_undone(self):
+        self.write_main(TOML + "\n[limits]\nwindow = 20\n")
+        moved = self.move()
+        made = settingskinds.publish(self.cfg, "limits", "", {"window": "30"}, "run-l", gh=str(self.gh))
+        settingskinds.publish(self.cfg, "revert", made["sha"], {}, "run-r", gh=str(self.gh), who="sam", why="oops")
+        self.assertEqual(config.load_committed(self.repo).limits.window, 20)
+        entry = configbranch.log(self.repo)[0]
+        self.assertEqual((entry.kind, entry.who, entry.settings), ("revert", "sam", ("limits.window",)))
+        with self.assertRaisesRegex(settingskinds.KindError, "the move is not undone here"):
+            settingskinds.publish(self.cfg, "revert", moved["sha"], {}, "run-r2", gh=str(self.gh))
+
+
+    def test_an_environment_left_at_its_defaults_changes_its_gate_live_after_the_move(self):
+        self.move()  # the fixture's two environments hold no key of their own: every value a default
+        prs = len(self.creates())
+        made = settingskinds.publish(self.cfg, "deploy-policy", "", {"staging.gate": "ask"}, "run-g", gh=str(self.gh),
+                                     who="pat", why="look first")
+        self.assertEqual(made["sha"], self.head())
+        self.assertEqual(len(self.creates()), prs)  # live: no PR
+        settings = tomllib.loads(git("show", f"origin/{confighome.BRANCH}:.factory/{confighome.SETTINGS_FILE}",
+                                     cwd=self.repo))
+        self.assertEqual(settings["deploy"]["environments"]["staging"], {"gate": "ask"})
+        self.assertNotIn("record", settings["deploy"])  # the code's key stays in .factory.toml
+        env = next(x for x in config.load_committed(self.repo).deploy.environments if x.name == "staging")
+        self.assertEqual(env.gate, "ask")
+
+    def test_a_deploy_kept_only_with_the_code_changes_live_too(self):
+        self.write_main('[deploy]\nrecord = "github-deployments"\n\n[deploy.environments.staging]\n')
+        self.move()
+        made = settingskinds.publish(self.cfg, "deploy-policy", "", {"staging.gate": "ask"}, "run-g2",
+                                     gh=str(self.gh))
+        self.assertEqual(made["sha"], self.head())
+
+
 class TheStep(Fixture):
     def run_step(self, data: dict[str, str]) -> tuple[str, list[dict[str, str]]]:
-        run = SimpleNamespace(project=self.cfg.project, id="run-9")
+        run = SimpleNamespace(project=self.cfg.project, id="run-9", who="cli", executor="session")
         env = {f"FACTORY_DATA_{k.upper()}": v for k, v in data.items()}
         real = settingskinds.publish
-        with mock.patch.object(settingskinds, "publish", lambda *a: real(*a, gh=str(self.gh))):  # the stand-in gh
+        with mock.patch.object(settingskinds, "publish", lambda *a, **k: real(*a, **k, gh=str(self.gh))):  # the stand-in gh
             return cli.settings_change(self.cfg, run, env)
 
     def test_the_runs_kind_and_values_open_a_pr_under_the_runs_id(self):
@@ -400,6 +553,60 @@ class TheStep(Fixture):
         self.assertEqual(summary, "Opened tasks: .factory/tasks.toml from the Desk")
         self.assertEqual(links, [{"label": "PR #7", "url": "https://github.com/o/shop/pull/7"}])
         self.assertEqual(self.changed("factory/tasks-settings-run-9"), {".factory/tasks.toml"})
+
+    def test_on_a_moved_project_a_live_kind_commits_and_says_so_with_no_link(self):
+        with mock.patch("sfactory.gh.ensure_ruleset", lambda root, branch: {"name": branch}):
+            settingskinds.publish(self.cfg, "move", "", {}, "run-move", gh=str(self.gh), who="pat", why="go live")
+        self.cfg = config.load(self.repo)
+        prs = len(self.creates())
+        with mock.patch.object(engine_mod, "reads_change", return_value=None):  # no engine serves it here
+            summary, links = self.run_step({"kind": "limits", "values": json.dumps({"window": "12"}), "why": "w"})
+        self.assertTrue(summary.startswith(f"{configbranch.COMMITTED} "), summary)
+        self.assertIn("every run that starts now reads it", summary)
+        self.assertEqual(links, [])
+        self.assertEqual(len(self.creates()), prs)
+        entry = configbranch.log(self.repo)[0]
+        self.assertEqual((entry.kind, entry.run, entry.why, entry.settings), ("limits", "run-9", "w", ("limits.window",)))
+        self.assertEqual(config.load_committed(self.repo).limits.window, 12)
+
+    def step_main(self, data: dict[str, str]) -> tuple[int, dict]:
+        """`factory step settings-change` as a flow runs it (cli.main, its run in the run log): its exit and result."""
+        from sfactory import runlog
+
+        run = runlog.start(self.cfg.project, str(self.repo), "settings-change", who="pat", executor="engine")
+        result = self.base / "result.json"
+        env = {"FACTORY_RUN": run.id, "FACTORY_RESULT": str(result),
+               **{f"FACTORY_DATA_{k.upper()}": v for k, v in data.items()}}
+        with mock.patch.dict("os.environ", env):
+            code = cli.main(["--repo", str(self.repo), "step", "settings-change"])
+        runlog.finish(run.id, "failed")  # what the engine does with the step's exit, not under test here
+        return code, json.loads(result.read_text())
+
+    def moved_branch_head(self) -> str:
+        with mock.patch("sfactory.gh.ensure_ruleset", lambda root, branch: {"name": branch}):
+            settingskinds.publish(self.cfg, "move", "", {}, "run-move", gh=str(self.gh), who="pat", why="go live")
+        self.cfg = config.load(self.repo)
+        return git("rev-parse", f"refs/heads/{confighome.BRANCH}", cwd=self.base / "origin.git")
+
+    def test_a_push_lost_on_the_transport_exits_75_not_done_and_the_branch_is_unmoved(self):
+        from sfactory import causes
+
+        before = self.moved_branch_head()
+        git("remote", "set-url", "--push", "origin", str(self.base / "nowhere.git"), cwd=self.repo)  # fetch still works
+        code, result = self.step_main({"kind": "limits", "values": json.dumps({"window": "12"}), "why": "w"})
+        self.assertEqual(code, causes.TEMPFAIL)  # the world's: the step's one rerun is safe under the run's key
+        self.assertTrue(result["summary"].startswith("Not done: the push did not reach origin"), result)
+        self.assertEqual(git("rev-parse", f"refs/heads/{confighome.BRANCH}", cwd=self.base / "origin.git"), before)
+
+    def test_a_change_the_remote_refuses_exits_1_not_done_and_the_branch_is_unmoved(self):
+        before = self.moved_branch_head()
+        hook = self.base / "origin.git" / "hooks" / "pre-receive"
+        hook.write_text("#!/bin/sh\necho 'no pushes today' >&2\nexit 1\n")
+        hook.chmod(0o755)
+        code, result = self.step_main({"kind": "limits", "values": json.dumps({"window": "12"}), "why": "w"})
+        self.assertEqual(code, 1)  # the change's own failure: no rerun lands it
+        self.assertTrue(result["summary"].startswith("Not done: the remote refused the push"), result)
+        self.assertEqual(git("rev-parse", f"refs/heads/{confighome.BRANCH}", cwd=self.base / "origin.git"), before)
 
     def test_values_that_are_not_an_object_of_text_fail_the_step_with_the_reason(self):
         for values, said in (("{", "not JSON"), ('["a"]', "a JSON object of text"), ('{"a": 1}', "of text")):

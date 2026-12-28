@@ -426,6 +426,225 @@ class BaseFlowReadTest(unittest.TestCase, Isolated, Served):
         self.assertTrue({"runs_in", "needs", "outcomes", "defaults"} <= set(verify))
 
 
+class ConfigOnTheTableTest(unittest.TestCase, Isolated, Served):
+    """Test 24 (#690): the config branch's history, who set each live setting, the undo and the engine's own check,
+    read and started through the one table, over a real local bare remote."""
+
+    def setUp(self):
+        import tempfile
+        from engine.factory import configbranch, confighome
+        from test_configbranch import DEMO, FLOW, MOVED, window
+        from test_flow_pin import Remote
+
+        self.base = self.isolate(self).resolve()
+        os.environ["FACTORY_ENGINE_STATE"] = str(self.base / "state")
+        self.addCleanup(os.environ.__setitem__, "FACTORY_ENGINE_STATE", STATE)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.remote = Remote(Path(tmp.name), {".factory.toml": MOVED}, settings="[limits]\nwindow = 30\n",
+                             flows={FLOW: json.dumps(DEMO)})
+        self.repo = self.remote.clone()
+        self.project = f"local/{self.repo.name}"
+        self.demo, self.flow = DEMO, FLOW
+
+        def commit(n: int, who: str, why: str) -> str:
+            made = configbranch.commit(self.repo, ".factory", "origin/main", window(n), lambda tree: [],
+                                       key=f"run-{n}/apply", run=f"run-{n}", kind="limits", who=who, why=why,
+                                       settings=("limits.window",))
+            return str(made["sha"])
+        self.first = commit(20, "pat", "fewer tasks at once")
+        self.second = commit(25, "sam", "a little more")
+        self.branch = confighome.BRANCH
+        install.SETTINGS.write_text(f'repos = ["{self.repo}"]\ntime_zone = "UTC"\nserver_port = 1\n')
+        self.settings = settings_mod.load()
+        self.serve(self)
+        self.read = tokens.make(self.settings, "laptop", "read", "person")
+        self.act = tokens.make(self.settings, "script", "act", "script")
+        self.started: list[tuple[str, dict[str, str]]] = []
+
+        async def act(client: Any, settings: Any, project_id: str, action: str, subject: str = "", flow: str = "",
+                      given: dict[str, str] | None = None, **_: Any) -> Any:
+            self.started.append((action, dict(given or {})))
+            return actions.Acted(plan=None, workflow_id=f"flow/{project_id}/{len(self.started)}")  # type: ignore[arg-type]
+        from engine.desk import server as desk_server
+        for patch in (mock.patch.object(actions, "act", act),
+                      mock.patch.object(desk_server.Desk, "on_engine", lambda desk, s, op, *a: asyncio.run(op(None)))):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def call(self, method: str, path: str, body: dict | None = None):
+        token = self.act if method == "POST" else self.read
+        headers = {"Authorization": f"Bearer {token}", **({"Content-Type": "application/json"} if body else {})}
+        status, _, text = self.get(path, method=method, cookie="", headers=headers,
+                                   body=json.dumps(body).encode() if body is not None else b"")
+        return status, json.loads(text) if text else None
+
+    def test_the_history_lists_each_change_newest_first_with_its_undo_state(self):
+        status, out = self.call("GET", f"/api/v1/projects/{self.project}/config-history")
+        self.assertEqual(status, 200, out)
+        changes = out["data"]["changes"]
+        self.assertEqual([c["sha"] for c in changes[:2]], [self.second, self.first])
+        newest, older = changes[0], changes[1]
+        self.assertEqual((newest["who"], newest["why"], newest["kind"], newest["settings"], newest["undo"]),
+                         ("sam", "a little more", "limits", ["limits.window"], ""))
+        self.assertEqual(older["blocked_by"], self.second)  # touched again since: that one is undone first
+        self.assertIn("undo that change first", older["undo"])
+        status, out = self.call("GET", f"/api/v1/projects/{self.project}/config-history?per=1&page=1")
+        self.assertEqual((status, [c["sha"] for c in out["data"]["changes"]], out["data"]["total"]),
+                         (200, [self.second], len(changes)))
+
+    def test_each_live_setting_says_who_set_it_last_and_a_code_one_or_an_untouched_one_says_nobody(self):
+        status, out = self.call("GET", f"/api/v1/projects/{self.project}/settings")
+        self.assertEqual(status, 200, out)
+        rows = {r["name"]: r for r in out["data"]["settings"]}
+        window = rows["limits.window"]
+        self.assertEqual((window["home"], window["file"], window["set_by"]["who"], window["set_by"]["why"],
+                          window["set_by"]["sha"]), ("factory", f".factory/settings.toml on {self.branch}", "sam",
+                                                     "a little more", self.second))
+        untouched = [r for name, r in rows.items() if r["home"] == "factory" and name != "limits.window"]
+        self.assertTrue(untouched and not any("set_by" in r for r in untouched))  # no change names it
+        code = [r for r in rows.values() if r["home"] == "code"]
+        self.assertTrue(code and not any("set_by" in r for r in code))  # its history is the default branch's
+        self.assertEqual({r["file"] for r in code}, {".factory.toml"})
+
+    def test_an_undo_starts_settings_change_of_kind_revert_and_a_blocked_one_is_refused_with_why(self):
+        status, out = self.call("POST", f"/api/v1/projects/{self.project}/config-revert",
+                                {"commit": self.second[:12], "why": "too many"})
+        self.assertEqual(status, 200, out)
+        self.assertEqual([(a, g["kind"], g["name"], g["why"]) for a, g in self.started],
+                         [("settings.change", "revert", self.second, "too many")])
+        status, out = self.call("POST", f"/api/v1/projects/{self.project}/config-revert", {"commit": self.first})
+        self.assertNotEqual(status, 200)
+        self.assertIn("undo that change first", out["error"]["message"])
+        self.assertEqual(len(self.started), 1)  # refused: nothing started
+
+    def test_the_undo_preview_shows_each_setting_and_file_now_and_after(self):
+        from engine.factory import configbranch
+        from test_configbranch import SETTINGS, write
+
+        def preview(sha: str) -> dict:
+            return ops.config_revert_preview(self.settings, self.project, sha[:12])
+
+        shown = preview(self.second)
+        self.assertEqual(shown["changes"], [{"where": SETTINGS, "setting": "limits.window", "before": "25",
+                                             "after": "20"}])  # 25 followed 20: undoing it gives 20 back
+        self.assertEqual((shown["commit"], shown["who"], shown["made_because"]), (self.second, "sam", "a little more"))
+
+        def commit(change, key: str) -> str:
+            return str(configbranch.commit(self.repo, ".factory", "origin/main", change, lambda tree: [], key=key,
+                                           run=key, kind="limits", who="pat", why="", settings=())["sha"])
+        added = commit(write(SETTINGS, "[limits]\nwindow = 25\n\n[dispatch]\nmax_parallel = 2\n"), "run-add")
+        self.assertEqual(preview(added)["changes"], [{"where": SETTINGS, "setting": "dispatch.max_parallel",
+                                                      "before": "2", "after": "default"}])
+        other = ".factory/processes/other.json"
+        made = commit(write(other, json.dumps(self.demo)), "run-flow")
+        self.assertEqual(preview(made)["changes"], [{"where": other, "setting": "", "before": "as changed",
+                                                     "after": "absent"}])
+
+    def test_a_branch_origin_lost_is_the_historys_problem_naming_the_push_that_restores_it(self):
+        from engine.factory import config, confighome
+        from test_flow_pin import git
+
+        seen = subprocess_out(self.repo, "rev-parse", f"origin/{self.branch}")
+        git("update-ref", "-d", f"refs/heads/{self.branch}", cwd=self.remote.bare)
+        config.fetch(self.repo)  # what the engine's next fetch finds
+        status, out = self.call("GET", f"/api/v1/projects/{self.project}/config-history")
+        self.assertEqual(status, 200, out)
+        problem = out["data"]["problem"]  # every face shows the read's problem, by its kind
+        self.assertEqual((problem["kind"], problem["words"], problem["heading"]),
+                         (confighome.LOST, confighome.lost(seen), "Branch lost"))
+        self.assertEqual(out["data"]["changes"][0]["sha"], self.second)  # still read: the commit last seen
+        from engine.desk import settings_pages
+        self.assertTrue(out["data"]["saves_refused"])
+        self.assertFalse(problem["reads_refused"])
+        view = ops.project_settings(self.settings, self.project)
+        page = settings_pages.settings_page(self.settings, self.project, view, "", "form-token", "",
+                                            found=out["data"])  # signed in: its forms drawn
+        top = page.index("Branch lost")  # the Desk draws the same read, before anything else on the page
+        self.assertLess(top, page.index('class="lede"'))
+        self.assertLess(top, page.index("<form"))
+        self.assertIn(f"git push origin {seen}:refs/heads/{self.branch}", page)
+        self.assertIn("Live saves are refused until that push restores it", page)
+        self.assertEqual(page.count("Branch lost"), 1)  # and not again beside the history
+
+    def clone_of(self, name: str, code: str, lost: bool) -> str:
+        """A clone the engine reads, of a remote whose default branch has `code` and which has the config branch,
+        unless `lost` before the clone was made; its project's name."""
+        from test_flow_pin import Remote, git
+        (self.base / name).mkdir()
+        made = Remote(self.base / name, {".factory.toml": code}, settings="[limits]\nwindow = 30\n")
+        if lost:
+            git("update-ref", "-d", f"refs/heads/{self.branch}", cwd=made.bare)
+        clone = made.clone()
+        install.SETTINGS.write_text(f'repos = ["{clone}"]\ntime_zone = "UTC"\nserver_port = 1\n')
+        return f"local/{clone.name}"
+
+    def settings_route(self, project: str) -> str:
+        """The Desk's real /settings page for `project`, as a person signed in reads it."""
+        from urllib.parse import quote
+        self.sign_in()
+        status, _, page = self.get(f"/settings?project={quote(project, safe='')}")
+        self.assertEqual(status, 200, page)
+        return page
+
+    def test_a_fresh_moved_clone_with_no_branch_shows_one_branch_lost_on_the_desks_own_page(self):
+        from engine.factory import confighome
+        project = self.clone_of("marked", f'[repo]\nconfig = "{self.branch}"\n', lost=True)
+        shown = ops.config_history(settings_mod.load(), project)  # no history: the problem alone
+        self.assertEqual((shown["moved"], shown["changes"], shown["problem"]["kind"], shown["problem"]["words"]),
+                         (True, [], confighome.ABSENT, confighome.lost()))
+        self.assertTrue(shown["saves_refused"] and shown["problem"]["reads_refused"])
+        with self.assertRaises(ops.OpError):  # the settings refuse to read, for the same cause
+            ops.project_settings(settings_mod.load(), project)
+        page = self.settings_route(project)
+        self.assertEqual((page.count("Branch lost"), "Not read" in page), (1, False))  # one heading for one cause
+        self.assertIn("Live saves are refused until that push restores it", page)
+
+    def test_a_branch_the_default_branch_does_not_say_it_moved_to_still_saves_and_says_move_not_merged(self):
+        from engine.factory import confighome
+        project = self.clone_of("unmarked", '[verify]\ncommands = ["true"]\n', lost=False)
+        shown = ops.config_history(settings_mod.load(), project)
+        self.assertEqual((shown["problem"]["kind"], shown["problem"]["words"], shown["saves_refused"]),
+                         (confighome.UNMARKED, confighome.unmarked(), False))
+        self.assertFalse(shown["problem"]["reads_refused"])
+        ops.project_settings(settings_mod.load(), project)  # its settings read: the branch's
+        page = self.settings_route(project)
+        self.assertEqual(page.count("Move not merged"), 1)
+        for wrong in ("Branch lost", "Live saves are refused", "Not read"):
+            self.assertNotIn(wrong, page)
+        self.assertIn(f"Live saves still land on {self.branch}", page)
+
+    def test_the_engines_own_build_checks_a_change_and_refuses_a_block_it_lacks(self):
+        from urllib.parse import urlencode
+        code = subprocess_out(self.repo, "rev-parse", "origin/main")
+        lacks = {**self.demo, "steps": [{"id": "x", "block": "factory:no-such-block"}]}
+
+        def check(flow: dict) -> tuple[int, Any]:
+            query = urlencode({"code": code, "files": json.dumps({self.flow: json.dumps(flow)})})
+            return self.call("GET", f"/api/v1/projects/{self.project}/config-check?{query}")
+        status, out = check(self.demo)
+        self.assertEqual((status, out["data"]["problems"]), (200, []))
+        status, out = check(lacks)
+        self.assertEqual(status, 200, out)
+        self.assertTrue(any("no-such-block" in p for p in out["data"]["problems"]), out)
+        query = urlencode({"code": code, "files": json.dumps({".factory.toml": ""})})
+        status, out = self.call("GET", f"/api/v1/projects/{self.project}/config-check?{query}")
+        self.assertNotEqual(status, 200)  # only the branch's own files
+        self.assertIn(f"not a file of {self.branch}", out["error"]["message"])
+
+    def test_adding_a_flow_to_a_moved_project_starts_flow_add(self):
+        with mock.patch.object(ops, "preview_flow", lambda *a: None):
+            status, out = self.call("POST", f"/api/v1/projects/{self.project}/flows/add",
+                                    {"process": "notes", "name": "Notes", "steps": "write-plan, approve"})
+        self.assertEqual(status, 200, out)
+        self.assertEqual([(a, g["process"], g["name"]) for a, g in self.started], [("flow.add", "notes", "Notes")])
+
+
+def subprocess_out(root: Path, *args: str) -> str:
+    import subprocess
+    return subprocess.run(["git", *args], cwd=root, capture_output=True, text=True, check=True).stdout.strip()
+
+
 class CliTableTest(unittest.TestCase):
     def test_get_and_do_print_what_the_api_answers(self):
         import tempfile
@@ -521,7 +740,7 @@ class FlowsReadTest(Fixture, unittest.TestCase):
         upgrade = read["flows"]["upgrade"]
         self.assertEqual((upgrade["runs_failed"], upgrade["classes"]), (1, {"world": 1}))
         cfg = factory_config.load(self.web)
-        with factory_flow.at_ref(self.web, "origin/main") as project:
+        with factory_flow.at_ref(self.web, factory_flow.config_mod.Revision("origin/main", "")) as project:
             direct = factory_flow.ruler(project, self.web, factory_flow.since_window(read["since"]),
                                         factory_flow.since_window(read["until"]), "upgrade")
         self.assertEqual(read["flows"], api.encode(direct["flows"]))
@@ -549,7 +768,7 @@ class FlowsReadTest(Fixture, unittest.TestCase):
         read = api.encode(api.run(entry, ctx, values))
         self.assertEqual([f["key"] for f in read["figures"]], list(factory_config.LIMIT_WORDS))
         self.assertEqual((read["window"], read["over"], read["says"]), (20, [], ""))
-        with factory_flow.at_ref(self.web, "origin/main") as project:
+        with factory_flow.at_ref(self.web, factory_flow.config_mod.Revision("origin/main", "")) as project:
             line = sorted(factory_limits.delivery_flows(project))
         self.assertTrue(line)
         write_run([{"id": "o1", "project": "local/web", "process": line[0], "target": "task", "subject": "7",

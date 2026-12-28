@@ -5,6 +5,8 @@ events concern it. A new one is one `register(Kind(...))`.
   them (docs/designs/backlog.md §6). One per project that keeps its tasks in a tracker.
 - **delivery**: what ships next into every product's environments, and the production events seen meanwhile
   (engine/delivery.py, engine/watch.py). One for the machine; the product's merge, CI and deployment events push it.
+- **config**: a project's settings and flows on its config branch: a push there starts the schedules reconcile, so
+  a flow's trigger changed live is in the engine's schedules with no deploy. One per project that has moved.
 - **support**: a project's support cases (engine/support): each read is one sweep. One per project with support on, or
   with a support question still open.
 """
@@ -17,7 +19,7 @@ from typing import Any
 
 from engine import backlog, delivery, ops, rescue, schedules, watch
 from engine.activities.flows import merged, repo_refs
-from engine.factory import config, tasks_port, tasks_settings, tasks_store
+from engine.factory import config, confighome, tasks_port, tasks_settings, tasks_store
 from engine.feeds import Context, Kind, Subject, register
 from engine.models import MACHINE, EmitInput, FeedRef, FeedResult, FlowRef
 from engine.settings import EngineSettings
@@ -145,6 +147,38 @@ def _delivery_stale(settings: EngineSettings, event: str, payload: dict[str, Any
 register(Kind("delivery", "what ships next into each product's environments, and production's changes",
               subjects=_delivery_subjects, read=_delivery_read,
               hooks={"github": _delivery_hook}, stale={"github": _delivery_stale}))
+
+
+# ---- config --------------------------------------------------------------------------------------------------------
+
+async def _config_subjects(settings: EngineSettings) -> list[Subject]:
+    """Each project whose settings and flows live on its config branch (as last fetched): a push there changes what
+    its next runs read and which schedules its flows want."""
+    def found() -> list[Subject]:
+        return [Subject(project_id, str(root)) for root, project_id in repo_refs(settings)
+                if config.revision(root).config]
+    return await asyncio.to_thread(found)
+
+
+async def _config_read(ctx: Context, ref: FeedRef, full_read: bool) -> tuple[FeedResult, list[EmitInput]]:
+    """The branch as pushed, whichever machine pushed it: the schedules reconcile, which fetches the pair and makes
+    the engine's schedules what the flows on it want (a trigger added, retimed or removed, a flow turned off), with
+    no deploy. Every run reads the new commit at its start by itself; the schedules are what has to follow."""
+    said = await schedules.reconcile(ctx.client, ctx.settings)
+    changed = [line for line in said if line.startswith(("created ", "updated ", "deleted ", "needs you: "))]
+    return FeedResult(ok=True, changed=len(changed), message="; ".join(changed)), []  # each schedule it changed
+
+
+def _config_hook(settings: EngineSettings, event: str, payload: dict[str, Any]) -> list[str]:
+    """GitHub: a push to a served repo's config branch concerns that project's config feed."""
+    if event != "push" or payload.get("ref") != f"refs/heads/{confighome.BRANCH}":
+        return []
+    project = _served(settings).get(str((payload.get("repository") or {}).get("full_name", "")).lower())
+    return [project] if project else []
+
+
+register(Kind("config", f"a project's settings and flows, as pushed to {confighome.BRANCH}",
+              subjects=_config_subjects, read=_config_read, hooks={"github": _config_hook}))
 
 
 # ---- support -------------------------------------------------------------------------------------------------------

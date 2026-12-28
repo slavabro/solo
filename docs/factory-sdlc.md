@@ -41,13 +41,13 @@ factory skillcheck . --strict            # lint the repo's skills, commands, sub
 factory sdlc templates                   # document templates: the factory's, overridden here, or the project's
 factory sdlc template show|override NAME [--pr]   # print one, or copy the factory's into <dir>/templates/
 factory sdlc sources                     # the sources a step can be given as an input
-factory sdlc init --steps a,b:opus,approve,factory:skillcheck,verify [--process ID] [--name N] [--pr]   # a flow from the repo's own skills and scripts, ending in open-pr (ID: default the flow task.start runs)
+factory sdlc init --steps a,b:opus,approve,factory:skillcheck,verify [--process ID] [--name N] [--pr]   # a flow from the repo's own skills and scripts, ending in open-pr (ID: default the flow task.start runs); --pr: a PR, or once moved a run of flow.add (live)
 factory step open-pr | publish-release | add-to-file | production-facts | settings-change   # the delivery Scripts, as a step runs them (below)
 factory sdlc diff BASE [HEAD] [--json] [--require settings]   # settings only, or what runs (exit 1 past --require)
 factory sdlc plan PROCESS [--json]       # the steps in the order they run, and how each runs (conversation, subagent, exec, ask)
 factory sdlc show PROCESS --spend [--since 30d|all] [--json]   # tokens and cost per step (plan vs billed), runs and sessions
 factory sdlc ruler [--process P] [--since 7d|all] [--until DATE] [--json]   # per flow: each task's time (machine, waiting for a person, in a queue), failed runs by class, rework, failed rollouts, each step's time and failures, and the settings changes that landed; the engine's /projects/{project}/ruler, from the run log
-factory sdlc set PROCESS STEP KEY=VALUE [--pr]             # one setting, through the one writer; --pr: as a PR off the default branch
+factory sdlc set PROCESS STEP KEY=VALUE [--pr]             # one setting, through the one writer; --pr: as a PR off the default branch, or once moved a run of flow.change (live)
 factory sdlc run start PROCESS [--task ID] [--data NAME=VALUE …] [--billing plan|billed]   # a run in this session, of the process as merged; --data: what it is given, as an action's inputs
 factory sdlc run next|status|stop RUN                     # what comes next; the run as recorded; end it
 factory sdlc run begin|end RUN STEP …                     # an agent step: its before / after actions run here
@@ -832,30 +832,56 @@ changed since. With `--pr` (and on the Desk) the copy is a PR opened by the engi
 
 **A settings change is a flow run.** The Desk's Tasks settings, CI settings, delivery policy and template override
 check and preview the change, then start the catalog's `settings.change` action (inputs `kind`, `name`, `values`: the
-fields as a JSON object). Its flow, `settings-change`, has one step, `factory:settings-change` (`factory step
-settings-change`), that opens the change as one PR off the default branch on `<prefix>-<run id>`, so a retried step
-opens no second PR. The kinds (`settings`, `tasks`, `ci`, `deploy-policy`, `verify`, `template`, `executors`,
-`dispatch`, `support`, `limits`, `landing`, `practice`) live in `sfactory/settingskinds.py`: each takes fields, never a path, and
+fields as a JSON object; `why`, kept on the change). Its flow, `settings-change`, has one step,
+`factory:settings-change` (`factory step settings-change`). A kind whose files are the factory's (each key's home:
+[factory-toml.md](factory-toml.md), "Where each setting lives") on a project that has moved is one checked commit on
+the branch `factory/config` (`configbranch.commit`, the branch's one writer): the change is laid over the code, read
+and checked as a run reads it (a floor step cannot go), committed with who, why, the run, its kind and the settings it
+changed as trailers, and pushed as a fast-forward under the run's key, so a retried step commits once. A push the
+branch moved under is a conflict and is not tried again ("another change landed first"); the remote out of reach is the
+world's (the step's one rerun). Every run that starts after it reads it: no PR, CI run or deploy. A run already open
+keeps the pair of commits it started on (`refs/factory/flows/<run>` and `refs/factory/config-pins/<run>`); following a
+change at a step's boundary is #695. A kind whose files are the code's, or any kind on a project that has not moved,
+opens one PR off the default branch on `<prefix>-<run id>`, as before. The kinds (`settings`, `tasks`, `ci`,
+`deploy-policy`, `verify`, `template`, `executors`, `dispatch`, `support`, `limits`, `landing`, `practice`, and `revert`
+and `move`, which act on the branch itself) live in `sfactory/settingskinds.py`: each takes fields, never a path, and
 touches only its own files. A setting the Flows page writes (`flow.configure`, or `flow.attach` with a setting) is
 written by its kind too (`config.WRITABLE_FACTS` names it).
+
+**A flow change is a flow run too.** The Flows page's change to a step or a flow, its draft's publish (`flow.change`,
+inputs `process` and `ops`), its "Add a flow" (`flow.add`), and `flow.attach`, `flow.detach` and `flow.configure` all
+start the one `flow-apply` flow, whose `factory flows step` makes the change one checked commit on `factory/config`
+(a PR for a project that has not moved, and for a setting the code needs). A change made in a session is also asked of
+the engine's own build (the `config-check` read): a flow naming a block that build lacks is refused before it commits.
+Only those two flows' script steps write the branch; an agent step cannot push it (the guard refuses it). Before a
+change of the code lands, the lane checks it with the branch's head at that moment, so a code change that would break
+the live config does not land.
+
+**History and undo.** Each change on `factory/config` is shown, newest first, under the project's Settings tab, by the
+API's `config-history` read and by `factory config history`: when, its title, who and why, its run, and whether it can
+be undone. `config-revert` (`factory config revert <commit>`, the row's Undo on the Desk) starts `settings.change` kind
+`revert`: one new commit writing back what that change wrote, live the same way. It refuses, naming the path, a change
+a later one touched again (undo that one first) and the move. Each live setting's read says who set it last, when and
+why (`set_by`).
 
 **Reviewers, practices and rules, in every face.** A project's Review tab on the Desk, the API's `lenses`,
 `practices` and `rules` reads, and `factory engine get lenses|practices|rules` show each reviewer that applies (its
 triggers and where it comes from: the factory, a practice, the project's `[[lens]]`), each practice (whether it applies
 here and why, its rules with the factory's fixed ones and the project's waivers marked, the project's addendum) and the
 factory's rules. The `practice-set` action (`factory engine do practice-set name=<practice> addendum=...`, the form
-under each practice) changes the project's addendum, waivers and all, as one PR through the `practice` kind, checked
-as every run's reader checks it. The factory's rules are shown only: every project follows them, so they change by a
+under each practice) changes the project's addendum, waivers and all, through the `practice` kind (one commit on
+`factory/config` once the project has moved, else one PR), checked as every run's reader checks it. The factory's rules are shown only: every project follows them, so they change by a
 PR to the factory.
 
 **Every project setting, in every face.** A project's Settings tab on the Desk, the API's `settings` read and
-`settings-set` action, and `factory engine get settings` / `factory engine do settings-set` all show every setting of
-`.factory.toml` as its default branch has it (its value in force, what the file says, its default) and change any
+`settings-set` action, and `factory engine get settings` / `factory engine do settings-set` all show every setting
+as its pair has it (its home and file, its value in force, what the file says, its default) and change any
 one-value setting by `<section>.<key>` through the `settings` kind: a list one item per line, an empty value back to
 the default, a value that holds already left out. A table or an array of tables (`[[lens]]`, `[worktree.env]`,
 `[ci.suites]`, …) is changed as its TOML, with its own header: it replaces the table wherever the file had it, an
-empty field takes it out, and the reader every run uses checks it before the PR opens. CI's settings (its provider
-too) and the delivery policy keep their own forms, which also change what follows from them.
+empty field takes it out, and the reader every run uses checks it before it is committed or its PR opens. A section
+that splits between the homes is two forms, so no save mixes them. CI's settings (its provider too) and the delivery
+policy keep their own forms, which also change what follows from them.
 
 **The line, in every face.** A project's Line tab on the Desk draws the API's `limits`, `landing`, `places` and `ruler`
 reads (also `factory engine get`): whether the line is over a limit and so dispatch starts only a fix to it, the lane
