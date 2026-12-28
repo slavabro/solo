@@ -396,8 +396,8 @@ CONFLICTS = ('kind = "script"\nname = "Checks"\ndoes = "Says the head conflicts 
 
 class ConflictReturn(Base):
     """A checks step that ends `conflict` routed back to an agent step (as `upgrade` and `skills-review` route it to
-    their work step) is bounded by the guard every return has, with no limit of its own: the first return runs, and one
-    with the work and what it reads unchanged asks a person."""
+    their work step) is bounded by the guard every return has, with no limit of its own: the first return runs, and the
+    same word a second time asks a person."""
 
     def test_a_conflict_sent_back_to_the_work_with_nothing_changed_asks_a_person_and_runs_no_third_time(self):
         flows = {"feature": {**FEATURE, "steps": [*FEATURE["steps"][:3],
@@ -412,18 +412,19 @@ class ConflictReturn(Base):
             flow.begin(p, run.id, "design")
             flow.end(p, run.id, "design", "ok")
             flow.answer(p, run.id, "approve", "approved")
-            for n in range(2):  # the first time, and its first return there, which reads the word it was sent back on
-                self.assertTrue(flow.begin(p, run.id, "build")["ok"], n)
-                flow.end(p, run.id, "build", "ok")
-                flow.execute(p, run.id, "checks")
-                last = runlog.get(run.id).steps[-1]
-                self.assertEqual((last.step, last.result, last.cause), ("checks", "ok", "conflict"))
-                self.assertEqual(flow.advance(p, runlog.get(run.id))["step"]["id"], "build")
-            began = flow.begin(p, run.id, "build")  # back with the work as it was: asked, nothing runs
-            self.assertFalse(began["ok"])
-            self.assertIn("Came back to `build` with nothing changed since its last attempt", began["asks"])
+            self.assertTrue(flow.begin(p, run.id, "build")["ok"])  # the first time round: the word routes it back
+            flow.end(p, run.id, "build", "ok")
+            flow.execute(p, run.id, "checks")
+            last = runlog.get(run.id).steps[-1]
+            self.assertEqual((last.step, last.result, last.cause), ("checks", "ok", "conflict"))
+            self.assertEqual(flow.advance(p, runlog.get(run.id))["step"]["id"], "build")
+            self.assertTrue(flow.begin(p, run.id, "build")["ok"])  # its first return runs
+            flow.end(p, run.id, "build", "ok")
+            got = flow.execute(p, run.id, "checks")  # the same word again: the step's guard asks, no third round runs
+            self.assertEqual(got["result"], "asks")
+            self.assertIn("`checks` failed the same way again", got["asks"])
             nxt = flow.advance(p, runlog.get(run.id))
-            self.assertEqual((nxt["step"]["id"], nxt["how"], nxt["outcomes"]), ("build", "ask", ["continue", "stop"]))
+            self.assertEqual((nxt["step"]["id"], nxt["how"]), ("checks", "ask"))
         self.assertEqual(brief.waiting_runs(), {run.id})
 
 
