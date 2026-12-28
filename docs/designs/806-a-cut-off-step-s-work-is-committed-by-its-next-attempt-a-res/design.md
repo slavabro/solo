@@ -131,10 +131,10 @@ Reuse the repo and run fixtures of `tests/test_flow.py` (`make_project`, `write_
 
 ## Acceptance Criteria
 
-- [ ] `flow.carried_base` returns the earlier same-step attempt's base only when it recorded no `commit_sha` and HEAD equals its recorded `head` (tests 1–3).
-- [ ] An attempt ending ok after a cut-off attempt leaves one commit holding the earlier attempt's edits, with or without its own edits (tests 1, 2).
-- [ ] `_close_outputs` fails an ok step with `step.not_committed` naming the paths when the worktree is dirty after its commit (test 4).
-- [ ] No new setting, column or ending kind.
+- [x] `flow.carried_base` returns the earlier same-step attempt's base only when it recorded no `commit_sha` and HEAD equals its recorded `head` (tests 1–3).
+- [x] An attempt ending ok after a cut-off attempt leaves one commit holding the earlier attempt's edits, with or without its own edits (tests 1, 2).
+- [x] `_close_outputs` fails an ok step with `step.not_committed` naming the paths when the worktree is dirty after its commit (test 4).
+- [x] No new setting, column or ending kind.
 
 ## Open Questions
 
