@@ -20,7 +20,7 @@ from temporalio.client import Client
 
 from factory_runtime import fanout
 from factory_runtime.temporal import get_client
-from engine import actions, api, attachments, discuss, live, ops, registry, settings as settings_mod, tokens
+from engine import actions, api, attachments, discuss, ops, registry, settings as settings_mod, tokens
 from engine.desk import server as desk
 from engine.factory import flow as factory_flow, hostos as install_hostos, install, runlog, status, targets, ui_fmt
 from engine.readings import Readings
@@ -147,19 +147,13 @@ def cmd_desk(settings: EngineSettings, a: argparse.Namespace) -> int:
     return 0
 
 
-TOKEN_VAR = "FACTORY_ENGINE_TOKEN"  # the API token the CLI reads the Desk's table with (`factory engine token new`)
-
-
 def api_get(settings: EngineSettings, path: str) -> http.client.HTTPResponse:
-    """A GET of the Desk's API on this machine with the CLI's token (`FACTORY_ENGINE_TOKEN`, a token of scope read or
-    wider): the API takes a bearer token, never the Desk's cookie. Waited on for the liveness bound, as anything the
-    engine waits on; SystemExit with why when there is no token or the Desk does not answer."""
-    token = os.environ.get(TOKEN_VAR, "").strip()
-    if not token:
-        raise SystemExit(f"factory engine: {TOKEN_VAR} names no token; make one with `factory engine token new NAME "
-                         f"--scope read` and set {TOKEN_VAR} to it")
-    host = "127.0.0.1" if settings.listen_host in ("0.0.0.0", "::") else settings.listen_host
-    conn = http.client.HTTPConnection(host, settings.listen_port, timeout=settings.heartbeat_timeout_seconds)
+    """A GET of the Desk's API on this machine with the CLI's own read token (`tokens.cli_token`, made the first time
+    it is needed): the API takes a bearer token, never the Desk's cookie. Waited on for the liveness bound, as anything
+    the engine waits on; SystemExit with why when the Desk does not answer."""
+    token = tokens.cli_token(settings)
+    conn = http.client.HTTPConnection(desk.local_host(settings.listen_host), settings.listen_port,
+                                      timeout=settings.heartbeat_timeout_seconds)
     try:
         conn.request("GET", path, headers={"Host": f"localhost:{settings.listen_port}",
                                             "Authorization": f"Bearer {token}"})
@@ -169,9 +163,10 @@ def api_get(settings: EngineSettings, path: str) -> http.client.HTTPResponse:
                          "`factory engine status` says why") from None
 
 
-def measures_lines(m: dict[str, Any]) -> list[str]:
-    """The live hub's measures as the System page says them (engine/live.py `measure_rows`), one per line."""
-    return [f"{label}: {value}" for label, value in live.measure_rows(m)]
+def measures_lines(m: dict[str, Any], zone: Any = None) -> list[str]:
+    """The live hub's measures as the System page says them (`fmt.live_measures`), one per line; their moment in the
+    engine's zone, as the Desk says it."""
+    return [f"{label}: {value}" for label, value in ui_fmt.live_measures(m, ui_fmt.clock(m["since"], tz=zone))]
 
 
 def desk_read(settings: EngineSettings, path: str, values: dict[str, str]) -> tuple[int, dict[str, Any]]:
@@ -191,7 +186,7 @@ def cmd_live(settings: EngineSettings, a: argparse.Namespace) -> int:
     if a.json:
         print(json.dumps(body["data"]))
     else:
-        print("\n".join(measures_lines(body["data"])))
+        print("\n".join(measures_lines(body["data"], settings.zone)))
     return 0
 
 

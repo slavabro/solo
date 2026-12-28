@@ -31,6 +31,9 @@ class Measures:
     lag_max: float | None
     reconnects: int  # subscriptions that came with versions already seen
     since: float  # wall time the hub started: what the counts are counted since
+    # what a timer per open page would have asked instead (each viewer's quickest read's period, once per period it was
+    # open, the left included): beside `pushes`, the asks the stream saved
+    polls: int
 
 
 @dataclass(eq=False)
@@ -54,6 +57,8 @@ class Subscription:
         self.told: dict[str, tuple[float | None, float | None]] = {}  # the (as_of, stale_at) last sent per key
         self.seen: dict[str, str] = {}  # the version of each key this viewer holds: never pushed again
         self.sent: float | None = None
+        self.opened = 0.0  # when it subscribed (the hub's clock)
+        self.period: float | None = None  # its quickest read's period: how often a timer would have asked instead
 
     def take(self) -> list[Frame]:
         """The frames owed now: a beat first when nothing was ever sent (it carries the bound), the pending pushes and
@@ -82,6 +87,7 @@ class Hub:
         self._reconnects = 0
         self._lag: tuple[float | None, float | None] = (None, None)
         self._since = clock.wall()
+        self._polls_left = 0  # `Measures.polls` of the viewers that left
 
     def key(self, raw: str) -> ReadKey:
         """`raw` as a key of a declared read whose scope exists now (`ReadSpec.accepts`); UnknownRead else."""
@@ -102,6 +108,8 @@ class Hub:
         sub = Subscription(self, wake)
         begin: list[ReadKey] = []
         with self._lock:
+            sub.opened = self._clock.now()
+            sub.period = min((self._spec_of(key.kind).reread_every for key in parsed), default=None)
             if seen:
                 self._reconnects += 1
             for key in parsed:
@@ -170,9 +178,17 @@ class Hub:
 
     def measures(self) -> Measures:
         with self._lock:
-            return Measures(len({s for c in self._channels.values() for s in c.viewers}), len(self._channels),
+            viewers = {s for c in self._channels.values() for s in c.viewers}
+            now = self._clock.now()
+            return Measures(len(viewers), len(self._channels),
                             sum(1 for c in self._channels.values() if c.cancel is not None), self._changes,
-                            self._pushes, self._lag[0], self._lag[1], self._reconnects, self._since)
+                            self._pushes, self._lag[0], self._lag[1], self._reconnects, self._since,
+                            self._polls_left + sum(self._polls(s, now) for s in viewers))
+
+    @staticmethod
+    def _polls(sub: Subscription, now: float) -> int:
+        """The asks a timer at the viewer's quickest period would have made since it subscribed."""
+        return int((now - sub.opened) // sub.period) if sub.period else 0
 
     def _every(self) -> tuple[float, float]:
         bound = self._bound()
@@ -213,6 +229,8 @@ class Hub:
     def _leave(self, sub: Subscription) -> None:
         cancels: list[Callable[[], None]] = []
         with self._lock:
+            if sub.keys:  # left once: a second close counts nothing
+                self._polls_left += self._polls(sub, self._clock.now())
             for key in sub.keys:
                 channel = self._channels.get(key)
                 if channel is None:

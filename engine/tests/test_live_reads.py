@@ -7,6 +7,7 @@ later is held to the same rule."""
 from __future__ import annotations
 
 import collections
+import math
 import re
 from html.parser import HTMLParser
 import unittest
@@ -14,8 +15,9 @@ from typing import Any
 from unittest import mock
 
 from engine import ops
+from engine.desk import samples
 from engine.factory import lane_queue, runlog
-from engine.readings import Kept
+from engine.readings import READERS, Kept
 from engine.settings import EngineSettings
 from tests.repo_fixture import make_repo
 from tests.test_desk import Isolated, Served
@@ -27,12 +29,14 @@ PROJECT = "local/demo"
 KEPT = ((runlog, ("connect",)), (ops, ("read_actions", "fleet")), (lane_queue, ("entries",)))
 
 
-AGE = re.compile(r"\bago\b|\bjust now\b")  # what ui_fmt.ago writes: an age, which goes untrue between pushes
+AGE = re.compile(r"\bago\b|\bjust now\b|\bSilent for\b")  # an age (ui_fmt.ago, `Silent for 5 min`),
+# which goes untrue between pushes
 VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"}
 
 
 class LiveText(HTMLParser):
-    """The text inside each `data-live` part of a page, one string per part."""
+    """The text inside each live part of a page, one string per part: `data-live`, or `live-plain` where the part names
+    no read yet (a sample, drawn with no stream behind it: the same part the Desk draws live)."""
 
     def __init__(self) -> None:
         super().__init__()
@@ -44,7 +48,8 @@ class LiveText(HTMLParser):
             return
         if self._depth:
             self._depth += 1
-        elif any(name == "data-live" for name, _ in attrs):
+        elif any(name == "data-live" or (name == "class" and "live-plain" in (value or "").split())
+                 for name, value in attrs):
             self._depth = 1
             self.parts.append("")
 
@@ -55,6 +60,25 @@ class LiveText(HTMLParser):
     def handle_data(self, data: str) -> None:
         if self._depth:
             self.parts[-1] += data
+
+
+class NoAgeInASamplesLivePart(unittest.TestCase):
+    """The same rule over every sample page (desk/samples.py), drawn by the real page functions: its fixtures hold what a
+    bare Desk does not, a product with its deploys and a running rollout, the fleet with a silent machine, the runs and
+    the Overview, so the parts that only draw with them are walked too."""
+
+    def test_no_sample_pages_live_part_says_an_age(self) -> None:
+        walked = []
+        for key, draw in samples.PAGES.items():
+            parser = LiveText()
+            parser.feed(draw())
+            walked += [key] * bool(parser.parts)
+            for text in parser.parts:
+                with self.subTest(key):
+                    self.assertIsNone(AGE.search(text), " ".join(text.split())[:300])
+        for key in ("production", "production-list", "fleet", "overview"):  # a walk that misses them proves nothing
+            self.assertIn(key, walked)
+        self.assertIn("Running now", samples.PAGES["production"]())  # the running rollout's line is drawn
 
 
 class ARefreshReadsOnlyWhatIsKept(unittest.TestCase, Isolated, Served):
@@ -116,6 +140,9 @@ class ARefreshReadsOnlyWhatIsKept(unittest.TestCase, Isolated, Served):
             made.clear()
             patches = [mock.patch.object(m, n, counted(m, n)) for m, names in KEPT for n in names]
             patches.append(mock.patch.object(Kept, "_read", read))
+            # what the warm request read stays current for the count, however long it took on this machine (a read
+            # due at its period is the reading's own, behind the page: never this refresh's)
+            patches += [mock.patch.object(self.desk.readings.of(kind), "fresh", math.inf) for kind in READERS]
             for p in patches:
                 p.start()
             try:

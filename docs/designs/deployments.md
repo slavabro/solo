@@ -225,7 +225,7 @@ production stays watched by the product when the factory is down.
      - **Releases,** apart from Serving so "Rolling out" never hides "Degraded": Rolling out (wave n of m), Waits for
        you, Releases paused (why; the app keeps serving), Held, Ships next, Up to date;
      - **Running:** the release by its title, its PR a small link under it, and since when;
-     - **Machine:** one word on the fleet machine it runs on (OK, Overloaded, Silent for 5 min, Never reported: the
+     - **Machine:** one word on the fleet machine it runs on (OK, Overloaded, Silent since 09:12, Never reported: the
        same words Fleet uses, from one function) and its name, linked to Fleet, which owns its numbers;
      - **Agent spend, last 7 days:** the factory's agent spend on the project over the last 7×24 hours against the
        7×24 hours before (▲/▼ and a word), linked to Costs; never its hosting.

@@ -10,6 +10,7 @@ import contextlib
 import dataclasses
 import http.client
 import io
+import itertools
 import json
 import os
 import re
@@ -17,24 +18,27 @@ import tempfile
 import threading
 import time
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import quote, unquote
 from typing import Any
 from unittest import mock
 
-from factory_runtime.live import Beat, Push, Scope, UnknownRead
+from factory_runtime.live import Beat, Push, ReadSpec, Scope, Still, UnknownRead
 from factory_runtime.live.core.hub import Hub, Measures
 from factory_runtime.live.testing.fakes import FakeClock, FakeProducer, FakeTicker
 
-from engine import cli, live as live_mod, ops, settings as settings_mod, tokens
-from engine.desk import pages
+from engine import cli, live as live_mod, ops, registry, settings as settings_mod, tokens
+from engine.desk import pages, repos
 from engine.activities import feeds as feed_activities
-from engine.factory import stores
+from engine.factory import install, stores, ui
 from engine.readings import READERS, Reader, Reading, Readings
 from engine.settings import EngineSettings
 from tests import STATE
 from tests.test_desk import Isolated, Served, behind_pages
 from tests.test_desk_samples import desk_branches
 
+ACME = lambda scope: scope.startswith("acme/")  # noqa: E731 — the scopes the fakes' "g" has: acme's projects
 LIMIT = 10.0  # seconds a test waits on an event before it calls the wait failed: its own bound, never a sleep
 BOUND = 60.0  # the liveness bound the fake hub is given
 
@@ -67,7 +71,7 @@ class ProducerTest(unittest.TestCase):
                 raise OSError("the run log is locked")
             return self.n["v"]
         self.w.readings.declare("t", fetch)
-        self.w.readings.declare("g", lambda key: f"ci of {key}")
+        self.w.readings.declare("g", lambda key: f"ci of {key}", ACME)
 
     def test_a_change_reads_the_key_again_and_pushes_once_and_an_unchanged_read_pushes_nothing(self):
         sub = self.w.hub.subscribe(["t"], {}, lambda: None)
@@ -88,10 +92,28 @@ class ProducerTest(unittest.TestCase):
         self.assertEqual(len(self.w.pushes(sub)), 1)
         self.assertEqual(self.calls[0], 1)  # told as kept: the fetch was not called again
 
-    def test_a_probed_kind_ticks_at_its_tuned_fresh_and_a_local_kind_never(self):
+    def test_every_kind_is_read_again_at_its_tuned_fresh_local_or_not(self):
         self.w.readings.tune({"g": {"fresh_seconds": 45}})
         self.w.hub.subscribe(["t", "g:acme/app"], {}, lambda: None)
-        self.assertEqual([t.seconds for t in self.w.ticker.running], [45])
+        self.assertEqual(sorted(t.seconds for t in self.w.ticker.running), [45, 60])
+
+    def test_a_local_change_no_notice_told_reaches_the_page_at_the_next_re_read(self):
+        """A schedule's workflow, a run ending on another machine: the engine's state moved and nothing announced it."""
+        sub = self.w.hub.subscribe(["t"], {}, lambda: None)
+        [first] = self.w.pushes(sub)
+        self.n["v"] = 2  # changed, and no notice
+        self.w.ticker.advance(59)
+        self.assertEqual(self.w.pushes(sub), [])
+        self.w.ticker.advance(1)  # the reader's fresh: read again
+        [second] = self.w.pushes(sub)
+        self.assertNotEqual(second.version, first.version)
+
+    def test_a_re_read_that_found_nothing_new_moves_the_page_s_stale_at_without_a_redraw(self):
+        sub = self.w.hub.subscribe(["t"], {}, lambda: None)
+        [first] = self.w.pushes(sub)
+        self.w.ticker.advance(60)  # read again: the same value, a later read time
+        [still] = [f for f in sub.take() if isinstance(f, Still)]
+        self.assertEqual((still.version, still.stale_at > first.stale_at), (first.version, True))
 
     def test_two_ticks_of_a_probe_are_two_reads(self):
         calls = [0]
@@ -99,7 +121,7 @@ class ProducerTest(unittest.TestCase):
         def fetch(key: str | None) -> int:
             calls[0] += 1
             return 1
-        self.w.readings.declare("g", fetch)
+        self.w.readings.declare("g", fetch, ACME)
         self.w.hub.subscribe(["g:acme/app"], {}, lambda: None)
         self.assertEqual(calls[0], 1)  # its first viewer: never read, so read
         self.w.ticker.advance(30)
@@ -112,7 +134,7 @@ class ProducerTest(unittest.TestCase):
         def fetch(key: str | None) -> int:
             calls[0] += 1
             raise OSError("GitHub is down")
-        self.w.readings.declare("g", fetch)
+        self.w.readings.declare("g", fetch, ACME)
         first = self.w.hub.subscribe(["g:acme/app"], {}, lambda: None)
         first.close()
         again = self.w.hub.subscribe(["g:acme/app"], {}, lambda: None)  # a reconnect: a new channel
@@ -125,7 +147,7 @@ class ProducerTest(unittest.TestCase):
         def fetch(key: str | None) -> str:
             calls.append(key)
             return f"ci of {key}"
-        self.w.readings.declare("g", fetch)
+        self.w.readings.declare("g", fetch, ACME)
         self.w.hub.subscribe(["g:acme/app", "g:acme/web"], {}, lambda: None)
         changes = self.w.hub.measures().changes
         self.w.readings.stale("g", "acme/app")
@@ -139,7 +161,9 @@ class ProducerTest(unittest.TestCase):
             name: str
             health: Reading[str]
         health = ["up"]
-        self.w.readings.declare("g", lambda key: View(key or "", Reading(health[0], time.time(), reader=READERS["production"])))
+        clock = itertools.count(1.0)  # each read's own read_at, sure to move between two reads
+        self.w.readings.declare("g", lambda key: View(key or "", Reading(health[0], next(clock), reader=READERS["production"])),
+                                ACME)
         sub = self.w.hub.subscribe(["g:acme/app"], {}, lambda: None)
         self.assertEqual(len(self.w.pushes(sub)), 1)
         self.w.ticker.advance(30)  # read again: the nested read_at and age moved, nothing a person reads did
@@ -205,9 +229,31 @@ class DeclaredTest(unittest.TestCase, Isolated, Served):
             with self.subTest(wrong), self.assertRaises(UnknownRead):
                 hub.subscribe([wrong], {}, lambda: None)
 
+    def test_no_declared_reader_is_without_a_period_or_a_scope_rule(self):
+        """Every kind the Desk reads is read again while viewed at its reader's fresh, local or not, and one that takes
+        a scope says which exist: a reader added later without them is refused where it is declared."""
+        specs, declared = live_mod.Specs(self.desk.readings), []
+        for kind, reader in READERS.items():
+            kept = self.desk.readings.of(kind)
+            if not kept.declared_fetch:
+                continue
+            declared.append(kind)
+            spec = specs(kind)
+            with self.subTest(kind):
+                self.assertEqual(spec.reread_every, kept.fresh)
+                self.assertGreater(spec.reread_every, 0)
+                self.assertEqual(spec.accepts is None, reader.scope == Scope.NONE)
+        self.assertIn("engine.state", declared)  # local ones too: never only on a notice
+        self.assertIn("flow.runs", declared)
+        readings = Readings(background=False, readers={"x": Reader("x", "y", fresh=1, scope=Scope.NEEDED)})
+        with self.assertRaises(ValueError):
+            readings.declare("x", lambda key: 1)  # a scope and no rule of which exist
+        with self.assertRaises(ValueError):
+            ReadSpec("x", None)  # type: ignore[arg-type]
+
     def test_a_needed_kind_never_drawn_since_the_desk_started_is_read_through_its_fetch(self):
         with mock.patch.object(ops, "fleet", return_value=[]):
-            self.desk.readings.declare("flow.runs", lambda key: f"runs of {key}")
+            self.desk.readings.declare("flow.runs", lambda key: f"runs of {key}", lambda scope: scope == "local/demo")
             sub = self.desk.hub.subscribe(["flow.runs:local/demo"], {}, lambda: None)
             frames = sub.take()
         self.assertEqual([type(f) for f in frames], [Beat, Push])
@@ -220,13 +266,141 @@ class DeclaredTest(unittest.TestCase, Isolated, Served):
             status, _, page = self.get(path)
             if status == 200:
                 for reads in re.findall(r'data-live[^>]*data-reads="([^"]*)"', page):
-                    named.update(r.split(":", 1)[0] for r in reads.split())
+                    named.update(unquote(r.rsplit("@", 1)[0]).split(":", 1)[0] for r in reads.split())  # key@version
         self.assertIn("engine.state", named)  # a walk that finds nothing proves nothing
         local = {f"github.{k}" for k in ("ci", "prs")}  # the test's Desk reads GitHub in readings of its own
         self.assertEqual({k for k in named - local if not self.desk.readings.of(k).declared_fetch}, set())
         status, _, body = self.get("/live?read=deploy.record:acme/app")  # read only inside production's own read
         self.assertEqual(status, 422)
         self.assertIn("not read by this Desk", body)
+
+
+class ScopesTest(unittest.TestCase, Isolated, Served):
+    """A client names a read's scope; only one that exists now (a served project, a configured checkout, a number of
+    days) is subscribed, and nothing is read or kept for any other."""
+
+    def setUp(self) -> None:
+        self.base = self.isolate(self)
+        os.environ["FACTORY_ENGINE_STATE"] = str(self.base / "state")
+        self.addCleanup(os.environ.__setitem__, "FACTORY_ENGINE_STATE", STATE)
+        self.checkout = (self.base / "app").resolve()
+        self.settings = EngineSettings(time_zone="UTC", server_port=1, repos=(str(self.checkout),))
+        self.serve(self, self.settings)
+        self.sign_in()
+        self.ran: list[Path] = []
+        reads = mock.patch.dict(repos.READS, {"ci": lambda root: self.ran.append(root) or "ok"})
+        reads.start()
+        self.addCleanup(reads.stop)
+        self.desk.github = repos.GitHub(self.desk.readings, background=False,
+                                        roots=lambda: self.settings.repo_paths())  # as the running Desk makes it
+
+    def test_a_scope_that_does_not_exist_is_refused_with_422_and_no_fetch_runs(self):
+        token = tokens.make(settings_mod.load(), "watch", "read", "person")
+        bearer = {"Authorization": f"Bearer {token}"}
+        for wrong in ("github.ci:/tmp", "github.ci:/", "costs:x", "costs:0", "flows.figures:-7", "flow.runs:/etc",
+                      "flow.usage:acme/nothing|7"):
+            with self.subTest(wrong):
+                status, _, body = self.get(f"/api/v1/live?read={quote(wrong)}", cookie="", headers=bearer)
+                self.assertEqual(status, 422, body)
+        self.assertEqual(self.ran, [])
+        self.assertEqual(self.desk.readings.of("github.ci").keys(), [])  # nothing kept for a refused key
+        self.assertEqual(self.desk.hub.measures().keys, 0)
+        sub = self.desk.hub.subscribe([f"github.ci:{self.checkout}", "costs:7"], {}, lambda: None)  # these exist
+        self.addCleanup(sub.close)
+        self.assertEqual(self.ran, [self.checkout])
+
+
+class LiveMarkupTest(unittest.TestCase):
+    """What makes a page live is the part `ui.live` draws, never the words in its text; a page says no state it is not
+    in; a page that cannot be fetched again draws its parts plain."""
+
+    def test_a_page_is_live_by_its_part_never_by_the_words_data_live_in_its_text(self):
+        read = Reading("x", time.time(), reader=READERS["fleet"], wire="fleet", version="v1")
+        self.assertTrue(ui.is_live(pages.live_region("now", [read], "<p>3 machines.</p>")))
+        for text in ("<pre>&lt;div data-live&gt; a kept diff</pre>", "<p>the attribute data-live, named</p>",
+                     ui.live_state(60, shown="stale", at=time.time()),  # the design page's samples: data-live-at
+                     pages.live_region("now", [], "<p>drawn before its readings</p>")):  # plain: no stream
+            self.assertFalse(ui.is_live(text), text)
+
+    def test_the_page_state_is_drawn_hidden_so_a_page_without_its_script_says_none(self):
+        drawn = ui.live_state(60)
+        states = re.findall(r'<span data-state="(\w+)"([^>]*)>', drawn)
+        self.assertEqual([s for s, _ in states], [s for s, _, _ in ui.STATES])
+        self.assertEqual([s for s, attrs in states if "hidden" not in attrs], [])  # not even Connecting…
+
+    def test_the_join_code_page_is_plain_and_the_fleet_page_names_its_read(self):
+        settings = EngineSettings(time_zone="UTC")
+        now = time.time()
+        read = Reading([], now, reader=READERS["fleet"], wire="fleet", version="v1")
+        code = {"valid_minutes": 10, "command": "factory fleet join ABCD-1234"}
+        once = pages.fleet_page(settings, [], "", now, code)  # the answer to its POST, no-store: never fetched again
+        self.assertNotIn("data-live", once)
+        self.assertIn('class="live-plain" id="live-fleet-now"', once)
+        page = pages.fleet_page(settings, [], "", now, None, read=read)
+        self.assertIn('data-reads="fleet@v1"', page)
+
+
+class OneOwnerTest(unittest.TestCase):
+    """Rules the review found written twice or thrice, each now in one place its callers use."""
+
+    def test_a_desk_on_every_interface_is_reached_on_loopback_by_the_probe_and_the_cli_alike(self):
+        from engine.desk import server as desk
+        self.assertEqual([desk.local_host(h) for h in ("0.0.0.0", "::", "10.0.0.5", "localhost")],
+                         ["127.0.0.1", "127.0.0.1", "10.0.0.5", "localhost"])
+        asked: list[str] = []
+
+        class Refused(http.client.HTTPConnection):
+            def __init__(self, host: str, *a: Any, **kw: Any) -> None:
+                asked.append(host)
+                raise OSError("nothing listens")
+        settings = EngineSettings(time_zone="UTC", listen="0.0.0.0:8245")
+        with mock.patch.object(http.client, "HTTPConnection", Refused), \
+                mock.patch.object(tokens, "cli_token", lambda s: "t"), contextlib.suppress(OSError, SystemExit):
+            cli.api_get(settings, "/api/v1/engine/live")
+        with mock.patch.object(http.client, "HTTPConnection", Refused), contextlib.suppress(OSError):
+            desk.probe(8245, 1.0, "0.0.0.0")
+        self.assertEqual(asked, ["127.0.0.1", "127.0.0.1"])
+
+    def test_a_compound_keys_subject_is_its_first_part(self):
+        from engine import readings
+        self.assertEqual([readings.key_subject(k) for k in ("acme/app|7", "acme/app", "", None)],
+                         ["acme/app", "acme/app", "", ""])
+
+
+class FleetSilenceTest(unittest.TestCase, Isolated, Served):
+    """A machine that stops reporting writes nothing, so no notice comes: the fleet's re-read at its fresh finds it
+    silent (its state is part of the read), and an open Fleet page is pushed and redrawn saying so."""
+
+    def setUp(self) -> None:
+        self.base = self.isolate(self)
+        os.environ["FACTORY_ENGINE_STATE"] = str(self.base / "state")
+        self.addCleanup(os.environ.__setitem__, "FACTORY_ENGINE_STATE", STATE)
+        self.serve(self, EngineSettings(time_zone="UTC", server_port=1))
+        self.sign_in()
+        self.ticker = FakeTicker()
+        self.desk.hub, self.desk.producer = live_mod.build(self.desk.readings, lambda: BOUND, self.ticker, FakeClock())
+        self.now = [time.time()]
+        clock = mock.patch.object(time, "time", lambda: self.now[0])
+        clock.start()
+        self.addCleanup(clock.stop)
+        at = datetime.fromtimestamp(self.now[0], timezone.utc).isoformat()
+        machines = [registry.Machine("lab", "Lab box", ("ci",), at, at, {"cores": 4, "load": 0.5})]
+        fleet = mock.patch.object(ops, "fleet", lambda settings: machines)
+        fleet.start()
+        self.addCleanup(fleet.stop)
+
+    def test_a_machine_falling_silent_reaches_an_open_fleet_page(self):
+        sub = self.desk.hub.subscribe(["fleet"], {}, lambda: None)
+        self.addCleanup(sub.close)
+        [first] = [f for f in sub.take() if isinstance(f, Push)]
+        self.assertIn("all reporting", self.get("/fleet")[2])
+        self.now[0] += READERS["machine.report"].stale + 1  # past its limit, and nothing written
+        self.ticker.advance(self.desk.readings.of("fleet").fresh)
+        [silent] = [f for f in sub.take() if isinstance(f, Push)]
+        self.assertNotEqual(silent.version, first.version)
+        page = self.get("/fleet")[2]
+        self.assertIn("Silent since", page)
+        self.assertNotIn("all reporting", page)
 
 
 class NoticesTest(unittest.TestCase):
@@ -261,6 +435,23 @@ class NoticesTest(unittest.TestCase):
         self.assertTrue(got.wait(LIMIT))
         self.assertEqual(sorted(heard[1:]), [("flow.runs", None), ("inbox", None)])  # GitHub is told by no notice
 
+    def test_a_kind_that_fails_never_stops_the_listener(self):
+        heard: list[tuple[str, str | None]] = []
+        got = threading.Event()
+
+        def changed(kind: str, subject: str | None) -> None:
+            if kind == "flow.runs":
+                raise OSError("the run log is locked")  # one kind that can't be read again
+            heard.append((kind, subject))
+            if kind == "github.ci":
+                got.set()
+        stop = live_mod.Notices(self.readings).listen(changed)
+        self.addCleanup(stop)
+        stores.announce()  # every local kind: flow.runs fails, inbox is still told
+        stores.announce("github.ci", "/x")  # and the next notice still arrives
+        self.assertTrue(got.wait(LIMIT))
+        self.assertEqual(heard, [("inbox", None), ("github.ci", "/x")])
+
     def test_the_workers_interceptor_announces_once_when_an_activity_ends_raising_or_not(self):
         told: list[tuple[str, str]] = []
 
@@ -291,7 +482,8 @@ class NoticesTest(unittest.TestCase):
         acts = feed_activities.FeedActivities(None, settings, load=lambda: settings)  # type: ignore[arg-type]
         state = FeedState(ref=FeedRef(project_id="o/f", kind="fake"), reconciled_at=1.0,
                           stale=[["deploy.record", "o/f"], ["deploy.releases", "o/f"]])
-        with mock.patch.dict(feeds.KINDS, {"fake": feeds.Kind("fake", "a stand-in", subjects=None, read=read)}), \
+        # the registry whole first (`kinds()` declares them): a kind declared inside the patch would leave with it
+        with mock.patch.dict(feeds.kinds(), {"fake": feeds.Kind("fake", "a stand-in", subjects=None, read=read)}), \
                 mock.patch.object(feed_activities.stores, "announce",
                                   lambda kind="", subject="": told.append((kind, subject))):
             asyncio.run(acts.feed_read(state))
@@ -392,7 +584,7 @@ class RoutesTest(unittest.TestCase, Isolated, Served):
                 two.set()
         settings = EngineSettings(listen=f"127.0.0.1:{self.port}")
         args = argparse.Namespace(reads=["fleet"], frames=3)
-        with mock.patch.dict(os.environ, {cli.TOKEN_VAR: token}), mock.patch.object(cli, "print", shown, create=True):
+        with mock.patch.object(cli, "print", shown, create=True):  # the CLI's own token: none given
             watching = threading.Thread(target=cli.cmd_watch, args=(settings, args))
             watching.start()
             self.assertTrue(two.wait(LIMIT))  # the beat and the first answer
@@ -402,6 +594,18 @@ class RoutesTest(unittest.TestCase, Isolated, Served):
         self.assertEqual([p["event"] for p in printed], ["beat", "read", "read"])
         self.assertNotEqual(printed[1]["version"], printed[2]["version"])
 
+    def test_the_cli_reads_with_a_token_of_its_own_made_once_and_again_when_revoked(self):
+        settings = settings_mod.load()
+        self.assertFalse(install.CLI_TOKEN.exists())
+        first = tokens.cli_token(settings)
+        self.assertEqual((tokens.check(settings, first).scope, os.stat(install.CLI_TOKEN).st_mode & 0o777),
+                         ("read", 0o600))
+        self.assertEqual(tokens.cli_token(settings), first)  # kept: one token per machine, not one per call
+        tokens.revoke(settings, tokens.CLI)
+        again = tokens.cli_token(settings)
+        self.assertNotEqual(again, first)
+        self.assertIsNotNone(tokens.check(settings, again))
+
     def test_the_hubs_measures_in_every_face(self):
         token = self.token()
         status, _, body = self.get("/api/v1/engine/live", cookie="", headers={"Authorization": f"Bearer {token}"})
@@ -410,7 +614,7 @@ class RoutesTest(unittest.TestCase, Isolated, Served):
         self.assertEqual((data["viewers"], data["lag_last"]), (0, None))
         out = io.StringIO()
         settings = EngineSettings(listen=f"127.0.0.1:{self.port}")
-        with mock.patch.dict(os.environ, {cli.TOKEN_VAR: token}), contextlib.redirect_stdout(out):
+        with contextlib.redirect_stdout(out):
             cli.cmd_live(settings, argparse.Namespace(json=False))
         said = out.getvalue()
         self.assertIn("Streams open: 0", said)
@@ -420,27 +624,37 @@ class RoutesTest(unittest.TestCase, Isolated, Served):
         self.assertIn("no push yet", page)
         self.assertNotRegex(page, r"From change to page, last / worst</td><td[^>]*>0")
         got = io.StringIO()  # the table's generic `get` reaches the same read: the Desk holds it, so it asks the Desk
-        with mock.patch.dict(os.environ, {cli.TOKEN_VAR: token}), contextlib.redirect_stdout(got):
+        with contextlib.redirect_stdout(got):
             code = asyncio.run(cli.cmd_table(None, settings, argparse.Namespace(command="get", path="/engine/live",
                                                                                 values=[])))
         self.assertEqual((code, json.loads(got.getvalue())["data"]["viewers"]), (0, 0))
 
 
 class MeasuresTextTest(unittest.TestCase):
-    """The hub's figures as each face says them, from one table (engine/live.py `measure_rows`)."""
+    """The hub's figures as each face says them, from one table (`fmt.live_measures`), their moment in the engine's
+    zone."""
 
-    M = Measures(viewers=3, keys=5, probed=2, changes=7, pushes=11, lag_last=0.44, lag_max=2.05, reconnects=1)
+    SINCE = 1_795_000_000.0  # Wed 18 Nov 2026 11:06:40 UTC: the moment the counts start
+    M = Measures(viewers=3, keys=5, probed=2, changes=7, pushes=12_345, lag_last=0.44, lag_max=2.05, reconnects=1,
+                 since=SINCE, polls=98_765)
 
-    def test_the_lag_reads_to_a_tenth_of_a_second_last_then_worst_and_the_counts_whole(self):
+    def test_the_lag_reads_to_a_tenth_of_a_second_last_then_worst_and_the_counts_with_their_window(self):
         # 0.44 -> "0.4"; 2.05 is held as 2.04999… in binary, so Python's .1f gives "2.0"
-        lines = cli.measures_lines(dataclasses.asdict(self.M))
-        self.assertEqual(lines, ["Streams open: 3", "Reads watched: 5", "Reads checked on a timer: 2",
-                                 "Changes heard: 7", "Pushes: 11", "From change to page, last / worst: 0.4 s / 2.0 s",
-                                 "Reconnects: 1"])
+        zone = settings_mod.EngineSettings(time_zone="Asia/Jerusalem").zone
+        lines = cli.measures_lines(dataclasses.asdict(self.M), zone)
+        self.assertEqual(lines, ["Counted since: Wed 18 Nov 13:06", "Streams open: 3", "Reads watched: 5",
+                                 "Reads checked on a timer: 2", "Changes heard: 7", "Pushes: 12,345",
+                                 "Page asks a timer would have made: 98,765",
+                                 "From change to page, last / worst: 0.4 s / 2.0 s", "Reconnects: 1"])
+        token = ui.ZONE.set(zone)
+        self.addCleanup(ui.ZONE.reset, token)
         html = pages.measures_html(self.M)
-        self.assertIn("3 streams watch 5 reads; the last push came 0.4 s after its change.", html)
+        self.assertIn("3 streams watch 5 reads; the last push came 0.4 s after its change; 12,345 pushes where a "
+                      "timer would have asked 98,765 times. Counted since Wed 18 Nov 13:06.", html)
         cells = re.findall(r"<td[^>]*>(.*?)</td>", html)
         self.assertEqual(list(zip(cells[::2], cells[1::2])), [tuple(line.split(": ", 1)) for line in lines])
+        one = pages.measures_html(dataclasses.replace(self.M, viewers=1, keys=1, lag_last=None, pushes=0, polls=1))
+        self.assertIn("1 stream watches 1 read; no push yet; 0 pushes where a timer would have asked 1 time.", one)
 
 
 if __name__ == "__main__":

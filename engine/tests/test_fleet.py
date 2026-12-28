@@ -7,13 +7,14 @@ import os
 import time
 import unittest
 from dataclasses import replace
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 
 from engine import api, ops, registry, tokens
 from engine import settings as settings_mod
 from engine.desk import pages
-from engine.factory import agent, install
+from engine.factory import agent, install, ui
 from tests.test_desk import Isolated, Served
 
 
@@ -148,8 +149,12 @@ class FleetTest(unittest.TestCase, Isolated, Served):
         self.assertIn("Never reported", page)
         registry.report(self.settings, "laptop", {"cores": 8, "load": 0.5})
         later = time.time() + 2 * 86400
+        token = ui.ZONE.set(timezone.utc)  # the engine's zone, as the Desk sets it per request
+        self.addCleanup(ui.ZONE.reset, token)
         page = pages.fleet_page(self.settings, ops.fleet(self.settings), "tok", later)
-        self.assertIn("Silent for 2 days", page)
+        laptop = next(m for m in ops.fleet(self.settings) if m.id == "laptop")
+        reported = datetime.fromisoformat(laptop.reported_at or "").astimezone(timezone.utc)
+        self.assertIn(f"Silent since {reported:%a %d %b %H:%M}", page)  # a moment, never an age: true while it stays
         self.assertIn("silent: ", page)
         self.assertIn('data-state="degraded"', page)  # a shape with the word, never colour alone
 

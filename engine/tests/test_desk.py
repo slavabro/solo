@@ -511,7 +511,8 @@ class Isolated:
         guard = mock.patch.object(desk_server, "get_client", never_the_machines)
         guard.start()
         case.addCleanup(guard.stop)
-        for name, value in (("DESK_TOKEN", base / "desk.token"), ("SETTINGS", base / "engine.toml"),
+        for name, value in (("DESK_TOKEN", base / "desk.token"), ("CLI_TOKEN", base / "cli.token"),
+                            ("SETTINGS", base / "engine.toml"),
                             ("BUILDS", base / "builds"), ("CURRENT", base / "current"), ("SOURCE", base / "source"),
                             ("DEPLOY_SOURCE", base / "deploy-source.toml"), ("DEPLOY_LOCK", base / "deploy.lock")):
             patch = mock.patch.object(install, name, value)
@@ -1480,6 +1481,8 @@ class KeptReadsTest(unittest.TestCase, Isolated, Served):
         self.engine(pages.Live(snapshot(settings=self.settings)))
         live = self.desk.live(self.settings)
         self.assertIsNotNone(live.read)
+        token = ui.ZONE.set(self.settings.zone)  # the moment in the engine's zone, as each request writes it
+        self.addCleanup(ui.ZONE.reset, token)
         for target in ("/engine", "/projects", "/"):
             self.assertIn(pages.as_of(live.read), self.look(target, times=1)[0], target)
 

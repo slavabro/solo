@@ -23,7 +23,6 @@ from urllib.parse import parse_qsl, quote, urlencode, urlsplit
 from zoneinfo import ZoneInfo
 
 from engine import delivery, health as engine_health, ops, production, registry, schedules
-from engine.live import NO_PUSH, measure_rows, seconds_text
 from engine import settings as settings_mod
 from engine.desk import figures
 from engine.desk.repos import CI, PR, RepoGitHub
@@ -153,7 +152,11 @@ def live_region(region: str, reads: Iterable[Reading[Any] | None], body: str, re
     """A part of a page kept current while it is open (ui.live): it names the readings it draws, by their live keys
     (`Reading.wire`), and a push of any of them redraws it. Each one named is a kind the Desk declares a fetch for.
     `reload` as ui.live says."""
-    return str(ui.live(region, [r.wire for r in reads if r is not None and r.wire], body, reload))
+    named: dict[str, str] = {}
+    for r in reads:
+        if r is not None and r.wire:
+            named.setdefault(r.wire, r.version)  # the version it was drawn from: the stream owes the page nothing newer
+    return str(ui.live(region, named, body, reload))
 
 
 def zone(settings: EngineSettings) -> ZoneInfo:
@@ -398,16 +401,19 @@ def sections(shell: ops.FrameState) -> list[ui_frame.NavSection]:
 
 
 def measures_html(m: Any) -> str:
-    """The live hub's own numbers (factory_runtime.live Measures): a finding first, then each figure with its unit; the
-    lag "no push yet" before any push, never 0."""
-    lag = f"the last push came {seconds_text(m.lag_last)} after its change" if m.lag_last is not None else NO_PUSH
-    finding = f"{plural(m.viewers, 'stream')} watch {plural(m.keys, 'read')}; {lag}."
-    rows = measure_rows(dataclasses.asdict(m))
-    return f"<p>{e(finding)}</p>" + table([Col("Measure"), Col("Value", num=True)], [[e(a), e(b)] for a, b in rows])
+    """The live hub's own numbers (factory_runtime.live Measures): a finding first, then each figure with its unit,
+    since the moment they are counted from; the lag "no push yet" before any push, never 0 (`fmt.live_measures`)."""
+    fields, since = dataclasses.asdict(m), ui_fmt.clock(m.since, tz=ui.ZONE.get())
+    rows = ui_fmt.live_measures(fields, since)
+    return (f"<p>{e(ui_fmt.live_finding(fields, since))}</p>"
+            + table([Col("Measure"), Col("Value", num=True)], [[e(a), e(b)] for a, b in rows]))
 
 
 def system_tabs(here: str) -> str:
     return str(ui.tabs("System", [ui.Tab(label, href, current=href == here) for label, href in SYSTEM_TABS]))
+
+
+ICON_PATH = "/icon.svg"  # the icon every page names (assets.ICON), so no browser asks for `/favicon.ico`
 
 
 def document(title: str, here: str, main: str, nav: Sequence[ui_frame.NavSection], status: str = "",
@@ -418,7 +424,8 @@ def document(title: str, here: str, main: str, nav: Sequence[ui_frame.NavSection
     zone = f' data-zone="{e(ui.zone_name())}"' if ui.zone_name() else ""  # what the script writes a time in
     return (f'<!doctype html><html lang="en"{zone}><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1">'
-            f'<title>{e(title)} · Solo Desk</title><link rel="stylesheet" href="/desk.css">'
+            f'<title>{e(title)} · Solo Desk</title><link rel="icon" href="{ICON_PATH}" type="image/svg+xml">'
+            '<link rel="stylesheet" href="/desk.css">'
             f'<script src="/desk.js" defer></script>{templates}</head><body>'
             f'{ui_frame.frame("Solo Desk", nav, here, main, status)}</body></html>')
 
@@ -1037,7 +1044,7 @@ def build_rows(live: Live) -> str:
             worker = f"worker: {unread(live.pollers_error)}"
         else:
             polled = live.pollers.get(b.build_id)
-            worker = e(f"worker polling (last {ago(time.time() - polled.timestamp())})" if polled else "no worker polling")
+            worker = f"worker polling (last at {ui.clock(polled.timestamp())})" if polled else "no worker polling"
         items.append(f"<code>{e(b.build_id)}</code> {state}<div class=\"note\">from commit "
                      f"<code>{e(short(b.commit))}</code> · {worker}</div>")
     kept = ops.kept_words(snap.builds)
@@ -1117,7 +1124,7 @@ def feeds_html(views: list[Any]) -> str:
             last = '<span class="note">not read yet</span>'
         else:
             last = (mark("done", "Read") if v.ok else mark("failed", "Failed")) + (
-                f' <span class="note">{ago(time.time() - v.read_at)} ago</span>' if v.read_at else "")
+                f' <span class="note">at {ui.clock(v.read_at)}</span>' if v.read_at else "")
             last += f'<div class="note">{e(v.message)}</div>' if v.message else ""
         rows.append([f"<code>{e(v.subject)}/{e(v.kind)}</code><div class=\"note\">{e(v.says)}</div>", how,
                      f"{v.pull_seconds} s · {v.reconcile_seconds} s", last])
@@ -1337,10 +1344,12 @@ def result_mark(result: str | None, auto: bool = False) -> str:
 
 
 def since_words(iso: str | None) -> str:
+    """Since when, as a moment (`ui.clock`): a part is redrawn only when what it shows changes, so an age would go
+    untrue on a page left open."""
     if not iso:
         return "—"
     moment = datetime.fromisoformat(iso)
-    return ago((datetime.now(timezone.utc) - moment).total_seconds())
+    return str(ui.clock((moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)).timestamp()))
 
 
 def took(seconds: float | None) -> str:
@@ -2693,6 +2702,7 @@ document.querySelectorAll("form[data-dirty]").forEach((f) => {
     }
   };
   clocks();
+  show({state: "connecting", at: null});  // drawn hidden: a page read without this script claims no state
   const note = () => document.getElementById("live-updated").content.firstElementChild.cloneNode(true);
   const bound = Number(document.querySelector(".live-state")?.dataset.bound) || null;  // the page's, until a beat says it
   liveRegions({url: "/live", keep, onState: show, note, bound,
@@ -3009,12 +3019,12 @@ def overloaded(report: dict[str, Any]) -> bool:
 
 def machine_state(m: Any, now: float) -> tuple[str, str, int]:
     """A machine's state in one word, as Fleet and the Production page say it: (status key, word, how bad, 0 best):
-    Never reported, Silent for 5 min, Overloaded, or OK."""
+    Never reported, Silent since 09:12 (a moment in the engine's zone, never an age), Overloaded, or OK."""
     r = machine_report(m, now)
     if r.read_at is None:
         return "unknown", "Never reported", 3
     if r.stale(now):
-        return "degraded", f"Silent for {ui_fmt.ago(r.age(now)).removesuffix(' ago')}", 2
+        return "degraded", f"Silent since {ui_fmt.clock(r.read_at, now, ui.ZONE.get())}", 2
     if overloaded(r.value or {}):
         return "degraded", "Overloaded", 1
     return "done", "OK", 0
@@ -3060,7 +3070,7 @@ def fleet_page(settings: EngineSettings, machines: list[Any], form: str, now: fl
                         for role in m.roles) or '<span class="note">no role yet</span>'
         roles += change_machine(m, form) if form else ""
         key, word, _ = machine_state(m, now)
-        reported = mark(key, word) if unheard else mark("done", ui_fmt.ago(r.age(now)))
+        reported = mark(key, word) if unheard else mark("done", ui_fmt.clock(r.read_at, now, ui.ZONE.get()))
         remove = (confirm_button("fleet-remove", {"machine": m.id}, "Remove…", quiet=True)
                   if form and not m.control_plane else "")
         report = r.value or {}
@@ -3187,7 +3197,7 @@ def deployer_note(r: Any, project: str, labels: Labels) -> str:
 def since_html(r: Any) -> str:
     if not r.ended:
         return ""
-    return f'<span class="note">since {e(ui_fmt.ago(time.time() - datetime.fromisoformat(r.ended).timestamp()))}</span>'
+    return f'<span class="note">since {since_words(r.ended)}</span>'
 
 
 def release_html(view: Any, project: str, labels: Labels) -> str:
@@ -3857,8 +3867,8 @@ def rollout_run_html(run: Any, settings: EngineSettings, project: str, environme
                  "deploying": "its instances are deploying",
                  "soaking": f"each instance must stay healthy for {r.soak_minutes} min",
                  "waiting": "waits for your yes"}.get(r.doing, r.doing)
-        since = f", since {ago(time.time() - datetime.fromisoformat(r.since).timestamp())}" if r.since else ""
-        line = f"{mark(icon, word)} {release} — {e(', '.join(x for x in (wave, doing) if x))}{e(since)}"
+        since = f", since {since_words(r.since)}" if r.since else ""
+        line = f"{mark(icon, word)} {release} — {e(', '.join(x for x in (wave, doing) if x))}{since}"
     else:
         line = f"Last rollout: {mark(icon, word)} {release} — {said(r.says, project, labels)}"
     yes = (actions(confirm_button("production-approve", {"project": project, "environment": environment,

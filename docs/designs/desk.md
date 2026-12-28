@@ -178,20 +178,28 @@ Windows: Engine › │ Machines › │ Not built yet: Incidents (#135) │ Ide
 Every page that shows data updates itself while it is open, through the live module (modules.md, `factory_runtime.live`)
 and nothing of its own: no page sets a timer or opens a stream (two `[[banned]]` page rules in `.skillcheck.toml`, which skillcheck holds every Desk module and UI part to).
 
-- **Parts name their reads.** A live part (`ui.live`) names the readings it draws in `data-reads` (`kind` or
-  `kind:scope`, a reading's `wire`). The page's script (assets.py: the module's `client.js` and `regions.js`, then the
+- **Parts name their reads.** A live part (`ui.live`) names the readings it draws in `data-reads`, each with the
+  version it was drawn from (`kind@version` or `kind:scope@version`, the key percent-encoded, so a path with a space
+  stays one entry); the stream starts from those versions, so the first push after connecting never refetches what was
+  just drawn. A part with no read yet (a sample, a page drawn before its readings) is plain (`live-plain`) and opens
+  no stream. The page's script (assets.py: the module's `client.js` and `regions.js`, then the
   Desk's block) opens one stream for the union of them, `GET /live` with the Desk's cookie; the API serves the same
   stream at `/api/v1/live` to a token of scope read, and `factory engine watch READ` prints it.
-- **Pushed on change.** Each kind is read one way, declared once (`Readings.declare`); the hub keeps one producer per
-  viewed key. A read kept is told to it (`Readings`' `kept` hook) and becomes a push only when its version changed
+- **Which reads exist.** Each kind is read one way, declared once (`Readings.declare`) with which scopes exist now
+  (a served project, a configured checkout, a whole number of days): the hub refuses any other key with 422 before
+  anything is subscribed, read or kept.
+- **Pushed on change, re-read on a period.** The hub keeps one producer per viewed key and reads every one again at
+  its reader's `fresh` while someone views it: none is exempt, since not every change is announced, and a value that
+  moves with time alone (a machine gone silent, a read gone stale) is found by that re-read. A notice only brings the
+  next read forward. A read kept is told to it (`Readings`' `kept` hook) and becomes a push only when its version changed
   (the value, its error or stale flag; never its clock, nor the clocks of the readings it nests). A change the Desk
   makes itself (`Readings.changed`, `stale`) reads the viewed keys again, and a person's own is read before their
   next page even while a stream views it; a change another process makes is announced on the notice socket
   (`live.sock` in the state folder): every commit to the factory's record that changed rows (`stores.open_db`; a
   derived cache, the usage scan's, passes `record=False` and stays quiet), every worker activity's end
-  (`live.Announcing`) and each pair a feed is told is stale (only that subject's keys are read again). A source that
-  sends no change (GitHub, a health probe) is read at each tick of its reader's own `fresh` while someone views it,
-  and never when nobody does.
+  (`live.Announcing`) and each pair a feed is told is stale (only that subject's keys are read again). Nothing is
+  read for a key nobody views. A re-read that finds the same version with new times (`as_of`, `stale_at`) sends them
+  alone (a `still` frame): the top bar's state follows with no redraw.
 - **A push redraws the page once.** The page fetches itself and swaps each part's new HTML in place, keeping what the
   reader opened, folded or ticked. A part the person is using (focus on a control in it, an open menu, a field they
   changed) is held: it says "Updated · Show", and Show puts the newest version in. A part whose first read was under
@@ -200,10 +208,15 @@ and nothing of its own: no page sets a timer or opens a stream (two `[[banned]]`
 - **The page says whether it is current**, in the top bar: Connecting… until the first beat, Live, Stale · as of
   14:03 (a read past its `stale_at`), Not current · as of 14:03 (a read's last try failed), Connection lost (silence
   past the liveness bound, or a refused stream, with Reload). Times are times of day (`ui.clock`), never an age,
-  so a page that is not redrawn never goes untrue.
-- **Measured**: the hub's streams, reads watched, reads probed, changes, pushes, reconnects and the lag from a change
-  to its push are the `live` read: the System page's "Live pages" part, `GET /api/v1/engine/live` and
-  `factory engine live`.
+  so a page that is not redrawn never goes untrue; every moment a page shows is written by the one formatter
+  (`fmt.clock`) in the engine's zone, which the page names (`<html data-zone>`) for its script to write in too.
+- **Measured**: the hub's streams, reads watched, reads checked on a timer, changes, pushes, reconnects, the lag
+  from a change to its push, and the page asks a timer at each viewer's quickest read would have made instead (what
+  each page did before the stream; each push costs at most one page ask) are the `live` read, counted since the hub
+  started: the System page's "Live pages" part, `GET /api/v1/engine/live` and `factory engine live`, whose reads of
+  the Desk's API use the CLI's own read token (`cli.token` in the config folder, made at first need).
+- **Its files.** The Desk and its preview answer every file a page names from one table (`assets.FILES`: the
+  stylesheet, the script, the icon every page names so no browser asks for `/favicon.ico`, a sample's picture).
 
 ### Topology to come
 

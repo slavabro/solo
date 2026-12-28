@@ -66,12 +66,8 @@ def policy(target: str) -> str:
 def answer(target: str) -> tuple[str, str] | None:
     """(body, content type) of an address, or None."""
     url = urlsplit(target)
-    if url.path == "/desk.css":
-        return assets.STYLE, "text/css"
-    if url.path == "/desk.js":
-        return assets.SCRIPT, "text/javascript"
-    if url.path == assets.SAMPLE_PICTURE_PATH:
-        return assets.SAMPLE_PICTURE, "image/svg+xml"
+    if url.path in assets.FILES:
+        return assets.FILES[url.path]
     if url.path.startswith("/sample/") and (page := samples.PAGES.get(url.path.removeprefix("/sample/"))):
         return page(), "text/html"
     if url.path in samples.ROUTES:

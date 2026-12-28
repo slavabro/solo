@@ -69,6 +69,7 @@ DEPLOY_LOCK = SHARE / "deploy.lock"  # held by whoever deploys, starts or stops:
 DEPLOY_GATE = SHARE / "deploy.gate"  # held for an instant by whoever takes or asks about DEPLOY_LOCK, one at a time
 ENV_FILE = CONFIG_DIR / "engine.env"
 DESK_TOKEN = CONFIG_DIR / "desk.token"  # the Solo Desk's access token (0600); `factory engine desk` prints the sign-in link
+CLI_TOKEN = CONFIG_DIR / "cli.token"  # the CLI's own API token on this machine (0600, scope read): its reads of the Desk
 # engine.toml: the one owner of its path. FACTORY_ENGINE_CONFIG names the file (the worker and the engine's CLI get
 # it from here); without it, the file is in CONFIG_DIR. engine/settings.py reads this name, never its own.
 SETTINGS = Path(os.environ.get("FACTORY_ENGINE_CONFIG") or CONFIG_DIR / "engine.toml").expanduser()
@@ -347,19 +348,39 @@ def ensure_env_file() -> None:
         f.write(f"ENGINE_DB_PASSWORD={secrets.token_urlsafe(24)}\n")
 
 
-def read_desk_token() -> str | None:
-    """The Solo Desk's token as it is on disk (None when there is none yet); never makes one, so a desk request
-    can't. A token file anyone but the user can read is made private again, and the repair is said on stderr."""
+def _read_secret(path: Path) -> str | None:
+    """A token file as it is on disk (None when there is none yet). One anyone but the user can read is made private
+    again, and the repair is said on stderr."""
     try:
-        mode = DESK_TOKEN.stat().st_mode & 0o777
-        token = DESK_TOKEN.read_text().strip()
+        mode = path.stat().st_mode & 0o777
+        token = path.read_text().strip()
     except FileNotFoundError:
         return None
     if mode != 0o600:  # source: chmod(2), read and write for the owner alone
-        os.chmod(DESK_TOKEN, 0o600)
-        print(f"factory engine: {DESK_TOKEN} was mode {mode:o}; made it 0600 (if others could read it, delete it to "
+        os.chmod(path, 0o600)
+        print(f"factory engine: {path} was mode {mode:o}; made it 0600 (if others could read it, delete it to "
               "get a new token)", file=sys.stderr)
     return token or None
+
+
+def read_desk_token() -> str | None:
+    """The Solo Desk's token as it is on disk (None when there is none yet); never makes one, so a desk request
+    can't."""
+    return _read_secret(DESK_TOKEN)
+
+
+def read_cli_token() -> str | None:
+    """The CLI's own API token as it is on disk (None when there is none yet): engine/tokens.py `cli_token` makes it."""
+    return _read_secret(CLI_TOKEN)
+
+
+def write_cli_token(token: str) -> None:
+    """Keep the CLI's API token, readable only by the user, in place of any before it (written whole, then moved)."""
+    CLI_TOKEN.parent.mkdir(parents=True, exist_ok=True)
+    fd, made = tempfile.mkstemp(dir=CLI_TOKEN.parent, prefix=f".{CLI_TOKEN.name}.")  # 0600, as mkstemp makes it
+    with os.fdopen(fd, "w") as f:
+        f.write(token + "\n")
+    os.replace(made, CLI_TOKEN)
 
 
 def desk_token() -> str:
@@ -1142,7 +1163,7 @@ def _dump_temporal(out: Path) -> str:
 def backup(to: Path | None = None) -> tuple[Path, list[str]]:
     """One archive of what this machine's engine holds: Temporal's databases, the state directory (action log,
     registry, run log, readings; not worktrees), the workers' logs and engine.toml. Never a secret: engine.env, the
-    desk token and machine or API tokens stay out (a new install makes its own). The archive and its directory are
+    desk token, the CLI's and machine or API tokens stay out (a new install makes its own). The archive and its directory are
     the owner's alone (0600, 0700). Returns the archive and what is in it, in words."""
     dest = (to or backups_dir()).expanduser()
     if not dest.is_dir():  # a folder it makes is the owner's alone; one that exists keeps its mode
@@ -1216,14 +1237,16 @@ def _uninstall_plan() -> list[tuple[str, Path | None]]:
     # Only the engine's own files: the config folder also holds this machine's record (machine.toml), the person's
     # settings (factory.toml) and a member's fleet tokens, which belong to the parts it still hosts.
     for path in engine_config_files():
-        plan.append((f"{home_form(path)} (the engine's {'secret' if path in (ENV_FILE, DESK_TOKEN) else 'settings'})",
+        secret = path in (ENV_FILE, DESK_TOKEN, CLI_TOKEN)
+        plan.append((f"{home_form(path)} (the engine's {'secret' if secret else 'settings'})",
                      path))
     return plan
 
 
 def engine_config_files() -> list[Path]:
     """The engine's own files in the config folder, as they are here."""
-    return [p for p in (SETTINGS, SETTINGS.with_name(SETTINGS.name + ".lock"), ENV_FILE, DESK_TOKEN) if p.exists()]
+    return [p for p in (SETTINGS, SETTINGS.with_name(SETTINGS.name + ".lock"), ENV_FILE, DESK_TOKEN, CLI_TOKEN)
+            if p.exists()]
 
 
 def uninstall(dry_run: bool, to: Path | None, no_backup: bool) -> int:

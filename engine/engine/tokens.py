@@ -24,7 +24,7 @@ from datetime import datetime, timezone
 from http import HTTPStatus
 from pathlib import Path
 
-from engine.factory import stores
+from engine.factory import install, stores
 from engine.settings import EngineSettings
 
 SCOPES = {"read": "reads everything", "act": "reads and acts, as a person at the Desk would",
@@ -185,6 +185,22 @@ def redeem(settings: EngineSettings, code: str) -> bool:
     with _db(settings) as con:
         gone = con.execute("DELETE FROM codes WHERE hash = ? AND expires >= ?", (_hash(code.strip()), time.time()))
         return gone.rowcount == 1
+
+
+CLI = "cli"  # the CLI's own token's name
+
+
+def cli_token(settings: EngineSettings) -> str:
+    """The CLI's own read token on this machine, as the Desk has its own: made the first time a CLI read of the Desk's
+    API needs it, kept in the config folder (`install.CLI_TOKEN`, the user's alone) and in the store by its hash, and
+    made again when it was revoked or the store no longer holds it. No person makes or passes one by hand."""
+    token = str(install.read_cli_token() or "")
+    if token and (held := check(settings, token)) is not None and held.scope == "read":
+        return token
+    revoke(settings, CLI)  # a token the store no longer knows, or none: this machine's CLI gets a new one
+    token = make(settings, CLI, "read", "person")
+    install.write_cli_token(token)
+    return token
 
 
 def machine_token(settings: EngineSettings, machine_id: str) -> str:

@@ -23,6 +23,8 @@ from . import layout, model
 CSP = ("default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; "
        "base-uri 'none'; form-action 'none'")
 HOST_CSP = CSP + "; frame-src about:"
+# The page is whole in itself (opened from a file or any server): an empty icon, so no browser asks a server for one.
+NO_ICON = '<link rel="icon" href="data:,">'
 
 # Runs inside the frame before the template: the report, and the frame's height for the host.
 RUNTIME = """<script>
@@ -106,6 +108,7 @@ def render(report: dict[str, Any], template: str, *, file: str = "default.html",
     frame_doc = _frame_document(data, template)
     return (f'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
             f'<meta http-equiv="Content-Security-Policy" content="{html.escape(HOST_CSP)}"><title>{e(subject["title"])}</title>'
+            f'{NO_ICON}'
             f'<style>{REPORT_CSS}{HOST_CSS}</style></head><body><div class="chrome">{"".join(parts)}</div>'
             f'<iframe id="frame" title="{e(subject["title"])}" sandbox="allow-scripts" srcdoc="{html.escape(frame_doc, quote=True)}"></iframe>'
             f'{foot}{HOST_JS}</body></html>')

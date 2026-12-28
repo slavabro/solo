@@ -146,7 +146,8 @@ def plural(n: int, word: str, many: str | None = None) -> str:
 # The live hub's measures as every face says them (the System page, `factory engine live`): each field and its label,
 # in the order shown; `lag` is the pair lag_last / lag_max, said by `live_lag`.
 LIVE_MEASURES = (("viewers", "Streams open"), ("keys", "Reads watched"), ("probed", "Reads checked on a timer"),
-                 ("changes", "Changes heard"), ("pushes", "Pushes"), ("lag", "From change to page, last / worst"),
+                 ("changes", "Changes heard"), ("pushes", "Pushes"), ("polls", "Page asks a timer would have made"),
+                 ("lag", "From change to page, last / worst"),
                  ("reconnects", "Reconnects"))
 NO_PUSH = "no push yet"  # the lag before any push: never 0
 
@@ -170,11 +171,14 @@ def live_measures(m: Mapping[str, Any], since: str) -> list[tuple[str, str]]:
 
 
 def live_finding(m: Mapping[str, Any], since: str) -> str:
-    """The measures' finding: `3 streams watch 7 reads since 09:12; the last push came 0.4 s after its change.`"""
+    """The measures' finding, with what the stream saved: `3 streams watch 7 reads; the last push came 0.4 s after its
+    change; 40 pushes where a timer would have asked 960 times. Counted since 09:12.`"""
     watch = "watches" if m["viewers"] == 1 else "watch"
     lag = (f"the last push came {tenths(m['lag_last'])} after its change" if m.get("lag_last") is not None
            else NO_PUSH)
-    return f"{plural(m['viewers'], 'stream')} {watch} {plural(m['keys'], 'read')}; {lag}. Counted since {since}."
+    saved = f"{plural(m['pushes'], 'push', 'pushes')} where a timer would have asked {plural(m['polls'], 'time')}"
+    return (f"{plural(m['viewers'], 'stream')} {watch} {plural(m['keys'], 'read')}; {lag}; {saved}. "
+            f"Counted since {since}.")
 
 
 def share(part: float, whole: float) -> str:

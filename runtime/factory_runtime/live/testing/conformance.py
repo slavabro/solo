@@ -76,8 +76,10 @@ class HubContract:
         self.assertEqual(self.producer.again, [False, True, True])
 
     def test_a_read_without_a_period_or_a_scope_rule_is_refused_where_it_is_declared(self) -> None:
-        for bad in (lambda: ReadSpec("x", None), lambda: ReadSpec("x", 0.0),  # type: ignore[arg-type]
-                    lambda: ReadSpec("x", 1.0, Scope.NEEDED), lambda: ReadSpec("x", 1.0, Scope.OPTIONAL)):
+        cases: list[Callable[[], ReadSpec]] = [
+            lambda: ReadSpec("x", None), lambda: ReadSpec("x", 0.0),  # type: ignore[arg-type]
+            lambda: ReadSpec("x", 1.0, Scope.NEEDED), lambda: ReadSpec("x", 1.0, Scope.OPTIONAL)]
+        for bad in cases:
             with self.assertRaises(ValueError):
                 bad()
 
@@ -116,7 +118,7 @@ class HubContract:
         sub.take()
         key = ReadKey("plain")
         self.hub.publish(key, Answer({"n": 1}, as_of=1, stale_at=5))
-        [push] = sub.take()
+        [push] = self.pushes(sub)
         self.hub.publish(key, Answer({"n": 1}, as_of=4, stale_at=9))  # read again, nothing new: only its times moved
         frames = sub.take()
         self.assertEqual(frames, [Still("plain", push.version, 4, 9)])  # no push: nothing to redraw
@@ -221,6 +223,21 @@ class HubContract:
         m = self.hub.measures()
         self.assertEqual((m.viewers, m.keys, m.probed, m.changes, m.pushes, m.reconnects), (2, 2, 2, 2, 2, 1))
         self.assertEqual((m.lag_last, m.lag_max), (0.75, 2.0))
+
+    def test_the_asks_a_timer_would_have_made_are_counted_beside_the_pushes(self) -> None:
+        """The benefit, measured: a page that asked again at its quickest read's period (a timer per open page) would
+        have asked once per period it was open; the stream pushed only what changed. A viewer that left keeps its count."""
+        a = self.sub("probed", "plain")  # its quickest read: `probed`, every 30 s
+        b = self.sub("plain")  # every 60 s
+        a.take(), b.take()
+        self.clock.advance(125.0)  # 4 of a's periods, 2 of b's
+        b.close()
+        self.hub.changed("plain")
+        self.hub.publish(ReadKey("plain"), Answer(1))
+        a.take()
+        self.clock.advance(55.0)  # a: 180 s, 6 periods
+        m = self.hub.measures()
+        self.assertEqual((m.polls, m.pushes), (6 + 2, 1))  # one push: the one change, to the viewer still there
 
     def test_a_change_that_found_nothing_new_is_not_the_start_of_a_later_push(self) -> None:
         a = self.sub("plain")

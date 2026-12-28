@@ -368,6 +368,10 @@ class ReadingsTest(unittest.TestCase):
         self.assertEqual(readings.read("costs", "costs", lambda: 3).reader, READERS["costs"])
 
 
+EVERY = lambda scope: True  # noqa: E731 — a test's scope rule: every scope exists
+LIMIT = 10.0  # a wait's own bound in a test: a hung read fails it, never decides it
+
+
 class DeclaredTest(unittest.TestCase):
     """Each kind is read one way, declared once; every read kept is told to the hub's producer and every change to it."""
 
@@ -382,7 +386,7 @@ class DeclaredTest(unittest.TestCase):
 
     def test_read_and_ask_go_through_the_declared_fetch_and_a_kind_with_none_is_unknown(self):
         asked: list[str | None] = []
-        self.readings.declare("g", lambda key: (asked.append(key), f"ci of {key}")[1])
+        self.readings.declare("g", lambda key: (asked.append(key), f"ci of {key}")[1], EVERY)
         self.assertEqual(self.readings.read("g", "acme/app").value, "ci of acme/app")
         self.assertEqual(self.readings.ask("g", "other/app").value, "ci of other/app")
         self.assertEqual(asked, ["acme/app", "other/app"])
@@ -392,7 +396,7 @@ class DeclaredTest(unittest.TestCase):
         self.assertEqual(self.readings.read("t", None, lambda: "given").value, "given")  # a house with its own context
 
     def test_each_read_kept_is_told_with_its_wire_key(self):
-        self.readings.declare("g", lambda key: 1)
+        self.readings.declare("g", lambda key: 1, EVERY)
         self.readings.read("g", scope("acme/app", "7"))
         self.readings.read("t", None, lambda: 2)
         self.assertEqual([(kind, r.wire, r.value) for kind, r in self.kept],
@@ -407,7 +411,7 @@ class DeclaredTest(unittest.TestCase):
     def test_a_change_and_a_stale_event_tell_what_they_expired_by_its_exact_key(self):
         self.readings.changed(wait=False)
         self.assertEqual(self.changes, [])  # nothing kept or being read: nobody to tell
-        self.readings.declare("g", lambda key: 1)
+        self.readings.declare("g", lambda key: 1, EVERY)
         self.readings.read("t", None, lambda: 1)
         for key in ("acme/app", scope("acme/app", "7"), "other/app"):
             self.readings.read("g", key)
@@ -422,7 +426,7 @@ class DeclaredTest(unittest.TestCase):
 
     def test_produce_reads_a_key_behind_and_tells_a_fresh_one_as_it_is(self):
         n = {"v": 1}
-        self.readings.declare("g", lambda key: n["v"])
+        self.readings.declare("g", lambda key: n["v"], EVERY)
         kept = self.readings.of("g")
         kept.produce("acme/app", again=False)  # its first viewer, never read: read now
         self.assertEqual([r.value for _, r in self.kept], [1])
@@ -435,6 +439,37 @@ class DeclaredTest(unittest.TestCase):
         n["v"] = 3
         kept.produce("acme/app")  # a probe's tick or a change: read again, fresh or not
         self.assertEqual([r.value for _, r in self.kept], [1, 1, 2, 3])
+
+    def test_changes_while_a_read_runs_make_one_more_read_after_it_and_the_later_value_is_kept(self):
+        """`Kept.produce`'s promise (the Producer port's): a tick or a change that comes while a read of the key runs
+        makes it read once more when it ends, however many came, so a read begun before a change never answers it."""
+        readings = Readings(background=True, readers=self.readers, kept=lambda kind, r: self.kept.append((kind, r)))
+        n, calls, held, started = {"v": 1}, [0], threading.Event(), threading.Event()
+
+        def fetch(key: str | None) -> int:
+            calls[0] += 1
+            started.set()
+            if calls[0] == 1:
+                self.assertTrue(held.wait(LIMIT), "the first read was never let go")
+            return n["v"]
+        readings.declare("g", fetch, EVERY)
+        kept = readings.of("g")
+        self.addCleanup(held.set)
+        kept.produce("acme/app")
+        self.assertTrue(started.wait(LIMIT))
+        n["v"] = 2  # changed while the first read runs: what it returns may be from before
+        kept.produce("acme/app")
+        kept.produce("acme/app")  # two calls meanwhile are one more read, not two
+        held.set()
+        kept._wait("acme/app", LIMIT)
+        self.assertEqual((calls[0], kept.peek("acme/app").value), (2, 2))
+
+    def test_a_reader_that_takes_a_scope_says_which_exist(self):
+        with self.assertRaises(ValueError):
+            self.readings.declare("g", lambda key: 1)
+        self.readings.declare("g", lambda key: 1, lambda scope: scope == "acme/app")
+        self.assertEqual([self.readings.of("g").accepts(k) for k in ("acme/app", "/tmp")], [True, False])
+        self.readings.declare("t", lambda key: 1)  # a kind read once takes none
 
     def test_every_reader_declares_its_scope(self):
         for kind, r in READERS.items():

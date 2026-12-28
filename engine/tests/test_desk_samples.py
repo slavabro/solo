@@ -11,7 +11,7 @@ import textwrap
 import unittest
 from typing import Any
 
-from engine.desk import flows_pages, pages, preview, samples, server
+from engine.desk import assets, flows_pages, pages, preview, samples, server
 from engine.factory import report_page, ui
 from engine.settings import EngineSettings
 
@@ -254,7 +254,7 @@ class NoticesStayAnnouncedTest(unittest.TestCase):
         self.assertIn('role="status"', pages.change_started("Tracker"))
 
 
-ASSETS = {"/desk.js", "/desk.css", "/design", "/sample-picture.svg"}  # served by the Desk and the preview alike, not a sample
+ASSETS = set(assets.FILES) | {"/design"}  # served by the Desk and the preview alike, not a sample
 PREVIEW_OWN = {"/inbox"}  # drawn by preview._inbox, not a PAGES sample
 
 
@@ -299,8 +299,9 @@ def _delegate(body: list[ast.stmt]) -> str:
 
 
 def _paths(test: ast.expr, scope: dict[str, Any]) -> tuple[set[str], bool]:
-    """The paths an `if` test names (`path == "/x"`, `path in ("/x", "/y")`, `path == pages.INBOX`), and whether it
-    is a prefix (`path.startswith("/backlog")`). A test of `path` the walk cannot read fails, so no page hides."""
+    """The paths an `if` test names (`path == "/x"`, `path in ("/x", "/y")`, `path == pages.INBOX`, `path in
+    assets.FILES`), and whether it is a prefix (`path.startswith("/backlog")`). A test of `path` the walk cannot read
+    fails, so no page hides."""
     paths: set[str] = set()
     prefix = False
     for n in ast.walk(test):
@@ -313,6 +314,8 @@ def _paths(test: ast.expr, scope: dict[str, Any]) -> tuple[set[str], bool]:
                     paths |= {e.value for e in c.elts if isinstance(e, ast.Constant)}
                 elif isinstance(value := _resolve(c, scope), str):
                     paths.add(value)
+                elif isinstance(value, dict) and all(isinstance(k, str) for k in value):  # a table: `path in assets.FILES`
+                    paths |= set(value)
                 else:
                     raise AssertionError(f"a test of path the walk cannot read: {ast.unparse(n)}")
         elif isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and isinstance(n.func.value, ast.Name) \

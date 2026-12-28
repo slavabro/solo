@@ -185,11 +185,20 @@ def cookie_named(header: str | None, name: str) -> str | None:
 DeskState = Literal["up", "not running", "not answering", "port held by something else"]
 
 
+WILDCARDS = ("0.0.0.0", "::")  # a listen address meaning every interface
+
+
+def local_host(host: str) -> str:
+    """Where a client on this machine reaches a Desk listening on `host`: loopback when it listens on every
+    interface, else that host."""
+    return "127.0.0.1" if host in WILDCARDS else host
+
+
 def probe(port: int, timeout: float | None = None, host: str = "127.0.0.1") -> DeskState:
     """Whether the desk answers on `port`: an unauthenticated request it refuses, recognised by its header. Its
     answer is waited for; `timeout` (the engine's liveness bound, heartbeat_timeout_seconds) is how long a Desk that
     listens may go unheard before it is "not answering"."""
-    conn = http.client.HTTPConnection("127.0.0.1" if host in ("0.0.0.0", "::") else host, port, timeout=timeout)
+    conn = http.client.HTTPConnection(local_host(host), port, timeout=timeout)
     try:
         conn.request("GET", "/", headers={"Host": f"localhost:{port}"})
         resp = conn.getresponse()
@@ -879,12 +888,9 @@ class Desk:
         tab = next((key for key, _, at in pages.PROJECT_TABS if at == path), "")
         if args.get("project") in settings.shell.broken and tab in ("backlog", "ci", "production"):  # read from its setup
             return Response(200, pages.unreadable_page(settings, args["project"], tab))
-        if path == "/desk.js":
-            return Response(200, assets.SCRIPT, "text/javascript; charset=utf-8")
-        if path == "/desk.css":
-            return Response(200, assets.STYLE, "text/css; charset=utf-8")
-        if path == assets.SAMPLE_PICTURE_PATH:
-            return Response(200, assets.SAMPLE_PICTURE, "image/svg+xml")
+        if path in assets.FILES:
+            body, kind = assets.FILES[path]
+            return Response(200, body, f"{kind}; charset=utf-8")
         if path == "/design":
             return Response(200, pages.design_page(settings, args))
         if path == "/":

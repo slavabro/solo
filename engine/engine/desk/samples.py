@@ -459,8 +459,12 @@ def _product() -> Any:
              instance("production", "internal", "healthy", "", rolled(51, "deployed", 20), rolled(50, "superseded", 70)),
              instance("production", "eu", "degraded", "worker: queue 4 min behind", rolled(51, "deployed", 19)))
     newest = deploy_releases.Release("52a21797c0ffee52", deploy_releases.PASSED, 52, "Faster product search")
+    from engine import models
+    rolling = models.RolloutProgress(version=newest.version, by="person", doing="soaking",
+                                     since=(NOW - timedelta(minutes=4)).isoformat(), wave=1, waves=2, soak_minutes=15)
     return production.ProductView(
-        PROJECT, "shop", deploy, views, releases=Reading([newest], live), ci_gate="CI OK",
+        PROJECT, "shop", deploy, views, rollouts={"production": Reading(rolling, live)},
+        releases=Reading([newest], live), ci_gate="CI OK",
         next=(delivery.Next("staging", "current", "staging runs #52, the newest release that passed CI"),
               delivery.Next("production", "waits", "#52 waits for your yes before wave 1 (internal)",
                             newest.version, "#52", newest.title)))

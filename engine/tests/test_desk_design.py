@@ -19,7 +19,7 @@ from unittest import mock
 from urllib.parse import quote
 
 from engine import ops, schedules
-from engine.desk import assets, design_page, pages, preview, repos
+from engine.desk import assets, design_page, pages, preview, repos, samples
 from engine.desk.server import Desk, make_server
 from engine.factory import flow as factory_flow, runlog, ui, ui_frame
 from engine.settings import EngineSettings
@@ -465,6 +465,26 @@ class PreviewTest(unittest.TestCase):
         shown = pages.framed(EngineSettings(time_zone="UTC"), ops.FrameState())
         self.assertEqual((desk.page("/desk.css", {}, shown, "").body, desk.page("/desk.js", {}, shown, "").body),
                          (assets.STYLE, assets.SCRIPT))
+
+    def test_everything_a_page_asks_the_server_for_is_answered_by_the_preview_and_the_desk(self) -> None:
+        """What a look logged as a 404: a page's own stylesheet, script, pictures and frames, and the icon a browser asks
+        for unasked (`/favicon.ico` when the page names none; a page whole in itself names an empty `data:` one), each
+        answered by the preview and the Desk alike; and no sample opens a stream (`/live`), which the preview, with no
+        engine behind it, cannot answer."""
+        desk = Desk(load_settings=lambda: EngineSettings(time_zone="UTC"), background=False)
+        self.addCleanup(desk.close)
+        shown = pages.framed(EngineSettings(time_zone="UTC"), ops.FrameState())
+        for target in ("/design", "/inbox", *(f"/sample/{key}" for key in samples.PAGES)):
+            with self.subTest(target):
+                page = preview.answer(target)
+                assert page is not None
+                icons = re.findall(r'<link rel="icon"[^>]*href="([^"]+)"', page[0])
+                self.assertEqual(len(icons), 1, "a page names its icon, or the browser asks for /favicon.ico")
+                asked = {*(icon for icon in icons if not icon.startswith("data:")), *re.findall(r'<(?:link|script|img|iframe)\b[^>]*\b(?:href|src)="(/[^"#?]*)', page[0])}
+                for path in sorted(asked - {"/kept"}):  # the framed report: its own page, its own test (DecidePageTest)
+                    self.assertIsNotNone(preview.answer(path), path)
+                    self.assertEqual(desk.page(path, {}, shown, "").body, preview.answer(path)[0], path)
+                self.assertNotIn("data-live=", page[0])
 
 
 if __name__ == "__main__":

@@ -24,7 +24,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import tzinfo
 from typing import Generic, TypeVar
-from urllib.parse import parse_qsl, urlencode
+from urllib.parse import parse_qsl, quote, urlencode
 
 from .. import display, status
 from . import flowgraph, fmt, listview, tokens
@@ -634,21 +634,31 @@ def progress(steps: Sequence[tuple[str, str, bool]]) -> str:
 LIVE = "data-live"  # what marks a live part: `live` writes it, `is_live` finds it, regions.js looks for it
 
 
-def live(region: str, reads: Sequence[str], body: str, reload: bool = False) -> str:
+def live(region: str, reads: Sequence[str] | Mapping[str, str], body: str, reload: bool = False) -> str:
     """A part of a page kept current while it is open: it names the reads it draws (`Reading.wire`), the page
     subscribes to the union of every part's reads over one stream, and a push of one of them swaps this part's new HTML
     in place (the live module's regions.js). A part the person is using is left as it is and says it was updated.
     Read-only parts only. View-only state (disclosures, folded groups) is kept as the reader left it; ticks and folded
     rows by their key (`data-keep`). `reload`: a part the next page no longer has brings the whole page back (a page
-    drawn while its first read was under way)."""
-    names = " ".join(dict.fromkeys(r for r in reads if r))
+    drawn while its first read was under way). `reads` maps each key to the version the part was drawn from (a list:
+    none known), written `key@version` with the key percent-encoded (a scope may hold a space or an @), so the page's
+    stream owes it nothing it already shows. A part that names no read is drawn plain: nothing would keep it current."""
+    versions = dict(reads) if isinstance(reads, Mapping) else dict.fromkeys(reads, "")
+    names = " ".join(quote(key, safe=":/|.,=+-_~") + (f"@{version}" if version else "")
+                     for key, version in versions.items() if key)
+    if not names:
+        return f'<div class="live-plain" id="live-{e(region)}">{body}</div>'
     again = " data-reload" if reload else ""
     return f'<div class="live" id="live-{e(region)}" {LIVE}{again} data-reads="{e(names)}">{body}</div>'
 
 
+_LIVE_PART = re.compile(rf'<div class="live" id="live-[^"]*" {LIVE}[ >]')  # the markup only `live` writes
+
+
 def is_live(html: str) -> bool:
-    """Whether `html` holds a part `live` drew: a page with one says in its top bar whether it is current."""
-    return f" {LIVE}" in html
+    """Whether `html` holds a part `live` drew (its own markup, never the words `data-live` in a page's text): a page
+    with one says in its top bar whether it is current."""
+    return _LIVE_PART.search(html) is not None
 
 
 # the page's state: (state, its status in status.py, its word); `stale` and `failed` are the words `as_of` uses
@@ -657,11 +667,11 @@ STATES = (("connecting", "connecting", "Connecting…"), ("live", "live", "Live"
 STATE_TIME = {"stale": " · as of", "failed": " · as of", "lost": ", showing values from"}  # the words before its time
 
 
-def live_state(bound: float | None = None, shown: str = "connecting", at: float | None = None,
+def live_state(bound: float | None = None, shown: str = "", at: float | None = None,
                closed: bool = False) -> str:
-    """The page's state as a word and a shape, in the top bar of a page with a live part: all five drawn, `shown`
-    (`connecting` until the client hears the first beat) unhidden; the client unhides the one that holds and fills in
-    its time. `at` and `closed` draw a state as the client would (the design system's samples); `bound`, the liveness
+    """The page's state as a word and a shape, in the top bar of a page with a live part: all five drawn hidden, and
+    the page's script unhides `connecting` as it starts, then the one that holds, and fills in its time. A page read
+    without its script says no state it is not in (it never connects). `shown` draws one unhidden, as a sample does. `at` and `closed` draw a state as the client would (the design system's samples); `bound`, the liveness
     bound, tells the client how long silence may last before a beat has said it. Never colour alone: each is a status
     of status.py."""
     def one(state: str, key: str, word: str) -> str:
@@ -1737,7 +1747,7 @@ TOOLBAR_CSS = """
 .list-summary{position:relative;display:flex;flex-wrap:wrap;align-items:center;gap:0 var(--space-m);
 margin:0 0 var(--space-s);font-size:var(--size-note)}
 .list-summary p{margin:0;font-size:var(--size-body)}
-.list-summary .live{display:contents}
+.list-summary .live,.list-summary .live-plain{display:contents}
 .toolbar{position:relative;display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-s);margin:0 0 var(--space-s);
 font-size:var(--size-note)}
 .toolbar input.filter{flex:1 1 200px;max-width:320px;width:auto;min-height:var(--control);margin:0;

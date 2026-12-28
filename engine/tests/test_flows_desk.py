@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any
 from unittest import mock
 from urllib.parse import urlencode
+from zoneinfo import ZoneInfo
 
 from temporalio.client import Client
 
@@ -35,7 +36,7 @@ from engine.cli import COMMANDS, cmd_table, parser
 from engine.desk import flows_pages, pages, repos
 from engine.desk.server import Desk
 from engine.factory import flow as factory_flow
-from engine.factory import display, flowlib, flowstats, flowsteps, install, runlog, sdlc, ui_fmt
+from engine.factory import display, flowlib, flowstats, flowsteps, install, runlog, sdlc, ui, ui_fmt
 from engine.readings import READERS, Reading
 from engine.settings import NAMESPACE, EngineSettings
 from engine.worker import make_worker
@@ -478,13 +479,20 @@ class FlowsFiguresPageTest(Fixture, unittest.TestCase):
 
     def test_cards_by_department_with_the_figures_and_the_window(self):
         """Test 5."""
-        body = self.page_of({}, figures_of({(WEB, "mine"): SEEN}))
+        zone = ZoneInfo("Asia/Tokyo")  # the engine's zone, far from UTC: a moment written in another reads wrong
+        token = ui.ZONE.set(zone)
+        self.addCleanup(ui.ZONE.reset, token)
+        read = figures_of({(WEB, "mine"): SEEN})
+        body = self.page_of({}, read)
         self.assertIn('class="flow-card"', body)
         self.assertNotIn("<table", body)
         for dept in {x.department for x in self.view.entries}:
             self.assertIn(f'id="department-{dept or "none"}"', body)
         self.assertIn("2 runs · $0.20 · $0.10 a run · $0.04 billed", text(body))
-        self.assertRegex(text(body), r"Spend at list rates so far, read at (\d+ \w+ )?\d\d:\d\d")  # a time of day, never an age
+        assert read.read_at is not None
+        at, now = datetime.fromtimestamp(read.read_at, zone), datetime.now(zone)
+        said = at.strftime("%H:%M" if at.date() == now.date() else "%a %d %b %H:%M")  # a time of day, never an age
+        self.assertIn(f"Spend at list rates so far, read at {said}", text(body))
 
     def test_the_toggle_draws_a_table_or_the_cards(self):
         """Test 6."""

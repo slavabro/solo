@@ -162,7 +162,7 @@ general mechanism"), designed with the backlog ([backlog.md](backlog.md)):
   - A read-only region of a page (`ui.live`: a finding, a table; never a form or a button, so nothing moves under a
     click) is kept current by one small script (`desk.js`) while the page is visible. It may hold view-only state
     (disclosures, folded groups), which the script keeps as the reader left it.
-  - Each region names the reads it draws (`data-reads`); the page keeps one stream for them (the live module,
+  - Each region names the reads it draws, with the versions drawn (`data-reads`); the page keeps one stream for them, from those versions (the live module,
     desk.md "A page that stays current"), and a push of one of them makes the page read itself again, sending its
     last ETag (`If-None-Match`), and put each region's new HTML in place. A page is rendered from kept readings, so
     reading it again costs a render, not a read; an unchanged page is a 304. No page reads itself on a timer.

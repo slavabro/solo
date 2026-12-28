@@ -19,3 +19,13 @@ SAMPLE_PICTURE = (
     '<rect x="6" y="22" width="34" height="5" fill="gray"/><rect x="6" y="31" width="44" height="5" fill="gray"/>'
     '<rect x="6" y="44" width="20" height="12" fill="dimgray"/></svg>')
 SAMPLE_PICTURE_PATH = "/sample-picture.svg"
+# The Desk's icon, the one every page names (pages.document), so no browser asks for a `/favicon.ico` no one answers.
+ICON = ('<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">'
+        '<rect width="32" height="32" rx="6" fill="dimgray"/><rect x="8" y="9" width="16" height="3" fill="white"/>'
+        '<rect x="8" y="15" width="11" height="3" fill="white"/>'
+        '<rect x="8" y="21" width="14" height="3" fill="white"/></svg>')
+# Every file the Desk serves by its path, the one table the Desk (server.py) and its preview (preview.py) answer from:
+# path -> (body, content type).
+FILES: dict[str, tuple[str, str]] = {"/desk.css": (STYLE, "text/css"), "/desk.js": (SCRIPT, "text/javascript"),
+                                     SAMPLE_PICTURE_PATH: (SAMPLE_PICTURE, "image/svg+xml"),
+                                     pages.ICON_PATH: (ICON, "image/svg+xml")}
