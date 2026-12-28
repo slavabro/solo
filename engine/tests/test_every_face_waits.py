@@ -5,8 +5,8 @@ support by ops.waits), and every face says what it says. Held two ways:
    kind would say "Running"), the reader is replaced by a stand-in. Whatever it answers, every face shows: the run
    report, the flow page's run state, the run page's state and step picture, the board card, the task page,
    `factory task show` and `factory task board`, and the API's board and task reads.
-2. Class: no function of a face module compares a value with "human" and also says a waiting state; the next face
-   that decides waiting from a step's kind fails here, by name."""
+2. Class: no function of the engine or the factory's code compares a value with "human" and also says a waiting
+   state; the next face that decides waiting from a step's kind fails here, by name, wherever it is written."""
 
 from __future__ import annotations
 
@@ -29,8 +29,11 @@ from tests.test_desk import Isolated, Served
 KEY, PROJECT = question.KEY, question.PROJECT
 MARKER = "MARKER-820: which ledger holds the totals?"
 ROOT = Path(__file__).resolve().parents[2]
-FACES = ("plugins/factory/sfactory/reports/fill.py", "engine/engine/desk/*.py", "engine/engine/cli.py",
-         "engine/engine/api.py", "plugins/factory/sfactory/tasks/cli.py", "plugins/factory/sfactory/board.py")
+# Where faces are written: both trees whole, so a face added anywhere in them is scanned with no list to keep. The
+# scan passes a function that compares a kind for another reason (it says no waiting state), so it needs no allowance.
+TREES = ("engine/engine", "plugins/factory/sfactory")
+KNOWN_FACES = ("plugins/factory/sfactory/reports/fill.py", "engine/engine/desk/pages.py", "engine/engine/cli.py",
+               "engine/engine/api.py", "plugins/factory/sfactory/tasks/cli.py", "plugins/factory/sfactory/board.py")
 WAITING_WORDS = ("Waits for you", "Needs you", "Waiting for you")
 
 
@@ -191,12 +194,49 @@ class EveryFaceReadsTheOneReader(unittest.TestCase, Isolated, Served):
             with self.subTest(page):
                 status, _, body = self.get(path)
                 self.assertEqual(status, 200)
-                self.assertEqual(body.count("Couldn’t read"), 1)
+                said = self.text(body)
+                self.assertEqual(said.count("Who waits on what could not be read"), 1)  # named: not the board's age
                 self.assertEqual(body.count(cause), 1)  # once, above the board or the cards
                 self.assertNotIn("Waits for you", body)
+                self.assertIn("who waits for you is not known", said)  # the finding: unknown, not left out
+        cards = self.text(self.get("/backlog")[2])
+        self.assertIn("— need you", cards)  # a count that could not be read is a dash, never a zero
+        self.assertNotIn("0 need you", cards)
         status, _, body = self.get(f"/backlog/settings?project={PROJECT}")
         self.assertEqual(status, 200)
         self.assertNotIn(cause, body)  # it draws no run: who waits is not its read
+
+
+class AFailedRefreshOfWhoWaitsKeepsTheHeldAnswer(unittest.TestCase, Isolated, Served):
+    """#820's regression, the page drawn: the run waits on its agent's question and who waits on what was read; its
+    refresh then fails. Both board pages draw the answer they hold (the card waits on the question, the project's card
+    counts it as needing you) and say once, by name, that who waits on what is not current, with the cause."""
+
+    setUp = question.AnAgentsQuestionWaitsOnEveryFace.setUp
+    ask = question.AnAgentsQuestionWaitsOnEveryFace.ask
+    card = question.AnAgentsQuestionWaitsOnEveryFace.card
+    text = staticmethod(question.AnAgentsQuestionWaitsOnEveryFace.text)
+
+    def test_both_board_pages_draw_the_held_answer_and_say_once_it_is_not_current(self):
+        self.ask()
+        board, every = f"/backlog?project={PROJECT}", "/backlog"
+        self.assertIn(f"Waits for you at plan: {question.LINE}", self.text(self.card(self.get(board)[2])))  # read once
+        cause = "the case log is locked"
+        with mock.patch.object(ops, "waits", side_effect=OSError(cause)):
+            self.desk.readings.of("run.waits").expire(True)  # its refresh is due now, and fails
+            status, _, body = self.get(board)
+            self.assertEqual(status, 200)
+            self.assertIn(f"Waits for you at plan: {question.LINE}", self.text(self.card(body)))  # what it holds
+            self.assertIn("1 waits for you", self.text(body))
+            self.assertEqual(self.text(body).count("Who waits on what is not current"), 1)
+            self.assertEqual(body.count(cause), 1)
+            status, _, body = self.get(every)
+            self.assertEqual(status, 200)
+            project = re.search(r'<article class="pcard[^"]*">.*?</article>', body, re.S)
+            assert project is not None, body[-2000:]
+            self.assertIn("1 need you", self.text(project.group()))  # the held count, still linked to the inbox
+            self.assertEqual(self.text(body).count("Who waits on what is not current"), 1)
+            self.assertEqual(body.count(cause), 1)
 
 
 def decides_from_kind(source: str) -> list[str]:
@@ -220,8 +260,9 @@ class NoFaceDecidesWaitingFromAStepKind(unittest.TestCase):
     """Test 4: the class held, not only today's three places."""
 
     def test_no_face_function_decides_waiting_from_a_step_kind(self):
-        modules = [p for pattern in FACES for p in sorted(ROOT.glob(pattern))]
-        self.assertGreater(len(modules), len(FACES))  # every pattern found its modules
+        modules = [p for tree in TREES for p in sorted((ROOT / tree).rglob("*.py"))]
+        found = {str(p.relative_to(ROOT)) for p in modules}
+        self.assertLessEqual(set(KNOWN_FACES), found)  # the scan reaches today's faces, the ones #820 fixed among them
         offending = {str(p.relative_to(ROOT)): names for p in modules
                      if (names := decides_from_kind(p.read_text()))}
         self.assertEqual(offending, {}, "a face decides whether a run waits from its step's kind: read the one "

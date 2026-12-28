@@ -26,10 +26,10 @@ from engine.actions import Plan
 from engine.backlog import BoardView, SettingsView, runnable
 from engine.desk.act_pages import has_box, input_html
 from engine.desk.pages import flow_url, has_report, report_url, run_url_of as run_url
-from engine.desk.pages import (Col, actions, ago, alert, as_of, change_started, confirm_button, confirm_page, details, e, empty, facts, hidden, info, layout, lede,
+from engine.desk.pages import (Col, actions, ago, alert, change_started, confirm_button, confirm_page, details, e, empty, facts, hidden, info, layout, lede,
                                link, mark, mechanics, notice, part, plural, post_form, project_label,
-                               project_url, tab_back, table)
-from engine.factory import bindings as factory_bindings, ui, ui_detail, ui_form, ui_list
+                               project_url, tab_back, table, try_again)
+from engine.factory import bindings as factory_bindings, ui, ui_detail, ui_fmt, ui_form, ui_list
 from engine.factory import board as factory_board
 from engine.factory import identity, tasks_model, tasks_port, tasks_settings
 from engine.factory import brief as factory_brief
@@ -437,7 +437,12 @@ def lane_anchor(lane_id: str) -> str:
     return "lane-" + re.sub(r"[^A-Za-z0-9_-]", "-", lane_id)
 
 
-def finding(b: Board, project_id: str) -> str:
+UNKNOWN_WAITS = "who waits for you is not known"  # the findings' words when who waits on what has no answer at all
+
+
+def finding(b: Board, project_id: str, waits_known: bool = True) -> str:
+    """The board in one sentence. `waits_known`: False when who waits on what has no answer at all, so the count of
+    tasks that wait for you is said to be unknown, never left out or drawn as none (its cause: waits_note, once)."""
     n = b.counts
     if not b.total:
         if b.feed is None or not b.feed.read_at:
@@ -451,6 +456,8 @@ def finding(b: Board, project_id: str) -> str:
         parts.append(f'<a href="/inbox">{n["waits"]} {"waits" if n["waits"] == 1 else "wait"} for you</a>')
     if n["in_flow"] - n["waits"] > 0:
         parts.append(f"{n['in_flow'] - n['waits']} in a flow")
+    if not waits_known:
+        parts.append(UNKNOWN_WAITS)
     if n["by_hand"]:
         parts.append(f"{n['by_hand']} in progress by hand")
     if n["blocked"]:
@@ -650,12 +657,19 @@ def confirm_dispatch_on(settings: EngineSettings, queue: Any, project_id: str, s
                         "Turn on", form, backlog_url(project_id))
 
 
+WAITS_READ = "Who waits on what"  # what waits_note says is not current: only the runs' marks, not the board's tasks
+
+
 def waits_note(read: Reading[ops.Waits], now: dt.datetime | None = None) -> str:
-    """How current who waits on what is (pages.as_of), once above the runs it marks, when it is not: its last try
-    failed (the runs say what is kept), it is stale, or it has no answer (each run in its own state); "" when current.
-    `now`: the page's moment (the clock when None)."""
+    """How current who waits on what is, in one line above the runs it marks that names it (ui.read_note), so it is
+    not taken for the board's own age: when its last try failed (the runs say what is kept, with Try again), it is
+    stale, or it has no answer (each run in its own state); "" when current. `now`: the page's moment (the clock when
+    None)."""
     at = now.timestamp() if now else None
-    return as_of(read, now=at) if read.error or read.value is None or read.stale(at) else ""
+    if not (read.error or read.value is None or read.stale(at)):
+        return ""
+    return (f'<p class="as-of">{ui.read_note(WAITS_READ, read.age(at), read.source, read.error, read.stale(at))}'
+            f'{try_again(read)}</p>')
 
 
 def backlog_page(settings: EngineSettings, view: BoardView, project_id: str, args: Mapping[str, str], form: str,
@@ -681,7 +695,7 @@ def backlog_page(settings: EngineSettings, view: BoardView, project_id: str, arg
         if card is not None:
             drawer = drawer_html(view, b, card, project_id, args.get("expand") == "1", form)
     return layout(f"{project_label(project_id)} backlog", "/backlog", settings, None,
-                  done_notice(args, project_id) + finding(b, project_id) + dispatch + problems + head
+                  done_notice(args, project_id) + finding(b, project_id, waits.value is not None) + dispatch + problems + head
                   + waits_note(waits, now) + f'<div class="bview view-{e(b.filters.view)}">{body}</div>' + drawer, project=project_id, tab="backlog")
 
 
@@ -713,14 +727,19 @@ def next_lane(b: Board) -> tuple[Any, int] | None:
     return None
 
 
-def figure(label: str, n: int, href: str) -> str:
+def figure(label: str, n: int | None, href: str) -> str:
+    """One of a card's figures, linked to what it counts; a zero is quiet; None, a count that could not be read, is a
+    dash, neither linked nor drawn as zero (missing is not zero)."""
+    if n is None:
+        return f'<div class="pfig"><span class="pnum">{ui_fmt.DASH}</span><span class="plabel">{e(label)}</span></div>'
     value = f'<a href="{e(href)}">{n}</a>' if n and href else str(n)
     return f'<div class="pfig{" zero" if not n else ""}"><span class="pnum">{value}</span><span class="plabel">{e(label)}</span></div>'
 
 
-def project_card(pb: ProjectBacklog) -> str:
+def project_card(pb: ProjectBacklog, waits_known: bool = True) -> str:
     """One project, compact enough for a dozen side by side: its figures, what comes next, the ways in. The name
-    opens the board; every other way is quiet (it repeats on every card)."""
+    opens the board; every other way is quiet (it repeats on every card). `waits_known`: False when who waits on what
+    has no answer at all, so "need you" is a dash (its cause is said once above the cards)."""
     name, p = project_label(pb.project), pb.project
     settings_link = link(settings_url(p), "Tasks settings")
     if pb.view is None:
@@ -736,7 +755,7 @@ def project_card(pb: ProjectBacklog) -> str:
     problems = "".join(f'<p class="pline pclamp" title="{e(x)}">{mark("failed", "Can’t read")} '
                        f'<span class="note">{e(x)}</span></p>'
                        for x in b.problems)
-    figures = (figure("open", n["open"], backlog_url(p)) + figure("need you", n["waits"], "/inbox")
+    figures = (figure("open", n["open"], backlog_url(p)) + figure("need you", n["waits"] if waits_known else None, "/inbox")
                + figure("in a flow", n["in_flow"], backlog_url(p, {"in_flow": "1"}))
                + figure("blocked", n["blocked"], backlog_url(p, {"blocked": "1"})))
     nxt = next_lane(b) if b.filters.lanes == "bucket" else None
@@ -756,8 +775,8 @@ def project_card(pb: ProjectBacklog) -> str:
             f'{problems}<div class="pfigs">{figures}</div>{upcoming}{ways}</article>')
 
 
-def index_finding(projects: list[ProjectBacklog]) -> str:
-    """What the page shows, in one sentence however many projects there are."""
+def index_finding(projects: list[ProjectBacklog], waits_known: bool = True) -> str:
+    """What the page shows, in one sentence however many projects there are. `waits_known`: as `finding`'s."""
     boards = [pb for pb in projects if pb.view is not None]
     bare = [pb for pb in projects if pb.view is None and not pb.problem]
     broken = [pb for pb in projects if pb.problem]
@@ -774,6 +793,8 @@ def index_finding(projects: list[ProjectBacklog]) -> str:
         where = "" if len(boards) == 1 else " (" + e(", ".join(project_label(pb.project) for pb in waiting[:3])) + (
             f" and {len(waiting) - 3} more" if len(waiting) > 3 else "") + ")"
         said.append(f'<a href="/inbox">{k} {"waits" if k == 1 else "wait"} for you</a>{where}')
+    if boards and not waits_known:
+        said.append(UNKNOWN_WAITS)
     if bare:
         said.append(f"{e(project_label(bare[0].project))} keeps no tracker yet" if len(bare) == 1 else
                     f"{len(bare)} projects keep no tracker yet")
@@ -791,9 +812,10 @@ def backlog_index(settings: EngineSettings, projects: list[ProjectBacklog], wait
         waits = pb.view.board.counts["waits"] if pb.view is not None else 0
         return (0 if pb.view is not None else 1 if pb.problem else 2, -waits, project_label(pb.project).lower())
     ordered = sorted(projects, key=order)
-    cards = "".join(project_card(pb) for pb in ordered)
+    known = waits.value is not None
+    cards = "".join(project_card(pb, known) for pb in ordered)
     return layout("Backlog", "/backlog", settings, None,
-                  index_finding(ordered) + waits_note(waits, now) + (f'<div class="pgrid">{cards}</div>' if cards else ""))
+                  index_finding(ordered, known) + waits_note(waits, now) + (f'<div class="pgrid">{cards}</div>' if cards else ""))
 
 
 def no_tracker_page(settings: EngineSettings, project_id: str) -> str:

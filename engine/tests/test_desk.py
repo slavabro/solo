@@ -1961,6 +1961,30 @@ class WaitsReadOnceTest(unittest.TestCase):
             self.assertIn("the case log is locked", kept.error)
             self.assertIs(desk.waits_kept(settings), one)
 
+    def test_the_board_pages_say_how_current_who_waits_is_by_name_only_when_it_is_not(self) -> None:
+        """backlog_pages.waits_note, at the page's moment: a current reading says nothing; a stale one, a failed one
+        with an answer held and one with no answer each say once, naming who waits on what (not the board's own age),
+        the cause once and Try again when the last try failed."""
+        from engine.desk import backlog_pages
+        from engine.readings import Reading
+
+        reader, cause = READERS["run.waits"], "the case log is locked"
+        now = datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)
+        at = now.timestamp()
+        note = backlog_pages.waits_note
+        self.assertEqual(note(Reading(ops.Waits(), at - 1, reader=reader), now), "")  # current: no line
+        stale = note(Reading(ops.Waits(), at - reader.stale - 60, reader=reader), now)
+        self.assertEqual(stale.count("Who waits on what is stale"), 1)
+        self.assertNotIn("Try again", stale)
+        failed = note(Reading(ops.Waits(), at - 300, cause, reader=reader), now)
+        self.assertEqual(failed.count("Who waits on what is not current"), 1)
+        self.assertIn("read 5 min ago", failed)  # aged at the page's moment, not the clock's
+        self.assertEqual((failed.count(cause), failed.count("Try again")), (1, 1))
+        unread = note(Reading(None, None, cause, reader=reader), now)
+        self.assertEqual((unread.count("Who waits on what could not be read"), unread.count(cause)), (1, 1))
+        later = now + timedelta(seconds=reader.stale + 60)  # the same reading, a page drawn later: stale by then
+        self.assertIn("Who waits on what is stale", note(Reading(ops.Waits(), at, reader=reader), later))
+
     def test_the_backlog_samples_are_read_on_the_sample_clock(self) -> None:
         """The feed was read two minutes before the samples' moment, and the pages age it at that moment."""
         from engine.desk import samples

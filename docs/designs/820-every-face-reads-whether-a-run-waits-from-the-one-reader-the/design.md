@@ -402,6 +402,16 @@ page = "/sample/backlog-task"
   top bar, the Overview, the Inbox, Machines, Production, Costs, Flows); the test lists them in `GAPS`, each with what
   it does, and fails when one of them holds on every page, so the list only shrinks. Recommended: file one task, "Every
   Desk page keeps its page and says how current it is when a kept reading's refresh fails", which empties `GAPS`.
+  Resolved at the bar: `GAPS` is keyed by (reading, page), so every other pair is held and a listed pair that holds,
+  or that no page tries any more, fails; the frame's two readings are one gap on every page, since the one layout
+  draws them. `run.waits` must be tried on `/backlog`. A reading asked inside another's read (the top bar's health
+  reads the engine's state when its refresh is due) counts as that reading's, so the pairs do not change with the
+  clock. The build could not file the follow-up: its sandbox refused the task store. REVIEW.md gives the command.
+- [x] (build, after the bar) The board pages' line names what is not current ("Who waits on what is not current: read
+  5 min ago; the last try failed: …", `ui.read_note`), so it is not taken for the board's own age. With no answer at
+  all, the all-projects cards draw "need you" as a dash, not linked and not as zero, and both findings say "who waits
+  for you is not known". A held answer keeps its numbers. The class scan of `test_every_face_waits` covers
+  `engine/engine` and `plugins/factory/sfactory` whole, not a list of face modules.
 - [ ] (build) Three tests outside the Files table pinned words this design changes and were updated by one line each:
   `tests/test_board_waits.py` (the card line is now cut to the terminal: the test sets `COLUMNS=200` for "whole"),
   `engine/tests/test_backlog_engine.py` (the report says "Waits for you at You decide", not "Needs you: …").
