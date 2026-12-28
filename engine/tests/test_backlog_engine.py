@@ -786,10 +786,11 @@ class BacklogEngineTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
             self.assertEqual((code, said["ok"]), (1, False))
             last = said["outputs"][-1]
             self.assertEqual(json.loads(last["summary"])["exit"], 3)
-            self.assertIn("GitHub said no", ((last["why"] or {}).get("text") or "") + said.get("error", ""))
-            code, said = await wait(["issue", "list"])  # refused before gh ran: the step's words
+            self.assertIn("GitHub said no", last["why"]["text"])  # the step's own ending, as runlog.why reads it
+            code, said = await wait(["issue", "list"])  # refused before gh ran: the step's words, which `factory gh` prints
             self.assertEqual((code, said["ok"]), (1, False))
-            self.assertIn("is no write", json.dumps(said))
+            [step] = [o for o in said["outputs"] if o["step"] == "run"]
+            self.assertIn("is no write", step["why"]["text"])
 
     async def test_a_flow_follows_an_approval_by_action_and_one_made_in_the_tracker(self):
         def followed() -> int:

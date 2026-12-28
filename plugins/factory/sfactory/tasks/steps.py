@@ -205,7 +205,11 @@ def client(env: Mapping[str, str], cwd: Path) -> str:
     where = given.get("cwd") or str(cwd)
     if not Path(where).is_dir():
         raise StepError(f"the folder {where} is not on this machine")
-    if why := module.refuses(argv, settings.tracker, where, ask=lambda read: tracker.client(read, Path(where), "")):
+    try:  # against the adapter's own repo, never the folder's: a run's folder is the caller's to name
+        why = module.refuses(argv, tracker.place, where, tracker.places)
+    except TrackerError as e:  # the adapter's read of what the call names failed: nothing runs
+        raise StepError(f"{module.CLIENT} {shlex.join(argv)} is refused: the read of what it names failed: {e}") from None
+    if why:
         raise StepError(why)
     try:
         done = tracker.client(argv, Path(where), given.get("stdin", ""))

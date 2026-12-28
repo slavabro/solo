@@ -31,6 +31,7 @@ from sfactory.tasks.port import Bucket, Refused, open_tracker  # noqa: E402
 from sfactory.tasks.providers import memory  # noqa: E402
 from sfactory.tasks.store import TaskStore  # noqa: E402
 from test_designcheck import whole  # noqa: E402
+from shipped import shipped_project  # noqa: E402
 from test_flow import ending_for, git, make_project  # noqa: E402
 
 KNOWN = frozenset({"cos", "product", "design", "engineering", "quality", "release", "upkeep"})  # the org's departments
@@ -170,7 +171,7 @@ class Board(unittest.TestCase):
     NOW = dt.datetime(2026, 12, 5, tzinfo=dt.timezone.utc)
 
     def flows(self) -> dict[str, board.FlowInfo]:
-        project = sdlc.load(config.load(ROOT))
+        project = shipped_project()
         return board.flows_of(project, KNOWN)
 
     def make(self, tasks: list[Task], runs: list = (), filters: board.Filters | None = None,
@@ -295,7 +296,7 @@ class Board(unittest.TestCase):
 
     def test_a_flow_outside_the_kinds_adds_its_columns_only_while_it_runs(self):
         flows = self.flows()
-        project = sdlc.load(config.load(ROOT))
+        project = shipped_project()
         flows["own"] = board.flow_info("own", {"name": "Own", "steps": [
             {"id": "check", "block": "factory:approve", "stage": "Sign-off"}]}, project, KNOWN)
         flows["plain"] = board.flow_info("plain", {"name": "Plain", "steps": [{"id": "s", "block": "x"}]}, project, KNOWN)
@@ -982,7 +983,7 @@ class Steps(unittest.TestCase):
         # is asked (an answer may end the run). Not always the very next step: the delivery flows file with the other
         # no-code steps before the merge question rather than between the bar and Open the PR.
         flows = {f"starter {name}": json.loads(path.read_text()).get("steps", []) for name, path in sdlc.starters().items()}
-        project = sdlc.load(config.load(ROOT))
+        project = shipped_project()
         flows.update({name: flow.plan(project, name) for name in project.processes})
         keeping = set()
         for name, plan in flows.items():
@@ -1165,7 +1166,7 @@ class Migrate(unittest.TestCase):
 
 class SdlcParts(unittest.TestCase):
     def test_the_catalogs_actions_and_their_default_flows_are_every_projects(self):
-        project = sdlc.load(config.load(ROOT))
+        project = shipped_project()
         self.assertLessEqual({"environment.incident", "environment.run", "flow.attach", "flow.configure", "flow.detach",
                               "project.doctor", "settings.change", "task.approve", "task.capture", "task.create",
                               "task.drop", "task.move", "task.note", "task.start", "task.unapprove", "task.update",
@@ -1180,10 +1181,9 @@ class SdlcParts(unittest.TestCase):
         self.assertIn("task.approved", project.catalog.events)
         self.assertLessEqual({"dispatch", "feature-delivery", "quality-fix", "design-to-main", "task-apply", "move-tasks", "incident",
                               "flow-apply", "settings-change", "gh-run"}, project.factory_flows)
-        self.assertEqual(sdlc.check(config.load(ROOT)).errors, [])
 
     def test_task_flows_are_light_and_spend_nothing(self):
-        project = sdlc.load(config.load(ROOT))
+        project = shipped_project()
         for pid in ("task-apply", "move-tasks", "settings-change", "gh-run"):
             self.assertFalse(flow.needs_checkout(project, pid), pid)
             self.assertFalse(flow.has_agents(project, pid), pid)
@@ -1191,7 +1191,7 @@ class SdlcParts(unittest.TestCase):
     def test_a_malformed_action_and_an_unknown_department_are_named(self):
         self.assertTrue(sdlc.action_problems({"name": "x", "does": "y", "on": "nowhere", "flow": "f",
                                               "inputs": [{"name": "k", "label": "K", "type": "choice"}]}))
-        project = sdlc.load(config.load(ROOT))
+        project = shipped_project()
         found = sdlc.process_problems({**project.processes["task-apply"], "department": "nope"}, project,
                                       set(project.catalog.events))
         self.assertTrue(any("department" in p for p in found))

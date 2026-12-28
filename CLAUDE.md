@@ -38,6 +38,14 @@ never name a project's domain, paths or people (docs may cite a consumer as an e
    logic or a capability of its own. What must not change from a face says why, and is still shown. Every declared
    setting is held to it by `engine/tests/test_every_face.py` (engineering rules §8).
 
+## Tests never read this repository's own settings
+
+A test of what the factory ships reads `tests/shipped.py` (`shipped_project()`) or a fixture project (`make_project` in
+`tests/test_flow.py`), never `sdlc.load(config.load(ROOT))`: the factory is an ordinary project, so its flows and
+settings change freely. Whether the real settings are valid is asked only by the self-checks below. A test that must
+read the repository itself (its workflows, its deploy config) is listed with its reason in `SELF_CHECKS` of
+`tests/test_no_own_settings.py`, which fails on any other.
+
 ## Check before you push
 
 The same for work by hand and inside a flow's agent step: the tests that cover what you changed, by name, and the

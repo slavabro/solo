@@ -1284,12 +1284,14 @@ step (on the Desk, or with `patch.skip`).
   `change --body-file F --blocked-by A,B`, `note KEY --body-file F`, `drop`). A line that is that one call is allowed;
   any longer line, and a GraphQL write (which names nodes, not a repo), is rewritten and asked, so the session's own
   permission checks judge it. A call is left as typed, with a line saying it is not recorded, inside a quoted string,
-  after a `cd` on the same line, with gh's own repo, host, token or config-folder variables set, or on a machine with
+  after a `cd` on the same line, with gh's own repo, host, token or config-folder variables set (`GH_CONFIG_DIR`,
+  `XDG_CONFIG_HOME`), with a flag whose value is in the same word (`-Rother/repo`, `-Fbody=@f`), or on a machine with
   no engine installed. `factory gh` is the catalog's
   `gh.run` (flow `gh-run`, one script step), offered only for a tracker that runs its own client (GitHub): it runs the
   arguments exactly as given in the caller's folder, refuses a read, another subject (a GraphQL document counts only
-  when every mutation field in it is a tracker write), another repo or host, a GraphQL write naming any node outside
-  the tracker's repo (one read through `gh` resolves every node ID its arguments and variables name; one it cannot
+  when every mutation field in it is a tracker write), a flag whose value is in the same word, a write anywhere but
+  the tracker's repo as the adapter resolves it (never the folder the run names) or host, a GraphQL write naming any
+  node outside that repo (the adapter's one read resolves every node ID its arguments and variables name; one it cannot
   resolve or see is refused too), and any file read on the machine it runs on, whatever the run was given: `factory
   gh` sends the one file a call reads as its text on standard input (`--body-file -`, `-F body=@-`). Its run keeps
   who, when, the command, its output and its exit. Which

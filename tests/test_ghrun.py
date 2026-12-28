@@ -39,20 +39,20 @@ NOT_PLANNED = 'gh issue close 1 --reason "not planned"'
 
 def stub_gh(folder: Path) -> tuple[Path, Path]:
     """A `gh` that records each call (its arguments, folder, stdin and token) and answers: `fail` in its arguments
-    exits 3 with GitHub's words; a read of nodes answers each one's repository from `nodes.json` beside it (null for
-    one it does not hold); `api` prints JSON, as GitHub's does."""
+    exits 3 with GitHub's words; the adapter's read of nodes (a GraphQL body on stdin, its IDs a variable) answers each
+    one's repository from `nodes.json` beside it (null for one it does not hold); `api` prints JSON, as GitHub's does."""
     log = folder / "gh.log"
     gh = folder / "gh"
     gh.write_text(f"""#!{sys.executable}
-import json, os, re, sys
+import json, os, sys
+stdin = sys.stdin.read()
 with open({str(log)!r}, "a") as f:
-    f.write(json.dumps({{"argv": sys.argv[1:], "cwd": os.getcwd(), "stdin": sys.stdin.read(),
+    f.write(json.dumps({{"argv": sys.argv[1:], "cwd": os.getcwd(), "stdin": stdin,
                         "token": os.environ.get("GH_TOKEN", "")}}) + "\\n")
-read = re.search(r"nodes\\(ids: (\\[.*?\\])\\)", " ".join(sys.argv))
-if read:
+if sys.argv[1:3] == ["api", "graphql"] and "nodes(ids: $ids)" in stdin:
     known = json.load(open({str(folder / "nodes.json")!r})) if os.path.exists({str(folder / "nodes.json")!r}) else {{}}
     print(json.dumps({{"data": {{"nodes": [{{"repository": {{"nameWithOwner": known[i]}}}} if i in known else None
-                                         for i in json.loads(read[1])]}}}}))
+                                         for i in json.loads(stdin)["variables"]["ids"]]}}}}))
     sys.exit(0)
 if "fail" in sys.argv:
     print("GitHub said no", file=sys.stderr)
@@ -154,13 +154,37 @@ class Step(unittest.TestCase):
         theirs = ["api", "graphql", "-f", 'query=mutation { deleteIssue(input: {issueId: "I_theirs"}) { clientMutationId } }']
         with self.assertRaisesRegex(steps.StepError, r"I_theirs \(other/repo\).*not the project's tracker"):
             self.run_step(theirs)
-        [read] = calls(self.log)
-        self.assertIn("nodes(ids:", read["argv"][3])  # the one read ran; the mutation did not
+        [read] = calls(self.log)  # the adapter's one read ran, its IDs a variable; the mutation did not
+        self.assertEqual((read["argv"][:3], json.loads(read["stdin"])["variables"]), (["api", "graphql", "--input"],
+                                                                                      {"ids": ["I_theirs"]}))
         mine = ["api", "graphql", "-f", 'query=mutation { closeIssue(input: {issueId: "I_mine"}) { clientMutationId } }']
         self.run_step(mine)
         _, read, ran = calls(self.log)
-        self.assertIn('nodes(ids: ["I_mine"])', read["argv"][3])
+        self.assertEqual(json.loads(read["stdin"])["variables"], {"ids": ["I_mine"]})
         self.assertEqual(ran["argv"], mine)
+
+    def test_a_write_is_held_to_the_adapters_repo_not_the_folder_the_run_names(self):
+        git("remote", "set-url", "--push", "origin", git("remote", "get-url", "origin", cwd=self.repo), cwd=self.repo)
+        git("remote", "set-url", "origin", "https://github.com/o/r.git", cwd=self.repo)  # the project is o/r on GitHub
+        self.tracker(f'[tracker]\nkind = "github"\ngh = "{self.gh}"\n')  # no `[tracker] repo`: the adapter's is o/r
+        theirs = self.base / "theirs"
+        theirs.mkdir()
+        subprocess.run(["git", "init", "-q", str(theirs)], check=True)
+        subprocess.run(["git", "remote", "add", "origin", "https://github.com/other/repo.git"], cwd=theirs, check=True)
+        (self.base / "nodes.json").write_text(json.dumps({"I_theirs": "other/repo"}))
+        for argv, said in ((["issue", "close", "5"], r"writes to the repo of .*not the project's tracker \(o/r\)"),
+                           (["api", "graphql", "-f", 'query=mutation { deleteIssue(input: {issueId: "I_theirs"}) { x } }'],
+                            r"I_theirs \(other/repo\), not the project's tracker \(o/r\)")):
+            with self.subTest(argv), self.assertRaisesRegex(steps.StepError, said):
+                self.run_step(argv, cwd=theirs)
+        self.assertEqual([c["argv"][:2] for c in calls(self.log)], [["api", "graphql"]])  # the one read, no write
+
+    def test_a_flags_value_in_the_same_word_is_refused_and_no_gh_runs(self):
+        for argv in (["issue", "comment", "1", "-F/etc/passwd"], ["api", "repos/o/r/issues/1/comments", "-Fbody=@/etc/passwd"],
+                     ["issue", "close", "1", "-Rother/repo"]):
+            with self.subTest(argv), self.assertRaisesRegex(steps.StepError, "a flag with its value in the same word"):
+                self.run_step(argv)
+        self.assertEqual(calls(self.log), [])
 
     def test_a_gh_that_cannot_start_fails_with_the_adapters_words(self):
         self.tracker(f'[tracker]\nkind = "github"\nrepo = "o/r"\ngh = "{self.base / "no-such-gh"}"\n')
@@ -288,7 +312,7 @@ sys.stdout.write(open({str(self.answer)!r}).read())
         self.assertEqual(len(self.inputs()), 2)  # no run for a file that does not read
 
     def test_ghs_own_variables_set_here_are_refused_and_no_run_starts(self):
-        for name in ("GH_REPO", "GH_HOST", "GH_TOKEN", "GH_CONFIG_DIR"):
+        for name in ("GH_REPO", "GH_HOST", "GH_TOKEN", "GH_CONFIG_DIR", "XDG_CONFIG_HOME"):
             with self.subTest(name), mock.patch.dict(os.environ, {name: "x"}):
                 code, out, err = self.face(["issue", "close", "1"])
                 self.assertEqual((code, out), (1, ""))

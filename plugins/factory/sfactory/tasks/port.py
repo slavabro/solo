@@ -118,6 +118,17 @@ class Client(Protocol):
         TrackerError when it cannot start or goes unanswered."""
         ...
 
+    @property
+    def place(self) -> str:
+        """Where the tracker lives, in its client's words for a place (GitHub: the repo's owner/name, as the adapter
+        resolves it); "" when it lives in none. What the client may change is held to it."""
+        ...
+
+    def places(self, ids: Sequence[str]) -> dict[str, str]:
+        """The place, in the same words, of each ID a client's call names; "" for one the tracker does not know or
+        that lives in no place. One read for them all. Raises TrackerError when it cannot be read."""
+        ...
+
 
 def require(tracker: Tracker, capability: str) -> None:
     if capability not in tracker.can:

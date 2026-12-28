@@ -68,6 +68,12 @@ ONE = """query($owner: String!, $name: String!, $number: Int!) {
 MORE = {name: """query($owner: String!, $name: String!, $number: Int!, $after: String) {
   repository(owner: $owner, name: $name) { issue(number: $number) { %s } }
 }""" % _connection(name, after=True) for name in CONNECTIONS}
+# the repository each node a mutation names lives in: an issue, a comment, a label or a milestone lives in one, a
+# repository is one (`createIssue`, `transferIssue` name it); null for an ID GitHub does not know
+PLACES = """query($ids: [ID!]!) {
+  nodes(ids: $ids) { %s ... on Repository { nameWithOwner } }
+}""" % " ".join(f"... on {kind} {{ repository {{ nameWithOwner }} }}" for kind in ("Issue", "IssueComment", "Label",
+                                                                                   "Milestone"))
 LABEL_COLOURS = {"kind": "1d76db", "priority": "b60205", "size": "c5def5", "in_progress": "fbca04",
                  "approved": "5319e7"}
 STAGE_LABELS = ("in_progress", "approved")  # the statuses a label keeps, the one that wins first
@@ -362,6 +368,21 @@ class GitHubTracker:
             return gh_mod.call(cwd, *argv, gh=str(self.settings.tracker.get("gh", "gh")), stdin=stdin or None)
         except (OSError, subprocess.TimeoutExpired) as e:
             raise TrackerError(f"gh could not run: {e}") from None
+
+    @property
+    def place(self) -> str:
+        return self.repo
+
+    def places(self, ids: Sequence[str]) -> dict[str, str]:
+        """The repository (owner/name) of each node ID, by one read through the GitHub GraphQL path; "" for one GitHub
+        does not know or that lives in no repository (a user)."""
+        ids = list(dict.fromkeys(ids))
+        got = ((self.graphql(PLACES, {"ids": ids}) or {}).get("nodes") or []) if ids else []
+        out = dict.fromkeys(ids, "")
+        for node_id, node in zip(ids, got):
+            if isinstance(node, dict):
+                out[node_id] = str(node.get("nameWithOwner") or (node.get("repository") or {}).get("nameWithOwner") or "")
+        return out
 
     def setup(self) -> list[str]:
         """The labels the mapping needs (each kind, priority and size, in progress and approved) and the plan's milestones."""

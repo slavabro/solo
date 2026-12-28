@@ -235,6 +235,16 @@ class GitHubIssues(Contract, unittest.TestCase):
         self.assertEqual((issue["state"], issue["stateReason"], issue["labels"]), ("CLOSED", "NOT_PLANNED", ["kind:feature"]))
         self.assertEqual(t.reference(key, closing=True), f"Closes #{key}")
 
+    def test_it_says_which_repo_each_node_a_call_names_lives_in(self):
+        t = self.make()
+        self.fake.nodes = {"I_1": {"repository": {"nameWithOwner": "o/r"}},  # an issue, a comment, a label, a milestone
+                           "R_theirs": {"nameWithOwner": "other/repo"},  # a repository is its own place
+                           "U_1": {}}  # a user lives in no repository
+        self.assertEqual(t.place, "o/r")
+        self.assertEqual(t.places(["I_1", "R_theirs", "U_1", "I_gone", "I_1"]),
+                         {"I_1": "o/r", "R_theirs": "other/repo", "U_1": "", "I_gone": ""})
+        self.assertEqual(t.places([]), {})
+
     def test_approved_is_a_label_beside_the_others(self):
         t = self.make()
         key = t.create(Draft(title="x", kind="bug")).key

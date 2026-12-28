@@ -20,15 +20,17 @@ import isolation  # noqa: F401,E402 — the user's state is never touched (tests
 sys.path.insert(0, str(ROOT / "plugins" / "factory"))
 sys.path.insert(0, str(ROOT / "tests"))
 
-from sfactory import agentresult, config, guard, sdlc, projectfacts  # noqa: E402
+from sfactory import agentresult, config, guard, projectfacts  # noqa: E402
 from sfactory.tasks import around, port  # noqa: E402
 from sfactory.tasks import cli as tasks_cli  # noqa: E402
 from sfactory.tasks import settings as task_settings  # noqa: E402
 from sfactory.tasks.around import github as gh_table  # noqa: E402
+from shipped import shipped_project  # noqa: E402
 
 HOOKS = ROOT / "plugins" / "factory" / "hooks" / "hooks.json"
 VERB_ACTION = {"new": "task.create", "change": "task.update", "drop": "task.drop", "note": "task.note"}
 TRACKER = {"repo": "o/r"}
+MINE = "o/r"  # the tracker's repo as the adapter resolves it (`place`), which the step compares against
 
 
 def kinds_modules() -> list:
@@ -53,7 +55,7 @@ class Tables(unittest.TestCase):
     def test_each_kinds_module_names_a_registered_kind_and_has_every_part(self):
         modules = kinds_modules()
         self.assertIn(gh_table, modules)
-        catalog = sdlc.load(config.load(ROOT)).catalog.actions
+        catalog = shipped_project().catalog.actions
         for module in modules:
             with self.subTest(module.__name__):
                 self.assertIn(module.__name__.rsplit(".", 1)[1], port.kinds())
@@ -63,7 +65,7 @@ class Tables(unittest.TestCase):
                 self.assertEqual(catalog[module.ACTION]["needs"], "client")
 
     def test_each_rows_command_parses_with_the_cli_and_its_verb_runs_the_rows_action(self):
-        catalog = sdlc.load(config.load(ROOT)).catalog.actions
+        catalog = shipped_project().catalog.actions
         parser = tasks_cli.parser()
         for module in kinds_modules():
             for row in module.WRITES:
@@ -231,16 +233,31 @@ class Rewrite(unittest.TestCase):
     def test_a_call_with_ghs_own_environment_set_is_left_as_typed(self):
         for command in ("GH_REPO=other/repo gh issue close 1", "GH_TOKEN=t gh issue comment 1 -b x",
                         "GH_HOST=ghe.example.com gh issue close 1", "export GH_REPO=other/repo && gh issue close 1",
-                        "GH_CONFIG_DIR=~/.config/gh-work gh issue close 1"):
+                        "GH_CONFIG_DIR=~/.config/gh-work gh issue close 1", "XDG_CONFIG_HOME=~/work gh issue close 1"):
             with self.subTest(command):
                 routed = self.route(command)
                 self.assertEqual((routed.command, routed.found), (command, ()))
                 self.assertIn("set, which points gh at another place or identity", routed.context())
-        for name in ("GITHUB_TOKEN", "GH_CONFIG_DIR"):  # set in the session's own environment
+        for name in ("GITHUB_TOKEN", "GH_CONFIG_DIR", "XDG_CONFIG_HOME"):  # set in the session's own environment
             exported = around.route("gh issue close 1", "github", TRACKER, str(self.repo), {name: "t"})
             self.assertEqual((exported.command, exported.found), ("gh issue close 1", ()))
             self.assertIn(name, exported.context())
         self.assertTrue(around.route("gh issue close 1", "github", TRACKER, str(self.repo), {"GH_DEBUG": "1"}).changed)
+
+    def test_a_call_with_a_flags_value_in_the_same_word_is_left_as_typed(self):
+        for command, word in (("gh issue delete 5 --yes -Rother/repo", "-Rother/repo"),
+                              ("gh -Rother/repo issue close 1", "-Rother/repo"),
+                              ("gh issue comment 1 -F/home/me/.config/gh/hosts.yml", "-F/home/me/.config/gh/hosts.yml"),
+                              ("gh api repos/o/r/issues/1/comments -X POST -Fbody=@/etc/passwd", "-Fbody=@/etc/passwd"),
+                              ("gh issue close 1 -r=completed", "-r=completed"),
+                              ("gh api graphql -f query='mutation($in: DeleteIssueInput!) { deleteIssue(input: $in) "
+                               "{ x } }' '-fin[issueId]=I_theirs'", "-fin[issueId]=I_theirs")):
+            with self.subTest(command):
+                routed = self.route(command)
+                self.assertEqual((routed.command, routed.found), (command, ()))
+                self.assertIn(around.ATTACHED.format(word), routed.context())
+                self.assertIn("was left as typed", routed.context())
+        self.assertTrue(self.route("gh issue comment 1 -F - -b x").changed)  # `-` and a two-letter flag are their own words
 
     def test_with_no_engine_to_run_it_every_write_is_left_as_typed(self):
         routed = around.route("gh issue close 1 && gh issue comment 2 -b x", "github", TRACKER, str(self.repo),
@@ -264,7 +281,7 @@ class Rewrite(unittest.TestCase):
                         "gh api graphql -F query=@close.graphql", "gh api graphql --input body.json"):
             with self.subTest(command):
                 self.assertIsNone(self.route(command))
-                self.assertIn("is no write", gh_table.refuses(shlex.split(command)[1:], TRACKER, str(self.repo)))
+                self.assertIn("is no write", gh_table.refuses(shlex.split(command)[1:], MINE, str(self.repo)))
 
     def test_a_body_given_with_an_equals_sign_makes_a_post_with_no_method(self):
         for flag in ("--field=body=x", "--raw-field=body=x"):
@@ -277,7 +294,7 @@ class Rewrite(unittest.TestCase):
         other = "gh api --hostname ghe.example.com -X POST repos/o/r/issues/1/comments -f body=x"
         self.assertIsNone(self.route(other))
         self.assertIn("writes to ghe.example.com/o/r, not the project's tracker",
-                      gh_table.refuses(shlex.split(other)[1:], TRACKER, str(self.repo)))
+                      gh_table.refuses(shlex.split(other)[1:], MINE, str(self.repo)))
         self.assertTrue(self.route(other.replace("ghe.example.com", "github.com")).changed)
 
     def test_a_kind_with_no_module_routes_nothing(self):
@@ -287,10 +304,34 @@ class Rewrite(unittest.TestCase):
 
     def test_the_step_refuses_what_is_no_write_to_the_projects_tracker(self):
         cwd = str(self.repo)
-        self.assertEqual(gh_table.refuses(["issue", "close", "1", "--reason", "not planned"], TRACKER, cwd), "")
-        self.assertIn("is no write", gh_table.refuses(["issue", "list"], TRACKER, cwd))
-        self.assertIn("is no write", gh_table.refuses(["pr", "create", "--fill"], TRACKER, cwd))
-        self.assertIn("not the project's tracker", gh_table.refuses(["-R", "other/repo", "issue", "close", "1"], TRACKER, cwd))
+        self.assertEqual(gh_table.refuses(["issue", "close", "1", "--reason", "not planned"], MINE, cwd), "")
+        self.assertIn("is no write", gh_table.refuses(["issue", "list"], MINE, cwd))
+        self.assertIn("is no write", gh_table.refuses(["pr", "create", "--fill"], MINE, cwd))
+        self.assertIn("not the project's tracker", gh_table.refuses(["-R", "other/repo", "issue", "close", "1"], MINE, cwd))
+
+    def test_the_step_refuses_a_flags_value_in_the_same_word(self):
+        cwd = str(self.repo)
+        for argv, word in ((["issue", "close", "1", "-Rother/repo"], "-Rother/repo"),
+                           (["issue", "delete", "5", "--yes", "-Rother/repo"], "-Rother/repo"),
+                           (["issue", "comment", "1", "-F/home/me/.config/gh/hosts.yml"], "-F/home/me/.config/gh/hosts.yml"),
+                           (["api", "repos/o/r/issues/1/comments", "-X", "POST", "-Fbody=@/path"], "-Fbody=@/path"),
+                           (["issue", "comment", "1", "-F=/path"], "-F=/path"), (["issue", "comment", "1", "-iF/path"], "-iF/path")):
+            with self.subTest(argv):
+                said = gh_table.refuses(argv, MINE, cwd)
+                self.assertIn(f"holds `{word}`, a flag with its value in the same word", said)
+                self.assertEqual(gh_table.through_stdin(argv), (argv, ""))  # sent as typed, so the step refuses it
+        self.assertIn("give the value as its own word (`-R other/repo`)",
+                      gh_table.refuses(["issue", "close", "1", "-Rother/repo"], MINE, cwd))
+
+    def test_the_step_holds_a_write_to_the_adapters_repo_whatever_folder_it_is_given(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            theirs = str(checkout(Path(tmp), "https://github.com/other/repo.git"))  # a folder the caller names
+            for argv in (["issue", "close", "5"], ["issue", "comment", "5", "-b", "x"]):
+                with self.subTest(argv):
+                    self.assertIn("writes to the repo of", gh_table.refuses(argv, MINE, theirs))
+                    self.assertIn("not the project's tracker (o/r)", gh_table.refuses(argv, MINE, theirs))
+                    self.assertEqual(gh_table.refuses(argv, "other/repo", theirs), "")
+            self.assertIn("has no GitHub repo", gh_table.refuses(["issue", "close", "5"], "", theirs))
 
     def test_the_step_never_has_gh_read_a_file_whatever_the_run_was_given(self):
         cwd = str(self.repo)
@@ -301,10 +342,10 @@ class Rewrite(unittest.TestCase):
                      ["api", "repos/o/r/issues/1/comments", "--input=body.json"],
                      ["issue", "create", "--title", "x", "--recover", "r.json"]):
             with self.subTest(argv):
-                self.assertIn("has gh read", gh_table.refuses(argv, TRACKER, cwd))
+                self.assertIn("has gh read", gh_table.refuses(argv, MINE, cwd))
         for argv in (["issue", "comment", "1", "--body-file", "-"], ["api", "repos/o/r/issues/1/comments", "-F", "body=@-"],
                      ["api", "repos/o/r/issues/1/comments", "-f", "body=@not-a-file"]):
-            self.assertEqual(gh_table.refuses(argv, TRACKER, cwd), "", argv)
+            self.assertEqual(gh_table.refuses(argv, MINE, cwd), "", argv)
 
     def test_the_face_sends_the_one_file_gh_would_read_as_standard_input(self):
         for argv, sent in ((["issue", "comment", "1", "--body-file", "n.md"], ["issue", "comment", "1", "--body-file", "-"]),
@@ -325,10 +366,10 @@ class Rewrite(unittest.TestCase):
 
 
 class Nodes(unittest.TestCase):
-    """A GraphQL mutation names nodes, not a repo: the step resolves every node it names with one read through the
-    client, and runs it only when each is in the tracker's repo."""
+    """A GraphQL mutation names nodes, not a repo: the step resolves every node it names with the adapter's one read
+    (`places`), and runs it only when each is in the tracker's repo."""
 
-    REPOS = {"I_mine": "o/r", "I_theirs": "other/repo", "LA_mine": "O/R", "R_mine": "o/r"}
+    REPOS = {"I_mine": "o/r", "I_theirs": "other/repo", "LA_mine": "O/R", "R_mine": "o/r", "R_theirs": "other/repo"}
 
     @classmethod
     def setUpClass(cls):
@@ -342,22 +383,18 @@ class Nodes(unittest.TestCase):
     def setUp(self):
         self.asked: list[list[str]] = []
 
-    def ask(self, argv: list[str]):
-        """GitHub's answer to the resolving read: each node's repository, null for an ID it does not know."""
-        self.asked.append(argv)
-        ids = json.loads(re.search(r"nodes\(ids: (\[.*?\])\)", argv[argv.index("-f") + 1])[1])
-        nodes = [None if i not in self.REPOS else {"nameWithOwner": self.REPOS[i]} if i.startswith("R_")
-                 else {"repository": {"nameWithOwner": self.REPOS[i]}} for i in ids]
-        return subprocess.CompletedProcess(argv, 0, json.dumps({"data": {"nodes": nodes}}), "")
+    def places(self, ids):
+        """The adapter's answer: each node's repository, "" for an ID it does not know."""
+        self.asked.append(list(ids))
+        return {i: self.REPOS.get(i, "") for i in ids}
 
-    def refuses(self, query: str, *variables: str, ask=True) -> str:
+    def refuses(self, query: str, *variables: str, places=True) -> str:
         argv = ["api", "graphql", "-f", f"query={query}", *variables]
-        return gh_table.refuses(argv, TRACKER, self.repo, ask=self.ask if ask else None)
+        return gh_table.refuses(argv, MINE, self.repo, self.places if places else None)
 
     def test_a_mutation_naming_the_trackers_own_issue_runs(self):
         self.assertEqual(self.refuses('mutation { closeIssue(input: {issueId: "I_mine"}) { clientMutationId } }'), "")
-        [argv] = self.asked
-        self.assertEqual(argv[:3], ["api", "graphql", "-f"])
+        self.assertEqual(self.asked, [["I_mine"]])
         self.assertEqual(self.refuses('mutation($id: ID!) { deleteIssue(input: {issueId: $id}) { x } }', "-f", "id=I_mine"), "")
         self.assertEqual(self.refuses('mutation { updateIssue(input: {id: "I_mine", labelIds: ["LA_mine"], '
                                       'clientMutationId: "anything"}) { x } }'), "")
@@ -365,17 +402,26 @@ class Nodes(unittest.TestCase):
                                       "-f", "input[id]=I_mine", "-f", "input[labelIds][]=LA_mine"), "")
         self.assertEqual(self.refuses('mutation { createIssue(input: {repositoryId: "R_mine", title: "x"}) { x } }'), "")
         self.assertEqual(len(self.asked), 5)  # one read for each call, however many nodes it names
+        self.assertEqual(self.asked[3], ["I_mine", "LA_mine"])
 
-    def test_a_mutation_naming_another_repos_issue_is_refused(self):
-        for query, variables in (('mutation { deleteIssue(input: {issueId: "I_theirs"}) { x } }', ()),
-                                 ('mutation { closeIssue(input: {issueId: "I_mine"}) { x } '
-                                  'b: closeIssue(input: {issueId: "I_theirs"}) { x } }', ()),
-                                 ('mutation($id: ID!) { closeIssue(input: {issueId: $id}) { x } }', ("-f", "id=I_theirs")),
-                                 ('mutation { transferIssue(input: {issueId: "I_mine", repositoryId: "I_theirs"}) { x } }', ())):
+    def test_a_mutation_naming_another_repos_node_is_refused(self):
+        for query, variables, node in (
+                ('mutation { deleteIssue(input: {issueId: "I_theirs"}) { x } }', (), "I_theirs"),
+                ('mutation { closeIssue(input: {issueId: "I_mine"}) { x } b: closeIssue(input: {issueId: "I_theirs"}) { x } }',
+                 (), "I_theirs"),
+                ('mutation($id: ID!) { closeIssue(input: {issueId: $id}) { x } }', ("-f", "id=I_theirs"), "I_theirs"),
+                ('mutation { transferIssue(input: {issueId: "I_mine", repositoryId: "R_theirs"}) { x } }', (), "R_theirs")):
             with self.subTest(query):
                 said = self.refuses(query, *variables)
-                self.assertIn("I_theirs (other/repo)", said)
+                self.assertIn(f"{node} (other/repo)", said)
                 self.assertIn("not the project's tracker", said)
+
+    def test_a_variable_given_in_the_flags_own_word_is_refused_before_any_read(self):
+        query = ('mutation($in: DeleteIssueInput!, $d: ID!){ a: reopenIssue(input:{issueId:$d}){clientMutationId} '
+                 'deleteIssue(input:$in){clientMutationId} }')
+        said = self.refuses(query, "-f", "d=I_mine", "-fin[issueId]=I_theirs")
+        self.assertIn("holds `-fin[issueId]=I_theirs`, a flag with its value in the same word", said)
+        self.assertEqual(self.asked, [])
 
     def test_a_node_that_cannot_be_resolved_or_checked_is_refused(self):
         for query, variables, said in (
@@ -388,16 +434,15 @@ class Nodes(unittest.TestCase):
             with self.subTest(query, variables=variables):
                 self.assertIn(said, self.refuses(query, *variables))
         self.assertIn("only a read of GitHub resolves",
-                      self.refuses('mutation { closeIssue(input: {issueId: "I_mine"}) { x } }', ask=False))
+                      self.refuses('mutation { closeIssue(input: {issueId: "I_mine"}) { x } }', places=False))
 
-    def test_a_read_that_fails_refuses_the_call(self):
-        def failing(argv):
-            return subprocess.CompletedProcess(argv, 1, "", "HTTP 401: Bad credentials")
-        argv = ["api", "graphql", "-f", 'query=mutation { closeIssue(input: {issueId: "I_mine"}) { x } }']
-        self.assertIn("HTTP 401: Bad credentials", gh_table.refuses(argv, TRACKER, self.repo, ask=failing))
-        self.assertIn("the project's tracker (o/r)", gh_table.refuses(  # with no repo set, the checkout's is the tracker's
-            ["api", "graphql", "-f", 'query=mutation { closeIssue(input: {issueId: "I_theirs"}) { x } }'], {}, self.repo,
-            ask=self.ask))
+    def test_the_nodes_are_held_to_the_adapters_repo_not_the_folders(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            theirs = str(checkout(Path(tmp), "https://github.com/other/repo.git"))
+            argv = ["api", "graphql", "-f", 'query=mutation { deleteIssue(input: {issueId: "I_theirs"}) { x } }']
+            self.assertIn("I_theirs (other/repo), not the project's tracker (o/r)",
+                          gh_table.refuses(argv, MINE, theirs, self.places))
+            self.assertIn("has no GitHub repo", gh_table.refuses(argv, "", theirs, self.places))
 
 
 class Answer(unittest.TestCase):

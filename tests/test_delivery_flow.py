@@ -22,6 +22,7 @@ from unittest import mock  # noqa: E402
 
 from sfactory import agentprobe, agentsandbox, config, flow, lenses, practices, rulesguard, sdlc  # noqa: E402
 from sfactory.merge import decide, settings as merge_settings  # noqa: E402
+from shipped import shipped_project  # noqa: E402
 
 GIT = ["git", "-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false"]
 
@@ -395,14 +396,13 @@ class QuickChange(unittest.TestCase):
     """quick-change is a flow of its own in the library (#381): a person picks it for a small task, per task."""
 
     def setUp(self):
-        self.project = sdlc.load(config.load(ROOT))
+        self.project = shipped_project()
         self.flow = self.project.processes["quick-change"]
         self.ids = [s["id"] for s in self.flow["steps"]]
 
-    def test_it_is_a_whole_flow_of_the_library_and_passes_check(self):
+    def test_it_is_a_whole_flow_of_the_library(self):
         self.assertIn("quick-change", self.project.factory_flows)
         self.assertNotIn("extends", sdlc.shipped("quick-change"))
-        self.assertEqual(sdlc.check(config.load(ROOT)).errors, [])
 
     def test_it_designs_short_with_no_design_review_report_or_approval_of_one(self):
         for gone in ("review", "look-plan", "report", "report-merge", "approve", "look", "docs", "complete"):

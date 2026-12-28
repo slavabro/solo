@@ -37,6 +37,7 @@ class FakeGitHub:
         self.milestones: dict[int, dict[str, Any]] = {}
         self.labels: dict[str, dict[str, Any]] = {}
         self.calls: list[tuple[str, str]] = []
+        self.nodes: dict[str, dict[str, Any]] = {}  # node ID -> what GitHub answers for it on `nodes(ids:)`
 
     def _stamp(self) -> str:
         return self.clock.tick().strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -140,6 +141,9 @@ class FakeGitHub:
                 "closedByPullRequestsReferences": self.connection(i, "closedByPullRequestsReferences", None)}
 
     def graphql(self, query: str, variables: Any) -> Any:
+        if "ids" in variables:  # where nodes live: null for an ID GitHub does not know
+            assert "nodes(ids: $ids)" in query, query
+            return {"nodes": [self.nodes.get(i) for i in variables["ids"]]}
         if "number" in variables and variables.get("after"):  # the rest of one of an issue's lists
             issue = self.issues.get(variables["number"])
             name = re.search(r"issue\(number: \$number\) \{ (\w+)\(", query)[1]

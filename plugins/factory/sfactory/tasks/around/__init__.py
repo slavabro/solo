@@ -6,14 +6,15 @@ Which writes a client makes is the tracker kind's fact: one module per kind besi
 registers the kind (`github` → around/github.py), with the words a write starts with (`SHAPE`), its client's name
 (`CLIENT`), the variables that point the client at another place or identity (`ENVIRONMENT`), the face and action
 that run a routed call (`ROUTE`, `ACTION`), its rows (`WRITES`), the calls in a simple command (`calls`), what one call
-writes (`found`), whether that lands in the project's tracker (`ours`) and the step's check (`refuses`, which may
-`ask` the client one read for what only the tracker resolves). Running the client is the adapter's (port.Client). A
-kind with no module has none the hook knows.
+writes (`found`), whether that lands in the project's tracker (`ours`) and the step's check (`refuses`, against the
+adapter's own place, with the adapter's `places` for what only the tracker resolves). Running the client and reading
+the tracker are the adapter's (port.Client). A kind with no module has none the hook knows.
 A routed line is allowed when it is that one call and nothing else, and the call names what it changes in its words;
 any other line, and a call that names it only by IDs the step resolves (`Found.opaque`), is rewritten and asked, so
 the session's own permission checks judge it. A call is left as typed, with a line of context, when the route
 could not run it as the caller meant: inside a quoted string, after a change of folder, with the client's environment
-set, or with no engine on the machine to run it.
+set, with a flag whose value is in the same word (which the kind does not read, `Call.attached`), or with no engine on
+the machine to run it.
 Imported by the hook and by the `gh.run` step: no adapter, no config, standard library only.
 tests/test_trackerwrites.py holds each module to a registered kind, each row's action to the catalog and each row's
 command to the CLI's parser.
@@ -40,6 +41,7 @@ _DATA_HEREDOC = re.compile(r"<<-?\s*(['\"])\w+\1")  # a heredoc whose end word i
 
 QUOTED = "it sits inside a quoted string"
 MOVED = "it follows a change of folder on the same line, and the route runs it from the session's folder"
+ATTACHED = "it holds `{}`, a flag with its value in the same word, which is not read here: give the value as its own word"
 NO_ENGINE = "this machine has no engine to run it (`factory engine install`), so it is not recorded until it has one"
 
 
@@ -64,8 +66,9 @@ class Found:
 class Call:
     at: int  # where the client's word starts in the simple command
     size: int  # its length (`gh`, or a path to it)
-    words: tuple[str, ...]  # the arguments after it, less the repo flag
+    words: tuple[str, ...]  # the arguments after it, less the repo flag and any word `attached` names
     repo: str  # the repo the call's own flag names, "" for none
+    attached: str = ""  # its first flag with the value in the same word (`-Rx`): not read, so the call is left as typed
 
 
 @dataclass(frozen=True)
@@ -161,7 +164,8 @@ def route(command: str, kind: str, tracker: Mapping[str, Any], cwd: str, environ
                 continue
             at = offset + call.at
             named = [*exported, *(n for n in module.ENVIRONMENT if n in _ASSIGNS.findall(command[:at]))]
-            why = (QUOTED if not _outside_quotes(blanked[:at]) else MOVED if moved
+            why = (ATTACHED.format(call.attached) if call.attached
+                   else QUOTED if not _outside_quotes(blanked[:at]) else MOVED if moved
                    else f"it runs with {', '.join(dict.fromkeys(named))} set, which points {module.CLIENT} at another "
                         f"place or identity than the one the route runs it as" if named
                    else NO_ENGINE if not runnable else "")
