@@ -51,7 +51,7 @@ No rules file (skill, `.factory.toml`, `.factory/`) changes.
 
 | # | Finding | Fix |
 |---|---|---|
-| 1 | `counted` reads `ops.waits` once per project per refresh | one kept read of the waits (`Desk.waits_kept`, on the engine's own kept state, under its existing freshness) shared by every project's `counted`, the inbox titles and `backlogs` |
+| 1 | `counted` reads `ops.waits` once per project per refresh | one kept read of the waits (`Desk.waits_read`/`waits_kept`, the `run.waits` reader: the inbox's source and freshness) shared by every project's `counted`, the inbox titles and `backlogs` |
 | 2 | each caller passes `waits` to the board | `backlog.board`/`board_if_any` read it when not given; only a request that builds several boards passes its one read |
 | 3 | the drawer prints the question twice | the runs table's state cell says "Waits for you"; the `runnow` line above carries the question |
 | 4 | `factory task board` prints the whole question | cut to the terminal's width (`shutil.get_terminal_size`, a probe) after the rest of the card line, ending in "…" |
@@ -224,16 +224,16 @@ def counted(settings: EngineSettings, project_id: str, waits: Callable[[], ops.W
 
 
 # in class Desk
+    def waits_read(self, settings: EngineSettings) -> Reading[ops.Waits]:
+        """Who waits on what, kept behind the pages (`run.waits`), with its age and last failure (pages.as_of)."""
+        kept: Kept[ops.Waits] = self.readings.of("run.waits")
+        return kept.get(settings.repos, partial(ops.waits, settings), until_read=True)
+
     def waits_kept(self, settings: EngineSettings) -> ops.Waits:
-        """Who waits on what, read once and kept with the engine's own state (its reader's freshness), whichever of
-        the projects' counts, the Backlog pages or the inbox asks first. A read that failed is raised: a page says why."""
-        read = self.readings.of("engine.state").get("waits", partial(ops.waits, settings))
-        if read.value is None:
-            raise ops.OpError(read.error or "who waits on what is being read")
-        return read.value
+        """The value of `waits_read` for a face that shows no age; raises OpError when the read, or its last try, failed."""
 ```
 
-Callers: `partial(counted, settings, name, partial(self.waits_kept, settings))` at server.py lines for `warm`, `overview_reads` and `inbox`; `backlogs` uses `waits = self.waits_kept(settings)`; the Backlog page's two builds and `/backlog/settings` use it (the page's `waits` comment stays); `api.py`'s `_task` and the `backlog` read drop `waits=ops.waits(ctx.settings)`. The run page route reads `waits = self.waits_kept(settings)` and calls `pages.run_page(settings, view, run, actions, waits, ...)`.
+Callers: `partial(counted, settings, name, partial(self.waits_kept, settings))` at server.py lines for `warm`, `overview_reads` and `inbox`; `backlogs` uses `waits = self.waits_kept(settings)`; the Backlog page's two builds and `/backlog/settings` use it (the page's `waits` comment stays); `api.py`'s `_task` and the `backlog` read drop `waits=ops.waits(ctx.settings)`. The run and flow routes read `Desk.waits_read` outside the not-found guard and draw the page with the run's own state and the cause when it failed, never a 404.
 
 ```python
 # engine/engine/desk/backlog_pages.py  (drawer: the runs table says the wait, the runnow line says the question)
@@ -281,7 +281,7 @@ def waits_words(m: board_mod.RunMark, room: int | None = None) -> str:
 
 ## Principles
 
-- principles.reuse: `flow.waiting`, `brief.wait_marks`, `ops.Waits`, the kept `engine.state` reader (readings) and `_at` of the samples are used; nothing new is a mechanism, only `person_wait`/`wait_says` as the words' owner.
+- principles.reuse: `flow.waiting`, `brief.wait_marks`, `ops.Waits`, the kept `run.waits` reader (readings) and `_at` of the samples are used; nothing new is a mechanism, only `person_wait`/`wait_says` as the words' owner.
 - principles.a-flow: no process change; the report and pages read state, and the one change (a wait) is already a flow run.
 - principles.generic: names no project, tracker or flow.
 - principles.root-cause: three faces derived a fact the reader owns; the class is held by the conformance test's stand-in and its ast scan, not only patched.
@@ -300,8 +300,8 @@ def waits_words(m: board_mod.RunMark, room: int | None = None) -> str:
 - No function of a face module decides waiting from a step's kind; the scan fails the build naming it.
 - `run_picture`, `run_state`, `runs_html`, `run_page` and `engine_blocks` take the wait as an argument with no default; no caller passes a guess.
 - A wait that cannot be read, or whose session works on (`working`), is not a wait: every face shows the run as running (the reader already says it).
-- `waits_kept` raising `OpError` shows the page's own "couldn't read" path; no face invents "nothing waits".
-- Names: `person_wait`, `wait_says`, `support_words`, `WAITS_FOR_YOU` in `brief.py`; `Waits.asks_of`; `Desk.waits_kept`; `_states`, `_by_person` in `fill.py`; test file `engine/tests/test_every_face_waits.py`.
+- `waits_kept` raising `OpError` shows the Backlog pages' own "couldn't read" path; the run and flow pages draw with the cause; no face invents "nothing waits".
+- Names: `person_wait`, `wait_says`, `support_words`, `WAITS_FOR_YOU` in `brief.py`; `Waits.asks_of`; `Desk.waits_read`, `Desk.waits_kept`; `_states`, `_by_person` in `fill.py`; test file `engine/tests/test_every_face_waits.py`.
 - Delete, with no alias: the `kinds` locals in `run_state` and `run_picture`, the "Needs you" and "Waiting for you" literals, the `waits=ops.waits(...)` at single-board callers.
 - Not done here: `flow.wait_of` and the other kinds of wait (task 789).
 
