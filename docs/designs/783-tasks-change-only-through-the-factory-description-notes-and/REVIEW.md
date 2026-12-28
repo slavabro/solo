@@ -25,7 +25,7 @@ Closes the two gaps that let a session change the tracker around the factory: th
 - `plugins/factory/sfactory/tasks/around/__init__.py`
   The generic part: the row, what was found, a call, the kind's module, `route` and the hook's answer; one module per tracker kind beside it
 - `plugins/factory/sfactory/tasks/around/github.py`
-  `gh`: its shape, the route word and action, the writes it makes to GitHub Issues (the table), where a call starts, whether it lands in the project's tracker, and the step's check
+  `gh`: its shape, the route word and action, the writes it makes to GitHub Issues (the table), where a call starts, whether it lands in the project's tracker, a flag whose value is in the same word (left as typed, refused by the step), and the step's check
 - `plugins/factory/sfactory/tasks/gh.py`
   `factory gh ARGS…`: the face that starts `gh.run` through `engine.act`, waits for its run and prints what it left
 - `plugins/factory/sfactory/trackerfacts.py`
@@ -38,11 +38,11 @@ Closes the two gaps that let a session change the tracker around the factory: th
 ## Modified Files
 
 - `plugins/factory/sfactory/tasks/port.py`
-  The `comment` and `client` capabilities, the port's `comment(key, body)` method, and the `Client` protocol a tracker with `client` implements
+  The `comment` and `client` capabilities, the port's `comment(key, body)` method, and the `Client` protocol a tracker with `client` implements (`client`, `place`: the repo the adapter keeps, `places(ids)`: the repo each node ID lives in)
 - `plugins/factory/sfactory/tasks/providers/memory.py`
   `comment` on the in-memory tracker
 - `plugins/factory/sfactory/tasks/providers/github.py`
-  `comment` through the issue's comments endpoint; `client` in `can`, and `client(argv, cwd, stdin)`: `gh` with the arguments as given, through `sfactory/gh.py`
+  `comment` through the issue's comments endpoint; `client` in `can`, and `client(argv, cwd, stdin)`: `gh` with the arguments as given, through `sfactory/gh.py`; `place` and `places(ids)`, one read of the nodes a GraphQL write names, through the adapter's GraphQL path
 - `plugins/factory/sfactory/tasks/providers/jira.py`
   `comment` through the issue's comment endpoint
 - `plugins/factory/sfactory/tasks/providers/commands.py`

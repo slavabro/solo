@@ -51,7 +51,7 @@ A session in a managed repo changed the tracker around the factory with `gh issu
 
 ## Technical Design
 
-> Departures from the sketches below, built after the review's bar (the last Open Question lists each with its reason): `trackerfacts` is `projectfacts`; `guard.tracker_shape()` replaces the literal `TRACKER_SHAPE`; `enginehome.py` is new; the answer is `allow` only for a line that is the one routed call, else `ask`; calls after a `cd`, with gh's own variables set, or on a machine with no engine are left as typed; GraphQL counts by its mutation fields.
+> Departures from the sketches below, built after the review's bar (the last Open Question lists each with its reason): `trackerfacts` is `projectfacts`; `guard.tracker_shape()` replaces the literal `TRACKER_SHAPE`; `enginehome.py` is new; the answer is `allow` only for a line that is the one routed call, else `ask`; calls after a `cd`, with gh's own variables set, or on a machine with no engine are left as typed; GraphQL counts by its mutation fields; the step holds a call to the adapter's own repo (`place`) and resolves a GraphQL write's nodes through the adapter (`places`), not through a read `around/github.py` builds; a flag with its value in the same word is refused, not parsed; `XDG_CONFIG_HOME` joins `GH_CONFIG_DIR` in the variables that leave a call as typed.
 
 ### The three actions
 
