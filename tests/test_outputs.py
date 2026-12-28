@@ -298,7 +298,7 @@ class ACommitHoldsHowEverTheStepStaged(unittest.TestCase):
         self.assertEqual(self.held(commit), {("D", "keep.txt")})
         self.assertClean()
 
-    def test_a_merge_left_open_commits_a_git_rm_with_it(self):
+    def test_a_merge_left_open_commits_every_staging_state_with_it(self):
         seed = self.base / "seed"
         (seed / "theirs.txt").write_text("from main\n")
         git("add", "-A", cwd=seed)
@@ -307,12 +307,23 @@ class ACommitHoldsHowEverTheStepStaged(unittest.TestCase):
         git("fetch", "-q", "origin", cwd=self.repo)
         git("merge", "-q", "--no-commit", "--no-ff", "origin/main", cwd=self.repo)
         self.assertTrue(outputs.merging(self.repo))
-        git("rm", "-q", "gone.txt", cwd=self.repo)
-        (self.repo / "keep.txt").write_text("edited\n")
-        commit = outputs.commit(self.repo, ["gone.txt", "keep.txt"], "merge")
+        git("rm", "-q", "gone.txt", cwd=self.repo)  # "D "
+        git("mv", "old.txt", "new.txt", cwd=self.repo)  # "D " and "A "
+        (self.repo / "added.txt").write_text("first\n")
+        (self.repo / "fresh.txt").write_text("brief\n")
+        (self.repo / "keep.txt").write_text("staged\n")
+        git("add", "added.txt", "fresh.txt", "keep.txt", cwd=self.repo)
+        (self.repo / "added.txt").write_text("last\n")  # "AM"
+        (self.repo / "fresh.txt").unlink()  # "AD": in no commit
+        (self.repo / "keep.txt").unlink()  # "MD": its deletion is committed
+        paths = ["gone.txt", "old.txt", "new.txt", "added.txt", "fresh.txt", "keep.txt"]
+        self.assertEqual({xy for xy, _ in outputs.statuses(self.repo, paths)}, {"D ", "A ", "AM", "AD", "MD"})
+        commit = outputs.commit(self.repo, paths, "merge")
         self.assertEqual(len(git("log", "-1", "--format=%P", commit, cwd=self.repo).split()), 2)
         self.assertEqual(self.held(commit, f"{commit}^1"),
-                         {("D", "gone.txt"), ("M", "keep.txt"), ("A", "theirs.txt")})
+                         {("D", "gone.txt"), ("D", "old.txt"), ("A", "new.txt"), ("A", "added.txt"),
+                          ("D", "keep.txt"), ("A", "theirs.txt")})
+        self.assertEqual(git("show", f"{commit}:added.txt", cwd=self.repo), "last")
         self.assertFalse(outputs.merging(self.repo))
         self.assertClean()
 

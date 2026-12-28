@@ -255,11 +255,6 @@ def statuses(root: Path, paths: list[str]) -> list[tuple[str, str]]:
     return [(entry[:2], entry[3:]) for entry in found.split("\0") if len(entry) > 3]
 
 
-def uncommitted(root: Path, paths: list[str]) -> list[str]:
-    """Which of `paths` differ from HEAD in the working tree (what a step left for the factory to commit)."""
-    return [path for _, path in statuses(root, paths)]
-
-
 def _stage(root: Path, found: list[tuple[str, str]], extra: list[str] | None = None) -> list[str]:
     """Stage what needs staging and name what the commit holds. A deletion already staged needs no `git add` (git
     refuses a pathspec that matches nothing). A file added and then deleted ("AD") is cleared from the index and is

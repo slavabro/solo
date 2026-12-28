@@ -10,7 +10,7 @@
 
 | # | File | Action | Description |
 |---|------|--------|-------------|
-| 1 | `plugins/factory/sfactory/outputs.py` | Modify | `statuses` (built; first drafted as `changes`, a name `outputs.py` already has) reads each path with its status letters; `uncommitted` derives from it; `commit` stages by status in both paths |
+| 1 | `plugins/factory/sfactory/outputs.py` | Modify | `statuses` (built; first drafted as `changes`, a name `outputs.py` already has) reads each path with its status letters; `uncommitted` (no caller left) is deleted; `commit` stages by status in both paths |
 | 2 | `tests/test_outputs.py` | Modify | Real-repo tests, one per staging state, for both commit paths |
 
 ## Technical Design
@@ -25,7 +25,7 @@ Flow in `commit`: `statuses(root, paths)` gives `(xy, path)` pairs; add `-A` onl
 | Decision | Choice | Rationale |
 |---|---|---|
 | Tell paths apart | git's status letters, read by `statuses` | The ask: never try-and-read-the-error (`principles.root-cause`) |
-| API | `statuses` new; `uncommitted` stays, returns `statuses`' paths | Only `commit` calls `uncommitted`; one parse, one owner (`principles.one-owner`) |
+| API | `statuses` new; `uncommitted` deleted | Only `commit` called `uncommitted`, and `commit` now reads `statuses`; one parse, one owner (`principles.one-owner`) |
 | Merge path | Same staging helper | Same defect on the same line; the merge commit has no `--only`, the index already holds deletions |
 | Code vs agent | Entirely code | A commit is code (`principles.code-over-agent`); no flow or skill changes |
 
@@ -41,11 +41,6 @@ def statuses(root: Path, paths: list[str]) -> list[tuple[str, str]]:
         return []
     found = _git(root, "status", "--porcelain", "-z", "--untracked-files=all", "--no-renames", "--", *paths)
     return [(entry[:2], entry[3:]) for entry in found.split("\0") if len(entry) > 3]
-
-
-def uncommitted(root: Path, paths: list[str]) -> list[str]:
-    """Which of `paths` differ from HEAD in the working tree (what a step left for the factory to commit)."""
-    return [path for _, path in statuses(root, paths)]
 
 
 def _stage(root: Path, found: list[tuple[str, str]], extra: list[str] = ()) -> list[str]:
@@ -83,7 +78,7 @@ def commit(root: Path, paths: list[str], message: str) -> str:
 
 ## Principles
 
-- principles.reuse: reads the status `uncommitted` already parses; `outputs.commit` stays the one commit path.
+- principles.reuse: reads the status `uncommitted` already parsed, and replaces it; `outputs.commit` stays the one commit path.
 - principles.a-flow: no flow change; a step's close already runs `commit`.
 - principles.generic: git behaviour only; no project named.
 - principles.root-cause: the class is "staged state is not worktree state"; every staging state (rm, mv, staged+edited, staged+deleted) is handled by status letters, none by error handling.
@@ -102,7 +97,7 @@ def commit(root: Path, paths: list[str], message: str) -> str:
 - No retry or error-matching on `did not match any files`.
 - `commit` still returns "" when nothing is left; a path that is only `AD` yields no commit.
 - Merge path still refuses conflict markers first, unchanged.
-- No shim: `uncommitted` stays only because `commit` and tests read it; it keeps its name and meaning.
+- No shim: `uncommitted` has no caller once `commit` reads `statuses`, so it is deleted; a later caller reads `statuses`.
 
 ## Testing Approach
 
@@ -112,13 +107,13 @@ def commit(root: Path, paths: list[str], message: str) -> str:
 | 2 | git mv rename | `tests/test_outputs.py` | same | commit holds the old path deleted and new added; clean |
 | 3 | staged then edited | `tests/test_outputs.py` | same | `git add` then edit again; commit holds the final content; clean |
 | 4 | staged then deleted | `tests/test_outputs.py` | same | new file `git add`ed then removed from the tree: nothing committed, clean; a tracked file staged-modified then removed: deletion committed |
-| 5 | open merge with a rm | `tests/test_outputs.py` | same | merge left open by `catch_up`-style `git merge --no-commit`, a `git rm` among the paths: merge commit holds it, clean |
+| 5 | open merge, every staging state | `tests/test_outputs.py` | same | merge left open by `catch_up`-style `git merge --no-commit`, with a `git rm`, a `git mv`, a staged-then-edited file and a new and a tracked file staged then deleted among the paths: merge commit holds each as the ordinary path does, clean |
 
 Reuse `git` and the temp-repo helpers from `tests/test_flow.py` (`make_project`), as `StepsLeave` does.
 
 ## Implementation Checklist
 
-1. [x] Modify `plugins/factory/sfactory/outputs.py`: add `statuses`, rewrite `uncommitted` on it, add `_stage`, rewrite `commit` to use both.
+1. [x] Modify `plugins/factory/sfactory/outputs.py`: add `statuses`, delete `uncommitted`, add `_stage`, rewrite `commit` to use both.
 2. [x] Add the five tests to `tests/test_outputs.py`.
 3. [x] Run `python3 -m unittest tests.test_outputs` and fix what it reports.
 
@@ -131,7 +126,7 @@ Reuse `git` and the temp-repo helpers from `tests/test_flow.py` (`make_project`)
 
 ## Open Questions
 
-- [ ] `--no-renames` on status changes `uncommitted`'s output for renames (old path now included when named). Recommended: accept, because `touched` already names both paths and the old path's deletion must be committed.
+- [ ] `--no-renames` on status changes the reader's output for renames (old path now included when named). Recommended: accept, because `touched` already names both paths and the old path's deletion must be committed.
 - [ ] (Build) `outputs.py` already has a public `changes(root, before, after, rules)` (called by `flow.py` and `engine/engine/discuss.py`), so the reader the design calls `changes(root, paths)` would replace it. Built as `statuses(root, paths)`, with the same body, contract and docstring; the second acceptance criterion reads "`outputs.statuses`". Recommended: keep that name.
-- [ ] (Build) With `commit` reading `statuses` directly, as the code example has it, `uncommitted` has no caller left (no test reads it either). Kept as the checklist says, as the list-of-paths view for the guard of task 806 ("a step that would end ok with uncommitted paths fails"). Recommended: 806 uses `uncommitted`, or removes it if it reads `statuses`.
+- [x] (Build) With `commit` reading `statuses` directly, as the code example has it, `uncommitted` has no caller left (no test reads it either). Resolved after review: deleted, as the No shim constraint asks; the guard of task 806 reads `statuses`.
 - [ ] (Build) A new file that is staged and then deleted from the tree (`AD`) is cleared from the index only when `commit` is given its path. The flow gives `commit` the paths from `outputs.touched`, which compares two snapshots of the tree, and such a file is in neither. So a step that leaves one still leaves an `AD` entry in the index, and no commit. Nothing is lost (the file is gone), but `git status` is not clean. Recommended: a small follow-up task, outside this design's files.
