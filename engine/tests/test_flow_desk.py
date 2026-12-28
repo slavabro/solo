@@ -183,9 +183,9 @@ class OnePageTest(unittest.TestCase):
         for form in ("", "tok"):
             for sid, html in self.panels(pinned_view(), form).items():
                 self.assertEqual(digest(html), PINNED[f"{sid}/{form}"], f"{sid} panel, form {form!r}")
-            body = pages.flow_body(settings, pinned_view(), None, form, [])
+            body = pages.flow_body(settings, pinned_view(), None, form, [], waits=ops.Waits())
             self.assertEqual(digest(body), PINNED[f"body/{form}"], f"page body, form {form!r}")
-            self.assertIn(body, pages.flow_page(settings, pinned_view(), None, form=form))
+            self.assertIn(body, pages.flow_page(settings, pinned_view(), None, form=form, waits=ops.Waits()))
         shown = self.panels(pinned_view(), "tok")
         for part in ('<span class="sub-title">Access', '<span class="sub-title">Spend',
                      '<span class="sub-title">Recent runs', "Not run yet."):  # its output: no run left one yet
@@ -201,8 +201,8 @@ class OnePageTest(unittest.TestCase):
         project = view()
         locked = replace(project, editable=False)
         self.assertEqual((pages.can_edit(project), pages.can_edit(locked)), (True, False))
-        self.assertNotIn("<form", pages.flow_body(settings, locked, None, "tok", []))
-        self.assertIn("<form", pages.flow_body(settings, project, None, "tok", []))
+        self.assertNotIn("<form", pages.flow_body(settings, locked, None, "tok", [], waits=ops.Waits()))
+        self.assertIn("<form", pages.flow_body(settings, project, None, "tok", [], waits=ops.Waits()))
 
     def test_one_component(self):
         """Test 12: the Flows page holds no panel code; the old second assembler and read are gone."""
@@ -224,10 +224,10 @@ class TriggerReadTest(unittest.TestCase):
 
     def test_the_page_says_it_decides_at_its_trigger_and_what_its_reads_found(self):
         settings = settings_mod.EngineSettings(time_zone="UTC")
-        self.assertNotIn("Decides at its trigger", pages.flow_page(settings, view(), None))
+        self.assertNotIn("Decides at its trigger", pages.flow_page(settings, view(), None, waits=ops.Waits()))
         reads = ops.TriggerReads(looked=5, started=1, idle=4, last_at="2026-01-01T00:00:00+00:00",
                                  last_said="nothing is approved")
-        html = pages.flow_page(settings, replace(view(), trigger_read="look", trigger_reads=reads), None)
+        html = pages.flow_page(settings, replace(view(), trigger_read="look", trigger_reads=reads), None, waits=ops.Waits())
         self.assertIn("<strong>Decides at its trigger.</strong> Its step <code>look</code> reads first", html)
         self.assertIn("looked 5 times: 1 started a run, 4 found nothing to do (last ", html)
         self.assertIn(": nothing is approved).", html)
@@ -306,7 +306,7 @@ class ScriptFieldsTest(unittest.TestCase):
 class FlowRenderTest(unittest.TestCase):
     def test_the_finding_and_the_flow_as_blocks_that_open(self):
         settings = settings_mod.EngineSettings(time_zone="UTC")
-        html = pages.flow_page(settings, view(), None, form="tok")
+        html = pages.flow_page(settings, view(), None, form="tok", waits=ops.Waits())
         self.assertIn("3 steps, from Design to Build", html)  # the finding first
         self.assertIn("<strong>Build</strong> takes the most, 100% of $1.75 so far", html)
         above = html.split("<main")[1].split("<h1>")[0]  # the way back, above the title
@@ -344,7 +344,7 @@ class FlowRenderTest(unittest.TestCase):
     def test_kinds_runs_a_run_page_and_the_estimate_before_a_change(self):
         settings = settings_mod.EngineSettings(time_zone="UTC")
         v = view()
-        html = pages.flow_page(settings, v, None, form="tok")
+        html = pages.flow_page(settings, v, None, form="tok", waits=ops.Waits())
         self.assertIn('<svg class="shape kind-human" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 3h7L15 8l-3.5 5h-7L1 8Z"/></svg> You decide</span>', html)
         self.assertIn('href="/run?project=demo&amp;process=feature&amp;id=feature-1">T-7</a>', html)  # runs, newest first
         self.assertIn("2 of 3", html)
@@ -352,7 +352,7 @@ class FlowRenderTest(unittest.TestCase):
         run_html = pages.run_page(settings, v, v.spend["runs"][0], [
             {"seq": 2, "phase": "after", "name": "skills check", "kind": "command", "code": 0, "seconds": 1.5,
              "ts": "x"}, {"seq": 2, "phase": "woke", "name": "lane.landed", "kind": "event", "code": 0, "seconds": 90.0,
-                          "ts": "2026-12-24T21:00:00+00:00"}])
+                          "ts": "2026-12-24T21:00:00+00:00"}], ops.Waits())
         self.assertIn("<dt>Flow</dt><dd>Feature delivery</dd><dt>On</dt><dd><strong>task T-7</strong></dd>", run_html)
         self.assertIn("<dt>Took</dt><dd>4 min</dd>", run_html)
         self.assertIn("after: skills check · exit 0 · 2 s", run_html)
@@ -379,7 +379,7 @@ class FlowRenderTest(unittest.TestCase):
             with self.subTest(result=result, resumable=resumable, reruns=reruns):
                 run = {**base, "result": result, "resumable": resumable, "reruns": reruns,
                        "steps": [*base["steps"][:-1], {**base["steps"][-1], "result": result}]}
-                html = pages.run_page(settings, v, run, [])
+                html = pages.run_page(settings, v, run, [], ops.Waits())
                 cell = row_of(html, last)
                 self.assertEqual(shown, "Resume…" in cell)
                 if shown:  # the existing confirm page, through a GET form, beside the name and before the "did" lines
@@ -401,8 +401,37 @@ class FlowRenderTest(unittest.TestCase):
         settings = settings_mod.EngineSettings(time_zone="UTC")
         v = view()
         run = {**v.spend["runs"][0], "result": "failed", "resumable": True, "reruns": "", "steps": []}
-        html = pages.run_page(settings, v, run, [])
+        html = pages.run_page(settings, v, run, [], ops.Waits())
         self.assertEqual(1, html.count("Resume…"))  # only "More actions"
+
+    def test_the_run_page_and_its_flows_table_say_what_the_run_waits_on_from_the_one_reader(self):
+        """Test 6: an open run at its agent step that the reader holds waiting on a question says "Waits for you" and
+        the question in its state, its head and its open step; the same run the reader does not hold is running; an
+        ended run is drawn as it ended, whatever the reader holds."""
+        settings = settings_mod.EngineSettings(time_zone="UTC")
+        v = view()
+        done = v.spend["runs"][0]
+        going = {**done, "ended": None, "result": None,
+                 "steps": [*done["steps"][:-1], {**done["steps"][-1], "ended": None, "result": None}]}
+        plan = ops.EntryPlan(tuple(v.plan), (("Build", ("design", "approve", "build")),))
+        asked = ops.Waits({going["id"]: "Which table <holds> it?"})
+        state = pages.run_state(going, asked)
+        self.assertIn("Waits for you", state)
+        self.assertIn("Which table &lt;holds&gt; it?", state)  # the question, escaped
+        page = pages.run_page(settings, v, going, [], asked, plan)
+        head = page.split('class="page-head"', 1)[1].split("<h1>", 1)[0]
+        self.assertIn("Waits for you", head)  # its state, first on the page
+        picture = page.split('class="flowchart"', 1)[1].split("</ol>", 1)[0]
+        self.assertIn("Waits for you", picture)  # its open step
+        self.assertNotIn("Running", head + picture)
+        self.assertIn("Waits for you", pages.flow_page(settings, replace(v, spend={**v.spend, "runs": [going]}), None,
+                                                       waits=asked))
+        running = pages.run_page(settings, v, going, [], ops.Waits(), plan)
+        self.assertNotIn("Waits for you", running)
+        self.assertIn("Running", pages.run_state(going, ops.Waits()))
+        self.assertEqual(pages.run_state(done, asked), pages.run_state(done, ops.Waits()))  # an ended run is unchanged
+        self.assertEqual(pages.run_page(settings, v, done, [], asked, plan),
+                         pages.run_page(settings, v, done, [], ops.Waits(), plan))
 
     def test_the_run_page_says_first_where_its_machine_time_was_lost_and_marks_each_lost_attempt(self):
         settings = settings_mod.EngineSettings(time_zone="UTC")
@@ -410,40 +439,40 @@ class FlowRenderTest(unittest.TestCase):
         run = dict(v.spend["runs"][0])
         lost = (flowstats.Lost("feature-1", 2, "build", flowstats.REPEATED, 120.0, "bar", "Not done: 1 finding."),)
         run["lost"] = flowstats.account(lost, 240.0)
-        html = pages.run_page(settings, v, run, [])
+        html = pages.run_page(settings, v, run, [], ops.Waits())
         self.assertIn("<div class=\"lede\">2 min of 4 min lost: 2 min to a round sent back by bar "
                       "(cause: Not done: 1 finding)</div>", html)  # a sentence in a list ends with the list
         self.assertLess(html.index("2 min of 4 min lost"), html.index("<dt>Flow</dt>"))  # the finding first
         self.assertIn('<span class="note">Lost, repeated: to a round sent back by bar</span>', html)
-        self.assertNotIn("lost", pages.run_page(settings, v, v.spend["runs"][0], []).split("<main")[1].lower()
+        self.assertNotIn("lost", pages.run_page(settings, v, v.spend["runs"][0], [], ops.Waits()).split("<main")[1].lower()
                          .split("<table")[0])  # a run with no account says nothing of it
-        flow_html = pages.flow_page(settings, replace(v, spend={**v.spend, "lost": run["lost"]}), None)
+        flow_html = pages.flow_page(settings, replace(v, spend={**v.spend, "lost": run["lost"]}), None, waits=ops.Waits())
         self.assertIn("Over every run: 2 min of 4 min lost: 2 min to a round sent back by bar", flow_html)  # no window
-        flow_html = pages.flow_page(settings, replace(v, spend={**v.spend, "lost": run["lost"]}, days=30), None)
+        flow_html = pages.flow_page(settings, replace(v, spend={**v.spend, "lost": run["lost"]}, days=30), None, waits=ops.Waits())
         self.assertIn("In the last 30 days: 2 min of 4 min lost: 2 min to a round sent back by bar", flow_html)
 
     def test_a_session_at_work_says_what_it_was_last_heard_doing_and_whether_it_is_overdue(self):
         settings = settings_mod.EngineSettings(time_zone="UTC")
         v = view()
         run = v.spend["runs"][0]
-        self.assertNotIn("Last heard", pages.run_page(settings, v, run, []))
+        self.assertNotIn("Last heard", pages.run_page(settings, v, run, [], ops.Waits()))
         heard = ops.Heard("build", "a Bash call in flight: make all", "2026-12-01T00:00:00+00:00", 2520)
         self.assertIn("<dt>Last heard</dt><dd>42 min ago: a Bash call in flight: make all</dd>",
-                      pages.run_page(settings, v, run, [], heard=heard))
+                      pages.run_page(settings, v, run, [], ops.Waits(), heard=heard))
         overdue = ops.Heard("build", "a Bash call in flight: make all", "2026-12-01T00:00:00+00:00", 2520, True)
-        self.assertIn("past the bound its own call declared", pages.run_page(settings, v, run, [], heard=overdue))
+        self.assertIn("past the bound its own call declared", pages.run_page(settings, v, run, [], ops.Waits(), heard=overdue))
 
     def test_a_run_sleep_held_up_says_so_beside_how_long_it_took(self):
         settings = settings_mod.EngineSettings(time_zone="UTC")
         v = view()
         run = v.spend["runs"][0]
-        self.assertNotIn("Machine slept", pages.run_page(settings, v, run, []))
-        page = pages.run_page(settings, v, run, [], slept=ops.Slept(step="build", slept=5976, awake=90))
+        self.assertNotIn("Machine slept", pages.run_page(settings, v, run, [], ops.Waits()))
+        page = pages.run_page(settings, v, run, [], ops.Waits(), slept=ops.Slept(step="build", slept=5976, awake=90))
         self.assertIn("<dt>Machine slept</dt><dd>1 h 39 min during Build", page)
         self.assertIn("awake 1 min 30 s of that step)", page)
         on_battery = ops.Slept(step="build", slept=5976, awake=90, power="on battery: it sleeps whatever is asked")
         self.assertIn("of that step; on battery: it sleeps whatever is asked)",
-                      pages.run_page(settings, v, run, [], slept=on_battery))  # why, once, where the sleep is said
+                      pages.run_page(settings, v, run, [], ops.Waits(), slept=on_battery))  # why, once, where the sleep is said
 
     def test_what_each_step_left_on_the_run_page_its_block_and_its_panel(self):
         settings = settings_mod.EngineSettings(time_zone="UTC")
@@ -457,7 +486,7 @@ class FlowRenderTest(unittest.TestCase):
                                       {"path": "tests/test_export.py", "kind": "tests", "change": "added", "added": 12,
                                        "removed": 0}],
                             "kept": [{"name": "plan.md", "bytes": 2048, "sha256": "x"}]}
-        run_html = pages.run_page(settings, v, v.spend["runs"][0], [])
+        run_html = pages.run_page(settings, v, v.spend["runs"][0], [], ops.Waits())
         self.assertIn("Changed 1 code · 1 test in commit <code>0123456789</code>", run_html)
         self.assertIn('href="/kept?run=feature-1&amp;seq=2&amp;name=plan.md"', run_html)
         self.assertIn("Built the export.", run_html)
@@ -469,19 +498,19 @@ class FlowRenderTest(unittest.TestCase):
         self.assertEqual(len(re.findall(r'href="https://example.com/pr/', shown)), glance)
         self.assertIn("3 more links", rest)
         self.assertEqual(len(re.findall(r'href="https://example.com/pr/', rest)), 3)
-        page = pages.flow_page(settings, v, None, form="tok")
+        page = pages.flow_page(settings, v, None, form="tok", waits=ops.Waits())
         self.assertIn('<span class="sub-fact">last changed 1 code · 1 test</span>', page)  # in the step's panel
         self.assertIn('<span class="sub-fact">makes repo changes</span>', page)  # Design: nothing recorded yet
         self.assertIn('<span class="sub-title">Output</span>', page)
         v.plan[0]["makes"] = ["design.md"]
-        self.assertIn("makes 📄 design.md", pages.flow_page(settings, v, None, form="tok"))
+        self.assertIn("makes 📄 design.md", pages.flow_page(settings, v, None, form="tok", waits=ops.Waits()))
 
     def test_a_decision_nobody_made_never_reads_as_a_persons_and_the_page_says_why_the_run_started(self):
         settings = settings_mod.EngineSettings(time_zone="UTC")
         v = view()
         run = v.spend["runs"][0]
         plan = ops.EntryPlan(tuple(v.plan), (("Build", ("design", "approve", "build")),))
-        self.assertNotIn("Why it started", pages.run_page(settings, v, run, [], plan))
+        self.assertNotIn("Why it started", pages.run_page(settings, v, run, [], ops.Waits(), plan))
         run["started_because"] = "dispatch judged it simple: one <file>"
         step = {**run["steps"][0], "step": "approve", "seq": 9, "model": "", "result": "approved",
                 "outputs": {"seq": 9, "step": "approve", "attempt": 1, "base": "", "after": "", "head": "", "commit_sha": "",
@@ -490,12 +519,12 @@ class FlowRenderTest(unittest.TestCase):
                                   (False, "<span>Approved</span>", "Approved automatically")):
             with self.subTest(auto=auto):
                 run["steps"] = [{**step, "auto": auto}]
-                for page in (pages.run_page(settings, v, run, [], plan), pages.output_part(v, v.plan[1], settings)):
+                for page in (pages.run_page(settings, v, run, [], ops.Waits(), plan), pages.output_part(v, v.plan[1], settings)):
                     self.assertIn(word, page)
                     self.assertNotIn(other, page)
-                self.assertEqual("Approved automatically" in pages.run_picture(plan, run["steps"]), auto)
+                self.assertEqual("Approved automatically" in pages.run_picture(plan, run["steps"], ""), auto)
         self.assertIn('<p class="note">Why it started: dispatch judged it simple: one &lt;file&gt;</p>',
-                      pages.run_page(settings, v, run, [], plan))
+                      pages.run_page(settings, v, run, [], ops.Waits(), plan))
 
     def test_every_input_form_reads_in_words_and_the_flow_page_shows_it(self):
         from sfactory import sdlc
@@ -511,7 +540,7 @@ class FlowRenderTest(unittest.TestCase):
         settings = settings_mod.EngineSettings(time_zone="UTC")
         v = view()
         v.plan[2]["inputs"] = {f"in_{f}": i for f, i in samples.items()}
-        page = pages.flow_page(settings, v, None, form="tok")
+        page = pages.flow_page(settings, v, None, form="tok", waits=ops.Waits())
         for form in samples:
             self.assertIn(f"in_{form}", page)
 
@@ -535,13 +564,13 @@ class FlowRenderTest(unittest.TestCase):
             ops.form_changes(v, "build", {"op": "set-input", "name": "x", "pick": "file:approve:x.md"})
         with self.assertRaisesRegex(ops.OpError, "give the text"):
             ops.form_changes(v, "build", {"op": "set-input", "name": "x", "pick": "text"})
-        page = pages.flow_page(settings_mod.EngineSettings(time_zone="UTC"), v, None, form="tok")
+        page = pages.flow_page(settings_mod.EngineSettings(time_zone="UTC"), v, None, form="tok", waits=ops.Waits())
         self.assertIn("📄 design.md from Design", page)
         self.assertIn("the text “plain”", page)
         self.assertIn("Give it an input…", page)
         build["inputs"] = {}
         self.assertIn("its block takes <code>template</code>", pages.flow_page(
-            settings_mod.EngineSettings(time_zone="UTC"), v, None, form="tok"))
+            settings_mod.EngineSettings(time_zone="UTC"), v, None, form="tok", waits=ops.Waits()))
 
     @staticmethod
     def side_view() -> ops.FlowView:
@@ -603,11 +632,11 @@ class FlowRenderTest(unittest.TestCase):
         settings = settings_mod.EngineSettings(time_zone="UTC")
         prs = Reading((PR(7, "t", "https://x/7", "factory/sdlc-feature-build-model-20261129-1", False,
                        "2026-11-29T08:00:00Z"),), 0.0)
-        html = pages.flow_page(settings, view(), prs, form="tok")
+        html = pages.flow_page(settings, view(), prs, form="tok", waits=ops.Waits())
         self.assertIn("change open", html)
         self.assertIn("PR #7", html)
         self.assertIn("Change open", html)
-        read_only = pages.flow_page(settings, view(), None, form="")
+        read_only = pages.flow_page(settings, view(), None, form="", waits=ops.Waits())
         self.assertNotIn("<form", read_only)
         self.assertNotIn("Review the change", read_only)
 
@@ -708,7 +737,7 @@ class ReviseSectionTest(unittest.TestCase):
         self.assertIn('name="op" value="set-revise"', html)
         self.assertIn(">Add to the draft</button>", html)
         self.assertNotIn('value="revise-approve"', html)  # the side step is never offered as an author or a place
-        page = pages.flow_page(settings_mod.EngineSettings(time_zone="UTC"), v, None, form="tok")
+        page = pages.flow_page(settings_mod.EngineSettings(time_zone="UTC"), v, None, form="tok", waits=ops.Waits())
         self.assertIn('<span class="sub-title">Revise</span><span class="sub-fact">On: Design revises</span>', page)
 
     def test_off_is_unticked_with_its_defaults_ready(self):
@@ -753,7 +782,7 @@ class ReviseSectionTest(unittest.TestCase):
         self.assertEqual(pages.revise_html(off, self.gate(off), ""),
                          '<p class="note">Off: a small change goes through Ask for changes.</p>')
         self.assertNotIn('value="set-revise"', pages.flow_page(settings_mod.EngineSettings(time_zone="UTC"), self.on(),
-                                                               None, form=""))
+                                                               None, form="", waits=ops.Waits()))
 
     def test_the_form_comes_back_as_one_change(self):
         v = view()
@@ -1173,7 +1202,7 @@ class InboxRenderTest(unittest.TestCase):
         self.assertEqual(same[0].value, {"set": "design"})  # only what differs from the set
         with self.assertRaisesRegex(ops.OpError, "pick a starting set"):
             ops.form_changes(v, "approve", {"op": "set-review", "set": "huge"})
-        page = pages.flow_page(settings_mod.EngineSettings(time_zone="UTC"), v, None, form="tok")
+        page = pages.flow_page(settings_mod.EngineSettings(time_zone="UTC"), v, None, form="tok", waits=ops.Waits())
         self.assertIn("Quick look, 1 views", page)
         self.assertIn('name="view-blast_radius"', page)
         self.assertIn('name="file-design:design.md"', page)
@@ -1183,12 +1212,12 @@ class InboxRenderTest(unittest.TestCase):
         v = view()
         gate = next(x for x in v.plan if x["id"] == "approve")
         gate.update(asks="until-trusted", trusted_since="2026-11-30")
-        html = pages.flow_page(settings, v, None, form="tok")
+        html = pages.flow_page(settings, v, None, form="tok", waits=ops.Waits())
         self.assertIn("Approves itself since 2026-11-30.", html)
         self.assertIn('action="/act/trust-stop"', html)
         self.assertIn("trust-stop", pages.ACTIONS)
         gate["trust_lost"] = {"at": "2026-12-01T09:00:00+00:00", "reason": "stopped by you on the Desk", "run": ""}
-        html = pages.flow_page(settings, v, None, form="tok")
+        html = pages.flow_page(settings, v, None, form="tok", waits=ops.Waits())
         self.assertIn("Asks again since 2026-12-01: stopped by you on the Desk.", html)
         self.assertNotIn('action="/act/trust-stop"', html)
 
@@ -1262,8 +1291,8 @@ class TimingRenderTest(unittest.TestCase):
 
     def test_flow_page_finding_and_goals(self):
         settings = settings_mod.EngineSettings(time_zone="UTC")
-        lede = pages.flow_page(settings, view(), None).split('<div class="lede">')[1].split("</div>")[0]
-        page = pages.flow_page(settings, self.timed(self.enough()), None)
+        lede = pages.flow_page(settings, view(), None, waits=ops.Waits()).split('<div class="lede">')[1].split("</div>")[0]
+        page = pages.flow_page(settings, self.timed(self.enough()), None, waits=ops.Waits())
         self.assertEqual(page.split('<div class="lede">')[1].split("</div>")[0], lede)  # the cost finding stays first
         part = page.split("<h2>Time and rework")[1].split("</section>")[0]
         self.assertLess(page.index('class="head-meta"'), page.index("<h2>Time and rework"))
@@ -1272,10 +1301,10 @@ class TimingRenderTest(unittest.TestCase):
                       "People&#x27;s waiting is 40% of all step time.", part)
         for key, shown in (("wall", "33 min"), ("finish", "75%"), ("sent-back", "0%")):
             self.assertIn(f'<a href="/runs?project=demo&amp;process=feature&amp;figure={key}">{shown}</a>', part)
-        few = pages.flow_page(settings, self.timed(self.enough()[:2]), None)
+        few = pages.flow_page(settings, self.timed(self.enough()[:2]), None, waits=ops.Waits())
         self.assertIn("over 2 runs so far.", few)  # however few: it says how many it rests on
         bare = [replace(r, steps=[]) for r in self.enough()]
-        self.assertIn("No step time was recorded so far.", pages.flow_page(settings, self.timed(bare), None))
+        self.assertIn("No step time was recorded so far.", pages.flow_page(settings, self.timed(bare), None, waits=ops.Waits()))
         flow = "feature"
         tracked = (
             ops.GoalView("1", "Faster build", "/backlog?project=demo&task=1",
@@ -1285,7 +1314,7 @@ class TimingRenderTest(unittest.TestCase):
             ops.GoalView("4", "Fewer sent back", "u4", goals.Goal(flow, "", "sent-back", 0.2, 0.1), "", 0.3),
             ops.GoalView("5", "Answer sooner", "u5", goals.Goal(flow, "approve", "wait", 800, 400), "Human step", None))
         page = pages.flow_page(settings, self.timed(self.enough()), None,
-                               goals=(tracked, ("#6 Broken: figure.metric is one of wall",)))
+                               goals=(tracked, ("#6 Broken: figure.metric is one of wall",)), waits=ops.Waits())
         part = page.split("<h2>Time and rework")[1].split("</section>")[0]
         for words in ("Moved 50% of the way", "Target reached", "Not moved", "Moved the other way", "No figure yet",
                       "median time of Build", "typical wait of Human step", "#6 Broken: figure.metric is one of wall"):
@@ -1326,7 +1355,7 @@ class TimingRenderTest(unittest.TestCase):
         v = self.timed(runs, {("d", 2): endingsources.CheckSource().ending(endingsources.CheckFact(
             "Build", "", 1, "change", 20, line="the tests did not pass"))})
         said = "At Build, its check was not met. What the command said: “the tests did not pass”"
-        page = pages.flow_page(settings, v, None, form="tok")
+        page = pages.flow_page(settings, v, None, form="tok", waits=ops.Waits())
         build = page.split('id="step-build"')[1].split('<aside class="drawer"')[0]
         section = build.split('<span class="sub-title">Time and rework</span>')[1]
         self.assertLess(build.index("Time and rework"), build.index('<span class="sub-title">Settings'))
@@ -1351,7 +1380,7 @@ class TimingRenderTest(unittest.TestCase):
         design = page.split('id="step-design"')[1].split('<aside class="drawer"')[0]
         self.assertIn("This step has not run so far.", design)
         base = replace(v, project_id="")
-        self.assertNotIn("Time and rework", pages.flow_body(settings, base, None, "", []))
+        self.assertNotIn("Time and rework", pages.flow_body(settings, base, None, "", [], waits=ops.Waits()))
 
     def test_run_page_step_anchor_and_reason(self):
         settings = settings_mod.EngineSettings(time_zone="UTC")
@@ -1373,7 +1402,7 @@ class TimingRenderTest(unittest.TestCase):
                 2: cat.told(endingsources.EngineSource().ending(endingsources.EngineFact("Design", "silent"))),
                 3: cat.told(endingsources.HumanSource().ending(endingsources.HumanFact(
                     "Approve", "changes", 20, "Split the migration out.")))}  # the one reader's, per step (ops.run_told)
-        html = pages.run_page(settings, v, run, [], told=told)
+        html = pages.run_page(settings, v, run, [], ops.Waits(), told=told)
         for seq in (1, 2, 3, 4):
             self.assertIn(f'<a id="step-{seq}"></a>{seq}', html)
         self.assertEqual(html.count('class="callout ending'), 3)  # each ending told once, the ok step none

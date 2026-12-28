@@ -306,7 +306,7 @@ class PlacesTest(DeskOf):
             drawn = {target: self.page(target) for target in below}
         shown = pages.framed(self.settings, ops.frame_state(self.settings))
         kept = replace(flow_view(), project_id=SHOP)
-        drawn["the run"] = pages.run_page(shown, kept, kept.spend["runs"][0], [])
+        drawn["the run"] = pages.run_page(shown, kept, kept.spend["runs"][0], [], ops.Waits())
         below["the run"] = pages.project_url(SHOP, "runs")
         drawn["the skill"] = pages.skill_page(shown, view, "approve", "a-skill", "the repo", "Do it.")
         below["the skill"] = flow

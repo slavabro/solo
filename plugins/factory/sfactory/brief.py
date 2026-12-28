@@ -757,3 +757,28 @@ def wait_marks(items: list[dict[str, Any]]) -> dict[str, str]:
     Items whose wait can't be read, or whose session works on (`working`), are no wait. What every face's mark of a run
     is built from."""
     return {str(i["run"]): str(i.get("question", "")) for i in items if not i.get("unread") and not i.get("working")}
+
+
+WAITS_FOR_YOU = "Waits for you"
+
+
+def support_words(case: int | None) -> str:
+    """What a run waits on when support's case asks the person instead: the case's number when it has one."""
+    return f"Support case {case}" if case else "With support"
+
+
+def wait_says(item: dict[str, Any]) -> str:
+    """One run's wait in a sentence, from the reader's item: the mark's words, where it waits and the question an agent
+    step asks (what the report says; the faces' marks are `ops.Waits.mark`, from the same words)."""
+    mark = support_words(0) if item.get("handled") else WAITS_FOR_YOU
+    question = " ".join(str(item.get("question", "")).split())
+    return f"{mark} at {item.get('step_name') or item['step']}" + (f": {question}" if question else "")
+
+
+def person_wait(project: sdlc.Project, run: runlog.Run) -> dict[str, Any] | None:
+    """The reader's item for `run` when it counts as a wait (it can be read and its session does not work on: what
+    `wait_marks` keeps), else None."""
+    from . import flow
+
+    item = flow.waiting(project, run)
+    return item if item is not None and str(run.id) in wait_marks([item]) else None

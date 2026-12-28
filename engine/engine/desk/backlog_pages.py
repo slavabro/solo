@@ -516,7 +516,7 @@ def drawer_html(view: BoardView, b: Board, c: Card, project_id: str, expanded: b
             f'</a> {e(x.task.title)}' for x in blocks)))
     runs_rows = []
     for m in c.runs:
-        state = (mark("waiting", "Waits for you") + asks_html(m) if m.waits else mark("running", "Running") if not m.ended
+        state = (mark("waiting", "Waits for you") if m.waits else mark("running", "Running") if not m.ended
                  else mark({"ok": "done"}.get(m.result, m.result if m.result in ("failed", "interrupted") else "done"),
                            {"ok": "Done", "approved": "Approved"}.get(m.result, m.result.capitalize() or "Ended")))
         resume = confirm_button("flow-resume", {"run": m.run}, "Resume…", quiet=True) if m.resumable else ""

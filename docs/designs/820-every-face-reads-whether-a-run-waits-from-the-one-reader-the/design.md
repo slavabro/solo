@@ -1,6 +1,6 @@
 # #820: Every face reads whether a run waits from the one reader: the run report and run page too, held by a conformance test
 
-**Design:** drafting
+**Design:** approved
 
 ## Description
 
@@ -342,22 +342,22 @@ page = "/sample/backlog-task"
 
 ## Implementation Checklist
 
-1. Modify `plugins/factory/sfactory/brief.py`: add `WAITS_FOR_YOU`, `support_words`, `wait_says`, `person_wait`.
-2. Modify `plugins/factory/sfactory/reports/fill.py`: add `_states` and `_by_person`, take `wait` in `engine_blocks`, read `brief.person_wait` in `refresh`.
-3. Modify `engine/engine/ops.py`: `Waits.mark` from the words owner; add `Waits.asks_of`.
-4. Modify `engine/engine/desk/pages.py`: `run_state`, `runs_html`, `run_picture`, `run_page` and `CALL_WORDS` read the wait from the arguments.
-5. Modify `engine/engine/backlog.py`: `waits` optional in `board` and `board_if_any`, joined in the service.
-6. Modify `engine/engine/api.py`: drop `waits=` from the backlog read and `_task`.
-7. Modify `engine/engine/desk/server.py`: add `waits_kept`; `counted` takes it; the run route, `backlogs`, the Backlog page and settings use it.
-8. Modify `engine/engine/desk/backlog_pages.py`: the runs table's waiting state drops the question.
-9. Modify `plugins/factory/sfactory/tasks/cli.py`: `waits_words` takes the room; `card_line` passes it.
-10. Modify `engine/engine/desk/samples.py`: `read_at` from `_at(-2)`; the run samples pass `ops.Waits()`.
-11. Create `engine/tests/test_every_face_waits.py`: tests 1 to 4.
-12. Modify `tests/test_report_fill.py`: test 5, and the existing `engine_blocks` call takes `wait`.
-13. Modify `engine/tests/test_flows_desk.py`, `engine/tests/test_flow_desk.py`, `engine/tests/test_desk_design.py` and `engine/tests/test_endings_faces.py`: the new arguments; test 6.
-14. Modify `engine/tests/test_desk.py`: tests 7 and 11.
-15. Modify `engine/tests/test_agent_question_waits.py`: tests 8 to 10 and 12.
-16. Run the tests named in Testing Approach (`python3 -m unittest tests.test_report_fill`, and in `engine/`: `test_every_face_waits`, `test_agent_question_waits`, `test_flows_desk`, `test_flow_desk`, `test_desk_design`, `test_endings_faces`, `test_desk`, `test_every_face`) and `python -m mypy engine`, and fix what they report.
+1. [x] Modify `plugins/factory/sfactory/brief.py`: add `WAITS_FOR_YOU`, `support_words`, `wait_says`, `person_wait`.
+2. [x] Modify `plugins/factory/sfactory/reports/fill.py`: add `_states` and `_by_person`, take `wait` in `engine_blocks`, read `brief.person_wait` in `refresh`.
+3. [x] Modify `engine/engine/ops.py`: `Waits.mark` from the words owner; add `Waits.asks_of`.
+4. [x] Modify `engine/engine/desk/pages.py`: `run_state`, `runs_html`, `run_picture`, `run_page` and `CALL_WORDS` read the wait from the arguments.
+5. [x] Modify `engine/engine/backlog.py`: `waits` optional in `board` and `board_if_any`, joined in the service.
+6. [x] Modify `engine/engine/api.py`: drop `waits=` from the backlog read and `_task`.
+7. [x] Modify `engine/engine/desk/server.py`: add `waits_kept`; `counted` takes it; the run route, `backlogs`, the Backlog page and settings use it.
+8. [x] Modify `engine/engine/desk/backlog_pages.py`: the runs table's waiting state drops the question.
+9. [x] Modify `plugins/factory/sfactory/tasks/cli.py`: `waits_words` takes the room; `card_line` passes it.
+10. [x] Modify `engine/engine/desk/samples.py`: `read_at` from `_at(-2)`; the run samples pass `ops.Waits()`.
+11. [x] Create `engine/tests/test_every_face_waits.py`: tests 1 to 4.
+12. [x] Modify `tests/test_report_fill.py`: test 5, and the existing `engine_blocks` call takes `wait`.
+13. [x] Modify `engine/tests/test_flows_desk.py`, `engine/tests/test_flow_desk.py`, `engine/tests/test_desk_design.py` and `engine/tests/test_endings_faces.py`: the new arguments; test 6.
+14. [x] Modify `engine/tests/test_desk.py`: tests 7 and 11.
+15. [x] Modify `engine/tests/test_agent_question_waits.py`: tests 8 to 10 and 12.
+16. [x] Run the tests named in Testing Approach (`python3 -m unittest tests.test_report_fill`, and in `engine/`: `test_every_face_waits`, `test_agent_question_waits`, `test_flows_desk`, `test_flow_desk`, `test_desk_design`, `test_endings_faces`, `test_desk`, `test_every_face`) and `python -m mypy engine`, and fix what they report.
 
 ## Acceptance Criteria
 
@@ -372,3 +372,21 @@ page = "/sample/backlog-task"
 
 - [ ] The report cannot say the support case's number the engine's faces say ("Support case 12"): the plugin may not import the engine. Recommended: accept "With support" in the report, because the case is one click away on the task page and the words' owner stays one place; a later change can pass the engine's mark into `refresh` from `activities/flows.py` if the principal wants the number there.
 - [ ] `Desk.waits_kept` rides the `engine.state` reader (its freshness) rather than a new reading kind. Recommended: keep it, because a new reading kind would add one more chosen freshness value (rule 10) for the same fact.
+- [ ] (build) `flow_page`/`flow_body` had no wait to pass to `runs_html`, which the design makes take `waits`. Filled in
+  the repo's pattern: `flow_page` takes `waits` (keyword, required; the `/flow` route reads `Desk.waits_kept`), and
+  `flow_body` takes `waits` optional, refusing (ValueError) a project's view without it; the base flow lists no runs
+  and passes none (`flows_pages.py` unchanged). Recommended: keep.
+- [ ] (build) `Desk.waits_kept` reads with `until_read=True`: a cold key otherwise returns "being read" at once, and a
+  background count (`counted`, run by `warm`) would keep that as its failure until the reader's freshness passes.
+  Recommended: keep (it waits only for the first read, as `counted`'s own `ops.waits` call did before).
+- [ ] (build) The run page's head says the run's mark too (`ui.pill("waiting", Waits.mark)`), so the page's state and
+  its step picture agree; the steps table's Result cell for the open step still reads the step row's own result
+  ("Running"), which no step kind decides. Recommended: keep; a later change may make that cell read the mark too.
+- [ ] (build) Three tests outside the Files table pinned words this design changes and were updated by one line each:
+  `tests/test_board_waits.py` (the card line is now cut to the terminal: the test sets `COLUMNS=200` for "whole"),
+  `engine/tests/test_backlog_engine.py` (the report says "Waits for you at You decide", not "Needs you: …").
+  `pages.support_case_words` duplicated `brief.support_words` and was deleted (its one caller reads the owner), and
+  the report sample in `samples.py` says the new words. Recommended: keep (one owner of the words).
+- [ ] (build) The backlog samples now read `read_at` on the sample clock (`_at(-2)`), but the pages age it against the
+  real clock, so the looks say "read N days ago". Recommended: a later change passes the sample's `NOW` to the
+  pages' age (they take no `now` today); out of this design's scope.

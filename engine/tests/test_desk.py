@@ -1898,6 +1898,56 @@ class DeskRestartTest(unittest.TestCase, Served):
         self.fail(f"the deploy page never said {until}")
 
 
+class WaitsReadOnceTest(unittest.TestCase):
+    """#820: who waits on what is read once (Desk.waits_kept) and shared by every project's board counts; the backlog
+    samples are drawn on the sample clock."""
+
+    def test_every_projects_count_shares_one_read_of_who_waits(self) -> None:
+        from types import SimpleNamespace
+
+        from engine import backlog
+
+        desk = Desk(load_settings=lambda: EngineSettings(), github=repos.GitHub(background=False), background=False)
+        self.addCleanup(desk.close)
+        settings = EngineSettings()
+        read: list[str] = []
+        given: list[tuple[str, Any]] = []
+        one = ops.Waits({"r-1": ""})
+
+        def waits(s: EngineSettings) -> ops.Waits:
+            read.append("waits")
+            return one
+
+        def board(settings: EngineSettings, project_id: str, filters: Any, runs: Any = None, *,
+                  waits: ops.Waits | None = None) -> Any:
+            given.append((project_id, waits))
+            return SimpleNamespace(board=SimpleNamespace(counts={"open": 1}, cards=[]))
+        names = ("o/one", "o/two", "o/three")
+        with mock.patch.object(ops, "waits", waits), mock.patch.object(backlog, "has_tracker", return_value=True), \
+                mock.patch.object(backlog, "board", board):
+            counts = [desk_server.counted(settings, n, partial(desk.waits_kept, settings)) for n in names]
+        self.assertEqual(read, ["waits"])  # three projects, one read
+        self.assertEqual([p for p, _ in given], list(names))
+        self.assertTrue(all(w is one for _, w in given))
+        self.assertEqual([c.counts for c in counts if c is not None], [{"open": 1}] * 3)
+
+    def test_a_failed_read_of_who_waits_is_said_never_taken_for_nothing_waits(self) -> None:
+        desk = Desk(load_settings=lambda: EngineSettings(), github=repos.GitHub(background=False), background=False)
+        self.addCleanup(desk.close)
+        with mock.patch.object(ops, "waits", side_effect=OSError("the run log is locked")):
+            with self.assertRaisesRegex(ops.OpError, "the run log is locked"):
+                desk.waits_kept(EngineSettings())
+
+    def test_the_backlog_samples_are_read_on_the_sample_clock(self) -> None:
+        from engine.desk import samples
+
+        read_at = samples.backlog_view().board.feed.read_at
+        self.assertEqual(datetime.fromisoformat(read_at), samples.NOW - timedelta(minutes=2))
+        self.assertEqual(samples.tasks_view().feed.read_at, read_at)
+        self.assertEqual(samples.backlog_board(), samples.backlog_board())  # the same look, drawn twice
+        self.assertEqual(samples.backlog_task(), samples.backlog_task())
+
+
 class EngineReadsTest(unittest.TestCase):
     """What the Desk asks the engine, it asks as readings (engine/readings.py): kept behind the pages, each read to its
     own end. No time of the Desk's own cuts one; a down engine is said by the client itself."""
