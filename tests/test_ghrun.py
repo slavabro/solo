@@ -38,9 +38,10 @@ NOT_PLANNED = 'gh issue close 1 --reason "not planned"'
 
 
 def stub_gh(folder: Path) -> tuple[Path, Path]:
-    """A `gh` that records each call (its arguments, folder, stdin and token) and answers: `fail` in its arguments
-    exits 3 with GitHub's words; the adapter's read of nodes (a GraphQL body on stdin, its IDs a variable) answers each
-    one's repository from `nodes.json` beside it (null for one it does not hold); `api` prints JSON, as GitHub's does."""
+    """A `gh` that records each call (its arguments, folder, stdin, token and GH_REPO) and answers: `fail` in its
+    arguments exits 3 with GitHub's words; the adapter's read of nodes (a GraphQL body on stdin, its IDs a variable)
+    answers each one's repository from `nodes.json` beside it (null for one it does not hold), or, with `nodes.fail`
+    beside it, exits 1 with GitHub's refusal of a bad credential; `api` prints JSON, as GitHub's does."""
     log = folder / "gh.log"
     gh = folder / "gh"
     gh.write_text(f"""#!{sys.executable}
@@ -48,8 +49,11 @@ import json, os, sys
 stdin = sys.stdin.read()
 with open({str(log)!r}, "a") as f:
     f.write(json.dumps({{"argv": sys.argv[1:], "cwd": os.getcwd(), "stdin": stdin,
-                        "token": os.environ.get("GH_TOKEN", "")}}) + "\\n")
+                        "token": os.environ.get("GH_TOKEN", ""), "repo": os.environ.get("GH_REPO", "")}}) + "\\n")
 if sys.argv[1:3] == ["api", "graphql"] and "nodes(ids: $ids)" in stdin:
+    if os.path.exists({str(folder / "nodes.fail")!r}):
+        print("HTTP 401: Bad credentials (https://api.github.com/graphql)", file=sys.stderr)
+        sys.exit(1)
     known = json.load(open({str(folder / "nodes.json")!r})) if os.path.exists({str(folder / "nodes.json")!r}) else {{}}
     print(json.dumps({{"data": {{"nodes": [{{"repository": {{"nameWithOwner": known[i]}}}} if i in known else None
                                          for i in json.loads(stdin)["variables"]["ids"]]}}}}))
@@ -172,16 +176,40 @@ class Step(unittest.TestCase):
         subprocess.run(["git", "init", "-q", str(theirs)], check=True)
         subprocess.run(["git", "remote", "add", "origin", "https://github.com/other/repo.git"], cwd=theirs, check=True)
         (self.base / "nodes.json").write_text(json.dumps({"I_theirs": "other/repo"}))
-        for argv, said in ((["issue", "close", "5"], r"writes to the repo of .*not the project's tracker \(o/r\)"),
-                           (["api", "graphql", "-f", 'query=mutation { deleteIssue(input: {issueId: "I_theirs"}) { x } }'],
-                            r"I_theirs \(other/repo\), not the project's tracker \(o/r\)")):
-            with self.subTest(argv), self.assertRaisesRegex(steps.StepError, said):
-                self.run_step(argv, cwd=theirs)
-        self.assertEqual([c["argv"][:2] for c in calls(self.log)], [["api", "graphql"]])  # the one read, no write
+        with self.assertRaisesRegex(steps.StepError, r"I_theirs \(other/repo\), not the project's tracker \(o/r\)"):
+            self.run_step(["api", "graphql", "-f", 'query=mutation { deleteIssue(input: {issueId: "I_theirs"}) { x } }'],
+                          cwd=theirs)
+        self.run_step(["issue", "close", "5"], cwd=theirs)  # names no repo: gh lands it in the adapter's, whatever the folder
+        read, ran = calls(self.log)
+        self.assertEqual((read["argv"][:2], ran["argv"], ran["repo"]), (["api", "graphql"], ["issue", "close", "5"], "o/r"))
+
+    def test_gh_lands_where_the_adapter_says_not_where_the_folder_points_it(self):
+        fork = self.base / "fork"  # origin is the tracker's repo; gh's default (`gh repo set-default`) is another repo
+        fork.mkdir()
+        for args in (["init", "-q"], ["remote", "add", "origin", "https://github.com/o/r.git"],
+                     ["remote", "add", "upstream", "https://github.com/other/repo.git"],
+                     ["config", "remote.upstream.gh-resolved", "base"]):
+            subprocess.run(["git", *args], cwd=fork, check=True)
+        for argv in (["issue", "close", "5"], ["api", "-X", "POST", "repos/{owner}/{repo}/issues/5/comments", "-f", "body=x"]):
+            with self.subTest(argv):
+                self.run_step(argv, cwd=fork)
+                self.assertEqual((calls(self.log)[-1]["argv"], calls(self.log)[-1]["repo"]), (argv, "o/r"))
+
+    def test_a_body_that_starts_with_a_dash_runs_as_given(self):
+        argv = ["issue", "comment", "5", "--body", "- shipped"]
+        self.run_step(argv)
+        self.assertEqual([c["argv"] for c in calls(self.log)], [argv])
+
+    def test_a_failed_read_of_what_a_mutation_names_refuses_it_and_the_mutation_never_runs(self):
+        (self.base / "nodes.fail").write_text("")
+        with self.assertRaisesRegex(steps.StepError, r"the read of what it names failed: .*Bad credentials"):
+            self.run_step(["api", "graphql", "-f", 'query=mutation { closeIssue(input: {issueId: "I_mine"}) { x } }'])
+        [read] = calls(self.log)  # the read alone: no mutation ran
+        self.assertIn("nodes(ids: $ids)", read["stdin"])
 
     def test_a_flags_value_in_the_same_word_is_refused_and_no_gh_runs(self):
         for argv in (["issue", "comment", "1", "-F/etc/passwd"], ["api", "repos/o/r/issues/1/comments", "-Fbody=@/etc/passwd"],
-                     ["issue", "close", "1", "-Rother/repo"]):
+                     ["issue", "close", "1", "-Rother/repo"], ["issue", "comment", "1", "-iFx"]):
             with self.subTest(argv), self.assertRaisesRegex(steps.StepError, "a flag with its value in the same word"):
                 self.run_step(argv)
         self.assertEqual(calls(self.log), [])

@@ -41,7 +41,7 @@ _DATA_HEREDOC = re.compile(r"<<-?\s*(['\"])\w+\1")  # a heredoc whose end word i
 
 QUOTED = "it sits inside a quoted string"
 MOVED = "it follows a change of folder on the same line, and the route runs it from the session's folder"
-ATTACHED = "it holds `{}`, a flag with its value in the same word, which is not read here: give the value as its own word"
+ATTACHED = "it holds `{}`, a flag with its value in the same word, which is not read here: give each flag's value as its own word"
 NO_ENGINE = "this machine has no engine to run it (`factory engine install`), so it is not recorded until it has one"
 
 

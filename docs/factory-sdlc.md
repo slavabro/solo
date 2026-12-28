@@ -1288,7 +1288,9 @@ step (on the Desk, or with `patch.skip`).
   `XDG_CONFIG_HOME`), with a flag whose value is in the same word (`-Rother/repo`, `-Fbody=@f`), or on a machine with
   no engine installed. `factory gh` is the catalog's
   `gh.run` (flow `gh-run`, one script step), offered only for a tracker that runs its own client (GitHub): it runs the
-  arguments exactly as given in the caller's folder, refuses a read, another subject (a GraphQL document counts only
+  arguments exactly as given in the caller's folder, with `GH_REPO` set to the tracker's repo as the adapter resolves
+  it, so a call that names no repo lands there and never where the folder points gh (`gh repo set-default`, an
+  `upstream` remote). It refuses a read, another subject (a GraphQL document counts only
   when every mutation field in it is a tracker write), a flag whose value is in the same word, a write anywhere but
   the tracker's repo as the adapter resolves it (never the folder the run names) or host, a GraphQL write naming any
   node outside that repo (the adapter's one read resolves every node ID its arguments and variables name; one it cannot

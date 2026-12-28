@@ -114,8 +114,9 @@ class Client(Protocol):
     """A tracker that runs its own command-line client for the factory, as `gh.run` asks."""
 
     def client(self, argv: Sequence[str], cwd: Path, stdin: str) -> subprocess.CompletedProcess[str]:
-        """The client with `argv` exactly as given, in `cwd`, with `stdin` ("" for none), captured. Raises
-        TrackerError when it cannot start or goes unanswered."""
+        """The client with `argv` exactly as given, in `cwd`, with `stdin` ("" for none), captured, acting on `place`:
+        a call that names no place lands there, never where `cwd` points the client. Raises TrackerError when it
+        cannot start or goes unanswered."""
         ...
 
     @property

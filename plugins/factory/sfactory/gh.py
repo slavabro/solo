@@ -48,11 +48,12 @@ def env() -> dict[str, str]:
 
 
 def call(root: Path | None, *args: str, gh: str = "gh", runner: Run | None = None,
-         stdin: str | None = None) -> subprocess.CompletedProcess[str]:
-    """`gh <args>` in the checkout at `root` (None: the current folder), captured, its hints dropped (`without_hints`). Raises what
-    subprocess.run raises (gh missing; TimeoutExpired, unanswered for the liveness bound)."""
+         stdin: str | None = None, repo: str = "") -> subprocess.CompletedProcess[str]:
+    """`gh <args>` in the checkout at `root` (None: the current folder), captured, its hints dropped (`without_hints`).
+    `repo` (owner/name) is the repo gh acts on when the call names none (GH_REPO), whatever the folder's remotes say.
+    Raises what subprocess.run raises (gh missing; TimeoutExpired, unanswered for the liveness bound)."""
     done = (runner or subprocess.run)([gh, *args], cwd=root, capture_output=True, text=True, timeout=unheard(),
-                                      env=env(),
+                                      env=dict(env(), **({"GH_REPO": repo} if repo else {})),
                                       **({"input": stdin} if stdin is not None else {"stdin": subprocess.DEVNULL}))
     return subprocess.CompletedProcess(done.args, done.returncode, without_hints(done.stdout or ""),
                                        without_hints(done.stderr or ""))

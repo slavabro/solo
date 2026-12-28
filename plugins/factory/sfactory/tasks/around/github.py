@@ -11,7 +11,8 @@ own word for standard input in place of the file it would read. It reads a flag 
 `--field=value`): a flag with its value in the same word (`-Fvalue`, `-F=value`, `-iFvalue`, which gh's flag parser
 also takes) is not read here, so the hook leaves such a call as typed and the step refuses it (`attached`). Running `gh`
 and reading GitHub are the adapter's (providers/github.py `client` and `places`, through sfactory/gh.py, which alone
-says whom gh acts as); the step compares what a call names with the adapter's own repo (`place`).
+says whom gh acts as); the step compares what a call names with the adapter's own repo (`place`), and the adapter runs
+gh with GH_REPO set to it, so a call that names no repo lands there whatever the folder.
 """
 
 from __future__ import annotations
@@ -96,8 +97,10 @@ _NODE_ARG = re.compile(r"(?:^ids?|[a-z0-9]Ids?)$")
 _URL_ARG = re.compile(r"(?:^urls?|[a-z0-9]Urls?)$")
 _ECHO = "clientMutationId"
 # a flag with its value in the same word, as gh's flag parser (pflag) also takes it: `-Fvalue`, `-F=value`, and after
-# boolean shorthands, `-iFvalue`; which shorthand takes a value is each gh command's own fact, so none is read here
-_ATTACHED = re.compile(r"^-[^-].")
+# boolean shorthands, `-iFvalue`; which shorthand takes a value is each gh command's own fact, so none is read here.
+# Only what pflag reads as shorthands: a dash, then two characters that are neither a space nor (the first) a dash, so
+# a value given as its own word that starts with a dash (`--body "- shipped"`, `-b "-1 from me"`) is no such flag
+_ATTACHED = re.compile(r"^-[^\s-]\S")
 _SHELL = re.compile(r"^(?:&|\d*[<>])")  # where gh's words end in a simple command: `&`, a redirection
 Places = Callable[[Sequence[str]], Mapping[str, str]]  # the adapter's `places`: each node ID's repo, "" for none
 
@@ -371,29 +374,29 @@ def found(words: Sequence[str], repo: str) -> Found | None:
     return _api(words, repo) if words and words[0] == "api" else None
 
 
-def lands(hit: Found, mine: str, cwd: str) -> bool:
+def lands(hit: Found, mine: str) -> bool:
     """Whether the write lands in `mine` (owner/name): on GitHub's own host (the only one the adapter keeps a tracker
-    on), and the repo it targets, else the origin of the folder gh runs in (the one gh takes), is `mine`. A GraphQL
-    write names nodes, not a repo: only the nodes say where it lands (`refuses` holds each to `mine`)."""
+    on), and the repo the call itself targets is `mine`. A call that names no repo lands in `mine`, never where the
+    folder points gh (its `gh repo set-default`, an `upstream` remote): the adapter's client runs gh with GH_REPO set to
+    its repo. A GraphQL write names nodes, not a repo: only the nodes say where it lands (`refuses` holds each to
+    `mine`)."""
     from ... import identity
 
     if not mine or (hit.host and hit.host.lower() not in identity.GITHUB_HOSTS):
         return False
-    if hit.opaque and not hit.target:
-        return True
-    return (hit.target or identity.of(Path(cwd))).lower() == mine.lower()
+    return not hit.target or hit.target.lower() == mine.lower()
 
 
 def ours(hit: Found, tracker: Mapping[str, Any], cwd: str) -> bool:
     """The hook's question, in the session's checkout with no adapter: whether the write lands in the project's
-    tracker, `[tracker] repo`, else the checkout's origin (as the adapter takes it). The step asks `lands` with the
-    adapter's own repo."""
+    tracker, `[tracker] repo`, else the checkout's origin (as the adapter takes it). A call that names no repo is the
+    tracker's, as `gh.run` lands it there. The step asks `lands` with the adapter's own repo."""
     from ... import identity
 
-    mine = str(tracker.get("repo", "") or "")
-    if not hit.target and not mine:  # both are the checkout's origin: no git call
+    mine = str(tracker.get("repo", "") or "") or (identity.of(Path(cwd)) if hit.target else "")
+    if not mine:  # no repo named on either side: no git call
         return not hit.host or hit.host.lower() in identity.GITHUB_HOSTS
-    return lands(hit, mine or identity.of(Path(cwd)), cwd)
+    return lands(hit, mine)
 
 
 def _file_reads(words: Sequence[str]) -> list[tuple[int, str | None, str]]:
@@ -443,16 +446,17 @@ def _outside(words: Sequence[str], mine: str, places: Places | None) -> str:
     return f"it names {', '.join(bad)}, not the project's tracker ({mine})" if bad else ""
 
 
-def refuses(argv: Sequence[str], mine: str, cwd: str, places: Places | None = None) -> str:
-    """Why `gh.run` may not run these arguments in `cwd`, or "": what is no write to `mine`, the tracker's repo as the
-    adapter resolves it (`place`), is for `gh` itself. A flag with its value in the same word is not read here, so it is
-    refused. gh never reads a file here, whatever the run was given (`factory gh` sends a file's text as standard
-    input). A GraphQL write runs only when every node it names is in `mine`: `places` is the adapter's one read that
-    says so (none: refused); it raises the adapter's error when the read fails."""
+def refuses(argv: Sequence[str], mine: str, places: Places | None = None) -> str:
+    """Why `gh.run` may not run these arguments, or "": what is no write to `mine`, the tracker's repo as the adapter
+    resolves it (`place`, which the adapter's client gives gh as GH_REPO), is for `gh` itself; the folder it runs in
+    decides nothing. A flag with its value in the same word is not read here, so it is refused. gh never reads a file
+    here, whatever the run was given (`factory gh` sends a file's text as standard input). A GraphQL write runs only
+    when every node it names is in `mine`: `places` is the adapter's one read that says so (none: refused); it raises
+    the adapter's error when the read fails."""
     line = f"{CLIENT} {shlex.join(argv)}"
     if word := attached(argv):
         return (f"`{line}` holds `{word}`, a flag with its value in the same word, which this does not read as gh does: "
-                f"give the value as its own word (`{word[:2]} {word[2:].removeprefix('=')}`)")
+                f"give each flag's value as its own word")
     words, repo = _strip_repo(argv)
     hit = found(words, repo)
     if hit is None:
@@ -460,8 +464,8 @@ def refuses(argv: Sequence[str], mine: str, cwd: str, places: Places | None = No
                 f"subject, or a GraphQL document that holds more than those): run it with `{CLIENT}` itself")
     if not mine:
         return f"`{line}` is refused: the project's tracker has no GitHub repo (`[tracker] repo`, else its origin)"
-    if not lands(hit, mine, cwd):
-        where = "/".join(x for x in (hit.host, hit.target) if x) or f"the repo of {cwd}"
+    if not lands(hit, mine):
+        where = "/".join(x for x in (hit.host, hit.target) if x)
         return f"`{line}` writes to {where}, not the project's tracker ({mine}): run it with `{CLIENT}` itself"
     if path := reads_file(words):
         return (f"`{line}` has gh read {path} on the machine the run runs on, which no run's input decides: send the "

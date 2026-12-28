@@ -363,9 +363,11 @@ class GitHubTracker:
 
     def client(self, argv: Sequence[str], cwd: Path, stdin: str) -> subprocess.CompletedProcess[str]:
         """`gh` with the arguments as given, through gh.call: the one environment (whom it acts as), the liveness bound
-        and the `[tracker] gh` binary every factory gh call has."""
+        and the `[tracker] gh` binary every factory gh call has, with GH_REPO set to this tracker's repo, which gh
+        takes before the folder's own choice (`gh repo set-default`, an `upstream` remote)."""
         try:
-            return gh_mod.call(cwd, *argv, gh=str(self.settings.tracker.get("gh", "gh")), stdin=stdin or None)
+            return gh_mod.call(cwd, *argv, gh=str(self.settings.tracker.get("gh", "gh")), stdin=stdin or None,
+                               repo=self.repo)
         except (OSError, subprocess.TimeoutExpired) as e:
             raise TrackerError(f"gh could not run: {e}") from None
 
