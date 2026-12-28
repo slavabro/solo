@@ -81,3 +81,4 @@ Totals: 1 new, 21 modified, 0 deleted
 - Accept "With support" without the number in the report? Recommended: yes.
 - Resolved: who waits on what has a reading of its own, `run.waits`, with the inbox's source and freshness (not the engine's state).
 - Some pages that were there before this change do not yet keep their page, or say how current they are, when another reading's refresh fails (the sidebar, the Overview, the Inbox, Machines, Production, Costs, Flows). The new test lists them as known gaps, and that list can only get shorter. File one follow-up task for them? Recommended: yes.
+- The one 404 the look logged on `/sample/run-going` is the browser's own request for `/favicon.ico`: the Desk has no route for it and no page here links to it, so it is not this change's. Leave it? Recommended: yes (every Desk page logs it alike).
