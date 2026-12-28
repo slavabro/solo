@@ -65,10 +65,6 @@ Pages that show data change in place when the data changes, in the Desk and in a
   Runs the client conformance under node on `regions.js` and `react.js`, loaded from the installed package (`importlib.resources`), so it also proves the package data ships.
 - `engine/engine/live.py`
   The engine's wiring of the module: its specs from the readers, its producer over `Kept`, the one hub, the measures, the Desk's listener for change notices (its `ChangeSource`) and the worker's activity interceptor that announces an activity's end.
-- `plugins/factory/sfactory/livecheck.py`
-  `factory live check`: no page polls on its own timer or opens a stream of its own.
-- `tests/test_livecheck.py`
-  The check's findings, its exemptions and settings over a made repo; and a run on this repo.
 - `engine/tests/test_live_desk.py`
   The Desk's producer, declared scopes and fetches, change notices, the stream route and the API stream, the measures.
 
@@ -114,14 +110,14 @@ Pages that show data change in place when the data changes, in the Desk and in a
   The one table gains a `Stream` entry kind: the `live` stream at `/api/v1/live` (scope `read`), served by one handler the Desk's `/live` also calls; and the `live` read (the hub's measures).
 - `engine/engine/cli.py`
   `factory engine live` (the measures) and `factory engine watch READ` (the table's stream, with the CLI's token).
-- `plugins/factory/sfactory/config.py`
-  Register `[live]` in `SECTIONS`, as `[os]` is, so `declared()` lists it and the faces show it.
-- `plugins/factory/sfactory/cli.py`
-  Register `factory live check`.
-- `.factory.toml`
-  Rules file: adds `[live]` (the Desk's page modules by name, no exemption). It grants the check its scope; no tool, permission or lens.
-- `CLAUDE.md`
-  Rules file: the self-checks list gains `factory live check`.
+- `.skillcheck.toml`
+  Two `[[banned]]` page rules over the Desk modules and UI parts: no page timer, no stream of its own.
+- `plugins/factory/skillcheck/config.py`
+  A `[[banned]]` rule's `paths` is unset (docs) or set (the files it names, code too).
+- `plugins/factory/skillcheck/checks.py`
+  `discover` reads the code files a rule's `paths` name; only the rules that name them check them.
+- `tests/test_skillcheck.py`
+  Tests for code under a `[[banned]]` rule and for the two page rules.
 - `tests/test_stores.py`
   A commit that changed rows announces its store once; one that changed none announces nothing; with no listener `announce` returns at once and says nothing.
 - `engine/tests/test_readings.py`
