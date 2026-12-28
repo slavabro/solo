@@ -10,7 +10,7 @@ A run whose pull request conflicts with main no longer waits forever for CI that
 - If git cannot be asked (a commit missing from the clone after a fetch, a failed fetch), the step ends with exit 75 and says why, so the flow runs it again and every face shows the reason: never a silent wait.
 - It also wakes and ends when a conflict appears while it is waiting.
 - Feature delivery and quick change send `conflict` to their sync step; the upgrade and skills-review processes send it back to their work step, where the existing "came back with nothing changed" question bounds a repeat. A flow that does not route `conflict` goes on to its next step, as an unrouted word does today.
-- A run already waiting (task 783's, pull request 805) is pinned to the old build, so the deploy alone does not free it: it is stopped and started again with the existing actions, after the deploy.
+- A run already waiting (task 783's, pull request 805) is pinned to the old build, so the deploy alone does not free it: stopping and starting it would redo its design and build, so it is freed by merging main into its branch and pushing: CI then runs and wakes the wait it already holds. That is done outside this change.
 
 ## Modified Files
 
@@ -53,11 +53,11 @@ Totals: 0 new, 15 modified, 0 deleted
 - Git cannot be asked: exit 75 with the reason, the block's way of ending when the world gets in the way.
 - Why not a failure? A failure goes back to the build, which cannot resolve a merge; an outcome routes to the sync step.
 - Why only when there are no checks? A head that already has CI results is judged by them; the lane still puts a late conflict out.
-- Runs already waiting: the engine pins each run to its build and flow, so no wake or deploy makes them read with new code; stop and start again.
+- Runs already waiting: the engine pins each run to its build and flow, so no wake or deploy makes them read with new code; merge main into the branch and push, and the CI that follows wakes the old wait. Stop and start would redo the run from its first step.
 
 ## Open Questions
 
-- Does a new feature-delivery run on task 783 start at the checks step or from the beginning? Recommended: the person who deploys starts it, reads its first steps, and files the gap if it starts from the beginning.
+- The forge's flag: the step never reads it; the event reader's `pr.conflicted` still needs the forge to say CONFLICTING before it asks git, so that wake is only an early one and the step's own read decides. A conflict that appears later is caught by the lane's own git build.
 
 ## Approval
 
