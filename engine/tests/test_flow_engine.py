@@ -1231,6 +1231,8 @@ class SleptScriptStepTest(SleptCase):
         self.addCleanup(asked_again.set)
 
         def lost_after(*args, **kwargs):  # noqa: ANN002,ANN003 — its commands end ok, then its activity is lost
+            if args[2] != "look":  # the listening flow's own step, run through the same function: no try of this one
+                return real(*args, **kwargs)
             tries.append(kwargs.get("attempt"))
             if len(tries) > 1:
                 asked_again.set()
@@ -1245,11 +1247,12 @@ class SleptScriptStepTest(SleptCase):
             res = await self.result(await ops.run_flow(self.client, self.settings, str(self.repo), "says-script"))
             run = runlog.get(res["run_id"])
             self.assertEqual((run.result, [(s.step, s.result) for s in run.steps]), ("ok", [("look", "ok")]))
-            self.assertEqual(tries, [1, 1])  # the same attempt, asked again: its record, its commands run once
             heard = [w async for w in self.client.list_workflows("WorkflowType = 'FlowWorkflow'")
                      if w.id.startswith("flow/local/demo/heard/demo.said-")]
             self.assertEqual(len(heard), 1)
             self.assertEqual((await self.result(heard[0].id))["state"], "ok")
+            # read once the listening flow has run its own step: the same attempt, asked again, its commands run once
+            self.assertEqual(tries, [1, 1])
 
 
 WATCHER = {"name": "Watcher", "runs_in": ["engine"], "coalesce": True,
