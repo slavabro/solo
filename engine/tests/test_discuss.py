@@ -132,7 +132,7 @@ class DiscussTest(DiscussCase):
             head = subprocess.run(["git", "log", "-1", "--format=%H"], cwd=run.root, capture_output=True, text=True)
             self.assertEqual(head.stdout.strip(), revised["commit_sha"])  # the head of the run's branch
             self.assertFalse(discuss.pending(run_id).exists())  # its record goes once the step has ended
-            self.assertIn(discuss.NOTE, json.dumps(runlog.outputs(run_id)))
+            self.assertIn(discuss.NOTE, runlog.words_of(run).values())  # the person's note, kept as their words
 
     async def test_a_change_only_to_a_kept_file_is_recorded(self):
         self.person_does('echo "the plan, as we said" > "$out/plan.md"\n')

@@ -16,7 +16,7 @@ from engine.backlog import SettingsView
 from engine.desk import act_pages, backlog_pages, ci_pages, design_page, flows_pages, inbox_pages, pages, review_pages
 from engine.desk import overview as overview_page
 from engine.desk.repos import CI, PR, RepoGitHub
-from engine.factory import ci_model, ci_settings, ci_view, ci_write, flowlib, flowstats, runlog
+from engine.factory import causes, ci_model, ci_settings, ci_view, ci_write, endingsources, flowlib, flowstats, runlog
 from engine.factory import config as factory_config
 from engine.factory import flow as factory_flow
 from engine.factory import limits as factory_limits
@@ -98,9 +98,17 @@ def flow_view() -> ops.FlowView:
                         triggers=({"manual": True},), engine=True, default_runs_in=("engine",))
 
 
+def run_told() -> dict[int | None, Any]:
+    """How the sample run's last step ended, as the one reader tells it (ops.run_told): its check was not met, with
+    the first line of what the command said."""
+    cat = endingsources.catalogue(Path(""))
+    return {4: cat.told(endingsources.CheckSource().ending(endingsources.CheckFact(
+        "Build", "", 1, causes.CHANGE, 20, line="FAIL: test_total (checkout.TotalTest)\n2 tests failed")))}
+
+
 def run() -> str:
     """The run page for one finished run: four steps, the last that failed with a reason."""
-    return pages.run_page(settings(), flow_view(), run_record(), [], None)
+    return pages.run_page(settings(), flow_view(), run_record(), [], None, told=run_told())
 
 
 def run_going() -> str:
@@ -609,6 +617,14 @@ def project_settings() -> str:
     return settings_pages.settings_page(settings(), PROJECT, view, "", TOKEN, "")
 
 
+def endings_settings() -> str:
+    """A project's page of how its runs end: every sentence of the factory's catalogue, none in the project's words."""
+    from engine.desk import settings_pages
+
+    view = {**ops.endings_kinds(endingsources.catalogue(Path(""))), "file": ""}
+    return settings_pages.endings_page(settings(), PROJECT, view, "", TOKEN, "")
+
+
 def _figure(key: str, words: str, value: float | None, backing: int, unit: str = "hours") -> dict[str, Any]:
     """One figure as the `limits` read gives it, against the project's default limit of that key."""
     limit = getattr(factory_config.Limits(), key)
@@ -717,7 +733,8 @@ PAGES: dict[str, Callable[[], str]] = {"run": run, "run-going": run_going, "flow
                                        "message": message, "error": error,
                                        "act": act, "new-task": new_task, "settings": tasks_settings_page,
                                        "confirm-settings": confirm_settings, "decide": decide,
-                                       "project-settings": project_settings, "review": review, "rules": rules,
+                                       "project-settings": project_settings, "endings-settings": endings_settings,
+                                       "review": review, "rules": rules,
                                        "line": line}
 
 ROUTES: dict[str, str] = {"/": "overview", "/flows": "flows", "/engine": "engine", "/fleet": "fleet",
@@ -747,6 +764,7 @@ UNSAMPLED: dict[str, str] = {
     "/backlog/new": "needs ?project: under /sample/new-task",
     "/backlog/settings": "needs ?project: under /sample/settings",
     "/settings": "needs ?project: under /sample/project-settings",
+    "/settings/endings": "needs ?project: under /sample/endings-settings",
     "/line": "needs ?project: under /sample/line",
     "/review": "needs ?project: under /sample/review",
     "/deploy": "answers 404 without ?id=: a sample is of one run, under /sample/deploy",

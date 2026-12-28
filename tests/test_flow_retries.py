@@ -14,8 +14,8 @@ import isolation  # noqa: F401,E402 — the user's state is never touched (tests
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from sfactory import cli, config, engine, flow, runlog  # noqa: E402
-from test_flow import FEATURE, SHOP, Base, make_project  # noqa: E402
+from sfactory import cli, config, endingsources, engine, flow, runlog  # noqa: E402
+from test_flow import FEATURE, SHOP, Base, ending_for, make_project  # noqa: E402
 
 # the check is slow enough that a second try starts while the first runs, as after a timeout the machine's sleep caused
 SLOW = '[verify]\ncommands = ["sleep 1 && echo checked >> hooks.log"]\n'
@@ -88,21 +88,26 @@ class Retries(Base):
 
     def test_a_run_the_engine_failed_keeps_why_and_goes_on_with_the_next_step(self):
         self.to_verify()
-        runlog.finish(self.run_.id, "failed", says="the engine failed this run: it broke")
+        runlog.finish(self.run_.id, "failed", says=endingsources.EngineSource().ending(
+            endingsources.EngineFact("", "between_steps")))
         run = runlog.get(self.run_.id)
-        self.assertEqual((runlog.why(run), runlog.resumable(run), runlog.reruns(run)),
-                         ("the engine failed this run: it broke", True, ""))
+        told = runlog.why(run, when=str)
+        assert told is not None
+        self.assertEqual((told.sentence, runlog.resumable(run), runlog.reruns(run)),
+                         ("The engine stopped the run between steps; no step is at fault.", True, ""))
         self.assertEqual(runlog.reopen(run.id).ended, None)
         self.assertEqual(flow.advance(self.project, runlog.get(run.id))["step"]["id"], "verify")
 
     def test_a_failed_step_runs_again_once_resumed_and_the_steps_before_it_do_not(self):
         self.to_verify()
         runlog.begin(self.run_.id, "verify")
-        runlog.end(self.run_.id, "failed", cause=runlog.CHANGE)
+        runlog.end(self.run_.id, "failed", cause=runlog.CHANGE, ending=ending_for("failed"))
         runlog.finish(self.run_.id, "failed")
         failed = runlog.get(self.run_.id)
         self.assertEqual((runlog.resumable(failed), runlog.reruns(failed)), (True, "verify"))
-        self.assertIn("step `verify` failed", runlog.why(failed))
+        told = runlog.why(failed, when=str)
+        assert told is not None
+        self.assertEqual((told.quote, told.next), ("it failed", "The run stopped here."))
         runlog.reopen(failed.id)
         nxt = flow.advance(self.project, runlog.get(failed.id))
         self.assertEqual((nxt["step"]["id"], nxt["attempt"]), ("verify", 2))

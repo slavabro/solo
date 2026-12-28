@@ -13,7 +13,7 @@ the finding, the vitals strip, the rail, the split with its card, windows (`tile
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, NamedTuple
 from urllib.parse import urlencode
@@ -63,6 +63,15 @@ class Tasks:
 
 
 @dataclass(frozen=True)
+class Window:
+    """The overview.runs reading's value: the runs started in the trend's window and the endings kept with their
+    steps, read together behind the page, so a refresh reads neither (the problem rows and the endings line)."""
+
+    runs: list[Any]  # runlog.Run, newest first
+    endings: Mapping[tuple[str, int], Any]  # runlog.endings_of over those runs
+
+
+@dataclass(frozen=True)
 class Reads:
     """What the Overview shows, as the server read it for one page."""
 
@@ -71,6 +80,8 @@ class Reads:
     waiting: list[dict[str, Any]] = field(default_factory=list)  # ops.inbox: decisions, oldest first
     answered_today: int = 0  # decisions answered through ops since midnight
     runs: list[Any] = field(default_factory=list)  # runlog.Run started in the last `days`, newest first
+    # the endings kept with those runs' steps (runlog.endings_of), read with them (Window); None: read when told
+    endings: Mapping[tuple[str, int], Any] | None = None
     running: dict[str, Reading[Any]] = field(default_factory=dict)  # project → its open runs (ops.FlowRunNow), named
     steps: dict[str, Reading[Any]] = field(default_factory=dict)  # project → process → step id → name (ops.flow_step_names)
     ci: dict[str, Reading[Any]] = field(default_factory=dict)  # project → its CI snapshot (sfactory/ci/model.py)
@@ -334,7 +345,7 @@ def problems(r: Reads, settings: EngineSettings, form: str = "") -> list[Problem
                                e(f'{m["window"]}: {m["used"]} of {m["limit"]}' + (" · stops runs" if m["hard"]
                                                                                    else ""))))
     if snap is not None:
-        out += failed_runs(r, form)
+        out += failed_runs(r, settings, form)
         for repo in snap.repos:  # a flow's paused schedule: new (run it once by hand first) or after failures
             for fs in repo.flows:
                 if not fs.schedule.paused:
@@ -355,7 +366,7 @@ def problems(r: Reads, settings: EngineSettings, form: str = "") -> list[Problem
     return out
 
 
-def failed_runs(r: Reads, form: str) -> list[Problem]:
+def failed_runs(r: Reads, settings: EngineSettings, form: str) -> list[Problem]:
     """Work whose latest run failed, with why: it leaves the list while any run on it is open (a new one, or an older
     one resumed), and when a newer run on it ends otherwise."""
     def on(run: Any) -> tuple[str, str, str]:
@@ -373,9 +384,11 @@ def failed_runs(r: Reads, form: str) -> list[Problem]:
             continue
         where = link(pages.run_url_of(run.project, run.process, run.id),
                      f"{pages.project_label(run.project)} · {run.process} {run.about}".strip())
-        act = (actions(confirm_button("flow-resume", {"run": run.id}, "Resume…", quiet=True))
-               if form and runlog.resumable(run) else "<strong>What to do:</strong> open it, then start a new run")
-        out.append(Problem("failed", "Run failed", f"<strong>{where}</strong>", e(runlog.why(run)), act))
+        told = runlog.why(run, when=ops.said_when(settings), known=r.endings)  # the one reader, on what was read
+        why = ui_detail.ending(told, (lambda d, says: confirm_button(d.action, dict(d.fields), says, quiet=True))
+                               if form else None, "/log?" + urlencode({"run": run.id}) if told and told.evidence else ""
+                               ) if told is not None else e("How it ended was not recorded.")
+        out.append(Problem("failed", "Run failed", f"<strong>{where}</strong>", why))
     return out
 
 
@@ -757,6 +770,18 @@ def needs_html(broken: list[Problem]) -> str:
              + (f"<div>{p.act}</div>" if p.act else "") for p in broken]
     body = ui_detail.plain_list(items) if broken else empty("Nothing needs you right now.")
     return f'<section class="part" id="needs"><h2>Needs you</h2>{body}</section>'
+
+
+def endings_line(r: Reads) -> str:
+    """How completely the steps that ended badly in the page's window were recorded (runlog.measure_of, the
+    `ending-measure` read's own count, over the runs the page read): its finding as a line of the trends, naming its
+    window; none when no step ended badly in it."""
+    if runs_unknown(r) is not None:
+        return ""
+    measured = runlog.measure_of(r.runs, r.endings)
+    if not measured["ended"]:
+        return ""
+    return f'<p class="note">In the last {e(plural(r.days, "day"))}: {e(measured["says"])}</p>'
 
 
 # ---- where each project stands ------------------------------------------------------------------------------------
@@ -1165,7 +1190,8 @@ def page(settings: EngineSettings, r: Reads, form: str = "", notice: str = "") -
     main = waiting_part(r, settings, form) + needs_html(broken)
     side = quick_actions(r, settings, form) + coming_html(r, settings)
     trends = live_region("trends", every, '<section class="part" id="trends"><h2>Last 14 days</h2>' + str(ui.tiles(
-        runs_trend(r, settings), spend_trend(r), ci_trend(r), steps_trend(r), two=True)) + "</section>")
+        runs_trend(r, settings), spend_trend(r), ci_trend(r), steps_trend(r), two=True)) + endings_line(r)
+        + "</section>")
     windows = str(ui.tiles(engine_window(r, settings), machines_window(r, settings), *planned_windows(r)))
     body = (notice + head + flow + str(ui.split(main, side)) + trends + projects_html(r, settings) + windows)
     return layout("Overview", "/", settings, r.live, body)

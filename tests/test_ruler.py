@@ -18,7 +18,7 @@ from unittest import mock
 import isolation  # noqa: F401 — the user's state is never touched (tests/isolation.py)
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
 
-from sfactory import agentsession, config, flow, flowstats, runlog, sdlc  # noqa: E402
+from sfactory import agentsession, causes, config, endings, endingsources, flow, flowstats, runlog, sdlc  # noqa: E402
 
 from test_flow import SHOP, git, make_project  # noqa: E402
 from test_runlog import write_run  # noqa: E402
@@ -77,6 +77,11 @@ STORE = [
     {**r("h1", 10, 20, "failed", [s("build", 10, 20, "failed")]), "process": "other"},
 ]
 
+
+
+def sent_back(words: str) -> endings.Ending:
+    """A check's record whose words are `words`: what a step that sent the work round says (runlog.why)."""
+    return endingsources.CheckSource().ending(endingsources.CheckFact("Check", "", 1, causes.CHANGE, 20, line=words))
 
 class RulerTest(unittest.TestCase):
     def setUp(self) -> None:
@@ -240,8 +245,9 @@ class RulerTest(unittest.TestCase):
         with contextlib.redirect_stdout(out):
             sdlc.main(["ruler", "--since", BASE.isoformat(), "--until", UNTIL.isoformat()], config.load(self.repo))
         self.assertIn("  time lost: ", out.getvalue())
-        self.assertIn("    task 1: 6 min 50 s of 8 min 40 s lost: 3 min 10 s failed at watch (unclassified), "
-                      "1 min 40 s to a wrong route after verify", out.getvalue())
+        old = "failed; this was written before endings were recorded, shown as it was kept"  # its rows were written before the record
+        self.assertIn(f"    task 1: 6 min 50 s of 8 min 40 s lost: 3 min 10 s at watch: watch {old}, "
+                      f"1 min 40 s to a wrong route after verify (cause: verify {old})", out.getvalue())
 
     def test_the_cause_each_failure_was_kept_with_is_read_back_for_the_ruler(self) -> None:
         a1 = runlog.get("a1")
@@ -353,7 +359,8 @@ class TimeLost(unittest.TestCase):
                             "kept": [{"name": n, "sha256": h} for n, h in kept], "commit_sha": commit, "summary": summary}
 
     def classes(self, run: runlog.Run, **found: object) -> list[tuple[int, str, float, str, str]]:
-        return [(x.seq, x.kind, x.seconds, x.about, x.cause)
+        # a failure is grouped by its record and told by its sentence (Lost.said); the others by their cause
+        return [(x.seq, x.kind, x.seconds, x.about, x.said or x.cause)
                 for x in flowstats.lost(run, self.KINDS, UNTIL, **found)]  # type: ignore[arg-type]
 
     def test_a_round_the_review_sent_back_is_repeated_under_its_sender_with_its_cause(self) -> None:
@@ -374,9 +381,9 @@ class TimeLost(unittest.TestCase):
         run = self.run_of("b", ("build", 100, "ok"), ("checks", 30, "failed", "change"), ("build", 20, "ok"),
                           ("gate", 40, "ok"), ("checks", 30, "ok"))
         outputs = dict((self.out("b", 1), self.out("b", 3, "t2", "t2", files=(), kept=(("build.md", "h"),))))
-        reasons = {("b", 2): "CI running (6/10 finished)\nwait"}
+        reasons = {("b", 2): sent_back("CI running (6/10 finished)\nwait")}
         self.assertEqual(self.classes(run, outputs=outputs, reasons=reasons), [
-            (2, "failed", 30, "change", ""),
+            (2, "failed", 30, "change", "At Check, its check was not met."),  # a failure is told by its sentence
             (3, "route", 20, "checks", "CI running (6/10 finished)"),
             (4, "route", 40, "checks", "CI running (6/10 finished)"),
             (5, "repeated", 30, "checks", "CI running (6/10 finished)"),
@@ -410,7 +417,8 @@ class TimeLost(unittest.TestCase):
         run = self.run_of("e", ("design", 100, "ok"), ("approve", 900, "changes", "", True), ("design", 40, "ok"),
                           ("approve", 600, "approved", "", True), ("build", 70, "stopped"), result="stopped")
         outputs = dict((self.out("e", 1), self.out("e", 3, "t2", "t3")))
-        self.assertEqual(self.classes(run, outputs=outputs, reasons={("e", 2): "Name the page. Then it is right."}),
+        self.assertEqual(self.classes(run, outputs=outputs, reasons={("e", 2): endingsources.HumanSource().ending(
+            endingsources.HumanFact("Approve", "changes", 20, "Name the page. Then it is right."))}),
                          [(3, "repeated", 40, "approve", "Name the page."), (5, "failed", 70, flowstats.STOPPED, "")])
 
     def test_the_ruler_adds_up_each_task_and_the_window_and_a_later_run_repeats_what_an_earlier_one_ran(self) -> None:
@@ -429,15 +437,15 @@ class TimeLost(unittest.TestCase):
                          [("failed", "build", 200), ("repeated", "build", 150), ("repeated", "design", 50)])
         parts = [flowstats.Part(**p) for p in said["lost_parts"]]
         self.assertEqual(flowstats.lost_said(parts, said["machine"], lambda s: f"{s:.0f} s"),
-                         "400 s of 500 s lost: 200 s failed at build (world), 150 s repeated at build, "
-                         "50 s repeated at design")
+                         "400 s of 500 s lost: 200 s ended badly at build, 150 s repeated at build, "
+                         "50 s repeated at design")  # with no record kept, its class is not the finding's word
         self.assertEqual(flowstats.lost_said([], 60, lambda s: f"{s:.0f} s"), "Nothing of 60 s lost.")
 
     def test_a_window_sums_each_senders_rounds_whatever_their_causes(self) -> None:
         rounds = [self.run_of(f"g{n}", ("build", 100, "ok"), ("bar", 1, "failed", "change"), ("build", 50, "ok"),
                               ("bar", 1, "ok"), subject=str(n)) for n in (1, 2)]
         outputs = {k: v for n in (1, 2) for k, v in (self.out(f"g{n}", 1), self.out(f"g{n}", 3, "t2", "t3"))}
-        reasons = {("g1", 2): "one finding", ("g2", 2): "another finding"}
+        reasons = {("g1", 2): sent_back("one finding"), ("g2", 2): sent_back("another finding")}
         said = flowstats.rule(rounds, self.PLAN, UNTIL, outputs=outputs, reasons=reasons).as_dict()
         self.assertEqual([(p["kind"], p["step"], p["about"], p["cause"], p["seconds"], p["attempts"])
                           for p in said["lost_parts"]],

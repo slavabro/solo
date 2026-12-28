@@ -492,6 +492,15 @@ leaves its decision.
   step writes the repo file, and after its commit the factory copies it in as the head holds it
   (`sdlc.made_from_repo`), so the kept copy is always the committed one. An agent never copies a repo file there.
 
+**How a step or run ended** is one record, never free text: a failed or interrupted step is ended with a typed `Ending`
+(`sfactory/endings.py`: kind, class, names, the source's own words), made by the adapter for where it ended
+(`sfactory/endingsources.py`, one per source, each passing `SourceContract`) and refused by `runlog.end` without it.
+Its sentence is the kind's entry in `sfactory/endings.toml` (a project adds or rewords kinds in `<sdlc dir>/endings.toml`,
+the `endings` settings kind; the Desk's project settings link to it, "How runs end"). `runlog.why` is the one reader every
+face uses: it reads the project's words from the project's checkout (`endingsources.home`, never a run's worktree,
+which goes when the run ends), works out itself whether the run waits for a person, and says times with the face's own
+`when` (`ui/fmt.py` `instant`, in the engine's zone). The class still decides routing.
+
 Scripts and actions see `$FACTORY_OUT` and `$FACTORY_RESULT` besides `$FACTORY_RUN`, `$FACTORY_STEP` and the rest.
 `factory sdlc run outputs RUN` prints it all. The Desk shows it on the run page, in a block's Output part, and as
 the block's "makes" line.

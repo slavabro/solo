@@ -18,7 +18,7 @@ import isolation  # noqa: F401,E402 — the user's state is never touched (tests
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from test_flow import FEATURE, SHOP, Base, make_project  # noqa: E402
+from test_flow import FEATURE, SHOP, SLEPT, Base, make_project, told  # noqa: E402
 
 from sfactory import agentsession, causes, config, flow, gate, outputs, runlog, sdlc  # noqa: E402
 
@@ -207,7 +207,7 @@ class BoundDecisionTests(Cases):
         self.assertIn("must be asked again", why)
         done = flow.execute(p, run.id, "verify")
         self.assertFalse(done["ok"])  # the step does not run on work nobody approved
-        self.assertIn("asked again", done["outputs"]["note"])
+        self.assertIn("asked again", told(run.id, "verify"))
 
     def test_a_decision_that_binds_to_nothing_stands_whatever_changed(self):
         p, run, entry = self.run_to(work="new.txt", verify={"requires": {"approve": ["approved"]}})
@@ -463,7 +463,7 @@ class SleepTests(Cases):
         with self.merged(repo) as p:
             for _ in range(times):
                 flow.begin(p, run.id, "design")
-                flow.end(p, run.id, "design", "interrupted")
+                flow.end(p, run.id, "design", "interrupted", ending=SLEPT)
             return p, run, flow.advance(p, runlog.get(run.id))
 
     def test_a_step_the_machine_slept_through_runs_again_and_counts_as_no_failure(self):
@@ -507,7 +507,7 @@ class SleepTests(Cases):
                                      cause=runlog.WORLD, lost=lambda begun: (asked.append(begun), slept)[1])
                 row = runlog.get(run.id).steps[-1]
                 self.assertEqual((row.step, row.result, row.cause), ("verify", *want))
-                self.assertNotIn("HEAD moved", ended["outputs"]["note"])
+                self.assertNotIn("HEAD moved", told(run.id, "verify"))
                 self.assertEqual(asked, [row.begun])  # from the step's start, asked once
 
     def test_a_lost_script_try_still_running_ends_its_own_row_before_the_step_is_ended(self):
@@ -618,7 +618,7 @@ class SleepTests(Cases):
             flow.end(p, run.id, "design", "ok")
             flow.answer(p, run.id, "approve", "approved")
             flow.begin(p, run.id, "build")
-            flow.end(p, run.id, "build", "interrupted")
+            flow.end(p, run.id, "build", "interrupted", ending=SLEPT)
         runlog.finish(run.id, "interrupted")  # as an earlier version ended it
         dropped = process()
         dropped["steps"] = [s for s in dropped["steps"] if s["id"] != "build"]
@@ -646,7 +646,7 @@ class GoneStepTests(Cases):
             flow.begin(p, run.id, "design")
             flow.end(p, run.id, "design", "ok")
             runlog.begin(run.id, "a-step-since-removed")
-            runlog.end(run.id, "interrupted")
+            runlog.end(run.id, "interrupted", ending=SLEPT)
             runlog.finish(run.id, "interrupted")
             runlog.reopen(run.id)
             return p, run

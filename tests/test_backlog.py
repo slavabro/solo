@@ -7,6 +7,7 @@ Run: python3 -m unittest discover -s tests"""
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import datetime as dt
 import io
 import json
@@ -30,7 +31,7 @@ from sfactory.tasks.port import Bucket, Refused, open_tracker  # noqa: E402
 from sfactory.tasks.providers import memory  # noqa: E402
 from sfactory.tasks.store import TaskStore  # noqa: E402
 from test_designcheck import whole  # noqa: E402
-from test_flow import git, make_project  # noqa: E402
+from test_flow import ending_for, git, make_project  # noqa: E402
 
 KNOWN = frozenset({"cos", "product", "design", "engineering", "quality", "release", "upkeep"})  # the org's departments
 
@@ -272,7 +273,7 @@ class Board(unittest.TestCase):
             runlog.begin(r.id, "start")
             b = self.make([task("1", status="approved")], [runlog.get(r.id)])
             self.assertEqual((b.card("1").column, b.counts["approved"]), ("stage:Design", 0))
-            runlog.end(r.id, "failed", cause=runlog.CHANGE)
+            runlog.end(r.id, "failed", cause=runlog.CHANGE, ending=ending_for("failed"))
             runlog.finish(r.id, "failed")
             b = self.make([task("1", status="approved")], [runlog.get(r.id)])
         self.assertEqual((b.card("1").column, b.card("1").stopped.result), ("approved", "failed"))
@@ -325,6 +326,26 @@ class Board(unittest.TestCase):
                 runlog.finish(r.id, result)
                 card = self.make([task("1", status="in_progress")], [runlog.get(r.id)]).card("1")
                 self.assertEqual((card.column, card.stopped and card.stopped.result), ("stage:Build", stopped))
+
+    def test_only_the_newest_ended_engine_run_that_can_go_on_is_resumable(self):
+        def run(result: str | None, executor: str = "engine", started: str = "2026-12-01T00:00:00+00:00"):
+            r = runlog.start("o/r", "/x", "feature-delivery", target="task", subject="1", executor=executor)
+            runlog.begin(r.id, "build")
+            if result:
+                runlog.finish(r.id, result)
+            return dataclasses.replace(runlog.get(r.id), started=started)
+
+        for name, result, executor, want in (("failed on the engine", "failed", "engine", True),
+                                             ("ok", "ok", "engine", False), ("still open", None, "engine", False),
+                                             ("failed in a session", "failed", "session", False)):
+            with self.subTest(name), runs_db():
+                got = self.make([task("1", status="in_progress")], [run(result, executor)]).card("1").runs
+                self.assertEqual([m.resumable for m in got], [want])
+        with runs_db():  # an older failed run under a newer one is superseded: only the newest may resume
+            old = run("failed")
+            new = run("failed", started="2026-12-02T00:00:00+00:00")
+            got = self.make([task("1", status="in_progress")], [old, new]).card("1").runs
+        self.assertEqual([(m.run, m.resumable) for m in got], [(new.id, True), (old.id, False)])
 
     def test_a_failed_run_marks_an_open_task_stopped(self):
         with runs_db():
@@ -661,7 +682,7 @@ class Steps(unittest.TestCase):
         row = runlog.begin(run.id, step)
         runlog.output_begin(run.id, row.seq, step, row.attempt, "")
         runlog.output_end(run.id, row.seq, head=git("rev-parse", "HEAD", cwd=self.repo))
-        runlog.end(run.id, result, cause=cause)
+        runlog.end(run.id, result, cause=cause, ending=ending_for(result, cause))
 
     def test_widened_names_the_rules_files_the_build_added_to_the_approved_scope(self):
         key = self.tracker.create(Draft(title="Cases")).key

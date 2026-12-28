@@ -689,6 +689,20 @@ def waiting(resolve: Callable[[runlog.Run], Any] | None = None,
     checkout is gone, its project won't load) is listed too, as unknown: its `unread` says why, and it offers no answer.
     It is never hidden, and never taken for one that waits (`waiting_runs`). A wait support's case asks the person
     about instead (its `handled`) is left out unless `handled`: it waits, and the person is asked once, by the case."""
+    found = []
+    for run in runlog.open_runs():
+        if (item := _wait_of(run, resolve, extra)) is None:
+            continue
+        if item.get("handled") and not handled:
+            continue
+        found.append(item)
+    return found
+
+
+def _wait_of(run: runlog.Run, resolve: Callable[[runlog.Run], Any] | None = None,
+             extra: Callable[[sdlc.Project, runlog.Run, dict[str, Any]], None] | None = None) -> dict[str, Any] | None:
+    """The decision one run waits for (an item of `waiting`), else None: its open step's kept brief, else the merged
+    flow read (`resolve`, else the run's own checkout); one whose wait can't be read is `_unread`."""
     from . import config, flow
 
     def own(run: runlog.Run) -> Any:
@@ -697,29 +711,30 @@ def waiting(resolve: Callable[[runlog.Run], Any] | None = None,
             raise FileNotFoundError(f"its checkout {root} is removed")
         return flow.at_ref(root, f"origin/{config.load(root).default_branch}")
 
-    found = []
-    for run in runlog.open_runs():
-        open_step = run.open_step
-        if open_step is None:
-            continue
-        saved = load(run.id, open_step.step) if extra is None else None
-        if saved is None:
-            try:
-                opened = (resolve(run) if resolve else None) or own(run)
-                with opened as project:
-                    item = flow.waiting(project, run)
-                    if item is None:
-                        continue
-                    if extra is not None:
-                        extra(project, run, item)
-            except Exception as e:  # noqa: BLE001 — one unreadable run hides no other, and is itself listed as unknown
-                found.append(_unread(run, open_step.step, f"{type(e).__name__}: {e}"[:300]))
-                continue
-            saved = {**item, "answer": answer_command(run, item["step"])}
-        if saved.get("handled") and not handled:
-            continue
-        found.append({**saved, "since": open_step.begun})
-    return found
+    open_step = run.open_step
+    if run.ended or open_step is None:
+        return None
+    saved = load(run.id, open_step.step) if extra is None else None
+    if saved is None:
+        try:
+            opened = (resolve(run) if resolve else None) or own(run)
+            with opened as project:
+                item = flow.waiting(project, run)
+                if item is None:
+                    return None
+                if extra is not None:
+                    extra(project, run, item)
+        except Exception as e:  # noqa: BLE001 — one unreadable run hides no other, and is itself listed as unknown
+            return _unread(run, open_step.step, f"{type(e).__name__}: {e}"[:300])
+        saved = {**item, "answer": answer_command(run, item["step"])}
+    return {**saved, "since": open_step.begun}
+
+
+def waits(run: runlog.Run, resolve: Callable[[runlog.Run], Any] | None = None) -> bool:
+    """Whether `run` waits for a person, as `waiting_runs` says it: the one reader of that fact (runlog.why asks it,
+    so every face tells the same)."""
+    item = _wait_of(run, resolve)
+    return item is not None and not item.get("unread") and not item.get("working")
 
 
 def _unread(run: runlog.Run, step: str, why: str) -> dict[str, Any]:

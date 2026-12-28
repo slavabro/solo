@@ -21,7 +21,7 @@ sys.path.insert(0, str(ROOT / "plugins" / "factory"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from sfactory import config, flow, outputs, runlog, sdlc, sources, templates  # noqa: E402
-from test_flow import git, make_project  # noqa: E402
+from test_flow import git, make_project, told  # noqa: E402
 
 NOTES = """# Release notes for 1.2
 
@@ -319,7 +319,7 @@ class Inputs(unittest.TestCase):
             (Path(began["out"]) / "notes.md").unlink()
             done = flow.execute(p, run.id, "check")
         self.assertFalse(done["ok"])
-        self.assertIn("hasn't kept `notes.md`", done["outputs"]["note"])
+        self.assertIn("hasn't kept `notes.md`", told(run.id, "check"))
 
     def test_sources_say_what_they_give_and_are_made_from_the_repo(self):
         run = runlog.start("shop", str(self.repo), "notes", target="task", subject="7", event="pr.merged", data={"pr": "9"})

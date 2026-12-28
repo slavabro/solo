@@ -52,7 +52,7 @@ class SupportActivities:
             behind.went_on(self.settings, work, me)
             if wrong:  # still recorded: the sweep acts on no case while the settings have a problem
                 activity.logger.warning("support settings have problems: %s", "; ".join(wrong)[:500])
-            got = service.signal_of(support, inp.event, inp.data, inp.id, dt.datetime.fromisoformat(inp.at))
+            got = service.signal_of(support, inp.event, inp.data, inp.id, dt.datetime.fromisoformat(inp.at), root)
             if got is None:
                 return "not a signal here"
             _, what = service.case_log(self.settings).take(inp.project, got, service.now(), catalog.policy(support))

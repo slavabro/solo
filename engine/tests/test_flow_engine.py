@@ -43,7 +43,8 @@ from engine.activities import flows as flow_acts
 from engine.activities import repo as repo_acts
 from engine.cli import COMMANDS, parser, run_line
 from engine.activities import agent as agent_acts
-from engine.factory import agentsession, brief, dispatch, flowstats, install, outputs, runlog, tasks_model, tasks_store
+from engine.factory import (agentsession, brief, dispatch, endingsources, flowstats, install, outputs, runlog, tasks_model,
+                            tasks_store)
 from engine.factory import config as factory_config
 from engine.factory import flow as factory_flow
 from engine.factory import locks as factory_locks
@@ -183,6 +184,13 @@ def make_flow_repo(base: Path) -> Path:
     git("remote", "add", "origin", str(origin), cwd=repo)
     git("push", "-q", "origin", "main", cwd=repo)
     return repo
+
+
+def told(run: runlog.Run, step: str) -> str:
+    """How the step's last attempt ended, or what it kept as its record (a handover's line), as every face reads it:
+    "" for one that ended well with nothing to say."""
+    said = runlog.why(run, next(s.seq for s in reversed(run.steps) if s.step == step), when=str)
+    return said.text() if said is not None else ""
 
 
 class EngineCase(unittest.IsolatedAsyncioTestCase):
@@ -372,8 +380,9 @@ class FlowEngineTest(EngineCase):
             self.assertEqual((ended["state"], ended["summary"].count("cannot be read")), ("failed", 1))
             run = runlog.get(second["run_id"])
             self.assertEqual((run.result, bool(run.ended), run.open_step), ("failed", True, None))  # closed: the Desk does not say Running
-            # no step is to blame: the run keeps why, and goes on from where it was once the engine can
-            self.assertIn("cannot be read", runlog.why(run))
+            # no step is to blame: the run keeps the engine's record (its developer's line is the summary above), and
+            # goes on from where it was once the engine can
+            self.assertIn("The engine stopped the run between steps; no step is at fault.", runlog.why(run, when=str).text())
             said = await ops.resume_run(self.client, self.settings, run.id)
             self.assertEqual(said["after"], "approve")
             done = await self.result(f"flow/local/demo/demo/{run.id}/resume-2")
@@ -388,14 +397,16 @@ class FlowEngineTest(EngineCase):
     async def test_a_run_the_machines_sleep_cut_short_can_be_resumed_and_says_its_step_runs_again(self):
         run = runlog.start("local/demo", str(self.repo), "demo", target="task", subject="T-9", executor="engine")
         runlog.begin(run.id, "build", "")
-        runlog.end(run.id, "interrupted")
+        runlog.end(run.id, "interrupted", ending=endingsources.EngineSource().ending(endingsources.EngineFact(
+            "build", "slept", since="2026-12-01T02:10:00+00:00", until="2026-12-01T07:40:00+00:00")))
         runlog.finish(run.id, "interrupted")
         said = ops.resume_preview(self.settings, run.id)
         self.assertEqual(said["after"], "build")
         self.assertIn("runs again", said["then"])
         broke = runlog.start("local/demo", str(self.repo), "demo", target="task", subject="T-11", executor="engine")
         runlog.begin(broke.id, "build", "")
-        runlog.end(broke.id, "failed", cause=runlog.CHANGE)
+        runlog.end(broke.id, "failed", cause=runlog.CHANGE,
+                   ending=factory_flow.not_ready("build", runlog.CHANGE, "it broke", 20))
         runlog.finish(broke.id, "failed")
         self.assertIn("step `build` runs again", ops.resume_preview(self.settings, broke.id)["then"])
         with mock.patch.object(factory_flow, "plan", return_value=[{"id": "build", "face": "production"}]):
@@ -846,9 +857,6 @@ class FlowEngineTest(EngineCase):
                     links += list(getattr(got, "links", None) or (got.get("links", []) if isinstance(got, dict) else []))
         self.assertIn({"label": "PR", "url": "https://x.example/1"}, links)
 
-    def step_note(self, run: runlog.Run, step: str) -> str:
-        return next(o["note"] for o in runlog.outputs(run.id) if o["step"] == step)
-
     async def test_a_revision_resumes_the_writing_steps_session_by_its_id_and_nothing_between_runs_again(self):
         run = await self.revised("Name the risks in one line")
         plan, review, revise = self.prompts()  # the review did not run again
@@ -859,7 +867,7 @@ class FlowEngineTest(EngineCase):
         self.assertIn("in these words: Name the risks in one line", revise)
         self.assertEqual([(s.step, s.result) for s in run.steps], [
             ("plan", "ok"), ("review", "ok"), ("approve", "revise"), ("revise-plan", "ok"), ("approve", "approved")])
-        self.assertEqual(self.step_note(run, "revise-plan"), "session: resumed the plan step's session")
+        self.assertEqual(told(run, "revise-plan"), "")  # an ok step has no record of how it ended
         # the ID is kept in the state folder only, and goes with the run
         db = Path(os.environ["FACTORY_RUNS_DB"])
         for f in [*db.parent.glob(db.name + "*"), *[f for f in outputs.root().rglob("*") if f.is_file()]]:
@@ -873,7 +881,6 @@ class FlowEngineTest(EngineCase):
         self.assertEqual(self.session(revise)[0], "new")
         self.assertTrue(revise.startswith("/write-plan T-1"))  # the whole prompt: the words and what it left
         self.assertIn("in these words: Shorter", revise)
-        self.assertEqual(self.step_note(run, "revise-plan"), "session: started fresh: no session to resume")
 
     async def test_a_resume_that_fails_having_changed_nothing_runs_once_more_fresh(self):
         run = await self.revised("fail-resume: shorter")
@@ -882,7 +889,6 @@ class FlowEngineTest(EngineCase):
         self.assertEqual(self.session(fresh)[0], "new")
         self.assertEqual(fresh.split(" --model ")[0], resumed.split(" --model ")[0])  # the same prompt, a new session
         self.assertEqual([(s.step, s.result) for s in run.steps if s.step == "revise-plan"], [("revise-plan", "ok")])
-        self.assertEqual(self.step_note(run, "revise-plan"), "session: started fresh: the session could not be resumed")
 
     async def test_a_client_that_cannot_resume_gets_the_whole_prompt_and_the_checks_feedback(self):
         toml = (self.repo / ".factory.toml").read_text()
@@ -1015,8 +1021,6 @@ class StepResultTest(EngineCase):
             self.assertTrue(build.startswith("/build-note"))
             run = runlog.get(run_id)
             self.assertEqual([(s.step, s.result) for s in run.steps], [("ask", "ok"), ("build", "ok")])  # one attempt
-            self.assertIn("asked “Which table is the source?”, answered “The orders table”",
-                          next(o["note"] for o in runlog.outputs(run_id) if o["step"] == "ask"))
             self.assertEqual(ops.inbox(self.settings), [])
 
     async def test_no_result_is_asked_once_more_in_the_same_session_then_fails_with_the_contracts_cause(self):
@@ -1572,7 +1576,7 @@ class OneRunAtATime(EngineCase):
             await ops.resume(self.client, self.settings, "schedule/local/demo/flow-after-0", "on")  # a plain flow waits
             self.assertEqual(self.runs("after"), [])
         failed = runlog.start("local/demo", str(self.repo), "watcher", executor="engine")
-        runlog.finish(failed.id, "failed", says="it broke")
+        runlog.finish(failed.id, "failed", says=factory_flow.not_ready(endingsources.THE_RUN, runlog.CHANGE, "it broke", 20))
         with self.assertRaisesRegex(ops.OpError, "runs one at a time and reads the state afresh: start it again instead"):
             ops.resume_preview(self.settings, failed.id)
 
@@ -1840,7 +1844,7 @@ class Dispatching(EngineCase):
             await ops.run_flow(self.client, self.settings, str(self.repo), "giver")
             self.assertEqual((await self.result("flow/local/demo/giver/one"))["state"], "ok")
             [run] = self.runs("giver")
-            [note] = [o["note"] for o in runlog.outputs(run.id)]
+            note = told(run, "give")
             self.assertIn(f"{first} started in deliver", note)
             self.assertIn("T-99 not started: ", note)
             [delivery] = self.runs("deliver")
@@ -1860,8 +1864,7 @@ class Dispatching(EngineCase):
             await schedule.pause(note="off")
             self.go.touch()
             await self.until(lambda: self.runs("giver")[1].ended, "the giver ends")
-            [note] = [o["note"] for o in runlog.outputs(self.runs("giver")[1].id)]
-            self.assertEqual(note, f"{second} not started: its schedule was paused meanwhile")
+            self.assertIn(f"“{second} not started: its schedule was paused meanwhile”", told(self.runs("giver")[1], "give"))
             deep = runlog.start("local/demo", "", "giver", depth=3)
             self.assertEqual(await self.acts._held_back(ref, deep),
                              "the chain of flows starting each other stopped at depth 3")
@@ -2063,8 +2066,9 @@ class StartsAndWaits(unittest.TestCase):
         (folder / ".git").mkdir(parents=True)
         self.assertEqual(asked(), ("plan", True))  # left by a setup that failed, or stopped half way
         runlog.begin(run.id, "plan")
-        runlog.end(run.id, "failed", cause=runlog.CHANGE)
-        runlog.finish(run.id, "failed", says="it broke")
+        runlog.end(run.id, "failed", cause=runlog.CHANGE,
+                   ending=factory_flow.not_ready("plan", runlog.CHANGE, "it broke", 20))
+        runlog.finish(run.id, "failed")
         runlog.reopen(run.id)
         runlog.begin(run.id, "plan")
         runlog.end(run.id, "ok")
@@ -2131,8 +2135,9 @@ class StartsAndWaits(unittest.TestCase):
             run = factory_starts.begin(project, "demo", "engine", target="task", subject="T-1", root=str(self.repo),
                                        who="cli", workflow="first")
         runlog.begin(run.id, "plan")
-        runlog.end(run.id, "failed", cause=runlog.CHANGE)
-        runlog.finish(run.id, "failed", says="it broke")
+        runlog.end(run.id, "failed", cause=runlog.CHANGE,
+                   ending=factory_flow.not_ready("plan", runlog.CHANGE, "it broke", 20))
+        runlog.finish(run.id, "failed")
         paths = flow_acts.flow_paths(self.settings, self.ref(), run.id)
         kept = Path(paths.worktree) / "work.txt"
         kept.parent.mkdir(parents=True)

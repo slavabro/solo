@@ -127,8 +127,8 @@ class EverySamplePageTest(unittest.TestCase):
     def test_the_failed_run_says_its_state_in_a_word(self):
         page = samples.run()
         self.assertIn("Failed", page)
-        self.assertIn('role="note"', page)  # why it ended, a callout before the steps
-        self.assertIn("Why it ended", page)
+        self.assertIn('role="note"', page)  # why it ended: the one reader's part (ui.detail.ending) in its row
+        self.assertIn("At Build, its check was not met.", page)
 
     def test_a_running_run_is_a_detail_page_with_its_actions_behind_more(self):
         page = samples.run_going()

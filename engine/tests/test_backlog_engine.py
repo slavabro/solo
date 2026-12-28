@@ -833,6 +833,23 @@ class ApprovedOnTheDesk(unittest.TestCase):
                 self.assertIn(word, drawer(key))
         self.assertNotIn(">Approve…<", drawer("2"))
 
+    def test_the_drawer_shows_resume_beside_a_resumable_run_only(self):
+        import dataclasses
+        from engine.desk import backlog_pages as bp
+        v = self.view(("1", "open", "feature"))
+        card = v.board.card("1")
+        for result, resumable, shown in (("failed", True, True), ("ok", False, False), ("failed", False, False)):
+            with self.subTest(result=result, resumable=resumable):
+                mark = factory_board.RunMark(run="feature-1", flow="feature", flow_name="Feature", step="build", stage="",
+                                             waits=False, result=result, started="2026-12-01T09:00:00+00:00",
+                                             ended="2026-12-01T10:00:00+00:00", resumable=resumable)
+                page = bp.drawer_html(v, v.board, dataclasses.replace(card, runs=(mark,)), "o/r", False, "")
+                self.assertEqual(shown, ">Resume…<" in page)
+                if shown:
+                    self.assertIn('action="/confirm"', page)
+                    self.assertIn('name="action" value="flow-resume"', page)
+                    self.assertIn('name="run" value="feature-1"', page)
+
     def test_the_drawer_shows_the_comments_under_the_ask(self):
         from engine.desk import backlog_pages as bp
         task = tasks_model.Task(key="1", title="Task 1", body="Add the cases.", kind="feature", bucket="M1",
