@@ -1,6 +1,6 @@
 # #827: A step that goes on in its own session is told its new attempt's folder
 
-**Design:** drafting
+**Design:** approved
 
 ## Description
 
@@ -168,16 +168,16 @@ Fixtures: `make_project` (`tests/test_flow.py`), the engine test base of `engine
 
 ## Implementation Checklist
 
-1. Add `attempt_lines`, `go_on_after_world` and `go_on_after_sleep` to `plugins/factory/sfactory/flow.py`; make `context` use `attempt_lines`; give `goes_on` the attempt and its lines; remove the two constants.
-2. Add `where` to `StepFact` in `plugins/factory/sfactory/endingsources.py` and name it for `missing_file`.
-3. Change `step.missing_file` in `plugins/factory/sfactory/endings.toml` (names, sentence, sample).
-4. Pass `where` at every `missing_file` call site in `plugins/factory/sfactory/flow.py`.
-5. Call the three functions in `flow_next` in `engine/engine/activities/flows.py`.
-6. Update the constants' uses in `engine/tests/test_flow_engine.py` and `engine/tests/test_scenarios.py`.
-7. Update `tests/test_endings_sources.py` and `tests/fixtures/endings/real_failures.json` for `where`.
-8. Add the unit tests to `tests/test_flow.py`.
-9. Create `engine/tests/test_flow_next_attempt.py`.
-10. Run the tests named in Testing Approach and fix what they report.
+1. [x] Add `attempt_lines`, `go_on_after_world` and `go_on_after_sleep` to `plugins/factory/sfactory/flow.py`; make `context` use `attempt_lines`; give `goes_on` the attempt and its lines; remove the two constants.
+2. [x] Add `where` to `StepFact` in `plugins/factory/sfactory/endingsources.py` and name it for `missing_file`.
+3. [x] Change `step.missing_file` in `plugins/factory/sfactory/endings.toml` (names, sentence, sample).
+4. [x] Pass `where` at every `missing_file` call site in `plugins/factory/sfactory/flow.py`.
+5. [x] Call the three functions in `flow_next` in `engine/engine/activities/flows.py`.
+6. [x] Update the constants' uses in `engine/tests/test_flow_engine.py` and `engine/tests/test_scenarios.py`.
+7. [x] Update `tests/test_endings_sources.py` and `tests/fixtures/endings/real_failures.json` for `where`.
+8. [x] Add the unit tests to `tests/test_flow.py`.
+9. [x] Create `engine/tests/test_flow_next_attempt.py`.
+10. [x] Run the tests named in Testing Approach and fix what they report.
 
 ## Acceptance Criteria
 
@@ -190,3 +190,13 @@ Fixtures: `make_project` (`tests/test_flow.py`), the engine test base of `engine
 
 - [ ] Should a file found in an earlier attempt's folder be adopted by code instead of failing the step? Recommended: no, because the root cause is the missing instruction; adopting would hide a step that wrote to the wrong place.
 - [ ] A fixed snippet "This is a new attempt" is told even when the folder is unchanged in name? Recommended: yes; a go-on prompt always begins a new attempt, so the claim is true by construction.
+
+Built with the approval's five notes; where the build differs from the text above, and why (recommended answer, taken):
+
+- [ ] The owner of "what must be made, and where" is `flow.to_make(run, entry, attempt, names=None)` returning `flow.Made` (name, path, where, in_repo): a file the step saves is looked for in the attempt's folder, one it writes in the repo (`sdlc.made_from_repo`) in the worktree. `attempt_lines` (the prompt) and `flow.not_made` (the missing-file ending) both read it; `check`'s "Save … in …; change nothing else." for a discussed step reads it too, and `check` hands `check_record` the names and the attempt, not the text. Recommended: keep (approval note 1).
+- [ ] No raise for a missing `where`: `where` is an optional name of `step.missing_file` with `says_without` = the old sentence, so a record kept before reads as it did; the three call sites (`_close_outputs`, `check_record`, the gate's unwritten results in `_execute`) pass `to_make`'s items to `not_made`, so no call site supplies a place of its own. `where` holds each file with its place, the files of one place together ("build.md in …/build-3 and docs/a.md in …/worktree"), and the sentence is "{step} did not leave {where}, which it must make." Recommended: keep (approval note 2).
+- [ ] `tests/fixtures/endings/real_failures.json` is left as recorded (Files row 10 not changed): its rows are the real records of 20–27 Dec, which had no `where`; with no raise they now prove an old record still reads its old sentence. The new sentence is held by `tests/test_endings_sources.py`. Recommended: keep.
+- [ ] The filed-tasks line ("This run filed … write this JSON to <the attempt's result file>") is inside `attempt_lines`, not before it: it names the attempt's own result file, and in its place the first prompt stays byte-identical (the design put it before the attempt's lines, which would have moved it). Recommended: keep.
+- [ ] The go-on prompts state the attempt and its folder, not a claim: the said sentence, then "Attempt 3: save any file worth keeping … in …/build-3; …" and the files to make (`flow._continued`), per approval note 5; no "This is a new attempt" line.
+- [ ] Tests outside the Files table changed because they assert the old sentence, now with the place: `tests/test_outputs.py` (attempt folder, and the worktree for a repo file), `tests/test_report_steps.py`, `tests/test_script_outcomes.py` (the gate's result). `engine/tests/test_scenarios.py`'s stand-in agent now keeps what its session began with (skill, task, folder) by session ID, as a real session does: it read the task from the prompt's first line, which in a resumed session is the go-on sentence. `engine/tests/test_flow_engine.py` gained `EngineCase.gone_on`, the go-on text from the run's own project. Recommended: keep.
+- [ ] The in-session runner continues no session into a new attempt (`flow.begin` gives each attempt its whole `context`), so the conformance test's code rule covers every FlowNext that resumes a session, wherever it is built; none outside `flow_next` exists today.

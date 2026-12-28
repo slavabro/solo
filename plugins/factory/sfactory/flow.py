@@ -292,13 +292,6 @@ def _runs_again(entry: dict[str, Any], cls: str) -> bool:
                                    and isinstance(entry.get("on_fail"), dict)) or target not in (None, "end")
 
 
-# What an agent step's own session is told when it goes on after the world failed it (flow_next, `after_world`)
-WORLD_GO_ON = ("Your session was stopped by a failure outside the change (the machine slept, a network, the engine), "
-               "not by your work. Go on with the step from where you stopped.")
-SLEPT_GO_ON = ("Your session was cut off while the machine slept, not by your work. Go on with the step from where you "
-               "stopped.")
-
-
 # ---- the one rule for trying again: once per cause -------------------------------------------------------------------
 
 # What differs between two tries of the same failure and is not the failure: a clock time, a temporary path, a random id
@@ -1138,8 +1131,7 @@ def context(project: sdlc.Project, entry: dict[str, Any], run: runlog.Run, attem
     """What an agent is told besides its skill and task, the same in a session and the engine: its inputs, what the
     person said with an approval, why it runs again and the files that say what it left and what changed since
     (`again=False` leaves these out: a discussion, which nothing has sent back yet), where to keep files, and the ones
-    it must make."""
-    out = outputs.folder(run.id, entry["id"], attempt)
+    it must make (`attempt_lines`)."""
     lines = []
     if task := task_file(run, entry, attempt):
         lines.append(f"The task this run works on: {task} (its fields, its design file, the ask and its comments; "
@@ -1158,21 +1150,84 @@ def context(project: sdlc.Project, entry: dict[str, Any], run: runlog.Run, attem
         lines.append(f"Read also, in {files[0].parent}: previous.md (your last attempt "
                      "and what it left) and changes.md (what changed in the work since, with the command that shows the "
                      "patch); feedback.md holds this paragraph. A file missing there could not be written.")
-    lines.append(f"Save any file worth keeping (for a later step, or for the person who decides) in {out}; repo "
-                 "changes stay in the repo, where the factory commits them after this step: never save a copy of a "
-                 "repo file there, the commit is its record.")
+    lines.extend(attempt_lines(project, entry, run, attempt))
+    return "\n".join(lines)
+
+
+@dataclass(frozen=True)
+class Made:
+    """A file a step must make in an attempt, and the place it is looked for in (`to_make`)."""
+    name: str  # its name among the step's kept files
+    path: str  # as the step makes it: that name, in the attempt's folder, or the repo path it writes
+    where: str  # the attempt's folder, or the worktree for a file it writes in the repo
+    in_repo: bool
+
+
+def to_make(run: runlog.Run, entry: dict[str, Any], attempt: int, names: Sequence[str] | None = None) -> list[Made]:
+    """What a step must make in an attempt, and where: the one owner the prompt (`attempt_lines`) and the ending of a
+    file not made (`not_made`) both read, so the two never disagree. Each of `names` (by default its `makes`; a gate's
+    typed results) is saved in the attempt's folder, but for one it writes in the repo (`sdlc.made_from_repo`), which is
+    looked for in the worktree."""
+    out = str(outputs.folder(run.id, entry["id"], attempt))
+    from_repo = sdlc.made_from_repo(entry.get("makes", []), entry.get("inputs", {}))
+    return [Made(n, from_repo[n], run.root, True) if n in from_repo else Made(n, n, out, False)
+            for n in (entry.get("makes", []) if names is None else names)]
+
+
+def not_made(name: str, lines: int, missing: Sequence[Made]) -> endings.Ending:
+    """The ending of a step that did not make files it must (`to_make`): each told with the place it was looked for in,
+    the files of one place together ("build.md in …/build-3 and docs/a.md in …/worktree")."""
+    places: dict[str, list[str]] = {}
+    for m in missing:
+        places.setdefault(m.where, []).append(m.path)
+    return endingsources.StepSource().ending(endingsources.StepFact(
+        name, "missing_file", runlog.CHANGE, lines, files=", ".join(m.path for m in missing),
+        where=" and ".join(f"{', '.join(paths)} in {where}" for where, paths in places.items())))
+
+
+def attempt_lines(project: sdlc.Project, entry: dict[str, Any], run: runlog.Run, attempt: int) -> list[str]:
+    """What an agent is told that depends on the attempt, told by every prompt that begins a session (`context`) or
+    continues one into a new attempt (`_continued`): where to keep files, the result file a closing link goes in, the
+    files it must make there and the ones it must write in the repo (`to_make`)."""
+    out = outputs.folder(run.id, entry["id"], attempt)
+    lines = [f"Save any file worth keeping (for a later step, or for the person who decides) in {out}; repo "
+             "changes stay in the repo, where the factory commits them after this step: never save a copy of a "
+             "repo file there, the commit is its record."]
     if filed := delivery.filed_tasks(run):
         lines.append("This run filed " + ", ".join(f"task {key} ({url})" for key, url in filed) + ". When your work "
                      "closes one, write this JSON to " + str(outputs.result_path(out)) + ': {"links": [{"label": '
                      '"Closes <key>", "url": "<its url>"}]}, one link per task; its pull request then closes it on '
                      "merge instead of leaving it for later.")
-    from_repo = sdlc.made_from_repo(entry.get("makes", []), entry.get("inputs", {}))
-    if own := [m for m in entry.get("makes", []) if m not in from_repo]:
+    makes = to_make(run, entry, attempt)
+    if own := [m.name for m in makes if not m.in_repo]:
         lines.append("This step must save there: " + ", ".join(own) + ".")
-    if from_repo:
-        lines.append("This step must write in the repo: " + ", ".join(from_repo.values()) + "; the factory keeps "
+    if repo := [m.path for m in makes if m.in_repo]:
+        lines.append("This step must write in the repo: " + ", ".join(repo) + "; the factory keeps "
                      "it as committed after this step.")
-    return "\n".join(lines)
+    return lines
+
+
+def _continued(said: str, project: sdlc.Project, entry: dict[str, Any], run: runlog.Run, attempt: int) -> str:
+    """A prompt that continues a step's own session into a new attempt: what it is told, then the attempt's own lines
+    (`attempt_lines`), the first led by its number ("Attempt 3: save any file … in …/build-3"). The session still holds
+    the earlier attempt's folder from its first prompt; this names the one the factory now reads."""
+    first, *rest = attempt_lines(project, entry, run, attempt)
+    return "\n".join([said, f"Attempt {attempt}: {first[0].lower()}{first[1:]}", *rest])
+
+
+def go_on_after_world(project: sdlc.Project, entry: dict[str, Any], run: runlog.Run, attempt: int) -> str:
+    """What the step's own session is told when the world failed its last try (flow_next, `after_world`): go on, in
+    this attempt's folder."""
+    return _continued("Your session was stopped by a failure outside the change (the machine slept, a network, the "
+                      "engine), not by your work. Go on with the step from where you stopped.", project, entry, run,
+                      attempt)
+
+
+def go_on_after_sleep(project: sdlc.Project, entry: dict[str, Any], run: runlog.Run, attempt: int) -> str:
+    """What the step's own session is told when the machine slept through its last try (flow_next, `after_sleep`): go
+    on, in this attempt's folder."""
+    return _continued("Your session was cut off while the machine slept, not by your work. Go on with the step from "
+                      "where you stopped.", project, entry, run, attempt)
 
 
 def task_file(run: runlog.Run, entry: dict[str, Any], attempt: int) -> Path | None:
@@ -1271,11 +1326,11 @@ def _routed(row: runlog.StepRow, by: dict[str, dict[str, Any]]) -> bool:
     return row.result == "ok" and bool(row.cause) and row.cause in ((by.get(row.step) or {}).get("exits") or {})
 
 
-def goes_on(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any]) -> str:
+def goes_on(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any], attempt: int) -> str:
     """What the step's own session is told when the run comes back to it with nothing sent back: its last attempt
     ended done, a later step routed a word (and a person said yes to what it asked), and no failure, rejection or
-    request for changes came between. The session goes on from where it was, so only what is left is done; ""
-    when the step starts afresh."""
+    request for changes came between. The session goes on from where it was, so only what is left is done, in
+    `attempt`'s folder (`_continued`); "" when the step starts afresh."""
     rows = [r for r in run.steps if r.ended]
     mine = [i for i, r in enumerate(rows) if r.step in _mine(entry)]
     if not mine or rows[mine[-1]].result != "ok":
@@ -1284,7 +1339,7 @@ def goes_on(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any]) -> st
     since = rows[mine[-1] + 1:]
     if any(_sends_back(r, by) for r in since) or not any(_routed(r, by) for r in since):
         return ""
-    return feedback(project, run, entry)
+    return _continued(feedback(project, run, entry), project, entry, run, attempt)
 
 
 def _sends_back(row: runlog.StepRow, by: dict[str, dict[str, Any]]) -> bool:
@@ -1589,8 +1644,7 @@ def _close_outputs(project: sdlc.Project, run: runlog.Run, row: runlog.StepRow, 
         ok = False
         notes.append("did not make " + ", ".join(f"{m} (no {from_repo[m]} in the repo)" if m in from_repo else m
                                                  for m in missing))
-        parts.append(endingsources.StepSource().ending(endingsources.StepFact(
-            name, "missing_file", runlog.CHANGE, lines, files=", ".join(from_repo.get(m, m) for m in missing))))
+        parts.append(not_made(name, lines, to_make(run, entry, row.attempt, missing)))
     parts.append(unsaved)
     how = agentsession.how(run.id, row.step)
     session = ""
@@ -1738,10 +1792,11 @@ def check_record(project: sdlc.Project, run_id: str, step: str, done: dict[str, 
     run = _reload(run_id)
     name, lines = step_name(project, run, step), project.cfg.logs.excerpt_lines
     why = str(done.get("why") or "")
-    # no command failed: a file it must make is missing (`check`'s `missing`, as a step's end says it)
-    return check_ending(name, done.get("hooks") or [], runlog.CHANGE, lines, "cost_cap" if capped else "", why) \
-        or endingsources.StepSource().ending(endingsources.StepFact(name, "missing_file", runlog.CHANGE, lines,
-                                                                    files=", ".join(done.get("missing") or [])))
+    # no command failed: a file it must make is missing (`check`'s `missing`, in the attempt it checked)
+    if failed := check_ending(name, done.get("hooks") or [], runlog.CHANGE, lines, "cost_cap" if capped else "", why):
+        return failed
+    entry = {e["id"]: e for e in plan(project, run.process)}[step]
+    return not_made(name, lines, to_make(run, entry, int(done.get("attempt") or 0), done.get("missing") or []))
 
 
 def not_ready(name: str, cls: str, problem: str, lines: int) -> endings.Ending:
@@ -1942,18 +1997,17 @@ def check(project: sdlc.Project, run_id: str, step: str, attempt: int = 0,
         ok, results = _actions(run, open_step.seq, open_step.attempt, step, "after", entry.get("after", []), given,
                                  lines=project.cfg.logs.excerpt_lines)
         why, said = ("", "") if ok else (_why(results), check_feedback(results))
-        made_where: list[str] = []  # the files it must make and did not, as the repo names them
+        not_there: list[str] = []  # the files it must make and did not (`to_make`'s names)
         if ok and discussed:
-            out = outputs.folder(run.id, step, open_step.attempt)
-            from_repo = sdlc.made_from_repo(entry.get("makes", []), entry.get("inputs", {}))
-            there = {k["name"] for k in outputs.kept(out) if k["bytes"] > 0}
-            there |= {m for m, rel in from_repo.items() if (Path(run.root) / rel).is_file()}
-            if missing := [m for m in entry.get("makes", []) if m not in there]:
-                ok, why = False, "did not make " + ", ".join(missing)
-                made_where = [from_repo.get(m, m) for m in missing]
-                own = [m for m in missing if m not in from_repo]
-                repo = [from_repo[m] for m in missing if m in from_repo]
-                parts = ([f"save {', '.join(own)} in {out}"] if own else []) + \
+            makes = to_make(run, entry, open_step.attempt)
+            kept = {k["name"] for k in outputs.kept(outputs.folder(run.id, step, open_step.attempt)) if k["bytes"] > 0}
+            if missing := [m for m in makes if not ((Path(m.where) / m.path).is_file() if m.in_repo
+                                                     else m.name in kept)]:
+                ok, why = False, "did not make " + ", ".join(m.name for m in missing)
+                not_there = [m.name for m in missing]
+                own = [m for m in missing if not m.in_repo]  # all in the attempt's folder
+                repo = [m.path for m in missing if m.in_repo]
+                parts = ([f"save {', '.join(m.name for m in own)} in {own[0].where}"] if own else []) + \
                     ([f"write {', '.join(repo)} in the repo"] if repo else []) + ["change nothing else."]
                 said = "; ".join(parts)
                 said = said[0].upper() + said[1:]
@@ -1962,7 +2016,7 @@ def check(project: sdlc.Project, run_id: str, step: str, attempt: int = 0,
         if asks:
             agentsession.ask(run.id, step, asks, AGAIN)
         return {"ok": ok, "hooks": results, "why": why, "feedback": said, "asks": asks,
-                **({"missing": made_where} if made_where else {})}
+                **({"missing": not_there, "attempt": open_step.attempt} if not_there else {})}
 
 
 def stuck(run_id: str, step: str, fact: str) -> str:
@@ -2073,9 +2127,8 @@ def _execute(project: sdlc.Project, run_id: str, step: str, act: Act | None,
             if ok and (unwritten := gate.unwritten(project.cfg, got[0] if got else None, names, out)):
                 ok, problem = False, "did not write " + ", ".join(unwritten)  # as a file it `makes` that is missing
                 return _close_script(project, run, row, entry, ok, problem, results, slept,
-                                     failure=endingsources.StepSource().ending(endingsources.StepFact(
-                                         step_name(project, run, step), "missing_file", runlog.CHANGE,
-                                         project.cfg.logs.excerpt_lines, files=", ".join(unwritten))))
+                                     failure=not_made(step_name(project, run, step), project.cfg.logs.excerpt_lines,
+                                                      to_make(run, entry, row.attempt, unwritten)))
     return _close_script(project, run, row, entry, ok, problem, results, slept)
 
 

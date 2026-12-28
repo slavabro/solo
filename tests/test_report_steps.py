@@ -15,7 +15,7 @@ import isolation  # noqa: F401,E402 — the user's state is never touched (tests
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "plugins" / "factory"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from sfactory import config, flow, runlog, sdlc  # noqa: E402
+from sfactory import config, flow, outputs, runlog, sdlc  # noqa: E402
 from shipped import shipped_project  # noqa: E402
 from test_flow import make_project, told  # noqa: E402
 
@@ -141,7 +141,8 @@ class ReportStepRun(unittest.TestCase):
             self.assertTrue(flow.check(p, run.id, "report", attempt=1)["ok"])  # nothing to draw is not the check's to say
             ended = flow.end(p, run.id, "report", "ok", attempt=1, checked=True)
         self.assertFalse(ended["ok"])
-        self.assertIn("did not leave brief.html, which it must make", told(run.id, "report"))
+        self.assertIn(f"did not leave brief.html in {outputs.folder(run.id, 'report', 1)}, which it must make",
+                      told(run.id, "report"))
 
 
 if __name__ == "__main__":
