@@ -14,7 +14,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import uuid
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 from dataclasses import dataclass, field
@@ -22,7 +22,9 @@ from dataclasses import dataclass, field
 from temporalio.client import Client
 from temporalio.service import RPCError, RPCStatusCode
 
-from engine import ops
+from factory_runtime.temporal import TemporalSettings
+
+from engine import attachments, ops
 from engine.activities import flows as flow_acts
 from engine.factory import bindings as factory_bindings
 from engine.factory import delivery as factory_delivery
@@ -35,7 +37,7 @@ from engine.factory import runlog as factory_runlog
 from engine.factory import sdlc as factory_sdlc
 from engine.factory import starts as factory_starts
 from engine.factory import targets as factory_targets
-from engine.models import FlowInput, FlowRef
+from engine.models import FlowInput, FlowRef, Image
 from engine.settings import EngineSettings
 
 Who = ops.Who
@@ -46,7 +48,7 @@ ACTIONS_LOG = "act"
 class Input:
     name: str
     label: str
-    type: str  # text, long, choice
+    type: str  # text, long, choice, flag, images (sdlc.ACTION_INPUT_TYPES)
     required: bool
     help: str
     options: tuple[tuple[str, str], ...] = ()  # (value, label) for a choice
@@ -79,6 +81,10 @@ class Plan:
     running: Any = None  # the open run that keeps it back (runlog.Run): a page links it rather than name its id
     running_name: str = ""  # that run's flow, by its name
     fillable: bool = False  # refused only for an input not yet given: a form still shows the box to give it in
+    # bytes of base64 images its start (`start_input`) may still carry (attachments.room), 0 when its flow reads none.
+    # A lower bound: measured uncompressed, while the server is sent the start compressed (base64 of an image shrinks to
+    # about 3/4), which more than covers what a caller adds (who, extra, the images' summary); `act`'s check is exact
+    image_room: int = 0
 
     @property
     def ok(self) -> bool:
@@ -177,6 +183,22 @@ def plan(settings: EngineSettings, project_id: str, action: str, subject: str = 
         value = found.value if found else (subject if target.filter_names_subjects else "")
         chosen, unbound = (flow, "") if flow else factory_bindings.resolve(bound, action, value, spec)
         process = project.processes.get(chosen)
+        # images: the plan keeps what the record says of them (names, types, sizes), never their bytes, so no face
+        # echoes or stores them; `act` reads the bytes from what it was given. A flow that reads none is not offered them
+        bad_images = ""
+        for i in [i for i in inputs if i.type == attachments.KIND]:
+            why_not = factory_sdlc.images_refusal(project, chosen) if process is not None else ""
+            if why_not:
+                inputs.remove(i)
+            if not (value_in := given.get(i.name, "")):
+                continue
+            if why_not:
+                bad_images, given[i.name] = f"{i.label}: {why_not}", ""
+                continue
+            try:
+                given[i.name] = attachments.summary(attachments.parse(value_in))
+            except ValueError as e:
+                bad_images, given[i.name] = f"{i.label}: {e}", ""
         if not refused and unbound:
             refused = unbound
         elif not refused and process is None:
@@ -186,6 +208,8 @@ def plan(settings: EngineSettings, project_id: str, action: str, subject: str = 
         elif not refused and process is not None and (
                 said := factory_starts.check(project, chosen, "engine", target.key, subject)):
             refused = said  # the executor, the subject, what its blocks need: what the run's own start checks
+        elif not refused and bad_images:
+            refused = bad_images
         unknown = sorted(set(given) - {i.name for i in inputs})
         if not refused and unknown:
             refused = f"{spec['name']} doesn't take {', '.join(unknown)}"
@@ -221,7 +245,7 @@ def plan(settings: EngineSettings, project_id: str, action: str, subject: str = 
             running_name = str(project.processes.get(holder.process, {}).get("name", holder.process))
             refused = f"{running_name} is running on {target.display(subject) or 'the project'}; it finishes first"
         names = {d.id: d.name for d in factory_org.load().departments}  # the confirm page's department, as /flows shows it
-        return Plan(
+        made = Plan(
             project=project_id, action=action, action_name=spec["name"], does=spec["does"], target=target.key,
             target_label=target.label, subject=subject, subject_title=found.title if found else "", flow=chosen,
             flow_name=str((process or {}).get("name", chosen)),
@@ -229,6 +253,26 @@ def plan(settings: EngineSettings, project_id: str, action: str, subject: str = 
             flow_factory=chosen in project.factory_flows, steps=steps, light=light, spends=spends,
             spend_switch=settings.unattended, inputs=tuple(inputs), given=given, refused=refused, production=touching,
             running=running, running_name=running_name, fillable=fillable)
+        return made if process is None else room_of(made, ref, settings.temporal)
+
+
+def start_input(p: Plan, ref: FlowRef, by: Who = "cli", person: bool = True, extra: Mapping[str, str] | None = None,
+                depth: int = 0, images: Sequence[Image] = ()) -> FlowInput:
+    """The flow's start for a checked plan, started `by` whom: the one builder of what `act` sends, and of what the
+    room is measured on (`room_of`, the `/design` sample); it changes nothing. The run's data holds the action, the
+    target, the subject and what it was given (an image's summary, never its bytes, which travel in `images`)."""
+    target = factory_targets.BY_KEY[p.target]
+    data = {**(extra or {}), "action": p.action, "target": target.key, **({target.data: p.subject} if p.subject else {}),
+            **{k: v for k, v in p.given.items() if v}}
+    return FlowInput(ref=ref.model_copy(update={"process": p.flow}), target=target.key, subject=p.subject, who=by,
+                     person=person, trigger="manual", data=data, depth=depth, images=list(images))
+
+
+def room_of(p: Plan, ref: FlowRef, temporal: TemporalSettings) -> Plan:
+    """The plan with the room its start leaves for images (`image_room`), when it takes them; as it was otherwise."""
+    if not any(i.type == attachments.KIND for i in p.inputs):
+        return p
+    return dataclasses.replace(p, image_room=attachments.room(start_input(p, ref), temporal))
 
 
 def _takes(cfg: object, process: dict[str, object], name: str, target: str, subject: str) -> str:
@@ -261,15 +305,15 @@ async def act(client: Client, settings: EngineSettings, project_id: str, action:
     if not checked.ok:
         raise ops.OpError(checked.refused)
     ref = _project(settings, project_id)
-    target = factory_targets.BY_KEY[checked.target]
-    data = {**(extra or {}), "action": action, "target": target.key, **({target.data: subject} if subject else {}),
-            **{k: v for k, v in checked.given.items() if v}}
+    # the bytes, from what it was given, go in the start's input only; the plan, the run's data and the log hold the
+    # summary `plan` put in their place
+    images = next((attachments.parse(raw) for i in checked.inputs
+                   if i.type == attachments.KIND and (raw := (given or {}).get(i.name))), [])
+    start = start_input(checked, ref, who, person, extra, depth, images)
+    if images and await attachments.over(start, settings.temporal) > 0:
+        raise ops.OpError(attachments.too_big(images, checked.image_room))
     try:
-        workflow_id = await flow_acts.start_flow(
-            client, FlowInput(ref=ref.model_copy(update={"process": checked.flow}), target=target.key,
-                              subject=subject, who=who, person=person, trigger="manual", data=data,
-                              depth=depth),
-            key or workflow_key(checked), once=bool(key))
+        workflow_id = await flow_acts.start_flow(client, start, key or workflow_key(checked), once=bool(key))
     except RPCError as e:
         if e.status == RPCStatusCode.ALREADY_EXISTS:
             raise ops.OpError(f"a run of {checked.flow} on {subject} is already starting") from None

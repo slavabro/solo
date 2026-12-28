@@ -397,7 +397,13 @@ says the same role; one that replaces a factory block (`[sdlc] replace`) takes i
   `POST /projects/{project}/act` offer. Each says what it acts on (`on`), its default flow, what it `needs` of its
   port, and the inputs it asks for (`text`, `long`, a `flag` to tick, which the run's data holds as `yes`, or a
   `choice` of `kinds`, `buckets`, `priorities` or `sizes` from the tracker, or of `instances`, the environment's, for
-  an action on an environment). `.factory/actions.toml` binds a flow of the
+  an action on an environment, or `images`: pictures sent with it, at most one such input per action). An `images`
+  input is a JSON list of `{"name", "data"}` (base64; the engine CLI's `--image FILE` and the Desk's "+", drop and
+  paste build it): `plan` checks each by its signature (PNG, JPEG, GIF, WebP) and says the room a start has for them
+  (`image_room`, under Temporal's payload limit); `act` puts the bytes in the start's input and only their names,
+  types and sizes in the run's data, the plan every face shows and the action log (`engine/attachments.py`). The
+  input is offered only when the flow it runs has a step that takes `{"images": true}` and does not run one at a time
+  (`coalesce`); `factory sdlc check` refuses binding such an action to any other flow. `.factory/actions.toml` binds a flow of the
   project's to an action per filter value (`[task.start] feature = "feature-delivery"`; an environment's name; `*`
   for the rest, and the only key for an action on the project): it must take that subject (a manual trigger on the
   target whose filter lets it in). The run's data holds `action`, `target`, the subject and the inputs. `factory sdlc
@@ -513,10 +519,13 @@ An agent or script step's `inputs` names what it is given, `{name: input}` (a na
 | `{"path": "docs/architecture.md"}` | the repo file's path in the run's checkout | it stays inside the repo |
 | `{"data": "report_to", "default": "docs/incidents"}` | the run's data of that name (an action's input, an event's data), else the default | its shape |
 | `{"decision": "approve"}` | the outcome a person gave at that human step (`approved`, `changes`, …), "" when none yet | the step is earlier |
+| `{"images": true}` | a folder in the step's inputs folder holding the images the run was started with (an action's `images` input), empty when none were given | its shape |
 
 A script sees each as `$FACTORY_IN_<NAME>` (a file's absolute path, or the text). An agent gets the same list in
 its prompt, in a session and in the engine alike. Templates and sources go in `<step>-<attempt>.in/`, beside the
-output folder, never in it. An input that can't be made (a kept file missing, `gh` absent) fails the step at its
+output folder, never in it. The images a run was started with are written once, by its start, into the run's own
+folder (`<outputs>/<run>/given/images/`), and copied from there into each step that takes them, so a step run again
+after an answer, a resumed run and a person's discussion find the same ones; they go with the run. An input that can't be made (a kept file missing, `gh` absent) fails the step at its
 start with the reason. A block's `takes` lists inputs every step of it must give. Every agent step of a run on a task
 is also given the source `task` as `task.md` there, written by code when it starts and named first in its prompt: the
 task's fields, its design file (`board.design_file`, the owner `factory task design-path` prints) and the ask with its

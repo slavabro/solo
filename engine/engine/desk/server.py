@@ -82,7 +82,10 @@ KEPT_TYPES = {**dict.fromkeys(keptpage.PAGES, "text/html; charset=utf-8"), **kep
 COOKIE_MAX_AGE = 400 * 24 * 3600
 MARKER = "X-Factory-Desk"
 HEADERS = {
-    "Content-Security-Policy": "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+    # img-src: an image a person adds to a form shows as a thumbnail from the file itself (a blob: URL, ui/form.py
+    # images_field), before anything is sent
+    "Content-Security-Policy": ("default-src 'self'; img-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; "
+                                "form-action 'self'"),
     "X-Content-Type-Options": "nosniff",
     # same-origin, not no-referrer: under no-referrer a browser sends `Origin: null` even on a same-origin form POST
     # (Fetch, "serialize a request origin"), and the Origin check would refuse every change. same-origin still sends
@@ -769,6 +772,8 @@ class Desk:
             return Response(200, assets.SCRIPT, "text/javascript; charset=utf-8")
         if path == "/desk.css":
             return Response(200, assets.STYLE, "text/css; charset=utf-8")
+        if path == assets.SAMPLE_PICTURE_PATH:
+            return Response(200, assets.SAMPLE_PICTURE, "image/svg+xml")
         if path == "/design":
             return Response(200, pages.design_page(settings, args))
         if path == "/":

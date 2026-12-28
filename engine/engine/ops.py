@@ -1868,6 +1868,7 @@ _WORDS: dict[str, Callable[[Any, dict[str, str]], str]] = factory_closed.coverin
     "template": lambda item, names: f"template {item['template']}",
     "source": lambda item, names: f"source {item['source']}",
     "path": lambda item, names: f"repo file {item['path']}",
+    "images": lambda item, names: "the images the person added when starting it",
 })
 
 

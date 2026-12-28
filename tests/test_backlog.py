@@ -991,6 +991,25 @@ class Steps(unittest.TestCase):
         self.assertEqual(refused(jira + '[tracker.map]\napproved = "status:Ready"\n'), "")
         self.assertEqual(refused('[tracker]\nkind = "github"\nrepo = "o/r"\n'), "")
 
+    def test_the_cli_sends_each_image_file_with_a_task_from_your_words_as_its_path(self):
+        from sfactory.tasks import cli as tasks_cli
+        cfg = config.load(self.repo)
+        shots = [str(self.base / "a.png"), str(self.base / "b.jpg")]
+        with mock.patch.object(tasks_cli, "_engine", return_value=0) as engine:
+            self.assertEqual(tasks_cli.main(["new", "--ask", "like this", "--image", shots[0], "--image", shots[1]],
+                                            cfg), 0)
+        argv = engine.call_args.args[0]
+        self.assertEqual(argv[:1], ["act"])
+        self.assertIn("task.capture", argv)
+        self.assertEqual([argv[i + 1] for i, w in enumerate(argv) if w == "--image"], shots)  # paths, never bytes
+        self.assertIn("ask=like this", argv)
+        self.assertEqual([w for w in argv if w.startswith("images=")], [])
+        with mock.patch.object(tasks_cli, "_engine", return_value=0) as engine, \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(tasks_cli.main(["new", "--title", "T", "--image", shots[0]], cfg), 2)
+        engine.assert_not_called()
+        self.assertIn("--image goes with --ask", err.getvalue())
+
     def test_the_cli_shows_the_board_a_task_and_checks_the_settings(self):
         from sfactory.tasks import cli as tasks_cli
         run = runlog.start(self.project, str(self.repo), "task-apply")

@@ -218,6 +218,31 @@ class DiscussTest(DiscussCase):
             self.assertTrue(self.waits(run_id))
 
 
+class DiscussFindsTheRunsImages(DiscussCase):
+    """#754: a person's own session of a revise step that takes the images finds them in its inputs folder, from the
+    run's own folder, as the engine's step would."""
+
+    async def test_a_discussed_revision_has_the_images_the_run_was_started_with(self):
+        import base64
+        from engine.activities import flows as flow_acts
+        from engine.models import FlowInput, FlowRef, Image
+        from tests.test_flow_engine import PICTURES, SHOT
+        self.commit({".factory/processes/pictures.json": json.dumps(PICTURES)})
+        async with self.worker:
+            await self.current()
+            inp = FlowInput(ref=FlowRef(repo=str(self.repo), project_id="local/demo", process="pictures"),
+                            target="project", trigger="manual", person=True,
+                            images=[Image(name="shot.png", type="image/png", data=base64.b64encode(SHOT).decode())])
+            first = await self.result(await flow_acts.start_flow(self.client, inp, "pictures-discussed"))
+            self.assertEqual(first["state"], "waiting", first)
+            run_id = first["run_id"]
+            await discuss.discuss(self.client, self.settings, run_id)
+        self.assertEqual(len(self.person_calls()), 1)
+        folder = factory_flow.inputs_folder(run_id, "revise-draft", 1) / "images"
+        self.assertEqual([(f.name, f.read_bytes()) for f in folder.iterdir()], [("shot.png", SHOT)])
+        self.assertIn(str(folder), self.person_calls()[0])  # the session is told where they are
+
+
 class DiscussRefusedOrCutShort(DiscussCase):
     """T11b: refused, or cut short."""
 

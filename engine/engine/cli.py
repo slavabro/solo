@@ -16,7 +16,7 @@ from temporalio.client import Client
 
 from factory_runtime import fanout
 from factory_runtime.temporal import get_client
-from engine import actions, api, discuss, ops, registry, settings as settings_mod, tokens
+from engine import actions, api, attachments, discuss, ops, registry, settings as settings_mod, tokens
 from engine.desk import server as desk
 from engine.factory import flow as factory_flow, hostos as install_hostos, install, runlog, status, targets, ui_fmt
 from engine.readings import Readings
@@ -382,13 +382,22 @@ def _subject_options(p: argparse.ArgumentParser) -> None:
             p.add_argument(f"--{t.data}", default="", help=f"on {t.label}: {t.names}")
 
 
+def _images_words(summary: str) -> str:
+    """The images a plan was given, as it says them (its `given` holds their summary, never the bytes): each name and
+    size."""
+    return ", ".join(f"{i['name']} ({ui_fmt.size(i['size'])})" for i in json.loads(summary))
+
+
 def plan_lines(p: actions.Plan) -> list[str]:
     """An action's preview, in words: what it acts on, the flow it runs and its steps, or why it can't."""
     on = f"{p.target} {p.subject} {p.subject_title}".rstrip() if p.subject else p.project
     who = f"{p.flow_name}" + (" (the factory's default)" if p.flow_factory else "") + (
         f", {p.flow_department}" if p.flow_department else "")
     lines = [f"{p.action_name} on {on}: runs {who}", "  steps: " + " → ".join(p.steps)]
-    lines += [f"  {k}: {v}" for k, v in p.given.items() if v]
+    pictures = {i.name for i in p.inputs if i.type == attachments.KIND}
+    lines += [f"  {k}: {_images_words(v) if k in pictures else v}" for k, v in p.given.items() if v]
+    if pictures:
+        lines.append(f"  images: up to about {attachments.room_words(p.image_room)} in all, with the words")
     lines.append("  " + ("starts at once (no step needs the code)" if p.light else "in a fresh worktree")
                  + (", runs agents" if p.spends else ", spends nothing"))
     if p.held_for_spend:
@@ -419,6 +428,15 @@ async def cmd_task(client: Client, settings: EngineSettings, a: argparse.Namespa
             {targets.BY_KEY[target].data: subject} if subject else {})
         fields |= {f"in.{k}": v for k, v in _pairs(a.input).items()}
         entry = api.ACTIONS["act"]
+        if a.image:  # the files read here, in the engine, into the action's one `images` input (no bytes in argv)
+            takes = await asyncio.to_thread(api.perform, entry, ctx, fields, True)
+            name = next((i.name for i in takes.inputs if i.type == attachments.KIND), "")
+            if not name:
+                raise api.Refused(f"{takes.action_name} ({takes.flow_name}) takes no images")
+            try:
+                fields[f"in.{name}"] = attachments.from_files(a.image)
+            except ValueError as e:
+                raise api.Refused(str(e)) from None
         if (a.command == "task" and a.task_action == "plan") or a.preview:
             p = await asyncio.to_thread(api.perform, entry, ctx, fields, True)
             print(json.dumps(api.encode(p)) if a.json else "\n".join(plan_lines(p)))
@@ -601,6 +619,8 @@ def parser() -> argparse.ArgumentParser:
             _subject_options(t)
         t.add_argument("--flow", default="", help="run this flow instead of the one bound to the action")
         t.add_argument("--input", action="append", default=[], metavar="NAME=VALUE")
+        t.add_argument("--image", action="append", default=[], metavar="FILE",
+                       help="an image file sent with the action (repeat for more), for an action that takes images")
         t.add_argument("--preview", action="store_true", help=argparse.SUPPRESS if task_only else None)
         t.add_argument("--json", action="store_true")
     sy = ts.add_parser("sync", help="the project's feed reads its tracker now")

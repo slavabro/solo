@@ -195,7 +195,7 @@ class Inputs(unittest.TestCase):
 
     SAMPLES = {"text": "plain", "from": {"from": "write", "file": "notes.md"}, "template": {"template": "release-notes"},
                "source": {"source": "task"}, "path": {"path": "CHANGELOG.md"}, "data": {"data": "tag", "default": "x"},
-               "decision": {"decision": "gate"}}
+               "decision": {"decision": "gate"}, "images": {"images": True}}
 
     def test_every_input_form_is_handled_by_every_layer_that_reads_one(self):
         """The tables are held to `INPUT_FORMS` on import (`closed.covering`); here one of every form goes through
@@ -215,6 +215,63 @@ class Inputs(unittest.TestCase):
         self.assertEqual(flow.context(project, entry, run, 1).count("\n- "), len(self.SAMPLES))
         values, problem = flow.prepare_inputs(project, run, entry, 1)
         self.assertEqual(set(values), set(self.SAMPLES))
+
+    def test_the_images_a_run_was_started_with_are_copied_into_each_step_that_takes_them(self):
+        """`{"images": true}`: the run's own `given/images/` folder (written by the engine's start), copied into the
+        step's inputs folder when it starts; an empty folder when the run was given none, and its context says so."""
+        project = sdlc.load(config.load(self.repo))
+        entry = {"id": "write", "inputs": {"shots": {"images": True}}}
+        bare = runlog.start("shop", str(self.repo), "notes")
+        values, problem = flow.prepare_inputs(project, bare, entry, 1)
+        self.assertEqual(problem, "")
+        self.assertEqual(Path(values["shots"]), flow.inputs_folder(bare.id, "write", 1) / "images")
+        self.assertEqual(list(Path(values["shots"]).iterdir()), [])  # there, and empty
+        self.assertIn("an empty folder when none were given", flow.context(project, entry, bare, 1))
+        self.assertFalse(outputs.given(bare.id).exists())
+        runlog.finish(bare.id, "ok")
+        run = runlog.start("shop", str(self.repo), "notes")
+        kept = outputs.given_images(run.id)
+        kept.mkdir(parents=True)
+        shots = {"shot.png": b"\x89PNG\r\n\x1a\none", "shot-2.png": b"\x89PNG\r\n\x1a\ntwo"}
+        for name, raw in shots.items():
+            (kept / name).write_bytes(raw)
+        for attempt in (1, 2):  # the step run again finds the same ones
+            values, problem = flow.prepare_inputs(project, run, entry, attempt)
+            self.assertEqual(problem, "")
+            got = Path(values["shots"])
+            self.assertEqual({f.name: f.read_bytes() for f in got.iterdir()}, shots)
+        self.assertEqual({f.name for f in kept.iterdir()}, set(shots))  # copied, not moved
+
+    def test_the_images_input_and_an_actions_images_input_are_checked(self):
+        self.assertEqual(sdlc.input_shape_problems({"shots": {"images": True}}), [])
+        for bad in ({"images": False}, {"images": "yes"}, {"images": True, "default": "x"}):
+            self.assertTrue(sdlc.input_shape_problems({"shots": bad}), bad)
+        action = {"name": "New", "does": "drafts it", "on": "project", "flow": "task-intake",
+                  "inputs": [{"name": "ask", "label": "Ask", "type": "long"},
+                             {"name": "shots", "label": "Shots", "type": "images"}]}
+        self.assertEqual(sdlc.action_problems(action), [])
+        twice = {**action, "inputs": [*action["inputs"], {"name": "more", "label": "More", "type": "images"}]}
+        self.assertTrue(any("at most one input of type `images`" in p for p in sdlc.action_problems(twice)))
+
+    def test_an_action_that_takes_images_runs_only_flows_that_read_them_and_never_one_at_a_time(self):
+        """`factory sdlc check`: an action with an `images` input bound (by the project, its catalog default or its
+        department's table) to a flow with no step that reads them, or to one that runs one at a time, is refused, by
+        the rule the faces offer the input by (`sdlc.images_refusal`)."""
+        reads = {"name": "Reads", "runs_in": ["engine"], "triggers": [{"manual": True}],
+                 "steps": [{"id": "look", "block": "factory:approve", "inputs": {"shots": {"images": True}}}]}
+        (self.repo / ".factory/processes/reads.json").write_text(json.dumps(reads))
+        (self.repo / ".factory/processes/reads-one.json").write_text(json.dumps({**reads, "coalesce": True}))
+        cfg = config.load(self.repo)
+        project = sdlc.load(cfg)
+        self.assertEqual(sdlc.images_binding_problems(cfg, project), [])  # task.capture runs task-intake, which reads them
+        self.assertEqual(sdlc.images_refusal(project, "reads"), "")
+        for flow_id, why in (("notes", "flow `notes` has no step that reads images"),
+                             ("reads-one", "flow `reads-one` runs one at a time (coalesce)")):
+            (self.repo / ".factory/actions.toml").write_text(f'[task.capture]\n"*" = "{flow_id}"\n')
+            cfg = config.load(self.repo)
+            [said] = sdlc.images_binding_problems(cfg, sdlc.load(cfg))
+            self.assertIn(f'[actions."task.capture"] takes images, but {why}', said)
+            self.assertIn(said, sdlc.check(cfg).errors)
 
     def test_an_agent_step_on_a_task_is_handed_the_task_and_its_design_file_by_code(self):
         """Engineering rules §7: where the task's ask and its design live is code's to find, once, for every agent step

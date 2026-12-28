@@ -76,6 +76,13 @@ def schedule_of(schedule_id: str) -> tuple[str, str, int] | None:
         else None
 
 
+class Image(BaseModel):
+    """One image an action's `images` input carried (engine/attachments.py)."""
+    name: str
+    type: str  # image/png, image/jpeg, image/gif, image/webp: what `attachments.kind_of` found
+    data: str  # base64
+
+
 class FlowInput(BaseModel):
     ref: FlowRef
     run_id: str = ""  # "" starts a new run; set when an answer continues one
@@ -92,6 +99,7 @@ class FlowInput(BaseModel):
     answer_step: str = ""  # with trigger "answer": the human step answered, and how
     answer: str = ""
     answer_note: str = ""  # what the person said with it, for the step that runs again
+    images: list[Image] = Field(default_factory=list)  # what an action's `images` input carried; `flow_start` keeps them
 
 
 class FlowStart(BaseModel):

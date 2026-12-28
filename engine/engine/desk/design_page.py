@@ -7,8 +7,10 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
-from engine import ops
-from engine.desk import figures, inbox_pages, pages
+from engine import actions, attachments, ops
+from engine.models import FlowRef
+from engine.settings import EngineSettings
+from engine.desk import assets, figures, inbox_pages, pages
 from engine.factory import endingsources, flowgraph, flowstats, goals, ui, ui_detail as detail, ui_fmt, ui_form as form, ui_frame, ui_list as listview
 
 PLAN: list[dict[str, Any]] = [
@@ -116,8 +118,8 @@ def body(args: Mapping[str, str]) -> str:
     return str(ui.lede(f"{ui.mark('failed', '1 sample run failed')} and 1 waits for you.") + listed + ui.section("Pills", f"<p>{states}</p>{counts}")
             + ui.section("Buttons", controls) + ui.section("A detail page", detail)
             + ui.section("A long cell", long_cell())
-            + ui.card("The part you act from", "<p>One box on a page.</p>") + kept() + forms() + details() + timing() + answering()
-            + factory_endings())
+            + ui.card("The part you act from", "<p>One box on a page.</p>") + kept() + forms() + images() + details()
+            + timing() + answering() + factory_endings())
 
 
 def factory_endings() -> str:
@@ -309,6 +311,36 @@ def forms() -> str:
                             + form.danger_zone('<button type="button" class="danger">✕ Remove the step</button>')))
 
 
+# Two images a person added: a screenshot's long name (cut to its room, whole on hover) and a short one.
+ADDED = (("Screenshot 2026-12-27 at 09.14.52 – the checkout total after a refund.png", assets.SAMPLE_PICTURE_PATH),
+         ("basket.png", assets.SAMPLE_PICTURE_PATH))
+SAMPLE_REF = FlowRef(repo="", project_id="acme/shop", process="")
+# a sample's action with an images input: `acme/shop`'s task.capture, as `actions.plan` shows it before anything runs
+CAPTURE = actions.Plan(
+    project="acme/shop", action="task.capture", action_name="Draft a task", does="draft a task from your words",
+    target="project", target_label="the project", subject="", subject_title="", flow="task-intake",
+    flow_name="Draft the task", flow_department="", flow_factory=True, steps=("Draft the task",), light=False,
+    spends=True, spend_switch=True, inputs=(
+        actions.Input("words", "In your own words", "long", True, "What you want, as you would say it."),
+        actions.Input("images", "Images", "images", False,
+                      "screenshots or pictures the drafting agent reads with your words; they are not added to the task "
+                      "itself")))
+# the room its start leaves for images (base64 bytes), worked out as `actions.plan` does: `actions.room_of`
+ROOM = actions.room_of(CAPTURE, SAMPLE_REF, EngineSettings().temporal).image_room
+
+
+def images() -> str:
+    """An `images` input (ui/form.py images_field): empty, with two images added, and while a file is dragged over it;
+    drawn on the server from the part's own markup (`ImagesState`), as the script draws them in the browser."""
+    def part(shown: form.ImagesState) -> str:
+        return str(form.form_grid([form.images_field(
+            "in.images", "Images (optional)", "screenshots or pictures the drafting agent reads with your words", ROOM,
+            sorted(attachments.SIGNATURES), attachments.words(ROOM), shown)]))
+    return str(ui.section("Images added to a form", part(form.ImagesState()))
+               + ui.section("Two images added", part(form.ImagesState(added=ADDED)))
+               + ui.section("A file dragged over it", part(form.ImagesState(dropping=True))))
+
+
 def details() -> str:
     """What a detail page shows beside facts and tables (sfactory/ui/detail.py)."""
     bars = [detail.Bar("lint", 0.0, 0.0, 0.15, "1 min"), detail.Bar("unit tests", 0.0, 0.2, 0.7, "5 min", "2 min"),
@@ -328,3 +360,4 @@ def details() -> str:
 
 
 PARTS["answering"] = answering
+PARTS["images"] = images

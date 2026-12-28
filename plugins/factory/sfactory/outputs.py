@@ -51,6 +51,17 @@ def folder(run_id: str, step: str, attempt: int) -> Path:
     return root() / run_id / f"{step}-{attempt}"
 
 
+def given(run_id: str) -> Path:
+    """What the run was started with, kept with it (the `images` of its start): no step's folder, which is `<step>-<n>`."""
+    return root() / run_id / "given"
+
+
+def given_images(run_id: str) -> Path:
+    """The images the run was started with: written by the engine (attachments.keep), copied into each step that reads
+    them (flow._copy_images). The one owner of the folder's name."""
+    return given(run_id) / "images"
+
+
 def result_path(out: Path) -> Path:
     return out.parent / f"{out.name}.{RESULT_NAME}"
 

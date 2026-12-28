@@ -57,7 +57,7 @@ from temporalio.common import WorkflowIDConflictPolicy, WorkflowIDReusePolicy
 from temporalio.exceptions import ApplicationError, WorkflowAlreadyStartedError
 from temporalio.service import RPCError, RPCStatusCode
 
-from engine import attributes, behind, discuss, factory
+from engine import attachments, attributes, behind, discuss, factory
 from engine import prlisten, process, sleeps
 from factory_runtime.temporal import liveness
 from engine.activities.repo import gone_on
@@ -293,6 +293,9 @@ class FlowActivities:
                         execution=activity.info().workflow_run_id)
                 except (runlog.Busy, factory_starts.StartRefused) as e:
                     return FlowStart(ok=False, reason=str(e))
+            # the start's images into the run's own folder, once (a retry finds the same run and writes the same files);
+            # an OSError here fails the start like any other error of this activity
+            attachments.keep(run.id, inp.images)
             paths = flow_paths(self.settings, ref, run.id)  # the worktree is named after the run
             Path(paths.log).parent.mkdir(parents=True, exist_ok=True)
             Path(paths.worktree).mkdir(parents=True, exist_ok=True)  # where steps before the checkout run
