@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factor
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from sfactory import config, flow, outputs, runlog, sdlc  # noqa: E402
-from test_flow import git, make_project  # noqa: E402
+from test_flow import git, make_project, told  # noqa: E402
 
 PROCESS = {
     "name": "Notes", "description": "Write, then publish.", "runs_in": ["session"], "triggers": [{"manual": True}],
@@ -116,7 +116,7 @@ class StepsLeave(unittest.TestCase):
 
     @contextlib.contextmanager
     def merged(self):
-        with flow.at_ref(self.repo, "origin/main") as project:
+        with flow.at_ref(self.repo, config.Revision("origin/main", "")) as project:
             yield project
 
     def test_each_step_leaves_one_commit_its_files_by_kind_and_kept_files(self):
@@ -197,7 +197,7 @@ class StepsLeave(unittest.TestCase):
             flow.begin(p, run.id, "write")
             ended = flow.end(p, run.id, "write", "ok")
         self.assertFalse(ended["ok"])
-        self.assertIn("did not make notes.md", ended["outputs"]["note"])
+        self.assertIn("did not leave notes.md, which it must make", told(run.id, "write"))
         self.assertEqual(runlog.get(run.id).steps[0].result, "failed")
 
     def test_a_step_that_makes_its_file_empty_has_not_made_it(self):
@@ -207,7 +207,7 @@ class StepsLeave(unittest.TestCase):
             (Path(began["out"]) / "notes.md").write_text("")
             ended = flow.end(p, run.id, "write", "ok")
         self.assertFalse(ended["ok"])
-        self.assertIn("did not make notes.md", ended["outputs"]["note"])
+        self.assertIn("did not leave notes.md, which it must make", told(run.id, "write"))
 
     def test_a_step_that_changes_nothing_leaves_no_commit_and_makes_is_validated(self):
         run = runlog.start("shop", str(self.repo), "notes")
@@ -234,6 +234,98 @@ class StepsLeave(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn("kept in", done.stdout)
         self.assertIn("notes.md", done.stdout)
+
+
+class ACommitHoldsHowEverTheStepStaged(unittest.TestCase):
+    """`outputs.commit` takes a step's work whatever the agent staged itself: a deletion by `git rm` (gone from index
+    and tree, which `git add` refuses as a pathspec), a rename by `git mv`, a file staged and then edited, a file staged
+    and then deleted from the tree; in an ordinary close and in a merge `catch_up` left open (task 821)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name).resolve()
+        self.repo = make_project(self.base)
+        for name in ("keep.txt", "gone.txt", "old.txt"):
+            (self.repo / name).write_text(f"{name}\n")
+        git("add", "-A", cwd=self.repo)
+        git("commit", "-qm", "files", cwd=self.repo)
+
+    def held(self, commit: str, against: str = "") -> set[tuple[str, str]]:
+        shown = (git("diff", "--name-status", "--no-renames", against, commit, cwd=self.repo) if against
+                 else git("show", "--name-status", "--no-renames", "--format=", commit, cwd=self.repo))
+        return {tuple(line.split("\t")) for line in shown.splitlines() if line}
+
+    def assertClean(self):
+        self.assertEqual(git("status", "--porcelain", "--untracked-files=all", cwd=self.repo), "")
+
+    def test_a_deletion_staged_by_git_rm_is_committed_with_the_rest(self):
+        git("rm", "-q", "gone.txt", cwd=self.repo)
+        (self.repo / "keep.txt").write_text("edited\n")
+        (self.repo / "added.txt").write_text("new\n")
+        commit = outputs.commit(self.repo, ["gone.txt", "keep.txt", "added.txt"], "step")
+        self.assertEqual(self.held(commit), {("D", "gone.txt"), ("M", "keep.txt"), ("A", "added.txt")})
+        self.assertClean()
+
+    def test_a_rename_staged_by_git_mv_commits_both_paths(self):
+        git("mv", "old.txt", "new.txt", cwd=self.repo)
+        commit = outputs.commit(self.repo, ["new.txt", "old.txt"], "step")
+        self.assertEqual(self.held(commit), {("D", "old.txt"), ("A", "new.txt")})
+        self.assertClean()
+
+    def test_a_file_staged_then_edited_is_committed_as_it_ends(self):
+        (self.repo / "added.txt").write_text("first\n")
+        (self.repo / "keep.txt").write_text("first\n")
+        git("add", "added.txt", "keep.txt", cwd=self.repo)
+        (self.repo / "added.txt").write_text("last\n")
+        (self.repo / "keep.txt").write_text("last\n")
+        commit = outputs.commit(self.repo, ["added.txt", "keep.txt"], "step")
+        self.assertEqual(self.held(commit), {("A", "added.txt"), ("M", "keep.txt")})
+        self.assertEqual([git("show", f"{commit}:{p}", cwd=self.repo) for p in ("added.txt", "keep.txt")],
+                         ["last", "last"])
+        self.assertClean()
+
+    def test_a_file_staged_then_deleted_from_the_tree(self):
+        (self.repo / "fresh.txt").write_text("brief\n")
+        git("add", "fresh.txt", cwd=self.repo)
+        (self.repo / "fresh.txt").unlink()  # new, staged, gone: in no commit, and out of the index
+        self.assertEqual(outputs.commit(self.repo, ["fresh.txt"], "step"), "")
+        self.assertClean()
+        (self.repo / "keep.txt").write_text("edited\n")
+        git("add", "keep.txt", cwd=self.repo)
+        (self.repo / "keep.txt").unlink()  # tracked, staged, gone: its deletion is the commit
+        commit = outputs.commit(self.repo, ["keep.txt"], "step")
+        self.assertEqual(self.held(commit), {("D", "keep.txt")})
+        self.assertClean()
+
+    def test_a_merge_left_open_commits_every_staging_state_with_it(self):
+        seed = self.base / "seed"
+        (seed / "theirs.txt").write_text("from main\n")
+        git("add", "-A", cwd=seed)
+        git("commit", "-qm", "theirs", cwd=seed)
+        git("push", "-q", "origin", "main", cwd=seed)
+        git("fetch", "-q", "origin", cwd=self.repo)
+        git("merge", "-q", "--no-commit", "--no-ff", "origin/main", cwd=self.repo)
+        self.assertTrue(outputs.merging(self.repo))
+        git("rm", "-q", "gone.txt", cwd=self.repo)  # "D "
+        git("mv", "old.txt", "new.txt", cwd=self.repo)  # "D " and "A "
+        (self.repo / "added.txt").write_text("first\n")
+        (self.repo / "fresh.txt").write_text("brief\n")
+        (self.repo / "keep.txt").write_text("staged\n")
+        git("add", "added.txt", "fresh.txt", "keep.txt", cwd=self.repo)
+        (self.repo / "added.txt").write_text("last\n")  # "AM"
+        (self.repo / "fresh.txt").unlink()  # "AD": in no commit
+        (self.repo / "keep.txt").unlink()  # "MD": its deletion is committed
+        paths = ["gone.txt", "old.txt", "new.txt", "added.txt", "fresh.txt", "keep.txt"]
+        self.assertEqual({xy for xy, _ in outputs.statuses(self.repo, paths)}, {"D ", "A ", "AM", "AD", "MD"})
+        commit = outputs.commit(self.repo, paths, "merge")
+        self.assertEqual(len(git("log", "-1", "--format=%P", commit, cwd=self.repo).split()), 2)
+        self.assertEqual(self.held(commit, f"{commit}^1"),
+                         {("D", "gone.txt"), ("D", "old.txt"), ("A", "new.txt"), ("A", "added.txt"),
+                          ("D", "keep.txt"), ("A", "theirs.txt")})
+        self.assertEqual(git("show", f"{commit}:added.txt", cwd=self.repo), "last")
+        self.assertFalse(outputs.merging(self.repo))
+        self.assertClean()
 
 
 class KeptFromTheRepo(unittest.TestCase):
@@ -277,8 +369,8 @@ class KeptFromTheRepo(unittest.TestCase):
             flow.begin(p, run.id, "write")
             ended = flow.end(p, run.id, "write", "ok")
         self.assertFalse(ended["ok"])
-        self.assertIn("did not make architecture.md", ended["outputs"]["note"])
-        self.assertIn("docs/architecture.md", ended["outputs"]["note"])
+        self.assertIn("did not leave docs/architecture.md, which it must make", told(run.id, "write"))
+        self.assertIn("docs/architecture.md", told(run.id, "write"))
 
 
 if __name__ == "__main__":

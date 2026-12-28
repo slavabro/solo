@@ -39,7 +39,8 @@ const inside = (el, test) => { for (let p = el.parentElement; p; p = p.parentEle
 const MATCH = {
   "[data-row]": has("data-row"), "[data-why]": has("data-why"), "[data-list]": has("data-list"),
   "[data-group]": has("data-group"), "[data-nomatch]": has("data-nomatch"), "[data-found]": has("data-found"),
-  "[data-live]": has("data-live"), "[data-close]": has("data-close"), "summary": (el) => el.tag === "summary",
+  "[data-live]": has("data-live"), "[data-close]": has("data-close"), "[data-images]": has("data-images"),
+  "summary": (el) => el.tag === "summary",
   "[data-scroll]": has("data-scroll"), "[data-updated]": has("data-updated"), "[data-reload]": has("data-reload"),
   "time[data-clock]": (el) => el.tag === "time" && "data-clock" in el.attrs,
   "time[data-live-at]": (el) => el.tag === "time" && "data-live-at" in el.attrs,

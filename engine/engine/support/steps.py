@@ -164,7 +164,7 @@ def answer(job: Job) -> Said:
     row = next((r for r in reversed(job.run.steps) if r.ended and r.result == outcome), None)
     if row is None:
         raise StepError("no decision was given in this run")
-    note = next((str(o["note"]) for o in runlog.outputs(job.run.id) if o["seq"] == row.seq and o["note"]), "")
+    note = runlog.words_of(job.run).get(row.seq, "")  # the person's own words with the answer (the one reader)
     after = job.support.answer(case.id, job.run.id, outcome, note, job.now)
     if after is None:
         return f"Case {case.id}: nothing to do, it is no longer this run's", ""

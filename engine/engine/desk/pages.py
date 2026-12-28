@@ -29,6 +29,7 @@ from engine.desk import figures
 from engine.desk.repos import CI, PR, RepoGitHub
 from engine import readings
 from engine.readings import Reading
+from engine.factory import configbranch, confighome
 from engine.factory import display as display_mod
 from engine.factory import deploy_policy, enginesource, flowgraph, flowlib, flowstats, identity, install, outputs, report_model, runlog, runner, sdlc, status, ui, ui_detail, ui_fmt, ui_form, ui_frame
 from engine.factory import flow as factory_flow
@@ -164,7 +165,7 @@ def when(dt: datetime | None, settings: EngineSettings) -> str:
     if dt is None:
         return "—"
     local = (dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)).astimezone(zone(settings))
-    return f'<time datetime="{e(local.isoformat())}">{e(local.strftime("%a %d %b %H:%M"))}</time>'
+    return f'<time datetime="{e(local.isoformat())}">{e(ui_fmt.moment(local, local.tzinfo))}</time>'
 
 
 def ago(seconds: float | None) -> str:
@@ -254,11 +255,11 @@ ACTIONS = ("production-deploy", "production-approve", "production-rollback", "pr
            "draft-add", "draft-undo", "draft-discard", "draft-publish",
            "sdlc-init", "answer", "discuss", "trust-stop", "flow-run", "flow-stop", "flow-resume", "template-override", "ci-use", "ci-tick", "ci-settings",
             "act", "flow-projects", "task-sync", "tasks-settings", "reading-set", "reading-again", "settings-set",
-            "engine-set", "feed-set", "user-set", "practice-set")
+            "engine-set", "feed-set", "user-set", "practice-set", "config-revert", "endings-set")
 CONFIRM = ("production-deploy", "production-approve", "production-rollback", "production-pause", "production-retire",
            "production-resume", "production-settings", "deploy-source-set", "at-once-set", "fleet-remove", "spend-on", "remove-repo", "deploy", "flow-change", "sdlc-init", "flow-run", "flow-stop", "flow-resume",
            "draft-publish", "template-override", "ci-use", "ci-settings", "act", "flow-projects", "tasks-settings",
-           "settings-set", "engine-set", "feed-set", "user-set", "practice-set")
+           "settings-set", "engine-set", "feed-set", "user-set", "practice-set", "config-revert", "endings-set")
 
 
 def hidden(fields: dict[str, str]) -> str:
@@ -320,27 +321,32 @@ def alert(key: str, word: str, html: str) -> str:
 
 
 def change_started(subject: str = "", workflow: str = "") -> str:
-    """A settings change: its settings.change run (`workflow`, the save's) is started, and opens the PR as it goes (a
-    page never waits on a run). Read back from the run's record: the links its steps recorded (the PR) once they
-    have, why it failed if it did, else that it runs; the region asks again until then. The one wording for every
-    page that saves settings through a PR."""
+    """A settings or flow change: its run (`workflow`, the save's) is started, and makes the change as it goes (a page
+    never waits on a run). Read back from the run's record: a live change's commit (its step's result says it
+    committed: read by every run that starts after it), the links a PR's step recorded, the step's own words when it
+    failed (a refusal, a conflict), else that it runs; the region asks again until then. The one wording for every
+    page that saves settings or flows."""
     lead = f"{e(subject)}: " if subject else ""
     run = runlog.of_workflow(workflow) if workflow else None
     if run is None:
-        return str(ui_detail.callout("running", f'{lead}the change runs now; its PR is opened in a moment '
-                                     f'(<a href="/runs">Runs</a> shows its run); it applies once you merge it.',
-                                     "Started", live=True))
+        return str(ui_detail.callout("running", f'{lead}the change runs now (<a href="/runs">Runs</a> shows its run); '
+                                     "a live one is read by every run that starts after it, one the code needs "
+                                     "opens a PR.", "Started", live=True))
     page = run_url_of(run.project, run.process, run.id)
-    links = [link for out in runlog.outputs(run.id) for link in out.get("links") or [] if link.get("url")]
+    said = runlog.outputs(run.id)
+    committed = next((o["summary"] for o in said if str(o.get("summary") or "").startswith(configbranch.COMMITTED)), "")
+    if committed:
+        return str(ui_detail.callout("done", f'{lead}{e(committed)} (<a href="{e(page)}">its run</a>).', "Live"))
+    links = [link for out in said for link in out.get("links") or [] if link.get("url")]
     if links:
         opened = ", ".join(f'<a href="{e(link["url"])}">{e(link.get("label") or link["url"])}</a>' for link in links)
         return str(ui_detail.callout("running", f"{lead}{opened} is open; the change applies once you merge it "
                                      f'(<a href="{e(page)}">its run</a>).', "PR opened"))
     if run.ended:
-        return str(ui_detail.callout("failed", f'{lead}the change opened no PR: <a href="{e(page)}">its run</a> '
-                                     "says why.", "Not opened"))
-    return str(ui_detail.callout("running", f'{lead}the change runs now; its PR is opened in a moment '
-                                 f'(<a href="{e(page)}">its run</a>); it applies once you merge it.', "Started",
+        why = next((str(o["summary"]) for o in reversed(said) if o.get("summary")), "")  # a refusal, a conflict
+        words = f"{lead}{e(why.removeprefix('Not done: '))}" if why else f"{lead}the change was not made"
+        return str(ui_detail.callout("failed", f'{words} (<a href="{e(page)}">its run</a>).', "Not made"))
+    return str(ui_detail.callout("running", f'{lead}the change runs now (<a href="{e(page)}">its run</a>).', "Started",
                                  live=True))
 
 
@@ -479,7 +485,8 @@ def place_of(address: str) -> tuple[str, str]:
 
 
 def design_page(settings: EngineSettings, args: Mapping[str, str]) -> str:
-    """Every component with sample data (desk/design_page.py)."""
+    """Every component with sample data (desk/design_page.py), the factory's sentences of how a step or a run ended
+    among them; a project's own words for those are on its settings (settings_pages.endings_page)."""
     from engine.desk import design_page as design
     return layout("Sample runs", "", settings, None, design.body(args), head=design.head)
 
@@ -1523,7 +1530,8 @@ def settings_form(view: ops.FlowView, entry: dict[str, Any] | None, form: str,
         return str(ui_form.form_grid([rows])) + note
     where = {"project": view.project_id, "process": view.process, "step": entry["id"] if entry else ""}
     return draft_form(where, rows, "Add to the draft", form,
-                      note="Nothing is published yet: the draft gathers changes, you review them, one PR opens.")
+                      note="Nothing is published yet: the draft gathers changes, you review them, "
+                           + ("then one change goes live." if view.live else "one PR opens."))
 
 
 def settings_fact(view: ops.FlowView, entry: dict[str, Any]) -> str:
@@ -1726,9 +1734,17 @@ def output_html(run_id: str, step: dict[str, Any]) -> str:
         parts.append("<p>" + "".join(
             ui_detail.artifact(f'{k["name"]} · {ui_fmt.size(k["bytes"])}', kept_url(run_id, int(step["seq"]), k["name"]))
             for k in o["kept"]) + "</p>")
-    if o["note"]:
-        parts.append(f'<p class="note">{e(o["note"])}</p>')
     return f'<div>{"".join(parts)}</div>' if parts else '<p class="note">It changed and kept nothing.</p>'
+
+
+def ending_html(run: Mapping[str, Any], seq: int | None, told: Any, kept: Iterable[str] = ()) -> str:
+    """How a step attempt (or the run) ended: the one part (ui.detail.ending), each action a confirm button, its
+    evidence opened where it is kept (the step's kept files, else the run's log)."""
+    evidence = told.evidence
+    href = (kept_url(str(run["id"]), seq, evidence) if seq is not None and evidence in set(kept)
+            else "/log?" + urlencode({"run": run["id"]}) if evidence and run.get("executor") == "engine" else "")
+    html: str = ui_detail.ending(told, lambda d, says: confirm_button(d.action, dict(d.fields), says), href)
+    return html
 
 
 GROUP_WORDS = {"change": "The change", "code": "The code", "judgement": "Judgement and money"}
@@ -2128,9 +2144,11 @@ def hook_line(a: dict[str, Any], settings: EngineSettings) -> str:
 
 def run_page(settings: EngineSettings, view: ops.FlowView, run: dict[str, Any], actions_done: list[dict[str, Any]],
              plan: ops.EntryPlan | None = None, slept: ops.Slept | None = None, heard: ops.Heard | None = None,
-             runs_now: Reading[Any] | None = None) -> str:
+             runs_now: Reading[Any] | None = None, told: Mapping[int | None, Any] | None = None) -> str:
     """One run: its facts and its steps. `runs_now`: the project's open runs (`flow.runs`), which its live part names,
-    so a step begun or ended, or the run's end, redraws it."""
+    so a step begun or ended, or the run's end, redraws it. `told`: how each step attempt and the run ended
+    (ops.run_told, the one reader), drawn once each."""
+    told = told or {}
     by_id = {x["id"]: x for x in view.plan}
     acts: dict[int, list[dict[str, Any]]] = {}
     for a in actions_done:
@@ -2143,6 +2161,8 @@ def run_page(settings: EngineSettings, view: ops.FlowView, run: dict[str, Any], 
         if lost_here := figures.attempt_lost(run.get("lost"), int(s["seq"])):
             attempt += f'<br><span class="note">{e(lost_here)}</span>'
         did_html = f'<ul class="plain">{did}</ul>' if did else ""
+        ended = told.get(int(s["seq"]))
+        bad = ended is not None and s.get("result") in runlog.ENDED_BADLY
         # beside the step that runs again; a run the engine failed between steps (none) has Resume in "More actions" only
         resume = (actions(confirm_button("flow-resume", {"run": run["id"]}, "Resume…", quiet=True))
                   if run.get("resumable") and run.get("reruns") and s is run["steps"][-1] else "")
@@ -2150,11 +2170,10 @@ def run_page(settings: EngineSettings, view: ops.FlowView, run: dict[str, Any], 
                      f'<strong>{e(entry["name"])}</strong>{attempt}{resume}{did_html}', face(entry),
                      when(datetime.fromisoformat(s["begun"]), settings), took(s["seconds"]),
                      e(model_word(s["model"])) if s["model"] else "—", count(s["tokens"]), usd(s["cost"]),
-                     result_mark(s["result"], bool(s.get("auto")))])
-        if s.get("result") == "failed" or s.get("result") == flowstats.SENT_BACK and s.get("person"):
-            said = (s.get("outputs") or {}).get("note") or ""
-            rows.append(ui.Wide(f'<p class="note">Why: {e(said)}</p>' if said
-                                else '<p class="note">Why: no reason recorded</p>'))
+                     ui_detail.ending_mark(ended) if bad else result_mark(s["result"], bool(s.get("auto")))])
+        if ended is not None:  # why it ended badly, or the words kept with it (a person's note, a handover)
+            rows.append(ui.Wide(ending_html(run, int(s["seq"]), ended,
+                                            (k["name"] for k in (s.get("outputs") or {}).get("kept") or []))))
         if s.get("outputs"):
             rows.append(ui.Wide(output_html(run["id"], s)))
     length = (took((datetime.fromisoformat(run["ended"]) - datetime.fromisoformat(run["started"])).total_seconds())
@@ -2179,7 +2198,8 @@ def run_page(settings: EngineSettings, view: ops.FlowView, run: dict[str, Any], 
         overdue = (' <span class="note">(past the bound its own call declared: you are asked whether to stop it)'
                    '</span>' if heard.overdue else "")
         facts_.append(("Last heard", f'{took(heard.seconds)} ago: {e(heard.what)}{overdue}'))
-    why = ui_detail.callout("failed", e(run["why"]), "Why it ended") if run.get("why") else ""
+    whole = told.get(None)  # the run's own record (a stop, its cost cap, what it could not file): no step row tells it
+    why = ending_html(run, None, whole) if whole is not None else ""
     because = f'<p class="note">Why it started: {e(run["started_because"])}</p>' if run.get("started_because") else ""
     steps = table([Col("#", num=True, phone=False), Col("Step", phone=False), Col("Kind"), Col("Started"),
                    Col("Took", num=True), Col("Model"), Col("Tokens", num=True), Col("Cost", num=True),
@@ -2193,6 +2213,9 @@ def run_page(settings: EngineSettings, view: ops.FlowView, run: dict[str, Any], 
         menu_items.append(link("/log?" + urlencode({"run": run["id"]}), "The run’s log"))
     if run.get("resumable"):
         menu_items.append(confirm_button("flow-resume", {"run": run["id"]}, "Resume…", quiet=True))
+    if told:  # how its endings read is the project's to word: its settings
+        from engine.desk.settings_pages import endings_url
+        menu_items.append(link(endings_url(view.project_id), "Change how endings read"))
     if not run["ended"]:  # ending a run is never the page's main thing
         menu_items.append(confirm_button("flow-stop", {"run": run["id"]}, "Stop…", quiet=True))
     head = partial(ui_frame.page_head, status=state, more=menu_items)
@@ -2262,7 +2285,8 @@ def stage_tools(view: ops.FlowView, g: int, name: str, form: str) -> str:
 
 
 def draft_bar(view: ops.FlowView, form: str) -> str:
-    """The flow's unpublished changes: each in words with undo; review them, then one PR; or discard them."""
+    """The flow's unpublished changes: each in words with undo; review them, then one change: live on the config
+    branch once the project has moved (`view.live`), else one PR; or discard them."""
     where = {"project": view.project_id, "process": view.process}
     if view.draft_error:
         return str(ui_detail.callout("degraded", f"The draft no longer applies to what is merged: {e(view.draft_error)}"
@@ -2273,8 +2297,12 @@ def draft_bar(view: ops.FlowView, form: str) -> str:
     items = [f'<li><span>{e(what)}</span> <span class="note">{e(before)} → </span><strong>{e(after)}</strong> '
              f'{post_form("draft-undo", {**where, "index": str(i)}, "Undo", form, css="secondary")}</li>'
              for i, (what, before, after) in enumerate(shown.rows)]
-    lands = "settings only" if shown.light else "changes what runs: reviewed as code"
-    review = confirm_button("draft-publish", where, "Review and open the PR…")
+    if view.live:
+        lands, review = ("live for every run that starts after it",
+                         confirm_button("draft-publish", where, "Review and change it live…"))
+    else:
+        lands = "settings only" if shown.light else "changes what runs: reviewed as code"
+        review = confirm_button("draft-publish", where, "Review and open the PR…")
     head = (f'<strong>{plural(len(shown.rows), "change")} not published</strong> '
             f'<span class="note">{e(lands)}</span>')
     return str(ui_form.pending_changes(head, items,
@@ -2337,7 +2365,7 @@ def draft_strip(view: ops.FlowView, form: str, just_added: bool, refused: str = 
     head = ""
     if view.draft:
         review = confirm_button("draft-publish", {"project": view.project_id, "process": view.process},
-                                "Review and open the PR…")
+                                "Review and change it live…" if view.live else "Review and open the PR…")
         head = ui_form.sticky_actions(f'<span>{plural(len(view.draft), "change")} not published</span>', review)
     return lines + head
 
@@ -2448,8 +2476,10 @@ def flow_page(settings: EngineSettings, view: ops.FlowView, prs: Reading[tuple[P
                "step from the moment its skill starts; a run through <code>/factory:run</code> or the engine records "
                f"each step exactly. {usd(outside['cost']['plan'] + outside['cost']['billed'])} went to turns outside any "
                "step (before a step's skill started, after /clear, or in a step the flow has since dropped).</p><p>Read from "
-               f"<code>{e(view.ref)}</code>, what runs use. A change opens a PR in {e(project_label(view.project_id))}; it applies once "
-               "you merge it.</p>")
+               + (f"<code>{e(view.ref)}</code> and <code>{e(confighome.BRANCH)}</code>, what runs use. A change is one "
+                  "commit there, read by every run that starts after it.</p>" if view.live else
+                  f"<code>{e(view.ref)}</code>, what runs use. A change opens a PR in "
+                  f"{e(project_label(view.project_id))}; it applies once you merge it.</p>"))
     timing = schedule_state(scheduled or [], settings)
     meta = (f'{trigger_words(view)}{" · " + timing if timing else ""} · {e(view.department or "No department")}'
             f' · {count(total["tokens"])} tokens · {e(plural(total["sessions"], "session"))}{billed} · {last}')
@@ -2473,7 +2503,7 @@ STEPS_EXAMPLE = "design-task, review-design:opus, approve, implement-feature:opu
 
 
 def setup_page(settings: EngineSettings, project_id: str, skills: dict[str, str], scripts: dict[str, str], form: str,
-               values: dict[str, str] | None = None) -> str:
+               values: dict[str, str] | None = None, live: bool = False) -> str:
     """Set up a flow from the repo's own skills and the scripts it can run: pick the order; the next page shows what
     it makes. What code can do is a script step, never an agent's (engineering rules §7)."""
     v = {"process": "feature-delivery", "name": "Feature delivery", "steps": "", **(values or {})}
@@ -2497,14 +2527,18 @@ def setup_page(settings: EngineSettings, project_id: str, skills: dict[str, str]
     flow_form = ui_form.form_grid(fields, "/act/sdlc-init", hidden({"project": project_id, "form": form}),
                                   ui.actions('<button type="submit">Preview…</button>'))
     body = (lede(f"A flow is the order {e(project_id)}’s work goes through, from its own skills and scripts. You choose the steps; "
-                 "the next page shows what it makes, and confirming opens a PR in the repo.")
+                 "the next page shows what it makes, and confirming "
+                 + ("adds it live: one commit, read by every run that starts after it." if live else
+                    "opens a PR in the repo."))
             + part("Your flow", flow_form)
             + part("What it can use", table([Col("Step", phone=False), Col("What it does")], rows)))
     return layout("Add a flow", "/flows", settings, None, body, project=project_id, back=tab_back(project_id, "flows"))
 
 
 def confirm_setup(settings: EngineSettings, project_id: str, values: dict[str, str], process: dict[str, Any],
-                  form: str) -> str:
+                  form: str, live: bool = False) -> str:
+    """The flow a person is adding, step by step; then one commit on the config branch (`live`: the project has
+    moved), else one PR."""
     rows, blocks = [], sdlc.factory_blocks()
     for i, step in enumerate(process["steps"], 1):
         block = blocks.get(step["block"])  # a step is named by its block's kind and name; a skill is an agent step as is
@@ -2519,29 +2553,32 @@ def confirm_setup(settings: EngineSettings, project_id: str, values: dict[str, s
     body = (f'<p>Set up <strong>{e(values["name"])}</strong> (<code>{e(values["process"])}</code>) in '
             f'<strong>{e(project_id)}</strong>:</p>'
             + table([Col("#", num=True, phone=False), Col("Step", phone=False), Col("How it runs")], rows)
-            + f'<p class="note">This opens a PR in {e(project_id)} with the flow, '
-            f'<code>.factory/processes/{e(values["process"])}.json</code>; its steps are the skills as they are. '
-            'You merge it.</p>')
-    return confirm_page(settings, "Open a PR for this flow?", body, "sdlc-init", {"project": project_id, **values},
-                        "Open the PR", form, "/setup?" + urlencode({"project": project_id, **values}))
+            + (f'<p class="note">This adds the flow, <code>.factory/processes/{e(values["process"])}.json</code>, '
+               f'to {e(project_id)}’s config branch in one commit; its steps are the skills as they are. Every run '
+               'that starts after it can use it.</p>' if live else
+               f'<p class="note">This opens a PR in {e(project_id)} with the flow, '
+               f'<code>.factory/processes/{e(values["process"])}.json</code>; its steps are the skills as they are. '
+               'You merge it.</p>'))
+    return confirm_page(settings, "Add this flow live?" if live else "Open a PR for this flow?", body, "sdlc-init",
+                        {"project": project_id, **values}, "Add it live" if live else "Open the PR", form,
+                        "/setup?" + urlencode({"project": project_id, **values}))
 
 
 def setup_notice(args: dict[str, str]) -> str:
-    return notice("running", "PR opened", f"{args.get('repo', '')}: the flow {args.get('process', '')} is opened as "
-                  f"{args.get('pr', '')}; it shows here once you merge it.")
+    """After adding a flow: its flow.add run, read back from its record (the commit, or the PR it opened)."""
+    return change_started(args.get("process", ""), args.get("workflow", ""))
 
 
-def flow_notice(made_url: str, step: str, prs: Reading[tuple[PR, ...]] | None, process: str) -> str:
-    """After a change: the PR as GitHub lists it now, or the link the change returned while GitHub catches up."""
-    found = step_open_prs(prs, process, step)
-    if found:
-        return notice("running", "PR open", f"{step}: the change is PR #{found[0].number}; it applies once merged.")
-    return notice("running", "PR opened", f"{step}: the change is opened as {made_url}; it applies once merged.")
+def flow_notice(workflow: str, step: str) -> str:
+    """After a flow change: its flow.change run, read back from its record: the commit that makes it live, the PR a
+    project that has not moved opens, or why it was not made."""
+    return change_started(step, workflow)
 
 
 def confirm_flow_change(settings: EngineSettings, view: ops.FlowView, step: str, shown: ops.ChangePreview,
                         fields: dict[str, str], form: str, action: str = "flow-change") -> str:
-    """Before and after, what it costs where a model changes, and how the project lands it; then one PR."""
+    """Before and after, what it costs where a model changes, and how the change lands: one commit on the config
+    branch once the project has moved (`view.live`), else one PR the project lands."""
     changes = table([Col("", phone=False), Col("Now"), Col("After")],
                     [[f"<strong>{e(what)}</strong>", e(now), f"<strong>{e(after)}</strong>"]
                      for what, now, after in shown.rows])
@@ -2558,15 +2595,28 @@ def confirm_flow_change(settings: EngineSettings, view: ops.FlowView, step: str,
                        f'{usd(abs(after - before))} {direction}.</p>')
     trust = ("<p>Trusting it means it approves itself from now on; a run that goes wrong after it, or Stop trusting, "
              "makes it ask again (D-7, D-8).</p>" if any(getattr(c, "key", "") == "trusted_since" for c in shown.changes) else "")
-    lands = (f'<p>{mark("done", "Settings only")} The project’s SDLC check is enough to land it.</p>' if shown.light
-             else f'<p>{mark("paused", "Changes what runs")} {e(project_label(view.project_id))} reviews it as code before it '
-                  'lands.</p>')
-    body = (f'<p><strong>{e(project_label(view.project_id))} · {e(view.name)}</strong></p>{changes}{compare}{trust}{lands}'
-            f'<p class="note">This opens one PR that changes only <code>.factory/processes/{e(view.process)}.json'
-            '</code>. Runs read the default branch, so the next run uses it once you merge it.</p>')
+    if view.live:
+        body = (f'<p><strong>{e(project_label(view.project_id))} · {e(view.name)}</strong></p>{changes}{compare}{trust}'
+                f'<p class="note">This is one commit on the config branch that changes only <code>.factory/processes/'
+                f'{e(view.process)}.json</code>, checked first: every run that starts after it reads it, and runs '
+                'already open keep the flow they started with.</p>')
+    else:
+        lands = (f'<p>{mark("done", "Settings only")} The project’s SDLC check is enough to land it.</p>'
+                 if shown.light else
+                 f'<p>{mark("paused", "Changes what runs")} {e(project_label(view.project_id))} reviews it as code '
+                 'before it lands.</p>')
+        body = (f'<p><strong>{e(project_label(view.project_id))} · {e(view.name)}</strong></p>{changes}{compare}{trust}'
+                f'{lands}<p class="note">This opens one PR that changes only <code>.factory/processes/'
+                f'{e(view.process)}.json</code>. Runs read the default branch, so the next run uses it once you merge '
+                'it.</p>')
     back = flow_url(view.project_id, view.process) + (f"#step-{step}" if step else "")
-    title = "Open a PR for this change?" if len(shown.rows) == 1 else f"Open a PR for these {len(shown.rows)} changes?"
-    return confirm_page(settings, title, body, action, fields, "Open the PR", form, back)
+    many = len(shown.rows) != 1
+    if view.live:
+        title = f"Change these {len(shown.rows)} live?" if many else "Change it live?"
+    else:
+        title = f"Open a PR for these {len(shown.rows)} changes?" if many else "Open a PR for this change?"
+    return confirm_page(settings, title, body, action, fields, "Change it live" if view.live else "Open the PR", form,
+                        back)
 
 
 def skill_page(settings: EngineSettings, view: ops.FlowView, step: str, skill: str, source: str, text: str) -> str:
@@ -2860,9 +2910,13 @@ def confirm_stop_run(settings: EngineSettings, said: dict[str, Any], form: str, 
 
 
 def confirm_resume_run(settings: EngineSettings, said: dict[str, Any], form: str, back: str) -> str:
+    why = said.get("why") or {}  # how it ended, as the one reader tells it (ops.told): its sentence and the words
+    reason = (f'<p class="note">{e(why["sentence"])}'
+              + (f' {e(why["by"])}: “{e(why["quote_head"])}”' if why.get("quote_head") else "") + "</p>"
+              if why.get("sentence") else "")
     body = (f"<p>Resume the run <strong>{e(said['flow'])}</strong> on {e(said['on'])} in "
             f"{e(project_label(said['project']))}, after <strong>{e(said['after'])}</strong>. Then {e(said['then'])}.</p>"
-            f'<p class="note">{e(said["why"])}</p>')
+            + reason)
     return confirm_page(settings, f"Resume run {said['run']}?", body, "flow-resume", {"run": said["run"]},
                         "Resume the run", form, back)
 
@@ -3679,9 +3733,10 @@ PREVIEW_WORDS = {"now": "Runs now", "back_to": "Goes back to", "release": "Relea
                  "instance": "Instance", "waves": "Waves, in order", "soak_minutes": "Each wave stays healthy for",
                  "yes_within_days": "A wave waits for your yes for",
                  "asks_again": "Asks you again before", "paused": "Paused because", "until": "Until",
-                 "resumes": "Then", "then": "Then", "wave": "Wave"}
+                 "resumes": "Then", "then": "Then", "wave": "Wave", "undoes": "Undoes", "made_because": "Why it was made"}
 PREVIEW_UNITS = {"soak_minutes": " min", "yes_within_days": " days"}
 PREVIEW_HIDDEN = {"commit"}  # mechanics the API answers with; the page names the release instead
+PREVIEW_IN_TITLE = {"config-revert": {"who", "day"}}  # words an action's question already says: not drawn again
 
 
 def preview_rows(preview: dict[str, Any]) -> str:
@@ -3721,30 +3776,46 @@ CONFIRM_TITLES = {  # the question a confirm page asks, from its fields; the act
     "feed-set": "Change {feed}'s intervals?",
     "user-set": "Change your settings?",
     "practice-set": "Open a PR for this change to {name}?",
+    "endings-set": "Open a PR for this change to how a run ending reads?",
 }
 CONFIRM_LABELS = {"production-settings": "Open the PR", "settings-set": "Open the PR", "user-set": "Change them",
-                  "practice-set": "Open the PR", "deploy-source-set": "Change it", "at-once-set": "Change it",
+                  "practice-set": "Open the PR", "endings-set": "Open the PR", "deploy-source-set": "Change it", "at-once-set": "Change it",
                   "engine-set": "Change it", "feed-set": "Change it",
                   "flow-projects": "Open the PRs"}  # the yes button, when "Yes, do it" says too little
+# A change whose preview says it is live (`live`: one commit on the config branch, read by every run that starts after
+# it) asks and answers in these words instead of a PR's.
+LIVE_TITLES = {"production-settings": "Change it live?", "settings-set": "Change it live?",
+               "practice-set": "Change {name} live?", "tasks-settings": "Change it live?",
+               "config-revert": "Undo {who}'s change of {day}?", "flow-projects": "Change which projects have "
+               "{flow_name}?"}
+LIVE_LABELS = {"production-settings": "Change it live", "settings-set": "Change it live",
+               "practice-set": "Change it live", "tasks-settings": "Change it live", "config-revert": "Undo it",
+               "flow-projects": "Change them"}
+LIVE_NOTE = "Read by every run that starts after it: no PR, CI run or deploy."
 
 
 def confirm_preview(settings: EngineSettings, says: str, action: str, preview: dict[str, Any], fields: dict[str, str],
                     form: str, back: str) -> str:
     """A change shown before it is made, from its own preview: what it does, then what it would change, then what the
     person gives with their yes (CONFIRM_INPUTS)."""
+    live = bool(preview.get("live"))
+    asked = {**fields, **{k: str(v) for k, v in preview.items() if isinstance(v, str)}}  # the words a title names
+    preview = {k: v for k, v in preview.items() if k != "live" and k not in PREVIEW_IN_TITLE.get(action, ())}
     changes = preview.get("changes")
     if isinstance(changes, list) and changes and all(isinstance(c, dict) and "after" in c for c in changes):
         preview = {k: v for k, v in preview.items() if k != "changes"}
         body = f"<p>{e(says[0].upper() + says[1:])}.</p>" + changes_html(changes) + preview_rows(preview)
     else:
         body = f"<p>{e(says[0].upper() + says[1:])}.</p>" + preview_rows(preview)
+    if live:
+        body += f'<p class="note">{e(LIVE_NOTE)}</p>'
     try:
-        title = CONFIRM_TITLES[action].format(**{"where": fields.get("instance") or fields.get("environment", ""),
-                                                  **fields})
+        title = (LIVE_TITLES if live and action in LIVE_TITLES else CONFIRM_TITLES)[action].format(
+            **{"where": fields.get("instance") or fields.get("environment", ""), **asked})
     except (KeyError, IndexError, ValueError):
         title = says[0].upper() + says[1:] + "?"
-    return confirm_page(settings, title, body, action, fields, CONFIRM_LABELS.get(action, "Yes, do it"), form, back,
-                        CONFIRM_INPUTS.get(action, ""))
+    label = LIVE_LABELS[action] if live and action in LIVE_LABELS else CONFIRM_LABELS.get(action, "Yes, do it")
+    return confirm_page(settings, title, body, action, fields, label, form, back, CONFIRM_INPUTS.get(action, ""))
 
 
 def changes_html(changes: list[dict[str, str]]) -> str:
@@ -3828,13 +3899,15 @@ def setting_input(s: Any, name: str, value: Any, follows: str = "") -> str:
     return str(ui_form.field(f"{s.label}{unit}", control, help=s.question, for_id=fid))
 
 
-def policy_form(project: str, inputs: str) -> str:
-    """A change to the delivery policy: the fields, then its before → after on the confirm page, then a PR."""
+def policy_form(project: str, inputs: str, live: bool = False) -> str:
+    """A change to the delivery policy: the fields, then its before → after on the confirm page, then one commit on
+    the config branch (`live`: the project has moved), else a PR."""
+    then = ("then changes it live: every run that starts after it reads it." if live else
+            "then opens a PR. It applies once the PR merges.")
     body = (f'<form method="get" action="/confirm" class="settings-form">'
             f'{hidden({"action": "production-settings", "project": project})}<div class="settings">{inputs}</div>'
             '<div class="actions"><button type="submit" class="secondary">Review the change…</button></div>'
-            '<p class="note">Nothing changes here: the next page shows before → after, then opens a PR. It applies '
-            'once the PR merges.</p></form>')
+            f'<p class="note">Nothing changes here: the next page shows before → after, {then}</p></form>')
     return details("Change…", body)
 
 
@@ -3846,7 +3919,7 @@ def releases_html(p: Any, form: str) -> str:
     gate = f" (CI's gate: “{e(p.ci_gate)}”)" if p.ci_gate else " (every check on the commit)"
     said_html = (f"<strong>{e(s.words(p.deploy.release))}</strong>{gate}"
                  f"<div class=\"note\">{e(s.means(p.deploy.release))}</div>")
-    change = (policy_form(p.project, setting_input(s, "release", p.deploy.release))
+    change = (policy_form(p.project, setting_input(s, "release", p.deploy.release), p.live)
               if form and len(s.options) > 1 else "")
     return facts([(e(s.label), said_html)]) + change
 
@@ -3910,9 +3983,11 @@ def delivery_html(p: Any, env: Any, before: Any, form: str, labels: Labels) -> s
                  + (f", at most {env.max_instances}" if env.max_instances else "")
                  + '<div class="note">a machine joins one with <code>factory machine setup</code> and retires it with '
                    "<code>teardown</code>: never a PR</div>"))
-    change = policy_form(p.project, "".join(inputs)) if form else ""
-    out = (facts(rows) + '<p class="note">These settings live in .factory.toml: a change is a PR, reviewed like code. '
-           'Pause, resume and roll back act at once, from the environment above.</p>' + change)
+    change = policy_form(p.project, "".join(inputs), p.live) if form else ""
+    lives = ("These settings live on the config branch: a change is one commit, read by every run that starts after it."
+             if p.live else "These settings live in .factory.toml: a change is a PR, reviewed like code.")
+    out = (facts(rows) + f'<p class="note">{lives} Pause, resume and roll back act at once, from the environment '
+           'above.</p>' + change)
     if engine:  # where the build comes from is a machine's setting, not the repo's: shown and changed here all the same
         try:
             out += "<h3>Where the engine's code comes from</h3>" + deploy_source_html(install.deploy_source_config(), form)

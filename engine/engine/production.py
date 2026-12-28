@@ -16,7 +16,7 @@ from collections.abc import Callable
 from typing import Any
 
 from engine import ops, schedules
-from engine.factory import (config as config_mod, deploy_health, deploy_inventory, deploy_policy, deploy_model,
+from engine.factory import (config as config_mod, confighome, deploy_health, deploy_inventory, deploy_policy, deploy_model,
                             deploy_records, deploy_releases, deploy_settings, deploy_write, identity,
                             install, merge_settings)
 from engine.readings import Reading, Readings, scope
@@ -141,6 +141,7 @@ class ProductView:
     flows: dict[str, Reading[Any]] = field(default_factory=dict)  # environment → the flows run on it (EnvironmentFlow)
     inventory: Reading[Any] | None = None  # the instances that joined, from the record (deploy/inventory.py)
     silent: tuple[Any, ...] = ()  # instances not seen within their environment's silent_after_minutes: none ships there
+    live: bool = False  # the project has moved: its delivery policy changes live on the config branch, not by a PR
 
     @property
     def short(self) -> list[str]:
@@ -204,7 +205,8 @@ def read(settings: EngineSettings, readings: Readings, runs: Callable[[str, str]
               if flows else {})
         view = ProductView(project, identity.label(project), deploy, tuple(views), rollouts=runs_of,
                            releases=releases, ci_gate=repo.cfg.ci.gate, flows=on, inventory=inv,
-                           silent=tuple(i for i in inv.value or [] if i.silent))
+                           silent=tuple(i for i in inv.value or [] if i.silent),
+                           live=bool(repo.rev is not None and repo.rev.config))
         products.append(replace(view, next=tuple(delivery.decide(view))) if runs or "request" not in record.can
                         else view)
     return Production(tuple(products), tuple(undeclared))
@@ -519,16 +521,24 @@ def policy_preview(settings: EngineSettings, project: str, fields: dict[str, str
     root, _, _ = setup(settings, project)
     cfg = config_mod.load_committed(root)
     try:
-        _, changes = deploy_write.apply(config_mod.text_at(root, f"origin/{cfg.default_branch}") or "", fields)
+        rev = config_mod.revision(root, cfg.default_branch)  # the policy is the factory's: the config branch once moved
+        code = config_mod.text_at(root, rev.code) or ""
+        if rev.config:  # [deploy] in two files: read together, the factory's keys written on the branch
+            text = config_mod.settings_text_at(root, rev.config, cfg.sdlc.dir) or ""
+            _, changes = deploy_write.apply(text, fields, f"{cfg.sdlc.dir}/{confighome.SETTINGS_FILE}", code)
+        else:
+            _, changes = deploy_write.apply(code, fields)
     except deploy_settings.DeploySettingsError as e:
         raise ProductionError(str(e)) from None
     if not changes:
         raise ProductionError("nothing to change: the form matches the project's [deploy]")
+    where = confighome.BRANCH if rev.config else "the default branch"
     moved = [c.field for c in changes if c.field in seen and seen[c.field] != str(c.before)]
     if moved:
-        raise ProductionError(f"{', '.join(moved)} changed on the default branch since you reviewed it: review again")
+        raise ProductionError(f"{', '.join(moved)} changed on {where} since you reviewed it: review again")
     return {"changes": [c.words() for c in changes],
-            "applies": "once its PR merges: delivery reads the default branch"}
+            "applies": ("at once: every delivery run that starts after it reads it" if rev.config else
+                        "once its PR merges: delivery reads the default branch")}
 
 
 async def policy_save(client: Any, settings: EngineSettings, project: str, fields: dict[str, str], who: str,

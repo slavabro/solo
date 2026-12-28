@@ -22,6 +22,7 @@ defaults, then the catalog's defaults for the kind, and `resolve` says which one
 from __future__ import annotations
 
 import argparse
+import contextlib
 import copy
 import json
 import os
@@ -33,12 +34,14 @@ import dataclasses
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any
-from collections.abc import Callable, Container, Mapping, Sequence
+from collections.abc import Callable, Container, Iterator, Mapping, Sequence
 
 from . import causes
 from . import config as config_mod
+from . import configbranch, confighome
 from . import supportsettings
 from . import targets
+from .ui import fmt as ui_fmt
 from .config import CONFIG_NAME, Config
 
 FACTORY_DIR = Path(__file__).resolve().parents[1] / "sdlc"
@@ -72,7 +75,7 @@ BLOCK_KEYS = frozenset({"kind", "name", "does", "skill", "run", "run_from", "run
 INPUT = re.compile(r"[a-z][a-z0-9_]*")  # an input's name: $FACTORY_IN_<NAME> for a script
 # Words a script block may not report as an outcome: a step's results and the run log's own causes
 NOT_OUTCOMES = ("ok", "failed", *causes.CLASSES, causes.ENGINE, causes.RESUMED)
-INPUT_KINDS = ("from", "template", "source", "path", "data", "decision")  # besides plain text
+INPUT_KINDS = ("from", "template", "source", "path", "data", "decision", "images")  # besides plain text
 INPUT_FORMS = ("text", *INPUT_KINDS)  # every form an input takes: what each layer's table of them must cover
 
 
@@ -117,7 +120,7 @@ NEEDS_UNSET = "set in .factory.toml"  # how a block's unmet need reads: a flow t
 PATCH_KEYS = frozenset({"set", "skip", "insert"})  # a patch flow: change a step, drop a step, add a step to a shipped flow
 ACTION_KEYS = frozenset({"name", "does", "on", "flow", "needs", "inputs", "by_department"})
 ACTION_TARGETS = targets.KEYS  # what an action acts on (sfactory/targets.py)
-ACTION_INPUT_TYPES = ("text", "long", "choice", "flag")  # flag: ticked ("yes") or not ("")
+ACTION_INPUT_TYPES = ("text", "long", "choice", "flag", "images")  # flag: ticked ("yes") or not (""); images: pictures sent with the action (engine/attachments.py), at most one per action
 ACTION_CHOICES = tuple(c.of for c in targets.CHOICES)  # where a choice's options come from
 ACTION_DATA = frozenset({"action", "target"}) | targets.DATA_NAMES  # what a run's data holds besides its inputs
 TRIGGER_KINDS = ("event", "schedule", "manual")
@@ -338,7 +341,8 @@ def action_problems(action: Any) -> list[str]:
             offered = [target.port] if target is not None and target.port else list(targets.PORTS)
             found.append("`needs`: a capability of " + "; ".join(
                 f"{p.label} ({', '.join(p.capabilities)})" for p in offered))
-    names = []
+    names: list[str] = []
+    images: list[str] = []  # the inputs of type `images`
     for n, item in enumerate(action.get("inputs", []) if isinstance(action.get("inputs", []), list) else [None], 1):
         ok = (isinstance(item, dict) and set(item) <= {"name", "label", "type", "of", "required", "help"}
               and isinstance(item.get("name"), str) and INPUT.fullmatch(item["name"])
@@ -356,7 +360,12 @@ def action_problems(action: Any) -> list[str]:
         if choice is not None and choice.target and target is not None and target.key != choice.target:
             found.append(f"inputs[{n}]: a choice of {choice.of} is for an action on {choice.target}")
         names.append(item["name"])
+        if item["type"] == "images":
+            images.append(item["name"])
     found += [f"input `{x}` is named twice" for x in sorted({x for x in names if names.count(x) > 1})]
+    if len(images) > 1:
+        found.append(f"inputs {', '.join(f'`{k}`' for k in images)}: at most one input of type `images`, as an action's "
+                     "start carries one set of images")
     return found
 
 
@@ -1261,7 +1270,8 @@ def cron_problem(cron: Any) -> str | None:
 def input_shape_problems(value: Any) -> list[str]:
     """`inputs`: {name: an input}. An input is plain text, or exactly one of {"from": an earlier step, "file": a file
     it makes}, {"template": a name}, {"source": a name}, {"path": a repo path}, {"data": a name of the run's data,
-    "default": text when the run has none}, {"decision": an earlier human step}. Shape only: that a step is earlier,
+    "default": text when the run has none}, {"decision": an earlier human step}, {"images": true} (the images the run
+    was started with). Shape only: that a step is earlier,
     and human, is `input_problems`'s."""
     if not isinstance(value, dict):
         return ['inputs: {name: input}, e.g. {"notes": {"from": "write", "file": "notes.md"}}']
@@ -1287,6 +1297,9 @@ def input_shape_problems(value: Any) -> list[str]:
                     and INPUT.fullmatch(given["data"])):
                 found.append(f"inputs.{name}: the run's data is {{\"data\": a name, \"default\": text when it has "
                              "none}")
+        elif "images" in given:
+            if given != {"images": True}:
+                found.append(f"inputs.{name}: the images the run was started with are {{\"images\": true}}")
         elif len(given) != 1 or not isinstance(next(iter(given.values())), str):
             found.append(f"inputs.{name}: {{\"{next(iter(set(given) & set(INPUT_KINDS)))}\": text}}")
         elif "path" in given:
@@ -1469,6 +1482,48 @@ def process_steps(project: "Project", pid: str, process: dict[str, Any]) -> dict
     from . import callflow
 
     return {**process, "steps": callflow.expand(project, pid, process).steps}
+
+
+def images_refusal(project: "Project", pid: str) -> str:
+    """Why the flow can't be started with images (an action's `images` input), or "": no step of it, its calls
+    expanded, takes them (`{"images": true}`), so nobody would read them; or it runs one at a time (`coalesce`), where a
+    start that joins its open run is dropped and a run goes on as new with its first start's input. A call that can't
+    be resolved proves nothing either way: unknown stays unknown, and `check` says what is wrong with the call."""
+    from . import callflow
+
+    process = project.processes.get(pid)
+    if not isinstance(process, dict):
+        return ""
+    if process.get("coalesce"):
+        return f"flow `{pid}` runs one at a time (coalesce), so a start's images could be dropped"
+    expanded = callflow.expand(project, pid, process)
+    if expanded.problems:
+        return ""
+    if not any(isinstance(step.get("inputs"), dict) and any(
+            isinstance(item, dict) and item.get("images") is True for item in step["inputs"].values())
+            for step in _all_steps({**process, "steps": expanded.steps})):
+        return f"flow `{pid}` has no step that reads images ({{\"images\": true}})"
+    return ""
+
+
+def images_binding_problems(cfg: Config, project: "Project") -> list[str]:
+    """An action with an `images` input runs only flows that read them (`images_refusal`): its catalog default, its
+    department table's and the project's bindings. The Desk, the API and the CLI offer the input by the same rule."""
+    from . import bindings
+
+    try:
+        bound = bindings.load(cfg)
+    except bindings.BindingsError:
+        return []  # bindings.problems says what is wrong with the file
+    found = []
+    for aid, spec in project.catalog.actions.items():
+        if not any(isinstance(i, dict) and i.get("type") == "images" for i in spec.get("inputs", [])):
+            continue
+        flows = {str(spec.get("flow", "")), *(spec.get("by_department") or {}).values(),
+                 *bound.by_action.get(aid, {}).values()}
+        found += [f"[actions.\"{aid}\"] takes images, but {why}" for flow in sorted(flows - {""})
+                  if flow in project.processes and (why := images_refusal(project, flow))]
+    return found
 
 
 IDLE = "idle"  # a step's word that its flow has nothing to do
@@ -2218,6 +2273,12 @@ def check(cfg: Config) -> Report:
                         for note in back_notes(process_steps(project, pid, proc)["steps"], project)]
     own = {k: v for k, v in vars(cfg.review).items() if v}
     report.errors += [f"{cfg.root / CONFIG_NAME}: {p}" for p in review_shape_problems(own, project.catalog, "[review]")]
+    from . import endings, endingsources
+
+    try:  # the project's own sentences (`<sdlc dir>/endings.toml`), checked by the loader every reader uses
+        endingsources.catalogue(cfg.root, strict=True)
+    except endings.CatalogueError as e:
+        report.errors.append(str(e))
     report.errors += [f"{cfg.root / CONFIG_NAME}: [sdlc] runs_in: unknown executor `{x}` (one of "
                       f"{', '.join(project.catalog.executors)})" for x in cfg.sdlc.runs_in if x not in project.catalog.executors]
     if cfg.review.form:
@@ -2286,6 +2347,7 @@ def check(cfg: Config) -> Report:
                                    f"`{library.get('department', 'no department')}`, which a project's change of it "
                                    "can't move")
     report.errors += bindings.problems(cfg, project)
+    report.errors += images_binding_problems(cfg, project)
     report.errors += catalog_table_problems(project.catalog, cfg)
     report.errors += [f"{cfg.root / CONFIG_NAME}: {p}" for p in supportsettings.problems(cfg.support)]
     report.errors += [f"{cfg.root / CONFIG_NAME}: support.flows: {kind} names {flow}, which is not a flow of this project"
@@ -2294,6 +2356,90 @@ def check(cfg: Config) -> Report:
         report.warnings.append(f"processes start each other in a loop: {' → '.join(cycle)}; the engine stops a "
                                f"chain at depth {project.catalog.chain_depth}")
     return report
+
+
+def live_problems(project: Project) -> list[str]:
+    """What keeps a resolved set of flows and settings (`project`, read with the running build's catalog and blocks)
+    from being live: every block a step names exists, its needs are set, every exit lands on a step, every step is
+    reachable, loops are bounded, the floors hold (the safety rules no change may remove: a gated or production step
+    after its decision, `process_problems`; a step whose work a later step takes up, `landing_problems`), and the
+    settings the flows read make sense. Not the code's own files (a hook's script): `factory sdlc check` on the code
+    holds those. Empty when the change may go live."""
+    cfg = project.cfg
+    errors = list(project.report.errors)
+    events = set(project.catalog.events)
+    for pid, proc in project.processes.items():
+        events |= emitted(process_steps(project, pid, proc), project.blocks)
+    for pid, proc in project.processes.items():
+        found = process_problems(proc, project, events, pid)
+        if pid in project.factory_flows:  # a flow the factory ships: what it needs is asked when it starts
+            found = [p for p in found if NEEDS_UNSET not in p]
+        errors += [f"{project.paths[pid]}: {p}" for p in found]
+        if isinstance(proc, dict):
+            errors += [f"{project.paths[pid]}: {p}" for p in head_problems(project, process_steps(project, pid, proc))]
+        errors += [f"{project.paths[pid]}: floor broken: {p}" for _, p in landing_problems(project, pid)]
+    own = {k: v for k, v in vars(cfg.review).items() if v}
+    errors += [f"[review]: {p}" for p in review_shape_problems(own, project.catalog, "[review]")]
+    errors += [f"[sdlc] runs_in: unknown executor `{x}` (one of {', '.join(project.catalog.executors)})"
+               for x in cfg.sdlc.runs_in if x not in project.catalog.executors]
+    errors += [f"[support]: {p}" for p in supportsettings.problems(cfg.support)]
+    errors += [f"support.flows: {kind} names {flow}, which is not a flow of this project"
+               for kind, flow in cfg.support.flows.items() if flow not in project.processes]
+    return errors
+
+
+@contextlib.contextmanager
+def overlaid(cfg: Config, config_ref: str) -> Iterator[Config]:
+    """The checkout at `cfg.root` with the config branch's files at `config_ref` laid over it, as one folder to read:
+    the code (and its every file a check looks at) as the checkout has it, the branch's paths (confighome) from the
+    branch alone. The checkout is never written."""
+    with tempfile.TemporaryDirectory(prefix="factory-sdlc-pair-") as tmp:
+        base, root = Path(tmp), cfg.root
+        own = PurePosixPath(cfg.sdlc.dir).parts
+
+        def mirror(src: Path, dst: Path, depth: int) -> None:
+            for entry in sorted(src.iterdir()) if src.is_dir() else []:
+                if entry.name == ".git":
+                    continue
+                if depth < len(own) and entry.name == own[depth]:
+                    continue  # laid below, folder by folder
+                if depth == len(own) and entry.name in confighome.FACTORY_PATHS:
+                    continue  # the branch's: a copy left on the default branch is never read
+                (dst / entry.name).symlink_to(entry)
+            if depth < len(own):
+                (dst / own[depth]).mkdir()
+                mirror(src / own[depth], dst / own[depth], depth + 1)
+
+        mirror(root, base, 0)
+        configbranch.lay_branch(root, cfg.sdlc.dir, base, config=config_ref)  # the branch's side, the one way
+        yield config_mod.load(base, cfg.project)
+
+
+def strays(cfg: Config) -> list[str]:
+    """What the default branch still holds that the config branch owns once the project has moved: each factory
+    setting left in `.factory.toml` and each branch path left in the SDLC folder. Read from the branch, never here: a
+    PR takes them out."""
+    found = [f"{cfg.root / CONFIG_NAME}: {key} is read from {confighome.file_of(confighome.FACTORY, cfg.sdlc.dir)}, "
+             "not here: delete it" for key in cfg.strays]
+    found += [f"{cfg.root / cfg.sdlc.dir / entry}: the config branch holds it ({confighome.BRANCH}), so this copy is "
+              "never read: delete it" for entry in confighome.FACTORY_PATHS if (cfg.root / cfg.sdlc.dir / entry).exists()]
+    return found
+
+
+def check_pair(cfg: Config) -> Report:
+    """`factory sdlc check`: the code as the checkout has it with the config branch's head (as last fetched), so a code
+    change that would break the live config fails in every project's checks; `.factory.toml` alone when the project
+    has no config branch. A stray the move left on the default branch is named."""
+    rev = config_mod.revision(cfg.root)
+    if not rev.config:
+        return check(cfg)
+    with overlaid(cfg, rev.config) as pair:
+        report = check(pair)
+        where = str(pair.root)
+    out = Report([line.replace(where, str(cfg.root)) for line in report.errors],
+                 [line.replace(where, str(cfg.root)) for line in report.warnings])
+    out.warnings += strays(cfg)
+    return out
 
 
 def flow_findings(cfg: Config, pid: str) -> dict[str, list[str]]:
@@ -2498,7 +2644,8 @@ def main(argv: list[str], cfg: Config) -> int:
     st.add_argument("process")
     st.add_argument("step")
     st.add_argument("setting", help="KEY=VALUE, e.g. model=sonnet (VALUE as JSON when it parses)")
-    st.add_argument("--pr", action="store_true", help="branch off origin's default branch and open a PR")
+    st.add_argument("--pr", action="store_true", help="publish it: a PR off origin's default branch, or once the project "
+                    "has moved a run of the flow.change action, live")
     dp = sub.add_parser("diff", help="what a change does to the SDLC: settings only, or what runs (F-62)")
     dp.add_argument("base", help="e.g. origin/main")
     dp.add_argument("head", nargs="?", default="HEAD")
@@ -2511,7 +2658,8 @@ def main(argv: list[str], cfg: Config) -> int:
     ip.add_argument("--process", default="", help="the flow's id (default: the flow the project starts a task with, its "
                     "`task.start` binding or the catalog's)")
     ip.add_argument("--name", default="", help="its name (default from the id)")
-    ip.add_argument("--pr", action="store_true", help="branch off origin's default branch and open a PR")
+    ip.add_argument("--pr", action="store_true", help="publish it: a PR off origin's default branch, or once the project "
+                    "has moved a run of the flow.add action, live")
     rp = sub.add_parser("run", help="run a process in this session, step by step (the /factory:run skill drives it)")
     rs = rp.add_subparsers(dest="run_action", required=True)
     r1 = rs.add_parser("start", help="start a run of a process, as merged on the default branch")
@@ -2591,7 +2739,7 @@ def main(argv: list[str], cfg: Config) -> int:
         print(f"{len(problems)} command(s) cannot be found" if problems else "every command every flow runs can be found")
         return 1 if problems else 0
     if args.action == "check":
-        report = check(cfg)
+        report = check_pair(cfg)
         for line in report.errors:
             print(f"error: {line}")
         for line in report.warnings:
@@ -2713,7 +2861,7 @@ def _ruler_main(args: argparse.Namespace, cfg: Config) -> int:
         print(f"factory sdlc ruler: {e}", file=sys.stderr)
         return 2
     try:
-        with flow.at_ref(cfg.root, f"origin/{cfg.default_branch}") as project:
+        with flow.at_ref(cfg.root, config_mod.revision(cfg.root, cfg.default_branch)) as project:
             if args.process and args.process not in project.processes:
                 print(f"factory sdlc ruler: no flow `{args.process}` on origin/{cfg.default_branch}", file=sys.stderr)
                 return 2
@@ -2836,6 +2984,20 @@ def _entered(entries: list[dict[str, Any]], side: dict[str, Any]) -> str:
     return ", ".join(after + ([f"from {', '.join(froms)}"] if froms else []))
 
 
+def _started(action: str, values: dict[str, str]) -> int:
+    """A flow edit on a project that has moved: the engine's one table starts the action's run (its script step commits
+    on the config branch), as every face does; the CLI only says what was started or why it was refused."""
+    from . import engine
+
+    answer = engine.do("act", values)
+    if "error" in answer:
+        print(f"factory sdlc: {action}: {answer['error'].get('message', '')}", file=sys.stderr)
+        return 1
+    data = answer.get("data") or {}
+    print(data.get("notice") or f"started {data.get('workflow', '')}: live for every run that starts after it lands")
+    return 0
+
+
 def _flow_main(args: argparse.Namespace, cfg: Config, project: Project) -> int:
     """`plan`, `set`, `run …` and `show --spend`: the flow's commands (sfactory/flow.py). JSON out for `run`, which
     the /factory:run skill reads; exit 1 when a step or an action failed, or the request was refused."""
@@ -2903,6 +3065,9 @@ def _flow_main(args: argparse.Namespace, cfg: Config, project: Project) -> int:
             start = load_catalog().actions.get("task.start", {})
             process = args.process or bindings.load(cfg).flow("task.start", bindings.ANY, str(start.get("flow", "")))
             name = args.name or process.replace("-", " ").capitalize()
+            if args.pr and flow.moved(cfg):  # live: a run of the action, whose script step is the one writer
+                return _started("flow.add", {"project": cfg.project, "act": "flow.add", "in.process": process,
+                                             "in.name": name, "in.steps": json.dumps([list(s) for s in steps])})
             if args.pr:
                 made = flow.publish_init(cfg, process, name, steps)
                 print(f"opened {made['url']} ({made['title']})")
@@ -2916,6 +3081,9 @@ def _flow_main(args: argparse.Namespace, cfg: Config, project: Project) -> int:
                 raise flow.FlowError("give the setting as KEY=VALUE, e.g. model=sonnet")
             value = flow.parse_value(raw)
             change = flow.Change(args.step, key, value)
+            if args.pr and flow.moved(cfg):  # live: a run of the action, whose script step is the one writer
+                return _started("flow.change", {"project": cfg.project, "act": "flow.change", "in.process": args.process,
+                                                "in.ops": json.dumps([flow.op_to_dict(change)])})
             if args.pr:
                 made = flow.publish(cfg, args.process, [change])
                 print(f"opened {made['url']} ({made['title']})")
@@ -2925,7 +3093,7 @@ def _flow_main(args: argparse.Namespace, cfg: Config, project: Project) -> int:
             return 0
         # run …
         if args.run_action == "start":
-            with flow.at_ref(cfg.root, f"origin/{cfg.default_branch}") as merged:
+            with flow.at_ref(cfg.root, config_mod.revision(cfg.root, cfg.default_branch)) as merged:
                 entries = flow.plan(merged, args.process)
                 if problems := flow.session_problems(entries):
                     raise flow.FlowError("; ".join(problems))
@@ -2951,17 +3119,19 @@ def _flow_main(args: argparse.Namespace, cfg: Config, project: Project) -> int:
         if run is None:
             raise flow.FlowError(f"no run `{args.run}`")
         if args.run_action == "status":
-            out(run.as_dict() | {"actions": runlog.hooks(run.id), "outputs": runlog.outputs(run.id)})
+            told = runlog.why(run, when=ui_fmt.instant)
+            out(run.as_dict() | {"actions": runlog.hooks(run.id), "outputs": runlog.outputs(run.id),
+                                 "why": {**told.as_dict(), "text": told.text()} if told is not None else None})
             return 0
         if args.run_action == "outputs":
             print(flow.outputs_text(run))
             return 0
         if args.run_action == "stop":  # read at the checkout: a stop holds even when the run's worktree has gone
-            with flow.at_ref(cfg.root, f"origin/{cfg.default_branch}") as merged:
+            with flow.at_ref(cfg.root, config_mod.revision(cfg.root, cfg.default_branch)) as merged:
                 ended = flow.close(merged, run.id, "stopped", who="cli")
             out(runlog.get(run.id).as_dict() | {"events": ended["events"]})
             return 0
-        with flow.at_ref(Path(run.root), f"origin/{cfg.default_branch}") as merged:
+        with flow.at_ref(Path(run.root), config_mod.revision(Path(run.root), cfg.default_branch)) as merged:
             if args.run_action == "next":
                 out(flow.session_next(merged, run))
                 return 0

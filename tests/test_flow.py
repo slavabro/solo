@@ -22,8 +22,11 @@ import isolation  # noqa: F401,E402 — the user's state is never touched (tests
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # test_cost's fixtures
 
-from sfactory import agentsession, config, cost, flow, flowstats, identity, outputs, runlog, runner, sdlc, usage  # noqa: E402
+from sfactory import agentsession, causes, config, cost, endings, endingsources, flow, flowstats, identity, outputs, runlog, runner, sdlc, usage  # noqa: E402
 
+# a step the machine slept through, as the engine records it (flow.end's `lost`): what a test ends `interrupted` with
+SLEPT: endings.Ending = endingsources.EngineSource().ending(endingsources.EngineFact(
+    "", "slept", since="2026-12-01T02:10:00+00:00", until="2026-12-01T07:40:00+00:00"))
 SHOP = "local/shop"  # make_project's id: its origin is a local path, so the checkout's folder names it
 from test_cost import Sandbox, at, turn, typed  # noqa: E402
 from test_runlog import write_run  # noqa: E402
@@ -36,6 +39,25 @@ BLOCKS = {
     "build.toml": 'kind = "agent"\nname = "Build"\ndoes = "Builds a task."\nskill = "implement-feature"\n'
                   'runs_in = ["session", "engine"]\n',
 }
+
+def ending_for(result: str, cause: str = "", words: str = "it failed") -> endings.Ending | None:
+    """The record a row a test ends by hand brings (runlog.end asks for one where a step ended badly): a failed one's
+    fallback, in its words and its cause's class; an interrupted one's sleep; None for one that ended well."""
+    if result == "interrupted":
+        return SLEPT
+    return flow.not_ready("the step", causes.class_of(cause) if cause else runlog.CHANGE, words, 20) \
+        if result == "failed" else None
+
+
+def told(run_id: str, step: str = "") -> str:
+    """How the one reader tells the last attempt of a step ended (the run, with no step): its whole text, as the
+    terminal shows it (runlog.why, endings.Told.text)."""
+    run = runlog.get(run_id)
+    row = next((s for s in reversed(run.steps) if s.step == step), None) if step else None
+    t = runlog.why(run, row.seq if row is not None else None, when=str)
+    return t.text() if t is not None else ""
+
+
 FEATURE = {
     "name": "Feature delivery", "description": "Design, approve, build, verify.", "runs_in": ["session"],
     "triggers": [{"manual": True}],
@@ -197,7 +219,7 @@ class RunTests(Base):
 
     @contextlib.contextmanager
     def merged(self):
-        with flow.at_ref(self.repo, "origin/main") as project:
+        with flow.at_ref(self.repo, config.Revision("origin/main", "")) as project:
             yield project
 
     def test_the_merge_page_shows_what_its_step_is_given_in_order_under_the_makers_names(self):
@@ -287,7 +309,7 @@ class RunTests(Base):
             self.assertEqual(flow.answer_prompt(run.id, "design"), "")
         [row] = [s for s in runlog.get(run.id).steps]
         self.assertEqual((row.step, row.attempt, row.result), ("design", 1, "ok"))
-        self.assertIn(f"asked “Which table is the source?”, answered “{said}”", runlog.outputs(run.id)[0]["note"])
+        self.assertEqual(told(run.id, "design"), "")  # it ended well: no ending to tell
 
     def test_a_budget_question_an_earlier_build_asked_is_still_answered_continue_or_stop(self):
         """Nothing asks it now (no wall time bounds a step); one asked before stays answerable, and its wait is the
@@ -315,7 +337,9 @@ class RunTests(Base):
         done = runlog.get(run.id)
         self.assertEqual(([(s.step, s.result, s.cause) for s in done.steps], done.result),
                          ([("design", "failed", runlog.BUDGET)], "failed"))
-        self.assertIn("said stop", runlog.outputs(run.id)[0]["note"])
+        said = told(run.id, "design")
+        self.assertIn("! Stopped: You stopped Design when it ran past its time.", said)  # a budget kind, not a note
+        self.assertIn("answered “stop”", said)  # what it asked and what it was told, kept on the record
 
     def test_a_session_step_blocked_on_a_question_waits_and_its_answer_goes_back_to_the_conversation(self):
         run = runlog.start(SHOP, str(self.repo), "feature", target="task", subject="T-7", session="s9")
@@ -357,21 +381,23 @@ class RunTests(Base):
         strict["steps"][0]["before"] = [{"name": "gate", "run": "echo no >&2; exit 3"}]
         repo = make_project(self.base / "strict", {"feature": strict})
         run = runlog.start(SHOP, str(repo), "feature")
-        with flow.at_ref(repo, "origin/main") as p:
+        with flow.at_ref(repo, config.Revision("origin/main", "")) as p:
             began = flow.begin(p, run.id, "design")
             self.assertFalse(began["ok"])
             self.assertEqual(began["hooks"][0]["excerpt"], "no")
             self.assertEqual(flow.advance(p, runlog.get(run.id))["result"], "failed")
         # why it failed is kept with the step, in a line a person reads: the check, its exit code, what it printed
-        self.assertEqual([o["note"] for o in runlog.outputs(run.id)], ["`gate` failed (exit 3):\nno"])
-        self.assertIn("note: `gate` failed (exit 3):\nno", flow.outputs_text(runlog.get(run.id)))
+        self.assertEqual(told(run.id, "design").splitlines()[:2], [
+            "✕ Not met: At Design, the check “gate” was not met.", "What the command said: “no”"])
+        self.assertIn("✕ Not met: At Design, the check “gate” was not met.\n     What the command said: “no”",
+                      flow.outputs_text(runlog.get(run.id)))
 
     def test_check_runs_the_after_actions_leaving_the_step_open_and_end_does_not_run_them_again(self):
         strict = json.loads(json.dumps(FEATURE))
         strict["steps"][0]["after"] = [{"name": "gate", "run": "test -f fixed || { echo 'fixed is missing'; exit 3; }"}]
         repo = make_project(self.base / "strict", {"feature": strict})
         run = runlog.start(SHOP, str(repo), "feature")
-        with flow.at_ref(repo, "origin/main") as p:
+        with flow.at_ref(repo, config.Revision("origin/main", "")) as p:
             flow.begin(p, run.id, "design")
             first = flow.check(p, run.id, "design", attempt=1)
             self.assertEqual((first["ok"], first["asks"]), (False, ""))  # a first cause: back to the agent
@@ -392,7 +418,7 @@ class RunTests(Base):
         strict["steps"][0]["after"] = [{"name": "gate", "run": "echo 'fixed is missing'; exit 3"}]
         repo = make_project(self.base / "strict", {"feature": strict})
         run = runlog.start(SHOP, str(repo), "feature")
-        with flow.at_ref(repo, "origin/main") as p:
+        with flow.at_ref(repo, config.Revision("origin/main", "")) as p:
             flow.begin(p, run.id, "design")
             self.assertEqual(flow.check(p, run.id, "design", attempt=1)["asks"], "")
             asks = flow.check(p, run.id, "design", attempt=1)["asks"]
@@ -442,7 +468,7 @@ class RunTests(Base):
         strict["steps"][0]["after"] = [{"name": "gate", "run": "echo 'FAIL: test_total (t.T)'; seq 1 400; exit 3"}]
         repo = make_project(self.base / "strict", {"feature": strict}, toml="[logs]\nexcerpt_lines = 5\n")
         run = runlog.start(SHOP, str(repo), "feature")
-        with flow.at_ref(repo, "origin/main") as p:
+        with flow.at_ref(repo, config.Revision("origin/main", "")) as p:
             flow.begin(p, run.id, "design")
             first = flow.check(p, run.id, "design", attempt=1)
         log = outputs.folder(run.id, "design", 1) / "after-log.txt"
@@ -457,7 +483,7 @@ class RunTests(Base):
         with self.merged() as p:
             flow.begin(p, run.id, "design")
             flow.end(p, run.id, "design", "failed", "the agent was refused 1 command it needed")
-        self.assertEqual([o["note"] for o in runlog.outputs(run.id)], ["the agent was refused 1 command it needed"])
+        self.assertIn("The agent's last words: “the agent was refused 1 command it needed”", told(run.id, "design"))
 
     def test_a_check_that_fails_the_same_way_again_asks_and_a_rejection_ends_it(self):
         run = runlog.start(SHOP, str(self.repo), "feature")
@@ -503,7 +529,7 @@ class RunTests(Base):
         quiet["steps"][1]["asks"] = "never"
         repo = make_project(self.base / "quiet", {"feature": quiet})
         run = runlog.start(SHOP, str(repo), "feature")
-        with flow.at_ref(repo, "origin/main") as p:
+        with flow.at_ref(repo, config.Revision("origin/main", "")) as p:
             flow.begin(p, run.id, "design")
             flow.end(p, run.id, "design", "ok")
             self.assertEqual(flow.advance(p, runlog.get(run.id))["step"]["id"], "build")
@@ -520,7 +546,7 @@ class RunTests(Base):
     def test_settings_read_at_a_commit_belong_to_its_repository(self):
         repo = make_project(self.base / "own", toml='[[budgets]]\nproject = "local/shop"\nmonthly_spend_usd = 5\n'
                                                      '[ci]\norder = ["pool"]\n[ci.targets.pool]\nkind = "pool"\n')
-        with flow.at_ref(repo, "origin/main") as p:
+        with flow.at_ref(repo, config.Revision("origin/main", "")) as p:
             self.assertEqual([b.project for b in p.cfg.cost.budgets], [SHOP])  # not the extracted folder's
             self.assertEqual(p.cfg.ci.targets["pool"].label, "shop-ci")
 
@@ -537,7 +563,7 @@ class RunTests(Base):
             self.assertEqual((started["root"], started["branch"]), (str(place.worktree), f"factory/flow-feature/{rid}"))
             self.assertEqual(runlog.get(rid).root, str(place.worktree))
             self.assertEqual(git("rev-parse", "--abbrev-ref", "HEAD", cwd=place.worktree), place.branch)
-            with flow.at_ref(self.repo, "origin/main") as p:
+            with flow.at_ref(self.repo, config.Revision("origin/main", "")) as p:
                 flow.begin(p, rid, "design")
                 (place.worktree / "design.md").write_text("# plan\n")
                 self.assertTrue(flow.end(p, rid, "design", "ok")["ok"])
@@ -808,6 +834,9 @@ class FlowFiguresTests(Sandbox):
         self.assertEqual(set(review.steps), {"look"})
 
     def test_project_spend_has_times_per_step(self):
+        def old(words: str) -> str:  # a row written before the record (write_run keeps its words as they were)
+            return f"build failed; this was written before endings were recorded, shown as it was kept. As recorded: “{words}”"
+
         self.seed()
         write_run([{"id": "rf", "project": SHOP, "process": "feature", "started": 3600, "ended": 3000,
                     "result": "failed", "steps": [{"step": "build", "begun": 3600, "ended": 3000, "result": "failed",
@@ -818,16 +847,19 @@ class FlowFiguresTests(Sandbox):
         for step in out["steps"]:
             self.assertIs(step["times"], out["times"].steps[step["id"]])
         build = out["times"].steps["build"]
-        self.assertEqual((build.attempts, build.failed, [w.text for w in build.whys]), (2, 1, ["first words"]))
+        self.assertEqual((build.attempts, build.failed, [w.text for w in build.whys]), (2, 1, [old("first words")]))
         self.assertIs(flow.project_spend(self.project, "feature", self.since, read), out)  # nothing changed: kept
-        runlog.output_end("rf", 1, note="second words")  # the same attempt's words, changed later
+        runlog.add_ending("rf", 1, endingsources.HumanSource().ending(endingsources.HumanFact(
+            "Build", "noted", 20, "second words")))  # the same attempt's words, changed later
         again = flow.project_spend(self.project, "feature", self.since, read)
-        self.assertEqual([w.text for w in again["times"].steps["build"].whys], ["second words"])
+        self.assertEqual([w.text for w in again["times"].steps["build"].whys],
+                         ["You answered Build: noted. Your words: “second words”"])
         write_run([{"id": "rg", "project": SHOP, "process": "feature", "started": 2000, "ended": 1900,
                     "result": "failed", "steps": [{"step": "build", "begun": 2000, "ended": 1900, "result": "failed",
                                                    "note": "new words"}]}], NOW)
         third = flow.project_spend(self.project, "feature", self.since, read)
-        self.assertEqual([w.text for w in third["times"].steps["build"].whys], ["new words", "second words"])
+        self.assertEqual([w.text for w in third["times"].steps["build"].whys],
+                         [old("new words"), "You answered Build: noted. Your words: “second words”"])
 
 
     def test_project_spend_says_where_each_runs_machine_time_was_lost_and_the_windows(self):
@@ -1478,14 +1510,14 @@ class EventTests(Base):
         repo = make_project(self.base, {"feature": trusting})
         for answer in ("changes", "approved", "approved"):
             run = runlog.start(SHOP, str(repo), "feature")
-            with flow.at_ref(repo, "origin/main") as p:
+            with flow.at_ref(repo, config.Revision("origin/main", "")) as p:
                 flow.begin(p, run.id, "design")
                 flow.end(p, run.id, "design", "ok")
                 flow.answer(p, run.id, "approve", answer)
             runlog.finish(run.id, "stopped")  # one open run of a flow at a time: the next starts once this one ends
         self.assertEqual(runlog.streak(SHOP, "feature", "approve"), 2)
         run = runlog.start(SHOP, str(repo), "feature")
-        with flow.at_ref(repo, "origin/main") as p:
+        with flow.at_ref(repo, config.Revision("origin/main", "")) as p:
             flow.begin(p, run.id, "design")
             flow.end(p, run.id, "design", "ok")
             item = flow.waiting(p, runlog.get(run.id)) or {}
@@ -1494,7 +1526,7 @@ class EventTests(Base):
         trusting["steps"][1]["trusted_since"] = "2026-11-30"
         trusted = make_project(self.base / "t", {"feature": trusting})
         run = runlog.start(SHOP, str(trusted), "feature")
-        with flow.at_ref(trusted, "origin/main") as p:
+        with flow.at_ref(trusted, config.Revision("origin/main", "")) as p:
             flow.begin(p, run.id, "design")
             flow.end(p, run.id, "design", "ok")
             self.assertEqual(flow.advance(p, runlog.get(run.id))["step"]["id"], "build")  # approved itself
@@ -1509,7 +1541,7 @@ class EventTests(Base):
         self.assertEqual(runlog.streak(SHOP, "feature", "approve"), 0)  # the streak starts again
         runlog.finish(run.id, "failed")
         run = runlog.start(SHOP, str(trusted), "feature")
-        with flow.at_ref(trusted, "origin/main") as p:
+        with flow.at_ref(trusted, config.Revision("origin/main", "")) as p:
             flow.begin(p, run.id, "design")
             flow.end(p, run.id, "design", "ok")
             self.assertEqual(flow.advance(p, runlog.get(run.id))["how"], "ask")  # asks again

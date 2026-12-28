@@ -14,7 +14,9 @@ waiting. Read it a part at a time if it is long.
 
 ## 1. Understand the ask
 
-Read the file in full. Where the ask names a part of the product, look at the code and docs far enough to say what
+Read the file in full. When the prompt has an `images` input, it is a folder of the pictures the person added with
+their words (screenshots, most often): open each file in it and read it as part of the ask; an empty folder means
+they added none. Where the ask names a part of the product, look at the code and docs far enough to say what
 happens today, so the description is true. Don't design or build the solution.
 
 ## 2. Compare

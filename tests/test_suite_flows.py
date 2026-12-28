@@ -272,7 +272,7 @@ class Condition(Suite):
     def test_the_pinned_flow_is_read_not_the_one_merged_since(self):
         self.make({"proved": PROVED})
         self.start("proved")
-        flow.pin_run(self.repo, self.run_id, "origin/main")
+        flow.pin_run(self.repo, self.run_id, config.Revision("origin/main", ""))
         self.to_the_docs(**{"b.txt": "a fix\n"})
         gone = json.loads(json.dumps(PROVED))
         gone["steps"] = [x for x in gone["steps"] if x["id"] not in ("docs", "docs-changed", "tests-after-docs")]
@@ -452,7 +452,8 @@ class FailedLog(Suite):
         self.assertTrue(log.read_text().endswith("the last line\n"))
         entry = next(e for e in flow.plan(self.p, "proved") if e["id"] == "build")
         told = flow.feedback(self.p, runlog.get(self.run_id), entry)
-        self.assertIn(f"(last 150 of 3001 lines; whole: {log})", told)
+        self.assertIn("(last 150 of 3002 lines; whole: log.txt)", told)  # the bound, and the kept file by its name
+        self.assertIn(f"Open the whole output: {log}\n", told)  # where it lies, as the step opens it
         self.assertIn("the last line", told)
         self.assertIn("run the tests you name", told)
 

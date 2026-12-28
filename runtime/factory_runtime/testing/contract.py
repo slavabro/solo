@@ -7,7 +7,8 @@ A runtime module is a package under `factory_runtime/` with a `core/` folder. It
     testing/                     fakes and conformance cases: may import anything of the module
 
 and across modules: a module never imports another, except `factory_runtime.temporal` and the process module's step-type
-API (a module adds its own step types, modules.md §3). The older packages (`process`, `temporal`, `testing`) predate the
+API (a module adds its own step types, modules.md §3), and the core of `factory_runtime.endings` (SHARED_CORE): the one
+pure standard-library record every module tells an ending with, which any layer, its core included, may import. The older packages (`process`, `temporal`, `testing`) predate the
 contract: they are not modules, and they are listed in EXEMPT so the exemption is visible.
 
 `check(root)` returns one sentence per violation; an empty list is a pass. The check reads source with `ast` and never
@@ -23,6 +24,9 @@ from pathlib import Path
 PACKAGE = "factory_runtime"
 EXEMPT = ("process", "temporal", "testing")  # not modules: they predate the contract (F-43 step 3 brings them in)
 SHARED = ("temporal",)  # any module's binding may import these
+# Any layer of a module, its core included, may import these modules' core (and nothing else of them): the shared base
+# every module tells an ending with is one standard-library file with no I/O, not a second module of its own kind
+SHARED_CORE = ("endings",)
 STEP_API = "process"  # a binding may import the process module's public step-type API
 PURE_ALLOWED = {"pydantic"}  # beside the standard library
 ENV_READS = {"environ", "getenv", "getenvb"}
@@ -71,6 +75,11 @@ def _pure_files(module: Path) -> list[Path]:
     return files
 
 
+def _shared_core(name: str) -> bool:
+    """`name` is the core of a SHARED_CORE module (a pure base any layer may import)."""
+    return any(name == f"{PACKAGE}.{m}.core" or name.startswith(f"{PACKAGE}.{m}.core.") for m in SHARED_CORE)
+
+
 def _check_pure(module: Path, root: Path) -> list[str]:
     """core, ports and events: the standard library, pydantic, and the module's own pure layers; no config reads."""
     found = []
@@ -86,17 +95,18 @@ def _check_pure(module: Path, root: Path) -> list[str]:
             if top in sys.stdlib_module_names or top in PURE_ALLOWED:
                 continue
             if name == own or name.startswith(own + ".core") or name.startswith(own + ".ports") \
-                    or name.startswith(own + ".events"):
+                    or name.startswith(own + ".events") or _shared_core(name):
                 continue
-            found.append(f"{where}:{line}: `{name}` in a pure layer (only the standard library, pydantic and the "
-                         f"module's own core, ports and events)")
+            found.append(f"{where}:{line}: `{name}` in a pure layer (only the standard library, pydantic, the "
+                         f"module's own core, ports and events, and the core of `{', '.join(SHARED_CORE)}`)")
         found += [f"{where}:{line}: reads the environment: a module takes its settings as arguments, never from a "
                   f"product's config" for line in _env_reads(path)]
     return found
 
 
 def _check_across(module: Path, root: Path, names: set[str]) -> list[str]:
-    """No module imports another, except the shared framework package and (in bindings) the process module's step API."""
+    """No module imports another, except the shared framework package, (in bindings) the process module's step API and
+    the core of a SHARED_CORE module."""
     found = []
     for path in sorted(module.rglob("*.py")):
         where = path.relative_to(root.parent)
@@ -105,13 +115,14 @@ def _check_across(module: Path, root: Path, names: set[str]) -> list[str]:
             if not name.startswith(PACKAGE + "."):
                 continue
             other = name.split(".")[1]
-            if other == module.name or other in SHARED:
+            if other == module.name or other in SHARED or _shared_core(name):
                 continue
             if other == STEP_API and in_bindings:
                 continue
             if other in names or other in EXEMPT:
                 found.append(f"{where}:{line}: imports `{name}`: a module never imports another "
-                             f"(it emits an event; only `{', '.join(SHARED)}` and, in bindings, `{STEP_API}` are allowed)")
+                             f"(it emits an event; only `{', '.join(SHARED)}`, the core of "
+                             f"`{', '.join(SHARED_CORE)}` and, in bindings, `{STEP_API}` are allowed)")
     return found
 
 

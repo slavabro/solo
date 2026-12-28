@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from .. import config as config_mod
-from .. import engine, gh
+from .. import confighome, engine, gh
 from ..deploy import health as deploy_health
 from ..deploy import inventory as deploy_inventory
 from ..deploy import model as deploy_model
@@ -299,13 +299,20 @@ def _config(project: str, checkout: Path | None, direction: str) -> config_mod.C
     if direction == TEARDOWN:
         raise MachineError(f"no checkout of {project} at {checkout} (--checkout PATH names where it is)"
                            if checkout else f"this machine does not host {project} (factory machine show)")
-    return config_mod.parse(Path(checkout or "."), remote_config(project), Path(f"{project}:{config_mod.CONFIG_NAME}"),
-                            project)
+    return _merged(project, checkout)
+
+
+def _merged(project: str, checkout: Path | str | None) -> config_mod.Config:
+    """The project's settings as merged on GitHub: its `.factory.toml` and, once it has moved, the config branch's
+    settings file, the pair every reader reads (never the code's file alone for a moved project)."""
+    code = remote_config(project)
+    return config_mod.parse_pair(Path(checkout or "."), code, Path(f"{project}:{config_mod.CONFIG_NAME}"), project,
+                                 settings=remote_settings(project, code))
 
 
 def _usual_checkout(project: str, role: str) -> str:
     """A part this machine has no record of (set up by hand) is left from where its config puts it, when it is there."""
-    cfg = config_mod.parse(Path("."), remote_config(project), Path(f"{project}:{config_mod.CONFIG_NAME}"), project)
+    cfg = _merged(project, None)
     settings = cfg.machine.roles.get(role)
     if settings is None:
         raise MachineError(f"{project} has no [machine.{role}] in its .factory.toml")
@@ -322,6 +329,28 @@ def remote_config(project: str) -> str:
     if got.returncode:
         raise MachineError(f"can't read {project}'s {config_mod.CONFIG_NAME} from GitHub: {got.stderr.strip()[-300:]}")
     return got.stdout
+
+
+def remote_settings(project: str, code: str) -> str | None:
+    """The config branch's settings file on GitHub when the project's `.factory.toml` (`code`) says it has moved
+    (confighome.MARK), else None: the factory's keys are then in `code` itself. A branch with no such file holds no
+    settings ("", as config.settings_text_at reads it); a branch GitHub says it has not is lost, in the words that name
+    the push restoring it; any other failure is GitHub's own, said as it said it."""
+    if not config_mod.marked(code):
+        return None
+    rel = f"{config_mod.sdlc_folder(code)}/{confighome.SETTINGS_FILE}"
+    got = gh.call(None, "api", f"repos/{project}/contents/{rel}?ref={confighome.BRANCH}",
+                  "-H", "Accept: application/vnd.github.raw")
+    if not got.returncode:
+        return got.stdout
+    if not gh.missing(gh.GhError(got.stderr)):
+        raise MachineError(f"can't read {project}'s {rel} on {confighome.BRANCH} from GitHub: {got.stderr.strip()}")
+    branch = gh.call(None, "api", f"repos/{project}/branches/{confighome.BRANCH}", "--silent")
+    if not branch.returncode:
+        return ""  # the branch is there and holds no settings file
+    if gh.missing(gh.GhError(branch.stderr)):
+        raise MachineError(f"can't read {project}'s settings: {confighome.lost(forge='GitHub')}")
+    raise MachineError(f"can't read {project}'s {confighome.BRANCH} from GitHub: {branch.stderr.strip()}")
 
 
 def _gh_login(host: Host) -> None:

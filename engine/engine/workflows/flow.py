@@ -46,11 +46,13 @@ from typing import Any
 
 from temporalio import workflow
 from temporalio.common import VersioningBehavior
-from temporalio.exceptions import ActivityError, ApplicationError, CancelledError, TimeoutError
+from temporalio.exceptions import ActivityError, ApplicationError, CancelledError, TimeoutError, TimeoutType
 
 with workflow.unsafe.imports_passed_through():
     from factory_runtime.process import STEP_RETRY
     from engine import attributes
+    # the endings core alone (the runtime's byte-identical copy): no I/O at import or in what the workflow calls
+    from factory_runtime.endings.core import EngineFact, EngineSource, plain
     from engine.models import (
         FlowCheck,
         FlowHold,
@@ -76,6 +78,45 @@ WORLD = "world"  # the failure class the workflow sets (sfactory/causes.py; a te
 def is_lost(e: ActivityError) -> bool:
     """The session was lost to a timeout: its heartbeat stopped (a worker that died, or a machine that slept)."""
     return isinstance(e.cause, TimeoutError)
+
+
+def carried(e: ActivityError) -> dict[str, Any]:
+    """The record an activity's failure carried in its details (`endings.plain(e, quote=False)`), or {}."""
+    cause = e.cause
+    if isinstance(cause, ApplicationError) and cause.details and isinstance(cause.details[0], dict) \
+            and "kind" in cause.details[0]:
+        return dict(cause.details[0])
+    return {}
+
+
+def named(ending: dict[str, Any], step: str) -> dict[str, Any]:
+    """The record with its step named: an activity that is not told the step (the worktree's setup) leaves it to the
+    workflow, which knows it."""
+    if not step or ending.get("names", {}).get("step"):
+        return ending
+    return {**ending, "names": {**ending.get("names", {}), "step": step}}
+
+
+def ending_of(e: ActivityError, step: str) -> dict[str, Any]:
+    """The record of a failed activity at a step: the one the activity carried, else the engine's own, told by the
+    failure's type, never from its text. `engine.between_steps` is not this path: it is `_fail`'s, at no step."""
+    if own := carried(e):
+        return named(own, step)
+    cause = e.cause
+    how = ("silent" if isinstance(cause, TimeoutError) and cause.type == TimeoutType.HEARTBEAT else
+           "out_of_time" if isinstance(cause, TimeoutError) else "unknown")  # unknown: the fallback, step named
+    permanent = isinstance(cause, ApplicationError) and cause.non_retryable
+    record: dict[str, Any] = plain(EngineSource().ending(EngineFact(step, how, permanent)), quote=False)
+    return record
+
+
+def run_ending(e: ActivityError | None = None) -> dict[str, Any]:
+    """The record of a run that failed outside any step: what the failure carried (a refused flow), else the engine's
+    own `engine.between_steps`, no step at fault."""
+    if e is not None and (own := carried(e)):
+        return own
+    record: dict[str, Any] = plain(EngineSource().ending(EngineFact("", "between_steps")), quote=False)
+    return record
 
 
 # How an agent step is scheduled. No wall time bounds a session: the client bounds its own requests, a call past the
@@ -199,11 +240,11 @@ class FlowWorkflow:
         self.looks += 1
 
     async def _unprepared(self, ref: FlowRef, paths: RunPaths, step_in: FlowStepInput, why: str,
-                          permanent: bool) -> FlowResult:
+                          permanent: bool, ending: dict[str, Any] | None = None) -> FlowResult:
         """The worktree could not be made: its worktree goes (unpushed work is kept), and the run ends failed (an open
         one would hold its task and a slot), its failure counting towards pausing the flow's schedules."""
         await self._state("remove_worktree", StepInput(repo=ref.repo, paths=paths, run_id=self.run_id), StepResult)
-        return await self._fail(step_in, why, permanent)
+        return await self._fail(step_in, why, permanent, ending)
 
     @workflow.run
     async def run(self, inp: FlowInput) -> FlowResult:
@@ -262,6 +303,8 @@ class FlowWorkflow:
             # An activity failed outside a step's own result (a configuration the build cannot read, a repo that is gone): the
             # run must not stay open, saying Running for ever and refusing the next run on the work. It ends failed, with why.
             permanent = isinstance(e.cause, ApplicationError) and e.cause.non_retryable
+            if workflow.patched("ending-record"):
+                return await self._fail(step_in, str(e.cause or e)[:500], permanent, run_ending(e))
             return await self._fail(step_in, str(e.cause or e)[:500], permanent)
 
     async def _place(self, step_in: FlowStepInput) -> None:
@@ -290,8 +333,10 @@ class FlowWorkflow:
             # a heartbeat that stopped: the machine may have slept through the step; as for an agent step, flow_end
             # ends it as a script step ends (flow.end): interrupted when the machine's record says it slept through
             # it (it runs again), else the world's; a try still running ends its own row first
+            # the engine's own record, from the failure's type, beside the developer's line two tries are told by
+            failure = {"ending": ending_of(e, this.step)} if workflow.patched("ending-record") else {}
             ended = await self._state("flow_end", this.model_copy(update={
-                "result": "failed", "problem": str(e.cause or e)[:500], "cause": WORLD, "lost": True,
+                "result": "failed", "problem": str(e.cause or e)[:500], "cause": WORLD, **failure, "lost": True,
                 "gave_up": workflow.now().isoformat(), "checked": True}), FlowStepResult)
             assert isinstance(ended, FlowStepResult)
             if ended.ok or ended.message == "waiting":
@@ -325,9 +370,13 @@ class FlowWorkflow:
                 await self._place(this)
                 placed, recorded = True, None  # held for a place meanwhile: its wait is recorded and read again
 
-    async def _fail(self, step_in: FlowStepInput, problem: str, permanent: bool) -> FlowResult:
-        """End the run failed outside any step, with why; `permanent`: trying again cannot help."""
-        await self._state("flow_close", step_in.model_copy(update={"problem": problem, "permanent": permanent}),
+    async def _fail(self, step_in: FlowStepInput, problem: str, permanent: bool,
+                    ending: dict[str, Any] | None = None) -> FlowResult:
+        """End the run failed outside any step, with why (`ending`, the record; an execution begun before the record
+        sends `problem`, its words); `permanent`: trying again cannot help. `problem` stays the workflow's summary, a
+        developer's line."""
+        why = {"ending": ending} if ending else {}
+        await self._state("flow_close", step_in.model_copy(update={"problem": problem, **why, "permanent": permanent}),
                           FlowStepResult)
         self.state = "failed"
         return FlowResult(state="failed", run_id=self.run_id, summary=problem)
@@ -392,12 +441,16 @@ class FlowWorkflow:
                         summary="fresh worktree and the repo's setup")
                     unready = "" if prepared.ok else prepared.message or "the worktree could not be prepared"
                     permanent = prepared.permanent
+                    unprepared = named(prepared.ending, nxt.step) if prepared.ending else {}
                 except ActivityError as e:  # the setup failed on every try
                     if isinstance(e.cause, CancelledError):
                         raise
                     unready = str(e.cause or e)[:500]
                     permanent = isinstance(e.cause, ApplicationError) and e.cause.non_retryable
+                    unprepared = ending_of(e, nxt.step)
                 if unready:
+                    if workflow.patched("ending-record"):
+                        return await self._unprepared(ref, paths, step_in, unready, permanent, unprepared)
                     return await self._unprepared(ref, paths, step_in, unready, permanent)
             self.state = f"{nxt.step} ({nxt.how})"
             if nxt.how == "ask":  # a person's step, or a step that failed the same way again (what it asks)
@@ -437,6 +490,7 @@ class FlowWorkflow:
             assert paths is not None
             agents += 1
             problem, cause, asks = "", "", ""
+            ending: dict[str, Any] = {}  # why the step ended badly, as its record (`ending-record`)
             lost, gave_up = False, ""
             prompt, resume, fallback = nxt.prompt, nxt.resume, nxt.fallback_prompt  # a person's answer continues its session
             done = began.discussed  # a person's own session did this step's work
@@ -444,6 +498,7 @@ class FlowWorkflow:
             # one rule for going again: a check that fails some new way goes back to the agent, one that fails the
             # same way again asks the person (flow.check)
             once = workflow.patched("once-per-cause")
+            recorded = workflow.patched("ending-record")  # the step's record goes to flow_end, not its words
             while True:  # the agent works; its `after` checks run; a failing one goes back to it, within its bounds
                 result = "ok"
                 if not done:  # a discussion already did this step's first turn
@@ -462,12 +517,18 @@ class FlowWorkflow:
                             continue
                         result = "ok" if session.ok else "failed"  # not ok: the agent ran but could not do its work
                         problem, cause = ("", "") if session.ok else (session.message, session.cause)
+                        if recorded and not session.ok:
+                            ending = named(session.ending, nxt.step)
                         asks = session.question if session.status == "blocked" else ""
                     except ActivityError as e:  # the world's (not the change's)
                         result = "failed"
                         lost = is_lost(e)  # a heartbeat that stopped: the machine may have slept through it
                         gave_up = workflow.now().isoformat()
+                        # the developer's line stays: two tries are told apart by it (flow.failure_cause), as before
                         problem, cause = str(e.cause or e)[:500], WORLD
+                        if recorded:
+                            ending = ending_of(e, nxt.step)
+                            cause = ending["cls"] or WORLD
                 done = False
                 if result != "ok" or asks:
                     break
@@ -478,6 +539,8 @@ class FlowWorkflow:
                 if once:
                     if checked.capped:  # the run's cost cap: a person's limit, no more turns
                         result, problem = "failed", f"{checked.why}\n(the run's cost cap is reached)"
+                        if recorded:
+                            ending, cause = checked.ending, checked.ending.get("cls", "")
                         break
                     if checked.asks:  # it failed the same way again: the person says continue or stop
                         asks = checked.asks
@@ -489,6 +552,8 @@ class FlowWorkflow:
                     stopped = ("the run's cost cap is reached" if checked.capped else
                                f"{checked.retries} sends back did not satisfy it")
                     result, problem = "failed", f"{checked.why}\n({stopped})"
+                    if recorded:
+                        ending, cause = checked.ending, checked.ending.get("cls", "")
                     break
                 prompt, fallback, resume = checked.feedback, f"{nxt.prompt}\n\n{checked.feedback}", True
             if asks:  # blocked: the run waits for the person's answer with the step open, as at a human step
@@ -499,8 +564,8 @@ class FlowWorkflow:
                 self.state = f"waiting for an answer to {nxt.step}"
                 return FlowResult(state="waiting", run_id=self.run_id, summary=f"{nxt.step} asks: {asks[:300]}")
             ended = await self._state("flow_end", this.model_copy(update={
-                "result": result, "problem": problem, "cause": cause, "lost": lost, "gave_up": gave_up,
-                "checked": result == "ok" or bool(problem)}),
+                "result": result, "problem": problem, "ending": ending, "cause": cause, "lost": lost,
+                "gave_up": gave_up, "checked": result == "ok" or bool(problem) or bool(ending)}),
                 FlowStepResult)
             assert isinstance(ended, FlowStepResult)
             if ended.interrupted:

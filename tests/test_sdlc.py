@@ -17,6 +17,7 @@ import isolation  # noqa: F401,E402 — the user's state is never touched (tests
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
 
 from sfactory import cli, config, flow, runlog, sdlc, starts  # noqa: E402
+from test_flow import ending_for  # noqa: E402
 
 PLUGIN = Path(__file__).resolve().parents[1] / "plugins" / "factory"
 
@@ -107,7 +108,7 @@ class WorkThatNothingLands(Project):
         project = sdlc.load(config.load(self.root))
         run = runlog.start("old", str(self.root), "upgrade", executor="engine")
         runlog.begin(run.id, "upgrade", "m")
-        runlog.end(run.id, "failed", cause=runlog.CHANGE)
+        runlog.end(run.id, "failed", cause=runlog.CHANGE, ending=ending_for("failed"))
         runlog.finish(run.id, "failed")
         runlog.reopen(run.id)
         self.assertEqual(flow.advance(project, runlog.get(run.id))["step"]["id"], "upgrade")
@@ -1189,6 +1190,62 @@ class SupportResolve(unittest.TestCase):
         text = (Path(__file__).resolve().parents[1] / "plugins/factory/skills/support-resolve/SKILL.md").read_text()
         self.assertNotRegex(text, r"(?i)\brun the tests\b")
         self.assertIn("the next step runs the project's checks", text)
+
+
+class CheckThePair(unittest.TestCase):
+    """`factory sdlc check` reads the code with the config branch's head: a code change that would break the live
+    flows fails it, in any project; with no branch it reads `.factory.toml` alone; a copy left on the default branch is
+    named."""
+    BLOCK = 'kind = "script"\nname = "Mine"\ndoes = "the project\'s own step"\nrun = ["true"]\nruns_in = ["engine"]\n'
+    FLOW = json.dumps({"name": "Mine", "runs_in": ["engine"], "triggers": [{"manual": True}],
+                       "steps": [{"id": "mine", "block": "repo:mine"}]})
+
+    def setUp(self):
+        from test_flow_pin import Remote
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name)
+        self.Remote = Remote
+
+    def check(self, repo):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = cli.main(["--repo", str(repo), "sdlc", "check"])
+        return code, out.getvalue() + err.getvalue()
+
+    def test_a_code_tree_without_a_block_the_branchs_flow_names_is_refused_naming_both(self):
+        remote = self.Remote(self.base, {".factory.toml": "[verify]\ncommands = ['true']\n"}, settings="",
+                             flows={".factory/processes/mine.json": self.FLOW})
+        code, said = self.check(remote.clone())
+        self.assertEqual(code, 1, said)
+        self.assertIn("mine.json", said)
+        self.assertIn("repo:mine", said)
+
+    def test_a_matching_pair_passes(self):
+        remote = self.Remote(self.base, {".factory.toml": "[verify]\ncommands = ['true']\n",
+                                         ".factory/blocks/mine.toml": self.BLOCK},
+                             settings="[limits]\nwindow = 10\n", flows={".factory/processes/mine.json": self.FLOW})
+        code, said = self.check(remote.clone())
+        self.assertEqual(code, 0, said)
+        self.assertIn("sdlc check passed", said)
+
+    def test_a_repo_with_no_config_branch_reads_its_factory_toml_alone(self):
+        remote = self.Remote(self.base, {".factory.toml": "[verify]\ncommands = ['true']\n[limits]\nwindow = 10\n",
+                                         ".factory/blocks/mine.toml": self.BLOCK,
+                                         ".factory/processes/mine.json": self.FLOW})
+        code, said = self.check(remote.clone())
+        self.assertEqual(code, 0, said)
+        self.assertNotIn("delete it", said)
+
+    def test_a_flow_left_on_the_default_branch_after_the_move_is_named_a_stray(self):
+        remote = self.Remote(self.base, {".factory.toml": "[verify]\ncommands = ['true']\n[limits]\nwindow = 10\n",
+                                         ".factory/blocks/mine.toml": self.BLOCK,
+                                         ".factory/processes/mine.json": self.FLOW},
+                             settings="[limits]\nwindow = 10\n", flows={".factory/processes/mine.json": self.FLOW})
+        code, said = self.check(remote.clone())
+        self.assertEqual(code, 0, said)
+        self.assertIn(".factory/processes: the config branch holds it (factory/config), so this copy is never read", said)
+        self.assertIn("limits.window is read from .factory/settings.toml on factory/config, not here: delete it", said)
 
 
 if __name__ == "__main__":

@@ -924,7 +924,7 @@ class FlowsFiguresServedTest(Fixture, unittest.TestCase):
         since = got.since
         totals = []
         for root in (self.web, self.api):
-            with factory_flow.at_ref(root, "origin/main") as project:
+            with factory_flow.at_ref(root, factory_flow.config_mod.Revision("origin/main", "")) as project:
                 totals.append(factory_flow.project_spend(project, "upgrade", since)["total"])
         upgrade = got.by_flow[("", "upgrade")]
         self.assertEqual((upgrade.runs, upgrade.tokens, upgrade.counted), (1, sum(t["tokens"] for t in totals), 2))
@@ -1388,7 +1388,8 @@ class EngineFlowsTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
             made = await actions.act(self.client, self.settings, TOOLS, "flow.attach", given={"flow_id": "efficiency"})
             failed = await self.result(made.workflow_id)
             self.assertEqual(failed["state"], "failed", failed)
-            self.assertIn("has its own flow called Efficiency", runlog.why(runlog.get(failed["run_id"])))  # its words
+            told = runlog.why(runlog.get(failed["run_id"]), when=str)
+            self.assertIn("has its own flow called Efficiency", told.text() if told is not None else "")  # its words
 
     async def test_the_pickers_answer_starts_one_run_per_project(self):
         """Tests 9d and 9e: one tick and one untick confirm as two rows and start two runs; an open PR refuses the
@@ -1495,6 +1496,55 @@ class WordsSayWhatTheNumbersShow(unittest.TestCase):
                 self.assertEqual("about the same" in said, same, said)
                 if not same:
                     self.assertIn("3%", said)
+
+
+
+class LiveFlowTest(Fixture, unittest.TestCase):
+    """Test 26 (#690): a moved project's flows are read through the pair (its flows from the config branch, not the
+    default branch's copies), and the flow's confirm, draft and notice say the change is live; a project that has not
+    moved keeps the PR words."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        from engine.factory import confighome
+        live = own("Mine, live", {"id": "a", "block": "repo:make"}, department="engineering")
+        git("checkout", "-q", "--orphan", confighome.BRANCH, cwd=self.web)
+        git("rm", "-rqf", ".", cwd=self.web)
+        commit(self.web, {f".factory/{confighome.SETTINGS_FILE}": '[agent]\ncommand = ["true"]\n',
+                          flow_file("mine"): live, flow_file("called"): CALLED, flow_file("caller"): CALLER,
+                          flow_file("upgrade"): {"extends": "factory:upgrade"}}, "move")
+        git("push", "-q", "origin", confighome.BRANCH, cwd=self.web)
+        git("checkout", "-q", "-f", "main", cwd=self.web)
+        git("fetch", "-q", "origin", cwd=self.web)
+
+    def view(self, project: str, process: str) -> ops.FlowView:
+        return ops.flow_view(self.settings, project, process, usage=factory_flow.Usage(datetime.now(timezone.utc), ()))
+
+    def test_a_moved_projects_flow_is_read_from_the_config_branch_and_its_change_is_live(self):
+        view = self.view(WEB, "mine")
+        self.assertEqual((view.name, view.live), ("Mine, live", True))  # the config branch's, not main's "Mine"
+        shown = ops.ChangePreview((("Model · a", "none", "Haiku"),), True, (factory_flow.Change("a", "model", "haiku"),))
+        settings = EngineSettings(time_zone="UTC")
+        confirm = pages.confirm_flow_change(settings, view, "a", shown, {"project": WEB}, "tok")
+        self.assertIn("Change it live?", confirm)
+        self.assertIn("every run that starts after it reads it", confirm)
+        for words in ("Open the PR", "reviewed as code", "Settings only"):
+            self.assertNotIn(words, confirm)
+        ops._save_draft(self.settings, WEB, "mine", [factory_flow.Change("a", "description", "Makes it")])
+        bar = pages.draft_bar(self.view(WEB, "mine"), "tok")
+        self.assertIn("Review and change it live…", bar)
+        self.assertNotIn("Open the PR", bar)
+        self.assertNotIn("reviewed as code", bar)
+
+    def test_a_project_that_has_not_moved_keeps_the_pr_words(self):
+        view = self.view(API, "upgrade")
+        self.assertFalse(view.live)
+        shown = ops.ChangePreview((("Model · plan", "none", "Haiku"),), True,
+                                  (factory_flow.Change("plan", "model", "haiku"),))
+        confirm = pages.confirm_flow_change(EngineSettings(time_zone="UTC"), view, "plan", shown, {"project": API},
+                                            "tok")
+        self.assertIn("Open a PR for this change?", confirm)
+        self.assertIn("Open the PR", confirm)
 
 
 if __name__ == "__main__":

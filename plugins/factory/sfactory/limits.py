@@ -220,7 +220,7 @@ def read(project: sdlc.Project, until: dt.datetime | None = None) -> Reading:
     lane = lane_queue.entries(pid, (lane_queue.LANDED,), landed_since=since.astimezone(dt.timezone.utc).isoformat(
         timespec="microseconds")) if since else []  # the window's landings, and their reverts
     reading = judge(runs, plans, project.cfg.limits, until, window, flow.person_waits(pid, mine, since, until), lane,
-                    outputs=runlog.outputs_of(ids), keys=flow.cause_keys(mine), reasons=runlog.reasons_of(ids))
+                    outputs=runlog.outputs_of(ids), keys=flow.cause_keys(mine), reasons=runlog.endings_of(mine))
     keys, by, at = ended(pid)
     still = tuple(k for k in keys if k in {f.key for f in reading.over})
     if keys and not still:

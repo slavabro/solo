@@ -12,6 +12,7 @@ from temporalio.api.common.v1 import Payload
 from temporalio.testing import ActivityEnvironment
 
 from factory_runtime.temporal import (
+    BLOB_SIZE_ERROR,
     BLOB_SIZE_WARN,
     BASE_PASSTHROUGH_MODULES,
     DATA_SHAPE_ERRORS,
@@ -55,6 +56,14 @@ class SettingsTest(unittest.TestCase):
             s = TemporalSettings.from_env(server_url="localhost:7243")
         self.assertEqual((s.task_queue, s.namespace, s.server_url, s.warn_bytes), ("q", "factory", "localhost:7243", 5))
         self.assertEqual(s.compress_min_bytes, BLOB_SIZE_WARN)  # the server's own size, not one chosen here
+        self.assertEqual(s.error_bytes, BLOB_SIZE_ERROR)
+
+    def test_error_bytes_is_the_servers_and_read_from_the_environment(self):
+        self.assertEqual(BLOB_SIZE_ERROR, SERVER_PAYLOAD_LIMIT_BYTES)  # Temporal's limit.blobSize.error
+        with mock.patch.dict(os.environ, {"TEMPORAL_TASK_QUEUE": "q", "TEMPORAL_ERROR_BYTES": "1000"}, clear=True):
+            self.assertEqual(TemporalSettings.from_env().error_bytes, 1000)
+        with self.assertRaises(ValueError):
+            TemporalSettings(task_queue="q", error_bytes=0)
 
     def test_environment_wins_over_defaults_and_a_prefix_isolates(self):
         with mock.patch.dict(os.environ, {"FACTORY_TEMPORAL_TASK_QUEUE": "engine"}, clear=True):

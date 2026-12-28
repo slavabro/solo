@@ -42,7 +42,7 @@ def read(env: Mapping[str, str], cwd: Path) -> dispatch.Queue:
     run_id = who.run.id if who.run else ""
     root = engine.checkout_of(who.project, cwd)
     cfg = config_mod.governing(root, who.project, run_id)
-    with flow.at_ref(root, config_mod.governing_ref(root, cfg.default_branch, run_id)) as project:
+    with flow.at_ref(root, config_mod.revision(root, cfg.default_branch, run_id)) as project:
         project.cfg.project = who.project  # a worktree of a repo with no forge is named after its own folder
         return dispatch.of_project(project, runlog.open_runs(), brief.waiting_runs(),
                                    atonce.places(engine.settings()))

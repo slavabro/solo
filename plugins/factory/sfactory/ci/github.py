@@ -30,7 +30,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-from .. import atonce, runner
+from .. import atonce, confighome, runner
 from .. import gh as gh_mod
 from .model import Health, Job, Kind, Pipeline, Runner, State, Target
 from .providers import Provider, ProviderError
@@ -424,6 +424,20 @@ ACTIONS = {
 }
 
 
+# Once a project has moved (`[repo] config`), its factory settings and flows are on the config branch, and a checkout
+# that says it has moved is never read without it (config.parse_pair refuses, naming the fetch). A CI checkout holds
+# the one ref it was started for, so every job that reads `.factory.toml` fetches the branch beside it first. Not moved
+# (origin has none): nothing is fetched and the code is read alone. Origin unreachable: nothing is fetched, and a moved
+# project's reader refuses in the lost branch's words rather than read defaults.
+FETCH_CONFIG = f"""\
+if git ls-remote --exit-code origin refs/heads/{confighome.BRANCH} >/dev/null; then
+  git fetch --no-tags --depth=1 origin +refs/heads/{confighome.BRANCH}:refs/remotes/origin/{confighome.BRANCH}
+fi
+"""
+FETCH_CONFIG_STEP = "      - name: Fetch the config branch when it exists\n        run: |\n" + "".join(
+    f"          {line}\n" for line in FETCH_CONFIG.splitlines())
+
+
 def _start(narrow: bool) -> str:
     """The first steps of each job of the suite workflow: the checkout (only the factory's own files for the jobs that run
     nothing of the project: `plan` and `verify`), then Python from a cache keyed on the project's `.python-version`. GitHub's
@@ -439,7 +453,7 @@ def _start(narrow: bool) -> str:
           sparse-checkout-cone-mode: false""" if narrow else ""
     return f"""\
       - uses: {a['checkout']}{sparse}
-      - id: pyver
+{FETCH_CONFIG_STEP}      - id: pyver
         run: echo "version=$(tr -d '[:space:]' < "${{{{ inputs.python-version-file }}}}")" >> "$GITHUB_OUTPUT"
       - uses: {a['cache']}
         with:

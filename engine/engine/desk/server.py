@@ -52,7 +52,8 @@ from factory_runtime.live.bindings import sse
 from factory_runtime.live.bindings.threaded import SystemClock, ThreadTicker
 from factory_runtime.live.core.model import UnknownRead
 from factory_runtime.temporal import get_client
-from engine import actions, api, backlog, hooks, live as live_mod, ops, production, registry, reports, schedules, tokens
+from engine import (actions, api, attachments, backlog, hooks, live as live_mod, ops, production, registry, reports,
+                    schedules, tokens)
 from engine import health as engine_health
 from engine import settings as settings_mod
 from engine.activities import flows as flow_acts
@@ -74,9 +75,10 @@ from engine.support import service as support_service
 
 T = TypeVar("T")
 
-# The most a request's body may hold: the largest a provider's webhook sends, the one body that comes before anything
-# says who sent it (a Desk form or the API's JSON is far smaller).
-BODY_LIMIT = max(p.payload_bytes for p in hooks.PROVIDERS.values())
+# The most a request's body may hold before it has shown who sent it: the largest a provider's webhook sends, the one
+# body that comes before anything says who sent it. An act that has shown it may carry images (`Desk.body_limit`).
+WEBHOOK_BYTES = max(p.payload_bytes for p in hooks.PROVIDERS.values())
+
 # Kept files served as they are (in a sandbox); every other kept file shows as text.
 KEPT_TYPES = {**dict.fromkeys(keptpage.PAGES, "text/html; charset=utf-8"), **keptpage.PICTURES, ".pdf": "application/pdf"}
 # The sign-in holds while desk.token stays the same (a changed token refuses it): kept as long as a browser keeps any.
@@ -84,7 +86,10 @@ KEPT_TYPES = {**dict.fromkeys(keptpage.PAGES, "text/html; charset=utf-8"), **kep
 COOKIE_MAX_AGE = 400 * 24 * 3600
 MARKER = "X-Factory-Desk"
 HEADERS = {
-    "Content-Security-Policy": "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+    # img-src: an image a person adds to a form shows as a thumbnail from the file itself (a blob: URL, ui/form.py
+    # images_field), before anything is sent
+    "Content-Security-Policy": ("default-src 'self'; img-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; "
+                                "form-action 'self'"),
     "X-Content-Type-Options": "nosniff",
     # same-origin, not no-referrer: under no-referrer a browser sends `Origin: null` even on a same-origin form POST
     # (Fetch, "serialize a request origin"), and the Origin check would refuse every change. same-origin still sends
@@ -155,6 +160,17 @@ def form_token(token: str) -> str:
     return hmac.new(token.encode(), b"desk-form|" + cookie_value(token).encode(), hashlib.sha256).hexdigest()
 
 
+def cookie_name(port: int) -> str:
+    """The sign-in cookie's name: one per desk port (a browser sends every localhost port's cookies to each)."""
+    return f"factory_desk_{port}"
+
+
+def signed_in(cookie: str | None, port: int, token: str) -> bool:
+    """The request carries this desk's sign-in cookie for `token`."""
+    sent = cookie_named(cookie, cookie_name(port))
+    return sent is not None and hmac.compare_digest(sent.encode(), cookie_value(token).encode())
+
+
 def cookie_named(header: str | None, name: str) -> str | None:
     """The cookie `name` from a Cookie header, parsed by hand: other localhost apps' cookies (JSON values, spaces,
     stray quotes) must not hide the desk's, as they would from http.cookies."""
@@ -223,7 +239,7 @@ def counted(settings: EngineSettings, project_id: str) -> overview.Tasks | None:
     tracker."""
     if not backlog.has_tracker(settings, project_id):
         return None
-    board = backlog.board(settings, project_id, factory_board.Filters()).board
+    board = backlog.board(settings, project_id, factory_board.Filters(), waits=ops.waits(settings)).board
     return overview.Tasks(dict(board.counts), {c.task.key: c.task.title for c in board.cards})
 
 
@@ -267,6 +283,17 @@ def refused(status: int, text: str) -> Response:
 def _short(error: BaseException) -> str:
     text = str(error).strip() or type(error).__name__
     return text.splitlines()[0][:300]
+
+
+def unreadable(error: BaseException) -> Response:
+    """The one answer when engine.toml can't be read, wherever it is read: said, never a dead server."""
+    return refused(500, f"Solo Desk: engine.toml could not be read: {_short(error)}\n")
+
+
+def bearer(settings: EngineSettings, authorization: str | None) -> tokens.Token | None:
+    """The API token an Authorization header names, when it is one (tokens.check); None otherwise."""
+    auth = (authorization or "").strip()
+    return tokens.check(settings, auth[7:].strip()) if auth.lower().startswith("bearer ") else None
 
 
 def changed_only(fields: dict[str, str]) -> dict[str, str]:
@@ -603,8 +630,9 @@ class Desk:
         return production.read(settings, self.readings, lambda project, env: self.on_engine(
             settings, lambda c: production.rollout_run(c, project, env)))
 
-    def _runs_read(self, days: int) -> list[Any]:
-        return list(runlog.started_since(overview.since_trend(days)))  # runlog is untyped here: its runs, as a list
+    def _runs_read(self, days: int) -> overview.Window:
+        runs = list(runlog.started_since(overview.since_trend(days)))  # runlog is untyped here: its runs, as a list
+        return overview.Window(runs, runlog.endings_of(runs))
 
     def answered(self, settings: EngineSettings, days: int | None) -> Reading[list[dict[str, Any]]]:
         """Decisions answered, every one or those in the last `days`, kept behind the pages (`answered`): with no value
@@ -626,7 +654,7 @@ class Desk:
             glance=settings.glance, days=settings.retention_days,
             runs_read=runs, machines_read=machines, plan_read=plan, answered=answered,
             answered_today=overview.answered_today(answered.value or [], settings),
-            runs=runs.value or [],
+            runs=runs.value.runs if runs.value else [], endings=runs.value.endings if runs.value else None,
             running={name: self.readings.ask("flow.runs", name)
                      for name in projects},  # each project's open runs, named, as the production console reads them
             steps={name: self.readings.ask("flow.steps", name)
@@ -721,12 +749,37 @@ class Desk:
 
     # ---- the request path ---------------------------------------------------------------------------------------
 
-    def handle(self, req: Request) -> Response:
+    def body_limit(self, head: Request, settings: EngineSettings) -> int:
+        """The most this request's body may hold, told from its head before the body is read: the largest webhook
+        (`WEBHOOK_BYTES`), or, for an act that has shown who sent it (a change POSTed to `/act/` on a served host with
+        this desk's cookie, or the API's `act` with a token that may make it), the most an act may carry
+        (attachments.body_bytes of engine.toml's `image_bytes`: the images and words as a form encodes them)."""
+        return max(WEBHOOK_BYTES, attachments.body_bytes(settings.image_bytes)) if self._acts(head, settings) \
+            else WEBHOOK_BYTES
+
+    def _acts(self, head: Request, settings: EngineSettings) -> bool:
+        """The request is an act that may carry images, from someone `handle` would let make it."""
+        if head.method != "POST" or served_hosts(settings, head.port).get(head.host or "") is None:
+            return False
+        path = urlsplit(head.target).path
+        if path.startswith("/act/"):
+            token = install.read_desk_token()
+            return token is not None and signed_in(head.cookie, head.port, token)
+        found = api.match("POST", unquote(path[len(API_ROOT):]) or "/") if path.startswith(API_ROOT + "/") else None
+        if found is None or found[0] is not api.ACTIONS["act"]:
+            return False
+        who, needs = bearer(settings, head.authorization), "read" if found[2] else found[0].scope
+        return who is not None and api.allowed(who.scope, needs)  # type: ignore[arg-type]
+
+    def handle(self, req: Request, settings: EngineSettings | None = None) -> Response:
+        """The answer to a request; `settings`: engine.toml as the server read it for this request (read here when
+        not given)."""
         method, target, host, cookie, port = req.method, req.target, req.host, req.cookie, req.port
-        try:
-            settings = self.load_settings()
-        except Exception as e:  # noqa: BLE001 — a broken engine.toml: say so, don't crash
-            return refused(500, f"Solo Desk: engine.toml could not be read: {_short(e)}\n")
+        if settings is None:
+            try:
+                settings = self.load_settings()
+            except Exception as e:  # noqa: BLE001 — a broken engine.toml: say so, don't crash
+                return unreadable(e)
         # how fresh each reading is kept (engine.toml's, else its own), stale the liveness bound after
         self.readings.tune(settings.readings, settings.heartbeat_timeout_seconds)
         scheme = served_hosts(settings, port).get(host or "")
@@ -740,7 +793,7 @@ class Desk:
             return refused(403, "Solo Desk: there is no desk token yet; `factory engine desk` makes one.\n")
         parts = urlsplit(target)
         query = parse_qs(parts.query, keep_blank_values=True)
-        name = f"factory_desk_{port}"
+        name = cookie_name(port)
         if "token" in query:
             if not hmac.compare_digest(query["token"][-1].encode(), token.encode()):
                 return refused(403, "Solo Desk: that link's token is not this desk's (desk.token has changed). "
@@ -752,8 +805,7 @@ class Desk:
                 "Set-Cookie": f"{name}={cookie_value(token)}; HttpOnly; SameSite=Strict; Path=/; "
                               f"Max-Age={COOKIE_MAX_AGE}" + ("; Secure" if scheme == "https" else ""),
             })
-        sent = cookie_named(cookie, name)
-        if sent is None or not hmac.compare_digest(sent.encode(), cookie_value(token).encode()):
+        if not signed_in(cookie, port, token):
             return refused(403, REFUSED)
         if method not in ("GET", "POST"):
             return Response(405, "", "text/plain; charset=utf-8", {"Allow": "GET, POST"})
@@ -812,6 +864,8 @@ class Desk:
             return Response(200, assets.SCRIPT, "text/javascript; charset=utf-8")
         if path == "/desk.css":
             return Response(200, assets.STYLE, "text/css; charset=utf-8")
+        if path == assets.SAMPLE_PICTURE_PATH:
+            return Response(200, assets.SAMPLE_PICTURE, "image/svg+xml")
         if path == "/design":
             return Response(200, pages.design_page(settings, args))
         if path == "/":
@@ -844,12 +898,29 @@ class Desk:
             if project not in {n for _, n in ops.ci_projects(settings)}:
                 return Response(404, pages.message_page(settings, "Not found", "That is not one of the engine's repos."))
             project_read: dict[str, Any] | None = None
+            history: dict[str, Any] | None = None
             try:
                 project_read, error = ops.project_settings(settings, project), ""
             except ops.OpError as e:
                 error = str(e)
+            try:  # read on its own: a lost config branch is its problem even where the settings refuse to read
+                history = ops.config_history(settings, project)  # paged on the page, by the list's own paging
+            except ops.OpError as e:
+                error = error or str(e)
             return Response(200, settings_pages.settings_page(settings, project, project_read, error, form, done,
-                                                              args.get("workflow", "")))
+                                                              args.get("workflow", ""), history, args))
+        if path == settings_pages.ENDINGS:
+            project = args.get("project", "")
+            if project not in {n for _, n in ops.ci_projects(settings)}:
+                return Response(404, pages.message_page(settings, "Not found", "That is not one of the engine's repos."))
+            ctx = api.Ctx(settings, "desk", lambda op: self.on_engine(settings, op), None, self.readings)
+            endings_read: dict[str, Any] | None = None
+            try:  # the API's read, as the API and the CLI return it
+                endings_read, error = api.perform(api.READS["endings"], ctx, {"project": project}), ""
+            except api.Refused as e:
+                error = str(e)
+            return Response(200, settings_pages.endings_page(settings, project, endings_read, error, form, done,
+                                                             args.get("workflow", "")))
         if path == "/review":
             project = args.get("project", "")
             if project not in {n for _, n in ops.ci_projects(settings)}:
@@ -924,7 +995,8 @@ class Desk:
             except ops.OpError as e:
                 return Response(404, pages.error_page(settings, "Add a flow", str(e), "/projects"))
             values: dict[str, str] = {k: args[k] for k in ("process", "name", "steps") if k in args}
-            return Response(200, pages.setup_page(settings, project_id, skills, scripts, form, values))
+            return Response(200, pages.setup_page(settings, project_id, skills, scripts, form, values,
+                                                  ops.moved(settings, project_id)))
         if path == "/add-step":
             try:
                 view = self.flow(settings, args.get("project", ""), args.get("process", ""))
@@ -958,14 +1030,15 @@ class Desk:
                                                 ops.run_plan(settings, runlog.get(run["id"])),
                                                 ops.run_slept(settings, run["id"]),
                                                 self._heard(settings, runlog.get(run["id"])),
-                                                self.readings.ask("flow.runs", view.project_id)))
+                                                runs_now=self.readings.ask("flow.runs", view.project_id),
+                                                told=ops.run_told(settings, run_id)))
         if path == "/flow":
             try:
                 view = self.flow(settings, args.get("project", ""), args.get("process", ""), ui_list.window(args.get("days")))
             except ops.OpError as e:
                 return Response(404, pages.error_page(settings, "Flow", str(e), "/projects"))
             prs = self.github.repo(Path(view.root)).prs
-            notice = (pages.flow_notice(args.get("pr", ""), args.get("step", ""), prs, view.process)
+            notice = (pages.flow_notice(args.get("workflow", ""), args.get("step", ""))
                       if done == "flow-change" else pages.untrust_notice(args.get("step", "")) if done == "trust-stop"
                       else "")
             live = self.live(settings)
@@ -1078,17 +1151,19 @@ class Desk:
         return Response(404, pages.message_page(settings, "Not found", "The desk has no such page."))
 
     @staticmethod
-    def project_backlog(settings: EngineSettings, project_id: str) -> backlog_pages.ProjectBacklog:
+    def project_backlog(settings: EngineSettings, project_id: str, waits: ops.Waits) -> backlog_pages.ProjectBacklog:
         try:
             return backlog_pages.ProjectBacklog(project_id, backlog.board_if_any(settings, project_id,
-                                                                                 factory_board.Filters()))
+                                                                                 factory_board.Filters(), waits=waits))
         except Exception as err:  # noqa: BLE001 — one project that can't be read shows why; the others still show
             return backlog_pages.ProjectBacklog(project_id, None, str(err) or type(err).__name__)
 
     def backlogs(self, settings: EngineSettings, names: list[str]) -> list[backlog_pages.ProjectBacklog]:
-        """Every project's backlog at once, so the page waits for the slowest project, not the sum."""
-        found: list[backlog_pages.ProjectBacklog] = atonce.run(lambda n: self.project_backlog(settings, n), names,
-                                                               settings.at_once.remote)
+        """Every project's backlog at once, so the page waits for the slowest project, not the sum; who waits on what
+        read once for them all."""
+        waits = ops.waits(settings)
+        found: list[backlog_pages.ProjectBacklog] = atonce.run(lambda n: self.project_backlog(settings, n, waits),
+                                                               names, settings.at_once.remote)
         return found
 
     def backlog_page(self, path: str, args: dict[str, str], settings: EngineSettings, form: str) -> Response:
@@ -1107,8 +1182,9 @@ class Desk:
                 view = backlog.settings_view(settings, project_id)
                 board = None
                 if view.settings is not None and not view.problems:
-                    board = backlog.board(settings, project_id, factory_board.Filters())
-                return Response(200, backlog_pages.settings_page(settings, view, board, form, args))
+                    board = backlog.board(settings, project_id, factory_board.Filters(), waits=ops.waits(settings))
+                return Response(200, backlog_pages.settings_page(settings, view, board, form, args,
+                                                                 ops.moved(settings, project_id)))
             if path == "/backlog/new":
                 made = actions.plan(settings, project_id, "task.create", given={
                     k[3:]: v for k, v in args.items() if k.startswith("in.")})
@@ -1119,8 +1195,10 @@ class Desk:
                 runs = factory_board.runs_of(project_id, filters.days, [args["task"]] if args.get("task") else [])
                 # read once for the page's three builds: the whole board places a task closed before the window by
                 # its open runs, and the card a link opens (`task`) is whole wherever it sits
-                shown = backlog.board(settings, project_id, filters, runs)
-                whole = backlog.board(settings, project_id, backlog_pages.whole_filters(filters), runs).board  # counts
+                waits = ops.waits(settings)  # who waits on what, read once for both builds
+                shown = backlog.board(settings, project_id, filters, runs, waits=waits)
+                whole = backlog.board(settings, project_id, backlog_pages.whole_filters(filters), runs,  # counts
+                                      waits=waits).board
                 snap = self.live(settings).snap
                 dispatch = backlog.dispatch_flow(settings, project_id)
                 schedule = next((s for s in (snap.schedules if snap else []) if dispatch and s.project_id == project_id
@@ -1213,7 +1291,8 @@ class Desk:
             except ops.OpError as e:
                 back = "/setup?" + urlencode({"project": project_id, **values})
                 return Response(409, pages.error_page(settings, "Add a flow", str(e), back))
-            return Response(200, pages.confirm_setup(settings, project_id, values, process, form))
+            return Response(200, pages.confirm_setup(settings, project_id, values, process, form,
+                                                     ops.moved(settings, project_id)))
         if action == "draft-publish":
             try:
                 view = self.flow(settings, args.get("project", ""), args.get("process", ""))
@@ -1271,7 +1350,7 @@ class Desk:
                 return Response(409, pages.error_page(settings, "Tasks settings", str(e),
                                                       backlog_pages.settings_url(project_id)))
             return Response(200, backlog_pages.confirm_settings(settings, project_id, before, after, changes, fields,
-                                                                 form))
+                                                                 form, ops.moved(settings, project_id)))
         if action == "practice-set":
             fields = {k: v for k, v in args.items() if k not in ("action", "form", "confirmed")}
             back = review_pages.review_url(fields.get("project", ""))
@@ -1280,6 +1359,16 @@ class Desk:
                                     lambda op: self.on_engine(settings, op), None, self.readings), fields, preview=True)
             except api.Refused as e:
                 return Response(409, pages.error_page(settings, "Practice", str(e), back))
+            return Response(200, pages.confirm_preview(settings, api.ACTIONS[action].says, action, shown, fields,
+                                                       form, back))
+        if action == "endings-set":
+            fields = {k: v for k, v in args.items() if k not in ("action", "form", "confirmed")}
+            back = settings_pages.endings_url(fields.get("project", "")) + "#endings"
+            try:
+                shown = api.perform(api.ACTIONS[action], api.Ctx(settings, "desk",
+                                    lambda op: self.on_engine(settings, op), None, self.readings), fields, preview=True)
+            except api.Refused as e:
+                return Response(409, pages.error_page(settings, "How it ended", str(e), back))
             return Response(200, pages.confirm_preview(settings, api.ACTIONS[action].says, action, shown, fields,
                                                        form, back))
         if action == "user-set":
@@ -1305,9 +1394,10 @@ class Desk:
                 return Response(e.status, pages.error_page(settings, "How many at once", str(e), "/engine#at-once"))
             return Response(200, pages.confirm_preview(settings, api.ACTIONS[action].says, action, shown, fields, form,
                                                        "/engine#at-once"))
-        if action in ("settings-set", "engine-set", "feed-set"):
+        if action in ("settings-set", "config-revert", "engine-set", "feed-set"):
             fields = {k: v for k, v in args.items() if k not in ("action", "form", "confirmed")}
-            back = settings_pages.settings_url(fields.get("project", "")) if action == "settings-set" else "/engine"
+            back = (settings_pages.settings_url(fields.get("project", "")) if action in ("settings-set", "config-revert")
+                    else "/engine")
             try:
                 shown = api.perform(api.ACTIONS[action], api.Ctx(settings, "desk",
                                     lambda op: self.on_engine(settings, op), None, self.readings), fields, preview=True)
@@ -1474,8 +1564,11 @@ class Desk:
             return "/projects?" + urlencode({"done": "add-repo", "about": result.project}) + "#" + pages.anchor(result.project)
         if action == "remove-repo":
             return "/projects?" + urlencode({"done": "remove-repo", "entry": result.entry, "about": result.project})
-        if action == "settings-set":
-            return settings_pages.settings_url(project, {"done": "settings-set", "workflow": result["workflow"]})
+        if action in ("settings-set", "config-revert"):
+            return settings_pages.settings_url(project, {"done": action, "workflow": result["workflow"]})
+        if action == "endings-set":
+            return "/design?" + urlencode({"project": project, "done": action, "workflow": result["workflow"]}) + \
+                "#endings"
         if action == "practice-set":
             return review_pages.review_url(project, {"done": "practice-set", "workflow": result["workflow"]}) + \
                 "#practices"
@@ -1497,7 +1590,7 @@ class Desk:
         if action == "sdlc-init":
             self.github.forget(ops.repo_root(settings, project))
             return "/projects?" + urlencode({"done": "sdlc-init", "project": project, "process": process.strip(),
-                                             "pr": result["url"]}) + "#" + pages.anchor(project)
+                                             "workflow": result["workflow"]}) + "#" + pages.anchor(project)
         if action == "template-override":
             self.github.forget(ops.repo_root(settings, project))
             return pages.templates_url(project) + "&" + urlencode({"done": "template-override", "name": f.get("name", ""),
@@ -1515,7 +1608,8 @@ class Desk:
                 f"#step-{step}" if step and f.get("op") != "remove" else "")
         if action in ("draft-publish", "flow-change"):
             self.github.forget(ops.repo_root(settings, project))
-            done = {"done": "flow-change", "pr": result["url"]} | ({"step": step} if action == "flow-change" else {})
+            done = {"done": "flow-change", "workflow": result["workflow"]} | ({"step": step} if action == "flow-change"
+                                                                              else {})
             return back + "&" + urlencode(done)
         if action == "act":
             p = result.plan
@@ -1597,7 +1691,7 @@ class Desk:
             return answer(405, api.error_json(api.Refused("only GET (a read) and POST (an action)", 405,
                                                           "method-not-allowed")), {"Allow": "GET, POST"})
         auth = (req.authorization or "").strip()
-        who = tokens.check(settings, auth[7:].strip()) if auth.lower().startswith("bearer ") else None
+        who = bearer(settings, auth)
         if who is None and auth:
             return answer(401, api.error_json(api.Refused("this token is not taken: revoked, or not this control "
                                                           "plane's (factory engine token list)", 401, "unauthorized")),
@@ -1735,19 +1829,23 @@ class Handler(BaseHTTPRequestHandler):
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
             length = -1
-        if not 0 <= length <= BODY_LIMIT:
-            resp = refused(413, "Solo Desk: that request's body is not a form the desk takes.\n")
-            self.close_connection = True
+        head = Request(self.command, self.path, self.headers.get("Host"), self.headers.get("Cookie"), port,
+                       self.headers.get("Origin"), b"", self.headers.get("Authorization"),
+                       self.headers.get("Idempotency-Key"), self.headers.get("Referer"),
+                       {k.lower(): v for k, v in self.headers.items()})
+        try:
+            settings = self.desk.load_settings()  # once per request, for its body's limit and its answer
+        except Exception as e:  # noqa: BLE001 — a broken engine.toml: say so, don't crash
+            resp, self.close_connection = unreadable(e), True  # its body is never read
         else:
-            body = self.rfile.read(length) if length else b""
-            req = Request(self.command, self.path, self.headers.get("Host"), self.headers.get("Cookie"), port,
-                          self.headers.get("Origin"), body, self.headers.get("Authorization"),
-                          self.headers.get("Idempotency-Key"), self.headers.get("Referer"),
-                          {k.lower(): v for k, v in self.headers.items()})
-            try:
-                resp = self.desk.handle(req)
-            except Exception as e:  # noqa: BLE001 — a bug in a page: a short error, never a dead server
-                resp = refused(500, f"Solo Desk: this page failed: {_short(e)}\n")
+            if not 0 <= length <= self.desk.body_limit(head, settings):  # read per request: image_bytes is live
+                resp = refused(413, "Solo Desk: that request's body is not a form the desk takes.\n")
+                self.close_connection = True
+            else:
+                try:
+                    resp = self.desk.handle(replace(head, body=self.rfile.read(length) if length else b""), settings)
+                except Exception as e:  # noqa: BLE001 — a bug in a page: a short error, never a dead server
+                    resp = refused(500, f"Solo Desk: this page failed: {_short(e)}\n")
         if resp.stream is not None:
             self._stream(resp)
             return

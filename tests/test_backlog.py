@@ -31,7 +31,7 @@ from sfactory.tasks.port import Bucket, Refused, open_tracker  # noqa: E402
 from sfactory.tasks.providers import memory  # noqa: E402
 from sfactory.tasks.store import TaskStore  # noqa: E402
 from test_designcheck import whole  # noqa: E402
-from test_flow import git, make_project  # noqa: E402
+from test_flow import ending_for, git, make_project  # noqa: E402
 
 KNOWN = frozenset({"cos", "product", "design", "engineering", "quality", "release", "upkeep"})  # the org's departments
 
@@ -174,11 +174,11 @@ class Board(unittest.TestCase):
         return board.flows_of(project, KNOWN)
 
     def make(self, tasks: list[Task], runs: list = (), filters: board.Filters | None = None,
-             bindings: bindings_mod.Bindings | None = None) -> board.Board:
+             bindings: bindings_mod.Bindings | None = None, waits: dict[str, str] | None = None) -> board.Board:
         return board.build("o/r", SETTINGS, tasks, [Bucket("M1", due="2027-01-31"), Bucket("M0", state="closed")],
                            None, list(runs), self.flows(),
                            bindings or bindings_mod.Bindings(), "feature-delivery", filters or board.Filters(),
-                           {"engineering": "Engineering", "quality": "Quality"}, now=self.NOW)
+                           {"engineering": "Engineering", "quality": "Quality"}, waits=waits or {}, now=self.NOW)
 
     def test_stages_merge_keeping_the_first_order_and_placing_a_new_one_after_its_neighbour(self):
         self.assertEqual(board.merged_stages([]), [])
@@ -273,12 +273,12 @@ class Board(unittest.TestCase):
             runlog.begin(r.id, "start")
             b = self.make([task("1", status="approved")], [runlog.get(r.id)])
             self.assertEqual((b.card("1").column, b.counts["approved"]), ("stage:Design", 0))
-            runlog.end(r.id, "failed", cause=runlog.CHANGE)
+            runlog.end(r.id, "failed", cause=runlog.CHANGE, ending=ending_for("failed"))
             runlog.finish(r.id, "failed")
             b = self.make([task("1", status="approved")], [runlog.get(r.id)])
         self.assertEqual((b.card("1").column, b.card("1").stopped.result), ("approved", "failed"))
 
-    def test_a_run_in_flight_puts_its_card_in_its_stage_and_a_human_step_waits(self):
+    def test_a_run_in_flight_puts_its_card_in_its_stage_and_waits_when_the_reader_says_so(self):
         with runs_db():
             runs = []
             for key, pid in (("1", "feature-delivery"), ("2", "quality-fix")):
@@ -287,7 +287,8 @@ class Board(unittest.TestCase):
                 runlog.end(r.id, "ok")
                 runlog.begin(r.id, "approve")
                 runs.append(runlog.get(r.id))
-            b = self.make([task("1", status="in_progress"), task("2", kind="bug", status="in_progress")], runs)
+            b = self.make([task("1", status="in_progress"), task("2", kind="bug", status="in_progress")], runs,
+                          waits={r.id: "" for r in runs})  # brief.wait_marks: both open at their decision
         self.assertEqual([(c.column, c.waits) for c in b.cards], [("stage:Design", True)] * 2)
         self.assertEqual(b.column("stage:Design").count, 2)
         self.assertEqual(b.counts["in_flow"], 2)
@@ -301,7 +302,7 @@ class Board(unittest.TestCase):
 
         def names(runs: list) -> list[str]:
             b = board.build("o/r", SETTINGS, [task("1", status="in_progress")], [], None, runs, flows,
-                            bindings_mod.Bindings(), "feature-delivery", board.Filters(), {}, now=self.NOW)
+                            bindings_mod.Bindings(), "feature-delivery", board.Filters(), {}, waits={}, now=self.NOW)
             return [c.name for c in b.columns]
 
         stages = ["Open", "Approved · To do", "Design", "Build", "Land", "Done", "Dropped"]
@@ -682,7 +683,7 @@ class Steps(unittest.TestCase):
         row = runlog.begin(run.id, step)
         runlog.output_begin(run.id, row.seq, step, row.attempt, "")
         runlog.output_end(run.id, row.seq, head=git("rev-parse", "HEAD", cwd=self.repo))
-        runlog.end(run.id, result, cause=cause)
+        runlog.end(run.id, result, cause=cause, ending=ending_for(result, cause))
 
     def test_widened_names_the_rules_files_the_build_added_to_the_approved_scope(self):
         key = self.tracker.create(Draft(title="Cases")).key
@@ -835,7 +836,7 @@ class Steps(unittest.TestCase):
         # the one end path (flow.close): a person's stop, a failure, any end files what the run kept and did not file
         run = runlog.start(self.project, str(self.repo), "upgrade")
         self.kept(run, "upgrade", [{"title": "Upgrade db 15 → 17", "body": "Needs a migration."}])
-        with flow.at_ref(self.repo, "origin/main") as project:
+        with flow.at_ref(self.repo, config.Revision("origin/main", "")) as project:
             ended = flow.close(project, run.id, "stopped")
             self.assertTrue(flow.close(project, run.id, "failed", cause=runlog.ENGINE)["already"])  # ends once
         self.assertEqual([t.title for t in self.tracker.tasks()], ["Upgrade db 15 → 17"])
@@ -846,7 +847,7 @@ class Steps(unittest.TestCase):
         run = runlog.start(self.project, str(self.repo), "upgrade")
         self.kept(run, "upgrade", [{"title": "Upgrade db", "body": "x"}])
         with mock.patch.object(memory.MemoryTracker, "create", side_effect=steps.TrackerError("the tracker is down")), \
-                flow.at_ref(self.repo, "origin/main") as project:
+                flow.at_ref(self.repo, config.Revision("origin/main", "")) as project:
             flow.close(project, run.id, "stopped")
         ended = runlog.get(run.id)
         self.assertEqual(ended.result, "stopped")
@@ -990,6 +991,25 @@ class Steps(unittest.TestCase):
         self.assertEqual(refused(jira, "task.drop"), "")
         self.assertEqual(refused(jira + '[tracker.map]\napproved = "status:Ready"\n'), "")
         self.assertEqual(refused('[tracker]\nkind = "github"\nrepo = "o/r"\n'), "")
+
+    def test_the_cli_sends_each_image_file_with_a_task_from_your_words_as_its_path(self):
+        from sfactory.tasks import cli as tasks_cli
+        cfg = config.load(self.repo)
+        shots = [str(self.base / "a.png"), str(self.base / "b.jpg")]
+        with mock.patch.object(tasks_cli, "_engine", return_value=0) as engine:
+            self.assertEqual(tasks_cli.main(["new", "--ask", "like this", "--image", shots[0], "--image", shots[1]],
+                                            cfg), 0)
+        argv = engine.call_args.args[0]
+        self.assertEqual(argv[:1], ["act"])
+        self.assertIn("task.capture", argv)
+        self.assertEqual([argv[i + 1] for i, w in enumerate(argv) if w == "--image"], shots)  # paths, never bytes
+        self.assertIn("ask=like this", argv)
+        self.assertEqual([w for w in argv if w.startswith("images=")], [])
+        with mock.patch.object(tasks_cli, "_engine", return_value=0) as engine, \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(tasks_cli.main(["new", "--title", "T", "--image", shots[0]], cfg), 2)
+        engine.assert_not_called()
+        self.assertIn("--image goes with --ask", err.getvalue())
 
     def test_the_cli_shows_the_board_a_task_and_checks_the_settings(self):
         from sfactory.tasks import cli as tasks_cli

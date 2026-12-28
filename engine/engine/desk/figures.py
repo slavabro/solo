@@ -132,9 +132,10 @@ def lost_words(account: Mapping[str, Any] | None) -> str:
 
 
 def attempt_lost(account: Mapping[str, Any] | None, seq: int) -> str:
-    """How one attempt of a run was lost, in words ("repeated: to a round sent back by bar"); "" when it was not."""
+    """How one attempt of a run was lost, in words ("repeated: to a round sent back by bar"); "" when it was not, or
+    when it failed: its ending is told beside it once, by the reader (ui.detail.ending), never a second time here."""
     found = next((a for a in (account or {}).get("attempts", ()) if a.get("seq") == seq), None)
-    if found is None:
+    if found is None or found["kind"] == flowstats.FAILED:
         return ""
     part = flowstats.Part(found["kind"], found["step"], found["about"], "", found["seconds"], 1)
     return f"{LOST_WORDS[found['kind']]}: {flowstats.part_words(part)}"

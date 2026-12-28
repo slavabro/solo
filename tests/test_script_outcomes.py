@@ -19,11 +19,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factor
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from sfactory import brief, config, engine, flow, outputs, runlog, sdlc  # noqa: E402
-from test_flow import SHOP, Base, git, make_project  # noqa: E402
+from test_flow import SHOP, Base, ending_for, git, make_project, told  # noqa: E402
 
 # The gate's command reads "<word> <exit code>" from $GATE_CTL: it writes the word ("-" for none) to its result file
 # beside a summary, then exits with the code.
 GATE = """read w c < "$GATE_CTL"
+[ "$c" = term ] && kill -TERM $$
 [ "$w" != - ] && printf '{"summary": "the gate says %s", "outcome": "%s"}' "$w" "$w" > "$FACTORY_RESULT"
 echo "gate: $w"
 exit "${c:-1}"
@@ -368,7 +369,7 @@ class Routing(Outcomes):
         self.gate("conflict", 0)  # the command passes and names a word, but leaves no gate.md
         done = self.step(run_id, "check")
         self.assertFalse(done["ok"])
-        self.assertIn("did not make gate.md", done["outputs"]["note"])
+        self.assertIn("did not leave gate.md, which it must make", told(run_id, "check"))
         row = runlog.get(run_id).steps[-1]
         self.assertEqual((row.result, row.cause), ("failed", runlog.CHANGE))  # the work's failure: on_fail takes it and counts it
         self.assertEqual(self.next(run_id), "work")
@@ -466,7 +467,8 @@ class CatchUp(Outcomes):
         run_id = runlog.start(SHOP, str(self.repo), "round", executor="engine").id
         for step, result, cause in rows:
             runlog.begin(run_id, step)
-            runlog.end(run_id, result, cause=cause or (runlog.CHANGE if result == "failed" else ""))
+            runlog.end(run_id, result, cause=cause or (runlog.CHANGE if result == "failed" else ""),
+                       ending=ending_for(result, cause))
         return runlog.get(run_id)
 
     FIRST = (("work", "ok", ""), ("check", "ok", ""), ("go-on", "ok", ""), ("flaky", "ok", ""), ("brief", "ok", ""),
@@ -595,7 +597,7 @@ class RealConflict(Base):
         git("fetch", "-q", "origin", cwd=self.repo)
         self.tree = self.base / "worktree"
         git("worktree", "add", "-q", "-b", "work", str(self.tree), "origin/main", cwd=self.repo)
-        at = flow.at_ref(self.repo, "origin/main")
+        at = flow.at_ref(self.repo, config.Revision("origin/main", ""))
         self.p = at.__enter__()
         self.addCleanup(at.__exit__, None, None, None)
         self.assertEqual(sdlc.check(config.load(self.tree)).errors, [])  # the tree is origin's main
@@ -731,7 +733,7 @@ class RealConflict(Base):
         pushed = self.head()
         self.assertEqual(self.next(), "name")  # the world fails `name` once (a runner gone), then it passes
         runlog.begin(self.run_id, "name")
-        runlog.end(self.run_id, "failed", cause=runlog.WORLD)
+        runlog.end(self.run_id, "failed", cause=runlog.WORLD, ending=ending_for("failed", runlog.WORLD))
         self.script("name")
         (self.seed / "b.txt").write_text("elsewhere\n")  # main moves again, on another file: a merge would be clean
         git("add", "b.txt", cwd=self.seed)
@@ -819,7 +821,7 @@ class ShippedFlows(Base):
     def fails(self, run_id: str, step: str, cause: str = "") -> None:
         self.assertEqual(self.next(run_id), step)
         runlog.begin(run_id, step)
-        runlog.end(run_id, "failed", cause=cause or runlog.CHANGE)
+        runlog.end(run_id, "failed", cause=cause or runlog.CHANGE, ending=ending_for("failed", cause))
 
     def test_the_shipped_flows_pass_the_check(self):
         self.assertEqual(sdlc.check(config.load(self.repo)).errors, [])
@@ -977,8 +979,8 @@ class ConsumerPatches(Base):
         """A conflict the lane found is a plain failure: on_fail takes it back to build, as before #365."""
         self.walk_from(run_id, "queue", [])
         runlog.begin(run_id, "landed")
-        runlog.end(run_id, "failed", cause=flow.cause(
-            {e["id"]: e for e in flow.plan(self.p, "feature-delivery")}["landed"], [], "conflict"))
+        cause = flow.cause({e["id"]: e for e in flow.plan(self.p, "feature-delivery")}["landed"], [], "conflict")
+        runlog.end(run_id, "failed", cause=cause, ending=ending_for("failed", cause))
         self.assertEqual(flow.advance(self.p, runlog.get(run_id))["step"]["id"], "build")
 
     def test_a_patch_without_the_syncs_way_back_leaves_the_path_out_with_a_warning(self):  # (g)
@@ -1035,9 +1037,50 @@ class Caused(Base):
         run = runlog.start("p", str(self.base), "f")
         for step, cause in (("g", "conflict"), ("g", runlog.WORLD), ("g", "conflict"), ("g", runlog.CHANGE), ("h", "conflict")):
             runlog.begin(run.id, step)
-            runlog.end(run.id, "failed", cause=cause)
+            runlog.end(run.id, "failed", cause=cause, ending=ending_for("failed", cause))
         got = runlog.get(run.id)
         self.assertEqual((got.caused("g", "conflict"), got.caused("g", runlog.WORLD), got.failures("g")), (2, 1, 1))
+
+
+
+
+class TheirRecords(Outcomes):
+    """Real steps set their record where they end, each read through the one reader (runlog.why): its kind, class and
+    names, and what else ended it at once (`also`)."""
+
+    def ended(self, process: str, word: str, code: object) -> tuple[str, runlog.StepRow, object]:
+        run_id = self.start(process)
+        self.step(run_id, "work")
+        if process == "mixed":
+            self.step(run_id, "sync")
+        self.gate(word, code)  # type: ignore[arg-type]
+        self.step(run_id, "check")
+        run = runlog.get(run_id)
+        row = run.steps[-1]
+        told = runlog.why(run, row.seq, when=str)
+        runlog.finish(run_id, "failed")  # the next case's run starts on the same subject
+        return run_id, row, told
+
+    def test_a_checks_exit_says_how_it_ended(self):
+        for process, code, kind, cls, sentence in (
+                ("no-exit", 1, "check.failed", "change", "At Gate, its check was not met."),
+                ("mixed", 75, "check.unavailable", "world",
+                 "At Gate, its check could not run: something outside the change kept it from its work."),
+                ("no-exit", "term", "check.stopped", "world", "At Gate, its check was stopped from outside.")):
+            with self.subTest(code=code):
+                run_id, row, told = self.ended(process, "-", code)
+                self.assertEqual((row.result, told.kind, told.sentence, told.also), ("failed", kind, sentence, ()))
+                self.assertEqual(runlog.endings_of([runlog.get(run_id)])[(run_id, row.seq)].cls, cls)
+                self.assertNotIn("sh ", told.sentence)  # the command is never the check's name
+                if code != "term":
+                    self.assertEqual(told.quote_head, "gate: -")
+
+    def test_a_step_that_leaves_no_file_it_must_make(self):
+        _, _, told = self.ended("makes", "-", 0)
+        self.assertEqual((told.kind, told.sentence, told.also),
+                         ("step.missing_file", "Gate did not leave gate.md, which it must make.", ()))
+        _, _, told = self.ended("makes", "-", 1)  # its check failed: a file is asked only of a step that passed
+        self.assertEqual((told.kind, told.sentence, told.also), ("check.failed", "At Gate, its check was not met.", ()))
 
 
 if __name__ == "__main__":

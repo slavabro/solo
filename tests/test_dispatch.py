@@ -24,7 +24,7 @@ from sfactory.config import Dispatch  # noqa: E402
 from sfactory.tasks.model import Task  # noqa: E402
 from sfactory.tasks.providers import memory  # noqa: E402
 from sfactory.tasks.store import TaskStore  # noqa: E402
-from test_flow import SHOP, Base, git, make_project  # noqa: E402
+from test_flow import SHOP, Base, ending_for, git, make_project  # noqa: E402
 
 MAIN = "feature-delivery"
 DISPATCH = "dispatch"  # the shipped dispatch flow's id, as these tests run it
@@ -46,8 +46,8 @@ def failed(why: str, cls: str = "change") -> board.RunMark:
     """A failed delivery run on record, failing with `why`."""
     run = runlog.start("local/demo", "/nowhere", MAIN, executor="engine", subject=f"s-{runlog.now()}")
     runlog.begin(run.id, "check")
-    runlog.end(run.id, "failed", cause=cls)
-    runlog.finish(run.id, "failed", says=why)
+    runlog.end(run.id, "failed", cause=cls, ending=ending_for("failed", cls, why))
+    runlog.finish(run.id, "failed")
     return mark("failed", run=run.id)
 
 
@@ -251,7 +251,7 @@ class TheSteps(Base):
         runlog.output_begin(run.id, row.seq, name, 1, "")
         runlog.output_end(run.id, row.seq, kept=[{"name": p.name, "bytes": p.stat().st_size, "sha256": ""}
                                                  for p in sorted(out.iterdir())])
-        runlog.end(run.id, result)
+        runlog.end(run.id, result, ending=ending_for(result, runlog.CHANGE))
 
     def look(self, trigger: str = "schedule", triage: dict[str, Any] | str | None = None,
              result: str = "ok", refused: dict[str, str] | None = None) -> dict[str, Any]:

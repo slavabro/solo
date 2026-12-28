@@ -10,17 +10,19 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from engine import ops
+from engine import actions, ops
 from engine.actions import Input, Plan
-from engine.backlog import SettingsView
-from engine.desk import act_pages, backlog_pages, ci_pages, flows_pages, inbox_pages, pages, review_pages
+from engine.backlog import BoardView, SettingsView
+from engine.desk import act_pages, backlog_pages, ci_pages, design_page, flows_pages, inbox_pages, pages, review_pages
 from engine.desk import overview as overview_page
 from engine.desk.repos import CI, PR, RepoGitHub
-from engine.factory import ci_model, ci_settings, ci_view, ci_write, flowlib, flowstats, runlog
+from engine.factory import causes, ci_model, ci_settings, ci_view, ci_write, endingsources, flowlib, flowstats, runlog
+from engine.factory import bindings as factory_bindings
+from engine.factory import board as factory_board
 from engine.factory import config as factory_config
 from engine.factory import flow as factory_flow
 from engine.factory import limits as factory_limits
-from engine.factory import report_layout, report_page
+from engine.factory import report_layout, report_page, ui_form
 from engine.factory import templates as factory_templates
 from engine.factory import tasks_model, tasks_port, tasks_settings, tasks_store, ui
 from engine.readings import Reading
@@ -98,9 +100,17 @@ def flow_view() -> ops.FlowView:
                         triggers=({"manual": True},), engine=True, default_runs_in=("engine",))
 
 
+def run_told() -> dict[int | None, Any]:
+    """How the sample run's last step ended, as the one reader tells it (ops.run_told): its check was not met, with
+    the first line of what the command said."""
+    cat = endingsources.catalogue(Path(""))
+    return {4: cat.told(endingsources.CheckSource().ending(endingsources.CheckFact(
+        "Build", "", 1, causes.CHANGE, 20, line="FAIL: test_total (checkout.TotalTest)\n2 tests failed")))}
+
+
 def run() -> str:
     """The run page for one finished run: four steps, the last that failed with a reason."""
-    return pages.run_page(settings(), flow_view(), run_record(), [], None)
+    return pages.run_page(settings(), flow_view(), run_record(), [], None, told=run_told())
 
 
 def run_going() -> str:
@@ -114,13 +124,14 @@ TOKEN = "sample-token"  # a form token: the pages draw their forms
 
 
 def flow() -> str:
-    """The flow page, signed in, with a draft not yet published: Build's model changed (its box marked "changed"), a
-    weekly schedule with its next run, and Build's panel saying the change went into the draft."""
+    """The flow page of a project that has moved, signed in, with a draft not yet published: Build's model changed
+    (its box marked "changed"), live once changed, a weekly schedule with its next run, and Build's panel saying the
+    change went into the draft."""
     view = flow_view()
     changed = factory_flow.Done(factory_flow.Change("build", "model", "opus"), "sonnet", "Runs on · Build", "Sonnet",
                                 "Opus")
     view = replace(view, draft=(changed,), marks={"build": "changed"}, triggers=({"schedule": "0 6 * * 1"},),
-                   limits={"budget_usd": 5}, session=True,
+                   limits={"budget_usd": 5}, session=True, live=True,
                    tools=(("Read", "Edit", "Write", "Grep", "Bash(make test)", "WebFetch", "Skill"), ("WebSearch",)))
     weekly = ops.FlowSchedule(PROJECT, "feature-delivery", 0, ops.ScheduleView(
         "schedule/acme-shop/flow-feature-delivery-0", PROJECT, "flow-feature-delivery-0", False, "",
@@ -550,10 +561,10 @@ def new_task() -> str:
         Input("title", "Title", "text", True, ""), Input("kind", "Kind", "choice", False, "",
                                                          (("feature", "Feature"), ("bug", "Bug"))),
         Input("body", "What it asks", "long", False, "")))
-    words = _plan("task.capture", "Draft a task", "draft a task from your words", (
-        Input("words", "In your own words", "long", True, "What you want, as you would say it."),),
-        flow="task-draft", flow_name="Draft the task", light=False, spends=True)
-    return backlog_pages.new_task_page(settings(), made, TOKEN, words)
+    words = actions.room_of(design_page.CAPTURE, design_page.CAPTURE_REF, settings())
+    # two images added (one with a screenshot's long name) and a third refused, over the room: what the script draws
+    shown = ui_form.ImagesState(added=design_page.ADDED, refused=design_page.REFUSED)
+    return backlog_pages.new_task_page(settings(), made, TOKEN, words, shown)
 
 
 def tasks_view() -> SettingsView:
@@ -572,18 +583,65 @@ def tasks_view() -> SettingsView:
                         (tasks_port.Bucket("Now", "2026-12-15"), tasks_port.Bucket("Next")), (("build", "Build"),))
 
 
+def backlog_view() -> BoardView:
+    """`acme/shop`'s board: task 7's build agent stopped to ask a question (its run waits for you, and the card says
+    what it asks), task 8's run works on, one task approved and one open."""
+    ts = tasks_view().settings
+    assert ts is not None
+    flow = factory_board.FlowInfo(
+        "feature-delivery", "Feature delivery", "build",
+        (("Design", ("design", "approve")), ("Build", ("build", "review")), ("Land", ("merge",))),
+        {"design": "agent", "approve": "human", "build": "agent", "review": "agent", "merge": "script"},
+        process={"name": "Feature delivery", "triggers": [{"manual": True, "on": "task"}]})
+    tasks = [tasks_model.Task("7", "Checkout total: one owner of rounding", "in_progress", kind="feature",
+                              bucket="Now", priority="P1", size="M"),
+             tasks_model.Task("8", "Refund rounding", "in_progress", kind="bug", bucket="Now", priority="P0", size="S"),
+             tasks_model.Task("9", "Export orders as CSV", "approved", kind="feature", bucket="Next", priority="P2"),
+             tasks_model.Task("10", "Rename the cart page", kind="feature", bucket="Next", priority="P3", size="S")]
+
+    def ran(rid: str, subject: str, step: str, minutes: float) -> runlog.Run:
+        return runlog.Run(rid, PROJECT, f"/srv/{PROJECT}", "feature-delivery", "task", subject, "desk", "", "engine",
+                          "plan", _at(minutes), steps=[runlog.StepRow(1, step, 1, _at(minutes / 2))])
+
+    asked = ran("feature-delivery-20261201-085000-1a2b", "7", "build", -40)
+    runs = [asked, ran("feature-delivery-20261201-091000-3c4d", "8", "review", -20)]
+    waits = {asked.id: "Round each line, or only the total? The design says both, and the refunds page needs one."}
+    bindings = factory_bindings.Bindings()
+    read = (datetime.now(timezone.utc) - timedelta(minutes=2)).isoformat()
+    board = factory_board.build(PROJECT, ts, tasks, [tasks_port.Bucket("Now", "2026-12-15"), tasks_port.Bucket("Next")],
+                                tasks_store.Feed(PROJECT, "GitHub Issues · acme/shop", read_at=read), runs,
+                                {flow.id: flow}, bindings, flow.id, factory_board.Filters(), {"build": "Build"},
+                                waits=waits, source="GitHub Issues · acme/shop",
+                                link="https://github.example/acme/shop/issues", now=NOW)
+    return BoardView(board, ts, bindings, {"task.start": {"flow": flow.id}}, flow.id, frozenset({"create", "update"}))
+
+
+def backlog_board() -> str:
+    """One project's Backlog board: a card whose run waits on its agent's question says so in words, with the question."""
+    view = backlog_view()
+    return backlog_pages.backlog_page(settings(), view, PROJECT, {}, TOKEN, whole=view.board)
+
+
+def backlog_task() -> str:
+    """The same board with task 7's details open (`?task=7`): its run note and runs table say the run waits for you,
+    with the question its build agent asks."""
+    view = backlog_view()
+    return backlog_pages.backlog_page(settings(), view, PROJECT, {"task": "7"}, TOKEN, whole=view.board)
+
+
 def tasks_settings_page() -> str:
     """The Tasks settings: the source as a choice, the fields beside what the tasks hold, kinds, the plan."""
     return backlog_pages.settings_page(settings(), tasks_view(), None, TOKEN, {})
 
 
 def confirm_settings() -> str:
-    """The Tasks settings change, before its PR: two changes, the file after folded."""
+    """The Tasks settings change of a project that has moved, before it goes live: two changes, the file after
+    folded."""
     before = '[tracker]\nkind = "github"\nrepo = "acme/shop"\n'
     after = before + '\n[plan]\norder = ["Now", "Next"]\n'
     return backlog_pages.confirm_settings(settings(), PROJECT, before, after,
                                           [("The plan", "—", "Now, Next"), ("Kind bug", "Bug", "Bug fix")],
-                                          {"order": "Now,Next"}, TOKEN)
+                                          {"order": "Now,Next"}, TOKEN, live=True)
 
 
 PROJECT_TOML = """[verify]
@@ -597,16 +655,104 @@ unasked = ["quick-change", "fix"]
 """
 
 
-def project_settings() -> str:
-    """A project's Settings tab: every setting of its .factory.toml, three set by the project, the rest defaults."""
-    from engine.desk import settings_pages
-    from engine.factory import config, settingskinds
+PROJECT_CODE_TOML = """[verify]
+commands = ["make test"]
+"""
+PROJECT_LIVE_TOML = """[limits]
+window = 20
+
+[landing]
+unasked = ["quick-change", "fix"]
+"""
+
+
+def _settings_view(moved: bool) -> dict[str, Any]:
+    """`acme/shop`'s settings as the `settings` read gives them: moved, its pair (what the code needs in .factory.toml,
+    how the factory works here on the config branch, who set the window last); else its one .factory.toml."""
+    from engine.factory import config, confighome, settingskinds
 
     root = Path("/sample/acme-shop")
-    cfg = config.parse(root, PROJECT_TOML, root / config.CONFIG_NAME, project=PROJECT)
-    rows = [r | {"writable": settingskinds.writable(r["name"])} for r in config.settings_shown(cfg, PROJECT_TOML)]
-    view = {"project": PROJECT, "ref": "origin/main", "settings": rows}
-    return settings_pages.settings_page(settings(), PROJECT, view, "", TOKEN, "")
+    code, live = (PROJECT_CODE_TOML, PROJECT_LIVE_TOML) if moved else (PROJECT_TOML, None)
+    cfg = config.parse(root, code, root / config.CONFIG_NAME, project=PROJECT, settings=live)
+    rows = []
+    for r in config.settings_shown(cfg, code, live):
+        home = r["home"] or confighome.FACTORY
+        row = r | {"writable": settingskinds.writable(r["name"]),
+                   "label": confighome.LABELS[home if moved else confighome.CODE],
+                   "file": confighome.file_of(home, ".factory") if moved else config.CONFIG_NAME}
+        if moved and r["name"] == "limits.window":
+            row["set_by"] = {"who": "pat", "when": "2026-12-20T09:12:00+00:00", "why": "fewer tasks at once",
+                             "sha": "c3d4e5f60718", "kind": "limits", "words": "pat, 20 Dec: fewer tasks at once"}
+        rows.append(row)
+    return {"project": PROJECT, "ref": "origin/main", "config_ref": "origin/factory/config" if moved else "",
+            "moved": moved, "settings": rows}
+
+
+def _change(sha: str, day: str, title: str, who: str, why: str, kind: str, names: tuple[str, ...],
+            undo: str = "", blocked_by: str = "") -> dict[str, Any]:
+    """One change of the config branch as the `config-history` read gives it."""
+    return {"sha": sha * 5, "when": f"2026-12-{day}T09:12:00+00:00", "day": f"{int(day)} Dec", "title": title,
+            "who": who, "why": why, "run": f"settings-change-202612{day}-0001", "process": "settings-change",
+            "kind": kind, "settings": list(names), "paths": [".factory/settings.toml"], "undo": undo,
+            "blocked_by": blocked_by * 5 if blocked_by else ""}
+
+
+HISTORY = {"moved": True, "total": 3, "empty": "", "changes": [
+    _change("c3d4e5f6", "20", "limits: window 25 → 20", "pat", "fewer tasks at once", "limits", ("limits.window",)),
+    _change("b2c3d4e5", "12", "limits: window 30 → 25", "sam", "the lane was idle", "limits", ("limits.window",),
+            undo="changed again on 20 Dec by pat: undo that change first", blocked_by="c3d4e5f6"),
+    _change("a1b2c3d4", "01", "Move the factory's settings to factory/config", "pat", "changes go live", "move",
+            ("limits.window", "landing.unasked"), undo="the move is not undone here")]}
+
+
+def project_settings() -> str:
+    """A moved project's Settings tab: every setting by its home ([sdlc] as two forms, one per home), who set the
+    window last, and the history with an undo, a change that must wait for a later one's undo, and the move."""
+    from engine.desk import settings_pages
+
+    return settings_pages.settings_page(settings(), PROJECT, _settings_view(True), "", TOKEN, "", found=HISTORY,
+                                        args={})
+
+
+def project_settings_unmoved() -> str:
+    """A project that has not moved: every setting of its .factory.toml, three set by the project, saved by PR; the
+    history's empty state offers the move."""
+    from engine.desk import settings_pages
+    from engine.factory import config
+
+    found = {"moved": False, "changes": [], "total": 0,
+             "empty": f"Settings are read from {config.CONFIG_NAME}; moving them makes changes live"}
+    return settings_pages.settings_page(settings(), PROJECT, _settings_view(False), "", TOKEN, "", found=found,
+                                        args={})
+
+
+def confirm_revert() -> str:
+    """Undoing one change of the config branch: the setting now → after, whose change it undoes and why."""
+    preview = {"undoes": "limits: window 25 → 20", "made_because": "fewer tasks at once", "who": "pat",
+               "day": "20 Dec", "commit": "c3d4e5f6" * 5,
+               "changes": [{"where": ".factory/settings.toml", "setting": "limits.window", "before": "20",
+                            "after": "25"}], "live": True}
+    return pages.confirm_preview(settings(), "undo one change of the config branch", "config-revert", preview,
+                                 {"project": PROJECT, "commit": "c3d4e5f6c3d4"}, TOKEN,
+                                 pages.project_url(PROJECT, "settings"))
+
+
+def confirm_flow_live() -> str:
+    """A step's model changed on a moved project's flow: before → after and the cost, one commit read by every run
+    that starts after it."""
+    view = replace(flow_view(), live=True)
+    shown = ops.ChangePreview((("Runs on · Build", "Sonnet", "Opus"),), True,
+                              (factory_flow.Change("build", "model", "opus"),))
+    return pages.confirm_flow_change(settings(), view, "build", shown, {"project": PROJECT, "process": view.process},
+                                     TOKEN)
+
+
+def endings_settings() -> str:
+    """A project's page of how its runs end: every sentence of the factory's catalogue, none in the project's words."""
+    from engine.desk import settings_pages
+
+    view = {**ops.endings_kinds(endingsources.catalogue(Path(""))), "file": ""}
+    return settings_pages.endings_page(settings(), PROJECT, view, "", TOKEN, "")
 
 
 def _figure(key: str, words: str, value: float | None, backing: int, unit: str = "hours") -> dict[str, Any]:
@@ -725,9 +871,12 @@ PAGES: dict[str, Callable[[], str]] = {"run": run, "run-going": run_going, "flow
                                        "production-list": production_list, "costs": costs, "confirm": confirm,
                                        "message": message, "error": error,
                                        "act": act, "new-task": new_task, "settings": tasks_settings_page,
+                                       "backlog-board": backlog_board, "backlog-task": backlog_task,
                                        "confirm-settings": confirm_settings, "decide": decide,
                                        "project-settings": project_settings, "review": review, "rules": rules,
-                                       "line": line}
+                                       "line": line, "project-settings-unmoved": project_settings_unmoved,
+                                       "confirm-revert": confirm_revert, "confirm-flow-live": confirm_flow_live,
+                                       "endings-settings": endings_settings}
 
 ROUTES: dict[str, str] = {"/": "overview", "/flows": "flows", "/engine": "engine", "/fleet": "fleet",
                           "/costs": "costs", "/production": "production-list", "/rules": "rules"}
@@ -752,10 +901,12 @@ UNSAMPLED: dict[str, str] = {
     "/ci/project": "needs ?project: under /sample/ci",
     "/ci/pipeline": "needs ?project and ?id: under /sample/ci-pipeline",
     "/runs": "no sample yet: the page reads the run log",
-    "/backlog": "no sample yet: with no ?project the index of every repo's backlog, with one its board",
+    "/backlog": "with no ?project the index of every repo's backlog (no sample yet); with one its board, under "
+                "/sample/backlog-board, and a task's details under /sample/backlog-task",
     "/backlog/new": "needs ?project: under /sample/new-task",
     "/backlog/settings": "needs ?project: under /sample/settings",
     "/settings": "needs ?project: under /sample/project-settings",
+    "/settings/endings": "needs ?project: under /sample/endings-settings",
     "/line": "needs ?project: under /sample/line",
     "/review": "needs ?project: under /sample/review",
     "/deploy": "answers 404 without ?id=: a sample is of one run, under /sample/deploy",

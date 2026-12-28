@@ -7,6 +7,7 @@ Schedules, the spend switch, a flow that runs one at a time, work a step hands o
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
 import dataclasses
 import io
@@ -14,6 +15,7 @@ import re
 import inspect
 import json
 import os
+import random
 import subprocess
 import sys
 import uuid
@@ -42,7 +44,8 @@ from engine.activities import flows as flow_acts
 from engine.activities import repo as repo_acts
 from engine.cli import COMMANDS, parser, run_line
 from engine.activities import agent as agent_acts
-from engine.factory import agentsession, brief, dispatch, flowstats, install, outputs, runlog, tasks_model, tasks_store
+from engine.factory import (agentsession, brief, dispatch, endingsources, flowstats, install, outputs, runlog, tasks_model,
+                            tasks_store)
 from engine.factory import config as factory_config
 from engine.factory import flow as factory_flow
 from engine.factory import locks as factory_locks
@@ -182,6 +185,13 @@ def make_flow_repo(base: Path) -> Path:
     git("remote", "add", "origin", str(origin), cwd=repo)
     git("push", "-q", "origin", "main", cwd=repo)
     return repo
+
+
+def told(run: runlog.Run, step: str) -> str:
+    """How the step's last attempt ended, or what it kept as its record (a handover's line), as every face reads it:
+    "" for one that ended well with nothing to say."""
+    said = runlog.why(run, next(s.seq for s in reversed(run.steps) if s.step == step), when=str)
+    return said.text() if said is not None else ""
 
 
 class EngineCase(unittest.IsolatedAsyncioTestCase):
@@ -371,8 +381,9 @@ class FlowEngineTest(EngineCase):
             self.assertEqual((ended["state"], ended["summary"].count("cannot be read")), ("failed", 1))
             run = runlog.get(second["run_id"])
             self.assertEqual((run.result, bool(run.ended), run.open_step), ("failed", True, None))  # closed: the Desk does not say Running
-            # no step is to blame: the run keeps why, and goes on from where it was once the engine can
-            self.assertIn("cannot be read", runlog.why(run))
+            # no step is to blame: the run keeps the engine's record (its developer's line is the summary above), and
+            # goes on from where it was once the engine can
+            self.assertIn("The engine stopped the run between steps; no step is at fault.", runlog.why(run, when=str).text())
             said = await ops.resume_run(self.client, self.settings, run.id)
             self.assertEqual(said["after"], "approve")
             done = await self.result(f"flow/local/demo/demo/{run.id}/resume-2")
@@ -387,14 +398,16 @@ class FlowEngineTest(EngineCase):
     async def test_a_run_the_machines_sleep_cut_short_can_be_resumed_and_says_its_step_runs_again(self):
         run = runlog.start("local/demo", str(self.repo), "demo", target="task", subject="T-9", executor="engine")
         runlog.begin(run.id, "build", "")
-        runlog.end(run.id, "interrupted")
+        runlog.end(run.id, "interrupted", ending=endingsources.EngineSource().ending(endingsources.EngineFact(
+            "build", "slept", since="2026-12-01T02:10:00+00:00", until="2026-12-01T07:40:00+00:00")))
         runlog.finish(run.id, "interrupted")
         said = ops.resume_preview(self.settings, run.id)
         self.assertEqual(said["after"], "build")
         self.assertIn("runs again", said["then"])
         broke = runlog.start("local/demo", str(self.repo), "demo", target="task", subject="T-11", executor="engine")
         runlog.begin(broke.id, "build", "")
-        runlog.end(broke.id, "failed", cause=runlog.CHANGE)
+        runlog.end(broke.id, "failed", cause=runlog.CHANGE,
+                   ending=factory_flow.not_ready("build", runlog.CHANGE, "it broke", 20))
         runlog.finish(broke.id, "failed")
         self.assertIn("step `build` runs again", ops.resume_preview(self.settings, broke.id)["then"])
         with mock.patch.object(factory_flow, "plan", return_value=[{"id": "build", "face": "production"}]):
@@ -845,9 +858,6 @@ class FlowEngineTest(EngineCase):
                     links += list(getattr(got, "links", None) or (got.get("links", []) if isinstance(got, dict) else []))
         self.assertIn({"label": "PR", "url": "https://x.example/1"}, links)
 
-    def step_note(self, run: runlog.Run, step: str) -> str:
-        return next(o["note"] for o in runlog.outputs(run.id) if o["step"] == step)
-
     async def test_a_revision_resumes_the_writing_steps_session_by_its_id_and_nothing_between_runs_again(self):
         run = await self.revised("Name the risks in one line")
         plan, review, revise = self.prompts()  # the review did not run again
@@ -858,7 +868,7 @@ class FlowEngineTest(EngineCase):
         self.assertIn("in these words: Name the risks in one line", revise)
         self.assertEqual([(s.step, s.result) for s in run.steps], [
             ("plan", "ok"), ("review", "ok"), ("approve", "revise"), ("revise-plan", "ok"), ("approve", "approved")])
-        self.assertEqual(self.step_note(run, "revise-plan"), "session: resumed the plan step's session")
+        self.assertEqual(told(run, "revise-plan"), "")  # an ok step has no record of how it ended
         # the ID is kept in the state folder only, and goes with the run
         db = Path(os.environ["FACTORY_RUNS_DB"])
         for f in [*db.parent.glob(db.name + "*"), *[f for f in outputs.root().rglob("*") if f.is_file()]]:
@@ -872,7 +882,6 @@ class FlowEngineTest(EngineCase):
         self.assertEqual(self.session(revise)[0], "new")
         self.assertTrue(revise.startswith("/write-plan T-1"))  # the whole prompt: the words and what it left
         self.assertIn("in these words: Shorter", revise)
-        self.assertEqual(self.step_note(run, "revise-plan"), "session: started fresh: no session to resume")
 
     async def test_a_resume_that_fails_having_changed_nothing_runs_once_more_fresh(self):
         run = await self.revised("fail-resume: shorter")
@@ -881,7 +890,6 @@ class FlowEngineTest(EngineCase):
         self.assertEqual(self.session(fresh)[0], "new")
         self.assertEqual(fresh.split(" --model ")[0], resumed.split(" --model ")[0])  # the same prompt, a new session
         self.assertEqual([(s.step, s.result) for s in run.steps if s.step == "revise-plan"], [("revise-plan", "ok")])
-        self.assertEqual(self.step_note(run, "revise-plan"), "session: started fresh: the session could not be resumed")
 
     async def test_a_client_that_cannot_resume_gets_the_whole_prompt_and_the_checks_feedback(self):
         toml = (self.repo / ".factory.toml").read_text()
@@ -892,6 +900,191 @@ class FlowEngineTest(EngineCase):
         self.assertEqual((self.session(first)[0], self.session(second)[0]), ("new", "new"))
         self.assertTrue(second.startswith("/write-plan"), second)  # the step's prompt again
         self.assertIn("The check `gate` ran after you said you were done and failed (exit 3)", second)
+
+
+PICTURES = {  # a draft that reads the images the run was started with, and its revision; "changes" drafts again
+    "name": "Pictures", "runs_in": ["engine"], "triggers": [{"manual": True}],
+    "steps": [{"id": "draft", "block": "repo:plan", "inputs": {"shots": {"images": True}}},
+              {"id": "approve", "block": "factory:approve", "exits": {"revise": "revise-draft", "changes": "draft"}},
+              {"id": "revise-draft", "block": "repo:plan", "side": True, "resume": "draft",
+               "inputs": {"shots": {"images": True}}, "exits": {"ok": "approve"}}]}
+SHOT = b"\x89PNG\r\n\x1a\n" + b"images-754-" * 8  # a marker no other file holds
+
+
+def payloads(message: Any) -> list[Any]:
+    """Every Payload a history event holds, at any depth: inputs, results, signals, Updates, continue-as-new."""
+    from temporalio.api.common.v1 import Payload
+    if isinstance(message, Payload):
+        return [message]
+    found = []
+    for field, value in message.ListFields():
+        if field.type != field.TYPE_MESSAGE:
+            continue
+        if field.message_type.GetOptions().map_entry:  # a map: its values, those that are messages
+            items = [v for v in value.values() if hasattr(v, "ListFields")]
+        else:
+            items = list(value) if field.is_repeated else [value]
+        for item in items:
+            found += payloads(item)
+    return found
+
+
+class ImagesReachEveryStepThatTakesThem(EngineCase):
+    """#754, #812: the images are staged once at accept and the start carries references; `flow_start` moves the files
+    into the run's own folder, and every step that declares `{"images": true}` finds a copy in its inputs folder: the
+    first draft, a revision after a person's answer, a draft again after "changes", a step of a resumed run. Nothing
+    outside the run's folder holds them, and no payload in Temporal's history holds their bytes."""
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.commit({".factory/processes/pictures.json": json.dumps(PICTURES)})
+
+    def staged_start(self, images: list[Any], key: str) -> FlowInput:
+        """The start `act` makes (actions.start_input): the images staged, their references once, in `images`."""
+        from engine import attachments
+        ref = FlowRef(repo=str(self.repo), project_id="local/demo", process="pictures")
+        decoded = [attachments.Decoded(attachments.Image(name=n, type="image/png", size=len(raw), file=""), raw)
+                   for n, raw in images]
+        upload = attachments.new_upload() if images else ""
+        refs = attachments.stage(upload, f"{ref.workflow_prefix}/{key}", decoded) if images else []
+        return FlowInput(ref=ref, target="project", trigger="manual", person=True, images=refs, upload=upload)
+
+    async def start(self, images: list[Any]) -> dict:
+        key = f"pictures-{uuid.uuid4().hex[:6]}"
+        return await self.result(await flow_acts.start_flow(self.client, self.staged_start(images, key), key))
+
+    @staticmethod
+    def given(run_id: str, step: str, attempt: int) -> dict[str, bytes]:
+        folder = factory_flow.inputs_folder(run_id, step, attempt) / "images"
+        return {f.name: f.read_bytes() for f in folder.iterdir()}
+
+    async def test_the_draft_its_revision_a_redraft_and_a_resumed_step_each_have_them(self):
+        two = {"shot.png": SHOT, "shot-2.png": SHOT + b"2"}  # one name given twice: kept as two files
+        async with self.worker:
+            await self.current()
+            first = await self.start([("shot.png", SHOT), ("shot.png", SHOT + b"2")])
+            self.assertEqual(first["state"], "waiting", first)
+            run_id = first["run_id"]
+            self.assertEqual(self.given(run_id, "draft", 1), two)
+            again = await self.result(await ops.answer_flow(self.client, self.settings, run_id, "approve", "revise",
+                                                            note="smaller"))
+            self.assertEqual(again["state"], "waiting", again)
+            self.assertEqual(self.given(run_id, "revise-draft", 1), two)  # an answer's execution has no images itself
+            with mock.patch.object(factory_flow, "advance", side_effect=factory_flow.FlowError("the flow cannot be read")):
+                ended = await self.result(await ops.answer_flow(self.client, self.settings, run_id, "approve", "changes",
+                                                                note="redo"))
+            self.assertEqual(ended["state"], "failed", ended)
+            steps = len(runlog.get(run_id).steps)  # the resume's workflow key (ops.resume_run)
+            await ops.resume_run(self.client, self.settings, run_id)
+            resumed = await self.result(f"flow/local/demo/pictures/{run_id}/resume-{steps}")
+            self.assertEqual(resumed["state"], "waiting", resumed)  # its draft ran, and it waits at approve again
+            self.assertEqual(self.given(run_id, "draft", 2), two)
+        self.assertIn("shots: ", self.prompts()[0])
+        held = [f for f in self.base.rglob("*") if f.is_file() and SHOT in f.read_bytes()]
+        self.assertTrue(held)
+        for f in held:  # the run's own folder only: its `given` and its steps' inputs
+            self.assertTrue(f.is_relative_to(outputs.root() / run_id), f)
+
+    async def test_a_run_given_no_images_gives_its_step_an_empty_folder_and_says_so(self):
+        async with self.worker:
+            await self.current()
+            first = await self.start([])
+        self.assertEqual(first["state"], "waiting", first)
+        self.assertEqual(self.given(first["run_id"], "draft", 1), {})
+        self.assertFalse(outputs.given(first["run_id"]).exists())
+        self.assertIn("an empty folder when none were given", self.prompts()[0])
+
+    async def test_a_starts_recorded_history_holds_only_references_and_stays_small(self):
+        from engine import attachments
+        big = SHOT + random.Random(812).randbytes(300_000)  # the same bytes every run; no compression hides them
+        key = f"pictures-{uuid.uuid4().hex[:6]}"
+        async with self.worker:
+            await self.current()
+            inp = self.staged_start([("screen.png", big)], key)
+            first = await self.result(await flow_acts.start_flow(self.client, inp, key))
+            self.assertEqual(first["state"], "waiting", first)
+            history = await self.client.get_workflow_handle(f"flow/local/demo/pictures/{key}").fetch_history()
+        found = [p for e in history.events for p in payloads(e)]
+        self.assertTrue(found)
+        decoded = await data_converter().payload_codec.decode(found)
+        for raw in decoded:  # no bytes of the image, raw or base64, in any payload
+            self.assertNotIn(big[-64:], raw.data)
+            self.assertNotIn(base64.b64encode(big)[-200:-100], raw.data)
+            self.assertNotIn(b"binary/zlib", raw.metadata.get("encoding", b""))  # none so big it was compressed
+        started = history.events[0].workflow_execution_started_event_attributes.input.payloads[0]
+        bare = inp.model_copy(update={"images": [], "upload": "", "data": {}})
+        refs = len(json.dumps([r.model_dump() for r in inp.images]).encode())
+        size = data_converter().payload_converter.to_payloads([bare])[0].ByteSize()
+        # the start with the image's reference: the bare start, the reference once (in `images`) and the upload's id,
+        # whatever the image weighs
+        self.assertLessEqual(started.ByteSize(), size + refs + 64)
+        self.assertFalse(list(attachments.staged()))  # moved into the run's folder
+        self.assertEqual(json.loads(runlog.get(first["run_id"]).data[outputs.GIVEN_KEY]),  # flow_start's record
+                         [r.model_dump() for r in inp.images])
+
+    async def test_a_stored_image_gone_stops_the_step_naming_it(self):
+        async with self.worker:
+            await self.current()
+            first = await self.start([("basket.png", SHOT)])
+            self.assertEqual(first["state"], "waiting", first)
+            run_id = first["run_id"]
+            for f in outputs.given_images(run_id).iterdir():
+                f.unlink()
+            again = await self.result(await ops.answer_flow(self.client, self.settings, run_id, "approve", "revise",
+                                                            note="smaller"))
+        run = runlog.get(run_id)
+        step = run.steps[-1]
+        self.assertEqual((again["state"], step.step, step.result), ("failed", "revise-draft", "failed"), again)
+        said = runlog.why(run, step.seq, when=str)
+        assert said is not None
+        self.assertIn("basket.png was not kept with this run; start it again with the image", said.text())
+        self.assertEqual(len(self.prompts()), 1)  # the revision's agent never ran without it
+
+    async def test_a_staged_image_gone_before_the_start_records_no_run_and_says_which(self):
+        key = f"pictures-{uuid.uuid4().hex[:6]}"
+        inp = self.staged_start([("basket.png", SHOT)], key)
+        (outputs.uploads(inp.upload) / inp.images[0].file).unlink()
+        async with self.worker:
+            await self.current()
+            got = await self.result(await flow_acts.start_flow(self.client, inp, key))
+        self.assertEqual((got["state"], got["summary"]),
+                         ("skipped", "basket.png was not kept with this run; start it again with the image."))
+        self.assertEqual([r for r in runlog.open_runs() if r.process == "pictures"], [])  # nothing holds the subject
+
+    async def test_a_start_shaped_as_754_recorded_it_runs_and_its_steps_find_the_images(self):
+        """A start 754 recorded (each image's base64 in `images`), continued on this build: it is read into
+        `old_images`, its images are written into the run's folder as they were then, and its steps find them."""
+        key = f"pictures-{uuid.uuid4().hex[:6]}"
+        old = {"ref": {"repo": str(self.repo), "project_id": "local/demo", "process": "pictures"}, "target": "project",
+               "trigger": "manual", "person": True,
+               "images": [{"name": "shot.png", "type": "image/png", "data": base64.b64encode(SHOT).decode()}]}
+        read = FlowInput.model_validate(old)
+        self.assertEqual((read.images, [i["name"] for i in read.old_images]), ([], ["shot.png"]))
+        workflow_id = f"flow/local/demo/pictures/{key}"
+        async with self.worker:
+            await self.current()
+            await self.client.start_workflow("FlowWorkflow", old, id=workflow_id, task_queue=worker_mod.TASK_QUEUE,
+                                             search_attributes=attributes.at_start(read))
+            first = await self.result(workflow_id)
+            self.assertEqual(first["state"], "waiting", first)
+            self.assertEqual(self.given(first["run_id"], "draft", 1), {"shot.png": SHOT})
+
+    async def test_a_history_recorded_before_images_replays_and_its_start_carries_none(self):
+        from temporalio.client import WorkflowHistory
+        from temporalio.worker import Replayer
+        from factory_runtime.temporal import build_workflow_runner
+        from factory_runtime.temporal.liveness import Liveness
+        from engine.worker import PASSTHROUGH
+        kept = json.loads((Path(__file__).parent / "histories" / "flow-417.json").read_text())
+        history = WorkflowHistory.from_json(kept["workflow_id"], {"events": kept["events"]})
+        replayer = Replayer(workflows=[flow_wf.FlowWorkflow], data_converter=data_converter(),
+                            workflow_runner=build_workflow_runner(PASSTHROUGH),
+                            interceptors=[Liveness.of(EngineSettings())])
+        got = await replayer.replay_workflow(history, raise_on_replay_failure=False)
+        self.assertIsNone(got.replay_failure)
+        started = history.events[0].workflow_execution_started_event_attributes.input.payloads
+        [inp] = await data_converter().decode(started, [FlowInput])
+        self.assertEqual(inp.images, [])
 
 
 class StepResultTest(EngineCase):
@@ -930,8 +1123,6 @@ class StepResultTest(EngineCase):
             self.assertTrue(build.startswith("/build-note"))
             run = runlog.get(run_id)
             self.assertEqual([(s.step, s.result) for s in run.steps], [("ask", "ok"), ("build", "ok")])  # one attempt
-            self.assertIn("asked “Which table is the source?”, answered “The orders table”",
-                          next(o["note"] for o in runlog.outputs(run_id) if o["step"] == "ask"))
             self.assertEqual(ops.inbox(self.settings), [])
 
     async def test_no_result_is_asked_once_more_in_the_same_session_then_fails_with_the_contracts_cause(self):
@@ -1227,6 +1418,8 @@ class SleptScriptStepTest(SleptCase):
         self.addCleanup(asked_again.set)
 
         def lost_after(*args, **kwargs):  # noqa: ANN002,ANN003 — its commands end ok, then its activity is lost
+            if args[2] != "look":  # the listening flow's own step, run through the same function: no try of this one
+                return real(*args, **kwargs)
             tries.append(kwargs.get("attempt"))
             if len(tries) > 1:
                 asked_again.set()
@@ -1241,11 +1434,12 @@ class SleptScriptStepTest(SleptCase):
             res = await self.result(await ops.run_flow(self.client, self.settings, str(self.repo), "says-script"))
             run = runlog.get(res["run_id"])
             self.assertEqual((run.result, [(s.step, s.result) for s in run.steps]), ("ok", [("look", "ok")]))
-            self.assertEqual(tries, [1, 1])  # the same attempt, asked again: its record, its commands run once
             heard = [w async for w in self.client.list_workflows("WorkflowType = 'FlowWorkflow'")
                      if w.id.startswith("flow/local/demo/heard/demo.said-")]
             self.assertEqual(len(heard), 1)
             self.assertEqual((await self.result(heard[0].id))["state"], "ok")
+            # read once the listening flow has run its own step: the same attempt, asked again, its commands run once
+            self.assertEqual(tries, [1, 1])
 
 
 WATCHER = {"name": "Watcher", "runs_in": ["engine"], "coalesce": True,
@@ -1487,7 +1681,7 @@ class OneRunAtATime(EngineCase):
             await ops.resume(self.client, self.settings, "schedule/local/demo/flow-after-0", "on")  # a plain flow waits
             self.assertEqual(self.runs("after"), [])
         failed = runlog.start("local/demo", str(self.repo), "watcher", executor="engine")
-        runlog.finish(failed.id, "failed", says="it broke")
+        runlog.finish(failed.id, "failed", says=factory_flow.not_ready(endingsources.THE_RUN, runlog.CHANGE, "it broke", 20))
         with self.assertRaisesRegex(ops.OpError, "runs one at a time and reads the state afresh: start it again instead"):
             ops.resume_preview(self.settings, failed.id)
 
@@ -1755,7 +1949,7 @@ class Dispatching(EngineCase):
             await ops.run_flow(self.client, self.settings, str(self.repo), "giver")
             self.assertEqual((await self.result("flow/local/demo/giver/one"))["state"], "ok")
             [run] = self.runs("giver")
-            [note] = [o["note"] for o in runlog.outputs(run.id)]
+            note = told(run, "give")
             self.assertIn(f"{first} started in deliver", note)
             self.assertIn("T-99 not started: ", note)
             [delivery] = self.runs("deliver")
@@ -1775,8 +1969,7 @@ class Dispatching(EngineCase):
             await schedule.pause(note="off")
             self.go.touch()
             await self.until(lambda: self.runs("giver")[1].ended, "the giver ends")
-            [note] = [o["note"] for o in runlog.outputs(self.runs("giver")[1].id)]
-            self.assertEqual(note, f"{second} not started: its schedule was paused meanwhile")
+            self.assertIn(f"“{second} not started: its schedule was paused meanwhile”", told(self.runs("giver")[1], "give"))
             deep = runlog.start("local/demo", "", "giver", depth=3)
             self.assertEqual(await self.acts._held_back(ref, deep),
                              "the chain of flows starting each other stopped at depth 3")
@@ -1978,8 +2171,9 @@ class StartsAndWaits(unittest.TestCase):
         (folder / ".git").mkdir(parents=True)
         self.assertEqual(asked(), ("plan", True))  # left by a setup that failed, or stopped half way
         runlog.begin(run.id, "plan")
-        runlog.end(run.id, "failed", cause=runlog.CHANGE)
-        runlog.finish(run.id, "failed", says="it broke")
+        runlog.end(run.id, "failed", cause=runlog.CHANGE,
+                   ending=factory_flow.not_ready("plan", runlog.CHANGE, "it broke", 20))
+        runlog.finish(run.id, "failed")
         runlog.reopen(run.id)
         runlog.begin(run.id, "plan")
         runlog.end(run.id, "ok")
@@ -2046,8 +2240,9 @@ class StartsAndWaits(unittest.TestCase):
             run = factory_starts.begin(project, "demo", "engine", target="task", subject="T-1", root=str(self.repo),
                                        who="cli", workflow="first")
         runlog.begin(run.id, "plan")
-        runlog.end(run.id, "failed", cause=runlog.CHANGE)
-        runlog.finish(run.id, "failed", says="it broke")
+        runlog.end(run.id, "failed", cause=runlog.CHANGE,
+                   ending=factory_flow.not_ready("plan", runlog.CHANGE, "it broke", 20))
+        runlog.finish(run.id, "failed")
         paths = flow_acts.flow_paths(self.settings, self.ref(), run.id)
         kept = Path(paths.worktree) / "work.txt"
         kept.parent.mkdir(parents=True)

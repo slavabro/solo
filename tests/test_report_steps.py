@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "plugins" / "factory"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from sfactory import config, flow, runlog, sdlc  # noqa: E402
-from test_flow import make_project  # noqa: E402
+from test_flow import make_project, told  # noqa: E402
 
 DELIVERS = {"factory:design-task", "factory:implement-feature"}
 MAKES = ["brief.html", "finding.txt"]
@@ -121,7 +121,7 @@ class ReportStepRun(unittest.TestCase):
         return run, out
 
     def test_a_page_that_would_not_draw_goes_back_and_a_sound_one_ends_the_step_with_both_files_kept(self):
-        with flow.at_ref(self.repo, "origin/main") as p:
+        with flow.at_ref(self.repo, config.Revision("origin/main", "")) as p:
             run, out = self.begin(p)
             (out / "brief.html").write_text(PAGE + "<script>x()</script>")
             sent_back = flow.check(p, run.id, "report", attempt=1)
@@ -135,12 +135,12 @@ class ReportStepRun(unittest.TestCase):
         self.assertEqual(sorted(k["name"] for k in runlog.outputs(run.id)[0]["kept"]), MAKES)
 
     def test_a_step_that_made_no_page_fails(self):
-        with flow.at_ref(self.repo, "origin/main") as p:
+        with flow.at_ref(self.repo, config.Revision("origin/main", "")) as p:
             run, _ = self.begin(p)
             self.assertTrue(flow.check(p, run.id, "report", attempt=1)["ok"])  # nothing to draw is not the check's to say
             ended = flow.end(p, run.id, "report", "ok", attempt=1, checked=True)
         self.assertFalse(ended["ok"])
-        self.assertIn("did not make brief.html", runlog.outputs(run.id)[0]["note"])
+        self.assertIn("did not leave brief.html, which it must make", told(run.id, "report"))
 
 
 if __name__ == "__main__":

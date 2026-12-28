@@ -4,6 +4,7 @@
                        [--size S] [--column C] [--blocked] [--in-flow] [--has-pr] [--days N] [--lanes L] [--json]
     factory task show KEY [--json]               a task: every field, its comments, its links, its runs, what it can run
     factory task new --title T [--kind K] [--bucket B] [--priority P] [--size S] [--body-file F] [--preview]
+    factory task new --ask WORDS [--image PATH …] [--preview]   an agent drafts it from your words (and images)
     factory task run KEY [--flow ID] [--preview] start the task: its kind's flow, or another that takes it
     factory task change KEY [--title T] [--kind K] [--bucket B] [--priority P] [--size S] [--preview]
     factory task drop KEY --reason TEXT [--preview]
@@ -24,6 +25,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -42,13 +44,17 @@ def _engine(args: list[str]) -> int:
 
 
 def _act(cfg: Config, action: str, task: str, inputs: dict[str, str], flow: str = "", preview: bool = False,
-         as_json: bool = False) -> int:
+         as_json: bool = False, images: Sequence[str] = ()) -> int:
+    """The action through the engine's CLI. `images`: files the engine reads into the action's `images` input, passed
+    on as paths (never their bytes in argv)."""
     argv = ["plan" if preview else "act", "--project", cfg.project, "--action", action]
     argv += ["--task", task] if task else []
     argv += ["--flow", flow] if flow else []
     for name, value in inputs.items():
         if value:
             argv += ["--input", f"{name}={value}"]
+    for path in images:
+        argv += ["--image", str(Path(path).expanduser().absolute())]
     return _engine(argv + (["--json"] if as_json else []))
 
 
@@ -62,11 +68,16 @@ def _when(iso: str) -> str:
     return iso[:10] if iso else ""
 
 
+def waits_words(m: board_mod.RunMark) -> str:
+    """A run that waits for you, in words on one line: the step, and the question when an agent step asks one."""
+    return f"waits for you at {m.step}" + (f": {' '.join(m.asks.split())}" if m.asks else "")
+
+
 def card_line(c: board_mod.Card, board: board_mod.Board) -> str:
     t = c.task
     marks = []
     if c.run:
-        marks.append(f"◆ waits for you at {c.run.step}" if c.waits else f"▶ {c.run.flow_name}: {c.run.step}")
+        marks.append(f"◆ {waits_words(c.run)}" if c.waits else f"▶ {c.run.flow_name}: {c.run.step}")
     if c.stopped:
         marks.append(f"■ stopped at {c.stopped.stage or c.stopped.step} ({c.stopped.result})")
     if c.blocked:
@@ -143,7 +154,7 @@ def render_task(c: board_mod.Card, b: board_mod.Board, flows: list[tuple[board_m
         out.append("  PRs: " + ", ".join(f"#{p['number']} {p['state']}" for p in t.prs))
     if c.runs:
         out.append("  runs:")
-        out += [f"    {m.flow_name} · {m.stage or m.step} · {m.result or ('waits for you' if m.waits else 'running')} "
+        out += [f"    {m.flow_name} · {m.stage or m.step} · {m.result or (waits_words(m) if m.waits else 'running')} "
                 f"· {m.started[:16]} ({m.run})" for m in c.runs]
     out.append("  can run: " + ", ".join(f.name + (" (its kind's)" if bound else "") for f, bound in flows))
     if t.body:
@@ -175,6 +186,8 @@ def parser() -> argparse.ArgumentParser:
     words = nw.add_mutually_exclusive_group(required=True)
     words.add_argument("--title", default="")
     words.add_argument("--ask", default="", help="in your own words: an agent drafts the task, you approve it")
+    nw.add_argument("--image", action="append", default=[], metavar="PATH",
+                    help="with --ask: an image the drafting agent reads with your words (repeat for more)")
     for name in ("kind", "bucket", "priority", "size"):
         nw.add_argument(f"--{name}", default="")
     nw.add_argument("--parent", default="", help="the key of the task this is a part of")
@@ -299,8 +312,11 @@ def main(argv: list[str], cfg: Config) -> int:
             return 1
     if a.cmd == "sync":
         return _engine(["sync", "--project", cfg.project, *(["--full"] if a.full else [])])
+    if a.cmd == "new" and a.image and not a.ask:
+        print("factory task new: --image goes with --ask (the drafting agent reads it)", file=sys.stderr)
+        return 2
     if a.cmd == "new" and a.ask:
-        return _act(cfg, "task.capture", "", {"ask": a.ask}, preview=a.preview, as_json=a.json)
+        return _act(cfg, "task.capture", "", {"ask": a.ask}, preview=a.preview, as_json=a.json, images=a.image)
     if a.cmd == "new":
         body = a.body_file.read_text() if a.body_file else ""
         return _act(cfg, "task.create", "", {"title": a.title, "kind": a.kind, "bucket": a.bucket,
@@ -317,14 +333,18 @@ def main(argv: list[str], cfg: Config) -> int:
         return _act(cfg, "task.drop", a.key.lstrip("#"), {"reason": a.reason}, preview=a.preview, as_json=a.json)
     if a.cmd in ("approve", "unapprove"):
         return _act(cfg, f"task.{a.cmd}", a.key.lstrip("#"), {}, preview=a.preview, as_json=a.json)
-    # board, show: the read model over the default branch's settings and flows
+    # board, show: the read model over the settings and flows as committed (the default branch and the config branch),
+    # and who waits on what from the one reader
+    from .. import brief
+    from ..config import revision
     from ..flow import FlowError, at_ref
 
     filters = _filters(a) if a.cmd == "board" else board_mod.Filters(days=None)  # show: the task wherever it sits
     runs = None if a.cmd == "board" else board_mod.runs_of(cfg.project, board_mod.Filters().days, [a.key.lstrip("#")])
+    waits = brief.wait_marks(brief.waiting())  # the inbox's items: a wait support's case asks about is support's
     try:
-        with at_ref(cfg.root, f"origin/{cfg.default_branch}") as project:
-            built, settings, bindings = board_mod.load(project, filters, runs=runs, designs_root=cfg.root)
+        with at_ref(cfg.root, revision(cfg.root, cfg.default_branch)) as project:
+            built, settings, bindings = board_mod.load(project, filters, runs=runs, designs_root=cfg.root, waits=waits)
             default = project.catalog.actions.get("task.start", {}).get("flow", "")
     except (board_mod.BoardError, FlowError) as e:
         print(f"factory task {a.cmd}: {e}", file=sys.stderr)

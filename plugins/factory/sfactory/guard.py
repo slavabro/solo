@@ -4,7 +4,9 @@ fail closed (any error blocks). The full test suite (suite.py) is refused in any
 chat that has the step open. A no-op in every other session, which the guard's own failure never stops.
 
 Blocked: changing what lands (the lane's CLI, a pull request's merge, labels, state or branch; REST and GraphQL merges), pushing / force-pushing / deleting the default branch, pushing
-HEAD from anything but a factory/* branch, write calls through `gh api`, repo and secret changes, `find -exec`.
+or deleting the config branch (a settings or flow change run's writer commits there), pushing HEAD from anything but a
+factory/* branch (or from the config branch), starting a config change (`factory sdlc set|init --pr`, `factory config
+revert|move`), write calls through `gh api`, repo and secret changes, `find -exec`.
 Exit 2 with a reason blocks the tool call (Claude Code hook contract).
 """
 
@@ -17,7 +19,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import suite
+from . import confighome, suite
 
 # git's global options may sit between `git` and the subcommand: `git -C dir push`, `git -c k=v push`.
 GIT = r"\bgit(?:\s+(?:-C\s+\S+|-c\s+\S+|--git-dir[= ]\S+|--work-tree[= ]\S+|--no-pager|-P|--bare))*\s+"
@@ -35,10 +37,18 @@ _LEAD = r"(?:^|\$\(|[(`]|\s-c\s+['\"])\s*(?:\w+=\S*\s+)*(?:\S*/)?"
 LANDING = (re.compile(_LEAD + r"(?:factory|\S*python\S*\s+-m\s+sfactory)(?:\s+--repo[= ]\S+)?\s+pr\b"),
            re.compile(_LEAD + r"\S*python\S*\s+-m\s+sfactory\.merge\b"),
            re.compile(_LEAD + GH.removeprefix(r"\b") + r"pr\s+(?:" + "|".join(map(re.escape, PR_WRITES)) + r")\b"))
+CONFIG = f"{confighome.BRANCH} changes by a settings or flow change run, never by an agent step"
+# What starts a change of the live config (a flow edit published with `--pr`, an undo, the move) is a person's, never an
+# agent step's: matched where a command starts, as LANDING is.
+CONFIG_WRITES = (re.compile(_LEAD + r"(?:factory|\S*python\S*\s+-m\s+sfactory)(?:\s+--repo[= ]\S+)?\s+sdlc\s+"
+                            r"(?:set|init)\b[^|;&]*\s--pr\b"),
+                 re.compile(_LEAD + r"(?:factory|\S*python\S*\s+-m\s+sfactory)(?:\s+--repo[= ]\S+)?\s+config\s+"
+                            r"(?:revert|move)\b"))
 
 
 def rules(default_branch: str) -> list[tuple[re.Pattern, str]]:
     b = re.escape(default_branch)
+    c = re.escape(confighome.BRANCH)
     return [
         (re.compile(GH + r"api\b[^|;&]*(-X|--method)\s*['\"]?(POST|PUT|PATCH|DELETE)", re.I), "gh api is read-only in a factory run"),
         (re.compile(GH + r"api\b[^|;&]*/(merges?|pulls/\d+/merge)\b"), "merging is the repo's gate's job"),
@@ -47,6 +57,7 @@ def rules(default_branch: str) -> list[tuple[re.Pattern, str]]:
         (re.compile(GIT + r"push\b[^|;&]*(\s--force\b|\s-f\b|\s--force-with-lease\b|\s--delete\b|\s-d\b|\s\+|\s--mirror\b|\s--all\b)"),
          "no force pushes, remote deletes or bulk pushes"),
         (re.compile(GIT + rf"push\b[^|;&]*(\s|:|/){b}(\s|$|[;&|])"), f"never push {default_branch}; open a PR"),
+        (re.compile(GIT + rf"push\b[^|;&]*{c}(\s|$|[;&|])"), CONFIG),
         (re.compile(GIT + r"push(\s+-u)?(\s+origin)?\s*($|[;&|])"), "push a named factory/* branch explicitly"),
         (re.compile(r"\bfind\b[^|;&]*\s-(exec|execdir|ok|okdir|delete)\b"), "find may only list files in a factory run"),
     ]
@@ -58,8 +69,11 @@ HEAD_PUSH = re.compile(GIT + r"push\b[^|;&]*\sHEAD(\s|$|[;&|])")
 def check(command: str, default_branch: str, cwd: str | None = None) -> str | None:
     from .agentresult import simple_commands
 
-    if any(rx.search(part) for part in simple_commands(command) for rx in LANDING):
+    parts = simple_commands(command)
+    if any(rx.search(part) for part in parts for rx in LANDING):
         return LANDS
+    if any(rx.search(part) for part in parts for rx in CONFIG_WRITES):
+        return CONFIG
     for rx, why in rules(default_branch):
         if rx.search(command):
             return why
@@ -67,6 +81,8 @@ def check(command: str, default_branch: str, cwd: str | None = None) -> str | No
         branch = subprocess.run(
             ["git", "symbolic-ref", "--short", "-q", "HEAD"], cwd=cwd or None, capture_output=True, text=True
         ).stdout.strip()
+        if branch == confighome.BRANCH:
+            return CONFIG
         if not branch.startswith("factory/"):
             return f"HEAD is {branch or 'unknown'}, not a factory/* branch"
     return None

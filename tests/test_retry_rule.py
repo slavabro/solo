@@ -17,7 +17,7 @@ sys.path.insert(0, str(ROOT / "plugins" / "factory"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from sfactory import agentsession, brief, config, flow, runlog, sdlc  # noqa: E402
-from test_flow import FEATURE, SHOP, Base, make_project  # noqa: E402
+from test_flow import FEATURE, SHOP, Base, ending_for, make_project  # noqa: E402
 
 # verify prints what build left in why.txt and fails: each build says how the next check fails
 LOOP = json.loads(json.dumps(FEATURE))
@@ -30,7 +30,7 @@ class Rule(Base):
         super().setUp()
         self.repo = make_project(self.base, {"feature": LOOP}, f'[verify]\ncommands = ["{CHECK}"]\n')
         self.run_ = runlog.start(SHOP, str(self.repo), "feature")
-        self.p = flow.at_ref(self.repo, "origin/main").__enter__()
+        self.p = flow.at_ref(self.repo, config.Revision("origin/main", "")).__enter__()
         flow.begin(self.p, self.run_.id, "design")
         flow.end(self.p, self.run_.id, "design", "ok")
         flow.answer(self.p, self.run_.id, "approve", "approved")
@@ -98,7 +98,7 @@ class Rule(Base):
         flow.end(self.p, self.run_.id, "build", "ok")
         row = runlog.begin(self.run_.id, "verify")
         runlog.hook(self.run_.id, row.seq, runlog.WAITED, "a person's answer to its question", "person", 0, 1.0)
-        runlog.end(self.run_.id, "failed", cause=runlog.CHANGE)
+        runlog.end(self.run_.id, "failed", cause=runlog.CHANGE, ending=ending_for("failed"))
         self.assertTrue(flow.begin(self.p, self.run_.id, "build")["ok"])
 
     def test_the_same_cause_twice_asks_a_person_naming_both_tries_and_why(self):
@@ -135,7 +135,7 @@ class Rule(Base):
         world = json.loads(json.dumps(LOOP))
         repo = make_project(self.base / "w", {"feature": world}, '[verify]\ncommands = ["cat why.txt; exit 75"]\n')
         run = runlog.start(SHOP, str(repo), "feature", target="task", subject="W")
-        with flow.at_ref(repo, "origin/main") as p:
+        with flow.at_ref(repo, config.Revision("origin/main", "")) as p:
             flow.begin(p, run.id, "design")
             flow.end(p, run.id, "design", "ok")
             flow.answer(p, run.id, "approve", "approved")
@@ -206,7 +206,7 @@ class Facts(Base):
         super().setUp()
         self.repo = make_project(self.base, {"feature": LOOP}, "[verify]\ncommands = [" + json.dumps(AGAINST) + "]\n")
         self.run_ = runlog.start(SHOP, str(self.repo), "feature")
-        self.p = flow.at_ref(self.repo, "origin/main").__enter__()
+        self.p = flow.at_ref(self.repo, config.Revision("origin/main", "")).__enter__()
         flow.begin(self.p, self.run_.id, "design")
         flow.end(self.p, self.run_.id, "design", "ok")
         flow.answer(self.p, self.run_.id, "approve", "approved")
@@ -293,7 +293,7 @@ class SupportOn(Base):
         super().setUp()
         self.repo = make_project(self.base, {"feature": LOOP},
                                  f'[verify]\ncommands = ["{CHECK}"]\n\n[support]\nenabled = true\n')
-        self.p = flow.at_ref(self.repo, "origin/main").__enter__()
+        self.p = flow.at_ref(self.repo, config.Revision("origin/main", "")).__enter__()
 
     def asking(self, executor: str) -> str:
         run = runlog.start(SHOP, str(self.repo), "feature", executor=executor, subject=executor)
@@ -349,7 +349,7 @@ class NoBudget(Base):
         repo = make_project(self.base, {"feature": loop},
                             '[verify]\ncommands = ["test ! -f why.txt || cat why.txt; test -f lint.ok || exit 1"]\n')
         run = runlog.start(SHOP, str(repo), "feature")
-        with flow.at_ref(repo, "origin/main") as p:
+        with flow.at_ref(repo, config.Revision("origin/main", "")) as p:
             flow.begin(p, run.id, "design")
             flow.end(p, run.id, "design", "ok")
             flow.answer(p, run.id, "approve", "approved")
@@ -375,7 +375,7 @@ class NoBudget(Base):
     def test_the_world_failing_a_script_again_asks_whatever_the_cause(self):
         repo = make_project(self.base, {"feature": LOOP}, '[verify]\ncommands = ["cat why.txt; exit 75"]\n')
         run = runlog.start(SHOP, str(repo), "feature")
-        with flow.at_ref(repo, "origin/main") as p:
+        with flow.at_ref(repo, config.Revision("origin/main", "")) as p:
             flow.begin(p, run.id, "design")
             flow.end(p, run.id, "design", "ok")
             flow.answer(p, run.id, "approve", "approved")
@@ -393,7 +393,7 @@ class Sleep(Base):
     def test_a_step_the_machine_slept_through_runs_again_after_every_sleep_and_never_asks(self):
         repo = make_project(self.base, {"feature": LOOP}, '[verify]\ncommands = ["exit 1"]\n')
         run = runlog.start(SHOP, str(repo), "feature")
-        with flow.at_ref(repo, "origin/main") as p:
+        with flow.at_ref(repo, config.Revision("origin/main", "")) as p:
             flow.begin(p, run.id, "design")
             flow.end(p, run.id, "design", "ok")
             flow.answer(p, run.id, "approve", "approved")
@@ -437,7 +437,7 @@ class Reads(Base):
             {"id": "verify", "block": "factory:verify", "on_fail": {"back_to": "build"}}]}}
         repo = make_project(self.base, flows, '[verify]\ncommands = ["exit 1"]\n')
         run = runlog.start(SHOP, str(repo), "feature")
-        with flow.at_ref(repo, "origin/main") as p:
+        with flow.at_ref(repo, config.Revision("origin/main", "")) as p:
             flow.begin(p, run.id, "design")
             flow.end(p, run.id, "design", "ok")
             flow.answer(p, run.id, "approve", "approved")

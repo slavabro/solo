@@ -1,10 +1,12 @@
 """The kinds of settings a face may change, and the one way they change: the `settings.change` action's flow
-(plugins/factory/sdlc/flows/settings-change.json) runs `factory step settings-change`, which publishes the kind's
-change as one PR off the default branch (CLAUDE.md rule 9: a face checks and previews, the flow changes).
+(plugins/factory/sdlc/flows/settings-change.json) runs `factory step settings-change`, which makes the kind's change
+(CLAUDE.md rule 9: a face checks and previews, the flow changes). Where it lands is its home's (sfactory/confighome.py):
+what describes how the factory works here is one checked commit on the config branch, live for every run that starts
+after it; what the code needs, or anything of a project that has not moved yet, is one PR off the default branch.
 
 A kind takes fields, never a file's content or a path: it decides which files it touches, and `flow.publish_change`
 refuses any other, so the action can't write an arbitrary file. Each reads the file from the tree off origin's default
-branch and applies the fields to that, never to a copy a face read earlier.
+branch (or the config branch's head) and applies the fields to that, never to a copy a face read earlier.
 
     tasks          the project's tasks.toml, from the Tasks page's fields (sfactory/tasks/form.py)
     ci             [ci] in .factory.toml, and the router workflow when it must follow (sfactory/ci/control.py)
@@ -23,12 +25,21 @@ branch and applies the fields to that, never to a copy a face read earlier.
                    lens a review chose)
     settings       any one-value setting of .factory.toml, by `<section>.<key>` (`writable`): the project's settings
                    form (a list one item per line; empty: back to its default)
+    revert         writes back what one earlier change of the config branch changed (`name`: its commit)
+    move           carries the project's settings and flows to the config branch: one commit there, one PR here
+    endings        the project's own sentences for how a step or run ended, `<sdlc dir>/endings.toml`, by the kind's id
+                   (`name`): a factory kind reworded (`says`, `says_without`, `sample`, `sample_said`), or a kind of
+                   its own added with the fields a catalogue entry has (endingsources.ENTRY_FIELDS); an empty field
+                   takes that key out. Checked by the catalogue's own loader before it is saved
+
+A section kind writes `.factory.toml` until the project has moved, then `<dir>/settings.toml` on the config branch.
 """
 
 from __future__ import annotations
 
 import dataclasses
 import fnmatch
+import tempfile
 import tomllib
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -36,7 +47,7 @@ from pathlib import Path
 
 from . import config as config_mod
 from . import flow as flow_mod
-from . import identity, practices, supportsettings, templates, tomledit
+from . import configbranch, confighome, endings, endingsources, identity, practices, supportsettings, templates, tomledit
 from . import sdlc as sdlc_mod
 from .ci import control as ci_control
 from .ci import write as ci_write
@@ -59,6 +70,29 @@ class Kind:
     key: str  # "tasks", "ci", "deploy-policy", "template"
     prefix: str  # its branch prefix: "factory/tasks-settings", ...
     change: Callable[[Config, str, dict[str, str]], Change]  # (cfg, name, fields)
+    writes: Callable[[Config, str], tuple[str, ...]] = lambda cfg, name: ()  # a file kind's files, as its guard names
+    # them; empty for a kind that sets settings by name (its fields)
+
+
+def _rel(cfg: Config) -> str:
+    """The file a section of how the factory works here is written in: the config branch's settings file once the
+    project has moved, `.factory.toml` until then."""
+    return f"{cfg.sdlc.dir}/{confighome.SETTINGS_FILE}" if flow_mod.moved(cfg) else CONFIG_NAME
+
+
+def applies(rel: str, reader: str = "Runs") -> str:
+    """When a change written to `rel` is read, in words: the config branch's settings file at once, else on merge."""
+    if rel.endswith(f"/{confighome.SETTINGS_FILE}"):
+        return "Every run that starts after it reads it."
+    return f"{reader} read the default branch, so it applies once this merges."
+
+
+def _check(tree: Path, rel: str, text: str) -> Config:
+    """`text`, written at `rel`, read as every run reads it (the settings file beside the code's `.factory.toml`)."""
+    if rel == CONFIG_NAME:
+        return config_mod.parse(tree, text, tree / rel)
+    code = tree / CONFIG_NAME
+    return config_mod.parse(tree, code.read_text() if code.is_file() else None, tree / rel, settings=text)
 
 
 def _no_name(kind: str, name: str) -> None:
@@ -87,9 +121,12 @@ def _tasks(cfg: Config, name: str, fields: dict[str, str]) -> Change:
 def _deploy_policy(cfg: Config, name: str, fields: dict[str, str]) -> Change:
     _no_name("delivery policy", name)
 
+    rel = _rel(cfg)
+
     def change(tree: Path) -> tuple[list[str], str, str]:
-        path = tree / CONFIG_NAME
-        text, changes = deploy_write.apply(path.read_text() if path.is_file() else "", fields)
+        path, code = tree / rel, tree / CONFIG_NAME
+        beside = None if rel == CONFIG_NAME else code.read_text() if code.is_file() else ""  # moved: [deploy] in two files
+        text, changes = deploy_write.apply(path.read_text() if path.is_file() else "", fields, rel, beside)
         if not changes:
             raise KindError("nothing to change: the form matches the project's [deploy]")
         path.write_text(text)
@@ -99,9 +136,8 @@ def _deploy_policy(cfg: Config, name: str, fields: dict[str, str]) -> Change:
         title = (f"deploy({said[0]['where']}): {said[0]['setting'].lower()} → {said[0]['after'].lower()}"
                  if len(said) == 1 else f"deploy: {len(said)} changes to the delivery policy")
         body = (f"Changes how releases reach {identity.label(cfg.project)}'s environments, from the Solo Desk:\n\n"
-                f"{lines}\n\nOnly `.factory.toml` changes. Delivery reads the default branch, so it applies once "
-                "this merges.")
-        return [CONFIG_NAME], title, body
+                f"{lines}\n\nOnly `{rel}` changes. {applies(rel, 'Delivery')}")
+        return [rel], title, body
     return change
 
 
@@ -156,17 +192,21 @@ def _executors(cfg: Config, name: str, fields: dict[str, str]) -> Change:
     if not chosen or set(chosen) - set(known):
         raise KindError(f"executors: give runs_in as one or both of {', '.join(known)}, space-separated")
 
+    rel = _rel(cfg)
+
     def change(tree: Path) -> tuple[list[str], str, str]:
-        path = tree / CONFIG_NAME
+        path = tree / rel
         text = path.read_text() if path.is_file() else ""
         new = tomledit.set_key(text, ("sdlc",), "runs_in", chosen, create=True)
-        config_mod.parse(tree, new, path)  # what is written is what every run reads
+        _check(tree, rel, new)  # what is written is what every run reads
         if new == text:
             raise KindError("nothing to change: [sdlc] runs_in already says that")
         path.write_text(new)
-        return [CONFIG_NAME], f"sdlc: flows with no runs_in run in {' and '.join(chosen)}", (
-            f"Sets `[sdlc] runs_in` in `{CONFIG_NAME}`: where a flow that does not say may run.\n\n"
-            "Runs already open finish where they started; a start reads the default branch, so it applies once this merges.")
+        title = f"sdlc.runs_in: {' '.join(chosen)}" if rel != CONFIG_NAME else \
+            f"sdlc: flows with no runs_in run in {' and '.join(chosen)}"
+        return [rel], title, (
+            f"Sets `[sdlc] runs_in` in `{rel}`: where a flow that does not say may run.\n\n"
+            f"Runs already open finish where they started. {applies(rel)}")
     return change
 
 
@@ -192,8 +232,10 @@ def _support(cfg: Config, name: str, fields: dict[str, str]) -> Change:
                             f"{', '.join(supportsettings.MODES)} (given {item!r})")
         changes.append((("support", "operations"), id, mode))
 
+    rel = _rel(cfg)
+
     def change(tree: Path) -> tuple[list[str], str, str]:
-        path = tree / CONFIG_NAME
+        path = tree / rel
         text = path.read_text() if path.is_file() else ""
         new, said = text, []
         for table, key, value in changes:
@@ -201,16 +243,15 @@ def _support(cfg: Config, name: str, fields: dict[str, str]) -> Change:
             if after != new:
                 said.append(f"{'.'.join((*table, key))} = {tomledit.value(value)}")
             new = after
-        support = config_mod.parse(tree, new, path).support  # what is written is what support reads
+        support = _check(tree, rel, new).support  # what is written is what support reads
         if wrong := supportsettings.problems(support):
             raise KindError(f"support: {'; '.join(wrong)}")
         if new == text:
             raise KindError("nothing to change: [support] already says that")
         path.write_text(new)
         shown = "\n".join(said)
-        return [CONFIG_NAME], f"support: {said[0]}" if len(said) == 1 else f"support: {len(said)} settings", (
-            f"Changes `[support]` in `{CONFIG_NAME}`:\n\n```\n{shown}\n```\n\nSupport reads the default branch, so it "
-            "applies once this merges.")
+        return [rel], f"support: {said[0]}" if len(said) == 1 else f"support: {len(said)} settings", (
+            f"Changes `[support]` in `{rel}`:\n\n```\n{shown}\n```\n\n{applies(rel, 'Support')}")
     return change
 
 
@@ -232,8 +273,10 @@ def _dispatch(cfg: Config, name: str, fields: dict[str, str]) -> Change:
         else:
             values[key] = text.split() if key in lists else text.strip()
 
+    rel = _rel(cfg)
+
     def change(tree: Path) -> tuple[list[str], str, str]:
-        path = tree / CONFIG_NAME
+        path = tree / rel
         before = path.read_text() if path.is_file() else ""
         text = before
         for key, value in values.items():
@@ -241,15 +284,28 @@ def _dispatch(cfg: Config, name: str, fields: dict[str, str]) -> Change:
                 text = tomledit.set_key(text, ("dispatch",), key, value, create=True)
             except tomledit.TomlEditError:  # nothing to remove: no [dispatch] says it
                 pass
-        config_mod.parse(tree, text, path)  # what is written is what every run reads
+        _check(tree, rel, text)  # what is written is what every run reads
         if text == before:
             raise KindError("nothing to change: [dispatch] already says that")
         path.write_text(text)
         lines = "\n".join(f"- `{k}` = `{v}`" for k, v in values.items())
-        return [CONFIG_NAME], "dispatch: what the dispatch flow may start", (
-            f"Changes `[dispatch]` in `{CONFIG_NAME}`:\n\n{lines}\n\nRuns read the default branch, so it applies "
-            "once this merges.")
+        title = _title("dispatch", before, text, list(values)) if rel != CONFIG_NAME else \
+            "dispatch: what the dispatch flow may start"
+        return [rel], title, (
+            f"Changes `[dispatch]` in `{rel}`:\n\n{lines}\n\n{applies(rel)}")
     return change
+
+
+def _title(section: str, before: str, after: str, keys: list[str], many: str = "") -> str:
+    """A change's title, the history's line: `limits.window: 30 → 20` for one setting, else how many."""
+    def said(text: str, key: str) -> str:
+        found = config_mod.as_written(text, f"{section}.{key}")
+        return "default" if found is None else tomledit.inline(found)
+
+    moved = [k for k in keys if said(before, k) != said(after, k)]
+    if len(moved) == 1:
+        return f"{section}.{moved[0]}: {said(before, moved[0])} → {said(after, moved[0])}"
+    return many or f"{section}: {len(moved)} changes"
 
 
 def _section(section: str, cls: type, what: str, reader: str) -> Callable[[Config, str, dict[str, str]], Change]:
@@ -271,8 +327,10 @@ def _section(section: str, cls: type, what: str, reader: str) -> Callable[[Confi
                                      if isinstance(getattr(defaults, key), list) else text.strip()
                                      for key, text in fields.items()}
 
+        rel = _rel(cfg)
+
         def change(tree: Path) -> tuple[list[str], str, str]:
-            path = tree / CONFIG_NAME
+            path = tree / rel
             before = path.read_text() if path.is_file() else ""
             text = before
             for key, value in values.items():
@@ -280,14 +338,15 @@ def _section(section: str, cls: type, what: str, reader: str) -> Callable[[Confi
                     text = tomledit.set_key(text, (section,), key, value, create=True)
                 except tomledit.TomlEditError:  # nothing to take out: no [section] says it
                     pass
-            config_mod.parse(tree, text, path)  # what is written is what its readers read
+            _check(tree, rel, text)  # what is written is what its readers read
             if text == before:
                 raise KindError(f"nothing to change: [{section}] already says that")
             path.write_text(text)
             lines = "\n".join(f"- `{k}` = `{v}`" for k, v in values.items())
-            return [CONFIG_NAME], f"{section}: {what}", (
-                f"Changes `[{section}]` in `{CONFIG_NAME}`:\n\n{lines}\n\n{reader} read the default branch, so it "
-                "applies once this merges.")
+            title = _title(section, before, text, list(values), f"{section}: {what}") if rel != CONFIG_NAME else \
+                f"{section}: {what}"
+            return [rel], title, (
+                f"Changes `[{section}]` in `{rel}`:\n\n{lines}\n\n{applies(rel, reader)}")
         return change
     return kind
 
@@ -295,12 +354,17 @@ def _section(section: str, cls: type, what: str, reader: str) -> Callable[[Confi
 # Settings another kind writes, for what it changes beyond the one key: [ci] rewrites the router workflow with it, and the
 # delivery policy is said in its own words. The project's settings form leaves them to those kinds' forms.
 ELSEWHERE = (*(f"ci.{k}" for k in ci_write.FORM_KEYS), "deploy.release")  # CI's own form, the delivery policy
+# A setting no form writes, and why: what every face shows in place of a field (engine/api.py SHOWN_ONLY).
+MOVE_ONLY = {".".join(confighome.MARK): "the code's own word that the project has moved to the config branch: the "
+                                         "move's PR writes it with the branch made, so a form that set it would say "
+                                         "a project moved that has no branch to read"}
 
 
 def writable(name: str) -> bool:
     """Whether the `settings` kind writes this setting: one of config.declared(), and no other kind's. A table
     (config.TABLES) is written as its TOML (tomledit.set_table), the rest as one value."""
-    return name in config_mod.declared() and not any(fnmatch.fnmatchcase(name, p) for p in ELSEWHERE)
+    return (name in config_mod.declared() and name not in MOVE_ONLY
+            and not any(fnmatch.fnmatchcase(name, p) for p in ELSEWHERE))
 
 
 def _typed(name: str, text: str, default: object) -> object:
@@ -400,20 +464,102 @@ def _practice(cfg: Config, name: str, fields: dict[str, str]) -> Change:
     return change
 
 
+ENDING_LISTS = ("classes", "names", "optional", "times")  # an endings field written space-separated
+
+
+def endings_text(before: str, kind: str, fields: dict[str, str]) -> str:
+    """The project's endings.toml with one kind's entry changed or added from a face's fields: lists space-separated,
+    `quotes` yes or no, `sample` as `name=value; name=value`; an empty field takes its key out, and so does one that
+    says what the factory's own kind says (endingsources.factory_fields): only what the project changed is its own,
+    so a later correction of the factory's words still reaches it."""
+    try:
+        data = tomllib.loads(before) if before.strip() else {}
+    except tomllib.TOMLDecodeError as e:
+        raise KindError(f"the project's endings.toml does not parse: {e}") from None
+    entries = list(data.get("kind", []))
+    entry = next((k for k in entries if k.get("id") == kind), None)
+    if entry is None:
+        entry = {"id": kind}
+        entries.append(entry)
+    factory = endingsources.factory_fields(kind)
+    for key, raw in fields.items():
+        value = raw.strip()
+        if not value or value == factory.get(key):
+            entry.pop(key, None)
+        elif key in ENDING_LISTS:
+            entry[key] = value.split()
+        elif key == "quotes":
+            if value not in ("yes", "no"):
+                raise KindError("quotes is yes or no")
+            entry[key] = value == "yes"
+        elif key == "sample":
+            pairs = [p.partition("=") for p in value.split(";") if p.strip()]
+            if any(not eq for _, eq, _ in pairs):
+                raise KindError("sample is `name=value; name=value`")
+            entry[key] = {k.strip(): v.strip() for k, _, v in pairs}
+        else:
+            entry[key] = value
+    entries = [k for k in entries if set(k) - {"id"}]  # a kind that says nothing of its own is the factory's again
+    head = ("# The project's own sentences for how a step or run ended, beside the factory's (sfactory/endings.toml):\n"
+            "# its own kinds, and its words for a factory kind. Changed from the Desk, the API or the CLI (the\n"
+            "# `endings` settings kind).\n")
+    tables = [tomledit.table_text((k,), v) for k, v in data.items() if k != "kind"]
+    return head + "\n".join(tables + ([tomledit.table_text(("kind",), entries)] if entries else []))
+
+
+def _endings(cfg: Config, name: str, fields: dict[str, str]) -> Change:
+    """One kind of the project's endings catalogue, reworded or added; the whole file checked by the loader every
+    reader uses (endingsources.check) before a run makes a tree, and again on the tree it changes."""
+    if not name:
+        raise KindError("an endings change names the kind it changes or adds (its id, as `agent.exited`)")
+    if bad := set(fields) - set(endingsources.ENTRY_FIELDS):
+        raise KindError(f"an endings change takes {', '.join(endingsources.ENTRY_FIELDS)} (given {', '.join(sorted(bad))})")
+    rel = f"{cfg.sdlc.dir}/{endingsources.PROJECT_FILE}"
+    here = cfg.root / rel
+
+    def checked(before: str) -> tuple[str, endings.Catalogue]:
+        text = endings_text(before, name, fields)
+        try:
+            return text, endingsources.check(text)
+        except endings.CatalogueError as e:
+            raise KindError(f"{rel}: {e}") from None
+
+    checked(here.read_text() if here.is_file() else "")  # refused here, before a run makes a tree
+
+    def change(tree: Path) -> tuple[list[str], str, str]:
+        target = tree / rel
+        before = target.read_text() if target.is_file() else ""
+        text, cat = checked(before)
+        if text == before:
+            raise KindError(f"nothing to change: {rel} already says that")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text)
+        entry = cat.entries[name]
+        sample = endingsources.sample(cat, entry)
+        return [rel], f"endings: {name}", (
+            f"Sets how `{name}` is told, in `{rel}`. Its sentence, on its sample:\n\n> {cat.told(sample).text()}\n\n"
+            "Runs read the default branch, so it applies once this merges.")
+    return change
+
+
 def _settings(cfg: Config, name: str, fields: dict[str, str]) -> Change:
     _no_name("settings", name)
     apply(cfg, "", fields)  # a field it can't take is refused here, before a run makes a tree
+    live = flow_mod.moved(cfg) and home_of(cfg, KINDS["settings"], name, fields) == confighome.FACTORY
+    rel = f"{cfg.sdlc.dir}/{confighome.SETTINGS_FILE}" if live else CONFIG_NAME
 
     def change(tree: Path) -> tuple[list[str], str, str]:
-        path = tree / CONFIG_NAME
+        path = tree / rel
         text, rows = apply(cfg, path.read_text() if path.is_file() else "", fields)
         if not rows:
-            raise KindError("nothing to change: .factory.toml already says that")
+            raise KindError(f"nothing to change: {rel} already says that")
         path.write_text(text)
         lines = "\n".join(f"- `{n}`: {b} → {a}" for n, b, a in rows)
-        title = f"settings: {rows[0][0]} → {rows[0][2]}" if len(rows) == 1 else f"settings: {len(rows)} changes"
-        return [CONFIG_NAME], title, (f"Changes `{CONFIG_NAME}`, from the project's settings:\n\n{lines}\n\n"
-                                      "Runs read the default branch, so it applies once this merges.")
+        if live:
+            title = f"{rows[0][0]}: {rows[0][1]} → {rows[0][2]}" if len(rows) == 1 else f"settings: {len(rows)} changes"
+        else:
+            title = f"settings: {rows[0][0]} → {rows[0][2]}" if len(rows) == 1 else f"settings: {len(rows)} changes"
+        return [rel], title, f"Changes `{rel}`, from the project's settings:\n\n{lines}\n\n{applies(rel)}"
     return change
 
 
@@ -422,35 +568,176 @@ _landing = _section("landing", config_mod.Landing, "the lane onto the default br
 _review = _section("review", config_mod.Review, "what a review shows, and how many lenses it runs at once", "Reviews")
 
 
+def _entry(cfg: Config, sha: str) -> configbranch.Entry:
+    """The change of the config branch `sha` names (as last fetched); KindError when it is none of its changes."""
+    found = [e for e in configbranch.log(cfg.root) if sha and e.sha.startswith(sha)]
+    if len(found) != 1:
+        raise KindError(f"{sha or 'no commit'}: not one change of {confighome.BRANCH} (`factory config history`)")
+    return found[0]
+
+
+def _revert(cfg: Config, name: str, fields: dict[str, str]) -> Change:
+    """Writes back what one earlier change of the config branch changed: the same writer, applied to an earlier
+    revision. The move is not undone here (the branch every reader reads would be emptied)."""
+    if fields:
+        raise KindError(f"a revert takes no fields (given {', '.join(sorted(fields))})")
+    found = _entry(cfg, name)
+    if found.kind == "move":
+        raise KindError("the move is not undone here: it carried the project's settings to the config branch")
+    return configbranch.inverse(cfg.root, cfg.sdlc.dir, found.sha)
+
+
+def _move(cfg: Config, name: str, fields: dict[str, str]) -> Change:
+    """The second half of the move, as a PR off the default branch: the factory's settings and the branch's paths
+    taken out of it (they are read from the config branch from the move's commit on). The first half is
+    `configbranch.ensure` (`publish`)."""
+    _no_name("move", name)
+    if fields:
+        raise KindError(f"a move takes no fields (given {', '.join(sorted(fields))})")
+
+    def change(tree: Path) -> tuple[list[str], str, str]:
+        path = tree / CONFIG_NAME
+        before = path.read_text() if path.is_file() else ""
+        code, _, carried = split(before)
+        code = tomledit.set_key(code, confighome.MARK[:-1], confighome.MARK[-1], confighome.BRANCH,
+                                create=True)  # the code's own word that it has moved
+        touched = [CONFIG_NAME] if code != before else []
+        if touched:
+            path.write_text(code)
+        for entry in confighome.FACTORY_PATHS:
+            found = tree / cfg.sdlc.dir / entry
+            if found.exists():
+                listed = [p for p in found.rglob("*") if p.is_file()] if found.is_dir() else [found]
+                touched += [str(p.relative_to(tree)) for p in listed]
+                for p in listed:
+                    p.unlink()
+        if not touched:
+            raise KindError("nothing to change: the default branch holds nothing the config branch does")
+        return touched, f"move: {len(carried)} settings and the flows to {confighome.BRANCH}", (
+            f"The project's settings of how the factory works here, and its flows, guidance, practices and tracker "
+            f"mapping, are read from `{confighome.BRANCH}` since the move's commit there, and change live. This takes "
+            f"the copies out of the default branch, which no reader reads any more, and says the project has moved "
+            f"(`[{confighome.MARK[0]}] {confighome.MARK[1]}`), so no clone reads the default branch alone again.")
+    return change
+
+
+def split(text: str) -> tuple[str, str, tuple[str, ...]]:
+    """`.factory.toml`'s text as the two homes' files: (what stays with the code, `<dir>/settings.toml`'s text, the
+    settings carried across), each keeping what it says as written."""
+    raw = tomllib.loads(text or "")
+    carried = [p for p, _ in confighome.leaves(raw) if confighome.home(p) == confighome.FACTORY]
+    whole = [s for s in raw if confighome.home((s,)) == confighome.FACTORY
+             and not any(p[0] == s and confighome.home(p) == confighome.CODE for p, _ in confighome.leaves(raw))]
+    code, factory = text, {}
+    for section in whole:
+        code = tomledit.set_table(code, (section,), "")
+    for path in carried:
+        if path[0] in whole:
+            continue
+        value = config_mod.as_written(text, ".".join(path))
+        tables = isinstance(value, dict) or (isinstance(value, list) and value and all(isinstance(v, dict) for v in value))
+        code = tomledit.set_table(code, path, "") if tables else tomledit.set_key(code, path[:-1], path[-1], None)
+    for path in carried:
+        node = factory
+        for part in path[:-1]:
+            node = node.setdefault(part, {})
+        node[path[-1]] = config_mod.as_written(text, ".".join(path))
+    for env in (raw.get("deploy") or {}).get("environments") or {}:  # each environment named on the branch, even one
+        # whose keys all stay with the code (its health path) or are left at their defaults
+        factory.setdefault("deploy", {}).setdefault("environments", {}).setdefault(env, {})
+    settings = "\n".join(tomledit.table_text((section,), body).strip("\n") + "\n" for section, body in factory.items())
+    return code, settings, tuple(".".join(p) for p in carried)
+
+
+def _moving(cfg: Config, key: str, who: str, why: str, gh: str) -> dict[str, str]:
+    """The move: the config branch made with its ruleset (one commit of kind `move` naming every setting it carried,
+    the branch's paths copied from the default branch), then the PR that takes them out of it. Each half is safe to
+    run again under the same key."""
+    config_mod.fetch(cfg.root, cfg.default_branch)
+    ref = f"origin/{cfg.default_branch}"
+    text = config_mod.text_at(cfg.root, ref) or ""
+    _, settings, carried = split(text)
+    # the default branch reads: alone before the move; as the pair just fetched once its PR has merged (a step run
+    # again after it), never the run's pin (the commit the run started at, before the move)
+    rev = config_mod.merged_revision(cfg.root, cfg.default_branch) if config_mod.marked(text) else \
+        config_mod.Revision(ref, "")
+    with flow_mod.at_ref(cfg.root, rev):
+        pass
+    files = {f"{cfg.sdlc.dir}/{confighome.SETTINGS_FILE}": settings}
+    with tempfile.TemporaryDirectory(prefix="factory-move-") as tmp:
+        owned = [f"{cfg.sdlc.dir}/{p}" for p in confighome.FACTORY_PATHS if p != confighome.SETTINGS_FILE]
+        configbranch.lay(cfg.root, ref, owned, Path(tmp))
+        files |= {str(p.relative_to(tmp)): p.read_text() for p in sorted(Path(tmp).rglob("*")) if p.is_file()}
+    title = f"move: {len(carried)} settings and the flows to {confighome.BRANCH}"
+    made = configbranch.ensure(cfg.root, files, code=ref, key=key, who=who, why=why, settings=carried, title=title,
+                               body="The project's settings of how the factory works here, and its flows, carried "
+                                    f"from {ref} as they were.")
+    pr = flow_mod.publish_change(cfg, "factory/move", _move(cfg, "", {}), key, gh=gh)
+    return {**made, "url": pr["url"]}
+
+
 KINDS: dict[str, Kind] = {k.key: k for k in (
-    Kind("tasks", "factory/tasks-settings", _tasks),
-    Kind("ci", "factory/ci-settings", _ci),
-    Kind("deploy-policy", "factory/deploy-policy", _deploy_policy),
-    Kind("verify", "factory/verify-settings", _verify),
-    Kind("template", "factory/template", _template),
-    Kind("executors", "factory/executors-settings", _executors),
-    Kind("support", "factory/support-settings", _support),
-    Kind("dispatch", "factory/dispatch-settings", _dispatch),
-    Kind("limits", "factory/limits-settings", _limits),
-    Kind("landing", "factory/landing-settings", _landing),
-    Kind("review", "factory/review-settings", _review),
+    Kind("tasks", "factory/tasks-settings", _tasks, lambda cfg, name: (f"{cfg.sdlc.dir}/tasks.toml",)),
+    Kind("ci", "factory/ci-settings", _ci, lambda cfg, name: (CONFIG_NAME,)),
+    Kind("deploy-policy", "factory/deploy-policy", _deploy_policy, lambda cfg, name: (_rel(cfg),)),
+    Kind("verify", "factory/verify-settings", _verify, lambda cfg, name: (CONFIG_NAME,)),
+    Kind("template", "factory/template", _template, lambda cfg, name: (f"{cfg.sdlc.dir}/templates/{name}.md",)),
+    Kind("executors", "factory/executors-settings", _executors, lambda cfg, name: (_rel(cfg),)),
+    Kind("support", "factory/support-settings", _support, lambda cfg, name: (_rel(cfg),)),
+    Kind("dispatch", "factory/dispatch-settings", _dispatch, lambda cfg, name: (_rel(cfg),)),
+    Kind("limits", "factory/limits-settings", _limits, lambda cfg, name: (_rel(cfg),)),
+    Kind("landing", "factory/landing-settings", _landing, lambda cfg, name: (_rel(cfg),)),
+    Kind("review", "factory/review-settings", _review, lambda cfg, name: (_rel(cfg),)),
     Kind("settings", "factory/settings", _settings),
-    Kind("practice", "factory/practice", _practice),
+    Kind("practice", "factory/practice", _practice, lambda cfg, name: (f"{cfg.sdlc.dir}/practices",)),
+    Kind("revert", "factory/revert", _revert, lambda cfg, name: _entry(cfg, name).paths),
+    Kind("move", "factory/move", _move, lambda cfg, name: (CONFIG_NAME,)),
+    Kind("endings", "factory/endings-settings", _endings, lambda cfg, name: (f"{cfg.sdlc.dir}/endings.toml",)),
 )}
 
 REFUSALS = (KindError, practices.PracticeError, flow_mod.FlowError, tasks_settings.SettingsError, CiSettingsError, DeploySettingsError,
-            ci_control.ProviderError, config_mod.ConfigError, tomledit.TomlEditError, tomllib.TOMLDecodeError)  # what a kind refuses with: publish says each as a KindError
+            ci_control.ProviderError, config_mod.ConfigError, tomledit.TomlEditError, tomllib.TOMLDecodeError,
+            configbranch.ConfigBranchError)  # what a kind refuses with: publish says each as a KindError
 
 
-def publish(cfg: Config, kind: str, name: str, fields: dict[str, str], key: str, *, gh: str = "gh") -> dict[str, str]:
-    """The kind's change as one PR off the default branch, on `<prefix>[-<name>]-<key>` (the run's id: a retry opens
-    no second PR). {url, branch, title}; KindError with the reason when it can't be made."""
+def home_of(cfg: Config, found: Kind, name: str, fields: dict[str, str]) -> str:
+    """Where the kind's change lands, asked of confighome alone: the homes of the settings its fields name, or of the
+    files it writes. A form whose settings have two homes is refused naming both by their labels."""
+    files = found.writes(cfg, name)
+    homes = ({confighome.path_home(p, cfg.sdlc.dir) for p in files} if files
+             else {confighome.home(tuple(n.split("."))) or confighome.FACTORY for n in fields})
+    if len(homes) > 1:
+        raise KindError("these settings live in two places, so they change one place at a time: " + ", ".join(
+            f"{n} ({confighome.LABELS[confighome.home(tuple(n.split('.'))) or confighome.FACTORY]})"
+            for n in sorted(fields)))
+    return homes.pop() if homes else confighome.FACTORY
+
+
+def publish(cfg: Config, kind: str, name: str, fields: dict[str, str], key: str, *, gh: str = "gh",
+            who: str = "", why: str = "", executor: str = "") -> dict[str, str]:
+    """The kind's change: a commit on the config branch when it describes how the factory works here (live for the
+    next run), a PR off the default branch when it describes the code or the project has not moved yet. {url or sha,
+    branch, title}; KindError with the reason when it can't be made; configbranch.Transient passes up (the step exits
+    75)."""
     found = KINDS.get(kind)
     if found is None:
         raise KindError(f"no kind of settings {kind!r} (one of {', '.join(KINDS)})")
     try:
+        if kind == "move":
+            _move(cfg, name, dict(fields))  # its refusals, before anything is made
+            return _moving(cfg, key, who, why, gh)  # a move from another run is refused by configbranch.ensure
+        if kind == "revert" and not flow_mod.moved(cfg):
+            raise KindError(f"{cfg.project} has no {confighome.BRANCH}: there is no change of it to undo")
         change = found.change(cfg, name, dict(fields))
-        prefix = f"{found.prefix}-{name}" if name else found.prefix
-        return flow_mod.publish_change(cfg, prefix, change, key, gh=gh)
+        if not flow_mod.moved(cfg) or home_of(cfg, found, name, fields) == confighome.CODE:  # not moved: one file
+            prefix = f"{found.prefix}-{name}" if name else found.prefix
+            return flow_mod.publish_change(cfg, prefix, change, key, gh=gh)
+        settings = _entry(cfg, name).settings if kind == "revert" else tuple(sorted(
+            fields if kind == "settings" else (f"{kind}.{f}" for f in fields) if kind in SECTION_KINDS else ()))
+        return flow_mod.commit_change(cfg, change, key, kind=kind, who=who, why=why, executor=executor,
+                                      settings=settings)
     except REFUSALS as e:
         raise KindError(str(e)) from None
+
+
+SECTION_KINDS = ("dispatch", "limits", "landing", "review", "support")  # kinds whose fields are the section's keys

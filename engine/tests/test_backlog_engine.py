@@ -8,6 +8,7 @@ settings, all from the same service."""
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
 import dataclasses
 import datetime as dt
@@ -221,7 +222,8 @@ class BacklogEngineTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
         self.fail("the tracker's buckets were never read")
 
     def card(self, key: str):
-        return backlog.board(self.settings, PROJECT, factory_board.Filters(days=365)).board.card(key)
+        return backlog.board(self.settings, PROJECT, factory_board.Filters(days=365),
+                             waits=ops.waits(self.settings)).board.card(key)
 
     async def test_a_task_is_created_approved_by_flows_and_stays_open_and_the_desk_shows_each_step(self):
         refused = actions.plan(self.settings, PROJECT, "task.create", given={"kind": "feature"})
@@ -375,7 +377,8 @@ class BacklogEngineTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
             self.sign_in()
             page = self.get(f"/backlog/new?project={PROJECT}")[2]
             fields = dict(re.findall(r'<input type="hidden" name="([^"]+)" value="([^"]*)">', page))
-            page = await self.posted(**{k: html.unescape(v) for k, v in fields.items() if k not in ("form", "open")},  # `open`: the draft form's
+            page = await self.posted(**{k: html.unescape(v) for k, v in fields.items()  # `open`, `in.images`: the draft form's
+                                        if k not in ("form", "open", "in.images")},
                                      **{"in.title": "One press"})
             self.assertIn("runs now. The board shows it as it moves.", page)
             [task] = tasks_store.TaskStore().tasks(PROJECT)
@@ -383,6 +386,123 @@ class BacklogEngineTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
             self.assertEqual(status, 200, page)
             self.assertIn('class="drawer is-open', page)
             self.assertIn("One press", page)
+
+    async def test_the_new_task_page_takes_images_with_the_words_and_the_draft_step_gets_them(self):
+        """The Desk's face of an `images` input (#754): the served page gains only the images control, says the room
+        the plan gives, allows a blob thumbnail; a post with the hidden field's value starts task.capture with the
+        images, and the draft step's inputs folder holds them; a post with words only starts as before."""
+        from engine.desk import act_pages, backlog_pages
+        from engine.factory import flow as factory_flow, outputs as factory_outputs
+        shot = b"\x89PNG\r\n\x1a\n" + b"s" * 64
+        async with self.worker:
+            await self.current()
+            await self.tracker_has_the_plan()
+            self.serve(self, self.settings)
+            self.sign_in()
+            status, headers, page = self.get(f"/backlog/new?project={PROJECT}")
+            self.assertEqual(status, 200, page)
+            self.assertIn("img-src 'self' blob:", headers["content-security-policy"])
+            words = actions.plan(self.settings, PROJECT, "task.capture")
+            [images] = [i for i in words.inputs if i.type == "images"]
+            self.assertGreater(words.image_room, 0)
+            draft = re.search(r'<form class="settings-form" method="post" action="/act/act">.*?</form>', page, re.S).group()
+            self.assertIn("task.capture", draft)
+            for part in ('data-images', f'data-room="{words.image_room}"', f'data-most="{words.image_most}"',
+                         'aria-label="Add an image"',
+                         'name="in.images"', 'role="status"', '<template>', "Images (optional)",
+                         html.escape(images.help), "Add one with +, or drop or paste it on the box."):
+                self.assertIn(part, draft)
+            # without the control, the form is today's: the words box, the note and the buttons as they were
+            token = dict(re.findall(r'<input type="hidden" name="([^"]+)" value="([^"]*)">', draft))["form"]
+            control = act_pages.input_html(images, "", words.image_room, box=True, most=words.image_most)
+            self.assertEqual(draft.count(control), 1)
+            today = backlog_pages.words_form(dataclasses.replace(words, inputs=tuple(
+                i for i in words.inputs if i.type != "images")), html.unescape(token), backlog_pages.backlog_url(PROJECT))
+            self.assertEqual(draft.replace(control, ""), today)
+            sent = {k: html.unescape(v) for k, v in re.findall(r'<input type="hidden" name="([^"]+)" value="([^"]*)">',
+                                                                draft) if k not in ("form", "in.images")}
+            value = json.dumps([{"name": "Screenshot 09.14.png", "data": base64.b64encode(shot).decode()}])
+            await self.posted(**sent, **{"in.ask": "make it look like this", "in.images": value})
+            [run] = [r for r in runlog.runs(PROJECT) if r.process == "task-intake"]
+            recorded = json.loads(runlog.get(run.id).data[factory_outputs.GIVEN_KEY])  # the references, once
+            self.assertEqual([{k: r[k] for k in ("name", "type", "size")} for r in recorded],
+                             [{"name": "Screenshot 09.14.png", "type": "image/png", "size": len(shot)}])
+            given = factory_outputs.given_images(run.id)
+            self.assertEqual([(f.name, f.read_bytes()) for f in given.iterdir()], [("Screenshot 09.14.png", shot)])
+            inputs = factory_flow.inputs_folder(run.id, "draft", 1) / "images"
+            self.assertEqual([(f.name, f.read_bytes()) for f in inputs.iterdir()], [("Screenshot 09.14.png", shot)])
+            await self.posted(**sent, **{"in.ask": "words only", "in.images": ""})  # a second draft may wait beside it
+            [plain] = [r for r in runlog.runs(PROJECT) if r.process == "task-intake" and r.id != run.id]
+            self.assertEqual({"images", factory_outputs.GIVEN_KEY} & set(runlog.get(plain.id).data), set())
+            self.assertFalse(factory_outputs.given(plain.id).exists())
+            self.assertEqual(list((factory_flow.inputs_folder(plain.id, "draft", 1) / "images").iterdir()), [])
+
+    async def test_the_cli_reads_image_files_into_the_start_and_refuses_what_it_cannot_send(self):
+        """The CLI's face of an `images` input (#754): `factory task new --ask … --image PATH` hands the engine's CLI
+        the path; the engine reads the file and stages it for task.capture's start (FlowInput.images holds its
+        reference), the run records its name, type and size, and the plan names it and the room, never its bytes.
+        `--image` on an action that takes none, or a path it can't read, is refused in words."""
+        from engine import attachments
+        from engine.factory import outputs as factory_outputs, ui_fmt
+        from engine.models import FlowInput
+        from sfactory.tasks import cli as tasks_cli
+        raw = b"\x89PNG\r\n\x1a\n" + b"c" * 64
+        shot = self.base / "Screenshot 09.14.png"
+        shot.write_bytes(raw)
+        encoded = base64.b64encode(raw).decode()
+
+        def handed(*args: str) -> list[str]:
+            """What `factory task …` hands the engine's CLI."""
+            with mock.patch.object(tasks_cli, "_engine", return_value=0) as engine:
+                tasks_cli.main(list(args), mock.Mock(project=PROJECT))
+            return list(engine.call_args.args[0])
+
+        async def engine_cli(argv: list[str]) -> tuple[int, str, str]:
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = await COMMANDS["task"](self.client, self.settings, parser().parse_args(["task", *argv]))
+            return code, out.getvalue(), err.getvalue()
+
+        async with self.worker:
+            await self.current()
+            await self.tracker_has_the_plan()
+            ask = "make it look like this"
+            code, out, err = await engine_cli(handed("new", "--ask", ask, "--image", str(shot), "--preview"))
+            self.assertEqual(code, 0, out + err)
+            room = actions.plan(self.settings, PROJECT, "task.capture",
+                                given={"ask": ask, "images": attachments.from_files([str(shot)])}).image_room
+            self.assertIn(f"  images: Screenshot 09.14.png ({ui_fmt.size(len(raw))})", out)
+            self.assertIn(f"  images: up to about {attachments.room_words(room)} in all, with the words", out)
+            self.assertNotIn(encoded, out)
+            code, out, err = await engine_cli(handed("new", "--ask", ask, "--image", str(shot), "--json"))
+            self.assertEqual(code, 0, out + err)
+            self.assertNotIn(encoded, out)
+            started = json.loads(out)
+            history = await self.client.get_workflow_handle(started["workflow"]).fetch_history()
+            [inp] = await self.client.data_converter.decode(
+                history.events[0].workflow_execution_started_event_attributes.input.payloads, [FlowInput])
+            self.assertEqual([(i.name, i.type, i.size) for i in inp.images],  # references: the bytes are on disk
+                             [("Screenshot 09.14.png", "image/png", len(raw))])
+            self.assertNotIn(encoded.encode(), b"".join(p.data for p in
+                                                       history.events[0].workflow_execution_started_event_attributes
+                                                       .input.payloads))
+            said = [{"name": "Screenshot 09.14.png", "type": "image/png", "size": len(raw)}]
+            self.assertNotIn("images", inp.data)  # the start holds them once, as references
+            recorded = json.loads(runlog.get(started["run"]).data[factory_outputs.GIVEN_KEY])  # the run's record
+            self.assertEqual([{k: r[k] for k in ("name", "type", "size")} for r in recorded], said)
+            self.assertEqual([(f.name, f.read_bytes()) for f in factory_outputs.given_images(started["run"]).iterdir()],
+                             [("Screenshot 09.14.png", raw)])
+            # an action that takes no images, and a file that can't be read: refused in words, nothing started
+            before = len(runlog.runs(PROJECT))
+            argv = ["act", "--project", PROJECT, "--action", "task.create", "--input", "title=T", "--image", str(shot)]
+            code, out, err = await engine_cli(argv)
+            self.assertEqual(code, 1)
+            self.assertRegex(err, r"New task \(.+\) takes no images")
+            gone = str(self.base / "gone.png")
+            code, out, err = await engine_cli(handed("new", "--ask", ask, "--image", gone))
+            self.assertEqual(code, 1)
+            self.assertIn(f"{gone}: No such file or directory", err)
+            self.assertEqual(len(runlog.runs(PROJECT)), before)
 
     async def test_a_task_from_your_words_is_drafted_redrafted_on_your_note_and_made_when_you_approve(self):
         async with self.worker:
@@ -682,7 +802,7 @@ class ApprovedOnTheDesk(unittest.TestCase):
                                  updated="2026-12-01T00:00:00Z") for k, s, kind in tasks]
         bound = factory_bindings.Bindings()
         built = factory_board.build("o/r", self.SETTINGS, made, [], None, [], {}, bound, "", factory_board.Filters(**filters),
-                                    {"engineering": "Engineering"}, now=self.NOW)
+                                    {"engineering": "Engineering"}, waits={}, now=self.NOW)
         return backlog.BoardView(board=built, settings=self.SETTINGS, bindings=bound, actions={}, default_flow="",
                                  can=frozenset({"create", "update"}))
 
@@ -744,7 +864,7 @@ class ApprovedOnTheDesk(unittest.TestCase):
                                 comments=({"author": "ana", "at": "2026-12-02T09:30:00Z", "body": "Also <the> rule."},))
         bound = factory_bindings.Bindings()
         built = factory_board.build("o/r", self.SETTINGS, [task], [], None, [], {}, bound, "", factory_board.Filters(),
-                                    {"engineering": "Engineering"}, now=self.NOW)
+                                    {"engineering": "Engineering"}, waits={}, now=self.NOW)
         v = backlog.BoardView(board=built, settings=self.SETTINGS, bindings=bound, actions={}, default_flow="",
                               can=frozenset({"create", "update"}))
         page = bp.drawer_html(v, built, built.card("1"), "o/r", False, "")

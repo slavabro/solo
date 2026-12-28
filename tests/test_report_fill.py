@@ -20,6 +20,7 @@ from sfactory import board, runlog  # noqa: E402
 from sfactory import engine as install  # noqa: E402
 from sfactory.reports import fill, model  # noqa: E402
 from sfactory.ui import fmt  # noqa: E402
+from test_flow import ending_for  # noqa: E402
 
 T0 = dt.datetime(2026, 12, 16, 10, 0, tzinfo=dt.timezone.utc)
 INFO = board.FlowInfo("build", "Quality fix", "quality", (("Plan", ("start", "plan")), ("Build", ("build", "complete"))),
@@ -32,12 +33,14 @@ def at(minutes: float) -> str:
 
 
 def step(seq, name, begin, end=None, result=None, person=False, attempt=1):
-    return types.SimpleNamespace(seq=seq, step=name, attempt=attempt, begun=at(begin), ended=None if end is None else at(end), result=result, person=person)
+    return types.SimpleNamespace(seq=seq, step=name, attempt=attempt, begun=at(begin), ended=None if end is None else at(end), result=result, person=person,
+                                 cause="change" if result == "failed" else "")
 
 
 def run(steps, ended=None, result="", rid="r1", process="build", project="o/p"):
     r = types.SimpleNamespace(id=rid, project=project, process=process, target="task", subject="300", started=at(0), ended=None if ended is None else at(ended),
-                              result=result, steps=steps, who="you", trigger="manual")
+                              result=result, steps=steps, who="you", trigger="manual", root="", says="", held="",
+                              data={}, executor="engine")
     r.open_step = steps[-1] if steps and steps[-1].ended is None else None
     return r
 
@@ -57,8 +60,11 @@ class Blocks(unittest.TestCase):
 
     def test_an_ended_run_says_how_it_ended_and_a_failed_one_says_where(self):
         self.assertEqual(blocks(run([step(1, "start", 0, 1, "ok")], ended=2, result="ok"))["states"][0], {"word": "done", "text": "Done"})
-        failed = blocks(run([step(1, "start", 0, 1, "ok"), step(2, "build", 1, 40, "failed")], ended=41, result="failed"))
-        self.assertEqual(failed["states"][0], {"word": "failed", "text": "Failed at Build"})
+        broke = run([step(1, "start", 0, 1, "ok"), step(2, "build", 1, 40, "failed")], ended=41, result="failed")
+        failed = blocks(broke)
+        # a row kept before endings were recorded, with no words: the one reader's legacy sentence, as it was kept
+        self.assertEqual(failed["states"][0], {"word": "failed", "text": "build failed; this was written before "
+                                                                         "endings were recorded, shown as it was kept."})
         self.assertEqual(failed["stages"], {"items": ["Plan", "Build"], "at": 1, "failed": True, "note": "step Build"})
         self.assertEqual(blocks(run([step(1, "start", 0, 1, "ok")], ended=2, result="interrupted"))["states"][0]["word"], "interrupted")
 
@@ -139,7 +145,8 @@ class Usuals(unittest.TestCase):
         r = runlog.start(project, "/x", process)
         runlog.begin(r.id, name)
         self.clock += dt.timedelta(minutes=minutes)
-        runlog.end(r.id, result, person=person, cause="change" if result == "failed" else "")
+        runlog.end(r.id, result, person=person, cause="change" if result == "failed" else "",
+                   ending=ending_for(result))
         runlog.finish(r.id, "ok")
         return runlog.get(r.id)
 
