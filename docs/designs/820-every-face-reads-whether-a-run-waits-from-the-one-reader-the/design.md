@@ -58,7 +58,7 @@ No rules file (skill, `.factory.toml`, `.factory/`) changes.
 | 1 | `counted` reads `ops.waits` once per project per refresh | one kept read of the waits (`Desk.waits_read`/`waits_kept`, the `run.waits` reader: the inbox's source and freshness) shared by every project's `counted`, the inbox titles and `backlogs` |
 | 2 | each caller passes `waits` to the board | `backlog.board`/`board_if_any` read it when not given; only a request that builds several boards passes its one read |
 | 3 | the drawer prints the question twice | the runs table's state cell says "Waits for you"; the `runnow` line above carries the question |
-| 4 | `factory task board` prints the whole question | cut to the terminal's width (`shutil.get_terminal_size`, a probe) after the rest of the card line, ending in "…" |
+| 4 | `factory task board` prints the whole question | cut to the terminal's width (`_width`, a probe: a terminal on stdout or `COLUMNS`) after the rest of the card line, ending in "…"; piped or captured, whole |
 | 5 | backlog sample `read_at` from the real clock | `_at(-2)`, the sample clock (`NOW`) |
 | 6 | test pins exact markup | assert the card's plain text and the question's count |
 | 7 | (the conformance test, the ask's own) | file 11 |
@@ -74,7 +74,7 @@ No rules file (skill, `.factory.toml`, `.factory/`) changes.
 
 ```python
 # plugins/factory/sfactory/brief.py  (after wait_marks, the end of the file's waiting reads)
-WAITS_FOR_YOU = "Waits for you"
+WAITS_FOR_YOU = status.status("waiting").word  # the design system's words for a run at a person's decision
 
 
 def support_words(case: int | None) -> str:
@@ -84,10 +84,12 @@ def support_words(case: int | None) -> str:
 
 def wait_says(item: dict[str, Any]) -> str:
     """One run's wait in a sentence, from the reader's item: the mark's words, where it waits and the question an agent
-    step asks (what the report says; the faces' marks are `ops.Waits.mark`, from the same words)."""
-    mark = support_words(0) if item.get("handled") else WAITS_FOR_YOU
+    step asks the person (what the report says; the faces' marks are `ops.Waits.mark`, from the same words). A question
+    support's case asks the person about is the case's: left out, as every face leaves it out (`ops.Waits.asks_of`)."""
+    if item.get("handled"):
+        return f"{support_words(0)} at {item.get('step_name') or item['step']}"
     question = " ".join(str(item.get("question", "")).split())
-    return f"{mark} at {item.get('step_name') or item['step']}" + (f": {question}" if question else "")
+    return f"{WAITS_FOR_YOU} at {item.get('step_name') or item['step']}" + (f": {question}" if question else "")
 
 
 def person_wait(project: sdlc.Project, run: runlog.Run) -> dict[str, Any] | None:
@@ -265,7 +267,7 @@ def waits_words(m: board_mod.RunMark, room: int | None = None) -> str:
     return f"{said}: {question}"
 ```
 
-`card_line` builds the line without the wait mark, measures the rest, and passes `room = shutil.get_terminal_size().columns - len(rest) - 2` to `waits_words`; `task show` calls `waits_words(m)` whole.
+`card_line` builds the line without the wait mark, measures the rest, and passes `room = _width() - len(rest) - len("  ◆ ")` to `waits_words`, or `None` (the line whole) when `_width()` has no width; `task show` calls `waits_words(m)` whole.
 
 ```python
 # engine/engine/desk/samples.py  (backlog_view and settings_view: the sample clock)
@@ -281,7 +283,7 @@ def waits_words(m: board_mod.RunMark, room: int | None = None) -> str:
 | Support case number in the report | not shown ("With support") | the case belongs to the engine's `support.service`; the plugin may not import it (see Open Questions) |
 | Run page's read | the Desk's kept `Waits` | the same read as the counts and the inbox, once per request |
 | Conformance | patch the reader, plus an `ast` class scan | the behaviour test proves today's faces; the scan fails on the next face that derives it |
-| CLI cut | terminal width | a probe (rule 10); no chosen column count. `shutil.get_terminal_size` falls back to the POSIX 80 columns when the output is no terminal |
+| CLI cut | terminal width, only when there is one | a probe (rule 10); no chosen column count. `tasks/cli.py` `_width` gives a width only for a terminal on stdout or `COLUMNS`; piped or captured there is no width and the line stays whole (no 80-column fallback) |
 
 ## Principles
 
@@ -304,7 +306,7 @@ def waits_words(m: board_mod.RunMark, room: int | None = None) -> str:
 - No function of a face module decides waiting from a step's kind; the scan fails the build naming it.
 - `run_picture`, `run_state`, `runs_html`, `run_page` and `engine_blocks` take the wait as an argument with no default; no caller passes a guess.
 - A wait that cannot be read, or whose session works on (`working`), is not a wait: every face shows the run as running (the reader already says it).
-- `waits_kept` raising `OpError` shows the Backlog pages' own "couldn't read" path; the run and flow pages draw with the cause; no face invents "nothing waits".
+- The Backlog pages, the run page and the flow page take the kept `Reading` (`Desk.waits_read`): they draw what it keeps (no answer at all: each run in its own state) and say once how current it is, with the cause when a read failed; no page becomes an error page and no face invents "nothing waits". Only `counted` reads `waits_kept`, which raises `OpError` only with no answer at all.
 - Names: `person_wait`, `wait_says`, `support_words`, `WAITS_FOR_YOU` in `brief.py`; `Waits.asks_of`; `Desk.waits_read`, `Desk.waits_kept`; `_states`, `_by_person` in `fill.py`; test file `engine/tests/test_every_face_waits.py`.
 - Delete, with no alias: the `kinds` locals in `run_state` and `run_picture`, the "Needs you" and "Waiting for you" literals, the `waits=ops.waits(...)` at single-board callers.
 - Not done here: `flow.wait_of` and the other kinds of wait (task 789).
