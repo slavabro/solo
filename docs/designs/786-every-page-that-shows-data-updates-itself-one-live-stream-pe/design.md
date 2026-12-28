@@ -1244,7 +1244,7 @@ This repo's `[live]` lists the Desk's page modules by name (`engine/engine/desk/
 | 23 | Readings after the change | `engine/tests/test_readings.py` | unit | `every`/`settle` cases gone; `read` and `ask` go through the declared fetch, and a kind with none raises; the kept hook is called per kept read with its wire key; `stale_at` is `read_at + fresh + bound`; `changed` and `stale` call `on_change` per expired kind. |
 | 24 | The page script | `tests/test_page_scripts.py` | integration | Node, with `TZ=UTC`, runs the assembled script (`assets.py`'s output) over the stand-in document; the test delivers a beat and a push: a push redraws once; a held region gets the note; the only `EventSource` is the one in `client.js`'s `connect`; no `setInterval` and no timer whose callback calls `fetch`; exactly one pending timer, of `bound * 1000` from the beat; the inlined script holds no `export ` and no `import ` line and is otherwise `client.js` and `regions.js` as shipped; the top bar reads "Stale · as of 14:03" for a stale read at 14:03 UTC, and `clockText` gives `fmt.clock`'s text for the same instant. |
 | 25 | The check | `tests/test_skillcheck.py` | unit | Over a `repo_fixture.make_repo` tree with the file list given: a timer and a stream in a page file are found; an exempt file and a non-page file are not; each settings error. |
-| 26 | The check on this repo | same | integration | `factory live check` on this checkout is clean, with no exemption in `[live]`. |
+| 26 | The check on this repo | same | integration | `skillcheck --strict` on this checkout is clean; the one ignore is the server's, with its why. |
 | 27 | Samples | `engine/tests/test_desk_samples.py` | integration | The `/design` sample draws the five states with their words and times and the updated note. |
 
 Reuse: `FakeClock`/`FakeTicker`/`FakeProducer` (new, in the module's test kit), `runtime/tests/node.py` (new, the runtime's own guard) and `tests/isolation.need_node`, the Desk's `Isolated`/`Served` fixtures and `desk_branches()` from `test_desk_samples`, `repo_fixture.make_repo`.
@@ -1317,7 +1317,7 @@ A finding first, then the figures: "3 streams watch 7 reads; the last push came 
 - [x] A held part (focus, open popover, an unsent edit) is not swapped and shows "Updated" with a way to show its newest version (tests 14, 24).
 - [ ] Every page with a live part shows connecting, live, stale, not current or connection lost in its top bar as a word and a shape with its time, never colour alone, and a read whose refresh hangs turns stale on its own, at phone and desk width and in both themes (tests 14, 24, 27; look:state, look:overview).
 - [ ] `/live`, `/api/v1/live` and `factory engine watch` carry the same stream through the table's one entry; the `live` read, `factory engine live` and the System page show streams, reads watched, reads checked on a timer, changes, pushes, lag and reconnects with their units (tests 19, 20, 21; look:measures).
-- [x] `factory live check` finds a page's own timer or stream, takes `[live.exempt]` with why, and is clean on this repo with no exemption (tests 25, 26).
+- [x] `skillcheck --strict` finds a page's own timer or stream through two `[[banned]]` rules over the page globs, takes a line's `skillcheck: ignore SC021 (why)`, and is clean on this repo (tests 25, 26).
 - [x] `docs/designs/modules.md`, `docs/designs/desk.md` and `docs/designs/design-system.md` say what is true now.
 
 ## Open Questions
