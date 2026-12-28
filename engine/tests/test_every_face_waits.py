@@ -228,6 +228,7 @@ class AFailedRefreshOfWhoWaitsKeepsTheHeldAnswer(unittest.TestCase, Isolated, Se
             self.assertEqual(status, 200)
             self.assertIn(f"Waits for you at plan: {question.LINE}", self.text(self.card(body)))  # what it holds
             self.assertIn("1 waits for you", self.text(body))
+            self.assertNotIn("who waits for you is not known", self.text(body))  # a held answer is known, if old
             self.assertEqual(self.text(body).count("Who waits on what is not current"), 1)
             self.assertEqual(body.count(cause), 1)
             status, _, body = self.get(every)
@@ -235,6 +236,7 @@ class AFailedRefreshOfWhoWaitsKeepsTheHeldAnswer(unittest.TestCase, Isolated, Se
             project = re.search(r'<article class="pcard[^"]*">.*?</article>', body, re.S)
             assert project is not None, body[-2000:]
             self.assertIn("1 need you", self.text(project.group()))  # the held count, still linked to the inbox
+            self.assertNotIn("who waits for you is not known", self.text(body))
             self.assertEqual(self.text(body).count("Who waits on what is not current"), 1)
             self.assertEqual(body.count(cause), 1)
 

@@ -87,9 +87,9 @@ class ARefreshReadsOnlyWhatIsKept(unittest.TestCase, Isolated, Served):
 CAUSE = "the store is locked, its refresh refused"
 NOT_READ = ("Couldn’t read", "could not be read", "can’t be read", "Can’t read")
 # The pages that did not hold the class for a reading when #820 brought it under test, by (reading, page), with what
-# they do. They are the follow-up task "Every Desk page keeps its page and says how current it is when a kept
-# reading's refresh fails", whose done-when is this list empty: its filing waits on the principal's decision in #820's
-# REVIEW.md (the build's box could not write the tracker). Every other (reading, page) pair is held; a listed pair that
+# they do. They are task 851, "Every Desk page keeps its page and says how current it is when a kept reading's refresh
+# fails: one owner draws it for every page, and the 20 known gaps close", done when this list is empty and the
+# allowance is removed. Every other (reading, page) pair is held; a listed pair that
 # now holds, or that no page asks any more, fails, so the list only shrinks, page by page.
 EVERY = "every page"  # the frame: the one layout draws it on every page, so each page that asks it is one gap
 GAPS: dict[tuple[str, str], str] = {

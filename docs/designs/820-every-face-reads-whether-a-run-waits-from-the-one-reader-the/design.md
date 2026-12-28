@@ -406,7 +406,7 @@ page = "/sample/backlog-task"
   or that no page tries any more, fails; the frame's two readings are one gap on every page, since the one layout
   draws them. `run.waits` must be tried on `/backlog`. A reading asked inside another's read (the top bar's health
   reads the engine's state when its refresh is due) counts as that reading's, so the pairs do not change with the
-  clock. The build could not file the follow-up: its sandbox refused the task store. REVIEW.md gives the command.
+  clock. The follow-up is filed: task 851, done when `GAPS` is empty and the allowance is removed.
 - [x] (build, after the bar) The board pages' line names what is not current ("Who waits on what is not current: read
   5 min ago; the last try failed: …", `ui.read_note`), so it is not taken for the board's own age. With no answer at
   all, the all-projects cards draw "need you" as a dash, not linked and not as zero, and both findings say "who waits
