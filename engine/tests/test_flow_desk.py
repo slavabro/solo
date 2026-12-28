@@ -30,7 +30,8 @@ from engine.desk import server as desk_server
 from engine.desk.repos import PR
 from engine.readings import Reading
 from engine.factory import flow as factory_flow
-from engine.factory import display, flowstats, goals, install, runlog, stores, tasks_model, tasks_store
+from engine.factory import display, endings, endingsources, flowstats, goals, install, runlog, stores, tasks_model
+from engine.factory import tasks_store
 from engine.factory import usage as usage_mod
 from engine.factory import sdlc as factory_sdlc
 from tests.repo_fixture import git, make_repo
@@ -388,8 +389,12 @@ class FlowRenderTest(unittest.TestCase):
                     for earlier in base["steps"][:-1]:
                         self.assertNotIn("Resume…", row_of(html, earlier["seq"]))
                     said = {"run": run["id"], "project": "demo", "flow": "feature", "on": "task 1", "after": "build",
-                            "why": "step `build` failed", "then": "it opens again and step `build` runs again"}
-                    self.assertIn(f'name="run" value="{run["id"]}"', pages.confirm_resume_run(settings, said, "tok", "/runs"))
+                            "why": {"sentence": "Build ended badly.", "by": "The agent's last words",
+                                    "quote_head": "I stopped here"},  # ops.run_why: the reader's, as a dict
+                            "then": "it opens again and step `build` runs again"}
+                    confirm = pages.confirm_resume_run(settings, said, "tok", "/runs")
+                    self.assertIn(f'name="run" value="{run["id"]}"', confirm)
+                    self.assertIn("Build ended badly. The agent&#x27;s last words: “I stopped here”", confirm)
                 self.assertEqual(resumable, "Resume…" in html)  # the run's "More actions" entry stays, whatever the steps
 
     def test_a_resumable_run_with_no_steps_shows_no_step_button_and_no_error(self):
@@ -407,7 +412,7 @@ class FlowRenderTest(unittest.TestCase):
         run["lost"] = flowstats.account(lost, 240.0)
         html = pages.run_page(settings, v, run, [])
         self.assertIn("<div class=\"lede\">2 min of 4 min lost: 2 min to a round sent back by bar "
-                      "(cause: Not done: 1 finding.)</div>", html)
+                      "(cause: Not done: 1 finding)</div>", html)  # a sentence in a list ends with the list
         self.assertLess(html.index("2 min of 4 min lost"), html.index("<dt>Flow</dt>"))  # the finding first
         self.assertIn('<span class="note">Lost, repeated: to a round sent back by bar</span>', html)
         self.assertNotIn("lost", pages.run_page(settings, v, v.spend["runs"][0], []).split("<main")[1].lower()
@@ -1238,7 +1243,7 @@ class TimingRenderTest(unittest.TestCase):
                               runlog.StepRow(2, "approve", 1, self.at(start + build), self.at(start + build + wait),
                                              "approved", who="desk", person=True)])
 
-    def timed(self, runs: list[runlog.Run], reasons: dict[tuple[str, int], str] | None = None) -> ops.FlowView:
+    def timed(self, runs: list[runlog.Run], reasons: dict[tuple[str, int], endings.Ending] | None = None) -> ops.FlowView:
         v = view()
         times = flowstats.measure(runs, self.KINDS, reasons or {})
         v.spend["times"] = times
@@ -1317,7 +1322,9 @@ class TimingRenderTest(unittest.TestCase):
             runlog.StepRow(2, "build", 2, self.at(20030), self.at(20090), "failed")])
         runs.append(replace(self.finished("e", 30000, 600, 100), id="e"))
         runs[4].steps[1] = replace(runs[4].steps[1], result="changes")
-        v = self.timed(runs, {("d", 2): "the tests did not pass"})
+        v = self.timed(runs, {("d", 2): endingsources.CheckSource().ending(endingsources.CheckFact(
+            "Build", "", 1, "change", 20, line="the tests did not pass"))})
+        said = "At Build, its check was not met. What the command said: “the tests did not pass”"
         page = pages.flow_page(settings, v, None, form="tok")
         build = page.split('id="step-build"')[1].split('<aside class="drawer"')[0]
         section = build.split('<span class="sub-title">Time and rework</span>')[1]
@@ -1328,7 +1335,7 @@ class TimingRenderTest(unittest.TestCase):
             self.assertIn(f'href="/runs?project=demo&amp;process=feature&amp;figure={key}&amp;step=build"', section)
         self.assertIn("<dt>Slowest</dt>", section)
         self.assertIn('<a href="/run?project=demo&amp;process=feature&amp;id=d#step-2"><code>d</code></a>: '
-                      '<span class="clamp" title="the tests did not pass" tabindex="0">the tests did not pass</span>',
+                      f'<span class="clamp" title="{said}" tabindex="0">{said}</span>',
                       section)  # the screen clamps a long reason, never a count of characters: all of it is there
         self.assertIn('<code>d</code></a>: <span class="note">no reason recorded</span>', section)
         # the settings that move these and are offered (ops.step_fields)
@@ -1350,22 +1357,30 @@ class TimingRenderTest(unittest.TestCase):
         v = view()
         run = v.spend["runs"][0]
 
-        def left(seq: int, note: str) -> dict[str, object]:
+        def left(seq: int) -> dict[str, object]:
             return {"seq": seq, "step": "design", "attempt": 1, "base": "a", "after": "a", "head": "", "commit_sha": "",
-                    "files": [], "kept": [], "summary": "", "links": [], "note": note}
+                    "files": [], "kept": [], "summary": "", "links": []}
 
         run["steps"] = [
-            {**run["steps"][0], "seq": 1, "result": "failed", "outputs": left(1, "the tests did not pass")},
+            {**run["steps"][0], "seq": 1, "result": "failed", "outputs": left(1)},
             {**run["steps"][0], "seq": 2, "result": "failed", "outputs": None},
-            {**run["steps"][0], "seq": 3, "step": "approve", "result": "changes", "person": True,
-             "outputs": left(3, "Split the migration out.")},
+            {**run["steps"][0], "seq": 3, "step": "approve", "result": "changes", "person": True, "outputs": left(3)},
             {**run["steps"][1], "seq": 4}]
-        html = pages.run_page(settings, v, run, [])
+        cat = endingsources.catalogue(Path(""))
+        told = {1: cat.told(endingsources.CheckSource().ending(endingsources.CheckFact(
+                    "Design", "", 1, "change", 20, line="the tests did not pass"))),
+                2: cat.told(endingsources.EngineSource().ending(endingsources.EngineFact("Design", "silent"))),
+                3: cat.told(endingsources.HumanSource().ending(endingsources.HumanFact(
+                    "Approve", "changes", 20, "Split the migration out.")))}  # the one reader's, per step (ops.run_told)
+        html = pages.run_page(settings, v, run, [], told=told)
         for seq in (1, 2, 3, 4):
             self.assertIn(f'<a id="step-{seq}"></a>{seq}', html)
-        self.assertIn('<p class="note">Why: the tests did not pass</p>', html)
-        self.assertIn('<p class="note">Why: Split the migration out.</p>', html)
-        self.assertEqual(html.count('<p class="note">Why: no reason recorded</p>'), 1)  # the ok step has none
+        self.assertEqual(html.count('class="callout ending'), 3)  # each ending told once, the ok step none
+        self.assertIn("At Design, its check was not met.", html)
+        self.assertIn("“the tests did not pass”", html)
+        self.assertIn("Design went silent", html)
+        self.assertIn("“Split the migration out.”", html)
+        self.assertNotIn("Why:", html)
 
     def test_figures_imports_no_page(self):
         code = ("import sys, engine.desk.figures; "

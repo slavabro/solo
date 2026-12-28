@@ -717,7 +717,10 @@ class FlowsReadTest(Fixture, unittest.TestCase):
         step = next(x for x in flow["spend"]["steps"] if x["id"] == "upgrade")["times"]
         self.assertEqual(step["took"], {"value": 1500.0, "backing": 2})  # of 600 and 2400 s
         self.assertEqual(step["failed"], {"value": 0.5, "backing": 2})
-        self.assertEqual([(w["project"], w["run"], w["text"]) for w in step["whys"]], [("local/web", "w1", "it broke")])
+        # a row kept before endings were recorded: the one reader's line, its words as they were kept
+        self.assertEqual([(w["project"], w["run"], w["text"]) for w in step["whys"]], [(
+            "local/web", "w1", "upgrade failed; this was written before endings were recorded, shown as it was kept. "
+                               "As recorded: “it broke”")])
         for read in (listed, flow):
             text = json.dumps(read)
             for sample in (r'"walls"', r'"waits": \[[\d.]', r'"took": \['):  # a step's `waits` names events

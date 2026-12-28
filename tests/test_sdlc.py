@@ -17,6 +17,7 @@ import isolation  # noqa: F401,E402 — the user's state is never touched (tests
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
 
 from sfactory import cli, config, flow, runlog, sdlc, starts  # noqa: E402
+from test_flow import ending_for  # noqa: E402
 
 PLUGIN = Path(__file__).resolve().parents[1] / "plugins" / "factory"
 
@@ -107,7 +108,7 @@ class WorkThatNothingLands(Project):
         project = sdlc.load(config.load(self.root))
         run = runlog.start("old", str(self.root), "upgrade", executor="engine")
         runlog.begin(run.id, "upgrade", "m")
-        runlog.end(run.id, "failed", cause=runlog.CHANGE)
+        runlog.end(run.id, "failed", cause=runlog.CHANGE, ending=ending_for("failed"))
         runlog.finish(run.id, "failed")
         runlog.reopen(run.id)
         self.assertEqual(flow.advance(project, runlog.get(run.id))["step"]["id"], "upgrade")

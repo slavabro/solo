@@ -452,7 +452,8 @@ class FailedLog(Suite):
         self.assertTrue(log.read_text().endswith("the last line\n"))
         entry = next(e for e in flow.plan(self.p, "proved") if e["id"] == "build")
         told = flow.feedback(self.p, runlog.get(self.run_id), entry)
-        self.assertIn(f"(last 150 of 3001 lines; whole: {log})", told)
+        self.assertIn("(last 150 of 3002 lines; whole: log.txt)", told)  # the bound, and the kept file by its name
+        self.assertIn(f"Open the whole output: {log}\n", told)  # where it lies, as the step opens it
         self.assertIn("the last line", told)
         self.assertIn("run the tests you name", told)
 

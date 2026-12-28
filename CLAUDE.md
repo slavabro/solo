@@ -64,6 +64,7 @@ claude plugin validate --strict . && claude plugin validate --strict plugins/fac
   and named on the read that shows it and the action that changes it (`settings=` in `engine/api.py`; rule 12).
 - **A setting key:** its home, code (`.factory.toml`, by PR) or factory (`factory/config`, live), is set once in
   `plugins/factory/sfactory/confighome.py`; a key in the wrong file is refused (`docs/factory-toml.md`).
+- **A way a step or run ends, or its sentence:** a kind in `plugins/factory/sfactory/endings.toml` (with its sample) and, for a new source, an adapter in `endingsources.py` that passes `SourceContract`; faces read it only through `runlog.why`, never the stored note (`docs/factory-sdlc.md`, "What a step leaves"). `runtime/factory_runtime/endings/` holds byte-identical copies of the core and contract: change the plugin's file and copy it.
 - **A check:** a `RULES` entry + method in `plugins/factory/skillcheck/checks.py`, a test in `tests/test_skillcheck.py`,
   a row in the rules reference with its source.
 - **A skill for every repo:** `plugins/factory/skills/<name>/SKILL.md` (invoked as `/factory:<name>`).

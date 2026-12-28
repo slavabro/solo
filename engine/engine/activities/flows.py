@@ -64,11 +64,11 @@ from engine.activities.repo import gone_on
 from factory_runtime.temporal.liveness import heard
 from engine import settings as settings_mod
 from engine.recorded import confirmed
-from engine.factory import agentsession, config, identity, install, stores
+from engine.factory import agentsession, causes, config, endings, endingsources, identity, install, stores
 from engine.factory import brief as factory_brief
 from engine.factory import flow as factory_flow
 from engine.factory import events as factory_events
-from engine.factory import flowstats, runlog, runner, targets
+from engine.factory import flowstats, runlog, runner, targets, ui_fmt
 from engine.factory import outputs as factory_outputs
 from engine.factory import starts as factory_starts
 from engine.models import (
@@ -122,8 +122,45 @@ def report_current(ref: FlowRef, run_id: str) -> None:
         activity.logger.warning("the report of run %s was not refreshed: %s", run_id, str(e)[:200])
 
 
-def _flow_error(e: Exception) -> ApplicationError:
-    return ApplicationError(str(e), type="FlowRefused", non_retryable=True)
+def _flow_error(e: Exception, inp: FlowStepInput | None = None) -> ApplicationError:
+    """The factory refused what the engine asked of it (a step that is not the open one, a run that is gone): the
+    contract's, with its record (`flow.move_refused`, at the step when there is one) and without its words, which
+    stay in the message: flow_close quotes them from the `problem` the workflow sends."""
+    refused = endingsources.FlowSource().ending(endingsources.RunFact(
+        "move_refused", endingsources.excerpt_lines(Path(inp.ref.repo)) if inp else config.Logs().excerpt_lines,
+        step=inp.step if inp else "", cls=causes.CONTRACT))
+    return ApplicationError(str(e), endings.plain(refused, quote=False), type="FlowRefused", non_retryable=True)
+
+
+def _wall_iso(seconds: float) -> str:
+    """Wall-clock seconds as a run log time."""
+    return dt.datetime.fromtimestamp(seconds, dt.timezone.utc).isoformat(timespec="microseconds")
+
+
+def _evidence(run_id: str, step: str, attempt: int, name: str, log: str) -> str:
+    """The text of a record's kept evidence, by its name: the step attempt's kept files, else beside the run's log
+    (what the agent's client printed, the run's own log). "" when it is in neither."""
+    if not name:
+        return ""
+    for folder in (factory_outputs.folder(run_id, step, attempt), Path(log).parent):
+        with contextlib.suppress(OSError, UnicodeDecodeError):
+            if (folder / name).is_file():
+                return (folder / name).read_text(errors="replace")
+    return ""
+
+
+def _with_words(inp: FlowStepInput, log: str, project: Any) -> endings.Ending:
+    """The record the workflow carried, its words given back (`endingsources.requote`): from its kept evidence, else,
+    for a kind due a quote that crossed with no evidence (a refused move, a checkout or settings that could not be
+    read, a fallback), from the failure's own words the workflow sent (`problem`), bounded and redacted as every
+    quote is."""
+    carried = endings.of_plain(inp.ending)
+    root = Path(project.cfg.root)
+    entry = endingsources.catalogue(root).entries.get(carried.kind)
+    due = carried.kind == endings.FALLBACK or (entry is not None and entry.quotes)
+    kept = (_evidence(inp.run_id, inp.step, inp.attempt, carried.evidence, log) if carried.evidence
+            else inp.problem if due else "")
+    return endingsources.requote(carried, kept, project.cfg.logs.excerpt_lines)
 
 
 def world_pause(settings: EngineSettings, retry_after: str, now: dt.datetime) -> int:
@@ -233,7 +270,11 @@ class FlowActivities:
                     said = "the spend switch is off, and this flow runs agents: it didn't start"
                     if runlog.started_by(activity.info().workflow_run_id) is None:  # tried again: recorded once
                         runlog.refused(ref.project_id, ref.process, target=inp.target, subject=inp.subject, who=inp.who,
-                                       trigger=inp.trigger, event=inp.event, data=inp.data, says=said, depth=inp.depth,
+                                       trigger=inp.trigger, event=inp.event, data=inp.data, depth=inp.depth,
+                                       says=endingsources.FlowSource().ending(endingsources.RunFact(
+                                           "refused", project.cfg.logs.excerpt_lines, step=endingsources.THE_RUN,
+                                           flow=str(project.processes[ref.process].get("name") or ref.process),
+                                           said=said, cls=causes.CONTRACT)),
                                        execution=activity.info().workflow_run_id)
                     return FlowStart(ok=False, reason=said)
                 over = factory.cost.run_blockers(Path(ref.repo), f"flow-{ref.process}")
@@ -281,7 +322,7 @@ class FlowActivities:
         def go() -> FlowNext:
             run = runlog.get(inp.run_id)
             if run is None:
-                raise _flow_error(ValueError(f"no run {inp.run_id}"))
+                raise _flow_error(ValueError(f"no run {inp.run_id}"), inp)
             with merged(inp.ref, inp.run_id) as project:
                 try:
                     nxt = factory_flow.advance(project, run, activity.info().workflow_id)
@@ -397,13 +438,15 @@ class FlowActivities:
                 if cap and run.open_step is None and not base:  # ending the run would lose the discussion's work
                     spent = factory_flow.run_cost(run)
                     if spent >= float(cap):
-                        factory_flow.close(project, run.id, "budget", workflow=activity.info().workflow_id)
+                        factory_flow.close(project, run.id, "budget", workflow=activity.info().workflow_id,
+                                           says=endingsources.FlowSource().ending(endingsources.RunFact(
+                                               "cost_cap", project.cfg.logs.excerpt_lines, cls=causes.BUDGET)))
                         return FlowStepResult(ok=False, message=f"the run's cost cap is reached: ${spent:.2f} of ${cap}")
                 try:
                     began = factory_flow.begin(project, run.id, inp.step, own_session=True, attempt=inp.attempt,
                                                base=base)
                 except factory_flow.FlowError as e:
-                    raise _flow_error(e) from None
+                    raise _flow_error(e, inp) from None
             failed = [h for h in began["hooks"] if h["code"] and h["blocking"]]
             report_current(inp.ref, run.id)
             return FlowStepResult(ok=bool(began["ok"]), discussed=bool(base) and bool(began["ok"]), message="; ".join(
@@ -423,13 +466,14 @@ class FlowActivities:
                     done = factory_flow.check(project, inp.run_id, inp.step, attempt=inp.attempt,
                                               discussed=inp.discussed)
                 except factory_flow.FlowError as e:
-                    raise _flow_error(e) from None
+                    raise _flow_error(e, inp) from None
                 run = runlog.get(inp.run_id)
                 assert run is not None
                 cap = project.processes[inp.ref.process].get("limits", {}).get("budget_usd")
                 capped = bool(cap) and not done["ok"] and factory_flow.run_cost(run) >= float(cap)
+                record = factory_flow.check_record(project, inp.run_id, inp.step, done, capped)
             return FlowCheck(ok=bool(done["ok"]), why=done["why"], feedback=done["feedback"], asks=done["asks"],
-                             capped=capped)
+                             capped=capped, ending=endings.plain(record, quote=False) if record else {})
 
         return await asyncio.to_thread(go)
 
@@ -444,6 +488,15 @@ class FlowActivities:
         anyone can say."""
         return self._asleep(begun, until or runlog.now()) > 0
 
+    def _slept_window(self, begun: str, until: str = "") -> tuple[str, str] | None:
+        """When the machine slept through a step's try (as `_slept_since`): (from, to), the first sleep's start and
+        the last one's end within the try, as run log times; None when it did not."""
+        start, end = _wall(begun), _wall(until or runlog.now())
+        slept = sleeps.Record(self.settings.state, self.settings.retention_days).between(start, end)
+        if not slept:
+            return None
+        return _wall_iso(max(start, min(s.began for s in slept))), _wall_iso(min(end, max(s.ended for s in slept)))
+
     @activity.defn(name="flow_end")
     async def flow_end(self, inp: FlowStepInput) -> FlowStepResult:
         """Ends the step on its result. A step whose activity was lost to a timeout (`lost`) ends as its own kind says
@@ -452,18 +505,24 @@ class FlowActivities:
             problem = inp.problem
             if inp.lost and not sleeps.Record(self.settings.state, self.settings.retention_days).known:
                 problem = f"{problem}\n(whether the machine slept through it is unknown: this OS keeps no record of sleep)"
-            lost = (lambda begun: self._slept_since(begun, inp.gave_up)) if inp.lost else None
+            lost = (lambda begun: self._slept_window(begun, inp.gave_up)) if inp.lost else None
+            log = flow_paths(self.settings, inp.ref, inp.run_id).log
             with merged(inp.ref, inp.run_id) as project:
+                ending = self._given(inp, project, log)
                 try:
                     ended = factory_flow.end(project, inp.run_id, inp.step, inp.result or "failed", problem,
-                                             attempt=inp.attempt, checked=inp.checked, cause=inp.cause, lost=lost)
+                                             attempt=inp.attempt, checked=inp.checked, cause=inp.cause, lost=lost,
+                                             ending=ending)
                 except factory_flow.FlowError as e:
-                    raise _flow_error(e) from None
+                    raise _flow_error(e, inp) from None
             discuss.done(inp.run_id, inp.step)  # its work is committed now: the discussion's record goes
-            note = str((ended.get("outputs") or {}).get("note") or "")
-            if not ended["ok"] and note and not ended.get("already"):  # why, where the run's log is read (once)
-                with open(flow_paths(self.settings, inp.ref, inp.run_id).log, "a") as engine_log:
-                    engine_log.write(f"\nfactory engine: step {inp.step} {ended['result']}: {note}\n")
+            if not ended["ok"] and not ended.get("already") and ended["result"] in runlog.ENDED_BADLY:
+                run = runlog.get(inp.run_id)  # why, where the run's log is read (once): the sentence a person reads
+                row = next((r for r in reversed(run.steps) if r.step == inp.step), None) if run else None
+                told = runlog.why(run, row.seq, when=lambda iso: ui_fmt.instant(iso, self.settings.zone)) if run and row else None
+                if told is not None:
+                    with open(log, "a") as engine_log:
+                        engine_log.write(f"\n{endingsources.LOGGED}step {inp.step} {ended['result']}: {told.sentence}\n")
             report_current(inp.ref, inp.run_id)
             # what was recorded, not this try's reading: a retry of this activity says what the first try ended
             return FlowStepResult(ok=bool(ended["ok"]), message=str(ended["result"]),
@@ -472,22 +531,44 @@ class FlowActivities:
 
         return await asyncio.to_thread(go)
 
+    @staticmethod
+    def _given(inp: FlowStepInput, project: Any, log: str) -> endings.Ending | None:
+        """The record the workflow carried, its words given back from its kept evidence (`endingsources.requote`);
+        for an execution begun before the record, its words as recorded (`endings.legacy`); None for a step that
+        did not end badly."""
+        if inp.ending:
+            return _with_words(inp, log, project)
+        if inp.problem and (inp.result or "failed") != "ok":
+            run = runlog.get(inp.run_id)
+            step = factory_flow.step_name(project, run, inp.step) if run is not None else inp.step
+            return endings.legacy(inp.problem, inp.cause or runlog.CHANGE, {"step": step, "result": "failed"},
+                                  *endingsources.quoting(Path(project.cfg.root)))
+        return None
+
     @activity.defn(name="flow_close")
     async def flow_close(self, inp: FlowStepInput) -> FlowStepResult:
         """A run's end, in the engine. With `problem` the workflow failed outside any step: the run ends `failed` here
         (flow.close: its open step too, and why, where a person reads it), so it never stays open (the Desk would say
         Running for ever and refuse a new run on the work). Then what the engine owes an end (`after_end`). Not once
         another workflow took the run over (a resume or an answer meanwhile): the run goes on there."""
-        if inp.problem:
+        if inp.problem or inp.ending:
             workflow_id = activity.info().workflow_id
 
             def fail() -> None:
-                if runlog.get(inp.run_id) is None:
+                run = runlog.get(inp.run_id)
+                if run is None:
                     return
-                activity.logger.warning("run %s failed outside a step: %s", inp.run_id, inp.problem[:300])
+                log = flow_paths(self.settings, inp.ref, inp.run_id).log
                 with merged(inp.ref, inp.run_id) as project:
-                    factory_flow.close(project, inp.run_id, "failed", workflow=workflow_id, cause=runlog.ENGINE,
-                                       says=f"the engine failed this run: {inp.problem[:500]}")
+                    # its words given back, as a step's are (`_given`): it crossed without them
+                    says = _with_words(inp, log, project) if inp.ending else endings.legacy(
+                        inp.problem, causes.WORLD, {"step": endingsources.THE_RUN, "result": "failed"},
+                        *endingsources.quoting(Path(project.cfg.root)))
+                    told = endingsources.catalogue(Path(project.cfg.root)).sentence(says)[0]
+                    activity.logger.warning("run %s failed outside a step: %s (%s)", inp.run_id, told, inp.problem)
+                    # an open step ends with the run's record: the engine's (the world's), or the class it carried
+                    cause = runlog.ENGINE if says.cls in ("", causes.WORLD) else says.cls
+                    factory_flow.close(project, inp.run_id, "failed", workflow=workflow_id, cause=cause, says=says)
 
             try:
                 await asyncio.to_thread(fail)
@@ -615,7 +696,7 @@ class FlowActivities:
                 with factory_flow.taking_over(inp.run_id, workflow_id):
                     runlog.reopen(inp.run_id)
             except runlog.RunLogError as e:
-                raise _flow_error(e) from None
+                raise _flow_error(e, inp) from None
             config.fetch(Path(inp.ref.repo))
             factory_flow.pin_run(Path(inp.ref.repo), inp.run_id, config.revision(Path(inp.ref.repo)))
             report_current(inp.ref, inp.run_id)
@@ -656,11 +737,11 @@ class FlowActivities:
             with merged(inp.ref, inp.run_id) as project:
                 try:
                     done: dict[str, Any] = factory_flow.execute(project, inp.run_id, inp.step, act,
-                                                                 attempt=inp.attempt, slept=self._slept_since,
+                                                                 attempt=inp.attempt, slept=self._slept_window,
                                                                  started=running)
                     return done
                 except factory_flow.FlowError as e:
-                    raise _flow_error(e) from None
+                    raise _flow_error(e, inp) from None
                 finally:
                     for pid in pids:
                         process.clear_pidfile(record, pid)
@@ -710,10 +791,18 @@ class FlowActivities:
                                             f"{run.id}.{inp.step}.{inp.attempt}", done["hands_over"], done["starts"],
                                             run.depth + 1, await self._held_back(inp.ref, run))
             row = next(s for s in reversed(run.steps) if s.step == inp.step)
-            await asyncio.to_thread(runlog.output_end, run.id, row.seq, note="; ".join(said))
+            await asyncio.to_thread(self._handed_over, inp, run, row.seq, "; ".join(said))
             message += "; " + "; ".join(said)
         return FlowStepResult(ok=bool(done["ok"]), message=message,
                               links=list((done.get("outputs") or {}).get("links") or []))
+
+    @staticmethod
+    def _handed_over(inp: FlowStepInput, run: runlog.Run, seq: int, said: str) -> None:
+        """What the step's handover did, kept with the step as its record (`handover.said`), its words quoted."""
+        with merged(inp.ref, inp.run_id) as project:
+            runlog.add_ending(run.id, seq, endingsources.FlowSource().ending(endingsources.RunFact(
+                "handover", project.cfg.logs.excerpt_lines, step=factory_flow.step_name(project, run, inp.step),
+                said=said)))
 
     @activity.defn(name="flow_wait")
     async def flow_wait(self, inp: FlowStepInput) -> FlowStepResult:
@@ -778,7 +867,7 @@ class FlowActivities:
                     factory_flow.answer(project, inp.run_id, inp.step, inp.outcome, inp.who, inp.person, inp.note,
                                         workflow=activity.info().workflow_id)
                 except factory_flow.FlowError as e:
-                    raise _flow_error(e) from None
+                    raise _flow_error(e, inp) from None
             runlog.wait_for_place(inp.run_id)  # it goes on: it takes a run place again before it works (flow_place)
             report_current(inp.ref, inp.run_id)
             return FlowStepResult(ok=True, message=inp.outcome)

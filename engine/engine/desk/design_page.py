@@ -4,11 +4,12 @@ look step has something to open with no engine (desk/preview.py). No figure here
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
+from pathlib import Path
 from typing import Any
 
 from engine import ops
 from engine.desk import figures, inbox_pages, pages
-from engine.factory import flowgraph, flowstats, goals, ui, ui_detail as detail, ui_fmt, ui_form as form, ui_frame, ui_list as listview
+from engine.factory import endingsources, flowgraph, flowstats, goals, ui, ui_detail as detail, ui_fmt, ui_form as form, ui_frame, ui_list as listview
 
 PLAN: list[dict[str, Any]] = [
     {"id": "build", "kind": "agent", "face": "agent", "name": "Build", "calls": (), "group": ""},
@@ -115,15 +116,102 @@ def body(args: Mapping[str, str]) -> str:
     return str(ui.lede(f"{ui.mark('failed', '1 sample run failed')} and 1 waits for you.") + listed + ui.section("Pills", f"<p>{states}</p>{counts}")
             + ui.section("Buttons", controls) + ui.section("A detail page", detail)
             + ui.section("A long cell", long_cell())
-            + ui.card("The part you act from", "<p>One box on a page.</p>") + kept() + forms() + details() + timing() + answering())
+            + ui.card("The part you act from", "<p>One box on a page.</p>") + kept() + forms() + details() + timing() + answering()
+            + factory_endings())
+
+
+def factory_endings() -> str:
+    """Every sentence the factory's catalogue can say, told on its sample: a project's own words are on its settings
+    (`endings`, reached from its Settings tab)."""
+    return endings(ops.endings_kinds(endingsources.catalogue(Path(""))))
+
+
+def _told(d: Mapping[str, Any]) -> detail.endings.Told:
+    """A told ending as a read carries it (ops.told), back as the part draws it; a sample offers no action."""
+    return detail.endings.Told(
+        d["kind"], d["tone"], d["mark"], d["word"], d["sentence"], d["next"], d["you"], (), d["quote_head"], d["quote"],
+        d["by"], d["evidence"], d["evidence_label"], tuple(d["also"]), d["complete"], d["fell_back"],
+        tuple(d.get("notes") or ()))
+
+
+def endings(view: Mapping[str, Any], project: str = "", form_token: str = "") -> str:
+    """How a step or a run ended (ui.detail.ending): every kind of a catalogue told on its sample (the `endings` read,
+    ops.endings_kinds), so every sentence the system can say is read on one page. With a project and a form, each kind
+    can be reworded for it and a kind added: the `endings-set` action, one PR."""
+    parts = []
+    for kind in view["kinds"]:
+        change = _reword(project, view, kind, form_token) if project and form_token and not kind["core"] else ""
+        own = ' <span class="note">(in your words)</span>' if kind.get("own") else ""
+        parts.append(f'<div id="ending-{ui.e(kind["id"])}">{detail.ending(_told(kind["told"]))}{own}{change}</div>')
+    add = _reword(project, view, None, form_token) if project and form_token else ""
+    whose = f"the factory's, in {ui.e(project)}'s words where it has its own" if project else "the factory's"
+    return (f'<section class="part" id="endings"><h2>How a step or a run ended</h2>'
+            f'<p>Every sentence a run can end with, {whose}, told on its sample.</p>{"".join(parts)}{add}</section>')
+
+
+FIELDS = {  # each field of a kind: its label, what it takes (the formats endings_text reads)
+    "says": ("Sentence", "What a person reads. It may use {whose} (who it was down to) and the names below, each in "
+                         "braces."),
+    "says_without": ("Sentence when a name it may lack is missing", "The same, without those names."),
+    "sample_said": ("Sample of the words quoted", "What the source said, in the sample shown beside the sentence."),
+    "sample": ("Sample names", "Each name and its value: name=value; name=value."),
+    "id": ("Kind", "Its id: a word, a dot and a word, as team.deploy_held."),
+    "source": ("Whose words it quotes", ""),
+    "classes": ("What it is down to", "Also says {whose} in the sentence."),
+    "names": ("Names it fills", "Separated by spaces, as step files."),
+    "optional": ("Names it may lack", "Separated by spaces; then it needs the sentence for when one is missing."),
+    "times": ("Names that are times", "Separated by spaces: each is said as a time on every page."),
+    "tone": ("How it reads", ""),
+    "quotes": ("Quotes the source's words", ""),
+}
+
+
+def _reword(project: str, view: Mapping[str, Any], kind: Mapping[str, Any] | None, token: str) -> str:
+    """A form that rewords one kind for the project (its sentence and samples), or, with no kind, adds one. Each
+    field shows what the kind says now; one left as it is stays the factory's (settingskinds.endings_text)."""
+    names = detail.endings.REWORDABLE if kind is not None else ("id", *endingsources.ENTRY_FIELDS)
+    fid = f"ending-form-{kind['id'] if kind is not None else 'new'}"
+    values = dict(kind["fields"]) if kind is not None else {}
+    choices = {"tone": view["tones"], "source": view["sources"], "classes": {"": "nothing in particular",
+                                                                             **view["classes"]},
+               "quotes": {"yes": "yes", "no": "no"}}
+
+    def control(n: str) -> str:
+        name = "kind" if n == "id" else n
+        if n in choices:
+            options = "".join(f'<option value="{ui.e(v)}"{" selected" if values.get(n, "") == v else ""}>'
+                              f'{ui.e(w)}</option>' for v, w in choices[n].items())
+            return f'<select id="{fid}-{n}" name="{name}">{options}</select>'
+        return f'<input type="text" id="{fid}-{n}" name="{name}" value="{ui.e(values.get(n, ""))}">'
+
+    def help_of(n: str) -> str:
+        said = FIELDS[n][1]
+        if n == "says" and kind is not None:
+            holes = " ".join("{" + x + "}" for x in (*kind["names"], *kind["optional"]))
+            return f"{said} This one's names: {holes}." if holes else said
+        return said
+
+    fields = [form.field(FIELDS[n][0], control(n), help=help_of(n), for_id=f"{fid}-{n}") for n in names]
+    hidden = (f'<input type="hidden" name="project" value="{ui.e(project)}">'
+              + (f'<input type="hidden" name="kind" value="{ui.e(kind["id"])}">' if kind is not None else "")
+              + f'<input type="hidden" name="form" value="{ui.e(token)}">')
+    submit = form.sticky_actions('<button type="submit">Review changes…</button>')
+    title = "Say it in your words" if kind is not None else "Add a sentence of your own"
+    html: str = ui.details(title, f'<form method="post" action="/act/endings-set" data-dirty>{hidden}'
+                                  f'{form.form_grid(fields)}{submit}</form>')
+    return html
+
+
+PARTS["endings"] = factory_endings
 
 
 def long_cell() -> str:
     """A table cell with text too long for its column: cut with an ellipsis, all of it on hover, focus and tap."""
     sentence = "A reason that runs on and on, far past what its column holds, so the table keeps its proportions. " * 3
-    return (f'<p class="note">The column keeps its width; focus the cell or tap it to read it whole.</p>'
-            + ui.table([ui.Col("Run"), ui.Col("Reason"), ui.Col("Took", num=True)],
-                       [["Build", ui.e(sentence.strip()), "4 min"], ["Ship", "Short", "1 min"]]))
+    html: str = (f'<p class="note">The column keeps its width; focus the cell or tap it to read it whole.</p>'
+                 + ui.table([ui.Col("Run"), ui.Col("Reason"), ui.Col("Took", num=True)],
+                            [["Build", ui.e(sentence.strip()), "4 min"], ["Ship", "Short", "1 min"]]))
+    return html
 
 
 def timing() -> str:

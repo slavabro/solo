@@ -10,14 +10,19 @@ deterministic commands around its steps. The one record every executor writes (a
     of_workflow(workflow) -> Run | None         the run a workflow runs, by its id (a face reads back what it started)
     await_event(run_id, events, match) / waiting(run)   its open script step waits for an event (held "event")
     begin(run_id, step, model) -> StepRow       a step starts (its attempt counted); one step is open at a time
-    end(run_id, result) -> StepRow              the open step ends: ok, failed, or a human step's outcome
+    end(run_id, result, cause=, ending=) -> StepRow   the open step ends: ok, failed (with its class and its record,
+                                                endings.py), or a human step's outcome
+    add_ending(run_id, seq, ending)             words kept with a step after it ended (a person's note), as a record
     hook(run_id, seq, phase, name, kind, code, seconds)   a command or script around a step, or a script step's command
     output_begin / output_end / outputs(run_id)   what each step attempt left (D-31; sfactory/outputs.py finds it)
-    finish(run_id, result) -> Run               the run ends: ok, failed, stopped, or a human outcome that ended it
+    finish(run_id, result, says=) -> Run        the run ends: ok, failed, stopped, or a human outcome that ended it;
+                                                `says` its own record when no step says why
     lose_trust(project, process, step, reason, run) / trust_lost(...)   D-8: a trusted step asks again, and why
     get(run_id) -> Run | None;  runs(project, process, since) -> list[Run];  recent(limit) -> list[Run]
     step_times(project, process, since, before) -> {step: [seconds]}   what each step of a flow took, when it passed
-    reasons(project, since) -> {(run, seq): note}   the words kept with every step attempt of a window, at once
+    why(run, seq, when=) -> endings.Told | None why a step or the run ended, as every face tells it: the one reader of
+                                                the record; endings_of(run_ids), words_of(run), ending_measure(...) read
+                                                it in bulk, a person's words alone, and how complete the records are
 
 Store: SQLite `runs.v<N>.db` (sfactory/stores.py owns its name and version) in the factory's state folder
 (`stores.state_dir`; `$FACTORY_RUNS_DB` overrides the file). Not the usage cache, which is rebuilt from transcripts:
@@ -39,12 +44,12 @@ import datetime as dt
 import json
 import re
 import sqlite3
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import engine, stores
+from . import causes, endings, endingsources, engine, stores
 from .causes import (BUDGET as BUDGET, CHANGE as CHANGE, CONTRACT as CONTRACT, ENGINE as ENGINE,  # the run log's causes,
                      RESUMED as RESUMED, WORLD as WORLD, resume, resumed)  # read as runlog.WORLD
 
@@ -63,6 +68,10 @@ CREATE TABLE IF NOT EXISTS outputs(run TEXT, seq INTEGER, step TEXT, attempt INT
     head TEXT DEFAULT '', commit_sha TEXT DEFAULT '', files TEXT DEFAULT '[]', kept TEXT DEFAULT '[]',
     summary TEXT DEFAULT '', links TEXT DEFAULT '[]', note TEXT DEFAULT '', PRIMARY KEY(run, seq));
 """
+# `outputs.note` and `runs.says` hold a step's and a run's record of how it ended (endings.py: a JSON object whose first
+# key is `ending`, its format's version), written by `end`, `add_ending`, `finish` and `refused` only and read by `why`
+# only; a value that is not that object is a row written before the record, read as `ending.legacy`. The columns keep
+# their names: a new name is a new store version (stores.py), which would drop every run before it.
 # access aids (stores.open_db), made in place with no new version; each for a hot read:
 INDEXES = """
 CREATE INDEX IF NOT EXISTS runs_project ON runs(project, process, started);  -- a flow's runs (runs, ruler)
@@ -142,7 +151,7 @@ class Run:
     held: str = ""  # what it waits for besides a step (a HOLDS key); "" when nothing
     trigger: str = "manual"  # what started it: manual, schedule, event
     person: bool = False  # a person started it (the Desk, the CLI, a person's API token), not a script or a trigger
-    says: str = ""  # why it ended when no step says: refused at its start, or the engine failed it (`why`)
+    says: str = ""  # its own record of why it ended when no step says (endings.encode; read by `why` alone)
     execution: str = ""  # the engine's workflow execution that started it (Temporal's run id): a retry finds it
     steps: list[StepRow] = field(default_factory=list)
 
@@ -186,7 +195,9 @@ class Run:
         return sum(s.step == step and s.result == "ok" and s.cause == word for s in self.steps)
 
     def as_dict(self) -> dict:
-        return {k: getattr(self, k) for k in RUN_FIELDS if k != "root"} | {"steps": [s.__dict__ for s in self.steps]}
+        """The run as plain data, without its root and its stored record (`why` tells that)."""
+        return {k: getattr(self, k) for k in RUN_FIELDS if k not in ("root", "says")} | {
+            "steps": [s.__dict__ for s in self.steps]}
 
 
 SLOT = "slot"  # the run data of a run that takes a slot, recorded at its start: counting needs no flow of any project
@@ -637,12 +648,12 @@ def _insert(con: sqlite3.Connection, run: Run) -> None:
 
 
 def refused(project: str, process: str, *, target: str, subject: str, who: str, trigger: str, event: str = "",
-            data: dict[str, str] | None = None, says: str, executor: str = "engine", depth: int = 0,
+            data: dict[str, str] | None = None, says: endings.Ending, executor: str = "engine", depth: int = 0,
             execution: str = "") -> Run:
-    """A run a trigger asked for that didn't start, recorded ended `skipped` with why in words (`says`)."""
+    """A run a trigger asked for that didn't start, recorded ended `skipped` with its record of why (`says`)."""
     run = _new(project, "", process, target=target, subject=subject, who=who, session="", executor=executor,
-               billing="plan", event=event, data=data, depth=depth, trigger=trigger, person=False, says=says,
-               execution=execution)
+               billing="plan", event=event, data=data, depth=depth, trigger=trigger, person=False,
+               says=endings.encode(says), execution=execution)
     run.ended, run.result = run.started, "skipped"
     con = connect()
     try:
@@ -726,10 +737,16 @@ def begin(run_id: str, step: str, model: str = "") -> StepRow:
 
 
 def end(run_id: str, result: str, auto: bool = False, who: str = "", person: bool = False, cause: str = "",
-        basis: str = "") -> StepRow:
-    """End the run's open step. A failed one says its class (`cause`): a failure always has one."""
+        basis: str = "", ending: endings.Ending | None = None) -> StepRow:
+    """End the run's open step. A failed one says its class (`cause`) and brings its record (`ending`): a step that
+    ended badly always has its record, written in one transaction with the row."""
     if result == "failed" and not cause:
         raise RunLogError("a failed step records its class: world, budget, contract or change (causes.py)")
+    if result in ("failed", "interrupted") and ending is None:
+        raise RunLogError(f"a step that ended {result} records why: an Ending (endings.py)")
+    if ending is not None and ending.cls and cause and causes.class_of(cause) != ending.cls:
+        raise RunLogError(f"the step's class `{causes.class_of(cause)}` and its record's `{ending.cls}` differ: "
+                          "one fact, set at one place")
     run = _need(run_id)
     row = run.open_step
     if row is None:
@@ -740,6 +757,8 @@ def end(run_id: str, result: str, auto: bool = False, who: str = "", person: boo
     try:
         con.execute("UPDATE steps SET ended=?, result=?, auto=?, who=?, person=?, cause=?, basis=? WHERE run=? AND seq=?",
                     (row.ended, result, int(auto), who, int(person), cause, basis, run_id, row.seq))
+        if ending is not None:
+            _write_ending(con, run_id, row, ending)
         con.commit()
     finally:
         con.close()
@@ -747,6 +766,26 @@ def end(run_id: str, result: str, auto: bool = False, who: str = "", person: boo
         _set(run_id, held="", data=json.dumps({k: v for k, v in run.data.items() if k != WAITS}))
     undrive(run_id)
     return row
+
+
+def _write_ending(con: sqlite3.Connection, run_id: str, row: StepRow, ending: endings.Ending) -> None:
+    con.execute("INSERT OR IGNORE INTO outputs(run, seq, step, attempt, base) VALUES(?,?,?,?,?)",
+                (run_id, row.seq, row.step, row.attempt, ""))
+    con.execute("UPDATE outputs SET note=? WHERE run=? AND seq=?", (endings.encode(ending), run_id, row.seq))
+
+
+def add_ending(run_id: str, seq: int, ending: endings.Ending) -> None:
+    """Words kept with a step after it ended (a person's note at an answer, a handover's line): the record, never a
+    string. The step must be on record."""
+    row = next((s for s in _need(run_id).steps if s.seq == seq), None)
+    if row is None:
+        raise RunLogError(f"run `{run_id}` has no step {seq}")
+    con = connect()
+    try:
+        _write_ending(con, run_id, row, ending)
+        con.commit()
+    finally:
+        con.close()
 
 
 def hook(run_id: str, seq: int, phase: str, name: str, kind: str, code: int, seconds: float, at: str = "") -> None:
@@ -793,8 +832,8 @@ def hooks(run_id: str) -> list[dict]:
         con.close()
 
 
-OUTPUT_COLUMNS = ("seq", "step", "attempt", "base", "after", "head", "commit_sha", "files", "kept", "summary", "links",
-                  "note")
+OUTPUT_COLUMNS = ("seq", "step", "attempt", "base", "after", "head", "commit_sha", "files", "kept", "summary", "links")
+# (the row's `note` is its record of how the step ended: written by `end` and `add_ending`, read by `why` alone)
 _JSON_COLUMNS = {"files", "kept", "links"}
 
 
@@ -811,7 +850,8 @@ def output_begin(run_id: str, seq: int, step: str, attempt: int, base: str, head
 
 
 def output_end(run_id: str, seq: int, **found: Any) -> None:
-    """What the attempt left: after (tree id), head, commit_sha, files, kept, summary, links, note."""
+    """What the attempt left: after (tree id), head, commit_sha, files, kept, summary, links. How it ended is its record,
+    which `end` writes."""
     unknown = set(found) - set(OUTPUT_COLUMNS[4:])
     if unknown:
         raise RunLogError(f"unknown output fields {sorted(unknown)}")
@@ -852,12 +892,13 @@ def outputs(run_id: str) -> list[dict[str, Any]]:
             for row in rows]
 
 
-def finish(run_id: str, result: str, says: str = "") -> Run:
-    """End the run. `says`: why, when no step of it says (the engine failed it between steps)."""
+def finish(run_id: str, result: str, says: endings.Ending | None = None) -> Run:
+    """End the run. `says`: its own record of why, when no step of it says (a person stopped it, its cost cap, what it
+    kept could not be filed)."""
     run = _need(run_id)
     if run.ended:
         return run
-    run.ended, run.result, run.says = now(), result, says or run.says
+    run.ended, run.result, run.says = now(), result, endings.encode(says) if says is not None else run.says
     con = connect()
     try:
         con.execute("UPDATE runs SET ended=?, result=?, says=? WHERE id=?", (run.ended, result, run.says, run_id))
@@ -899,21 +940,219 @@ def driven(session: str) -> Run | None:
     return run if run and not run.ended and run.open_step else None
 
 
-def why(run: Run) -> str:
-    """Why a failed or refused run ended, in words: what the run says, else what its failed step left. Every page that
-    shows a failed run reads this one."""
-    if run.says:
-        return run.says
-    if run.result != "failed":
-        return ""
-    failed = next((s for s in reversed(run.steps) if s.result == "failed"), None)
-    if failed is None:
-        return "no step failed: the engine failed the run between steps"
-    note = next((str(o["note"]) for o in outputs(run.id) if o["seq"] == failed.seq and o["note"]), "")
-    said = f"step `{failed.step}` failed"
-    if failed.cause == WORLD:  # outside the change: what is left is a person's
-        said += " outside the change; resume the run once what failed it is back"
-    return said + (f": {note}" if note else "")
+# ---- the one reader of how a step or a run ended (endings.py; tests/test_one_reader.py holds it the only one) --------
+
+ENDED_BADLY = ("failed", "interrupted")  # a step's results that keep a record of why
+
+
+def _read_ending(run: Run, row: StepRow | None, stored: str) -> endings.Ending | None:
+    """The one place a stored value becomes an Ending: the record, else a row written before it (its text, as
+    recorded, redacted and bounded like any quote, never read for meaning). A step that ended badly with nothing kept
+    reads as one too."""
+    if not stored and not (row is not None and row.result in ENDED_BADLY):
+        return None
+    shorten, home = endingsources.quoting(endingsources.home(run.project, run.root))
+    names = {"step": row.step, "result": row.result or ""} if row is not None else {"step": run.process,
+                                                                                    "result": run.result or ""}
+    return endings.decode(stored) or endings.legacy(stored, causes.class_of(row.cause) if row else "", names, shorten,
+                                                    home)
+
+
+def _notes(run_ids: Iterable[str]) -> dict[tuple[str, int], str]:
+    ids = list(run_ids)
+    if not ids:
+        return {}
+    con = connect()
+    try:
+        return {(run, seq): note for run, seq, note in con.execute(
+            "SELECT run, seq, note FROM outputs WHERE note != '' AND run IN (SELECT value FROM json_each(?))",
+            (json.dumps(ids),)).fetchall()}
+    finally:
+        con.close()
+
+
+def endings_of(runs: Iterable[Run]) -> dict[tuple[str, int], endings.Ending]:
+    """The ending kept with each step attempt of these runs: (run id, step seq) → its record (a row written before it
+    as `ending.legacy`), where one is kept or the step ended badly. One query for the lot."""
+    runs = list(runs)
+    notes = _notes(r.id for r in runs)
+    found: dict[tuple[str, int], endings.Ending] = {}
+    for run in runs:
+        for row in run.steps:
+            if (e := _read_ending(run, row, notes.get((run.id, row.seq), ""))) is not None:
+                found[(run.id, row.seq)] = e
+    return found
+
+
+def words_of(run: Run) -> dict[int, str]:
+    """A person's own words kept with the run's steps (a note with an answer): step seq → the words, only where a
+    person said some. What an agent is told verbatim, and what ends an approval streak."""
+    found = endings_of([run])
+    bad = {s.seq for s in run.steps if s.result in ENDED_BADLY}
+    return {seq: e.said.text for (_, seq), e in found.items() if e.said is not None and (
+        e.said.by == "person" or e.kind == endings.LEGACY and seq not in bad)}  # before the record: a person's note
+
+
+def _failed_step(run: Run) -> StepRow | None:
+    """The step the run stopped on: its last, when that ended badly."""
+    last = run.steps[-1] if run.steps else None
+    return last if last is not None and last.result in ENDED_BADLY else None
+
+
+def _read_says(run: Run) -> endings.Ending | None:
+    return _read_ending(run, None, run.says) if run.says else None
+
+
+def why(run: Run, seq: int | None = None, *, when: Callable[[str], str],
+        known: Mapping[tuple[str, int], endings.Ending] | None = None, own: bool = False) -> endings.Told | None:
+    """Why a step (`seq`) or the run ended, told as every face tells it (endings.Told): the sentence, what happened
+    next, what a person can do, and the source's own words. None when nothing ended badly and nothing was said. The one
+    reader of the stored record: every face, the API and the CLI read through it. Whether the run waits for a person
+    is its own to work out (`_waits`), so every face gets the same Told. `when`: how the face says an instant (its
+    zone and format, ui/fmt.py `instant`); the store formats none. `known`: the records `endings_of` read already for
+    a window of runs, so a page of them reads the store once. `own`: the run's own record only (what no step's row
+    tells: a person's stop, its cost cap, what it could not file, the engine's between steps), None when it has none."""
+    kept = known if known is not None else endings_of([run])
+    row: StepRow | None
+    if seq is not None:
+        row = next((s for s in run.steps if s.seq == seq), None)
+        if row is None:
+            return None
+        ending = kept.get((run.id, row.seq))
+    else:
+        row = None if own else _failed_step(run)
+        ending = _own_ending(run, kept) if own else _run_ending(run, kept)
+    if ending is None:
+        return None
+    # what came next, and what to do, belong to an ending that went badly (a step's, or the run's own): words kept
+    # with a step that went well (a person's note at an approval, a handover's line) are only themselves
+    bad = row.result in ENDED_BADLY if row is not None else bool(run.ended and run.result not in ("ok", "approved"))
+    nxt = _next(run, row) if bad else None
+    cat = endingsources.catalogue(endingsources.home(run.project, run.root))
+    return cat.told(ending, nxt, _can_do(run, row, nxt) if nxt is not None else (), when=when)
+
+
+def _own_ending(run: Run, kept: Mapping[tuple[str, int], endings.Ending]) -> endings.Ending | None:
+    """The run's own record, apart from any step's: what it stored (`runs.says`), else the engine's between steps when
+    it failed and no step row tells why."""
+    if not run.ended:
+        return None
+    if (own := _read_says(run)) is not None:
+        return own
+    row = _failed_step(run)
+    told_at_step = row is not None and kept.get((run.id, row.seq)) is not None
+    if run.result == "failed" and not told_at_step:
+        return endingsources.EngineSource().ending(endingsources.EngineFact("", "between_steps"))
+    return None
+
+
+def _run_ending(run: Run, kept: Mapping[tuple[str, int], endings.Ending]) -> endings.Ending | None:
+    """Why the run ended: the step it stopped on, with the run's own record beside it (what it could not file); the
+    run's own record when no step says (a person stopped it, its cost cap); the engine's between steps when it failed
+    with no step at fault, worked out from state, never stored. None for an open run, or one that ended well."""
+    if not run.ended:
+        return None
+    row = _failed_step(run)
+    step_end = kept.get((run.id, row.seq)) if row is not None else None
+    own = _own_ending(run, kept)
+    if step_end is not None and own is not None:  # the run's own words ride beside the step's (what it could not file)
+        return endingsources.compose([step_end, own, *own.also])
+    return step_end or own
+
+
+def run_ending(run: Run) -> endings.Ending | None:
+    """The record `why` tells for the run as a whole, for code that compares two runs' endings for equality (a failed
+    run's cause, flow.run_cause); a face reads `why`."""
+    return _run_ending(run, endings_of([run]))
+
+
+def _waits(run: Run) -> bool:
+    """Whether the open run waits for a person's answer: the one reader of waits the inbox and every face use
+    (brief.waits), asked here so no face tells it on its own."""
+    from . import brief
+
+    return brief.waits(run)
+
+
+def _next(run: Run, row: StepRow | None) -> endings.Next:
+    """What came after the ending, from the run log alone: a later attempt of the step, the run held or waiting, or
+    the run's end."""
+    later = next((s for s in run.steps if row is not None and s.seq > row.seq and s.step == row.step), None)
+    if later is not None:
+        state = ("again_running" if not later.ended else "again_passed" if later.result in ("ok", "approved")
+                 else "again_failed")
+        return endings.Next(state, at=later.begun)
+    if not run.ended:
+        if _waits(run):
+            step = run.open_step
+            return endings.Next("held_person", what=f"an answer at {step.step}" if step else "an answer")
+        return endings.Next("held_by_system", what=holds_words(run.held, run.data)) if run.held else endings.Next("")
+    if row is not None and row is not _failed_step(run) and _failed_step(run) is not None:
+        return endings.Next("ended", result=run.result or "")  # an earlier step: the run ended on another
+    return endings.Next("resumable") if resumable(run) else endings.Next("ended", result=run.result or "")
+
+
+def _can_do(run: Run, row: StepRow | None, nxt: endings.Next) -> tuple[endings.Do, ...]:
+    """What a person can do about this ending, from the step and what came next (the words are the catalogue's)."""
+    if nxt.state == "held_person":
+        step = run.open_step
+        return (endings.Do("answer", "answer", {"run": run.id, **({"step": step.step} if step else {})}),)
+    if run.executor != "engine":
+        return ()
+    stopped = _failed_step(run)
+    here = row is None or (stopped is not None and row.seq == stopped.seq)
+    if nxt.state == "resumable" and here:
+        return (endings.Do("flow-resume" if row is not None else "flow-resume.run", "flow-resume", {"run": run.id}),)
+    if nxt.state == "ended" and here and run.result not in ("ok", "approved"):
+        return (endings.Do("flow-run", "flow-run", {"project": run.project, "process": run.process}),)
+    return ()
+
+
+def ending_measure(project: str, since: dt.datetime | None = None) -> dict[str, Any]:
+    """How complete the records of the steps that ended badly are, in a window: how many ended badly, how many had a
+    complete record, which fell back (by step and kind), and how many were written before the record. The `ending-
+    measure` read and the overview's figure."""
+    return {**measure_of(find(project, since=since)), "since": since.isoformat() if since else ""}
+
+
+def measure_of(runs_in: Iterable[Run], known: Mapping[tuple[str, int], endings.Ending] | None = None) -> dict[str, Any]:
+    """`ending_measure` over runs already read (a page's window); `known`: their records, when read already."""
+    runs_in = list(runs_in)
+    found = known if known is not None else endings_of(runs_in)
+    ended = complete = legacy = 0
+    fell: dict[tuple[str, str], tuple[int, str]] = {}  # (step, kind): how many, and the first one's sentence
+    for run in runs_in:
+        cat = endingsources.catalogue(endingsources.home(run.project, run.root))
+        for row in run.steps:
+            if row.result not in ENDED_BADLY or (e := found.get((run.id, row.seq))) is None:
+                continue
+            ended += 1
+            if e.kind == endings.LEGACY:
+                legacy += 1
+                continue
+            sentence, fell_back, whole = cat.sentence(e)
+            if fell_back or e.kind == endings.FALLBACK:
+                n, said = fell.get((row.step, e.kind), (0, sentence))
+                fell[(row.step, e.kind)] = (n + 1, said)
+            elif whole:
+                complete += 1
+    fallback = [{"step": step, "kind": kind, "count": n, "sentence": said}
+                for (step, kind), (n, said) in sorted(fell.items())]
+    return {"ended": ended, "complete": complete, "legacy": legacy, "fallback": fallback,
+            "says": measure_line(ended, complete, legacy, fallback)}
+
+
+def measure_line(ended: int, complete: int, legacy: int, fallback: list[dict[str, Any]]) -> str:
+    """The measure as the finding a person reads, in plain words: never a kind id, never a percentage of nothing."""
+    if not ended:
+        return "No step ended badly."
+    fell = sum(int(f["count"]) for f in fallback)
+    parts = [f"{complete} of {ended} {'step' if ended == 1 else 'steps'} that ended badly said why in full"]
+    if fell:
+        parts.append(f"{fell} did not ({'; '.join(str(f['sentence']).rstrip('.') for f in fallback)})")
+    if legacy:
+        parts.append(f"{legacy} {'is' if legacy == 1 else 'are'} from before endings were recorded")
+    return "; ".join(parts) + "."
 
 
 def resumable(run: Run) -> bool:
@@ -967,18 +1206,21 @@ def reopen(run_id: str) -> Run:
 
 def streak(project: str, process: str, step: str) -> int:
     """How many of a person's answers to this human step in a row, newest first, were approvals as is (D-7's
-    record): one that carried a note ends the count, as a change does. Self-approvals don't count, and the count starts again after the step last lost its trust (D-8)."""
+    record): one that carried a person's words ends the count, as a change does. Self-approvals don't count, and the count starts again after the step last lost its trust (D-8)."""
     lost = trust_lost(project, process, step)
     con = connect()
     count = 0
     try:
         rows = con.execute(  # read newest first, a row at a time, up to the first answer that ends the count
-            "SELECT s.result, COALESCE(o.note, '') FROM steps s JOIN runs r ON r.id = s.run "
+            "SELECT s.run, s.seq, s.result, COALESCE(o.note, '') FROM steps s JOIN runs r ON r.id = s.run "
             "LEFT JOIN outputs o ON o.run = s.run AND o.seq = s.seq WHERE r.project=? AND r.process=? AND s.step=? "
             "AND s.ended IS NOT NULL AND s.auto = 0 AND s.ended > ? ORDER BY s.ended DESC",
             (project, process, step, lost["at"] if lost else ""))
-        for result, note in rows:
-            if result != "approved" or note.strip():
+        for run_id, seq, result, note in rows:
+            said = endings.decode(note) if note else None
+            words = (said.said.text if said is not None and said.said is not None else "") if said or not note \
+                else note  # a row written before the record: its text was the person's note
+            if result != "approved" or words.strip():
                 break
             count += 1
     finally:
@@ -1077,17 +1319,6 @@ def step_times(project: str, process: str, since: dt.datetime, before: dt.dateti
     return out
 
 
-def reasons_of(run_ids: Iterable[str]) -> dict[tuple[str, int], str]:
-    """The words kept with each step attempt of these runs, as `reasons` gives them; one query for the lot."""
-    con = connect()
-    try:
-        return {(run, seq): note for run, seq, note in con.execute(
-            "SELECT run, seq, note FROM outputs WHERE note != '' AND run IN (SELECT value FROM json_each(?))",
-            (json.dumps(list(run_ids)),)).fetchall()}
-    finally:
-        con.close()
-
-
 def runs_on(project: str, target: str, subject: str) -> list[Run]:
     """Every run of a project on one subject (a task), oldest first: one indexed read (runs_subject)."""
     con = connect()
@@ -1095,20 +1326,5 @@ def runs_on(project: str, target: str, subject: str) -> list[Run]:
         return [_load(con, row) for row in con.execute(
             f"SELECT {RUN_COLUMNS} FROM runs WHERE project=? AND target=? AND subject=? ORDER BY started",
             (project, target, subject)).fetchall()]
-    finally:
-        con.close()
-
-
-def reasons(project: str, since: dt.datetime | None = None) -> dict[tuple[str, int], str]:
-    """The words kept with each step attempt of a project's runs (a failed step's problem, a person's note with an
-    answer): (run id, step seq) → text, only where there are some. One query, so a window of runs is read at once."""
-    con = connect()
-    try:
-        sql, args = ("SELECT o.run, o.seq, o.note FROM outputs o JOIN runs r ON r.id = o.run "
-                     "WHERE r.project=? AND o.note != ''"), [project]
-        if since:
-            sql += " AND r.started >= ?"
-            args.append(since.astimezone(dt.timezone.utc).isoformat(timespec="microseconds"))
-        return {(run, seq): note for run, seq, note in con.execute(sql, args).fetchall()}
     finally:
         con.close()

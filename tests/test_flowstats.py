@@ -14,7 +14,7 @@ from pathlib import Path
 import isolation  # noqa: F401 — the user's state is never touched (tests/isolation.py)
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
 
-from sfactory import flowstats, runlog, sdlc  # noqa: E402
+from sfactory import causes, endings, endingsources, flowstats, runlog, sdlc  # noqa: E402
 
 BASE = dt.datetime(2026, 12, 1, tzinfo=dt.timezone.utc)
 KINDS = {"build": "agent", "approve": "human"}
@@ -54,6 +54,11 @@ def fixture() -> list[runlog.Run]:
         run("r6", 8000, None, None, [step(1, "build", 8000, 8030, "ok"), step(2, "approve", 8030, None, None)]),
     ]
 
+
+
+def said(line: str) -> endings.Ending:
+    """A step's record as a script step writes it: what the one reader tells the figures (runlog.why)."""
+    return endingsources.ScriptSource().ending(endingsources.ScriptFact("build", "failed", causes.CHANGE, 20, line))
 
 class MeasureTest(unittest.TestCase):
     def test_median_slowest_and_wait(self) -> None:
@@ -113,7 +118,7 @@ class MeasureTest(unittest.TestCase):
 
     def test_sum_keeps_samples(self) -> None:
         one = flowstats.measure([run("a", 0, 100, "ok", [step(1, "build", 0, 10, "failed"),
-                                                         step(2, "build", 10, 20, "ok")])], KINDS, {("a", 1): "boom"})
+                                                         step(2, "build", 10, 20, "ok")])], KINDS, {("a", 1): said("boom")})
         two = flowstats.measure([run("b", 500, 800, "ok", [step(1, "build", 500, 600, "ok")], project="q"),
                                  run("c", 900, 1100, "ok", [step(1, "build", 900, 920, "failed"),
                                                             step(2, "build", 920, 1020, "ok")], project="q")],
@@ -128,9 +133,31 @@ class MeasureTest(unittest.TestCase):
     def test_whys_carry_the_words(self) -> None:
         runs = [run("a", 0, 100, "failed", [step(1, "build", 0, 10, "failed")]),
                 run("b", 200, 300, "failed", [step(1, "build", 200, 210, "failed")])]
-        whys = flowstats.measure(runs, KINDS, {("a", 1): "the tests did not pass"}).steps["build"].whys
-        self.assertEqual([(w.run, w.text) for w in whys], [("b", ""), ("a", "the tests did not pass")])
+        whys = flowstats.measure(runs, KINDS, {("a", 1): said("the tests did not pass")}).steps["build"].whys
+        self.assertEqual([(w.run, w.text) for w in whys], [
+            ("b", ""), ("a", "build reported “failed”. What the command said: “the tests did not pass”")])
         self.assertEqual(whys[0].result, "failed")
+
+
+class LostWordsTest(unittest.TestCase):
+    def test_a_lost_parts_words_carry_the_readers_sentence_and_no_banned_word(self):
+        import re
+        import tomllib
+        banned = tomllib.loads(endingsources.HERE.read_text())["rules"]["banned"]
+        failed = run("a", 0, 100, "failed", [step(1, "build", 0, 60, "failed")])
+        failed.steps[0].cause = causes.WORLD
+        silent = endingsources.EngineSource().ending(endingsources.EngineFact("Build", "silent"))
+        parts = flowstats.lost(failed, {"build": "agent"}, dt.datetime(2026, 12, 2, tzinfo=dt.UTC),
+                               reasons={("a", 1): silent})
+        # grouped by the record (its kind and names), told in the reader's sentence
+        self.assertEqual([(p.cause, p.said) for p in parts],
+                         [("kind=engine.silent; name step=Build",
+                           "Build went silent: the engine heard nothing from it, so it was taken as lost.")])
+        said = flowstats.part_words(flowstats.Part(kind=flowstats.FAILED, step="build", about=causes.WORLD,
+                                                   cause=parts[0].cause, seconds=60, attempts=1, said=parts[0].said))
+        self.assertEqual(said, "at build: Build went silent: the engine heard nothing from it, so it was taken as lost")
+        for word in banned:
+            self.assertIsNone(re.search(rf"\b{re.escape(word)}\b", said, 0 if word != word.lower() else re.I), word)
 
 
 class FindingTest(unittest.TestCase):
@@ -160,7 +187,7 @@ class MetricsTest(unittest.TestCase):
         self.assertEqual(flowstats.KINDS, sdlc.KINDS)
         self.assertEqual(len(flowstats.BY_KEY), len(flowstats.METRICS))
         empty = flowstats.measure([], KINDS, {})
-        filled = flowstats.measure(fixture(), KINDS, {("r3", 2): "boom"})
+        filled = flowstats.measure(fixture(), KINDS, {("r3", 2): said("boom")})
         for m in flowstats.METRICS:
             with self.subTest(m.key):
                 self.assertIn(m.unit, ("seconds", "share"))

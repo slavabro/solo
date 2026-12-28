@@ -28,6 +28,7 @@ from engine.factory import atonce as factory_atonce
 from engine.factory import board as factory_board
 from engine.factory import causes as factory_causes
 from engine.factory import ci_write as factory_ci_write
+from engine.factory import endingsources as factory_endingsources
 from engine.factory import config as factory_config
 from engine.factory import confighome as factory_confighome
 from engine.factory import deploy_policy
@@ -690,6 +691,15 @@ def setting(name: str) -> str:
 # What a change of how the factory works here does, as every action that makes one says it.
 LIVE = "one commit on the config branch read by every run that starts after it (a PR for a project that has not moved)"
 CI_FORM = tuple(setting(f"ci.{k}") for k in factory_ci_write.FORM_KEYS)  # CI's own form's
+
+
+ENDINGS_FORM = ("endings.toml:*",)  # the project's own sentences (the `endings` settings kind)
+
+
+def _endings_fields(f: dict[str, str]) -> dict[str, str]:
+    return {k: v for k, v in f.items() if k in factory_endingsources.ENTRY_FIELDS}
+
+
 # A setting no face may change, shown all the same, with why it is fixed.
 SHOWN_ONLY = {
     "engine.toml:machine": "the machine's fleet id: the fleet's registry and the machine's token are keyed by it, so "
@@ -952,6 +962,16 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
                                                                           _need(f, "name")[0],
                                                                           f.get("addendum", ""))),
                                    "live": ops.moved(ctx.settings, _project(ctx, f))}),
+    Action("endings-set", "/projects/{project}/endings",
+           "change how one kind of ending is told, or add a kind, in the project's endings.toml: opens a PR",
+           _saved(lambda ctx, f, c: ops.endings_save(c, ctx.settings, _project(ctx, f), _need(f, "kind")[0],
+                                                     _endings_fields(f), who=ctx.who, person=ctx.person)),
+           (P, Field("kind", "the kind's id, e.g. agent.exited (GET endings lists them)"),
+            *(Field(n, f"the kind's `{n}` (empty: the factory's, or none)", False)
+              for n in factory_endingsources.ENTRY_FIELDS)),
+           preview=lambda ctx, f: {"changes": _rows(ops.endings_preview(ctx.settings, _project(ctx, f),
+                                                                         _need(f, "kind")[0], _endings_fields(f)))},
+           settings=ENDINGS_FORM),
     Action("user-set", "/user/settings",
            "change your own settings in ~/.config/solo/factory.toml (spend, budgets, the org, this machine's "
            "[machine]), each <section>.<key>: written at once and logged",
@@ -1079,8 +1099,14 @@ def _run(ctx: Ctx, p: dict[str, str]) -> Any:
         woke = ctx.on_engine(lambda c: ops.run_woke(c, run.id))
     except Exception:  # noqa: BLE001 — the run is read all the same
         woke = []
-    return {"run": run, "actions": ops.run_actions(run.id, woke), "outputs": ops.run_outputs(run.id), "heard": heard,
-            "lost": ops.run_lost(ctx.settings, run)}
+    return {"run": run, "why": ops.run_why(ctx.settings, run), "actions": ops.run_actions(run.id, woke),
+            "outputs": ops.run_outputs(ctx.settings, run.id), "heard": heard, "lost": ops.run_lost(ctx.settings, run)}
+
+
+
+def _ending_measure(ctx: Ctx, p: dict[str, str]) -> Any:
+    project = _project(ctx, p) if p.get("project") else ""
+    return ops.ending_measure(ctx.settings, project, _window(p))
 
 
 def _kept(ctx: Ctx, p: dict[str, str]) -> Any:
@@ -1181,6 +1207,14 @@ READS: dict[str, Read] = {r.name: r for r in (
     Read("ci", "/projects/{project}/ci", "a project's CI: where it runs, targets, runs, what is stuck",
          lambda ctx, p: ops.ci_snapshot(ctx.settings, _project(ctx, p)), settings=CI_FORM),
     Read("pipeline", "/projects/{project}/ci/pipelines/{id}", "one CI run, as its stages", _pipeline),
+    Read("endings", "/projects/{project}/endings", "every sentence a run of the project can end with: each kind of the "
+         "factory's catalogue and the project's own endings.toml beside it, what it declares, whether the project's "
+         "file sets it (`own`) and its sample told as every face tells it (`told`)",
+         lambda ctx, p: ops.endings_view(ctx.settings, _project(ctx, p)), settings=ENDINGS_FORM),
+    Read("ending-measure", "/ending-measure", "how completely the steps that ended badly over the window were recorded "
+         "(project= one project; days=, else the history the engine keeps): ended, complete, legacy (from before the "
+         "record), each fallback by step and kind with its sentence, and `says`, the finding in words",
+         _ending_measure),
     Read("runs", "/runs", "every flow run, newest first, a page at a time (per, page)",
          lambda ctx, p: _paged(factory_runlog.each(), p)),
     Read("run", "/runs/{id}", "one run: its steps and what each did (actions: each command and its exit; a `woke` "

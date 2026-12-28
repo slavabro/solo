@@ -34,7 +34,7 @@ from unittest import mock
 from engine import api
 from engine import settings as settings_mod
 from engine.desk import pages
-from engine.factory import config, confighome, enginesource, tasks_settings
+from engine.factory import config, confighome, enginesource, endingsources, tasks_settings
 from sfactory import cli as factory_cli, costconfig, engine as factory_engine, org
 from sfactory.machine import settings as machine_settings
 
@@ -49,7 +49,8 @@ def declared() -> set[str]:
             *(f"tasks.toml:{k}" for k in tasks_settings.TOP_KEYS),
             *(f"engine.toml:{k}" for k in settings_mod.KEYS),
             *(f"deploy-source.toml:{s.key}" for s in enginesource.SETTINGS),
-            *(f"factory.toml:{n}" for n in user)}
+            *(f"factory.toml:{n}" for n in user),
+            *(f"endings.toml:{f}" for f in endingsources.ENTRY_FIELDS)}  # a project's own sentences (`endings`)
 
 
 def named(patterns: tuple[str, ...], every: set[str]) -> set[str]:

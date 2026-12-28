@@ -26,6 +26,8 @@ from engine.settings import EngineSettings
 
 FORMS = ("A list takes one item per line; a table is its TOML, with its header; an empty field puts the setting back to "
          "its default. Each change is shown before and after first.")
+ENDINGS_INFO = ("Saved as one PR to the project's endings file, which applies once you merge it. A sentence you leave "
+                "as the factory says it stays the factory's, so a later correction of it reaches you too.")
 SETTINGS_INFO = {  # by whether the project has moved
     False: "Saved as one PR to the project's .factory.toml, which applies once you merge it. " + FORMS,
     True: ("A live setting is saved as one commit on the config branch, read by every run that starts after it: no PR, "
@@ -34,8 +36,15 @@ SETTINGS_INFO = {  # by whether the project has moved
 ELSEWHERE = {"ci": ("CI's settings", "/ci/project"), "deploy": ("Production", "/production/project")}
 
 
+ENDINGS = "/settings/endings"  # a project's own words for how its runs end (the `endings` settings kind)
+
+
 def settings_url(project: str, done: dict[str, str] | None = None) -> str:
     return "/settings?" + urlencode({"project": project, **(done or {})})
+
+
+def endings_url(project: str, done: dict[str, str] | None = None) -> str:
+    return ENDINGS + "?" + urlencode({"project": project, **(done or {})})
 
 
 def section_anchor(title: str) -> str:
@@ -207,4 +216,26 @@ def settings_page(settings: EngineSettings, project: str, view: dict[str, Any] |
         else:
             body += section(project, title_, listed, form, listed[0]["label"] if moved and listed else "")
     body += history(project, found, args or {}, form)
+    body += part("How runs end, in your words", f'<p>Every sentence a run can end with, and the project\'s own words '
+                 f'for any of them: <a href="{e(endings_url(project))}">read and change them</a>.</p>')
+    return layout(title, "/projects", settings, None, body, project=project, tab="settings")
+
+
+def endings_page(settings: EngineSettings, project: str, view: dict[str, Any] | None, error: str, form: str,
+                 done: str, workflow: str = "") -> str:
+    """Every sentence the project's runs can end with (the `endings` read), each reworded for the project there and a
+    sentence of its own added: the `endings-set` action, one PR, as every setting of the project is changed."""
+    from engine.desk import design_page
+
+    title = f"{project_label(project)} · How runs end"
+    if view is None:
+        return layout(title, "/projects", settings, None, alert("failed", "Not read", e(error)), project=project,
+                      tab="settings")
+    note = change_started(workflow=workflow) if done == "endings-set" else ""
+    own = sum(1 for k in view["kinds"] if k["own"])
+    body = (note + lede(f"{plural(len(view['kinds']), 'sentence')} a run can end with; {own} in the project's own "
+                        f"words ({e(view['file'])}).") + info(ENDINGS_INFO)
+            + design_page.endings(view, project, form))
+    if not form:
+        body += empty("Sign in with the link <code>factory engine desk</code> prints to change them.")
     return layout(title, "/projects", settings, None, body, project=project, tab="settings")

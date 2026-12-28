@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factor
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from sfactory import config, flow, outputs, runlog, sdlc  # noqa: E402
-from test_flow import git, make_project  # noqa: E402
+from test_flow import git, make_project, told  # noqa: E402
 
 PROCESS = {
     "name": "Notes", "description": "Write, then publish.", "runs_in": ["session"], "triggers": [{"manual": True}],
@@ -197,7 +197,7 @@ class StepsLeave(unittest.TestCase):
             flow.begin(p, run.id, "write")
             ended = flow.end(p, run.id, "write", "ok")
         self.assertFalse(ended["ok"])
-        self.assertIn("did not make notes.md", ended["outputs"]["note"])
+        self.assertIn("did not leave notes.md, which it must make", told(run.id, "write"))
         self.assertEqual(runlog.get(run.id).steps[0].result, "failed")
 
     def test_a_step_that_makes_its_file_empty_has_not_made_it(self):
@@ -207,7 +207,7 @@ class StepsLeave(unittest.TestCase):
             (Path(began["out"]) / "notes.md").write_text("")
             ended = flow.end(p, run.id, "write", "ok")
         self.assertFalse(ended["ok"])
-        self.assertIn("did not make notes.md", ended["outputs"]["note"])
+        self.assertIn("did not leave notes.md, which it must make", told(run.id, "write"))
 
     def test_a_step_that_changes_nothing_leaves_no_commit_and_makes_is_validated(self):
         run = runlog.start("shop", str(self.repo), "notes")
@@ -277,8 +277,8 @@ class KeptFromTheRepo(unittest.TestCase):
             flow.begin(p, run.id, "write")
             ended = flow.end(p, run.id, "write", "ok")
         self.assertFalse(ended["ok"])
-        self.assertIn("did not make architecture.md", ended["outputs"]["note"])
-        self.assertIn("docs/architecture.md", ended["outputs"]["note"])
+        self.assertIn("did not leave docs/architecture.md, which it must make", told(run.id, "write"))
+        self.assertIn("docs/architecture.md", told(run.id, "write"))
 
 
 if __name__ == "__main__":

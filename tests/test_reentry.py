@@ -19,7 +19,7 @@ sys.path.insert(0, str(ROOT / "plugins" / "factory"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from sfactory import config, flow, lenses, outputs, runlog, runner  # noqa: E402
-from test_flow import FEATURE, SHOP, Base, git, make_project  # noqa: E402
+from test_flow import FEATURE, SHOP, SLEPT, Base, git, make_project, told  # noqa: E402
 
 # design → review (an agent that edits the design) → approve, whose `changes` goes back to design
 LOOP = {
@@ -364,17 +364,18 @@ class FailedOrInterrupted(Session):
         flow.answer(self.p, run_id, "approve", "approved")
         self.agent(run_id, "build")
         self.assertFalse(flow.execute(self.p, run_id, "verify")["ok"])  # nothing built
-        note = next(o["note"] for o in runlog.outputs(run_id) if o["step"] == "verify")
-        self.assertTrue(note)
+        note = runlog.why(runlog.get(run_id), runlog.get(run_id).steps[-1].seq, when=str)
+        self.assertEqual((note.sentence, note.quote), ("At Verify, its check was not met.", ""))
         began = flow.begin(self.p, run_id, "build")
-        want = expected(f"- Verify failed: {note}.")
+        log = outputs.folder(run_id, "verify", 1) / "log.txt"  # its kept output, where the step opens it
+        want = expected(f"- Verify failed: At Verify, its check was not met.\nOpen the whole output: {log}")
         self.assertEqual(paragraph(began["context"]), want)
         self.assertEqual(files_of(run_id, "build", 2)["feedback.md"], want + "\n")
 
     def test_a5_an_interrupted_attempt_is_told_so(self):
         run_id = self.start()
         flow.begin(self.p, run_id, "design")
-        flow.end(self.p, run_id, "design", "interrupted")
+        flow.end(self.p, run_id, "design", "interrupted", ending=SLEPT)
         began = flow.begin(self.p, run_id, "design")
         want = expected("- Your last attempt was interrupted (the machine slept): carry on from what it left.")
         self.assertEqual(paragraph(began["context"]), want)
@@ -518,7 +519,7 @@ class TheGateIsForCode(Session):
             entry = flow.plan(p, "one")[0]
             run_id = runlog.start(SHOP, str(repo), "one", target="task", subject=base.name).id
             flow.begin(p, run_id, "design")
-            flow.end(p, run_id, "design", "interrupted")
+            flow.end(p, run_id, "design", "interrupted", ending=SLEPT)
             return flow.feedback(p, runlog.get(run_id), entry)
 
     def test_a_step_that_changes_code_is_told_to_run_the_tests_it_names(self):
@@ -565,7 +566,7 @@ class SkillsAgree(Session):
         flow.answer(self.p, came, "approve", "approved")
         cut = self.start(subject="T-3")
         flow.begin(self.p, cut, "design")
-        flow.end(self.p, cut, "design", "interrupted")
+        flow.end(self.p, cut, "design", "interrupted", ending=SLEPT)
         for run_id, keep in ((came, keeps[0]), (cut, keeps[1])):
             with self.subTest(keep=keep):
                 text = paragraph(flow.begin(self.p, run_id, "design")["context"])
@@ -599,7 +600,8 @@ class Engine(Base):
     def design(self, run_id: str, attempt: int, result: str = "ok") -> None:
         flow.begin(self.p, run_id, "design", attempt=attempt)
         (self.tree / "design.md").write_text(f"attempt {attempt}\n")
-        flow.end(self.p, run_id, "design", result, attempt=attempt)
+        flow.end(self.p, run_id, "design", result, attempt=attempt,
+                 ending=SLEPT if result == "interrupted" else None)
 
     def prompt(self, run_id: str) -> tuple[dict, str]:
         nxt = flow.advance(self.p, runlog.get(run_id))

@@ -8,6 +8,7 @@ deletes unpushed commits.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -16,6 +17,7 @@ import shlex
 import shutil
 import signal
 import subprocess
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -354,6 +356,23 @@ def agent_raw_path(log_path: Path) -> Path:
 STOPS = {"cancelled": "the step was cancelled before the agent finished",
          "signal": "the agent was stopped by a signal (a shutdown or a restart)",
          "stuck": "it made a failing call again with nothing changed between, and was stopped"}
+
+
+def attempt_evidence(log_path: Path, label: str, since: int | None = None, text: str = "",
+                     of: Path | None = None) -> Path:
+    """One attempt's evidence, kept beside the run's log under a name of its own: the part of `of` (the agent's raw
+    output when none is named; the run's log for a preparation) from `since` (that file's size as the attempt began:
+    one file holds every step's), else `text`. An ending's record names this file (endingsources: by its name), so
+    the words read back from it are this attempt's, never an earlier step's. `label` says whose (`build.agent`,
+    `build.prepare`)."""
+    if since is not None:
+        with contextlib.suppress(OSError), open(of or agent_raw_path(log_path), "rb") as f:
+            f.seek(since)
+            text = f.read().decode(errors="replace") or text
+    path = log_path.with_name(f"{log_path.stem}.{label}.{since if since is not None else time.time_ns()}.txt")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    return path
 
 
 def settle_agent_output(cfg: Config, log_path: Path, stop: str | None = None, since: int = 0,

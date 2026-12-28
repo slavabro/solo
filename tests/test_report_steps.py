@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "plugins" / "factory"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from sfactory import config, flow, runlog, sdlc  # noqa: E402
-from test_flow import make_project  # noqa: E402
+from test_flow import make_project, told  # noqa: E402
 
 DELIVERS = {"factory:design-task", "factory:implement-feature"}
 MAKES = ["brief.html", "finding.txt"]
@@ -140,7 +140,7 @@ class ReportStepRun(unittest.TestCase):
             self.assertTrue(flow.check(p, run.id, "report", attempt=1)["ok"])  # nothing to draw is not the check's to say
             ended = flow.end(p, run.id, "report", "ok", attempt=1, checked=True)
         self.assertFalse(ended["ok"])
-        self.assertIn("did not make brief.html", runlog.outputs(run.id)[0]["note"])
+        self.assertIn("did not leave brief.html, which it must make", told(run.id, "report"))
 
 
 if __name__ == "__main__":

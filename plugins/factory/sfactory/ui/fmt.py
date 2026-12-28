@@ -7,6 +7,7 @@ Plain text: a page escapes what it puts around these (sfactory/ui/html.py).
 
 from __future__ import annotations
 
+import datetime as dt
 import statistics
 from dataclasses import dataclass
 
@@ -100,6 +101,23 @@ def ago(seconds: float | None) -> str:
     if seconds < MINUTE:
         return "just now"
     return f"{age(seconds)} ago"
+
+
+MOMENT = "%a %d %b %H:%M"  # how a moment reads everywhere: `Mon 16 Nov 06:00` (the Desk's `when` draws the same)
+
+
+def moment(at: dt.datetime, zone: dt.tzinfo | None = None) -> str:
+    """A moment in `zone` (None: this machine's), e.g. `Mon 16 Nov 06:00`; a naive one is UTC, as the stores keep."""
+    return (at if at.tzinfo else at.replace(tzinfo=dt.timezone.utc)).astimezone(zone).strftime(MOMENT)
+
+
+def instant(iso: str, zone: dt.tzinfo | None = None) -> str:
+    """A stored instant (ISO, as the run log keeps times) as `moment` says it; what is not one, as it is. The `when`
+    every face hands the ending reader (runlog.why): the engine's faces give their zone, the terminal its own."""
+    try:
+        return moment(dt.datetime.fromisoformat(iso), zone) if iso else DASH
+    except ValueError:
+        return iso
 
 
 def plural(n: int, word: str, many: str | None = None) -> str:
