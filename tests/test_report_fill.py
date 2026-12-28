@@ -62,7 +62,9 @@ class Blocks(unittest.TestCase):
         self.assertEqual(blocks(run([step(1, "start", 0, 1, "ok")], ended=2, result="ok"))["states"][0], {"word": "done", "text": "Done"})
         broke = run([step(1, "start", 0, 1, "ok"), step(2, "build", 1, 40, "failed")], ended=41, result="failed")
         failed = blocks(broke)
-        self.assertEqual(failed["states"][0], {"word": "failed", "text": runlog.why(broke).sentence})  # the one reader
+        # a row kept before endings were recorded, with no words: the one reader's legacy sentence, as it was kept
+        self.assertEqual(failed["states"][0], {"word": "failed", "text": "build failed; this was written before "
+                                                                         "endings were recorded, shown as it was kept."})
         self.assertEqual(failed["stages"], {"items": ["Plan", "Build"], "at": 1, "failed": True, "note": "step Build"})
         self.assertEqual(blocks(run([step(1, "start", 0, 1, "ok")], ended=2, result="interrupted"))["states"][0]["word"], "interrupted")
 

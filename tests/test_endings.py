@@ -15,7 +15,8 @@ import isolation  # noqa: F401 — the user's state is never touched (tests/isol
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "plugins" / "factory"))
 
-from sfactory import causes, endings, endingsources  # noqa: E402
+from sfactory import causes, endings, endingsources, runlog, status  # noqa: E402
+from sfactory.ui import detail  # noqa: E402
 
 PLUGIN = ROOT / "plugins" / "factory" / "sfactory"
 RUNTIME = ROOT / "runtime" / "factory_runtime" / "endings"
@@ -180,6 +181,52 @@ class Sentences(unittest.TestCase):
                          "The machine slept from 02:10 to 07:40 while Build ran, so it was cut short.")
 
 
+class WhatAFaceDraws(unittest.TestCase):
+    """What the catalogue gives every face agrees with how a page draws it, and says every result it may be handed."""
+
+    CAT = endingsources.catalogue(Path(""))
+
+    def test_a_step_row_and_its_callout_carry_one_shape_and_one_tone(self):
+        """A row's mark and the callout's head are the one status of the tone (ui/detail.py ENDING_MARKS): its glyph
+        is the catalogue's mark (the terminal's), its tone the callout's edge."""
+        for tone, (mark, word) in self.CAT.tone.items():
+            with self.subTest(tone):
+                shown = status.STATUSES[detail.ENDING_MARKS[tone]]
+                self.assertEqual(mark, shown.glyph)
+                self.assertEqual(detail.ENDING_TONES[tone], shown.tone)
+                told = self.CAT.told(endings.Ending(next(e.id for e in self.CAT.entries.values() if e.tone == tone),
+                                                    names={"step": "Build"}))
+                row, callout = detail.ending_mark(told), detail.ending(told)
+                self.assertIn(row, callout)  # the very mark, shape, tone and word, in both
+
+    def test_every_result_a_run_or_step_can_hold_has_its_words(self):
+        """What came next names the run's result in words: every result the run log holds has them, and one the
+        catalogue does not name is never formatted (no "The run ok.")."""
+        for result in ("ok", "approved", "changes", "rejected", *runlog.ENDED_BADLY, "stopped", "refused"):
+            with self.subTest(result):
+                self.assertIn(result, self.CAT.result)
+        e = endings.Ending("check.failed", causes.CHANGE, {"step": "Build"})
+        self.assertEqual(self.CAT.told(e, endings.Next("ended", result="no such result")).next, "")
+
+    def test_what_rode_along_is_shown_folded_and_never_in_the_sentence(self):
+        """The session a revision ran in and what the step asked a person ride as names (endings.NOTES): the part
+        shows them folded, the terminal after the rest, and the sentence never holds them."""
+        e = endingsources.compose([endings.Ending("check.failed", causes.CHANGE, {"step": "Build"},
+                                                  endings.Quote("2 tests failed", "command"))],
+                                  session="resumed the plan step's session", asked="asked “which file?”, answered “a.md”")
+        assert e is not None
+        told = self.CAT.told(e)
+        self.assertEqual(told.notes, ("resumed the plan step's session", "asked “which file?”, answered “a.md”"))
+        self.assertNotIn("session", told.sentence)
+        self.assertEqual(told.text().splitlines()[-2:], list(told.notes))
+        html = detail.ending(told)
+        self.assertIn("How it ran", html)
+        self.assertIn("resumed the plan step&#x27;s session", html)
+
+    def test_the_engines_own_classes_are_the_class_words(self):
+        self.assertEqual((endings.WORLD, endings.CONTRACT), (causes.WORLD, causes.CONTRACT))
+
+
 class Redaction(unittest.TestCase):
     CASES = {  # the shared fixture: runtime/tests/test_endings_module.py reads the same through evidence.redact
         "token=abc123 and more": f"token={endings.HIDDEN} and more",
@@ -207,12 +254,16 @@ class Redaction(unittest.TestCase):
         assert quote is not None
         self.assertNotIn("xxxx", quote.text)
 
-    def test_a_long_line_costs_one_pass(self):
-        import time
-        line = "a" * 100_000
-        began = time.monotonic()
-        endings.redact(line)
-        self.assertLess(time.monotonic() - began, 1.0)
+    def test_a_long_word_is_tried_only_where_a_pattern_can_start(self):
+        """Redaction stays one pass over a long line by its patterns' shape, never by a clock: each starts with a
+        literal, a word boundary or a look-behind, so no pattern is tried again at every letter of a long word, and
+        the name pattern is tried only where a name starts."""
+        anchored = re.compile(r"^(\\b|\(\?<[=!]|[A-Za-z]|[a-z]\[)")
+        for pattern in (*endings._SECRETS, endings._NAMED):
+            with self.subTest(pattern.pattern):
+                self.assertRegex(pattern.pattern, anchored)
+        self.assertTrue(endings._NAMED.pattern.startswith(r"(?<![\w.-])"))
+        self.assertEqual(endings.redact("a" * 10_000), "a" * 10_000)  # nothing in it is a secret
 
 
 class RuntimeCopies(unittest.TestCase):

@@ -123,6 +123,7 @@ class RunMark:
     result: str  # "" while it runs
     started: str
     ended: str
+    resumable: bool = False  # the task's newest run, ended in a way it can go on from (runlog.engine_resumable)
 
 
 @dataclass(frozen=True)
@@ -309,7 +310,8 @@ def build(project: str, settings: TaskSettings, tasks: list[Task], buckets: list
             if not run.ended and run.process in flows and run.process not in started_in:
                 started_in.append(run.process)
 
-    def mark(run: Any) -> RunMark:
+    def mark(run: Any, latest: bool = False) -> RunMark:
+        from . import runlog
         info = flows.get(run.process)
         step = run.steps[-1].step if run.steps else ""
         stage_i = info.stage_of(step) if info else 0
@@ -317,7 +319,8 @@ def build(project: str, settings: TaskSettings, tasks: list[Task], buckets: list
         waits = bool(info and open_step and info.kinds.get(open_step.step) == "human")
         return RunMark(run=run.id, flow=run.process, flow_name=info.name if info else run.process, step=step,
                        stage=info.stages[stage_i][0] if info and info.stages else "", waits=waits,
-                       result=run.result or "", started=run.started, ended=run.ended or "")
+                       result=run.result or "", started=run.started, ended=run.ended or "",
+                       resumable=latest and runlog.engine_resumable(run))
 
     columns = [Column("open", "Open"), Column(APPROVED, "Approved · To do"),
                Column("progress", "In progress")]
@@ -340,7 +343,7 @@ def build(project: str, settings: TaskSettings, tasks: list[Task], buckets: list
     all_cards = []
     for task in tasks:
         its = sorted(task_runs.get(task.key, []), key=lambda r: r.started, reverse=True)
-        marks = tuple(mark(r) for r in its)
+        marks = tuple(mark(r, latest=i == 0) for i, r in enumerate(its))  # only the newest run resumes: an older one is superseded
         live = next((m for m, r in zip(marks, its) if not r.ended), None)
         latest_ended = next((m for m in marks if m.ended), None)
         # a task left in progress keeps the place its last flow run reached (a change to its record is no flow run)

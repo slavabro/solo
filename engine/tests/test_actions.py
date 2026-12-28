@@ -267,10 +267,10 @@ class WaitersAreTold(Base):
         assert ended is not None
         self.assertEqual((ended.result, ended.open_step, ended.steps[-1].result, ended.steps[-1].cause),
                          ("failed", None, "failed", runlog.ENGINE))
-        told = runlog.why(ended)  # an execution begun before the record: its words, as recorded
+        told = runlog.why(ended, when=str)  # an execution begun before the record: its words, as recorded
         assert told is not None
         self.assertEqual((told.kind, told.sentence, told.quote), (
-            endings.LEGACY, "The run failed; this was recorded in the old format, as it was written.",
+            endings.LEGACY, "The run failed; this was written before endings were recorded, shown as it was kept.",
             "the repo is gone"))
         self.assertEqual(wrote.call_count, 1)
 
@@ -422,7 +422,7 @@ class StartTest(Base):
         self.assertIn("the spend switch is off", got.reason)
         asyncio.run(env.run(start, asked))  # tried again: still recorded once
         [run] = runlog.runs(PROJECT, "watch")
-        told = runlog.why(run)
+        told = runlog.why(run, when=str)
         assert told is not None
         self.assertEqual((run.result, run.trigger, run.subject, told.kind, told.quote),
                          ("skipped", "event", "production", "flow.refused", got.reason))
@@ -596,7 +596,7 @@ class ASaveIsAFlowRun(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(ended.state, "failed")
             [failed] = [r for r in runlog.runs(PROJECT, "settings-change") if r.id != run.id]
             self.assertEqual(failed.result, "failed")
-            self.assertIn("no kind of settings 'secrets'", ended.summary or runlog.why(failed).text())
+            self.assertIn("no kind of settings 'secrets'", ended.summary or runlog.why(failed, when=str).text())
 
 
 class TheFacesOwnSavesOpenTheKindsPR(Base):
@@ -679,7 +679,7 @@ class TheFacesOwnSavesOpenTheKindsPR(Base):
         self.assertIn("CI: ", opened)
         failed = runlog.start(PROJECT, str(self.repo), "settings-change", executor="engine", workflow="flow/w 2",
                               parallel=True)
-        runlog.finish(failed.id, "failed", says=factory_flow.unrecorded("The run", runlog.CHANGE,
+        runlog.finish(failed.id, "failed", says=factory_flow.not_ready("The run", runlog.CHANGE,
                                                                          "the form no longer matches", 20))
         self.assertIn("opened no PR", pages.change_started(workflow="flow/w 2"))
 

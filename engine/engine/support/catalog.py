@@ -6,6 +6,8 @@ is how each kind is read (`READS`). A new one is an entry there (and its reading
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping
+from pathlib import Path
+from dataclasses import replace
 from typing import Any
 
 from factory_runtime.support.bindings.command.operator import HOLE, holes
@@ -40,10 +42,11 @@ NAMES: dict[str, Callable[[Mapping[str, str]], dict[str, str]]] = {
 }
 
 
-def _told(kind: str) -> Callable[[str, Mapping[str, str]], str]:
-    """A kind's sentence port (`Kind.says`): the catalogue's, for the event, with the names its data fills."""
+def _told(kind: str, root: Path = Path("")) -> Callable[[str, Mapping[str, str]], str]:
+    """A kind's sentence port (`Kind.says`): the catalogue of the project it is about (`root`, its checkout: its own
+    words for a factory kind too; none, the factory's alone), for the event, with the names its data fills."""
     def says(event: str, d: Mapping[str, str]) -> str:
-        said: str = endingsources.signal(event, **NAMES[kind](d))
+        said: str = endingsources.signal(root, event, **NAMES[kind](d))
         return said
     return says
 
@@ -76,8 +79,9 @@ OPERATIONS: tuple[Operation, ...] = tuple(
     for o in supportsettings.OWN["operation"])
 
 
-def kinds(settings: supportsettings.SupportSettings) -> list[Kind]:
-    out = list(KINDS)
+def kinds(settings: supportsettings.SupportSettings, root: Path = Path("")) -> list[Kind]:
+    """The project's kinds: the factory's, told in the project's words (`root`, its checkout), and its own."""
+    out = [replace(k, says=_told(k.name, root)) if k.name in NAMES else k for k in KINDS]
     for extra in settings.signals:
         def key(d: Mapping[str, str], extra: Any = extra) -> str:
             return ":".join([extra.raise_, *(d.get(n, "") for n in extra.key)])

@@ -21,14 +21,15 @@ def callout(state: str, body: str, title: str, *, live: bool = False) -> str:
     return f'<div class="callout tone-{tone}" role="{role}"><strong>{ui.mark(state, title)}</strong> {body}</div>'
 
 
-ENDING_TONES = {"stopped": "attention", "cut": "attention", "failed": "negative", "unmet": "negative", "note": ""}
-# a catalogue tone's edge on the callout; its mark and word (the catalogue's `[tone.*]`) always say it too
-ENDING_MARKS = {"stopped": "stopped", "cut": "interrupted", "failed": "failed", "unmet": "failed", "note": "done"}
-# a step row's mark drawn from the same tone as its callout, so the row and the callout never give two verdicts
+ENDING_MARKS = {"stopped": "degraded", "cut": "interrupted", "failed": "failed", "unmet": "failed", "note": "current"}
+# a catalogue tone's status (sfactory/status.py: its shape and tone), drawn on the callout's head and on a step row
+# beside it alike, so the two never give two verdicts; the catalogue's `[tone.*]` mark is that status's glyph (the
+# terminal's), and tests/test_endings.py holds them equal
+ENDING_TONES = {tone: status.STATUSES[key].tone for tone, key in ENDING_MARKS.items()}  # the callout's edge
 
 
 def ending_mark(told: endings.Told) -> str:
-    """The mark of a row whose ending is told beside it: the tone's shape (sfactory/status.py) and the tone's word."""
+    """The mark of a row whose ending is told beside it: its tone's shape and colour, and the tone's word."""
     return ui.mark(ENDING_MARKS.get(told.tone, "unknown"), told.word)
 
 
@@ -36,12 +37,12 @@ def ending(told: endings.Told, act: Callable[[endings.Do, str], str] | None = No
     """How a step or a run ended: the one part every face draws, reading only `told` (runlog.why). In order: the
     mark and word of its tone and the sentence; the first line of the source's own words, labelled by its source;
     the other facts of the same end ("Also:"); what happened next and what the person can do, each action beside its
-    words (`act` draws an action's button, the face's own form; none, its words alone); the rest of the source's words
-    folded, headed by who said them (no fold when they are one line); the link to the whole output (`href`: where
-    the face opens the kept file; none, its name)."""
+    words (`act` draws an action's button, the face's own form; none, its words alone); the whole of the source's
+    words folded, headed by who said them (no fold when they are one line); what rode along (the session it ran in,
+    what it asked), folded; the link to the whole output (`href`: where the face opens the kept file; none, the
+    file's name alone, kept as)."""
     tone = ENDING_TONES.get(told.tone, "")
-    parts = [f'<p class="ending-head"><span class="ending-mark" aria-hidden="true">{ui.e(told.mark)}</span> '
-             f'<strong>{ui.e(told.word)}:</strong> {ui.e(told.sentence)}</p>']
+    parts = [f'<p class="ending-head">{ending_mark(told)} {ui.e(told.sentence)}</p>']
     if told.quote_head:
         parts.append(f'<p class="ending-said"><span class="note">{ui.e(told.by)}:</span> “{ui.e(told.quote_head)}”</p>')
     parts += [f'<p class="ending-also"><span class="note">Also:</span> {ui.e(a)}</p>' for a in told.also]
@@ -52,13 +53,13 @@ def ending(told: endings.Told, act: Callable[[endings.Do, str], str] | None = No
         lead = f'<span class="note">{ui.e(endings_you(told))}</span> ' if doing else ""
         parts.append(f'<div class="ending-next"><p>{later}</p>{lead}{doing}</div>' if later else
                      f'<div class="ending-next">{lead}{doing}</div>')
-    rest = told.quote.splitlines()[1:]
-    if any(line.strip() for line in rest):
-        parts.append(ui.details(told.by, codeblock("\n".join(rest), small=True)))
+    if any(line.strip() for line in told.quote.splitlines()[1:]):
+        parts.append(ui.details(f"{told.by} (all of it)", codeblock(told.quote, small=True)))
+    if told.notes:
+        parts.append(ui.details("How it ran", "".join(f"<p>{ui.e(n)}</p>" for n in told.notes)))
     if told.evidence:
-        label = told.evidence_label or told.evidence
-        parts.append(f"<p>{artifact(label, href)}</p>" if href else f'<p class="note">{ui.e(label)}: '
-                                                                     f"<code>{ui.e(told.evidence)}</code></p>")
+        parts.append(f"<p>{artifact(told.evidence_label or told.evidence, href)}</p>" if href else
+                     f'<p class="note">Kept as <code>{ui.e(told.evidence)}</code></p>')
     return (f'<div class="callout ending{f" tone-{tone}" if tone else ""}" role="note" data-kind="{ui.e(told.kind)}">'
             + "".join(parts) + "</div>")
 
@@ -162,7 +163,6 @@ DETAIL_CSS = """
 padding:var(--space-s) var(--space-m);background:var(--card);margin:var(--space-s) 0}
 .callout.tone-attention{border-left-color:var(--warn)}.callout.tone-negative{border-left-color:var(--danger)}
 .callout.ending{overflow-wrap:anywhere}.callout.ending p{margin:var(--space-xs) 0}
-.ending-mark{display:inline-block;min-width:1.1em}
 .ending-next{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-xs) var(--space-s)}
 .ending-next p{flex:1 1 100%}
 ul.plain{list-style:none;padding:0;margin:var(--space-xs) 0}

@@ -1057,7 +1057,7 @@ class TheirRecords(Outcomes):
         self.step(run_id, "check")
         run = runlog.get(run_id)
         row = run.steps[-1]
-        told = runlog.why(run, row.seq)
+        told = runlog.why(run, row.seq, when=str)
         runlog.finish(run_id, "failed")  # the next case's run starts on the same subject
         return run_id, row, told
 

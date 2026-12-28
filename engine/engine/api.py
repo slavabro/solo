@@ -1050,9 +1050,8 @@ def _run(ctx: Ctx, p: dict[str, str]) -> Any:
         woke = ctx.on_engine(lambda c: ops.run_woke(c, run.id))
     except Exception:  # noqa: BLE001 — the run is read all the same
         woke = []
-    waiting = run.id in ops.waiting_ids(ctx.settings)  # the inbox's reader: whether it waits for a person
-    return {"run": run, "why": ops.run_why(run, waiting), "actions": ops.run_actions(run.id, woke),
-            "outputs": ops.run_outputs(run.id, waiting), "heard": heard, "lost": ops.run_lost(ctx.settings, run)}
+    return {"run": run, "why": ops.run_why(ctx.settings, run), "actions": ops.run_actions(run.id, woke),
+            "outputs": ops.run_outputs(ctx.settings, run.id), "heard": heard, "lost": ops.run_lost(ctx.settings, run)}
 
 
 

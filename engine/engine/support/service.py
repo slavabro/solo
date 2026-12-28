@@ -31,7 +31,7 @@ from factory_runtime.support.events import CLEARED, REPORTED
 from engine import ops
 from engine import settings as settings_mod
 from engine.activities import flows as flow_acts
-from engine.factory import agentsession, ci_providers, config, excerpt, flow as factory_flow, identity, runlog, stores, tasks_store
+from engine.factory import agentsession, ci_providers, config, excerpt, flow as factory_flow, identity, runlog, stores, tasks_store, ui_fmt
 from engine.factory import events as factory_events, lane_queue
 from engine.factory import limits as factory_limits
 from engine.models import EmitInput, FlowInput, FlowRef, SignalInput
@@ -69,7 +69,7 @@ def _run_says(settings: EngineSettings, run_id: str, lines: int) -> str:
         said = excerpt.excerpt(log.read_text(errors="replace").rstrip("\n"), lines, str(log))
     except OSError:
         said = "(it left no engine log)"
-    told = runlog.why(run)  # the one reader: its sentence and, beside it, the source's own words
+    told = runlog.why(run, when=lambda iso: ui_fmt.instant(iso, settings.zone))  # the one reader: its sentence, words
     why = (told.sentence + (f"\n{told.by}: “{told.quote}”" if told.quote else "")) if told is not None else \
         run.result or "open"
     return f"run {run_id}: {why}\n{said}"
@@ -197,7 +197,8 @@ MODE_WORDS = {AUTO: "automatic", ASK: "asks you first", OFF: "off"}
 
 # ---- a signal comes in ---------------------------------------------------------------------------------------------
 
-def signal_of(support: Any, event: str, data: dict[str, str], id: str, at: dt.datetime) -> Any | None:
+def signal_of(support: Any, event: str, data: dict[str, str], id: str, at: dt.datetime,
+              root: Path = Path("")) -> Any | None:
     """The signal the event is for a project with these `[support]` settings, or None: support is off, it comes from
     support's own flows (no loops), or no kind takes it. The one rule, where an event is sent and where it is written.
     Settings with a problem still take it: the sweep acts on nothing until they are fixed. CI on the lane's candidates
@@ -206,7 +207,7 @@ def signal_of(support: Any, event: str, data: dict[str, str], id: str, at: dt.da
         return None
     if data.get("branch", "").startswith(factory_events.LANE_HEADS):  # a candidate's CI is the lane's: it puts it out
         return None
-    return read(catalog.kinds(support), event, data, id, at)
+    return read(catalog.kinds(support, root), event, data, id, at)  # told in the project's words (`root`)
 
 
 def _takes(root: Path, inp: EmitInput, at: dt.datetime) -> str | None:
@@ -218,7 +219,7 @@ def _takes(root: Path, inp: EmitInput, at: dt.datetime) -> str | None:
         cfg = config.load_committed(root)
     except Exception:  # noqa: BLE001 — whatever the reader refuses
         return str(identity.of(root))
-    return cfg.project if signal_of(cfg.support, inp.event, inp.data, inp.id, at) else None
+    return cfg.project if signal_of(cfg.support, inp.event, inp.data, inp.id, at, root) else None
 
 
 async def signal(client: Client, settings: EngineSettings, inp: EmitInput) -> None:

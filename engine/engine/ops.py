@@ -60,6 +60,7 @@ from engine.activities import upkeep as upkeep_acts
 from engine.factory import agentsession as factory_agentsession
 from engine.factory import outputs as factory_outputs
 from engine.factory import endings as factory_endings
+from engine.factory import ui_fmt as factory_ui_fmt
 from engine.factory import endingsources as factory_endingsources
 from engine.factory import callflow as factory_callflow
 from engine.factory import ci as factory_ci
@@ -2458,34 +2459,40 @@ def told(t: Any) -> dict[str, Any] | None:
     return {**t.as_dict(), "text": t.text()} if t is not None else None
 
 
-def run_why(run: Any, waiting: bool = False) -> dict[str, Any] | None:
+def said_when(settings: EngineSettings) -> Callable[[str], str]:
+    """How the engine's faces say an instant beside an ending: the shared format, in the engine's zone."""
+    return lambda iso: factory_ui_fmt.instant(iso, settings.zone)
+
+
+def run_why(settings: EngineSettings, run: Any) -> dict[str, Any] | None:
     """Why the run ended, or is held, as every face tells it (runlog.why, the one reader); None when nothing went
-    wrong. `waiting`: it waits for a person (`waiting_ids`)."""
-    return told(factory_runlog.why(run, waiting=waiting))
+    wrong."""
+    return told(factory_runlog.why(run, when=said_when(settings)))
 
 
-def run_told(run_id: str, waiting: bool = False) -> dict[int | None, Any]:
-    """Each step attempt's ending and the run's (key None), as the Desk draws them (runlog.why, the one reader, read
-    once for the run): only those that have one."""
+def run_told(settings: EngineSettings, run_id: str) -> dict[int | None, Any]:
+    """Each step attempt's ending and the run's own (key None: what no step's row tells, runlog.why `own`), as the
+    Desk draws them (runlog.why, the one reader, read once for the run): only those that have one."""
     run = factory_runlog.get(run_id)
     if run is None:
         return {}
-    known = factory_runlog.endings_of([run])
+    known, when = factory_runlog.endings_of([run]), said_when(settings)
     out: dict[int | None, Any] = {s.seq: t for s in run.steps
-                                  if (t := factory_runlog.why(run, s.seq, waiting, known)) is not None}
-    if (whole := factory_runlog.why(run, None, waiting, known)) is not None:
-        out[None] = whole
+                                  if (t := factory_runlog.why(run, s.seq, when=when, known=known)) is not None}
+    if (own := factory_runlog.why(run, None, when=when, known=known, own=True)) is not None:
+        out[None] = own
     return out
 
 
-def run_outputs(run_id: str, waiting: bool = False) -> list[dict[str, Any]]:
+def run_outputs(settings: EngineSettings, run_id: str) -> list[dict[str, Any]]:
     """What each step attempt left that a person reads: its summary and why it ended badly or what was kept with it
     (`why`, the reader's: runlog.why), with the step's name, and the files it kept by name and size (each read with
     `kept_text`); the changed files' hashes stay with `factory brief`."""
     run = factory_runlog.get(run_id)
     known = factory_runlog.endings_of([run]) if run is not None else {}
     return [{"seq": o["seq"], "step": o["step"], "attempt": o["attempt"], "summary": o["summary"],
-             "why": told(factory_runlog.why(run, o["seq"], waiting, known)) if run is not None else None,
+             "why": told(factory_runlog.why(run, o["seq"], when=said_when(settings), known=known))
+             if run is not None else None,
              "kept": [{"name": k["name"], "bytes": k["bytes"]} for k in o["kept"]]}
             for o in factory_runlog.outputs(run_id)]
 
@@ -2888,7 +2895,7 @@ def resume_preview(settings: EngineSettings, run_id: str) -> dict[str, Any]:
                 raise OpError(f"the run failed while `{again}` was changing production: look at the Production page, "
                               "then start a new run")
     return {"run": run.id, "project": run.project, "flow": run.process, "on": run.about or "the project",
-            "after": last or "its start", "why": run_why(run),
+            "after": last or "its start", "why": run_why(settings, run),
             "then": (f"it opens again and step `{again}` runs again" if again else
                      "it opens again and goes on with the next step") + "; the steps done before are not run again"}
 
@@ -3234,18 +3241,22 @@ def endings_view(settings: EngineSettings, project_id: str) -> dict[str, Any]:
     as every reader loads it: endingsources.catalogue): each kind with what it declares and its sample told as every
     face tells it; `own`: the project's file declares it (added, or a factory kind reworded); `file`: where that is."""
     root, _ = _sdlc_repo(settings, project_id)
-    cat = factory_endingsources.catalogue(root)
     own_file = factory_endingsources.project_file(root)
-    own: set[str] = set()
-    with contextlib.suppress(OSError, ValueError):
-        own = {str(k.get("id")) for k in tomllib.loads(own_file.read_text()).get("kind", [])} if own_file else set()
+    return {**endings_kinds(factory_endingsources.catalogue(root), factory_endingsources.own_kinds(root)),
+            "file": str(own_file.relative_to(root)) if own_file else ""}
+
+
+def endings_kinds(cat: Any, own: frozenset[str] = frozenset()) -> dict[str, Any]:
+    """A catalogue as the `endings` read carries it: each kind (its fields as a face writes them, its sample told) and
+    the values a kind may take (its tones, sources and classes, with their words)."""
     kinds = [{"id": e.id, "source": e.source, "classes": list(e.classes), "names": list(e.names),
               "optional": list(e.optional), "tone": e.tone, "quotes": e.quotes, "says": e.says,
               "says_without": e.says_without, "sample": dict(e.sample), "sample_said": e.sample_said,
-              "core": e.by == "core", "own": e.id in own,
+              "core": e.by == "core", "own": e.id in own, "fields": factory_endingsources.entry_fields(e),
               "told": told(cat.told(factory_endingsources.sample(cat, e)))}
              for e in cat.entries.values()]
-    return {"kinds": kinds, "file": str(own_file.relative_to(root)) if own_file else ""}
+    return {"kinds": kinds, "tones": {k: w for k, (_, w) in cat.tone.items()},
+            "sources": {k: label for k, (label, _) in cat.source.items()}, "classes": dict(cat.whose)}
 
 
 def endings_preview(settings: EngineSettings, project_id: str, kind: str, fields: dict[str, str]

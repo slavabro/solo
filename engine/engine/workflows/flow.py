@@ -51,8 +51,8 @@ from temporalio.exceptions import ActivityError, ApplicationError, CancelledErro
 with workflow.unsafe.imports_passed_through():
     from factory_runtime.process import STEP_RETRY
     from engine import attributes
-    # neither does I/O at import, and what the workflow calls of them reads nothing but its arguments
-    from engine.factory import endings, endingsources
+    # the endings core alone (the runtime's byte-identical copy): no I/O at import or in what the workflow calls
+    from factory_runtime.endings.core import EngineFact, EngineSource, plain
     from engine.models import (
         FlowCheck,
         FlowHold,
@@ -106,8 +106,7 @@ def ending_of(e: ActivityError, step: str) -> dict[str, Any]:
     how = ("silent" if isinstance(cause, TimeoutError) and cause.type == TimeoutType.HEARTBEAT else
            "out_of_time" if isinstance(cause, TimeoutError) else "unknown")  # unknown: the fallback, step named
     permanent = isinstance(cause, ApplicationError) and cause.non_retryable
-    record: dict[str, Any] = endings.plain(
-        endingsources.EngineSource().ending(endingsources.EngineFact(step, how, permanent)), quote=False)
+    record: dict[str, Any] = plain(EngineSource().ending(EngineFact(step, how, permanent)), quote=False)
     return record
 
 
@@ -116,8 +115,7 @@ def run_ending(e: ActivityError | None = None) -> dict[str, Any]:
     own `engine.between_steps`, no step at fault."""
     if e is not None and (own := carried(e)):
         return own
-    record: dict[str, Any] = endings.plain(
-        endingsources.EngineSource().ending(endingsources.EngineFact("", "between_steps")), quote=False)
+    record: dict[str, Any] = plain(EngineSource().ending(EngineFact("", "between_steps")), quote=False)
     return record
 
 

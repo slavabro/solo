@@ -382,6 +382,21 @@ class SettleTest(unittest.TestCase):
         self.assertEqual(got.message, "Halfway through.")  # not the earlier step's final answer
         self.assertNotIn("earlier step", self.digest.read_text())
 
+    def test_a_killed_sessions_evidence_holds_only_its_own_attempt_not_the_steps_before_it(self):
+        # two sessions in one raw file: the first finished with an answer, the second was killed before it printed one
+        from sfactory import endingsources
+        earlier = json.dumps({"type": "result", "result": "the earlier step's answer", "is_error": False}) + "\n"
+        self.raw.write_text(earlier)
+        with open(self.raw, "a") as f:
+            f.write(event("assistant", {"type": "text", "text": "Halfway through the build."}) + "\n")
+        kept = runner.attempt_evidence(self.log, "build.agent", since=len(earlier))
+        self.assertNotIn("earlier step", kept.read_text())
+        self.assertEqual(kept.parent, self.log.parent)  # beside the run's log, under a name of its own
+        e = endingsources.AgentSource().ending(endingsources.AgentFact(
+            "Build", "signalled", 20, fmt="claude-stream", evidence=str(kept)))
+        said = endingsources.AgentSource().requote(e, kept.read_text(), 20)
+        self.assertEqual(said.text if said is not None else None, "Halfway through the build.")  # this attempt's
+
     def test_a_retried_step_adds_an_attempt_section_and_never_overwrites_or_doubles(self):
         self.raw.write_text(shell("1", "make a") + "\n")
         self.settle(stop="signal", since=0, attempt=1)

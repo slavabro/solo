@@ -39,6 +39,7 @@ from . import causes
 from . import config as config_mod
 from . import supportsettings
 from . import targets
+from .ui import fmt as ui_fmt
 from .config import CONFIG_NAME, Config
 
 FACTORY_DIR = Path(__file__).resolve().parents[1] / "sdlc"
@@ -2957,7 +2958,7 @@ def _flow_main(args: argparse.Namespace, cfg: Config, project: Project) -> int:
         if run is None:
             raise flow.FlowError(f"no run `{args.run}`")
         if args.run_action == "status":
-            told = runlog.why(run)
+            told = runlog.why(run, when=ui_fmt.instant)
             out(run.as_dict() | {"actions": runlog.hooks(run.id), "outputs": runlog.outputs(run.id),
                                  "why": {**told.as_dict(), "text": told.text()} if told is not None else None})
             return 0

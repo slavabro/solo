@@ -10,6 +10,7 @@ import datetime as dt
 import json
 import os
 import re
+import subprocess
 import sys
 import time
 import tomllib
@@ -22,6 +23,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "plugins" / "factory"))
 
 from sfactory import agentresult, causes, endings, endingsources as es, runlog  # noqa: E402
+from sfactory.ui import fmt as ui_fmt  # noqa: E402
 from sfactory.endingscontract import Case, SourceContract  # noqa: E402
 from test_flow import Base, SHOP, make_project  # noqa: E402
 
@@ -95,9 +97,6 @@ class Check(SourceContract, unittest.TestCase):
              causes.WORLD, {"step": "Verify"}, "still running", reword("line"), placed),
         Case("cost cap", check(0, how="cost_cap", line="spent 12.40"), "check.cost_cap", causes.BUDGET,
              {"step": "Verify"}, "spent 12.40", reword("line")),
-        Case("sends back used", check(0, how="sends_back_used", count="3", line="2 findings at the bar"),
-             "check.sends_back_used", causes.BUDGET, {"step": "Verify", "count": "3"}, "2 findings at the bar",
-             reword("line")),
     )
 
 
@@ -111,7 +110,24 @@ class Step(SourceContract, unittest.TestCase):
              "$ npm ci\nnpm ci failed\n"),
         Case("no worktree", es.StepFact("Build", "no_worktree", causes.WORLD, LINES), "step.no_worktree",
              causes.WORLD, {"step": "Build"}, "", reword("said")),
+        Case("not ready", es.StepFact("Build", "not_ready", causes.CHANGE, LINES, said="the task: no design file"),
+             "step.not_ready", causes.CHANGE, {"step": "Build"}, "the task: no design file", reword("said")),
+        Case("not caught up", es.StepFact("Build", "not_caught_up", causes.CHANGE, LINES, said="CONFLICT in a.md"),
+             "step.not_caught_up", causes.CHANGE, {"step": "Build"}, "CONFLICT in a.md", reword("said")),
+        Case("moved head", es.StepFact("Build", "moved_head", causes.CONTRACT, LINES, said="HEAD moved"),
+             "step.moved_head", causes.CONTRACT, {"step": "Build"}, "HEAD moved", reword("said")),
+        Case("not committed", es.StepFact("Docs", "not_committed", causes.CHANGE, LINES, said="cannot lock ref"),
+             "step.not_committed", causes.CHANGE, {"step": "Docs"}, "cannot lock ref", reword("said")),
+        Case("not done", es.StepFact("Deploy", "not_done", causes.WORLD, LINES, said="Not done: held"),
+             "step.not_done", causes.WORLD, {"step": "Deploy"}, "Not done: held", reword("said")),
+        Case("said failed", es.StepFact("Build", "said_failed", causes.CHANGE, LINES), "step.said_failed",
+             causes.CHANGE, {"step": "Build"}, "", reword("said")),
     )
+
+    def test_a_place_with_no_kind_of_its_own_is_refused_where_it_is_built(self):
+        """A place that ends a step badly names its own kind first: never the fallback by a `how` no kind has."""
+        with self.assertRaisesRegex(ValueError, "no step kind `step.unrecorded`"):
+            es.StepFact("Build", "unrecorded", causes.CHANGE, LINES)
 
 
 class Human(SourceContract, unittest.TestCase):
@@ -120,7 +136,9 @@ class Human(SourceContract, unittest.TestCase):
         Case(outcome, es.HumanFact("Approve", outcome, LINES, "mind the docs"), kind, "",
              {"step": "Approve"}, "mind the docs", reword("note"))
         for outcome, kind in (("changes", "human.changes"), ("rejected", "human.rejected"),
-                              ("approved", "person.noted")))
+                              ("approved", "person.noted"))) + (
+        Case("stopped past its time", es.HumanFact("Report", "stop", LINES, "long enough", stopped=True),
+             "person.stopped", causes.BUDGET, {"step": "Report"}, "long enough", reword("note")),)
 
 
 class Flow(SourceContract, unittest.TestCase):
@@ -133,6 +151,11 @@ class Flow(SourceContract, unittest.TestCase):
         Case("refused", es.RunFact("refused", LINES, step=es.THE_RUN, flow="Nightly", said="the switch is off",
                                    cls=causes.CONTRACT), "flow.refused", causes.CONTRACT,
              {"step": es.THE_RUN, "flow": "Nightly"}, "the switch is off", reword("said")),
+        Case("move refused", es.RunFact("move_refused", LINES, step="Build", cls=causes.CONTRACT,
+                                        said="step `build` is not the open step"), "flow.move_refused",
+             causes.CONTRACT, {"step": "Build"}, "step `build` is not the open step", reword("said")),
+        Case("unreadable", es.RunFact("unreadable", LINES, cls=causes.CONTRACT, said="bad .factory.toml"),
+             "flow.unreadable", causes.CONTRACT, {}, "bad .factory.toml", reword("said")),
         Case("handover", es.RunFact("handover", LINES, step="Hand over", said="see PR 12"), "handover.said", "",
              {"step": "Hand over"}, "see PR 12", reword("said")),
         Case("stopped", es.RunFact("stopped", LINES, who="you", said="not needed"), "run.stopped", "",
@@ -193,11 +216,11 @@ class TheyAgree(unittest.TestCase):
     def test_one_end_told_two_ways_is_one_record_whose_first_part_decides(self):
         """A step that failed two ways at once (its HEAD moved and its check failed): one record, the first part's
         kind and class, the rest told as `also`, its names given to every part."""
-        moved = es.StepSource().ending(es.StepFact("Build", "unrecorded", causes.CONTRACT, LINES, said="HEAD moved"))
+        moved = es.StepSource().ending(es.StepFact("Build", "moved_head", causes.CONTRACT, LINES, said="HEAD moved"))
         unmet = es.CheckSource().ending(check(1, line="2 tests failed"))
         one = es.compose([moved, None, unmet], asked="")
         assert one is not None
-        self.assertEqual((one.kind, one.cls, [a.kind for a in one.also]), (endings.FALLBACK, causes.CONTRACT,
+        self.assertEqual((one.kind, one.cls, [a.kind for a in one.also]), ("step.moved_head", causes.CONTRACT,
                                                                            ["check.failed"]))
         told = CAT.told(one)
         self.assertEqual(told.also, ("At Verify, the check “tests” was not met.",))
@@ -228,14 +251,11 @@ class TheWeeklyLimit(unittest.TestCase):
         e = es.AgentSource().ending(es.AgentFact("Build", "exited", LINES, last_words=read.last_words,
                                                  fmt="claude-stream"))
         later = dt.datetime(2026, 12, 27, 17, 28, tzinfo=dt.UTC).isoformat()
-        today = dt.datetime(2026, 12, 27, 23, 0, tzinfo=dt.UTC)  # the face's clock, pinned: the same day says no day
-        with mock.patch.object(runlog.dt, "datetime", wraps=dt.datetime) as clock:
-            clock.now.return_value = today
-            told = CAT.told(e, endings.Next("again_running", at=later), when=runlog.when)
+        told = CAT.told(e, endings.Next("again_running", at=later), when=lambda iso: ui_fmt.instant(iso, dt.UTC))
         self.assertEqual(told.text(), "\n".join((
-            "▲ Stopped: Build stopped by something outside the change.",
+            "! Stopped: Build stopped by something outside the change.",
             f"The agent's last words: “{self.SAID}”",
-            "Started again at 17:28; it is running. Nothing for you to do.")))
+            "Started again at Sun 27 Dec 17:28; it is running. Nothing for you to do.")))
 
     # a tracker's own HTTP rate limits (its 429 and Retry-After: tasks/, atonce.py) are not an ending: what pacing
     # writes to a tracker names is not what ends a step
@@ -287,9 +307,28 @@ class AProjectsCatalogue(Base):
         row = runlog.begin(run.id, "design")
         runlog.end(run.id, "failed", cause=causes.WORLD, ending=endings.Ending("deploy.held", causes.WORLD,
                                                                                 {"step": "Ship"}))
-        told = runlog.why(runlog.get(run.id), row.seq)
+        told = runlog.why(runlog.get(run.id), row.seq, when=str)
         assert told is not None
         self.assertEqual((told.sentence, told.fell_back), ("Ship waits for the deploy window.", False))
+
+    def test_a_run_whose_worktree_is_gone_is_told_in_its_projects_words(self):
+        """The reader finds the project's catalogue in the project's checkout (endingsources.home), never in the
+        run's worktree, which goes when the run ends: a reworded kind reads the same before and after."""
+        repo = self.project_with('[[kind]]\nid = "check.failed"\nsays = "At {step}, a check we keep was not met."\n')
+        worktree = self.base / "run-tree"
+        subprocess.run(["git", "worktree", "add", "-q", "--detach", str(worktree)], cwd=repo, check=True)
+        run = runlog.start(SHOP, str(worktree), "feature")
+        row = runlog.begin(run.id, "design")
+        runlog.end(run.id, "failed", cause=causes.CHANGE, ending=es.CheckSource().ending(check(1)))
+        runlog.finish(run.id, "failed")
+        before = runlog.why(runlog.get(run.id), row.seq, when=str)
+        subprocess.run(["git", "worktree", "remove", "--force", str(worktree)], cwd=repo, check=True)
+        es._home.cache_clear()  # a new reader, as a later page is: it finds the checkout again, the worktree gone
+        with mock.patch.object(es, "_home", wraps=lambda project, root: repo if project == SHOP else Path(root)):
+            after = runlog.why(runlog.get(run.id), row.seq, when=str)
+        assert before is not None and after is not None
+        self.assertEqual(before.sentence, "At Verify, a check we keep was not met.")
+        self.assertEqual(after.sentence, before.sentence)
 
 
 if __name__ == "__main__":

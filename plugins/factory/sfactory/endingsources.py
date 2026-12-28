@@ -28,6 +28,26 @@ def project_file(root: Path) -> Path | None:
     return root / cfg.sdlc.dir / PROJECT_FILE if cfg is not None else None
 
 
+def home(project: str, root: str) -> Path:
+    """Where a run's project keeps its own words (its catalogue, its `[logs] excerpt_lines`): the project's checkout,
+    never a run's worktree, which goes when the run ends. The main checkout of the run's `root` while that is there,
+    else the engine's registered checkout of `project` (engine.checkout_of), else `root` as it was."""
+    return _home(project, root)
+
+
+@lru_cache(maxsize=256)  # a page of runs asks once each: where a checkout is does not move under a run
+def _home(project: str, root: str) -> Path:
+    from . import engine
+
+    path = Path(root)
+    if root and path.is_dir():
+        return config.main_checkout(path) or path
+    try:
+        return engine.checkout_of(project, path)
+    except LookupError:
+        return path
+
+
 def _config(root: Path) -> config.Config | None:
     """The project's config, read once per change of its file; None for a root that is no checkout (a run refused at
     its start, a worktree already removed)."""
@@ -71,6 +91,18 @@ def catalogue(root: Path, strict: bool = False) -> endings.Catalogue:
         return endings.Catalogue([factory])
 
 
+def own_kinds(root: Path) -> frozenset[str]:
+    """The ids of the kinds the project's own file declares (its own kinds and its rewordings of the factory's), read
+    by the same loader as `catalogue`; none when it has no file or one that does not load."""
+    own = project_file(root)
+    if own is None or not own.is_file():
+        return frozenset()
+    try:
+        return frozenset(str(raw["id"]) for raw in _table(own, own.stat().st_mtime_ns).get("kind", ()))
+    except (tomllib.TOMLDecodeError, KeyError, TypeError, OSError):
+        return frozenset()
+
+
 def check(text: str) -> endings.Catalogue:
     """The catalogue a project's file would make, beside the factory's: `CatalogueError` with what is wrong (the
     `endings` settings kind checks a change with it before it is saved)."""
@@ -87,6 +119,21 @@ def _broken_once(where: str, why: str) -> None:
 
 ENTRY_FIELDS = ("says", "says_without", "sample", "sample_said", "source", "classes", "names", "optional", "times",
                 "tone", "quotes")  # what a catalogue entry declares besides its id (endings.Entry)
+
+
+def entry_fields(entry: endings.Entry) -> dict[str, str]:
+    """An entry's fields as a face writes them (settingskinds.endings_text reads the same): lists space-separated,
+    `quotes` yes or no, `sample` as `name=value; name=value`."""
+    return {"says": entry.says, "says_without": entry.says_without, "sample_said": entry.sample_said,
+            "sample": "; ".join(f"{k}={v}" for k, v in entry.sample.items()), "source": entry.source,
+            "classes": " ".join(entry.classes), "names": " ".join(entry.names), "optional": " ".join(entry.optional),
+            "times": " ".join(entry.times), "tone": entry.tone, "quotes": "yes" if entry.quotes else "no"}
+
+
+def factory_fields(kind: str) -> dict[str, str]:
+    """The factory's own fields of a kind as a face writes them; none for a kind the factory does not hold."""
+    entry = endings.Catalogue([_factory()]).entries.get(kind)
+    return entry_fields(entry) if entry is not None else {}
 
 
 def sample(cat: endings.Catalogue, entry: endings.Entry) -> endings.Ending:
@@ -227,23 +274,20 @@ class CheckFact:
     cls: str
     lines: int
     line: str = ""  # its own words (output_words), or the check's `why`
-    how: str = ""  # "" (the exit picks the kind) | cost_cap | sends_back_used
-    count: str = ""  # the sends back made, for sends_back_used
+    how: str = ""  # "" (the exit picks the kind) | cost_cap
     evidence: str = ""
 
 
 class CheckSource:
     id = "check"
-    kinds = ("check.failed", "check.timed_out", "check.stopped", "check.unavailable", "check.cost_cap",
-             "check.sends_back_used")
+    kinds = ("check.failed", "check.timed_out", "check.stopped", "check.unavailable", "check.cost_cap")
 
     def ending(self, fact: CheckFact) -> endings.Ending:
         kind = (f"check.{fact.how}" if fact.how else "check.timed_out" if fact.code == causes.TIMED_OUT
                 else "check.stopped" if causes.stopped(fact.code) else "check.unavailable" if fact.code == causes.TEMPFAIL
                 else "check.failed")
         said = endings.Quote.of(fact.line, "command", shorten_to(fact.lines, fact.evidence), HOME)
-        names = {"step": fact.step, **({"check": fact.check} if fact.check else {}),
-                 **({"count": fact.count} if fact.how == "sends_back_used" else {})}
+        names = {"step": fact.step, **({"check": fact.check} if fact.check else {})}
         return endings.Ending(kind, causes.BUDGET if fact.how else fact.cls, names, said, _name(fact.evidence))
 
     def requote(self, e: endings.Ending, kept: str, lines: int) -> endings.Quote | None:
@@ -253,27 +297,34 @@ class CheckSource:
 @dataclass(frozen=True)
 class StepFact:
     step: str
-    how: str  # missing_file | unprepared | no_worktree
+    how: str  # one of StepSource.HOWS: a place that ends a step badly for a reason the code knows names its own kind
     cls: str
     lines: int
     files: str = ""
-    said: str = ""  # the setup's output, for unprepared
+    said: str = ""  # the words of what refused it (the setup's output, git's, the factory's own)
     evidence: str = ""
+
+    def __post_init__(self) -> None:
+        if self.how not in StepSource.HOWS:  # a new place gets its own kind first, never the fallback
+            raise ValueError(f"no step kind `step.{self.how}`: add it to endings.toml and StepSource.HOWS")
 
 
 class StepSource:
     id = "step"
-    kinds = ("step.missing_file", "step.unprepared", "step.no_worktree")
+    HOWS = ("missing_file", "unprepared", "no_worktree", "not_ready", "not_caught_up", "moved_head", "not_committed",
+            "not_done", "said_failed")
+    kinds = tuple(f"step.{how}" for how in HOWS)
+    BY = {"not_ready": "engine", "moved_head": "engine", "no_worktree": "engine", "said_failed": "agent"}  # whose
+    # words; else a command's
 
     def ending(self, fact: StepFact) -> endings.Ending:
-        kind = f"step.{fact.how}" if f"step.{fact.how}" in self.kinds else endings.FALLBACK
-        by = "engine" if kind == endings.FALLBACK else "command"  # unrecorded: the caller's words, no command's
-        said = endings.Quote.of(fact.said, by, shorten_to(fact.lines, fact.evidence), HOME)
+        said = endings.Quote.of(fact.said, self.BY.get(fact.how, "command"), shorten_to(fact.lines, fact.evidence), HOME)
         names = {"step": fact.step, **({"files": fact.files} if fact.how == "missing_file" else {})}
-        return endings.Ending(kind, fact.cls, names, said, _name(fact.evidence))
+        return endings.Ending(f"step.{fact.how}", fact.cls, names, said, _name(fact.evidence))
 
     def requote(self, e: endings.Ending, kept: str, lines: int) -> endings.Quote | None:
-        return endings.Quote.of(output_words(kept), "command", shorten_to(lines, e.evidence), HOME)
+        by = self.BY.get(e.kind.removeprefix("step."), "command")
+        return endings.Quote.of(output_words(kept), by, shorten_to(lines, e.evidence), HOME)
 
 
 @dataclass(frozen=True)
@@ -282,15 +333,18 @@ class HumanFact:
     outcome: str  # changes | rejected | the outcome of an approval
     lines: int
     note: str = ""
+    stopped: bool = False  # the person stopped a step that ran past its time: it ends badly, by their limit
 
 
 class HumanSource:
     id = "human"
-    kinds = ("human.changes", "human.rejected", "person.noted")
+    kinds = ("human.changes", "human.rejected", "person.noted", "person.stopped")
 
     def ending(self, fact: HumanFact) -> endings.Ending:
-        kind = {"changes": "human.changes", "rejected": "human.rejected"}.get(fact.outcome, "person.noted")
         said = endings.Quote.of(fact.note, "person", shorten_to(fact.lines, ""), HOME)
+        if fact.stopped:
+            return endings.Ending("person.stopped", causes.BUDGET, {"step": fact.step}, said)
+        kind = {"changes": "human.changes", "rejected": "human.rejected"}.get(fact.outcome, "person.noted")
         return endings.Ending(kind, "", {"step": fact.step, "outcome": fact.outcome}, said)
 
     def requote(self, e: endings.Ending, kept: str, lines: int) -> endings.Quote | None:
@@ -306,7 +360,7 @@ class InnerFact:
 
 @dataclass(frozen=True)
 class RunFact:
-    how: str  # refused | handover | stopped | cost_cap | unfiled
+    how: str  # refused | move_refused | unreadable | handover | stopped | cost_cap | unfiled
     lines: int
     step: str = ""
     flow: str = ""
@@ -319,10 +373,11 @@ class RunFact:
 
 class FlowSource:
     id = "flow"
-    kinds = ("flow.inner", "flow.refused", "handover.said", "run.stopped", "run.cost_cap", "run.unfiled")
-    KIND = {"refused": "flow.refused", "handover": "handover.said", "stopped": "run.stopped",
-            "cost_cap": "run.cost_cap", "unfiled": "run.unfiled"}
-    BY = {"stopped": "person"}
+    kinds = ("flow.inner", "flow.refused", "flow.move_refused", "flow.unreadable", "handover.said", "run.stopped",
+             "run.cost_cap", "run.unfiled")
+    KIND = {"refused": "flow.refused", "move_refused": "flow.move_refused", "unreadable": "flow.unreadable",
+            "handover": "handover.said", "stopped": "run.stopped", "cost_cap": "run.cost_cap", "unfiled": "run.unfiled"}
+    BY = {"stopped": "person", "move_refused": "engine", "unreadable": "engine"}  # whose words; else a command's
 
     def ending(self, fact: InnerFact | RunFact) -> endings.Ending:
         if isinstance(fact, InnerFact):
@@ -334,31 +389,11 @@ class FlowSource:
         return endings.Ending(self.KIND.get(fact.how, endings.FALLBACK), fact.cls, names, said, "", fact.also)
 
     def requote(self, e: endings.Ending, kept: str, lines: int) -> endings.Quote | None:
-        return endings.Quote.of(output_words(kept), "command", shorten_to(lines, e.evidence), HOME) if kept else None
+        by = next((self.BY.get(h, "command") for h, k in self.KIND.items() if k == e.kind), "command")
+        return endings.Quote.of(output_words(kept), by, shorten_to(lines, e.evidence), HOME) if kept else None
 
 
-@dataclass(frozen=True)
-class EngineFact:
-    step: str
-    how: str  # silent | out_of_time | slept | between_steps | anything else: the fallback, with the step named
-    permanent: bool = False  # the typed failure's non_retryable
-    since: str = ""  # instants, as the run log stores times
-    until: str = ""
-
-
-class EngineSource:
-    id = "engine"
-    kinds = ("engine.silent", "engine.out_of_time", "engine.slept", "engine.between_steps")
-
-    def ending(self, fact: EngineFact) -> endings.Ending:
-        kind = f"engine.{fact.how}" if f"engine.{fact.how}" in self.kinds else endings.FALLBACK
-        names = {**({"step": fact.step} if fact.step else {}),
-                 **({"from": fact.since, "to": fact.until} if fact.how == "slept" else {})}
-        cls = "" if fact.how == "slept" else causes.CONTRACT if fact.permanent else causes.WORLD
-        return endings.Ending(kind, cls, names)
-
-    def requote(self, e: endings.Ending, kept: str, lines: int) -> endings.Quote | None:
-        return None  # what the engine knows is in the names
+EngineFact, EngineSource = endings.EngineFact, endings.EngineSource  # pure, in the core: a workflow builds it too
 
 
 @dataclass(frozen=True)
@@ -385,10 +420,11 @@ SOURCES = (AgentSource(), ScriptSource(), CheckSource(), StepSource(), HumanSour
 BY_KIND = {kind: source for source in SOURCES for kind in source.kinds}
 
 
-def signal(event: str, **names: str) -> str:
+def signal(root: Path, event: str, **names: str) -> str:
     """The sentence of a signal support raises (its event is the catalogue's kind, `source = "signal"`), its names
-    filled by the engine's composition root (support/catalog.py): told by the same catalogue as every ending."""
-    said, _, _ = catalogue(Path("")).sentence(endings.Ending(event, "", names))
+    filled by the engine's composition root (support/catalog.py), told by the catalogue of the project it is about
+    (`root`, its checkout: its own words for a factory kind too), as every ending is."""
+    said, _, _ = catalogue(root).sentence(endings.Ending(event, "", names))
     return said
 
 
@@ -396,5 +432,8 @@ def requote(e: endings.Ending, kept: str, lines: int) -> endings.Ending:
     """A record that crossed a workflow boundary without its words, with them given back from its kept evidence by the
     source that made it (`flow_end` calls this before `runlog.end`)."""
     source = BY_KIND.get(e.kind)
+    if source is None and e.kind == endings.FALLBACK and kept:  # no kind named it: what the engine was told, quoted
+        return endings.Ending(e.kind, e.cls, e.names, endings.Quote.of(kept, "engine", shorten_to(lines, e.evidence),
+                                                                         HOME), e.evidence, e.also)
     said = source.requote(e, kept, lines) if source and kept else e.said
     return endings.Ending(e.kind, e.cls, e.names, said, e.evidence, e.also)

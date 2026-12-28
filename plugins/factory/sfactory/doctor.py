@@ -32,6 +32,7 @@ from typing import Any, Callable
 
 from . import bindings, causes, endings, endingsources, flow, runenv, runlog, runner, sdlc, starts
 from . import config as config_mod
+from .ui import fmt as ui_fmt
 
 ACTION = "project.doctor"  # the catalog action it is: the flow it runs is the project's binding, else the catalog's
 WORDS = {"ok": "passes", "failed": "FAILS", "skipped": "skipped"}
@@ -55,7 +56,7 @@ def checks(project: sdlc.Project, run: runlog.Run) -> list[dict[str, Any]]:
         if entry is None or entry.get("role") == "health_report":  # the verdict: not itself one of the checks
             continue
         found.append({"step": row.step, "name": entry["name"], "result": row.result or "", "seconds": _seconds(row),
-                      "why": said(runlog.why(run, row.seq)) if row.result == "failed" else ""})
+                      "why": said(runlog.why(run, row.seq, when=ui_fmt.instant)) if row.result == "failed" else ""})
     return found
 
 
@@ -157,7 +158,7 @@ def run(cfg: config_mod.Config, agent: bool = True, model: str = "", keep: bool 
             done = flow.execute(project, run_.id, entry["id"])
             row = runlog.get(run_.id).steps[-1]
             out(line(entry["name"], WORDS.get(row.result or "", "?"), _seconds(row),
-                     "" if done["ok"] else said(runlog.why(runlog.get(run_.id) or run_, row.seq))))
+                     "" if done["ok"] else said(runlog.why(runlog.get(run_.id) or run_, row.seq, when=ui_fmt.instant))))
         final = runlog.get(run_.id)
         out("")
         out(table(checks(project, final)))

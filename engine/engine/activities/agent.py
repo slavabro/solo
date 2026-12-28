@@ -245,12 +245,17 @@ async def run_agent_session(inp: StepInput) -> StepResult:
         lock.release()
     assert code is not None  # a cancel was raised above; every other way out has an exit code
     # what the client printed is the evidence: flow_end reads its words back from it, in the client's own format
+    # this attempt's part of it, kept under its own name: one raw file holds the whole run's
+    def evidence() -> Path:
+        kept: Path = runner.attempt_evidence(log_path, f"{inp.step}.agent", since=began_at)
+        return kept
+
     if stop == "signal":  # not the agent's own failure, worth a retry
         _raise(f"the agent was stopped by signal {-code}; output {out_path}", "AgentInterrupted",
-               _ended(inp.step, "signalled", lines, out_path, result, wcfg.agent_result))
+               _ended(inp.step, "signalled", lines, await asyncio.to_thread(evidence), result, wcfg.agent_result))
     if code != 0:  # the agent crashed (an API error, a limit): the world's, tried again after a pause
         _raise(f"the agent exited with {code}; output {runner.agent_output_path(log_path)}", "AgentFailed",
-               _ended(inp.step, "exited", lines, out_path, result, wcfg.agent_result))
+               _ended(inp.step, "exited", lines, await asyncio.to_thread(evidence), result, wcfg.agent_result))
     changed = await asyncio.to_thread(
         lambda: rulesguard.violations(worktree, wcfg, rules_before, inp.edits_rules, rulesguard.remote_tip(worktree, main.default_branch),
                                       allowed))
@@ -278,8 +283,8 @@ async def run_agent_session(inp: StepInput) -> StepResult:
         with open(inp.paths.log, "a") as log:
             log.write(f"\nfactory engine: {said}\n")
         return StepResult(ok=False, message=said, cause=runlog.CONTRACT, feedback=agentresult.ASK_AGAIN,
-                          ending=endings.plain(_ended(inp.step, "no_result", lines, out_path, result, wcfg.agent_result),
-                                               quote=False))
+                          ending=endings.plain(_ended(inp.step, "no_result", lines, await asyncio.to_thread(evidence),
+                                                      result, wcfg.agent_result), quote=False))
     if result.answer.status == "blocked":
         with open(inp.paths.log, "a") as log:
             log.write(f"\nfactory engine: the agent is blocked and asks: {result.answer.question}\n")

@@ -126,7 +126,8 @@ def _git(root: Path, *args: str, env: dict[str, str] | None = None, check: bool 
 
 
 def is_repo(root: Path) -> bool:
-    return subprocess.run(["git", "rev-parse", "--git-dir"], cwd=root, capture_output=True).returncode == 0
+    """Whether `root` is in a git checkout: a folder that is not there (a removed worktree) is not."""
+    return root.is_dir() and subprocess.run(["git", "rev-parse", "--git-dir"], cwd=root, capture_output=True).returncode == 0
 
 
 def snapshot(root: Path) -> str:

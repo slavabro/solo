@@ -153,6 +153,10 @@ def digest(html: str) -> str:
     return hashlib.sha256(html.encode()).hexdigest()
 
 
+def row_of(html: str, seq: object) -> str:
+    return html.split(f'id="step-{seq}"')[1].split("</tr>")[0]
+
+
 class PinnedClock(datetime):
     """The page writes a run's age ("19 days ago") from the clock: the pinned HTML is read on one fixed day."""
 
@@ -364,6 +368,41 @@ class FlowRenderTest(unittest.TestCase):
         prod = dict(build, kind="script", face="production", touches="deploy: production", commands=["make deploy"])
         self.assertIn("Runs <code>make deploy</code>; a failure stops the flow. It touches production.",
                       pages.step_sentence(v, prod, {}))
+
+    def test_the_run_page_puts_resume_on_the_step_that_reruns_only_when_the_run_is_resumable(self):
+        settings = settings_mod.EngineSettings(time_zone="UTC")
+        v = view()
+        base = dict(v.spend["runs"][0])
+        last = base["steps"][-1]["seq"]
+        for result, resumable, reruns, shown in (("failed", True, "build", True), ("ok", False, "", False),
+                                                  ("failed", False, "", False), ("failed", True, "", False)):
+            with self.subTest(result=result, resumable=resumable, reruns=reruns):
+                run = {**base, "result": result, "resumable": resumable, "reruns": reruns,
+                       "steps": [*base["steps"][:-1], {**base["steps"][-1], "result": result}]}
+                html = pages.run_page(settings, v, run, [])
+                cell = row_of(html, last)
+                self.assertEqual(shown, "Resume…" in cell)
+                if shown:  # the existing confirm page, through a GET form, beside the name and before the "did" lines
+                    self.assertIn('method="get" action="/confirm"', cell)
+                    self.assertIn('name="action" value="flow-resume"', cell)
+                    self.assertIn(f'name="run" value="{run["id"]}"', cell)
+                    for earlier in base["steps"][:-1]:
+                        self.assertNotIn("Resume…", row_of(html, earlier["seq"]))
+                    said = {"run": run["id"], "project": "demo", "flow": "feature", "on": "task 1", "after": "build",
+                            "why": {"sentence": "Build ended badly.", "by": "The agent's last words",
+                                    "quote_head": "I stopped here"},  # ops.run_why: the reader's, as a dict
+                            "then": "it opens again and step `build` runs again"}
+                    confirm = pages.confirm_resume_run(settings, said, "tok", "/runs")
+                    self.assertIn(f'name="run" value="{run["id"]}"', confirm)
+                    self.assertIn("Build ended badly. The agent&#x27;s last words: “I stopped here”", confirm)
+                self.assertEqual(resumable, "Resume…" in html)  # the run's "More actions" entry stays, whatever the steps
+
+    def test_a_resumable_run_with_no_steps_shows_no_step_button_and_no_error(self):
+        settings = settings_mod.EngineSettings(time_zone="UTC")
+        v = view()
+        run = {**v.spend["runs"][0], "result": "failed", "resumable": True, "reruns": "", "steps": []}
+        html = pages.run_page(settings, v, run, [])
+        self.assertEqual(1, html.count("Resume…"))  # only "More actions"
 
     def test_the_run_page_says_first_where_its_machine_time_was_lost_and_marks_each_lost_attempt(self):
         settings = settings_mod.EngineSettings(time_zone="UTC")

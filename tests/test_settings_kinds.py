@@ -350,6 +350,21 @@ class EveryKindKeepsOneContract(Fixture):
         self.assertIn('designs = "docs/{key}.md"', shown)
 
 
+class AnEndingsChangeKeepsOnlyWhatChanged(unittest.TestCase):
+    def test_fields_that_say_what_the_factory_says_are_not_written_and_a_kind_saying_nothing_goes(self):
+        """The Desk's reword form sends every field; only those the person changed become the project's own, so a
+        later correction of the factory's words still reaches the project (endingsources.factory_fields)."""
+        from sfactory import endingsources
+
+        factory = endingsources.factory_fields("check.failed")
+        sent = {**factory, "says": "At {step}, a check we keep was not met."}
+        text = settingskinds.endings_text("", "check.failed", sent)
+        [entry] = tomllib.loads(text)["kind"]
+        self.assertEqual(entry, {"id": "check.failed", "says": "At {step}, a check we keep was not met."})
+        back = settingskinds.endings_text(text, "check.failed", factory)  # set back to the factory's words
+        self.assertEqual(tomllib.loads(back).get("kind", []), [])
+
+
 class ARetryOpensNoSecondPr(Fixture):
     def test_publishing_twice_under_one_key_returns_the_open_pr(self):
         first = settingskinds.publish(self.cfg, "ci", "", {"stall_minutes": "25"}, "run-1", gh=str(self.gh))

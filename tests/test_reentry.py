@@ -364,7 +364,7 @@ class FailedOrInterrupted(Session):
         flow.answer(self.p, run_id, "approve", "approved")
         self.agent(run_id, "build")
         self.assertFalse(flow.execute(self.p, run_id, "verify")["ok"])  # nothing built
-        note = runlog.why(runlog.get(run_id), runlog.get(run_id).steps[-1].seq)
+        note = runlog.why(runlog.get(run_id), runlog.get(run_id).steps[-1].seq, when=str)
         self.assertEqual((note.sentence, note.quote), ("At Verify, its check was not met.", ""))
         began = flow.begin(self.p, run_id, "build")
         want = expected("- Verify failed: At Verify, its check was not met.")

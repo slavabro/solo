@@ -245,7 +245,7 @@ class RulerTest(unittest.TestCase):
         with contextlib.redirect_stdout(out):
             sdlc.main(["ruler", "--since", BASE.isoformat(), "--until", UNTIL.isoformat()], config.load(self.repo))
         self.assertIn("  time lost: ", out.getvalue())
-        old = "failed; this was recorded in the old format, as it was written"  # its rows were written before the record
+        old = "failed; this was written before endings were recorded, shown as it was kept"  # its rows were written before the record
         self.assertIn(f"    task 1: 6 min 50 s of 8 min 40 s lost: 3 min 10 s at watch: watch {old}, "
                       f"1 min 40 s to a wrong route after verify (cause: verify {old})", out.getvalue())
 
@@ -359,7 +359,8 @@ class TimeLost(unittest.TestCase):
                             "kept": [{"name": n, "sha256": h} for n, h in kept], "commit_sha": commit, "summary": summary}
 
     def classes(self, run: runlog.Run, **found: object) -> list[tuple[int, str, float, str, str]]:
-        return [(x.seq, x.kind, x.seconds, x.about, x.cause)
+        # a failure is grouped by its record and told by its sentence (Lost.said); the others by their cause
+        return [(x.seq, x.kind, x.seconds, x.about, x.said or x.cause)
                 for x in flowstats.lost(run, self.KINDS, UNTIL, **found)]  # type: ignore[arg-type]
 
     def test_a_round_the_review_sent_back_is_repeated_under_its_sender_with_its_cause(self) -> None:

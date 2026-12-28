@@ -36,12 +36,13 @@ import time
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from . import config as config_mod
 from . import gh as gh_mod
 from . import engine as engine_mod
 from . import lenses
+from .ui import fmt as ui_fmt
 from . import agentsession, callflow, causes, closed, delivery, endings, endingsources, excerpt, flowstats, locks, outputs, runenv, runlog, runner, sdlc, sources, stores, targets, templates
 from .config import Config
 from .excerpt import cause_line as cause_line, failure_lines as failure_lines  # moved to excerpt: read as flow.cause_line
@@ -1231,7 +1232,7 @@ def _stopped(line: str) -> str:
 def _told(run: runlog.Run, seq: int) -> str:
     """How a step attempt ended, as an agent that runs again is told it: the reader's sentence, then the source's own
     words in full (runlog.why); "" when nothing was kept."""
-    told = runlog.why(run, seq)
+    told = runlog.why(run, seq, when=ui_fmt.instant)
     if told is None:
         return ""
     return told.sentence + (f"\n{told.by}:\n{told.quote}" if told.quote else "")
@@ -1546,7 +1547,8 @@ def _close_outputs(project: sdlc.Project, run: runlog.Run, row: runlog.StepRow, 
     except OSError as e:
         ok = ok and not outputs.merging(root)  # a step that left the merge open has not done its work
         notes.append(f"repo changes not committed: {e}")
-        unsaved = unrecorded(name, runlog.CHANGE, f"repo changes not committed: {e}", lines)
+        unsaved = endingsources.StepSource().ending(endingsources.StepFact(name, "not_committed", runlog.CHANGE, lines,
+                                                                           said=str(e)))
     from_repo = sdlc.made_from_repo(entry.get("makes", []), entry.get("inputs", {}))
     keep_committed(root, out, from_repo)
     kept = outputs.kept(out)
@@ -1641,7 +1643,8 @@ def _actions(run: runlog.Run, seq: int, attempt: int, step: str, phase: str,
     failed_log.unlink(missing_ok=True)  # each run of the phase says anew: one that now passes leaves no old failure's
     for n, action in enumerate(actions, 1):
         log = out / f"output-{n}.txt" if whole and phase == "run" else failed_log
-        result = run_action(Path(run.root), action, _env(run, step, phase, attempt, given), log, started,
+        result = run_action(Path(run.root), action, {**_env(run, step, phase, attempt, given), **action.get("env", {})},
+                            log, started,
                             always=whole and phase == "run", lines=lines)
         runlog.hook(run.id, seq, phase, str(result["name"]), result["kind"], result["code"], result["seconds"])
         results.append(result)
@@ -1707,13 +1710,16 @@ def check_record(project: sdlc.Project, run_id: str, step: str, done: dict[str, 
     run = _reload(run_id)
     name, lines = step_name(project, run, step), project.cfg.logs.excerpt_lines
     why = str(done.get("why") or "")
+    # no command failed: a file it must make is missing (`check`'s `missing`, as a step's end says it)
     return check_ending(name, done.get("hooks") or [], runlog.CHANGE, lines, "cost_cap" if capped else "", why) \
-        or unrecorded(name, runlog.CHANGE, why, lines)
+        or endingsources.StepSource().ending(endingsources.StepFact(name, "missing_file", runlog.CHANGE, lines,
+                                                                    files=", ".join(done.get("missing") or [])))
 
 
-def unrecorded(name: str, cls: str, said: str, lines: int) -> endings.Ending:
-    """A step that ended badly for a reason no kind names yet: told by the fallback, its words quoted, and counted."""
-    return endingsources.StepSource().ending(endingsources.StepFact(name, "unrecorded", cls, lines, said=said))
+def not_ready(name: str, cls: str, problem: str, lines: int) -> endings.Ending:
+    """A step that could not do its work because something it needs was not ready (an input, its task, production's
+    refusal): the factory's own words for what, quoted; `cls` the class its caller routes it by."""
+    return endingsources.StepSource().ending(endingsources.StepFact(name, "not_ready", cls, lines, said=problem))
 
 
 def _window(slept: Any, begun: str) -> tuple[str, str] | None:
@@ -1778,8 +1784,10 @@ def _begin(project: sdlc.Project, run_id: str, step: str, model: str, own_sessio
     found: dict[str, Any] = {}
     if not ok:
         name, lines = step_name(project, run, step), project.cfg.logs.excerpt_lines
-        failure = check_ending(name, results, runlog.CHANGE, lines) if not problem else \
-            unrecorded(name, runlog.CHANGE, problem, lines)
+        failure = (check_ending(name, results, runlog.CHANGE, lines) if not problem else
+                   endingsources.StepSource().ending(endingsources.StepFact(
+                       name, "not_caught_up", runlog.CHANGE, lines, said=behind)) if behind else
+                   not_ready(name, runlog.CHANGE, problem, lines))
         problem = problem or _why(results)
         _, found, ending = _close_outputs(project, run, row, entry, False, problem, failure)
         # what it needs (a merge, an input, a check) is the change's
@@ -1867,9 +1875,11 @@ def _end(project: sdlc.Project, run_id: str, step: str, result: str, problem: st
     asked = _asks_note(run_id, open_step)
     if result != "interrupted" and (moved := head_moved(run, open_step)):
         result, cause, problem = "failed", runlog.CONTRACT, f"{problem}; {moved}" if problem else moved
-        ending = endingsources.compose([unrecorded(name, runlog.CONTRACT, moved, lines), ending])  # it decides the class
-    if result == "failed" and ending is None:
-        ending = unrecorded(name, cause or runlog.CHANGE, problem, lines)
+        ending = endingsources.compose([endingsources.StepSource().ending(endingsources.StepFact(
+            name, "moved_head", runlog.CONTRACT, lines, said=moved)), ending])  # it decides the class
+    if result == "failed" and ending is None:  # ended failed on its session's word (`factory sdlc run end`), no more
+        ending = endingsources.StepSource().ending(endingsources.StepFact(name, "said_failed", cause or runlog.CHANGE,
+                                                                          lines, said=problem))
     ok, found, closed_ending = _close_outputs(project, run, open_step, entry, result == "ok", problem, ending)
     if result == "ok" and not ok:
         result = "failed"
@@ -1904,6 +1914,7 @@ def check(project: sdlc.Project, run_id: str, step: str, attempt: int = 0,
         ok, results = _actions(run, open_step.seq, open_step.attempt, step, "after", entry.get("after", []), given,
                                  lines=project.cfg.logs.excerpt_lines)
         why, said = ("", "") if ok else (_why(results), check_feedback(results))
+        made_where: list[str] = []  # the files it must make and did not, as the repo names them
         if ok and discussed:
             out = outputs.folder(run.id, step, open_step.attempt)
             from_repo = sdlc.made_from_repo(entry.get("makes", []), entry.get("inputs", {}))
@@ -1911,6 +1922,7 @@ def check(project: sdlc.Project, run_id: str, step: str, attempt: int = 0,
             there |= {m for m, rel in from_repo.items() if (Path(run.root) / rel).is_file()}
             if missing := [m for m in entry.get("makes", []) if m not in there]:
                 ok, why = False, "did not make " + ", ".join(missing)
+                made_where = [from_repo.get(m, m) for m in missing]
                 own = [m for m in missing if m not in from_repo]
                 repo = [from_repo[m] for m in missing if m in from_repo]
                 parts = ([f"save {', '.join(own)} in {out}"] if own else []) + \
@@ -1921,7 +1933,8 @@ def check(project: sdlc.Project, run_id: str, step: str, attempt: int = 0,
                                            ends="")
         if asks:
             agentsession.ask(run.id, step, asks, AGAIN)
-        return {"ok": ok, "hooks": results, "why": why, "feedback": said, "asks": asks}
+        return {"ok": ok, "hooks": results, "why": why, "feedback": said, "asks": asks,
+                **({"missing": made_where} if made_where else {})}
 
 
 def stuck(run_id: str, step: str, fact: str) -> str:
@@ -2003,9 +2016,14 @@ def _execute(project: sdlc.Project, run_id: str, step: str, act: Act | None,
         ok, said = (False, f"Not done: {problem}") if problem else _act_once(entry, _reload(run_id), row, given, act)
         outputs.result_path(outputs.folder(run.id, step, row.attempt)).write_text(json.dumps({"summary": said}))
     else:
-        actions = [{"run": c, "name": c} for c in step_commands(project, run, entry)]
-        outputs.result_path(outputs.folder(run.id, step, row.attempt)).unlink(missing_ok=True)  # each read says anew
+        from . import gate
+
         names = named_tiers(entry)
+        # each command of a named tier is told it (it may say it ran nothing), each of every tier asked whatever changed so
+        told = gate.told(project.cfg, names, every_tier(entry))
+        actions = [{"run": c, "name": c, **({"env": told[c]} if c in told else {})}
+                   for c in step_commands(project, run, entry)]
+        outputs.result_path(outputs.folder(run.id, step, row.attempt)).unlink(missing_ok=True)  # each read says anew
         ok, results = (False, []) if problem else _actions(run, row.seq, row.attempt, step, "run", actions, given,
                                                                    started, bool(entry.get("waits")), whole=bool(names),
                                                                    lines=project.cfg.logs.excerpt_lines)
@@ -2020,8 +2038,6 @@ def _execute(project: sdlc.Project, run_id: str, step: str, act: Act | None,
                     "announce": "", "events": outputs.read_events(outputs.folder(run.id, step, row.attempt)),
                     "starts": [], "hands_over": entry.get("hands_over", [])}
         if names and not problem:
-            from . import gate
-
             got = lenses.diff(Path(run.root), project.cfg.default_branch)
             out = outputs.folder(run.id, step, row.attempt)
             (out / gate.KEPT).write_text(gate.record(project.cfg, got[0] if got else None, names, results, out,
@@ -2062,7 +2078,10 @@ def _close_script(project: sdlc.Project, run: runlog.Run, row: runlog.StepRow, e
         elif lost_try:
             failure = endingsources.EngineSource().ending(endingsources.EngineFact(name, "silent"))
         else:
-            failure = check_ending(name, results, why, lines) or unrecorded(name, why, problem, lines)
+            failure = check_ending(name, results, why, lines) or (
+                not_ready(name, why, problem, lines) if problem else endingsources.StepSource().ending(
+                    endingsources.StepFact(name, "not_done", why, lines, said=outputs.read_result(
+                        outputs.folder(run.id, step, row.attempt))[0])))
     ok, found, ending = _close_outputs(project, run, row, entry, ok, problem or ("" if ok else _why(results)), failure)
     if ok:
         why = word if word in entry.get("outcomes", ()) and word in (entry.get("exits") or {}) else ""
@@ -2153,13 +2172,27 @@ def branch_changed(project: sdlc.Project, run: runlog.Run) -> bool:
     return bool(got[0])
 
 
-def named_tiers(entry: dict[str, Any]) -> list[str]:
-    """The tiers a step of the project's gate names by its input `tiers` (`tiers: evals`), [] when it names none (or
-    `all`): such a step runs only those (`gate.named`) and keeps a record of them (`gate.record`)."""
-    asked = str(entry.get("inputs", {}).get("tiers") or "")
-    if entry.get("run_from") != "verify" or asked in ("", "all"):
+def asked_tiers(entry: dict[str, Any]) -> list[str] | Literal["all"]:
+    """What a step of the project's gate asks of the tiers by its input `tiers`: "all", every tier whatever changed (a
+    health check or the full test suite), or the tiers it names (`tiers: evals`), [] when it names none or is not a step
+    of the gate. The one reader of that input: `every_tier`, `named_tiers` and `step_commands` follow it."""
+    if entry.get("run_from") != "verify":
         return []
-    return asked.replace(",", " ").split()
+    asked = str(entry.get("inputs", {}).get("tiers") or "").strip()
+    return "all" if asked == "all" else asked.replace(",", " ").split()
+
+
+def every_tier(entry: dict[str, Any]) -> bool:
+    """Whether a step of the project's gate asks every tier whatever changed (`asked_tiers`), as `gate.commands` and
+    `gate.told` take it."""
+    return asked_tiers(entry) == "all"
+
+
+def named_tiers(entry: dict[str, Any]) -> list[str]:
+    """The tiers a step of the project's gate names (`asked_tiers`), [] when it names none (or asks every tier): such a
+    step runs only those (`gate.named`) and keeps a record of them (`gate.record`)."""
+    asked = asked_tiers(entry)
+    return [] if asked == "all" else asked
 
 
 def step_commands(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any]) -> list[str]:
@@ -2168,8 +2201,7 @@ def step_commands(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any])
     input `tiers: all` runs them all). An input that names tiers (`tiers: evals`) runs only those, when the change touches
     their own paths, and no gate: with none touched the step has nothing to run and passes."""
     commands = list(entry["commands"])
-    asked = str(entry.get("inputs", {}).get("tiers") or "")
-    if entry.get("run_from") == "verify" and (project.cfg.verify_tiers or asked not in ("", "all")):
+    if entry.get("run_from") == "verify" and (project.cfg.verify_tiers or named_tiers(entry)):
         from . import gate
 
         # the one owner of the gate's commands; a change git cannot tell about runs every tier
@@ -2177,7 +2209,7 @@ def step_commands(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any])
         if names := named_tiers(entry):
             return gate.named(project.cfg, got[0] if got else None, names)
         # a step may ask for every tier, change or not (a health check)
-        return gate.commands(project.cfg, got[0] if got else None, asked == "all", base=commands)
+        return gate.commands(project.cfg, got[0] if got else None, every_tier(entry), base=commands)
     return commands
 
 
@@ -2220,7 +2252,7 @@ def outputs_text(run: runlog.Run) -> str:
         if o["kept"]:
             folder = outputs.folder(run.id, o["step"], o["attempt"])
             lines.append(f"     kept in {folder}: " + ", ".join(k["name"] for k in o["kept"]))
-        if (told := runlog.why(run, s.seq)) is not None:
+        if (told := runlog.why(run, s.seq, when=ui_fmt.instant)) is not None:
             lines += [f"     {line}" for line in told.text().splitlines()]
     return "\n".join(lines)
 
@@ -2311,7 +2343,7 @@ def _answer_asked(project: sdlc.Project, run: runlog.Run, step: str, outcome: st
     if outcome == STOP:
         _end(project, run.id, step, "failed", f"it ran past its time budget, and {who or 'a person'} said stop",
              checked=True, cause=runlog.BUDGET, ending=endingsources.HumanSource().ending(endingsources.HumanFact(
-                 step_name(project, run, step), outcome, project.cfg.logs.excerpt_lines, note.strip())))
+                 step_name(project, run, step), outcome, project.cfg.logs.excerpt_lines, note.strip(), stopped=True)))
     return {"step": step, "ok": True, "result": outcome}
 
 
@@ -2332,11 +2364,24 @@ def _answer_again(project: sdlc.Project, run: runlog.Run, step: str, outcome: st
     elif asked is not None and asked.get("ends"):
         agentsession.settle(run.id, step, row.seq)
         ends, cls = str(asked["ends"]), str(asked.get("class") or runlog.CHANGE)
-        kept = endings.of_plain(asked["ending"]) if asked.get("ending") else unrecorded(
-            step_name(project, run, step), cls, str(asked.get("why") or ""), project.cfg.logs.excerpt_lines) \
-            if ends in runlog.ENDED_BADLY else None  # a cause kept before the record: its words, told by the fallback
+        kept = endings.of_plain(asked["ending"]) if asked.get("ending") else endings.legacy(
+            str(asked.get("why") or ""), cls, {"step": step_name(project, run, step), "result": ends},
+            *endingsources.quoting(Path(run.root))) \
+            if ends in runlog.ENDED_BADLY else None  # a cause kept before the record: its words, as recorded
         runlog.end(run.id, ends, cause=cls, ending=kept)  # ok: the word its exits route, kept as its cause
     return {"step": step, "ok": True, "result": outcome}
+
+
+def asked_before_it_ran(run_id: str, step: str) -> bool:
+    """Whether the question `step` last asked was asked as its attempt began, before any session of that attempt ran
+    (`_no_progress`). Its answer then goes with the step's own prompt, as any attempt begins: no session holds this
+    attempt's context (where it keeps what it makes), and a session of an earlier attempt, told only the answer, makes
+    nothing where this attempt is read."""
+    found = agentsession.asks(run_id, step)
+    if not found or found[-1]["kind"] != AGAIN:
+        return False
+    kept = next((item for item in reversed(_cause_lines(run_id, step)) if not item.get("go_on")), None)
+    return kept is not None and kept.get("cause") == NO_PROGRESS and kept.get("why") == found[-1]["question"].split("\n")[0]
 
 
 def answer_prompt(run_id: str, step: str) -> str:
@@ -2347,8 +2392,10 @@ def answer_prompt(run_id: str, step: str) -> str:
         return ""
     if found[-1]["kind"] == AGAIN:
         said = found[-1]["answer"]
-        return (f"{found[-1]['question'].rsplit(chr(10), 1)[0]}\n\nThe person says go on: fix what failed, then say you "
-                "are done." + (f"\n\nThey added:\n\n{said}" if said != CONTINUE else ""))
+        does = ("do the step again on the work as it stands, and make what it makes in this attempt's folder"
+                if asked_before_it_ran(run_id, step) else "fix what failed, then say you are done")
+        return (f"{found[-1]['question'].rsplit(chr(10), 1)[0]}\n\nThe person says go on: {does}."
+                + (f"\n\nThey added:\n\n{said}" if said != CONTINUE else ""))
     if found[-1]["kind"] == agentsession.OVER_BUDGET:
         said = found[-1]["answer"]
         return ("You were stopped where you were. The person says go on: continue the step from where you stopped."
@@ -2503,8 +2550,9 @@ def run_timelines(runs: Iterable[runlog.Run], records: list[Any]) -> list[dict[s
             total_cost, total_tokens = total_cost + cost, total_tokens + tokens
             steps.append({**s.__dict__, "cost": round(cost, 4), "tokens": tokens, "outputs": left.get(s.seq),
                           "seconds": (ended - begun).total_seconds() if begun and s.ended else None})
-        told = runlog.why(run)
-        out.append({"why": told.as_dict() if told is not None else None, "resumable": run.executor == "engine" and runlog.resumable(run),
+        told = runlog.why(run, when=ui_fmt.instant)
+        out.append({"why": told.as_dict() if told is not None else None, "resumable": runlog.engine_resumable(run),
+                    "reruns": runlog.reruns(run),
                     "started_because": run.data.get("started_because", ""),
                     **{k: getattr(run, k) for k in ("id", "target", "subject", "who", "held", "started", "ended", "result",
                                                      "billing", "executor")},
@@ -2771,8 +2819,6 @@ def ruler(project: sdlc.Project, repo: Path, since: dt.datetime | None, until: d
 
 def usd(amount: float) -> str:
     """A step's cost as a ledger reads it (sfactory/ui/fmt.py owns the format)."""
-    from .ui import fmt as ui_fmt
-
     return ui_fmt.usd_exact(amount)
 
 

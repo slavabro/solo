@@ -769,7 +769,7 @@ class Desk:
         if path == "/desk.css":
             return Response(200, assets.STYLE, "text/css; charset=utf-8")
         if path == "/design":
-            return Response(200, pages.design_page(settings, args, form))
+            return Response(200, pages.design_page(settings, args))
         if path == "/":
             notice = pages.spend_notice(settings) if done == "spend" else ""
             return Response(200, overview.page(settings, self.overview_reads(settings), form, notice))
@@ -806,6 +806,18 @@ class Desk:
                 error = str(e)
             return Response(200, settings_pages.settings_page(settings, project, project_read, error, form, done,
                                                               args.get("workflow", "")))
+        if path == settings_pages.ENDINGS:
+            project = args.get("project", "")
+            if project not in {n for _, n in ops.ci_projects(settings)}:
+                return Response(404, pages.message_page(settings, "Not found", "That is not one of the engine's repos."))
+            ctx = api.Ctx(settings, "desk", lambda op: self.on_engine(settings, op), None, self.readings)
+            endings_read: dict[str, Any] | None = None
+            try:  # the API's read, as the API and the CLI return it
+                endings_read, error = api.perform(api.READS["endings"], ctx, {"project": project}), ""
+            except api.Refused as e:
+                error = str(e)
+            return Response(200, settings_pages.endings_page(settings, project, endings_read, error, form, done,
+                                                             args.get("workflow", "")))
         if path == "/review":
             project = args.get("project", "")
             if project not in {n for _, n in ops.ci_projects(settings)}:
@@ -915,7 +927,7 @@ class Desk:
                                                 ops.run_plan(settings, runlog.get(run["id"])),
                                                 ops.run_slept(settings, run["id"]),
                                                 self._heard(settings, runlog.get(run["id"])),
-                                                ops.run_told(run_id, run_id in ops.waiting_ids(settings))))
+                                                ops.run_told(settings, run_id)))
         if path == "/flow":
             try:
                 view = self.flow(settings, args.get("project", ""), args.get("process", ""), ui_list.window(args.get("days")))
@@ -1242,7 +1254,7 @@ class Desk:
                                                        form, back))
         if action == "endings-set":
             fields = {k: v for k, v in args.items() if k not in ("action", "form", "confirmed")}
-            back = "/design?" + urlencode({"project": fields.get("project", "")}) + "#endings"
+            back = settings_pages.endings_url(fields.get("project", "")) + "#endings"
             try:
                 shown = api.perform(api.ACTIONS[action], api.Ctx(settings, "desk",
                                     lambda op: self.on_engine(settings, op), None, self.readings), fields, preview=True)

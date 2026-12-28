@@ -45,7 +45,7 @@ def ending_for(result: str, cause: str = "", words: str = "it failed") -> ending
     fallback, in its words and its cause's class; an interrupted one's sleep; None for one that ended well."""
     if result == "interrupted":
         return SLEPT
-    return flow.unrecorded("the step", causes.class_of(cause) if cause else runlog.CHANGE, words, 20) \
+    return flow.not_ready("the step", causes.class_of(cause) if cause else runlog.CHANGE, words, 20) \
         if result == "failed" else None
 
 
@@ -54,7 +54,7 @@ def told(run_id: str, step: str = "") -> str:
     terminal shows it (runlog.why, endings.Told.text)."""
     run = runlog.get(run_id)
     row = next((s for s in reversed(run.steps) if s.step == step), None) if step else None
-    t = runlog.why(run, row.seq if row is not None else None)
+    t = runlog.why(run, row.seq if row is not None else None, when=str)
     return t.text() if t is not None else ""
 
 
@@ -337,7 +337,9 @@ class RunTests(Base):
         done = runlog.get(run.id)
         self.assertEqual(([(s.step, s.result, s.cause) for s in done.steps], done.result),
                          ([("design", "failed", runlog.BUDGET)], "failed"))
-        self.assertIn("You answered Design: stop.", told(run.id, "design"))
+        said = told(run.id, "design")
+        self.assertIn("! Stopped: You stopped Design when it ran past its time.", said)  # a budget kind, not a note
+        self.assertIn("answered “stop”", said)  # what it asked and what it was told, kept on the record
 
     def test_a_session_step_blocked_on_a_question_waits_and_its_answer_goes_back_to_the_conversation(self):
         run = runlog.start(SHOP, str(self.repo), "feature", target="task", subject="T-7", session="s9")
@@ -481,7 +483,7 @@ class RunTests(Base):
         with self.merged() as p:
             flow.begin(p, run.id, "design")
             flow.end(p, run.id, "design", "failed", "the agent was refused 1 command it needed")
-        self.assertIn("What the engine knows: “the agent was refused 1 command it needed”", told(run.id, "design"))
+        self.assertIn("The agent's last words: “the agent was refused 1 command it needed”", told(run.id, "design"))
 
     def test_a_check_that_fails_the_same_way_again_asks_and_a_rejection_ends_it(self):
         run = runlog.start(SHOP, str(self.repo), "feature")
@@ -833,7 +835,7 @@ class FlowFiguresTests(Sandbox):
 
     def test_project_spend_has_times_per_step(self):
         def old(words: str) -> str:  # a row written before the record (write_run keeps its words as they were)
-            return f"build failed; this was recorded in the old format, as it was written. As recorded: “{words}”"
+            return f"build failed; this was written before endings were recorded, shown as it was kept. As recorded: “{words}”"
 
         self.seed()
         write_run([{"id": "rf", "project": SHOP, "process": "feature", "started": 3600, "ended": 3000,

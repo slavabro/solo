@@ -18,11 +18,13 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 from unittest import mock
+from zoneinfo import ZoneInfo
 
 import isolation  # noqa: F401 — the user's state is never touched (tests/isolation.py)
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
 
-from sfactory import causes, endings, endingsources, flow, runlog  # noqa: E402
+from sfactory import brief, causes, endings, endingsources, flow, runlog  # noqa: E402
+from sfactory.ui import fmt as ui_fmt  # noqa: E402
 
 HOLDS = {runlog.SLOT: "yes"}
 DEADLINE = 60.0
@@ -280,7 +282,7 @@ class ReasonsTest(unittest.TestCase):
         self.assertEqual(list(found), [("new", 2)])
         self.assertEqual(found[("new", 2)].kind, endings.LEGACY)
         self.assertEqual(found[("new", 2)].said.text, "the tests did not pass")
-        told = runlog.why(runs[0], 2)
+        told = runlog.why(runs[0], 2, when=str)
         self.assertEqual(told.quote, "the tests did not pass")
         self.assertEqual(runlog.endings_of([]), {})
 
@@ -290,9 +292,9 @@ def failed_here(step: str = "Build", words: str = "2 tests failed", cls: str = c
     return endingsources.CheckSource().ending(endingsources.CheckFact(step, "", 1, cls, 20, line=words))
 
 
-def hhmm(iso: str) -> str:
-    """An instant as a face says it on the day it is: its hour and minute in the pinned zone."""
-    return f"{dt.datetime.fromisoformat(iso).astimezone():%H:%M}"
+def said(iso: str) -> str:
+    """How the test's face says an instant: the instant itself, marked, so a test sees which one the reader gave."""
+    return f"<{iso}>"
 
 
 class WriterTest(ReasonsTest):
@@ -309,7 +311,7 @@ class WriterTest(ReasonsTest):
                 runlog.end(run.id, result, **given)
         self.assertIsNone(runlog.get(run.id).steps[0].ended)  # nothing was half written
         row = runlog.end(run.id, "failed", cause=causes.CHANGE, ending=failed_here())
-        told = runlog.why(runlog.get(run.id), row.seq)
+        told = runlog.why(runlog.get(run.id), row.seq, when=str)
         self.assertEqual((told.kind, told.quote), ("check.failed", "2 tests failed"))
 
     def test_the_outputs_take_no_note_and_words_go_to_a_step_on_record(self) -> None:
@@ -341,26 +343,32 @@ class ReaderTest(ReasonsTest):
     def test_a_later_attempt_running_passed_or_failed_again(self) -> None:
         run, first = self.failed_once()
         again = runlog.begin(run.id, "build")
-        told = runlog.why(runlog.get(run.id), first.seq)
+        told = runlog.why(runlog.get(run.id), first.seq, when=said)
         self.assertEqual((told.next, told.you, told.can_do),
-                         (f"Started again at {hhmm(again.begun)}; it is running.", "Nothing for you to do.", ()))
+                         (f"Started again at <{again.begun}>; it is running.", "Nothing for you to do.", ()))
         runlog.end(run.id, "ok")
-        told = runlog.why(runlog.get(run.id), first.seq)
-        self.assertEqual((told.next, told.can_do), (f"Tried again at {hhmm(again.begun)} and it passed.", ()))
+        told = runlog.why(runlog.get(run.id), first.seq, when=said)
+        self.assertEqual((told.next, told.can_do), (f"Tried again at <{again.begun}> and it passed.", ()))
         run, first = self.failed_once()
         again = runlog.begin(run.id, "build")
         runlog.end(run.id, "failed", cause=causes.CHANGE, ending=failed_here())
-        self.assertEqual(runlog.why(runlog.get(run.id), first.seq).next,
-                         f"Tried again at {hhmm(again.begun)} and it ended badly again.")
+        self.assertEqual(runlog.why(runlog.get(run.id), first.seq, when=said).next,
+                         f"Tried again at <{again.begun}> and it ended badly again.")
 
     def test_held_for_a_person_or_by_the_system(self) -> None:
+        """Whether the run waits for a person is the reader's own to say (brief.waits: the open step's kept brief),
+        so no face passes it and every face tells the same."""
         run, first = self.failed_once()
         runlog.begin(run.id, "approve")
-        told = runlog.why(runlog.get(run.id), first.seq, waiting=True)
+        told = runlog.why(runlog.get(run.id), first.seq, when=str)
+        self.assertEqual((told.next, told.can_do), ("", ()))  # no decision is kept for it: it waits for no one
+        brief.save({"run": run.id, "step": "approve"})  # its decision is kept: the inbox lists it
+        told = runlog.why(runlog.get(run.id), first.seq, when=str)
         self.assertEqual(told.next, "The run waits for you: an answer at approve.")
         self.assertEqual([d.key for d, _ in told.can_do], ["answer"])
+        brief.path_for(run.id, "approve").unlink()  # answered: its brief goes
         runlog.hold(run.id, runlog.PLACE)
-        told = runlog.why(runlog.get(run.id), first.seq)
+        told = runlog.why(runlog.get(run.id), first.seq, when=str)
         self.assertEqual((told.next.startswith("The run is held: "), told.you, told.can_do),
                          (True, "Nothing for you to do.", ()))
 
@@ -372,44 +380,70 @@ class ReaderTest(ReasonsTest):
         last = runlog.end(run.id, "failed", cause=causes.CHANGE, ending=failed_here())
         runlog.finish(run.id, "failed")
         done = runlog.get(run.id)
-        told = runlog.why(done, last.seq)
+        told = runlog.why(done, last.seq, when=str)
         self.assertEqual((told.next, [(d.key, says) for d, says in told.can_do]),
                          ("The run stopped here.", [("flow-resume", "Resume from this step")]))
-        self.assertEqual(runlog.why(done, early.seq).can_do, ())  # an earlier attempt: tried again since
+        self.assertEqual(runlog.why(done, early.seq, when=str).can_do, ())  # an earlier attempt: tried again since
 
     def test_an_ended_run_that_cannot_resume_offers_a_new_one(self) -> None:
         run, first = self.failed_once()
         runlog.finish(run.id, "stopped")
-        told = runlog.why(runlog.get(run.id), first.seq)
+        told = runlog.why(runlog.get(run.id), first.seq, when=str)
         self.assertEqual((told.next, [(d.key, says) for d, says in told.can_do]),
                          ("The run was stopped.", [("flow-run", "Start a new run")]))
         run, first = self.failed_once(executor="session")  # a run the engine does not drive: no button
         runlog.finish(run.id, "stopped")
-        self.assertEqual(runlog.why(runlog.get(run.id), first.seq).can_do, ())
+        self.assertEqual(runlog.why(runlog.get(run.id), first.seq, when=str).can_do, ())
 
     def test_a_run_that_failed_between_steps(self) -> None:
         run = runlog.start("p", "", "feature", parallel=True, executor="engine")
         runlog.begin(run.id, "build")
         runlog.end(run.id, "ok")
         runlog.finish(run.id, "failed")
-        told = runlog.why(runlog.get(run.id))
+        told = runlog.why(runlog.get(run.id), when=str)
         self.assertEqual((told.kind, told.sentence, [(d.key, says) for d, says in told.can_do]), (
             "engine.between_steps", "The engine stopped the run between steps; no step is at fault.",
             [("flow-resume.run", "Resume the run")]))
         ok = runlog.start("p", "", "feature", executor="engine", subject="2", parallel=True)
         runlog.finish(ok.id, "ok")
-        self.assertIsNone(runlog.why(runlog.get(ok.id)))  # a run that ended well has nothing to tell
+        self.assertIsNone(runlog.why(runlog.get(ok.id), when=str))  # a run that ended well has nothing to tell
+
+    def test_a_note_on_a_step_that_went_well_has_no_what_next_and_no_actions(self) -> None:
+        """A person's words on an approval are kept and told, but the step did not end badly: no 'what came next', no
+        button, in a run that ended ok, in one still waiting, and in one that failed later at another step."""
+        for later in ("ok", "waiting", "failed"):
+            with self.subTest(later):
+                run = runlog.start("p", "", "feature", parallel=True, executor="engine", subject=later)
+                row = runlog.begin(run.id, "approve")
+                runlog.end(run.id, "approved", who="desk", person=True)
+                runlog.output_begin(run.id, row.seq, "approve", row.attempt, "")
+                runlog.add_ending(run.id, row.seq, endingsources.HumanSource().ending(
+                    endingsources.HumanFact("Approve", "approved", 5, "keep the old name in the docs")))
+                if later == "waiting":
+                    runlog.begin(run.id, "look")
+                    brief.save({"run": run.id, "step": "look"})
+                    self.addCleanup(brief.path_for(run.id, "look").unlink, missing_ok=True)
+                elif later == "failed":
+                    runlog.begin(run.id, "build")
+                    runlog.end(run.id, "failed", cause=causes.CHANGE, ending=failed_here())
+                    runlog.finish(run.id, "failed")
+                else:
+                    runlog.finish(run.id, "ok")
+                told = runlog.why(runlog.get(run.id), row.seq, when=str)
+                self.assertEqual((told.kind, told.next, told.you, told.can_do), ("person.noted", "", "", ()))
+                self.assertEqual(told.quote, "keep the old name in the docs")
 
     def test_a_sleep_across_midnight_says_the_day(self) -> None:
-        today = dt.datetime.now().astimezone().replace(hour=0, minute=20, second=0, microsecond=0)
-        before = today - dt.timedelta(minutes=30)
+        """The times are said by the face's own `when` (ui/fmt.py `instant`, in its zone), from fixed instants: a sleep
+        from 23:50 to 00:20 in the zone names both days, whatever the clock says now."""
+        since, until = "2026-12-20T21:50:00+00:00", "2026-12-20T22:20:00+00:00"  # 23:50 and 00:20 in Jerusalem
         run = runlog.start("p", "", "feature", parallel=True, executor="engine")
         row = runlog.begin(run.id, "build")
         runlog.end(run.id, "interrupted", ending=endingsources.EngineSource().ending(endingsources.EngineFact(
-            "Build", "slept", since=before.isoformat(), until=today.isoformat())))
-        told = runlog.why(runlog.get(run.id), row.seq)
-        self.assertEqual(told.sentence, f"The machine slept from {before:%b} {before.day} at 23:50 to 00:20 while "
-                                        "Build ran, so it was cut short.")
+            "Build", "slept", since=since, until=until)))
+        told = runlog.why(runlog.get(run.id), row.seq, when=lambda iso: ui_fmt.instant(iso, ZoneInfo("Asia/Jerusalem")))
+        self.assertEqual(told.sentence, "The machine slept from Sun 20 Dec 23:50 to Mon 21 Dec 00:20 while Build ran, "
+                                        "so it was cut short.")
 
 
 class RunCauseTest(ReasonsTest):

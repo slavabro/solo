@@ -309,7 +309,7 @@ class Busy(unittest.TestCase):
                                 "refused", 20, step=endingsources.THE_RUN, flow="Nightly",
                                 said="the spend switch is off", cls=causes.CONTRACT)))
         got = runlog.get(no.id)
-        told = runlog.why(got)
+        told = runlog.why(got, when=str)
         assert told is not None
         self.assertEqual((got.result, told.sentence, told.quote, got.trigger, got.ended is not None),
                          ("skipped", "The run could not start Nightly: it was refused.", "the spend switch is off",

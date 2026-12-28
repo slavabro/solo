@@ -22,6 +22,9 @@ FALLBACK = "ending.fallback"  # a kind the catalogue does not hold
 HIDDEN = "[redacted]"
 REWORDABLE = ("says", "says_without", "sample", "sample_said")  # what a project's file may change of a factory kind
 CALM = ("again_running", "again_passed", "held_by_system")  # what came next when the person has nothing to do
+NOTES = ("session", "asked")  # names that ride along with a record, shown folded and never in the sentence: the session
+# a revision ran in, what the step asked a person and was told
+WORLD, CONTRACT = "world", "contract"  # the classes of the engine's own endings (causes.py's; tests keep them equal)
 
 
 class CatalogueError(ValueError):
@@ -170,6 +173,7 @@ class Told:
     also: tuple[str, ...]
     complete: bool
     fell_back: bool
+    notes: tuple[str, ...] = ()  # what rode along (NOTES), shown folded
 
     def as_dict(self) -> dict[str, Any]:
         return {"kind": self.kind, "tone": self.tone, "mark": self.mark, "word": self.word, "sentence": self.sentence,
@@ -177,7 +181,7 @@ class Told:
                 "can_do": [{"action": d.action, "fields": dict(d.fields), "says": says} for d, says in self.can_do],
                 "quote_head": self.quote_head, "quote": self.quote, "by": self.by, "evidence": self.evidence,
                 "evidence_label": self.evidence_label, "also": list(self.also), "complete": self.complete,
-                "fell_back": self.fell_back}
+                "fell_back": self.fell_back, "notes": list(self.notes)}
 
     def text(self) -> str:
         """The part's order: the mark and the sentence, the source's words, the also lines, then what next."""
@@ -185,6 +189,7 @@ class Told:
         lines += [f"{self.by}: “{self.quote}”"] if self.quote else []
         lines += [f"Also: {a}" for a in self.also]
         lines += [" ".join(x for x in (self.next, self.you) if x)]
+        lines += list(self.notes)
         return "\n".join(line for line in lines if line)
 
 
@@ -271,19 +276,20 @@ class Catalogue:
         entry = self.entries.get(e.kind) or self.entries[FALLBACK]
         mark, word = self.tone[entry.tone]
         later = ""
-        if nxt is not None and nxt.state in self.next:
+        if nxt is not None and nxt.state in self.next and (nxt.state != "ended" or nxt.result in self.result):
             later = self.next[nxt.state].format(at=when(nxt.at), what=nxt.what,
                                                 result=self.result.get(nxt.result, nxt.result))
         doing = tuple((d, self.do[d.key]) for d in can_do)
         state = nxt.state if nxt is not None else ""
         you = (self.you["can"] + " " + "; ".join(says for _, says in doing) if doing else
-               self.you["nothing"] if state in CALM else self.you["ended"] if state == "ended" else "")
+               self.you["nothing"] if state in CALM else self.you["ended"] if later and state == "ended" else "")
         quote = e.said.text if e.said else ""
         by, link = self.source.get(e.said.by, (e.said.by, "")) if e.said else ("", "")
         if e.evidence and not link:
             link = self.source.get(entry.source, ("", ""))[1]
         return Told(e.kind, entry.tone, mark, word, words, later, you, doing, quote.splitlines()[0] if quote else "",
-                    quote, by, e.evidence, link, tuple(self.sentence(a, when)[0] for a in e.also), complete, fell_back)
+                    quote, by, e.evidence, link, tuple(self.sentence(a, when)[0] for a in e.also), complete, fell_back,
+                    tuple(e.names[n] for n in NOTES if e.names.get(n)))
 
 
 F = TypeVar("F", contravariant=True)
@@ -300,3 +306,30 @@ class Source(Protocol[F]):
     def ending(self, fact: F) -> Ending: ...
 
     def requote(self, e: Ending, kept: str, lines: int) -> Quote | None: ...
+
+
+@dataclass(frozen=True)
+class EngineFact:
+    """What the engine knows of a failure from its type alone (a timeout's kind, `non_retryable`), set where it meets
+    it: in a workflow too, so it lives in the core, which does no I/O."""
+
+    step: str
+    how: str  # silent | out_of_time | slept | between_steps | anything else: the fallback, with the step named
+    permanent: bool = False  # the typed failure's non_retryable
+    since: str = ""  # instants, as the run log stores times
+    until: str = ""
+
+
+class EngineSource:
+    id = "engine"
+    kinds = ("engine.silent", "engine.out_of_time", "engine.slept", "engine.between_steps")
+
+    def ending(self, fact: EngineFact) -> Ending:
+        kind = f"engine.{fact.how}" if f"engine.{fact.how}" in self.kinds else FALLBACK
+        names = {**({"step": fact.step} if fact.step else {}),
+                 **({"from": fact.since, "to": fact.until} if fact.how == "slept" else {})}
+        cls = "" if fact.how == "slept" else CONTRACT if fact.permanent else WORLD
+        return Ending(kind, cls, names)
+
+    def requote(self, e: Ending, kept: str, lines: int) -> Quote | None:
+        return None  # what the engine knows is in the names

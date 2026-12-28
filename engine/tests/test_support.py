@@ -62,7 +62,7 @@ ON_BRANCH = {**WORKS, "name": "On a branch", "starts_at": "branch"}
 
 def told(run: runlog.Run) -> str:
     """How the run ended, as every face reads it: "" for one that ended well."""
-    said = runlog.why(run)
+    said = runlog.why(run, when=str)
     return said.text() if said is not None else ""
 
 
@@ -783,7 +783,7 @@ class Guards(Department):
                 return runlog.finish(run.id, "failed", says=endingsources.EngineSource().ending(
                     endingsources.EngineFact("", "between_steps")))
             runlog.begin(run.id, "check")
-            runlog.end(run.id, "failed", cause=cause, ending=flow.unrecorded("check", cause, "it failed", 20))
+            runlog.end(run.id, "failed", cause=cause, ending=flow.not_ready("check", cause, "it failed", 20))
             return runlog.finish(run.id, "failed")
         for process, causes, said in (("world", ("world", "engine", "world"), "world"),
                                       ("mixed", ("world", "change", "engine"), "change")):

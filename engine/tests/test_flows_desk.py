@@ -1386,7 +1386,8 @@ class EngineFlowsTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
             made = await actions.act(self.client, self.settings, TOOLS, "flow.attach", given={"flow_id": "efficiency"})
             failed = await self.result(made.workflow_id)
             self.assertEqual(failed["state"], "failed", failed)
-            self.assertIn("has its own flow called Efficiency", runlog.why(runlog.get(failed["run_id"])))  # its words
+            told = runlog.why(runlog.get(failed["run_id"]), when=str)
+            self.assertIn("has its own flow called Efficiency", told.text() if told is not None else "")  # its words
 
     async def test_the_pickers_answer_starts_one_run_per_project(self):
         """Tests 9d and 9e: one tick and one untick confirm as two rows and start two runs; an open PR refuses the

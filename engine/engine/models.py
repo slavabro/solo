@@ -177,8 +177,9 @@ class FlowCheck(BaseModel):
     asks: str = ""  # it failed the same way it did before in this run: the question its open step now waits on
     retries: int = 0  # read only by a workflow begun before once-per-cause, replaying a check it already ran
     capped: bool = False  # the run's cost cap is reached: no more turns
-    # not ok: the check's record as `endings.plain(e, quote=False)` (`check.failed`, `check.cost_cap`,
-    # `check.sends_back_used`), its words given back by flow_end from the check's kept output
+    # not ok: the check's record as `endings.plain(e, quote=False)` (`check.failed`, `check.cost_cap`, a file it
+    # did not make), its words given back by flow_end from the check's kept output. A workflow begun before
+    # once-per-cause that reaches its sends-back bound replays a check already in its history: it ends on that record
     ending: dict[str, Any] = Field(default_factory=dict)
 
 

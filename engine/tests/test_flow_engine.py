@@ -188,7 +188,7 @@ def make_flow_repo(base: Path) -> Path:
 def told(run: runlog.Run, step: str) -> str:
     """How the step's last attempt ended, or what it kept as its record (a handover's line), as every face reads it:
     "" for one that ended well with nothing to say."""
-    said = runlog.why(run, next(s.seq for s in reversed(run.steps) if s.step == step))
+    said = runlog.why(run, next(s.seq for s in reversed(run.steps) if s.step == step), when=str)
     return said.text() if said is not None else ""
 
 
@@ -381,7 +381,7 @@ class FlowEngineTest(EngineCase):
             self.assertEqual((run.result, bool(run.ended), run.open_step), ("failed", True, None))  # closed: the Desk does not say Running
             # no step is to blame: the run keeps the engine's record (its developer's line is the summary above), and
             # goes on from where it was once the engine can
-            self.assertIn("The engine stopped the run between steps; no step is at fault.", runlog.why(run).text())
+            self.assertIn("The engine stopped the run between steps; no step is at fault.", runlog.why(run, when=str).text())
             said = await ops.resume_run(self.client, self.settings, run.id)
             self.assertEqual(said["after"], "approve")
             done = await self.result(f"flow/local/demo/demo/{run.id}/resume-2")
@@ -405,7 +405,7 @@ class FlowEngineTest(EngineCase):
         broke = runlog.start("local/demo", str(self.repo), "demo", target="task", subject="T-11", executor="engine")
         runlog.begin(broke.id, "build", "")
         runlog.end(broke.id, "failed", cause=runlog.CHANGE,
-                   ending=factory_flow.unrecorded("build", runlog.CHANGE, "it broke", 20))
+                   ending=factory_flow.not_ready("build", runlog.CHANGE, "it broke", 20))
         runlog.finish(broke.id, "failed")
         self.assertIn("step `build` runs again", ops.resume_preview(self.settings, broke.id)["then"])
         with mock.patch.object(factory_flow, "plan", return_value=[{"id": "build", "face": "production"}]):
@@ -726,6 +726,44 @@ class FlowEngineTest(EngineCase):
         self.assertEqual(done["state"], "stopped")
         self.assertEqual(len(self.prompts()), 2)  # nothing ran after the stop
         self.assertEqual(runlog.get(run.id).result, "stopped")
+
+    async def test_go_on_at_a_return_with_nothing_changed_runs_the_step_with_its_own_prompt(self):
+        """A step that comes back to work exactly as its last attempt had it asks the person before it runs. Their
+        `continue` runs the step as any attempt does, its own prompt with their words: no session holds this attempt's
+        context, and a session of the last attempt, told only the answer, makes nothing in the new attempt's folder
+        (seen live, 27 Dec: `complete` did not make complete.md and the run ended failed)."""
+        # the check after the plan fails with a new word each time, and passes the third time: each is a new cause
+        check = ('n=$(ls "$(dirname "$FACTORY_OUT")" | grep -c "^check-")\n'
+                 'case $n in 1) echo "alpha is wrong";; 2) echo "beta is wrong";; *) exit 0;; esac\nexit 3\n')
+        self.commit({"check.sh": check,
+                     ".factory/blocks/check.toml": 'kind = "script"\nname = "Check"\ndoes = "Checks."\n'
+                                                  'run = ["sh check.sh"]\nruns_in = ["engine"]\n',
+                     ".factory/processes/round.json": json.dumps({
+                         "name": "Round", "runs_in": ["engine"], "triggers": [{"manual": True}],
+                         "steps": [{"id": "plan", "block": "repo:plan", "makes": ["plan.md"]},
+                                   {"id": "check", "block": "repo:check", "on_fail": {"back_to": "plan"}}]})})
+        async with self.worker:
+            await self.current()
+            res = await self.result(await ops.run_flow(self.client, self.settings, str(self.repo), "round"))
+            run = runlog.get(res["run_id"])
+            self.assertEqual(res["state"], "waiting", (res, [(s.step, s.attempt, s.result, s.cause) for s in run.steps]))
+            self.assertEqual([(s.step, s.attempt, s.result) for s in run.steps],
+                             [("plan", 1, "ok"), ("check", 1, "failed"), ("plan", 2, "ok"), ("check", 2, "failed"),
+                              ("plan", 3, None)])
+            [item] = ops.inbox(self.settings)
+            self.assertIn("Came back to `plan` with nothing changed since its last attempt (attempt 2)", item["question"])
+            self.assertEqual(len(self.prompts()), 2)  # asked before it ran: no session of the third attempt
+            done = await self.result(await ops.answer_flow(self.client, self.settings, run.id, "plan", "continue",
+                                                           note="try once more"))
+        self.assertEqual(done["state"], "ok")
+        went_on = self.prompts()[2]
+        self.assertTrue(went_on.startswith("/write-plan"), went_on[:80])  # the step's own prompt ...
+        self.assertIn("must save there: plan.md", went_on)  # ... with where this attempt keeps what it makes
+        self.assertIn("The person says go on: do the step again on the work as it stands", went_on)  # ... and their words
+        self.assertIn("try once more", went_on)
+        self.assertEqual(self.session(went_on)[0], "new")  # a session of its own, as any attempt
+        run = runlog.get(run.id)
+        self.assertEqual([(s.step, s.attempt, s.result) for s in run.steps][-2:], [("plan", 3, "ok"), ("check", 3, "ok")])
 
     async def test_no_extra_turn_once_the_runs_cost_cap_is_reached(self):
         def cost(run: runlog.Run) -> float:  # spent the cap once the step's check has run
@@ -1453,7 +1491,7 @@ class OneRunAtATime(EngineCase):
             await ops.resume(self.client, self.settings, "schedule/local/demo/flow-after-0", "on")  # a plain flow waits
             self.assertEqual(self.runs("after"), [])
         failed = runlog.start("local/demo", str(self.repo), "watcher", executor="engine")
-        runlog.finish(failed.id, "failed", says=factory_flow.unrecorded(endingsources.THE_RUN, runlog.CHANGE, "it broke", 20))
+        runlog.finish(failed.id, "failed", says=factory_flow.not_ready(endingsources.THE_RUN, runlog.CHANGE, "it broke", 20))
         with self.assertRaisesRegex(ops.OpError, "runs one at a time and reads the state afresh: start it again instead"):
             ops.resume_preview(self.settings, failed.id)
 
@@ -1944,7 +1982,7 @@ class StartsAndWaits(unittest.TestCase):
         self.assertEqual(asked(), ("plan", True))  # left by a setup that failed, or stopped half way
         runlog.begin(run.id, "plan")
         runlog.end(run.id, "failed", cause=runlog.CHANGE,
-                   ending=factory_flow.unrecorded("plan", runlog.CHANGE, "it broke", 20))
+                   ending=factory_flow.not_ready("plan", runlog.CHANGE, "it broke", 20))
         runlog.finish(run.id, "failed")
         runlog.reopen(run.id)
         runlog.begin(run.id, "plan")
@@ -2013,7 +2051,7 @@ class StartsAndWaits(unittest.TestCase):
                                        who="cli", workflow="first")
         runlog.begin(run.id, "plan")
         runlog.end(run.id, "failed", cause=runlog.CHANGE,
-                   ending=factory_flow.unrecorded("plan", runlog.CHANGE, "it broke", 20))
+                   ending=factory_flow.not_ready("plan", runlog.CHANGE, "it broke", 20))
         runlog.finish(run.id, "failed")
         paths = flow_acts.flow_paths(self.settings, self.ref(), run.id)
         kept = Path(paths.worktree) / "work.txt"

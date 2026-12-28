@@ -68,7 +68,7 @@ from engine.factory import agentsession, causes, config, endings, endingsources,
 from engine.factory import brief as factory_brief
 from engine.factory import flow as factory_flow
 from engine.factory import events as factory_events
-from engine.factory import flowstats, runlog, runner, targets
+from engine.factory import flowstats, runlog, runner, targets, ui_fmt
 from engine.factory import outputs as factory_outputs
 from engine.factory import starts as factory_starts
 from engine.models import (
@@ -123,12 +123,12 @@ def report_current(ref: FlowRef, run_id: str) -> None:
 
 
 def _flow_error(e: Exception, inp: FlowStepInput | None = None) -> ApplicationError:
-    """The flow refused what the engine asked of it (a step that is not the open one, a run that is gone): the
-    contract's, with its record (`flow.refused`) and without its words, which stay in the message."""
+    """The factory refused what the engine asked of it (a step that is not the open one, a run that is gone): the
+    contract's, with its record (`flow.move_refused`, at the step when there is one) and without its words, which
+    stay in the message: flow_close quotes them from the `problem` the workflow sends."""
     refused = endingsources.FlowSource().ending(endingsources.RunFact(
-        "refused", config.Logs().excerpt_lines, step=inp.step if inp and inp.step else endingsources.THE_RUN,
-        flow=inp.ref.process if inp else "",
-        cls=causes.CONTRACT))
+        "move_refused", endingsources.excerpt_lines(Path(inp.ref.repo)) if inp else config.Logs().excerpt_lines,
+        step=inp.step if inp else "", cls=causes.CONTRACT))
     return ApplicationError(str(e), endings.plain(refused, quote=False), type="FlowRefused", non_retryable=True)
 
 
@@ -147,6 +147,20 @@ def _evidence(run_id: str, step: str, attempt: int, name: str, log: str) -> str:
             if (folder / name).is_file():
                 return (folder / name).read_text(errors="replace")
     return ""
+
+
+def _with_words(inp: FlowStepInput, log: str, project: Any) -> endings.Ending:
+    """The record the workflow carried, its words given back (`endingsources.requote`): from its kept evidence, else,
+    for a kind due a quote that crossed with no evidence (a refused move, a checkout or settings that could not be
+    read, a fallback), from the failure's own words the workflow sent (`problem`), bounded and redacted as every
+    quote is."""
+    carried = endings.of_plain(inp.ending)
+    root = Path(project.cfg.root)
+    entry = endingsources.catalogue(root).entries.get(carried.kind)
+    due = carried.kind == endings.FALLBACK or (entry is not None and entry.quotes)
+    kept = (_evidence(inp.run_id, inp.step, inp.attempt, carried.evidence, log) if carried.evidence
+            else inp.problem if due else "")
+    return endingsources.requote(carried, kept, project.cfg.logs.excerpt_lines)
 
 
 def world_pause(settings: EngineSettings, retry_after: str, now: dt.datetime) -> int:
@@ -340,8 +354,12 @@ class FlowActivities:
                 model = entry.get("model", "")  # every engine step is its own session: the step's model applies
                 resume_from = entry.get("resume", "")  # a revision continues the session of the step it revises
                 if nxt["open"] and (answered := factory_flow.answer_prompt(run.id, entry["id"])):
-                    # a person answered the step's question: their words go back to its own session
-                    prompt, fallback = answered, f"{prompt}\n\n{answered}"
+                    if factory_flow.asked_before_it_ran(run.id, entry["id"]):
+                        # asked as the attempt began (nothing it reads had changed): no session has this attempt's
+                        # context, so their words go with the step's own prompt and it runs as any attempt does
+                        prompt = f"{prompt}\n\n{answered}"
+                    else:  # a person answered the step's question: their words go back to its own session
+                        prompt, fallback = answered, f"{prompt}\n\n{answered}"
                 elif after_world:  # the world failed its last try, not the work: its own session goes on from there
                     prompt, fallback = factory_flow.WORLD_GO_ON, prompt
                 elif after_sleep:  # the machine slept through its last try: its own session goes on, at once
@@ -500,7 +518,7 @@ class FlowActivities:
             if not ended["ok"] and not ended.get("already") and ended["result"] in runlog.ENDED_BADLY:
                 run = runlog.get(inp.run_id)  # why, where the run's log is read (once): the sentence a person reads
                 row = next((r for r in reversed(run.steps) if r.step == inp.step), None) if run else None
-                told = runlog.why(run, row.seq) if run and row else None
+                told = runlog.why(run, row.seq, when=lambda iso: ui_fmt.instant(iso, self.settings.zone)) if run and row else None
                 if told is not None:
                     with open(log, "a") as engine_log:
                         engine_log.write(f"\n{endingsources.LOGGED}step {inp.step} {ended['result']}: {told.sentence}\n")
@@ -518,9 +536,7 @@ class FlowActivities:
         for an execution begun before the record, its words as recorded (`endings.legacy`); None for a step that
         did not end badly."""
         if inp.ending:
-            carried = endings.of_plain(inp.ending)
-            kept = _evidence(inp.run_id, inp.step, inp.attempt, carried.evidence, log)
-            return endingsources.requote(carried, kept, project.cfg.logs.excerpt_lines)
+            return _with_words(inp, log, project)
         if inp.problem and (inp.result or "failed") != "ok":
             run = runlog.get(inp.run_id)
             step = factory_flow.step_name(project, run, inp.step) if run is not None else inp.step
@@ -543,15 +559,12 @@ class FlowActivities:
                     return
                 log = flow_paths(self.settings, inp.ref, inp.run_id).log
                 with merged(inp.ref, inp.run_id) as project:
-                    # its words given back from its kept evidence, as a step's are (`_given`): it crossed without them
-                    says = endingsources.requote(
-                        carried := endings.of_plain(inp.ending),
-                        _evidence(inp.run_id, inp.step, inp.attempt, carried.evidence, log),
-                        project.cfg.logs.excerpt_lines) if inp.ending else endings.legacy(
+                    # its words given back, as a step's are (`_given`): it crossed without them
+                    says = _with_words(inp, log, project) if inp.ending else endings.legacy(
                         inp.problem, causes.WORLD, {"step": endingsources.THE_RUN, "result": "failed"},
                         *endingsources.quoting(Path(project.cfg.root)))
                     told = endingsources.catalogue(Path(project.cfg.root)).sentence(says)[0]
-                    activity.logger.warning("run %s failed outside a step: %s", inp.run_id, told)
+                    activity.logger.warning("run %s failed outside a step: %s (%s)", inp.run_id, told, inp.problem)
                     # an open step ends with the run's record: the engine's (the world's), or the class it carried
                     cause = runlog.ENGINE if says.cls in ("", causes.WORLD) else says.cls
                     factory_flow.close(project, inp.run_id, "failed", workflow=workflow_id, cause=cause, says=says)

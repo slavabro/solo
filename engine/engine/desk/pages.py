@@ -160,7 +160,7 @@ def when(dt: datetime | None, settings: EngineSettings) -> str:
     if dt is None:
         return "—"
     local = (dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)).astimezone(zone(settings))
-    return f'<time datetime="{e(local.isoformat())}">{e(local.strftime("%a %d %b %H:%M"))}</time>'
+    return f'<time datetime="{e(local.isoformat())}">{e(ui_fmt.moment(local, local.tzinfo))}</time>'
 
 
 def ago(seconds: float | None) -> str:
@@ -457,19 +457,11 @@ def place_of(address: str) -> tuple[str, str]:
     return BELOW.get(top, top), dict(parse_qsl(url.query)).get("project", "")
 
 
-def design_page(settings: EngineSettings, args: Mapping[str, str], form: str = "") -> str:
-    """Every component with sample data (desk/design_page.py); with `?project=`, that project's own sentences of how
-    a step or a run ended beside the factory's, each changed there (`endings-set`)."""
+def design_page(settings: EngineSettings, args: Mapping[str, str]) -> str:
+    """Every component with sample data (desk/design_page.py), the factory's sentences of how a step or a run ended
+    among them; a project's own words for those are on its settings (settings_pages.endings_page)."""
     from engine.desk import design_page as design
-    root = None
-    if project := args.get("project", ""):
-        try:
-            root = ops.repo_root(settings, project)
-        except ops.OpError:
-            root, project = None, ""
-    notice = change_started(workflow=args.get("workflow", "")) if args.get("done") == "endings-set" else ""
-    return layout("Sample runs", "", settings, None, notice + design.body(args, root, form if project else ""),
-                  head=design.head)
+    return layout("Sample runs", "", settings, None, design.body(args), head=design.head)
 
 
 def unreachable(live: Live) -> str:
@@ -2140,7 +2132,11 @@ def run_page(settings: EngineSettings, view: ops.FlowView, run: dict[str, Any], 
         did_html = f'<ul class="plain">{did}</ul>' if did else ""
         ended = told.get(int(s["seq"]))
         bad = ended is not None and s.get("result") in runlog.ENDED_BADLY
-        rows.append([f'<a id="step-{e(s["seq"])}"></a>{e(s["seq"])}', f'<strong>{e(entry["name"])}</strong>{attempt}{did_html}', face(entry),
+        # beside the step that runs again; a run the engine failed between steps (none) has Resume in "More actions" only
+        resume = (actions(confirm_button("flow-resume", {"run": run["id"]}, "Resume…", quiet=True))
+                  if run.get("resumable") and run.get("reruns") and s is run["steps"][-1] else "")
+        rows.append([f'<a id="step-{e(s["seq"])}"></a>{e(s["seq"])}',
+                     f'<strong>{e(entry["name"])}</strong>{attempt}{resume}{did_html}', face(entry),
                      when(datetime.fromisoformat(s["begun"]), settings), took(s["seconds"]),
                      e(model_word(s["model"])) if s["model"] else "—", count(s["tokens"]), usd(s["cost"]),
                      ui_detail.ending_mark(ended) if bad else result_mark(s["result"], bool(s.get("auto")))])
@@ -2171,9 +2167,8 @@ def run_page(settings: EngineSettings, view: ops.FlowView, run: dict[str, Any], 
         overdue = (' <span class="note">(past the bound its own call declared: you are asked whether to stop it)'
                    '</span>' if heard.overdue else "")
         facts_.append(("Last heard", f'{took(heard.seconds)} ago: {e(heard.what)}{overdue}'))
-    whole = told.get(None)  # the run's own ending, unless a step's row already tells it
-    said_at_steps = {t.sentence for k, t in told.items() if k is not None}
-    why = ending_html(run, None, whole) if whole is not None and whole.sentence not in said_at_steps else ""
+    whole = told.get(None)  # the run's own record (a stop, its cost cap, what it could not file): no step row tells it
+    why = ending_html(run, None, whole) if whole is not None else ""
     because = f'<p class="note">Why it started: {e(run["started_because"])}</p>' if run.get("started_because") else ""
     steps = table([Col("#", num=True, phone=False), Col("Step", phone=False), Col("Kind"), Col("Started"),
                    Col("Took", num=True), Col("Model"), Col("Tokens", num=True), Col("Cost", num=True),
@@ -2187,6 +2182,9 @@ def run_page(settings: EngineSettings, view: ops.FlowView, run: dict[str, Any], 
         menu_items.append(link("/log?" + urlencode({"run": run["id"]}), "The run’s log"))
     if run.get("resumable"):
         menu_items.append(confirm_button("flow-resume", {"run": run["id"]}, "Resume…", quiet=True))
+    if told:  # how its endings read is the project's to word: its settings
+        from engine.desk.settings_pages import endings_url
+        menu_items.append(link(endings_url(view.project_id), "Change how endings read"))
     if not run["ended"]:  # ending a run is never the page's main thing
         menu_items.append(confirm_button("flow-stop", {"run": run["id"]}, "Stop…", quiet=True))
     head = partial(ui_frame.page_head, status=state, more=menu_items)
@@ -2873,9 +2871,13 @@ def confirm_stop_run(settings: EngineSettings, said: dict[str, Any], form: str, 
 
 
 def confirm_resume_run(settings: EngineSettings, said: dict[str, Any], form: str, back: str) -> str:
+    why = said.get("why") or {}  # how it ended, as the one reader tells it (ops.told): its sentence and the words
+    reason = (f'<p class="note">{e(why["sentence"])}'
+              + (f' {e(why["by"])}: “{e(why["quote_head"])}”' if why.get("quote_head") else "") + "</p>"
+              if why.get("sentence") else "")
     body = (f"<p>Resume the run <strong>{e(said['flow'])}</strong> on {e(said['on'])} in "
             f"{e(project_label(said['project']))}, after <strong>{e(said['after'])}</strong>. Then {e(said['then'])}.</p>"
-            f'<p class="note">{e(said["why"])}</p>')
+            + reason)
     return confirm_page(settings, f"Resume run {said['run']}?", body, "flow-resume", {"run": said["run"]},
                         "Resume the run", form, back)
 
@@ -3736,7 +3738,7 @@ CONFIRM_TITLES = {  # the question a confirm page asks, from its fields; the act
     "feed-set": "Change {feed}'s intervals?",
     "user-set": "Change your settings?",
     "practice-set": "Open a PR for this change to {name}?",
-    "endings-set": "Open a PR for this change to how {kind} is told?",
+    "endings-set": "Open a PR for this change to how a run ending reads?",
 }
 CONFIRM_LABELS = {"production-settings": "Open the PR", "settings-set": "Open the PR", "user-set": "Change them",
                   "practice-set": "Open the PR", "endings-set": "Open the PR", "deploy-source-set": "Change it", "at-once-set": "Change it",

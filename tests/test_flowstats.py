@@ -149,10 +149,12 @@ class LostWordsTest(unittest.TestCase):
         silent = endingsources.EngineSource().ending(endingsources.EngineFact("Build", "silent"))
         parts = flowstats.lost(failed, {"build": "agent"}, dt.datetime(2026, 12, 2, tzinfo=dt.UTC),
                                reasons={("a", 1): silent})
-        self.assertEqual([p.cause for p in parts],
-                         ["Build went silent: the engine heard nothing from it, so it was taken as lost."])
+        # grouped by the record (its kind and names), told in the reader's sentence
+        self.assertEqual([(p.cause, p.said) for p in parts],
+                         [("kind=engine.silent; name step=Build",
+                           "Build went silent: the engine heard nothing from it, so it was taken as lost.")])
         said = flowstats.part_words(flowstats.Part(kind=flowstats.FAILED, step="build", about=causes.WORLD,
-                                                   cause=parts[0].cause, seconds=60, attempts=1))
+                                                   cause=parts[0].cause, seconds=60, attempts=1, said=parts[0].said))
         self.assertEqual(said, "at build: Build went silent: the engine heard nothing from it, so it was taken as lost")
         for word in banned:
             self.assertIsNone(re.search(rf"\b{re.escape(word)}\b", said, 0 if word != word.lower() else re.I), word)

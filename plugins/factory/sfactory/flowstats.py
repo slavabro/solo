@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from typing import Any, NamedTuple
 
 from . import causes, endings, runlog
+from .ui import fmt as ui_fmt
 
 KINDS = ("agent", "script", "human", "flow")  # sdlc.KINDS, the step kinds of flow.plan (the contract test checks they agree)
 SENT_BACK = "changes"  # a person's answer that sends the work back
@@ -403,7 +404,7 @@ def _step_rule(t: StepTimes, kind: str) -> dict[str, Any]:
 def told_words(run: runlog.Run, s: runlog.StepRow, reasons: Mapping[tuple[str, int], endings.Ending]) -> str:
     """A step attempt's ending as one line of a figure's backing: the reader's sentence, then the first line of the
     source's own words; "" when nothing was kept."""
-    told = runlog.why(run, s.seq, known=reasons) if (run.id, s.seq) in reasons else None
+    told = runlog.why(run, s.seq, when=ui_fmt.instant, known=reasons) if (run.id, s.seq) in reasons else None
     if told is None:
         return ""
     return told.sentence + (f" {told.by}: “{told.quote_head}”" if told.quote_head else "")
@@ -446,6 +447,13 @@ class Lost:
     seconds: float
     about: str = ""
     cause: str = ""
+    said: str = ""  # a failed attempt's sentence, as the reader tells it: shown, never grouped on (`cause` is its key)
+
+
+def record_key(e: endings.Ending) -> str:
+    """What a failed attempt's time is grouped by: its record's kind and names (endings.Ending.facts), never the
+    sentence a catalogue rewords."""
+    return "; ".join(f"{k}={v}" for k, v in e.facts().items())
 
 
 def _person_time(s: runlog.StepRow, kind: str) -> bool:
@@ -490,7 +498,7 @@ def lost(run: runlog.Run, kinds: Mapping[str, str], until: dt.datetime, before: 
         """The sender's words for why it sent the work round: its summary (a check's verdict), else its ending's own
         words (a failure's first line, a person's answer), else its sentence; their first sentence, as a finding names
         a cause."""
-        told = runlog.why(run, s.seq, known=reasons) if (run.id, s.seq) in reasons else None
+        told = runlog.why(run, s.seq, when=ui_fmt.instant, known=reasons) if (run.id, s.seq) in reasons else None
         said = str((outputs.get((run.id, s.seq)) or {}).get("summary") or "") or (
             told.quote_head or told.sentence if told is not None else "")
         line = next((x.strip() for x in said.splitlines() if x.strip()), "")
@@ -531,8 +539,11 @@ def lost(run: runlog.Run, kinds: Mapping[str, str], until: dt.datetime, before: 
         by = sender.get(i)
         if s.result in LOST_ENDS or s.ended is None and run.ended:
             known = causes.class_of(s.cause) or (STOPPED if s.result == STOPPED else UNCLASSIFIED)
-            told = runlog.why(run, s.seq, known=reasons) if (run.id, s.seq) in reasons else None
-            found = Lost(run.id, s.seq, s.step, FAILED, machine, known, told.sentence if told is not None else "")
+            # grouped on the record (its kind and names), never on the words a person reads
+            ending = reasons.get((run.id, s.seq))
+            told = runlog.why(run, s.seq, when=ui_fmt.instant, known=reasons) if ending is not None else None
+            found = Lost(run.id, s.seq, s.step, FAILED, machine, known, record_key(ending) if ending else "",
+                         told.sentence if told is not None else "")
         elif i in wrong and by is not None:
             found = Lost(run.id, s.seq, s.step, ROUTE, machine, by.step, words(by))
         elif s.result == "ok" and (s.cause == IDLE or kind == "agent" and _left_as_found(here)
@@ -556,6 +567,7 @@ class Part:
     cause: str
     seconds: float
     attempts: int
+    said: str = ""  # a failed part's sentence (its record's, as the reader tells it); `cause` keys it
 
     def as_dict(self) -> dict[str, Any]:
         return dataclasses.asdict(self)
@@ -565,12 +577,15 @@ def parts(items: Iterable[Lost], by_cause: bool = True) -> tuple[Part, ...]:
     """Time lost grouped where it went, the largest first: a round's attempts under its sender (and, `by_cause`, the
     cause it was sent for: one run's rounds; a window's sum every round of a sender), anything else under its step."""
     acc: dict[tuple[str, str, str, str], list[float]] = {}
+    said: dict[tuple[str, str, str, str], str] = {}
     for x in items:
         round_ = x.kind in (ROUTE, REPEATED) and bool(x.about)
-        told = x.kind == FAILED and by_cause  # one run's failed attempt is told by its ending's sentence
+        told = x.kind == FAILED and by_cause  # one run's failed attempt: grouped by its record, told by its sentence
         key = (x.kind, "" if round_ else x.step, x.about, x.cause if (round_ or told) and by_cause else "")
         acc.setdefault(key, []).append(x.seconds)
-    found = [Part(k, step, about, cause, sum(v), len(v)) for (k, step, about, cause), v in acc.items()]
+        said.setdefault(key, x.said if told else "")
+    found = [Part(k, step, about, cause, sum(v), len(v), said[(k, step, about, cause)])
+             for (k, step, about, cause), v in acc.items()]
     return tuple(sorted(found, key=lambda p: (-p.seconds, LOST.index(p.kind), p.step, p.about, p.cause)))
 
 
@@ -579,8 +594,9 @@ def part_words(part: Part) -> str:
     failed attempt is told by its ending's sentence (runlog.why), never by its class's own word."""
     said = part.cause.rstrip(".")  # a sentence ends itself; here it is one item of a list
     cause = f" (cause: {said})" if said else ""
-    if part.kind == FAILED:
-        return f"at {part.step}: {said}" if said else f"ended badly at {part.step}"
+    if part.kind == FAILED:  # its sentence, never its key
+        told = part.said.rstrip(".")
+        return f"at {part.step}: {told}" if told else f"ended badly at {part.step}"
     if part.kind == NOOP:
         return f"no-op at {part.step}"
     if part.kind == ROUTE:

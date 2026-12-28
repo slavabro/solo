@@ -44,7 +44,8 @@ class RealFailures(unittest.TestCase):
                                    es.shorten_to(20, ""), home)
                 told = CAT.told(e)
                 self.assertEqual(told.kind, endings.LEGACY)
-                self.assertTrue(told.sentence.endswith("this was recorded in the old format, as it was written."))
+                self.assertTrue(told.sentence.endswith(
+                    "this was written before endings were recorded, shown as it was kept."))
                 self.assertNotIn(home + "/", told.quote)
                 self.assertEqual(bool(told.quote), bool(row["today"].strip()))
 

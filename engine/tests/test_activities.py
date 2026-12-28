@@ -737,6 +737,45 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class WordsBetweenSteps(test_actions.Base):
+    """A run that fails between steps on a project whose settings could not be read: the record crosses the workflow
+    without its words (`flow.unreadable`), and flow_close gives them back from the failure's own (`problem`), so the
+    error that says what to fix reaches the one reader and the engine's log."""
+
+    def test_a_settings_error_between_steps_keeps_its_words(self):
+        from temporalio.exceptions import ActivityError, RetryState
+        from engine.workflows import flow as flow_wf
+
+        broken = Path(tempfile.mkdtemp(dir=os.environ.get("TMPDIR")))
+        self.addCleanup(subprocess.run, ["rm", "-rf", str(broken)])
+        with self.assertRaises(ApplicationError) as raised:
+            repo_acts._repo_config(str(broken), "r")  # no checkout there: RepoMissing, its record carried
+        failure = raised.exception
+        crossed = ActivityError("activity failed", scheduled_event_id=1, started_event_id=2, identity="w",
+                                activity_type="remove_worktree", activity_id="1",
+                                retry_state=RetryState.NON_RETRYABLE_FAILURE)
+        crossed.__cause__ = failure
+        record = flow_wf.run_ending(crossed)  # what the workflow sends flow_close: the carried record, no words
+        self.assertEqual((record["kind"], record["cls"], record.get("said")), ("flow.unreadable", "contract", None))
+        settings = self.settings()
+        ref = FlowRef(repo=settings.repos[0], project_id=test_actions.PROJECT, process="watch")
+        acts = flow_acts.FlowActivities(test_actions.Engine(), settings)  # type: ignore[arg-type]
+        run = runlog.start(test_actions.PROJECT, settings.repos[0], "watch", target="environment",
+                           subject="production", executor="engine")
+        runlog.begin(run.id, "look")
+        runlog.end(run.id, "ok")
+        Path(flow_paths(settings, ref, run.id).log).parent.mkdir(parents=True, exist_ok=True)
+        problem = f"RepoMissing: {failure.message}"
+        with mock.patch("sfactory.reports.fill.refresh"), self.assertLogs(level="WARNING") as said:
+            asyncio.run(ActivityEnvironment().run(acts.flow_close, FlowStepInput(
+                ref=ref, run_id=run.id, problem=problem, ending=record, permanent=True)))
+        self.assertIn(f"failed outside a step: The run could not go on: the project's checkout or its settings "
+                      f"could not be read. ({problem})", "\n".join(said.output))  # the engine's log keeps it
+        told = runlog.why(runlog.get(run.id), when=str)
+        assert told is not None
+        self.assertEqual((told.kind, told.quote_head), ("flow.unreadable", f"{problem}"))
+
+
 class OldShapeInputs(test_actions.Base):
     """An execution begun before the record sends `problem` and no `ending`: its words are kept as recorded."""
 
@@ -752,7 +791,7 @@ class OldShapeInputs(test_actions.Base):
             asyncio.run(ActivityEnvironment().run(acts.flow_end, FlowStepInput(
                 ref=ref, run_id=run.id, step="look", attempt=row.attempt, result="failed",
                 problem="AgentFailed: the agent exited with 1")))
-            told = runlog.why(runlog.get(run.id), row.seq)
+            told = runlog.why(runlog.get(run.id), row.seq, when=str)
             assert told is not None
             self.assertEqual((told.kind, told.quote), (endings.LEGACY, "AgentFailed: the agent exited with 1"))
             other = runlog.start(test_actions.PROJECT, settings.repos[0], "watch", target="environment",
@@ -761,8 +800,8 @@ class OldShapeInputs(test_actions.Base):
             with self.assertLogs(level="WARNING") as said:
                 asyncio.run(ActivityEnvironment().run(acts.flow_close, FlowStepInput(
                     ref=ref, run_id=other.id, problem="the repo is gone")))
-        self.assertIn("failed outside a step: The run failed; this was recorded in the old format", "\n".join(said.output))
-        closed = runlog.why(runlog.get(other.id))
+        self.assertIn("failed outside a step: The run failed; this was written before endings were recorded", "\n".join(said.output))
+        closed = runlog.why(runlog.get(other.id), when=str)
         assert closed is not None
         self.assertEqual((closed.kind, closed.quote), (endings.LEGACY, "the repo is gone"))
 

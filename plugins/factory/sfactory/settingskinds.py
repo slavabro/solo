@@ -409,7 +409,9 @@ ENDING_LISTS = ("classes", "names", "optional", "times")  # an endings field wri
 
 def endings_text(before: str, kind: str, fields: dict[str, str]) -> str:
     """The project's endings.toml with one kind's entry changed or added from a face's fields: lists space-separated,
-    `quotes` yes or no, `sample` as `name=value; name=value`; an empty field takes its key out."""
+    `quotes` yes or no, `sample` as `name=value; name=value`; an empty field takes its key out, and so does one that
+    says what the factory's own kind says (endingsources.factory_fields): only what the project changed is its own,
+    so a later correction of the factory's words still reaches it."""
     try:
         data = tomllib.loads(before) if before.strip() else {}
     except tomllib.TOMLDecodeError as e:
@@ -419,9 +421,10 @@ def endings_text(before: str, kind: str, fields: dict[str, str]) -> str:
     if entry is None:
         entry = {"id": kind}
         entries.append(entry)
+    factory = endingsources.factory_fields(kind)
     for key, raw in fields.items():
         value = raw.strip()
-        if not value:
+        if not value or value == factory.get(key):
             entry.pop(key, None)
         elif key in ENDING_LISTS:
             entry[key] = value.split()
@@ -436,12 +439,12 @@ def endings_text(before: str, kind: str, fields: dict[str, str]) -> str:
             entry[key] = {k.strip(): v.strip() for k, _, v in pairs}
         else:
             entry[key] = value
-    data["kind"] = entries
+    entries = [k for k in entries if set(k) - {"id"}]  # a kind that says nothing of its own is the factory's again
     head = ("# The project's own sentences for how a step or run ended, beside the factory's (sfactory/endings.toml):\n"
             "# its own kinds, and its words for a factory kind. Changed from the Desk, the API or the CLI (the\n"
             "# `endings` settings kind).\n")
-    return head + "\n".join(tomledit.table_text((k,), v) for k, v in data.items() if k != "kind") + (
-        "\n" if len(data) > 1 else "") + tomledit.table_text(("kind",), entries)
+    tables = [tomledit.table_text((k,), v) for k, v in data.items() if k != "kind"]
+    return head + "\n".join(tables + ([tomledit.table_text(("kind",), entries)] if entries else []))
 
 
 def _endings(cfg: Config, name: str, fields: dict[str, str]) -> Change:

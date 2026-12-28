@@ -11,6 +11,7 @@ import datetime as dt
 import html
 import json
 import re
+import sys
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -31,6 +32,9 @@ from engine.workflows import flow as flow_wf
 from engine.workflows.flow import FlowWorkflow
 from tests import test_actions
 from tests.test_desk import Served
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
+from test_runlog import write_run  # noqa: E402 — runs written at given times (tests/test_runlog.py)
 
 ACTIVITIES = Path(__file__).resolve().parents[1] / "engine" / "activities"
 HISTORY = Path(__file__).parent / "histories" / "flow-step-failed.json"
@@ -55,10 +59,10 @@ class EveryFace(test_actions.Base, Served):
         settings = self.settings()
         run = self.failed(settings)
         sentence = "At Look, its check was not met."
-        read = ops.run_why(run)
+        read = ops.run_why(settings, run)
         assert read is not None
         self.assertEqual((read["sentence"], read["quote_head"]), (sentence, "FAIL: test_total (t.T)"))
-        outputs = ops.run_outputs(run.id)
+        outputs = ops.run_outputs(settings, run.id)
         self.assertEqual([o["why"]["sentence"] for o in outputs if o.get("why")], [sentence])
         self.assertNotIn("note", outputs[0])
         self.serve(self, settings)
@@ -68,12 +72,19 @@ class EveryFace(test_actions.Base, Served):
         text = html.unescape(page)
         # one ending part: the step's; the run's own says the same, so it is not drawn again (the lost-time figure's
         # lede names where the time went with the same sentence: a figure, not a second telling)
-        self.assertEqual((page.count('class="callout ending'), text.count(f"<strong>Not met:</strong> {sentence}")),
-                         (1, 1))
+        self.assertEqual(page.count('class="callout ending'), 1)
+        self.assertEqual(re.findall(r'<p class="ending-head">.*?</span></span> (.*?)</p>', text), [sentence])
         self.assertIn("“FAIL: test_total (t.T)”", text)
         for twice in ("Lost, failed", "Why:"):
             self.assertNotIn(twice, text)
-        listed = overview.failed_runs(overview.Reads(live=None, runs=runlog.recent()), "f")  # type: ignore[arg-type]
+        # the resume confirmation tells the same ending: its sentence and the first line of its words, never the dict
+        status, _, page = self.get(f"/confirm?action=flow-resume&run={run.id}")
+        self.assertEqual(status, 200, page)
+        text = html.unescape(page)
+        self.assertIn(f"{sentence} What the command said: “FAIL: test_total (t.T)”", text)
+        self.assertNotIn("{'kind'", text)
+        reads = overview.Reads(live=None, runs=runlog.recent())  # type: ignore[arg-type]
+        listed = overview.failed_runs(reads, settings, "f")
         self.assertEqual([html.unescape(str(p)).count(sentence) for p in listed], [1])
         self.assertIn(sentence, flow.outputs_text(run))
         blocks = report_fill.engine_blocks(run, lambda step: None, None, {"look": "Look"}, [], None,
@@ -109,18 +120,27 @@ class Measure(unittest.TestCase):
         self.addCleanup(env.stop)
 
     def test_complete_fallback_and_old_rows_are_counted_and_said_by_step(self):
-        self.assertEqual(runlog.measure_of([])["says"], "No step ended badly in the window.")
+        self.assertEqual(runlog.measure_of([])["says"], "No step ended badly.")
         for ending in (checked("Verify"), endings.Ending("no.such", causes.CHANGE, {"step": "Verify"})):
             run = runlog.start("p", "", "feature", parallel=True)
             runlog.begin(run.id, "verify")
             runlog.end(run.id, "failed", cause=causes.CHANGE, ending=ending)
             runlog.finish(run.id, "failed")
-        got = runlog.ending_measure("p")
-        self.assertEqual((got["ended"], got["complete"], got["legacy"]), (2, 1, 0))
-        self.assertIn("Verify ended badly", got["says"])
-        self.assertNotIn("no.such", got["says"])  # a finding names steps, never a kind id
-        api_read = api.READS["ending-measure"]
-        self.assertIn("ended", api_read.describe if hasattr(api_read, "describe") else "ended")
+        # a row written before the record: its words kept as plain text (test_runlog.write_run)
+        write_run([{"id": "old", "project": "p", "process": "feature", "started": 60, "ended": 30, "result": "failed",
+                    "steps": [{"step": "verify", "begun": 60, "ended": 30, "result": "failed",
+                               "note": "AgentFailed: the agent exited with 1"}]}], dt.datetime.now(dt.UTC))
+        settings = EngineSettings()
+        ctx = api.Ctx(settings, "desk", lambda op: None, None, None)  # type: ignore[arg-type]
+        for got in (api.perform(api.READS["ending-measure"], ctx, {"days": "30"}),  # the read every face uses
+                    ops.ending_measure(settings, "p")):
+            with self.subTest(days=got["days"]):
+                self.assertEqual((got["ended"], got["complete"], got["legacy"]), (3, 1, 1))
+                self.assertEqual(got["fallback"], [{"step": "verify", "kind": "no.such", "count": 1,
+                                                    "sentence": "Verify ended badly, and how was not recorded."}])
+                self.assertEqual(got["says"], "1 of 3 steps that ended badly said why in full; 1 did not (Verify ended "
+                                              "badly, and how was not recorded); 1 is from before endings were "
+                                              "recorded.")  # steps by name, never a kind id
 
 
 class Support(unittest.TestCase):
@@ -167,6 +187,15 @@ class Transport(unittest.TestCase):
         said = endingsources.AgentSource().ending(endingsources.AgentFact("Build", "exited", 20,
                                                                           last_words="x" * 100_000))
         self.assertLess(len(json.dumps(endings.plain(said, quote=False))), 500)  # no words in a workflow payload
+
+    def test_the_workflow_imports_the_pure_core_only(self):
+        """The workflow tells the engine's own record with the runtime's pure core, never `engine.factory` (whose
+        import loads every plugin module, files and processes) or `endingsources` (the catalogue's file readers)."""
+        tree = ast.parse((Path(flow_wf.__file__)).read_text())
+        imported = {n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module} | {
+            a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
+        self.assertIn("factory_runtime.endings.core", imported)
+        self.assertEqual([m for m in imported if m.startswith("engine.factory") or "endingsources" in m], [])
 
     NOT_A_STEP = {"poll_events"}  # reads the trackers' events on a schedule: no step or run ends there
 

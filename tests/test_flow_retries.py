@@ -91,7 +91,7 @@ class Retries(Base):
         runlog.finish(self.run_.id, "failed", says=endingsources.EngineSource().ending(
             endingsources.EngineFact("", "between_steps")))
         run = runlog.get(self.run_.id)
-        told = runlog.why(run)
+        told = runlog.why(run, when=str)
         assert told is not None
         self.assertEqual((told.sentence, runlog.resumable(run), runlog.reruns(run)),
                          ("The engine stopped the run between steps; no step is at fault.", True, ""))
@@ -105,7 +105,7 @@ class Retries(Base):
         runlog.finish(self.run_.id, "failed")
         failed = runlog.get(self.run_.id)
         self.assertEqual((runlog.resumable(failed), runlog.reruns(failed)), (True, "verify"))
-        told = runlog.why(failed)
+        told = runlog.why(failed, when=str)
         assert told is not None
         self.assertEqual((told.quote, told.next), ("it failed", "The run stopped here."))
         runlog.reopen(failed.id)

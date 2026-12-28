@@ -20,7 +20,7 @@ deterministic commands around its steps. The one record every executor writes (a
     lose_trust(project, process, step, reason, run) / trust_lost(...)   D-8: a trusted step asks again, and why
     get(run_id) -> Run | None;  runs(project, process, since) -> list[Run];  recent(limit) -> list[Run]
     step_times(project, process, since, before) -> {step: [seconds]}   what each step of a flow took, when it passed
-    why(run, seq) -> endings.Told | None        why a step or the run ended, as every face tells it: the one reader of
+    why(run, seq, when=) -> endings.Told | None why a step or the run ended, as every face tells it: the one reader of
                                                 the record; endings_of(run_ids), words_of(run), ending_measure(...) read
                                                 it in bulk, a person's words alone, and how complete the records are
 
@@ -44,7 +44,7 @@ import datetime as dt
 import json
 import re
 import sqlite3
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -951,7 +951,7 @@ def _read_ending(run: Run, row: StepRow | None, stored: str) -> endings.Ending |
     reads as one too."""
     if not stored and not (row is not None and row.result in ENDED_BADLY):
         return None
-    shorten, home = endingsources.quoting(Path(run.root))
+    shorten, home = endingsources.quoting(endingsources.home(run.project, run.root))
     names = {"step": row.step, "result": row.result or ""} if row is not None else {"step": run.process,
                                                                                     "result": run.result or ""}
     return endings.decode(stored) or endings.legacy(stored, causes.class_of(row.cause) if row else "", names, shorten,
@@ -1003,13 +1003,15 @@ def _read_says(run: Run) -> endings.Ending | None:
     return _read_ending(run, None, run.says) if run.says else None
 
 
-def why(run: Run, seq: int | None = None, waiting: bool = False,
-        known: Mapping[tuple[str, int], endings.Ending] | None = None) -> endings.Told | None:
+def why(run: Run, seq: int | None = None, *, when: Callable[[str], str],
+        known: Mapping[tuple[str, int], endings.Ending] | None = None, own: bool = False) -> endings.Told | None:
     """Why a step (`seq`) or the run ended, told as every face tells it (endings.Told): the sentence, what happened
     next, what a person can do, and the source's own words. None when nothing ended badly and nothing was said. The one
-    reader of the stored record: every face, the API and the CLI read through it. `waiting`: the run waits for a
-    person's answer, as the faces' one reader of waits says (engine ops.waits, brief.waiting_runs). `known`: the
-    records `endings_of` read already for a window of runs, so a page of them reads the store once."""
+    reader of the stored record: every face, the API and the CLI read through it. Whether the run waits for a person
+    is its own to work out (`_waits`), so every face gets the same Told. `when`: how the face says an instant (its
+    zone and format, ui/fmt.py `instant`); the store formats none. `known`: the records `endings_of` read already for
+    a window of runs, so a page of them reads the store once. `own`: the run's own record only (what no step's row
+    tells: a person's stop, its cost cap, what it could not file, the engine's between steps), None when it has none."""
     kept = known if known is not None else endings_of([run])
     row: StepRow | None
     if seq is not None:
@@ -1018,13 +1020,30 @@ def why(run: Run, seq: int | None = None, waiting: bool = False,
             return None
         ending = kept.get((run.id, row.seq))
     else:
-        row = _failed_step(run)
-        ending = _run_ending(run, kept)
+        row = None if own else _failed_step(run)
+        ending = _own_ending(run, kept) if own else _run_ending(run, kept)
     if ending is None:
         return None
-    nxt = _next(run, row, waiting)
-    cat = endingsources.catalogue(Path(run.root))
-    return cat.told(ending, nxt, _can_do(run, row, nxt), when=when)
+    # what came next, and what to do, belong to an ending that went badly (a step's, or the run's own): words kept
+    # with a step that went well (a person's note at an approval, a handover's line) are only themselves
+    bad = row.result in ENDED_BADLY if row is not None else bool(run.ended and run.result not in ("ok", "approved"))
+    nxt = _next(run, row) if bad else None
+    cat = endingsources.catalogue(endingsources.home(run.project, run.root))
+    return cat.told(ending, nxt, _can_do(run, row, nxt) if nxt is not None else (), when=when)
+
+
+def _own_ending(run: Run, kept: Mapping[tuple[str, int], endings.Ending]) -> endings.Ending | None:
+    """The run's own record, apart from any step's: what it stored (`runs.says`), else the engine's between steps when
+    it failed and no step row tells why."""
+    if not run.ended:
+        return None
+    if (own := _read_says(run)) is not None:
+        return own
+    row = _failed_step(run)
+    told_at_step = row is not None and kept.get((run.id, row.seq)) is not None
+    if run.result == "failed" and not told_at_step:
+        return endingsources.EngineSource().ending(endingsources.EngineFact("", "between_steps"))
+    return None
 
 
 def _run_ending(run: Run, kept: Mapping[tuple[str, int], endings.Ending]) -> endings.Ending | None:
@@ -1034,10 +1053,8 @@ def _run_ending(run: Run, kept: Mapping[tuple[str, int], endings.Ending]) -> end
     if not run.ended:
         return None
     row = _failed_step(run)
-    own = _read_says(run)
     step_end = kept.get((run.id, row.seq)) if row is not None else None
-    if step_end is None and own is None and run.result == "failed":
-        own = endingsources.EngineSource().ending(endingsources.EngineFact("", "between_steps"))
+    own = _own_ending(run, kept)
     if step_end is not None and own is not None:  # the run's own words ride beside the step's (what it could not file)
         return endingsources.compose([step_end, own, *own.also])
     return step_end or own
@@ -1049,17 +1066,15 @@ def run_ending(run: Run) -> endings.Ending | None:
     return _run_ending(run, endings_of([run]))
 
 
-def when(iso: str) -> str:
-    """An instant as a person reads it beside an ending: the local hour and minute, with the day when it is not
-    today."""
-    at = parse_ts(iso) if iso else None
-    if at is None:
-        return iso
-    local, today = at.astimezone(), dt.datetime.now().astimezone().date()
-    return f"{local:%H:%M}" if local.date() == today else f"{local:%b} {local.day} at {local:%H:%M}"
+def _waits(run: Run) -> bool:
+    """Whether the open run waits for a person's answer: the one reader of waits the inbox and every face use
+    (brief.waits), asked here so no face tells it on its own."""
+    from . import brief
+
+    return brief.waits(run)
 
 
-def _next(run: Run, row: StepRow | None, waiting: bool = False) -> endings.Next:
+def _next(run: Run, row: StepRow | None) -> endings.Next:
     """What came after the ending, from the run log alone: a later attempt of the step, the run held or waiting, or
     the run's end."""
     later = next((s for s in run.steps if row is not None and s.seq > row.seq and s.step == row.step), None)
@@ -1068,7 +1083,7 @@ def _next(run: Run, row: StepRow | None, waiting: bool = False) -> endings.Next:
                  else "again_failed")
         return endings.Next(state, at=later.begun)
     if not run.ended:
-        if waiting:
+        if _waits(run):
             step = run.open_step
             return endings.Next("held_person", what=f"an answer at {step.step}" if step else "an answer")
         return endings.Next("held_by_system", what=holds_words(run.held, run.data)) if run.held else endings.Next("")
@@ -1107,7 +1122,7 @@ def measure_of(runs_in: Iterable[Run]) -> dict[str, Any]:
     ended = complete = legacy = 0
     fell: dict[tuple[str, str], tuple[int, str]] = {}  # (step, kind): how many, and the first one's sentence
     for run in runs_in:
-        cat = endingsources.catalogue(Path(run.root))
+        cat = endingsources.catalogue(endingsources.home(run.project, run.root))
         for row in run.steps:
             if row.result not in ENDED_BADLY or (e := found.get((run.id, row.seq))) is None:
                 continue
@@ -1128,15 +1143,15 @@ def measure_of(runs_in: Iterable[Run]) -> dict[str, Any]:
 
 
 def measure_line(ended: int, complete: int, legacy: int, fallback: list[dict[str, Any]]) -> str:
-    """The measure as the finding a person reads: never a kind id, never a percentage of nothing."""
+    """The measure as the finding a person reads, in plain words: never a kind id, never a percentage of nothing."""
     if not ended:
-        return "No step ended badly in the window."
+        return "No step ended badly."
     fell = sum(int(f["count"]) for f in fallback)
-    parts = [f"{complete} of {ended} {'step' if ended == 1 else 'steps'} that ended badly had a complete record"]
+    parts = [f"{complete} of {ended} {'step' if ended == 1 else 'steps'} that ended badly said why in full"]
     if fell:
-        parts.append(f"{fell} fell back ({'; '.join(str(f['sentence']).rstrip('.') for f in fallback)})")
+        parts.append(f"{fell} did not ({'; '.join(str(f['sentence']).rstrip('.') for f in fallback)})")
     if legacy:
-        parts.append(f"{legacy} {'was' if legacy == 1 else 'were'} from before")
+        parts.append(f"{legacy} {'is' if legacy == 1 else 'are'} from before endings were recorded")
     return "; ".join(parts) + "."
 
 
@@ -1149,6 +1164,12 @@ def resumable(run: Run) -> bool:
     if run.result == "interrupted":
         return last is not None and last.result == "interrupted"
     return run.result == "failed"
+
+
+def engine_resumable(run: Run) -> bool:
+    """Whether a face may offer Resume on `run`: the engine ran it (a developer's session resumes in the session) and
+    it can go on (`resumable`). The one owner of that pair; every face asks it."""
+    return run.executor == "engine" and resumable(run)
 
 
 def reruns(run: Run) -> str:
