@@ -104,8 +104,10 @@ A framework's dependency is an optional extra (`factory-runtime[temporal]`), so 
 **Checked in CI** (`runtime/tests/test_module_contract.py`, `factory_runtime/testing/contract.py`): a package with a `core/`
 is a module. Its `core/`, `ports.py` and `events.py` import only the standard library, pydantic and its own core, ports and
 events, and read no environment; its bindings may import its core and ports, never the reverse; no module imports another,
-except `factory_runtime.temporal` and, in bindings, the process module's step-type API (the one cross-import this section
-needs: a module adds its own step types). The packages that predate the contract (`process`, `temporal`, `testing`) are
+except `factory_runtime.temporal` and, in bindings, the process module's step-type API (a module adds its own step
+types), and the core of `factory_runtime.endings` from any layer, a core included (`SHARED_CORE`: the record every module
+tells an ending with is one pure standard-library file, a shared base and not a module of its own kind; its bindings and
+testing stay out of reach). The packages that predate the contract (`process`, `temporal`, `testing`) are
 listed as exempt in the check, not skipped silently.
 
 **A module never:**
@@ -171,6 +173,7 @@ different owners.
 | `factory_runtime.temporal` (settings, client, converter, sandbox, worker definition, replay check) | the Temporal binding's base, shared by every module's Temporal binding |
 | `factory_runtime.process` | the process module: a core (step interpreter, conditions, templates; today they import `temporalio.workflow` for a few calls) and its Temporal binding, proven by the golden runs |
 | `factory_runtime.testing` | the test kit; the golden runs become the durable-execution conformance suite |
+| `factory_runtime.endings` | built in this shape (#792): the record of why a step or run ended, its catalogue and what a face shows, a byte-identical copy of the factory's `sfactory/endings.py` with its conformance suite; the one core another module's core may import |
 | `factory_runtime.support` | built in this shape (#417): a framework-free core, its ports, a SQLite and a command binding with their conformance cases. The factory's engine is its first system; a product composes its own |
 | Agent jobs, decisions, notifications, triggers (in FamilyOffice), and its support desk | modules written in this shape when their tasks move them (F-41, F-13); the desk adopts `factory_runtime.support` (F-24) |
 | The engine's hand-written team workflow | the process module with factory step types, built from a worker definition (F-26) |

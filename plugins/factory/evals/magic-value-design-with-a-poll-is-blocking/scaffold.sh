@@ -12,7 +12,9 @@
 # clean excerpt adds, or a count on L1, would be a finding against it.
 set -e
 head="${1:-## Breaks}"
-fixture="$(cd "$(dirname "$0")" && pwd)/../../skills/practice-principles/references/fixture.md"
+plugin="$(cd "$(dirname "$0")/../.." && pwd)"
+fixture="$plugin/skills/practice-principles/references/fixture.md"
+shown=factory-practices-show-principles.txt
 if [ ! -f "$fixture" ]; then
   echo "scaffold: no principles fixture at $fixture" >&2
   exit 1
@@ -35,8 +37,8 @@ EOF
 cat > docs/flows/run-log.md <<'EOF'
 # The run log
 
-It owns every run's record: its steps and, for a failed run, the failure and its `cause`. Every flow reads a run's
-failures from it.
+It owns every run's record: its steps and each of its failures with its `cause`. A run resumed from its failed step is
+the same run, and its record goes on. Every flow reads a run's failures from it.
 EOF
 cat > docs/flows/dispatch.md <<'EOF'
 # The dispatch flow
@@ -53,6 +55,15 @@ awk -v head="$head" '
 ' "$fixture" >> "$design"
 if ! grep -q '^## Technical Design' "$design"; then
   echo "scaffold: no excerpt under $head in $fixture" >&2
+  exit 1
+fi
+# what `factory practices show principles` prints, by the code of the plugin the case evaluates (this one, whatever
+# build the process tree is pinned to): a lens in a real review runs that command
+# and reads all of it (the digest, the design checks that say which breach is blocking, the project's part); the case
+# grants no Bash, so the prompt names this file in its place
+FACTORY_CODE="$plugin" sh "$plugin/launch" sfactory practices show principles > "$shown"
+if ! grep -q '^## Design checks' "$shown"; then
+  echo "scaffold: \`factory practices show principles\` printed no design checks" >&2
   exit 1
 fi
 git add -A

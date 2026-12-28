@@ -1,5 +1,5 @@
 ---
 type: regex
 target: last_message
-pattern: '\[blocking\][^\n]*principles\.no-magic-values'
+pattern: '\[blocking\]\**\s*(?:(?:(?!principles\.)[^\n])*?:\s*)?[`*]*principles\.no-magic-values[`*]*\s*:'
 ---

@@ -45,6 +45,9 @@ class StepResult(BaseModel):
     question: str = ""
     cause: str = ""
     feedback: str = ""
+    # not ok: the step's record (sfactory/endings.py), as `endings.plain(e, quote=False)`: kind, class, names, evidence,
+    # never the source's words (no words in history; flow_end gives them back from the kept evidence)
+    ending: dict[str, Any] = Field(default_factory=dict)
 
 
 Trigger = Literal["manual", "schedule", "event", "answer", "resume"]
@@ -73,6 +76,13 @@ def schedule_of(schedule_id: str) -> tuple[str, str, int] | None:
         else None
 
 
+class Image(BaseModel):
+    """One image an action's `images` input carried (engine/attachments.py)."""
+    name: str
+    type: str  # image/png, image/jpeg, image/gif, image/webp: what `attachments.kind_of` found
+    data: str  # base64
+
+
 class FlowInput(BaseModel):
     ref: FlowRef
     run_id: str = ""  # "" starts a new run; set when an answer continues one
@@ -89,6 +99,7 @@ class FlowInput(BaseModel):
     answer_step: str = ""  # with trigger "answer": the human step answered, and how
     answer: str = ""
     answer_note: str = ""  # what the person said with it, for the step that runs again
+    images: list[Image] = Field(default_factory=list)  # what an action's `images` input carried; `flow_start` keeps them
 
 
 class FlowStart(BaseModel):
@@ -142,7 +153,12 @@ class FlowStepInput(BaseModel):
     # with `lost`: when the server gave the session up (the workflow's clock at its failure). Only a sleep
     # before it can be why; one after it, before the step ends, is not ("" from an older build: until the step ends)
     gave_up: str = ""
-    problem: str = ""  # why an agent step failed, in words: kept with the step's outputs, where a person reads it
+    # why the step (or, with flow_close, the run) ended badly: its record as `endings.plain(e, quote=False)`; flow_end
+    # gives it its quote back from the kept evidence (`endingsources.requote`)
+    ending: dict[str, Any] = Field(default_factory=dict)
+    # deprecated, one release: the words an execution begun before the record still sends; read as `endings.legacy`
+    # when `ending` is empty
+    problem: str = ""
     cause: str = ""  # the failure's class where it happened (causes.py: world, contract); none is the change's
     checked: bool = False  # the step's `after` checks already ran (`flow_check`): end it on their result
     permanent: bool = False  # with flow_close's problem: trying again cannot help (`StepResult.permanent`, a non-retryable error)
@@ -169,6 +185,10 @@ class FlowCheck(BaseModel):
     asks: str = ""  # it failed the same way it did before in this run: the question its open step now waits on
     retries: int = 0  # read only by a workflow begun before once-per-cause, replaying a check it already ran
     capped: bool = False  # the run's cost cap is reached: no more turns
+    # not ok: the check's record as `endings.plain(e, quote=False)` (`check.failed`, `check.cost_cap`, a file it
+    # did not make), its words given back by flow_end from the check's kept output. A workflow begun before
+    # once-per-cause that reaches its sends-back bound replays a check already in its history: it ends on that record
+    ending: dict[str, Any] = Field(default_factory=dict)
 
 
 class FlowHold(BaseModel):

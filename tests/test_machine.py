@@ -541,5 +541,61 @@ class AgainstARealCompose(MachineTest):
             self.assertEqual(cli.execute([steps(SETUP)], SETUP, host), 0)  # and it comes up again
 
 
+class MergedSettingsTest(unittest.TestCase):
+    """The settings a machine sets a project up by, read from GitHub before any checkout is here: `.factory.toml`
+    alone, or, once it says the project has moved, with the config branch's settings file beside it."""
+
+    MARKED = '[repo]\nconfig = "factory/config"\n[sdlc]\ndir = "proc"\n'
+    ROLES = '[machine.dev]\ncheckout = "/srv/app"\n[machine.dev.own]\nkind = "commands"\ninstall = ["make setup"]\n'
+
+    def read(self, code: str, answers: dict[str, tuple[int, str, str]]):
+        """`plan._merged` with GitHub stood in: `answers` maps a path asked of `gh api` to (exit, stdout, stderr)."""
+        asked: list[str] = []
+
+        def call(root, *args, **kw):
+            asked.append(args[1])
+            code_, out, err = answers[args[1]]
+            return subprocess.CompletedProcess(["gh", *args], code_, out, err)
+
+        with mock.patch.object(plan, "remote_config", lambda project: code), mock.patch.object(plan.gh, "call", call):
+            try:
+                return plan._merged(PROJECT, None), asked
+            except MachineError as e:
+                return e, asked
+
+    FILE = f"repos/{PROJECT}/contents/proc/settings.toml?ref=factory/config"
+    BRANCH = f"repos/{PROJECT}/branches/factory/config"
+
+    def test_a_moved_projects_roles_come_from_the_config_branchs_settings_file_in_its_sdlc_folder(self):
+        cfg, asked = self.read(self.MARKED, {self.FILE: (0, self.ROLES, "")})
+        self.assertEqual(asked, [self.FILE])  # the folder `[sdlc] dir` names, on the config branch
+        self.assertEqual(cfg.machine.roles["dev"].checkout, "/srv/app")
+
+    def test_a_project_not_moved_reads_its_factory_toml_alone(self):
+        cfg, asked = self.read(self.ROLES, {})
+        self.assertEqual((asked, cfg.machine.roles["dev"].checkout), ([], "/srv/app"))
+
+    def test_a_branch_github_says_it_has_not_refuses_naming_the_push_that_restores_it(self):
+        from sfactory import confighome
+        e, asked = self.read(self.MARKED, {self.FILE: (1, "", "gh: Not Found (HTTP 404)\n"),
+                                           self.BRANCH: (1, "", "gh: Branch not found (HTTP 404)\n")})
+        self.assertIsInstance(e, MachineError)
+        self.assertIn(confighome.lost(forge="GitHub"), str(e))
+        self.assertIn("git push origin <its head>:refs/heads/factory/config", str(e))
+
+    def test_a_branch_with_no_settings_file_holds_no_settings(self):
+        cfg, _ = self.read(self.MARKED, {self.FILE: (1, "", "gh: Not Found (HTTP 404)\n"), self.BRANCH: (0, "", "")})
+        self.assertEqual(cfg.machine.roles, {})
+
+    def test_any_other_failure_is_githubs_own_words_and_never_a_lost_branch(self):
+        for answers in ({self.FILE: (1, "", "gh: Bad credentials (HTTP 401)\n")},
+                        {self.FILE: (1, "", "gh: Not Found (HTTP 404)\n"),
+                         self.BRANCH: (1, "", "error connecting to api.github.com\n")}):
+            e, _ = self.read(self.MARKED, answers)
+            self.assertIsInstance(e, MachineError)
+            self.assertNotIn("push it back", str(e))
+            self.assertTrue("Bad credentials (HTTP 401)" in str(e) or "error connecting" in str(e), str(e))
+
+
 if __name__ == "__main__":
     unittest.main()

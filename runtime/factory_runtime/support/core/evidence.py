@@ -6,30 +6,16 @@ from __future__ import annotations
 import re
 from collections.abc import Sequence
 
+from factory_runtime.endings.core.model import HIDDEN as HIDDEN, redact as _redact
+
 from .model import Attempt, Case
 from .operations import Operation
 
-HIDDEN = "[redacted]"
-
-_SECRETS = (
-    re.compile(r"\b[a-z]+_pat_\w{10,}"),  # a fine-grained personal access token, whoever issued it
-    re.compile(r"gh[pousr]_\w+"),
-    re.compile(r"sk-[\w-]{16,}"),
-    re.compile(r"AKIA[0-9A-Z]{16}"),
-    re.compile(r"(?<=\bBearer )\S+", re.I),
-    re.compile(r"(?<=\bBasic )[\w+/=.-]+", re.I),
-    re.compile(r"(?<=://)[^/\s:@]+:[^/\s@]+(?=@)"),  # user:password@ in a URL
-)
-# A name that says it holds a secret, quoted or not, then `=` or `:` with spaces or quotes around it: its value.
-_NAMED = re.compile(r"""(["']?[\w.-]*(?:token|secret|passw(?:or)?d|pwd|apikey|(?:\b|_|-)key)["']?"""
-                    r"""\s*[=:]\s*["']?)([^\s"',;}]+)""", re.I)
-
 
 def redact(text: str) -> str:
-    """The text with what looks like a credential taken out."""
-    for pattern in _SECRETS:
-        text = pattern.sub(HIDDEN, text)
-    return _NAMED.sub(lambda m: m.group(1) + HIDDEN, text)
+    """The text with what looks like a credential taken out. The one redaction is the endings core's (the shared base
+    a module's core may import: testing/contract.py, SHARED_CORE); it keeps its name here for support's callers."""
+    return _redact(text)
 
 
 def sentence(text: str) -> str:

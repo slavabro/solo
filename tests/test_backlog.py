@@ -7,6 +7,7 @@ Run: python3 -m unittest discover -s tests"""
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import datetime as dt
 import io
 import json
@@ -30,7 +31,7 @@ from sfactory.tasks.port import Bucket, Refused, open_tracker  # noqa: E402
 from sfactory.tasks.providers import memory  # noqa: E402
 from sfactory.tasks.store import TaskStore  # noqa: E402
 from test_designcheck import whole  # noqa: E402
-from test_flow import git, make_project  # noqa: E402
+from test_flow import ending_for, git, make_project  # noqa: E402
 
 KNOWN = frozenset({"cos", "product", "design", "engineering", "quality", "release", "upkeep"})  # the org's departments
 
@@ -272,7 +273,7 @@ class Board(unittest.TestCase):
             runlog.begin(r.id, "start")
             b = self.make([task("1", status="approved")], [runlog.get(r.id)])
             self.assertEqual((b.card("1").column, b.counts["approved"]), ("stage:Design", 0))
-            runlog.end(r.id, "failed", cause=runlog.CHANGE)
+            runlog.end(r.id, "failed", cause=runlog.CHANGE, ending=ending_for("failed"))
             runlog.finish(r.id, "failed")
             b = self.make([task("1", status="approved")], [runlog.get(r.id)])
         self.assertEqual((b.card("1").column, b.card("1").stopped.result), ("approved", "failed"))
@@ -326,6 +327,26 @@ class Board(unittest.TestCase):
                 runlog.finish(r.id, result)
                 card = self.make([task("1", status="in_progress")], [runlog.get(r.id)]).card("1")
                 self.assertEqual((card.column, card.stopped and card.stopped.result), ("stage:Build", stopped))
+
+    def test_only_the_newest_ended_engine_run_that_can_go_on_is_resumable(self):
+        def run(result: str | None, executor: str = "engine", started: str = "2026-12-01T00:00:00+00:00"):
+            r = runlog.start("o/r", "/x", "feature-delivery", target="task", subject="1", executor=executor)
+            runlog.begin(r.id, "build")
+            if result:
+                runlog.finish(r.id, result)
+            return dataclasses.replace(runlog.get(r.id), started=started)
+
+        for name, result, executor, want in (("failed on the engine", "failed", "engine", True),
+                                             ("ok", "ok", "engine", False), ("still open", None, "engine", False),
+                                             ("failed in a session", "failed", "session", False)):
+            with self.subTest(name), runs_db():
+                got = self.make([task("1", status="in_progress")], [run(result, executor)]).card("1").runs
+                self.assertEqual([m.resumable for m in got], [want])
+        with runs_db():  # an older failed run under a newer one is superseded: only the newest may resume
+            old = run("failed")
+            new = run("failed", started="2026-12-02T00:00:00+00:00")
+            got = self.make([task("1", status="in_progress")], [old, new]).card("1").runs
+        self.assertEqual([(m.run, m.resumable) for m in got], [(new.id, True), (old.id, False)])
 
     def test_a_failed_run_marks_an_open_task_stopped(self):
         with runs_db():
@@ -633,7 +654,27 @@ class Steps(unittest.TestCase):
         self.assertEqual(steps.scope(self.env(run), self.repo), "1 files declared")
         self.design(key, ("desk/pages.py",), looks='```toml\n[[look]]\nid = "home"\npage = "/"\n```',
                     criteria="- [ ] the home page reads (look:home)")
+        # an app that will not start is no verdict on the design: the check passes and says its pages were not asked for
+        self.assertRegex(steps.scope(self.env(run), self.repo), r"^1 files declared; its looks' pages were not asked for "
+                                                                r"\(the app exited \(127\)")
+
+    def test_scope_refuses_a_look_whose_page_the_look_server_does_not_serve(self):
+        # seen live (27 Dec): three designs named a page that answered 404, and heard it only after the design's review
+        serve = f'exec "{sys.executable}" -m http.server "$PORT" --bind 127.0.0.1'
+        with (self.repo / ".factory.toml").open("a") as toml:
+            toml.write(f"\n[look]\nserve = '{serve}'\n")
+        git("commit", "-qam", "looks", cwd=self.repo)
+        git("push", "-q", "origin", "main", cwd=self.repo)
+        key = self.tracker.create(Draft(title="Six")).key
+        run = runlog.start(self.project, str(self.repo), "feature-delivery", target="task", subject=key)
+        look = '```toml\n[[look]]\nid = "home"\npage = "{page}"\n```'
+        self.design(key, looks=look.format(page="/no-such-page"), criteria="- [ ] the home page reads (look:home)")
+        with self.assertRaisesRegex(steps.StepError, r"look:home page /no-such-page answered 404; a look names a page the "
+                                                     r"look server serves"):
+            steps.scope(self.env(run), self.repo)
+        self.design(key, looks=look.format(page="/"), criteria="- [ ] the home page reads (look:home)")
         self.assertEqual(steps.scope(self.env(run), self.repo), "1 files declared")
+        self.assertEqual([p.name for p in self.repo.iterdir() if p.name == "serve.log"], [])  # nothing is kept
 
     def at(self, run: runlog.Run, step: str, result: str, cause: str = "") -> None:
         """A step of the run ends `result`, with the work committed as it stands (the head a later approval reads)."""
@@ -642,7 +683,7 @@ class Steps(unittest.TestCase):
         row = runlog.begin(run.id, step)
         runlog.output_begin(run.id, row.seq, step, row.attempt, "")
         runlog.output_end(run.id, row.seq, head=git("rev-parse", "HEAD", cwd=self.repo))
-        runlog.end(run.id, result, cause=cause)
+        runlog.end(run.id, result, cause=cause, ending=ending_for(result, cause))
 
     def test_widened_names_the_rules_files_the_build_added_to_the_approved_scope(self):
         key = self.tracker.create(Draft(title="Cases")).key
@@ -795,7 +836,7 @@ class Steps(unittest.TestCase):
         # the one end path (flow.close): a person's stop, a failure, any end files what the run kept and did not file
         run = runlog.start(self.project, str(self.repo), "upgrade")
         self.kept(run, "upgrade", [{"title": "Upgrade db 15 → 17", "body": "Needs a migration."}])
-        with flow.at_ref(self.repo, "origin/main") as project:
+        with flow.at_ref(self.repo, config.Revision("origin/main", "")) as project:
             ended = flow.close(project, run.id, "stopped")
             self.assertTrue(flow.close(project, run.id, "failed", cause=runlog.ENGINE)["already"])  # ends once
         self.assertEqual([t.title for t in self.tracker.tasks()], ["Upgrade db 15 → 17"])
@@ -806,7 +847,7 @@ class Steps(unittest.TestCase):
         run = runlog.start(self.project, str(self.repo), "upgrade")
         self.kept(run, "upgrade", [{"title": "Upgrade db", "body": "x"}])
         with mock.patch.object(memory.MemoryTracker, "create", side_effect=steps.TrackerError("the tracker is down")), \
-                flow.at_ref(self.repo, "origin/main") as project:
+                flow.at_ref(self.repo, config.Revision("origin/main", "")) as project:
             flow.close(project, run.id, "stopped")
         ended = runlog.get(run.id)
         self.assertEqual(ended.result, "stopped")
@@ -950,6 +991,25 @@ class Steps(unittest.TestCase):
         self.assertEqual(refused(jira, "task.drop"), "")
         self.assertEqual(refused(jira + '[tracker.map]\napproved = "status:Ready"\n'), "")
         self.assertEqual(refused('[tracker]\nkind = "github"\nrepo = "o/r"\n'), "")
+
+    def test_the_cli_sends_each_image_file_with_a_task_from_your_words_as_its_path(self):
+        from sfactory.tasks import cli as tasks_cli
+        cfg = config.load(self.repo)
+        shots = [str(self.base / "a.png"), str(self.base / "b.jpg")]
+        with mock.patch.object(tasks_cli, "_engine", return_value=0) as engine:
+            self.assertEqual(tasks_cli.main(["new", "--ask", "like this", "--image", shots[0], "--image", shots[1]],
+                                            cfg), 0)
+        argv = engine.call_args.args[0]
+        self.assertEqual(argv[:1], ["act"])
+        self.assertIn("task.capture", argv)
+        self.assertEqual([argv[i + 1] for i, w in enumerate(argv) if w == "--image"], shots)  # paths, never bytes
+        self.assertIn("ask=like this", argv)
+        self.assertEqual([w for w in argv if w.startswith("images=")], [])
+        with mock.patch.object(tasks_cli, "_engine", return_value=0) as engine, \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(tasks_cli.main(["new", "--title", "T", "--image", shots[0]], cfg), 2)
+        engine.assert_not_called()
+        self.assertIn("--image goes with --ask", err.getvalue())
 
     def test_the_cli_shows_the_board_a_task_and_checks_the_settings(self):
         from sfactory.tasks import cli as tasks_cli

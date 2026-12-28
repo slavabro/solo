@@ -51,6 +51,17 @@ def folder(run_id: str, step: str, attempt: int) -> Path:
     return root() / run_id / f"{step}-{attempt}"
 
 
+def given(run_id: str) -> Path:
+    """What the run was started with, kept with it (the `images` of its start): no step's folder, which is `<step>-<n>`."""
+    return root() / run_id / "given"
+
+
+def given_images(run_id: str) -> Path:
+    """The images the run was started with: written by the engine (attachments.keep), copied into each step that reads
+    them (flow._copy_images). The one owner of the folder's name."""
+    return given(run_id) / "images"
+
+
 def result_path(out: Path) -> Path:
     return out.parent / f"{out.name}.{RESULT_NAME}"
 
@@ -126,7 +137,8 @@ def _git(root: Path, *args: str, env: dict[str, str] | None = None, check: bool 
 
 
 def is_repo(root: Path) -> bool:
-    return subprocess.run(["git", "rev-parse", "--git-dir"], cwd=root, capture_output=True).returncode == 0
+    """Whether `root` is in a git checkout: a folder that is not there (a removed worktree) is not."""
+    return root.is_dir() and subprocess.run(["git", "rev-parse", "--git-dir"], cwd=root, capture_output=True).returncode == 0
 
 
 def snapshot(root: Path) -> str:

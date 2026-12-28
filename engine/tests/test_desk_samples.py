@@ -16,7 +16,8 @@ from engine.factory import report_page
 
 KEYS = ("run", "run-going", "flow", "add-step", "skill", "setup", "templates", "overview", "flows", "ci", "ci-pipeline",
         "engine", "deploy", "production", "fleet", "costs", "confirm", "confirm-settings", "message", "error", "act",
-        "new-task", "settings", "decide", "report")  # the design's sample keys; each has a look
+        "new-task", "settings", "decide", "report", "project-settings", "confirm-revert", "confirm-flow-live",
+        "project-settings-unmoved")  # the designs' sample keys; each has a look, or will once served (#690)
 HEX = re.compile(r"(?<![&\w])#(?:(?=[0-9]*[a-fA-F])[0-9a-fA-F]{3,8}|[0-9]{6}|[0-9]{8})\b")  # not "#209", a task
 
 
@@ -46,7 +47,44 @@ class EverySamplePageTest(unittest.TestCase):
         for address in ("/sample/report", "/kept"):
             with self.subTest(address):
                 self.assertEqual(preview.policy(address), report_page.HOST_CSP)
-        self.assertEqual(preview.policy("/design"), "default-src 'self'")
+        for address in ("/design", "/design?part=images", "/sample/new-task", "/"):  # every other page: the Desk's own
+            self.assertEqual(preview.policy(address), server.HEADERS["Content-Security-Policy"])
+
+    def test_a_samples_added_images_are_drawn_by_the_part_from_its_own_row(self):
+        from engine import attachments
+        from engine.factory import ui_form
+        row = re.search(r"<template>(.*?)</template>", ui_form.images_field(
+            "in.x", "X", "", 1000, ["image/png"], attachments.words(1000)), re.S).group(1)
+        empty_row = re.sub(r'(src|class)="[^"]*"', "", row)
+        for address, dropping in (("/sample/new-task", 1), ("/design?part=images", 1)):
+            with self.subTest(address):
+                page = preview.answer(address)[0]
+                drawn = re.sub(r"<template>.*?</template>", "", page, flags=re.S)
+                rows = re.findall(r'<li class="images-row">.*?</li>', drawn, re.S)
+                self.assertEqual(len(rows), 2)
+                for r in rows:  # the template's row, filled: the same markup but for its name and picture
+                    self.assertEqual(re.sub(r'(src|class)="[^"]*"', "", re.sub(r'(<span[^>]*>)[^<]*', r"\1", r)),
+                                     empty_row)
+                self.assertEqual(drawn.count('class="images-field dropping"'), dropping)
+                self.assertIn("Drop the image here to add it.", drawn)
+
+    def test_every_picture_a_sample_draws_is_served_and_allowed_by_the_policy_it_is_sent_with(self):
+        addresses = [f"/sample/{k}" for k in samples.PAGES] + ["/design", "/design?part=images"]
+        seen = 0
+        for address in addresses:
+            page = re.sub(r"<template>.*?</template>", "", preview.answer(address)[0], flags=re.S)  # rows not drawn yet
+            policy = dict(d.strip().split(" ", 1) for d in preview.policy(address).split(";") if " " in d.strip())
+            sources = policy.get("img-src", policy.get("default-src", "")).split()
+            for src in re.findall(r'<img[^>]* src="([^"]*)"', page):
+                seen += 1
+                with self.subTest(address, src=src):
+                    if src.startswith("data:"):
+                        self.assertIn("data:", sources)
+                        continue
+                    self.assertTrue(src.startswith("/"), src)  # from 'self', so the policy's 'self' allows it
+                    self.assertIn("'self'", sources)
+                    self.assertIsNotNone(preview.answer(src.replace("&amp;", "&")))
+        self.assertGreaterEqual(seen, 2)  # the new-task sample's thumbnails at least
 
     def test_every_page_a_sample_frames_is_served_too(self):
         # a look fails a page when a frame in it answers 404, so the preview serves each frame's address
@@ -90,8 +128,8 @@ class EverySamplePageTest(unittest.TestCase):
     def test_the_failed_run_says_its_state_in_a_word(self):
         page = samples.run()
         self.assertIn("Failed", page)
-        self.assertIn('role="note"', page)  # why it ended, a callout before the steps
-        self.assertIn("Why it ended", page)
+        self.assertIn('role="note"', page)  # why it ended: the one reader's part (ui.detail.ending) in its row
+        self.assertIn("At Build, its check was not met.", page)
 
     def test_a_running_run_is_a_detail_page_with_its_actions_behind_more(self):
         page = samples.run_going()
@@ -110,6 +148,53 @@ class EverySamplePageTest(unittest.TestCase):
         self.assertNotIn("Unknown", page.split('data-state="draft"', 1)[1][:400])
 
 
+class LiveSamplesTest(unittest.TestCase):
+    """Test 28 (#690): the samples hold what the looks of the config branch show."""
+
+    def test_a_moved_projects_settings_show_both_homes_split_forms_and_the_history_with_its_undo_states(self):
+        from engine.factory import confighome
+        page = samples.PAGES["project-settings"]()
+        for label in confighome.LABELS.values():
+            self.assertIn(f"[sdlc] · {label}", page)  # one form per home
+        self.assertIn("Undo limits: window 25 → 20…", page)
+        self.assertIn("undo that change first", page)
+        self.assertIn("the move is not undone here", page)
+        self.assertIn("pat, 20 Dec: fewer tasks at once", page)
+        self.assertNotIn("Open the PR", page)
+        unmoved = samples.PAGES["project-settings-unmoved"]()
+        self.assertIn("moving them makes changes live", unmoved)
+        self.assertIn("applies once you merge it", unmoved)
+
+    def test_the_flow_draft_and_the_confirms_of_a_moved_project_say_the_change_is_live(self):
+        bar = samples.PAGES["flow"]().split('<section class="pending"', 1)[1].split("</section>", 1)[0]
+        self.assertIn("live for every run that starts after it", bar)
+        for words in ("Open the PR", "reviewed as code"):
+            self.assertNotIn(words, bar)
+        tasks = samples.PAGES["confirm-settings"]()
+        self.assertIn("Change these 2 live?", tasks)  # two changes; the button: "Change it live"
+        self.assertIn(">Change it live</button>", tasks)
+        self.assertIn("Change it live?", samples.PAGES["confirm-flow-live"]())
+        revert = samples.PAGES["confirm-revert"]()
+        self.assertIn("Undo pat&#x27;s change of 20 Dec?", revert)
+        self.assertIn('<td data-label="Now">20</td><td data-label="After"><strong>25</strong>', revert)
+        self.assertIn('<td data-label="Where">.factory/settings.toml</td>', revert)
+        self.assertNotIn("c3d4e5f6" * 5, revert)  # the commit is what the action is given, never a row
+
+    def test_a_moved_flow_page_promises_no_pr_and_its_settings_anchors_are_ids(self):
+        page = samples.PAGES["flow"]()
+        self.assertNotIn("one PR opens", page)
+        self.assertIn("then one change goes live", page)
+        self.assertNotIn("A change opens a PR", page)
+        self.assertIn("read by every run that starts after it", page)
+        settings = samples.PAGES["project-settings"]()
+        ids = re.findall(r'id="(s-[^"]*)"', settings)
+        self.assertTrue(ids)
+        self.assertEqual([i for i in ids if " " in i], [])  # an id with a space is no anchor
+        self.assertIn("s-limits", ids)  # what the Line page's "Change the limits" links to
+        self.assertIn("s-sdlc-factory", ids)
+        self.assertIn("s-sdlc-code", ids)
+
+
 class NoticesStayAnnouncedTest(unittest.TestCase):
     def test_the_result_of_an_action_is_a_live_callout(self):
         started = pages.notice("running", "Started", "Feature delivery runs now.")
@@ -120,7 +205,7 @@ class NoticesStayAnnouncedTest(unittest.TestCase):
         self.assertIn('role="status"', pages.change_started("Tracker"))
 
 
-ASSETS = {"/desk.js", "/desk.css", "/design"}  # served by the Desk and the preview alike, not a sample
+ASSETS = {"/desk.js", "/desk.css", "/design", "/sample-picture.svg"}  # served by the Desk and the preview alike, not a sample
 PREVIEW_OWN = {"/inbox"}  # drawn by preview._inbox, not a PAGES sample
 
 

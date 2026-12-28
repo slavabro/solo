@@ -34,7 +34,7 @@ import subprocess
 import time
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 from temporalio import activity
 from temporalio.exceptions import ApplicationError
@@ -43,16 +43,31 @@ from engine import process
 from engine.activities.repo import _repo_config, run_env
 from factory_runtime.temporal import liveness
 from factory_runtime.temporal.liveness import heard as said_now
-from engine.factory import agentresult, agentsession, config, designscope, outputs, rulesguard, runlog, runner
+from engine.factory import (agentresult, agentsession, config, designscope, endings, endingsources, outputs, rulesguard,
+                            runlog, runner)
 from engine.factory import flow as factory_flow
 from engine.models import StepInput, StepResult
+
+
+def _raise(message: str, type_: str, ending: endings.Ending, non_retryable: bool = False) -> NoReturn:
+    """Every ApplicationError this activity raises carries its record, without the quote (no words in history)."""
+    raise ApplicationError(message, endings.plain(ending, quote=False), type=type_, non_retryable=non_retryable)
+
+
+def _ended(step: str, how: str, lines: int, evidence: Path | None = None, result: agentresult.AgentResult | None = None,
+           fmt: str = "", **more: str) -> endings.Ending:
+    """The agent's own record of how its session ended (endingsources.AgentSource), its words read per client."""
+    return endingsources.AgentSource().ending(endingsources.AgentFact(
+        step, how, lines, last_words=result.last_words if result else "", stated=result.stated if result else "",
+        fmt=fmt, evidence=str(evidence or ""), **more))
 
 
 @activity.defn(name="run_agent_session")
 async def run_agent_session(inp: StepInput) -> StepResult:
     worktree = Path(inp.paths.worktree)
     if not worktree.is_dir():
-        raise ApplicationError(f"no worktree at {worktree}", type="WorktreeMissing")
+        _raise(f"no worktree at {worktree}", "WorktreeMissing", endingsources.StepSource().ending(endingsources.StepFact(
+            inp.step, "no_worktree", runlog.WORLD, endingsources.excerpt_lines(Path(inp.repo)))))
 
     main = _repo_config(inp.repo, worktree.name)
     # the fence, the lenses and the replacements are what the default branch says, and which branch that is the project's word
@@ -87,9 +102,15 @@ async def run_agent_session(inp: StepInput) -> StepResult:
         return result
 
     chosen = await asyncio.to_thread(choose, False)
+    lines = wcfg.logs.excerpt_lines  # the bound of every quote this step's record holds
+
+    def missing() -> NoReturn:
+        _raise("the agent command is not on PATH", "AgentMissing",
+               _ended(inp.step, "missing", lines, client=wcfg.agent_client), non_retryable=True)
+
     invocation = await asyncio.to_thread(resolve, chosen)
     if invocation is None:
-        raise ApplicationError("the agent command is not on PATH", type="AgentMissing", non_retryable=True)
+        missing()
 
     lock = process.WorktreeLock(worktree)
     stale = await asyncio.to_thread(process.kill_stale, worktree)  # an agent a dead worker or attempt left running
@@ -206,7 +227,7 @@ async def run_agent_session(inp: StepInput) -> StepResult:
                 chosen = agentsession.Choice(result.session or chosen.session, True, "")  # its own session, told
                 again = await asyncio.to_thread(resolve, chosen, factory_flow.stuck_feedback(fact))
                 if again is None:
-                    raise ApplicationError("the agent command is not on PATH", type="AgentMissing", non_retryable=True)
+                    missing()
                 invocation, stop = again, None
                 continue
             if not (chosen.resume and stop is None and code != 0) or \
@@ -218,33 +239,42 @@ async def run_agent_session(inp: StepInput) -> StepResult:
             chosen = await asyncio.to_thread(choose, True)
             again = await asyncio.to_thread(resolve, chosen)
             if again is None:
-                raise ApplicationError("the agent command is not on PATH", type="AgentMissing", non_retryable=True)
+                missing()
             invocation = again
     finally:
         lock.release()
     assert code is not None  # a cancel was raised above; every other way out has an exit code
+    # what the client printed is the evidence: flow_end reads its words back from it, in the client's own format
+    # this attempt's part of it, kept under its own name: one raw file holds the whole run's
+    def evidence() -> Path:
+        kept: Path = runner.attempt_evidence(log_path, f"{inp.step}.agent", since=began_at)
+        return kept
+
     if stop == "signal":  # not the agent's own failure, worth a retry
-        raise ApplicationError(f"the agent was stopped by signal {-code}; output {out_path}", type="AgentInterrupted")
+        _raise(f"the agent was stopped by signal {-code}; output {out_path}", "AgentInterrupted",
+               _ended(inp.step, "signalled", lines, await asyncio.to_thread(evidence), result, wcfg.agent_result))
     if code != 0:  # the agent crashed (an API error, a limit): the world's, tried again after a pause
-        raise ApplicationError(f"the agent exited with {code}; output {runner.agent_output_path(log_path)}",
-                               type="AgentFailed")
+        _raise(f"the agent exited with {code}; output {runner.agent_output_path(log_path)}", "AgentFailed",
+               _ended(inp.step, "exited", lines, await asyncio.to_thread(evidence), result, wcfg.agent_result))
     changed = await asyncio.to_thread(
         lambda: rulesguard.violations(worktree, wcfg, rules_before, inp.edits_rules, rulesguard.remote_tip(worktree, main.default_branch),
                                       allowed))
     if changed:  # by any route: a tool, git plumbing, a ref moved: what judges the work is not the step's to change
         said = "the step changed the project's rules, which no step may: " + ", ".join(changed)
         with open(inp.paths.log, "a") as log:
-            log.write(f"\nfactory engine: {said}\n")
-        return StepResult(ok=False, message=said, cause=runlog.CHANGE)
+            log.write(f"\n{endingsources.LOGGED}{said}\n")
+        return StepResult(ok=False, message=said, cause=runlog.CHANGE, ending=endings.plain(_ended(
+            inp.step, "changed_rules", lines, log_path, listed=", ".join(changed)), quote=False))
     if result.denials:
         worked = await asyncio.to_thread(runner.did_work, worktree, before, [folder], started)
         said = agentresult.blocked(result.denials, *runner.session_rules(wcfg, inp.read_only), runner.FLOW_DENIED, worked)
         with open(inp.paths.log, "a") as log:
-            log.write(f"\nfactory engine: {said}\n")
+            log.write(f"\n{endingsources.LOGGED}{said}\n")
         if wcfg.agent_on_denied == "fail" and not worked:
             # nothing produced: failed naming what was refused. The step's setup refused it (its allowed tools), not
             # the world: a retry changes nothing, so it is the contract's and goes to a person at once
-            return StepResult(ok=False, message=said, cause=runlog.CONTRACT)
+            return StepResult(ok=False, message=said, cause=runlog.CONTRACT, ending=endings.plain(_ended(
+                inp.step, "refused", lines, log_path, listed=said), quote=False))
     took = f"agent finished in {int(time.time() - started) // 60} min"
     if not kept:
         return StepResult(ok=True, message=took)
@@ -252,7 +282,9 @@ async def run_agent_session(inp: StepInput) -> StepResult:
         said = "the agent ended without returning the step's result (done, or blocked with its question)"
         with open(inp.paths.log, "a") as log:
             log.write(f"\nfactory engine: {said}\n")
-        return StepResult(ok=False, message=said, cause=runlog.CONTRACT, feedback=agentresult.ASK_AGAIN)
+        return StepResult(ok=False, message=said, cause=runlog.CONTRACT, feedback=agentresult.ASK_AGAIN,
+                          ending=endings.plain(_ended(inp.step, "no_result", lines, await asyncio.to_thread(evidence),
+                                                      result, wcfg.agent_result), quote=False))
     if result.answer.status == "blocked":
         with open(inp.paths.log, "a") as log:
             log.write(f"\nfactory engine: the agent is blocked and asks: {result.answer.question}\n")

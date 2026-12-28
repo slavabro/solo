@@ -88,6 +88,54 @@ def sticky_actions(*buttons: str) -> str:
     return f'<div class="sticky-actions">{"".join(buttons)}</div>'
 
 
+@dataclass(frozen=True)
+class ImagesState:
+    """What the part shows drawn on the server: nothing on a real page (the script adds rows); a sample's images and
+    drop target, so a look sees the states the script makes, from the same markup."""
+    added: tuple[tuple[str, str], ...] = ()  # (name, thumbnail src from 'self')
+    dropping: bool = False
+
+
+@dataclass(frozen=True)
+class ImagesWords:
+    """What the part says, from the owner of the images' rules (engine/attachments.py `words`), no action named in it:
+    the room as a person reads a file's size, and the two refusals the script says, `{name}` filled in by it."""
+    room: str  # "1.5 MB"
+    wrong_type: str  # "{name}: only … images can be added."
+    too_big: str  # "{name} does not fit: …"
+
+
+def _row(name: str, src: str) -> str:
+    """One added image: thumbnail, name, Remove. The `<template>` the script clones is this row, empty."""
+    return (f'<li class="images-row"><img class="images-thumb" src="{ui.e(src)}" alt="">'
+            f'<span class="images-name">{ui.e(name)}</span>'
+            '<button type="button" class="images-remove secondary">Remove</button></li>')
+
+
+def images_field(name: str, label: str, help: str, room: int, types: Sequence[str], words: ImagesWords,
+                 shown: ImagesState = ImagesState(), box: bool = False) -> str:
+    """An `images` input: label, help (the given help, then how to add one and the room), a small "+", a status line
+    and the list of added images. One hidden field holds the value. The script (ui JS) adds from pick, from a drop on
+    the part or on the form's words box (its textarea, named by its label in what it says) and from a paste into it,
+    through one path; clones `_row` from the part's `<template>` for each; sets the part's `dropping` class while a file
+    is dragged over; checks each against `room` (base64 bytes, with the typed words), saying a refusal in `words` with
+    the status line marked `refused`; and catches a file dropped elsewhere on the page. `box`: the form has a words box
+    the help names. Without script the control is absent and the form still sends words."""
+    add = "Add one with +, or drop or paste it on the box." if box else "Add one with +, or drop it here."
+    how = (f"{help.rstrip('.')}. " if help else "") + f"{add} Up to about {words.room} in all."
+    say = "Drop the image here to add it." if shown.dropping else ""
+    return field(label, (
+        f'<div class="images-field{" dropping" if shown.dropping else ""}" data-images data-room="{room}" '
+        f'data-types="{ui.e(",".join(types))}" data-says-type="{ui.e(words.wrong_type)}" '
+        f'data-says-big="{ui.e(words.too_big)}">'
+        f'<input type="hidden" name="{ui.e(name)}" value="">'
+        '<button type="button" class="images-add quiet" aria-label="Add an image">+</button>'
+        f'<input type="file" class="images-pick" accept="{ui.e(",".join(types))}" multiple hidden>'
+        f'<span class="note" role="status" aria-live="polite" data-images-say>{ui.e(say)}</span>'
+        f'<template>{_row("", "")}</template>'
+        f'<ul class="images-list">{"".join(_row(n, src) for n, src in shown.added)}</ul></div>'), help=how, wide=True)
+
+
 FORM_CSS = """
 form.settings-form{margin:0 0 var(--space-m)}
 .settings{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:var(--space-m) var(--space-l);
@@ -128,4 +176,23 @@ animation:spin .8s linear infinite}
 @media (prefers-reduced-motion:reduce){button[aria-busy="true"]::before{animation:none;border-right-color:currentColor}}
 @media (max-width:900px){.sticky-actions{bottom:var(--top-height)}}
 @media (max-width:640px){.settings{grid-template-columns:1fr}}
+.setting:has(>.images-field){display:none}
+.setting:has(>.images-field.ready){display:flex}
+.images-field{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-xs) var(--space-s);border-radius:var(--radius)}
+.images-add{min-width:var(--tap);min-height:var(--tap);padding:0 var(--space-s);line-height:1;flex:none}
+.images-field>.note{flex:1 1 12em;min-width:0}
+.images-field>.note.refused{color:var(--ink);background:color-mix(in srgb,var(--warn) 18%,var(--card));
+padding:2px var(--space-xs);border-radius:var(--radius)}
+.images-field>.note.refused::before{content:"⚠ "}
+.images-list{list-style:none;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:var(--space-s);flex-basis:100%}
+.images-list:empty{display:none}
+.images-row{display:flex;align-items:center;gap:var(--space-s);max-width:100%;min-width:0;
+border:1px solid var(--border);border-radius:var(--radius);padding:2px 2px 2px var(--space-xs);background:var(--card)}
+.images-thumb{width:32px;height:32px;object-fit:cover;flex:none}
+.images-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;max-width:16em;
+font-size:var(--size-note)}
+.images-remove{min-height:var(--tap);flex:none}
+.images-field.dropping{outline:2px dashed var(--ink);outline-offset:4px}
+form:has(textarea) .images-field.dropping{outline:none}
+form:has(.images-field.dropping) textarea{outline:2px dashed var(--ink);outline-offset:2px}
 """

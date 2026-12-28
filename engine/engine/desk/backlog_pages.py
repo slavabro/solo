@@ -24,7 +24,7 @@ from urllib.parse import urlencode
 from engine import schedules
 from engine.actions import Plan
 from engine.backlog import BoardView, SettingsView, runnable
-from engine.desk.act_pages import input_html
+from engine.desk.act_pages import has_box, input_html
 from engine.desk.pages import flow_url, has_report, report_url, run_url_of as run_url
 from engine.desk.pages import (Col, actions, ago, alert, change_started, confirm_button, confirm_page, details, e, empty, facts, hidden, info, layout, lede,
                                link, mark, mechanics, notice, part, plural, post_form, project_label,
@@ -519,8 +519,9 @@ def drawer_html(view: BoardView, b: Board, c: Card, project_id: str, expanded: b
         state = (mark("waiting", "Waits for you") + asks_html(m) if m.waits else mark("running", "Running") if not m.ended
                  else mark({"ok": "done"}.get(m.result, m.result if m.result in ("failed", "interrupted") else "done"),
                            {"ok": "Done", "approved": "Approved"}.get(m.result, m.result.capitalize() or "Ended")))
+        resume = confirm_button("flow-resume", {"run": m.run}, "Resume…", quiet=True) if m.resumable else ""
         runs_rows.append([link(flow_url(project_id, m.flow), m.flow_name), e(m.stage or "—"), state,
-                          _when(m.started), link(run_url(project_id, m.flow, m.run), "Open")])
+                          _when(m.started), actions(link(run_url(project_id, m.flow, m.run), "Open"), resume)])
     runs = table([Col("Flow", phone=False), Col("Stage"), Col("State"), Col("Started"), Col("")], runs_rows,
                  empty_text="No flow has run on this task yet.")
     start = ""
@@ -793,16 +794,17 @@ def no_tracker_page(settings: EngineSettings, project_id: str) -> str:
     """A project that keeps no tasks in a tracker yet: what that means and where to choose one (never an error)."""
     name = project_label(project_id)
     body = lede(f"{e(name)} keeps no tasks in a tracker yet, so it has no backlog to show.") + empty(
-        "Its Tasks settings choose a tracker; the choice opens as a PR.", link(settings_url(project_id),
+        "Its Tasks settings choose a tracker.", link(settings_url(project_id),
                                                                                "Open its Tasks settings"))
     return layout(f"{name} backlog", "/backlog", settings, None, body, project=project_id, tab="backlog")
 
 
 # ---- the new task form (an action's confirm page is act_pages.py's) ---------------------------------------------
 
-def words_form(p: Plan, form: str, back: str) -> str:
-    """A task from the person's own words (task.capture): one box, then an agent drafts it. What the flow does and
-    spends is said beside the button, so submitting starts it; one that touches production confirms first."""
+def words_form(p: Plan, form: str, back: str, shown: ui_form.ImagesState = ui_form.ImagesState()) -> str:
+    """A task from the person's own words (task.capture): one box (and the images it may carry, `shown` for a sample
+    only), then an agent drafts it. What the flow does and spends is said beside the button, so submitting starts it;
+    one that touches production confirms first."""
     if p.refused and not p.fillable:
         return f'<p class="note">Writing it in your own words isn&rsquo;t available: {e(p.refused)}</p>'
     if p.production:
@@ -812,17 +814,19 @@ def words_form(p: Plan, form: str, back: str) -> str:
     held = (' The spend switch is off: it waits until you turn it on.' if p.held_for_spend else "")
     said = (f'<p class="note">An agent drafts the task and looks for duplicates and conflicts (it spends money). '
             f'Nothing is created until you approve it in the {link("/inbox", "Inbox")}.{held}</p>')
-    return str(ui_form.form_grid([input_html(i, p.given.get(i.name, "")) for i in p.inputs], "/act/act",
+    return str(ui_form.form_grid([input_html(i, p.given.get(i.name, ""), p.image_room, shown, has_box(p))
+                                  for i in p.inputs], "/act/act",
                                  hidden(send), said + ui_form.sticky_actions(
                                      '<button type="submit" data-busy="Starting…">Draft the task</button>',
                                      link(back, "Cancel"))))
 
 
-def new_task_page(settings: EngineSettings, p: Plan, form: str, words: Plan | None = None) -> str:
+def new_task_page(settings: EngineSettings, p: Plan, form: str, words: Plan | None = None,
+                  shown: ui_form.ImagesState = ui_form.ImagesState()) -> str:
     """A new task: the catalog action's inputs as a form (whatever the catalog asks for). A flow that spends nothing
     and touches no production runs on submit, with what it does said on the form; any other goes to its confirm
-    page first."""
-    inputs = [input_html(i, p.given.get(i.name, "")) for i in p.inputs]
+    page first. `shown`: the images a sample draws as added (a real page adds them in the browser)."""
+    inputs = [input_html(i, p.given.get(i.name, ""), p.image_room, shown, has_box(p)) for i in p.inputs]
     back = backlog_url(p.project)
     direct = p.light and not p.spends and not p.production
     send = {"project": p.project, "act": "task.create"}
@@ -837,7 +841,7 @@ def new_task_page(settings: EngineSettings, p: Plan, form: str, words: Plan | No
                 f'{ui_form.form_grid(inputs, submit=submit)}</form>')
     fields = (lede(f"A new task in {e(project_label(p.project))}&rsquo;s tracker, made by the flow its department binds "
                    f"to <code>task.create</code> (now <strong>{e(p.flow_name)}</strong>).") + made)
-    body = fields if words is None else (lede("Say what you want in your own words.") + words_form(words, form, back)
+    body = fields if words is None else (lede("Say what you want in your own words.") + words_form(words, form, back, shown)
                                          + '<h2>Or fill the fields yourself</h2>' + fields)
     return layout("New task", "/backlog", settings, None, body, project=p.project, back=tab_back(p.project, "backlog"))
 
@@ -870,9 +874,10 @@ def field_reading(key: str, tasks: tuple[Any, ...], label: Mapping[str, str]) ->
 
 
 def settings_page(settings: EngineSettings, v: SettingsView, view: BoardView | None, form: str,
-                  args: Mapping[str, str]) -> str:
+                  args: Mapping[str, str], live: bool = False) -> str:
     """Where a project's tasks live and how they read, each setting beside what the tasks hold now; the whole form
-    is reviewed once (before → after) and opens one PR."""
+    is reviewed once (before → after) and is one commit on the config branch, read by every run that starts after it
+    (`live`: the project has moved), else one PR."""
     ts = v.settings
     kind = args.get("kind", "") if args.get("kind", "") in v.kinds_known else ts.tracker_kind if ts else "github"
     same = ts is not None and ts.tracker_kind == kind
@@ -883,7 +888,10 @@ def settings_page(settings: EngineSettings, v: SettingsView, view: BoardView | N
 
     # the finding, and how current it is
     if ts is None:
-        finding_text = (f"{e(name)} keeps no tasks in a tracker yet. Choose where they live below: saving opens a PR "
+        finding_text = (f"{e(name)} keeps no tasks in a tracker yet. Choose where they live below: saving adds "
+                        f"<code>{e(v.path)}</code> on the config branch, and the board shows them once the feed has read them."
+                        if live else
+                        f"{e(name)} keeps no tasks in a tracker yet. Choose where they live below: saving opens a PR "
                         f"that adds <code>{e(v.path)}</code>, and the board reads them once it merges.")
     else:
         unnamed = sorted({t.kind for t in tasks if t.kind} - set(ts.kind_ids))
@@ -918,8 +926,8 @@ def settings_page(settings: EngineSettings, v: SettingsView, view: BoardView | N
         opts.append(f'<p class="help setting wide">Kept as the file has them: '
                     f'{e(", ".join(f"[tracker] {k}" for k in kept))}.</p>')
     if not same and ts is not None:
-        opts.append('<p class="help setting wide">A new source reads every task anew; the board shows them once the '
-                    'PR merges and the feed has read it.</p>')
+        opts.append('<p class="help setting wide">A new source reads every task anew; the board shows them once '
+                    + ('the feed has read it.</p>' if live else 'the PR merges and the feed has read it.</p>'))
     # another source shows its own options: the page reloads with it (backlog_pages.SCRIPT, `data-reload`)
     source = (f'<div data-reload="{e(settings_url(v.project))}">{choices}</div>'
               + (ui_form.form_grid(opts) if opts else ""))
@@ -1011,8 +1019,10 @@ def settings_page(settings: EngineSettings, v: SettingsView, view: BoardView | N
         f'value="{e(ts.designs if ts else tasks_settings.DEFAULT_DESIGNS)}">',
         help="a path in the repo; {key} is the task’s key, {slug} its title in short", wide=True, for_id="s-designs")])
     submit = ui_form.sticky_actions('<button type="submit">Review changes…</button>', '<span class="note">Nothing '
-                                    f'changes until you open the PR on the next page; it changes <code>{e(v.path)}'
-                                    '</code> and applies once merged.</span>')
+                                    + (f'changes until you confirm on the next page; it changes <code>{e(v.path)}'
+                                       '</code> live, read by every run that starts after it.</span>' if live else
+                                       f'changes until you open the PR on the next page; it changes <code>{e(v.path)}'
+                                       '</code> and applies once merged.</span>'))
     body_form = (f'<form method="get" action="/confirm" class="settings-form" data-dirty>'
                  f'{hidden({"action": "tasks-settings", "project": v.project})}'
                  + part("Where the tasks live", source, info(
@@ -1050,8 +1060,9 @@ def read_age_of(iso: str) -> str:
 
 
 def confirm_settings(settings: EngineSettings, project_id: str, before: str, after: str,
-                     changes: list[tuple[str, str, str]], fields: dict[str, str], form: str) -> str:
-    """The change, thing by thing (now → after), the file it writes folded; one button opens the PR."""
+                     changes: list[tuple[str, str, str]], fields: dict[str, str], form: str, live: bool = False) -> str:
+    """The change, thing by thing (now → after), the file it writes folded; one button changes it live (`live`: the
+    project has moved, one commit on the config branch), else opens the PR."""
     if not changes and before == after:
         return layout("Nothing to change", "/backlog", settings, None,
                       f'<section class="card confirm"><p>The form matches the project&rsquo;s settings.</p>'
@@ -1065,10 +1076,15 @@ def confirm_settings(settings: EngineSettings, project_id: str, before: str, aft
                  for what, now, new in changes])
     body = (f"<p><strong>{e(project_label(project_id))}</strong> · <code>{e('.factory/tasks.toml')}</code></p>{tbl}"
             + details("The file after", ui_detail.codeblock(after, small=True))
-            + '<p class="note">This opens one PR; the settings apply once you merge it.</p>')
-    title = "Open a PR for this change?" if len(changes) == 1 else f"Open a PR for these {len(changes)} changes?"
-    return confirm_page(settings, title, body, "tasks-settings", {"project": project_id, **fields}, "Open the PR", form,
-                        settings_url(project_id))
+            + ('<p class="note">This is one commit on the config branch, read by every run that starts after it: '
+               'no PR, CI run or deploy.</p>' if live else
+               '<p class="note">This opens one PR; the settings apply once you merge it.</p>'))
+    if live:
+        title = "Change it live?" if len(changes) == 1 else f"Change these {len(changes)} live?"
+    else:
+        title = "Open a PR for this change?" if len(changes) == 1 else f"Open a PR for these {len(changes)} changes?"
+    return confirm_page(settings, title, body, "tasks-settings", {"project": project_id, **fields},
+                        "Change it live" if live else "Open the PR", form, settings_url(project_id))
 
 
 # ---- the board's own styles and script (served after the design system's sheets and pages.SCRIPT) ------------

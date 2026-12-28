@@ -22,11 +22,12 @@ from unittest import mock
 import isolation  # noqa: F401,E402 — the user's state is never touched (tests/isolation.py)
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
 
-from sfactory import engine, hostos, stores  # noqa: E402
+from sfactory import config, confighome, engine, hostos, stores  # noqa: E402
 
 SERVER_UP = engine.server_up  # the real one: each test's setUp stands a no-op in for it
 
 ROOT = Path(__file__).resolve().parents[1]
+MAIN = config.Revision("origin/main", "")  # the code commit, and no config branch: the pair a run reads
 
 
 def git(*args: str, cwd: Path) -> None:
@@ -722,11 +723,12 @@ class EngineInstallTest(unittest.TestCase):
         (pkg / "merge").mkdir(parents=True, exist_ok=True)
         (pkg / "__init__.py").write_text("")
         (pkg / "config.py").write_text(  # a reading answers with the repo's [ci], as the real reader's Config has it
-            "from types import SimpleNamespace\n\ndef load_ref(root, ref):\n"
+            "from types import SimpleNamespace\n\ndef Revision(code, config):\n    return (code, config)\n\n"
+            "def load_at(root, rev):\n"
             + (("    return SimpleNamespace(ci=SimpleNamespace(gate='CI OK', plumbing=('CI retry',)))\n" if ci
                 else "    return SimpleNamespace(checks=SimpleNamespace())\n") if reads
                else "    raise ValueError('no')\n"))
-        (pkg / "flow.py").write_text("import contextlib\n\n@contextlib.contextmanager\ndef at_ref(root, ref):\n    yield None\n")
+        (pkg / "flow.py").write_text("import contextlib\n\n@contextlib.contextmanager\ndef at_ref(root, rev):\n    yield None\n")
         (pkg / "merge" / "__init__.py").write_text("")
         (pkg / "merge" / "settings.py").write_text(  # the source's own mapping of [ci], as merge_settings.ci_fields
             "def ci_fields(cfg):\n    return {'gate_check': cfg.ci.gate, 'non_gating': tuple(cfg.ci.plumbing)}\n")
@@ -737,21 +739,21 @@ class EngineInstallTest(unittest.TestCase):
         return repo
 
     def test_a_repo_ahead_of_the_engine_is_told_from_one_that_is_wrong(self):
-        self.assertFalse(engine.newer_reads(self.tmp, "origin/main"))  # no source on disk: nothing can be said
+        self.assertFalse(engine.newer_reads(self.tmp, MAIN))  # no source on disk: nothing can be said
         self.stub_source(reads=True)
-        self.assertTrue(engine.newer_reads(self.tmp, "origin/main"))  # the source reads it, the running build did not
+        self.assertTrue(engine.newer_reads(self.tmp, MAIN))  # the source reads it, the running build did not
         self.stub_source(reads=False)
-        self.assertFalse(engine.newer_reads(self.tmp, "origin/main"))  # the source refuses it too: the repo's own
+        self.assertFalse(engine.newer_reads(self.tmp, MAIN))  # the source refuses it too: the repo's own
 
     def test_what_the_source_reads_of_a_repo_is_its_ci_gate_from_the_one_run_of_its_code(self):
-        self.assertIsNone(engine.source_reads(self.tmp, "origin/main"))  # no source on disk: nothing can be said
+        self.assertIsNone(engine.source_reads(self.tmp, MAIN))  # no source on disk: nothing can be said
         self.stub_source(reads=True)
         with mock.patch.object(engine.subprocess, "run", wraps=engine.subprocess.run) as run:
-            self.assertEqual(engine.source_reads(self.tmp, "origin/main"),
+            self.assertEqual(engine.source_reads(self.tmp, MAIN),
                              engine.SourceRead({"gate_check": "CI OK", "non_gating": ["CI retry"]}))
         self.assertEqual(len([c for c in run.call_args_list if engine.READS_CODE in c.args[0]]), 1)  # one process
         self.stub_source(reads=False)
-        self.assertIsNone(engine.source_reads(self.tmp, "origin/main"))  # refused by the source too
+        self.assertIsNone(engine.source_reads(self.tmp, MAIN))  # refused by the source too
 
     def test_the_real_code_of_a_source_reads_a_real_repo(self):
         # Not a stand-in: this checkout's own factory code, run as the rescue runs it, on a repo merged with settings
@@ -767,21 +769,42 @@ class EngineInstallTest(unittest.TestCase):
         git("add", "-A", cwd=repo)
         git("-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-qm", "start", cwd=repo)
         git("update-ref", "refs/remotes/origin/main", "HEAD", cwd=repo)
-        self.assertIsNotNone(engine.source_reads(repo, "origin/main"))
+        self.assertIsNotNone(engine.source_reads(repo, MAIN))
         (repo / ".factory.toml").write_text('[verify]\ncommands = ["true"]\nnot_a_key = 1\n')
         git("-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-qam", "a key nothing reads", cwd=repo)
         git("update-ref", "refs/remotes/origin/main", "HEAD", cwd=repo)
-        self.assertIsNone(engine.source_reads(repo, "origin/main"))  # refused by the newest code too: the repo's own
+        self.assertIsNone(engine.source_reads(repo, MAIN))  # refused by the newest code too: the repo's own
+        # moved: its code says so, and the factory's keys are read from the config commit the pair names
+        (repo / ".factory.toml").write_text(f'[repo]\nconfig = "{confighome.BRANCH}"\n\n[verify]\ncommands = ["true"]\n')
+        git("-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-qam", "moved", cwd=repo)
+        git("update-ref", "refs/remotes/origin/main", "HEAD", cwd=repo)
+
+        def config_commit(settings: str) -> str:
+            git("checkout", "-q", "--orphan", f"config-{len(settings)}", cwd=repo)
+            git("rm", "-rqf", ".", cwd=repo)
+            (repo / ".factory").mkdir(exist_ok=True)
+            (repo / ".factory" / confighome.SETTINGS_FILE).write_text(settings)
+            git("add", "-A", cwd=repo)
+            git("-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-qm", "config", cwd=repo)
+            sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, capture_output=True, text=True).stdout.strip()
+            git("checkout", "-qf", "main", cwd=repo)
+            return sha
+
+        self.assertIsNotNone(engine.source_reads(repo, config.Revision("origin/main", config_commit(
+            "[limits]\nwindow = 30\n"))))
+        self.assertIsNone(engine.source_reads(repo, config.Revision("origin/main", config_commit(
+            "[limits]\nwindow = 30\nnot_a_key = 1\n"))))  # the config commit's own key nothing reads: refused too
+        self.assertIsNone(engine.source_reads(repo, MAIN))  # moved, and read without its config commit: refused
 
     def test_a_source_that_reads_the_repo_still_reads_it_when_its_ci_cannot_be_said(self):
-        # Whether the source's code reads the repo is `load_ref` and `at_ref` alone: a later factory that reshapes [ci]
+        # Whether the source's code reads the repo is `load_at` and `at_ref` alone: a later factory that reshapes [ci]
         # leaves the repo "ahead of the engine", with no CI fields and why, never "its settings are refused".
         self.stub_source(reads=True, ci=False)
-        got = engine.source_reads(self.tmp, "origin/main")
+        got = engine.source_reads(self.tmp, MAIN)
         assert got is not None
         self.assertIsNone(got.ci)
         self.assertIn("AttributeError", got.ci_problem)
-        self.assertTrue(engine.newer_reads(self.tmp, "origin/main"))
+        self.assertTrue(engine.newer_reads(self.tmp, MAIN))
 
     def test_what_the_source_printed_is_read_without_raising(self):
         for out in ("", "a line of its own\n", "[1, 2]", '{"ci": "CI OK"}', '{"ci": null, "problem": "KeyError: ci"}'):
@@ -815,13 +838,13 @@ class EngineInstallTest(unittest.TestCase):
         head = engine.source_head()[1]
         with mock.patch.object(engine, "current_build", lambda: "b1"), \
                 mock.patch.object(engine, "build_commit", lambda build: head):
-            self.assertFalse(engine.newer_reads(self.tmp, "origin/main"))
+            self.assertFalse(engine.newer_reads(self.tmp, MAIN))
         self.assertTrue(repo.is_dir())
 
     def test_a_check_that_cannot_run_says_nothing(self):
         self.stub_source(reads=True)
         with mock.patch.object(engine.subprocess, "run", side_effect=OSError("python is gone")):
-            self.assertFalse(engine.newer_reads(self.tmp, "origin/main"))
+            self.assertFalse(engine.newer_reads(self.tmp, MAIN))
 
     def test_the_build_id_of_a_commit_is_what_deploying_it_would_make(self):
         repo = self.checkout()

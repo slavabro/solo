@@ -5,8 +5,12 @@ plan starts nothing."""
 
 from __future__ import annotations
 
+import base64
+import html
 import json
 import os
+import random
+import re
 import subprocess
 import tempfile
 import unittest
@@ -24,7 +28,8 @@ from temporalio.testing import ActivityEnvironment
 from engine import attributes
 from engine import actions, api, ops, tokens
 from engine.activities import flows as flow_acts
-from engine.factory import config as factory_config, deploy_records, install, runlog, sdlc, stores
+from engine.factory import config as factory_config, deploy_records, endings, install, runlog, sdlc, stores
+from engine.factory import flow as factory_flow
 from engine.models import EmitInput, FlowInput, FlowRef, FlowStepInput
 from engine.settings import EngineSettings
 from tests.repo_fixture import git, read_only_record
@@ -56,6 +61,12 @@ FLOWS = {
               "triggers": [{"manual": True, "on": "environment"}]},
     "proven": {"name": "Proven", "runs_in": ["engine"], "steps": [{"id": "gate", "block": "factory:verify"}],
                "triggers": [{"manual": True}]},
+    # a flow whose step reads the images its run was started with; and one like it that runs one at a time
+    "pictures": {"name": "Pictures", "runs_in": ["engine"], "triggers": [{"manual": True}],
+                 "steps": [{"id": "approve", "block": "factory:approve", "inputs": {"shots": {"images": True}}}]},
+    "pictures-one": {"name": "Pictures, one at a time", "runs_in": ["engine"], "triggers": [{"manual": True}],
+                     "coalesce": True,
+                     "steps": [{"id": "approve", "block": "factory:approve", "inputs": {"shots": {"images": True}}}]},
 }
 ACTIONS = {  # environment actions, beside the catalog's own
     "env.restart": {"name": "Restart", "does": "restarts it", "on": "environment", "flow": "restart",
@@ -266,7 +277,11 @@ class WaitersAreTold(Base):
         assert ended is not None
         self.assertEqual((ended.result, ended.open_step, ended.steps[-1].result, ended.steps[-1].cause),
                          ("failed", None, "failed", runlog.ENGINE))
-        self.assertIn("the engine failed this run: the repo is gone", ended.says)
+        told = runlog.why(ended, when=str)  # an execution begun before the record: its words, as recorded
+        assert told is not None
+        self.assertEqual((told.kind, told.sentence, told.quote), (
+            endings.LEGACY, "The run failed; this was written before endings were recorded, shown as it was kept.",
+            "the repo is gone"))
         self.assertEqual(wrote.call_count, 1)
 
     def test_a_run_a_person_stops_ends_its_open_step_and_is_told_ended(self):
@@ -375,6 +390,152 @@ class ActionPlanTest(Base):
         self.assertEqual(actions.workflow_key(p), "environment-production")
 
 
+PNG = b"\x89PNG\r\n\x1a\n" + b"p" * 40
+PICTURE = {"name": "Picture", "does": "looks at pictures", "on": "project", "flow": "pictures",
+           "inputs": [{"name": "note", "label": "Note", "type": "long"},
+                      {"name": "shots", "label": "Screenshots", "type": "images"}]}
+
+
+def shots(*items: tuple[str, bytes]) -> str:
+    return json.dumps([{"name": n, "data": base64.b64encode(raw).decode()} for n, raw in items])
+
+
+class ImagesTravelInTheStart(Base):
+    """An action's `images` input: `plan` checks it and says the room a start has; `act` puts the bytes in the start's
+    input (FlowInput.images), only names, types and sizes in the run's data and the action log, and refuses a start
+    over the server's payload limit before Temporal sees it. The same on the API's face."""
+
+    def setUp(self):
+        super().setUp()
+        patch = mock.patch.dict(ACTIONS, {"proj.picture": PICTURE})
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def limit(self, error_bytes: int) -> Any:
+        """The server's error size the engine is told (TemporalSettings.error_bytes), for one test."""
+        from factory_runtime.temporal import TemporalSettings
+        return mock.patch.object(EngineSettings, "temporal", new_callable=mock.PropertyMock,
+                                 return_value=TemporalSettings(task_queue="factory", error_bytes=error_bytes))
+
+    def act(self, settings: EngineSettings, given: dict[str, str]) -> Engine:
+        engine = Engine()
+        asyncio.run(actions.act(engine, settings, PROJECT, "proj.picture", given=given, who="desk"))  # type: ignore[arg-type]
+        return engine
+
+    def test_a_bad_image_is_refused_by_the_plan_naming_the_input_and_the_image(self):
+        settings = self.settings()
+        checked = actions.plan(settings, PROJECT, "proj.picture",
+                               given={"shots": shots(("shot.png", PNG), ("notes.txt", b"plain words"))})
+        self.assertIn("Screenshots: notes.txt: only PNG, JPEG, GIF and WebP", checked.refused)
+        self.assertEqual(actions.plan(settings, PROJECT, "proj.tidy").image_room, 0)  # it takes none
+        self.assertNotIn(base64.b64encode(PNG).decode(), json.dumps(api.encode(checked)))  # nor echoes a bad value
+
+    def test_images_are_offered_only_by_a_flow_that_reads_them_and_never_to_one_that_runs_one_at_a_time(self):
+        settings = self.settings()
+        offered = actions.plan(settings, PROJECT, "proj.picture")
+        self.assertEqual([i.name for i in offered.inputs], ["note", "shots"])
+        self.assertGreater(offered.image_room, 0)
+        given = {"shots": shots(("shot.png", PNG))}
+        for flow, why in (("tidy", "flow `tidy` has no step that reads images"),
+                          ("pictures-one", "flow `pictures-one` runs one at a time (coalesce)")):
+            bare = actions.plan(settings, PROJECT, "proj.picture", flow=flow)
+            self.assertEqual(([i.name for i in bare.inputs], bare.image_room, bare.refused), (["note"], 0, ""), flow)
+            sent = actions.plan(settings, PROJECT, "proj.picture", flow=flow, given=given)
+            self.assertIn(f"Screenshots: {why}", sent.refused)
+            self.assertNotIn(base64.b64encode(PNG).decode(), json.dumps(api.encode(sent)))
+            with mock.patch.object(flow_acts, "start_flow", side_effect=AssertionError("started")):
+                with self.assertRaisesRegex(ops.OpError, re.escape(why)):
+                    asyncio.run(actions.act(Engine(), settings, PROJECT, "proj.picture", flow=flow,  # type: ignore[arg-type]
+                                            given=given))
+
+    def test_the_plan_says_the_room_and_the_refusal_and_the_desks_help_say_it_in_mb(self):
+        settings = self.settings()
+        big = random.Random(754).randbytes(1_400_000)  # the same bytes every run; no compression shrinks them enough
+        sent = {"shots": shots(("Screenshot 09.14.png", b"\x89PNG\r\n\x1a\n" + big))}
+        with self.limit(10 ** 7):
+            rest = 10 ** 7 - actions.plan(settings, PROJECT, "proj.picture", given=sent).image_room
+        self.assertGreater(rest, 0)
+        # error_bytes = rest + 1,398,102 leaves the start with this image (its summary in the data) 1,398,102 bytes of
+        # base64: * 3 // 4 = 1,048,576 raw bytes = "1.0 MB"
+        with self.limit(rest + 1_398_102):
+            self.assertEqual(actions.plan(settings, PROJECT, "proj.picture", given=sent).image_room, 1_398_102)
+            with self.assertRaises(ops.OpError) as caught:
+                self.act(settings, sent)
+            checked = actions.plan(settings, PROJECT, "proj.picture")  # the screen's, before an image: the summary's more
+            self.assertGreater(checked.image_room, 1_398_102)
+            from engine.desk import act_pages
+            [field] = [act_pages.input_html(i, "", checked.image_room) for i in checked.inputs if i.type == "images"]
+            self.assertIn("Up to about 1.0 MB in all.", field)
+            self.assertIn(f'data-room="{checked.image_room}"', field)
+        said = ("Screenshot 09.14.png does not fit: the images may be about 1.0 MB in all, with the words. Use a smaller "
+                "or cropped image.")
+        self.assertEqual(str(caught.exception), said)
+        self.assertIn(html.escape(said.replace("Screenshot 09.14.png", "{name}")), field)  # the screen's own words
+
+    def test_the_bytes_go_in_the_start_and_the_record_holds_names_types_and_sizes(self):
+        settings = self.settings()
+        [(_, inp)] = self.act(settings, {"note": "like this", "shots": shots(("shot.png", PNG), ("b.png", PNG))}).started
+        self.assertEqual([(i.name, i.type, base64.b64decode(i.data)) for i in inp.images],
+                         [("shot.png", "image/png", PNG), ("b.png", "image/png", PNG)])
+        said = [{"name": "shot.png", "type": "image/png", "size": len(PNG)},
+                {"name": "b.png", "type": "image/png", "size": len(PNG)}]
+        self.assertEqual(json.loads(inp.data["shots"]), said)
+        self.assertEqual(inp.data["note"], "like this")
+        [logged] = [c for c in ops.read_actions(settings) if c.action == actions.ACTIONS_LOG]
+        self.assertEqual(json.loads(logged.after["given"]["shots"]), said)
+        self.assertNotIn(base64.b64encode(PNG).decode(), json.dumps(logged.after))
+
+    def test_words_alone_start_with_no_images_and_no_images_in_the_data(self):
+        [(_, inp)] = self.act(self.settings(), {"note": "just words"}).started
+        self.assertEqual(inp.images, [])
+        self.assertNotIn("shots", inp.data)
+
+    def test_a_start_just_over_the_servers_error_size_is_refused_before_temporal_and_one_at_it_starts(self):
+        settings = self.settings()
+        given = {"note": "x", "shots": shots(("shot.png", PNG))}
+        [(_, sent)] = self.act(settings, given).started
+        size = asyncio.run(flow_acts_converter_size(sent))
+        with self.limit(size - 1):
+            with mock.patch.object(flow_acts, "start_flow", side_effect=AssertionError("started")) as start:
+                with self.assertRaisesRegex(ops.OpError, "shot.png does not fit"):
+                    self.act(settings, given)
+            start.assert_not_called()
+        with self.limit(size):
+            self.assertEqual(len(self.act(settings, given).started), 1)
+
+    def test_the_api_starts_the_same_run(self):
+        settings = self.settings()
+        engine = Engine()
+        ctx = api.Ctx(settings, "api", lambda op: asyncio.run(op(engine)))
+        values = {"project": PROJECT, "act": "proj.picture", "in.note": "like this", "in.shots": shots(("shot.png", PNG))}
+        shown = api.encode(api.perform(api.ACTIONS["act"], ctx, values, preview=True))
+        self.assertEqual(shown["image_room"], actions.plan(settings, PROJECT, "proj.picture", given={
+            "note": "like this", "shots": shots(("shot.png", PNG))}).image_room)  # the plan's figure, its summary counted
+        self.assertNotIn(base64.b64encode(PNG).decode(), json.dumps(shown))  # the preview says the summary only
+        # the act's answer, kept for its Idempotency-Key as the Desk keeps it (server.py: claim, then settle)
+        asked = "the fields' hash"
+        self.assertIsNone(tokens.claim(settings, "script", "k-1", "act", asked))
+        text = api.body_json(api.run(api.ACTIONS["act"], ctx, values, False))
+        tokens.settle(settings, "script", "k-1", 200, text)
+        kept = tokens.claim(settings, "script", "k-1", "act", asked)
+        assert kept is not None
+        self.assertEqual(json.loads(json.loads(kept[1])["data"]["plan"]["given"]["shots"]),
+                         [{"name": "shot.png", "type": "image/png", "size": len(PNG)}])
+        self.assertNotIn(base64.b64encode(PNG).decode(), kept[1])
+        [(_, inp)] = engine.started
+        self.assertEqual([(i.name, base64.b64decode(i.data)) for i in inp.images], [("shot.png", PNG)])
+        self.assertEqual(json.loads(inp.data["shots"]), [{"name": "shot.png", "type": "image/png", "size": len(PNG)}])
+        with self.assertRaises(api.Refused):
+            api.perform(api.ACTIONS["act"], ctx, {**values, "in.shots": "not images"})
+
+
+async def flow_acts_converter_size(start: FlowInput) -> int:
+    """The start's size as the client sends it (the runtime's converter, compressed when large)."""
+    from factory_runtime.temporal import TemporalSettings
+    from engine import attachments
+    return await attachments.over(start, TemporalSettings(task_queue="factory", error_bytes=1)) + 1
+
+
 class StartTest(Base):
     """Every start of a run passes the one check; a trigger's run with agents doesn't start with the switch off; an
     open run can be stopped; an event a person sends is that person's."""
@@ -417,8 +578,10 @@ class StartTest(Base):
         self.assertIn("the spend switch is off", got.reason)
         asyncio.run(env.run(start, asked))  # tried again: still recorded once
         [run] = runlog.runs(PROJECT, "watch")
-        self.assertEqual((run.result, run.trigger, run.subject, run.says),
-                         ("skipped", "event", "production", got.reason))
+        told = runlog.why(run, when=str)
+        assert told is not None
+        self.assertEqual((run.result, run.trigger, run.subject, told.kind, told.quote),
+                         ("skipped", "event", "production", "flow.refused", got.reason))
 
     def test_an_open_run_is_stopped_where_it_is(self):
         settings = self.settings()
@@ -589,7 +752,7 @@ class ASaveIsAFlowRun(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(ended.state, "failed")
             [failed] = [r for r in runlog.runs(PROJECT, "settings-change") if r.id != run.id]
             self.assertEqual(failed.result, "failed")
-            self.assertIn("no kind of settings 'secrets'", ended.summary or runlog.why(failed))
+            self.assertIn("no kind of settings 'secrets'", ended.summary or runlog.why(failed, when=str).text())
 
 
 class TheFacesOwnSavesOpenTheKindsPR(Base):
@@ -672,8 +835,9 @@ class TheFacesOwnSavesOpenTheKindsPR(Base):
         self.assertIn("CI: ", opened)
         failed = runlog.start(PROJECT, str(self.repo), "settings-change", executor="engine", workflow="flow/w 2",
                               parallel=True)
-        runlog.finish(failed.id, "failed", says="the form no longer matches")
-        self.assertIn("opened no PR", pages.change_started(workflow="flow/w 2"))
+        runlog.finish(failed.id, "failed", says=factory_flow.not_ready("The run", runlog.CHANGE,
+                                                                         "the form no longer matches", 20))
+        self.assertIn("the change was not made", pages.change_started(workflow="flow/w 2"))
 
     def test_a_project_settings_save_opens_its_pr_reads_back_and_its_desk_form_shows_every_setting(self):
         from engine.desk import settings_pages

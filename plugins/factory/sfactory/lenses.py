@@ -316,9 +316,9 @@ def _held(finding: dict[str, Any], bar: tuple[str, ...]) -> bool:
 
 def at_bar(report: dict[str, Any], bar: tuple[str, ...]) -> list[dict[str, Any]]:
     """The report's findings at the bar: what goes back to the build. Each one in the change (its `scope`, which code
-    set from the diff: `scope_of`), whatever its severity: the change's own lines are fixed in the change, while its
-    author has them in hand. Anywhere else, those of the bar's severities (blocking always): what the change breaks
-    beyond its own lines."""
+    set from the diff: `scope_of`), whatever its severity: the files the change touched are fixed in the change, while
+    its author has them in hand. Anywhere else, those of the bar's severities (blocking always): what the change breaks
+    beyond its own files."""
     return [f for f in report.get("findings", []) if _held(f, bar)]
 
 
@@ -327,57 +327,31 @@ def below_bar(report: dict[str, Any], bar: tuple[str, ...]) -> list[dict[str, An
     return [f for f in report.get("findings", []) if not _held(f, bar)]
 
 
-CHANGE, OUTSIDE = "change", "outside"  # a finding's `scope`: on what the change touched, or on code it left alone
-_PLACE = re.compile(r"(?<![\w/.-])((?:[\w.-]+/)*[\w.-]+\.[A-Za-z0-9]{1,8}|(?:[\w.-]+/)+[\w.-]+)(?::~?(\d+)(?:-(\d+))?)?")
+CHANGE, OUTSIDE = "change", "outside"  # a finding's `scope`: on a file the change touched, or only on files it left alone
+_PLACE = re.compile(r"(?<![\w/.-])((?:[\w.-]+/)*[\w.-]+\.[A-Za-z0-9]{1,8}|(?:[\w.-]+/)+[\w.-]+)")
 
 
-def places(place: str) -> list[tuple[str, int | None, int | None]]:
-    """The (path, first line, last line) a finding's place names, in the order it names them; a line is None where the
-    place names none. Only candidates: `scope_of` keeps those that are paths of the repo or the change."""
-    found = []
-    for m in _PLACE.finditer(place.replace("`", " ")):
-        first = int(m.group(2)) if m.group(2) else None
-        last = int(m.group(3)) if m.group(3) else first
-        found.append((m.group(1).removeprefix("./"), first, last))
-    return found
+def places(place: str) -> list[str]:
+    """The paths a finding's place names, in the order it names them, whatever the reviewer wrote around them (a line, a
+    range, a function's name). Only candidates: `scope_of` keeps those that are paths of the repo or the change."""
+    return [m.group(1).removeprefix("./") for m in _PLACE.finditer(place.replace("`", " "))]
 
 
-def touched(root: Path, base: str, head: str) -> dict[str, set[int]] | None:
-    """The lines the change from `base` to `head` touched, by path, on the side of `head`: a new or edited file's added
-    lines, and where a deletion was (the lines on either side of it); a deleted file maps to no line (all of it is the
-    change's). None when git cannot tell."""
-    patch = _git(root, "diff", "-U0", "--no-renames", base, head)
-    if patch is None:
-        return None
-    found: dict[str, set[int]] = {}
-    old, path = "", ""
-    for line in patch.splitlines():
-        if line.startswith("--- "):
-            old = line[4:].removeprefix("a/")
-        elif line.startswith("+++ "):
-            path = old if line[4:] == "/dev/null" else line[4:].removeprefix("b/")
-            found.setdefault(path, set())
-        elif line.startswith("@@") and path:
-            m = re.match(r"@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@", line)
-            if m:
-                start, count = int(m.group(1)), int(m.group(2) or 1)
-                found[path] |= set(range(start, start + count)) if count else {max(start, 1), start + 1}
-    return found
+def touched(root: Path, base: str, head: str) -> set[str] | None:
+    """The paths the change from `base` to `head` touched: added, edited or deleted. None when git cannot tell."""
+    names = _git(root, "diff", "--name-only", "--no-renames", base, head)
+    return None if names is None else set(names.splitlines())
 
 
-def scope_of(finding: dict[str, Any], changed: dict[str, set[int]], known: set[str]) -> str:
+def scope_of(finding: dict[str, Any], changed: set[str], known: set[str]) -> str:
     """CHANGE or OUTSIDE, decided from the diff alone (`changed`: `touched`; `known`: the repo's paths at the head):
-    a finding is outside the change only when its place names paths code can read and none of them is on what the
-    change touched. A place that names no path code can read is about the change, so nothing is left out unread; a
-    path the change touched with no line, or a deleted file, is the change's."""
-    named = [(p, a, b) for p, a, b in places(str(finding.get("place") or "")) if p in changed or p in known]
-    if not named:
-        return CHANGE
-    for path, first, last in named:
-        lines_ = changed.get(path)
-        if lines_ is not None and (first is None or not lines_ or any(first <= n <= (last or first) for n in lines_)):
-            return CHANGE
-    return OUTSIDE
+    a finding is outside the change only when its place names paths code can read and none of them is a file the
+    change touched. A place that names no path code can read is about the change, so nothing is left out unread.
+    The line a place names is not read: a reviewer counts lines in whatever it read (the diff's own text, as often as
+    the file), so a line decides nothing. Of the first 50 findings routed by line, 11 named a line their file did not
+    have, and the 9 sent outside were each on a file the change touched (3 of them major)."""
+    named = [p for p in places(str(finding.get("place") or "")) if p in changed or p in known]
+    return OUTSIDE if named and not any(p in changed for p in named) else CHANGE
 
 
 def scoped(report: dict[str, Any], root: Path) -> dict[str, Any]:
@@ -479,10 +453,21 @@ def as_reviewed(root: Path, report: dict[str, Any]) -> list[str]:
 
 def guidance_for(cfg: config_mod.Config) -> Callable[[str], str]:
     """A lens skill's guidance file (`<sdlc dir>/guidance/<skill>.md`), when the project has one: the orchestrator hands it to
-    the reviewer, which a subagent would not otherwise be given. Read as the default branch has it, never the branch's own."""
+    the reviewer, which a subagent would not otherwise be given. Read as committed (the run's pair, else the default
+    branch and the config branch), never the branch's own; once the project has moved, guidance lives on the config
+    branch, so the path handed over is the file in the pair's tree (kept while the run that pinned it is open)."""
     def of(skill: str) -> str:
-        rel = f"{cfg.sdlc.dir}/guidance/{skill.removeprefix('factory:')}.md"
-        ref = f"origin/{cfg.default_branch}"
+        own = f"guidance/{skill.removeprefix('factory:')}.md"
+        rel = f"{cfg.sdlc.dir}/{own}"
+        rev = config_mod.revision(cfg.root, cfg.default_branch)
+        if rev.config:
+            from . import flow
+
+            if _git(cfg.root, "cat-file", "-e", f"{rev.config}:{rel}") is None:
+                return ""
+            with flow.at_ref(cfg.root, rev) as project:
+                return str(project.dir / own)
+        ref = rev.code
         if _git(cfg.root, "rev-parse", "--verify", "-q", ref) is not None:
             return rel if _git(cfg.root, "cat-file", "-e", f"{ref}:{rel}") is not None else ""
         return rel if (cfg.root / rel).is_file() else ""
@@ -975,7 +960,7 @@ def _rereview(cfg: config_mod.Config, chosen: list[dict[str, Any]], mode: str = 
     step = os.environ.get("FACTORY_STEP", "")
     if run is None or not step:
         return None
-    with flow.at_ref(cfg.root, config_mod.governing_ref(cfg.root, cfg.default_branch, run.id)) as project:
+    with flow.at_ref(cfg.root, config_mod.revision(cfg.root, cfg.default_branch, run.id)) as project:
         plan = flow.review_plan(project, run, step, cfg.root, chosen, mode)
     # the author's account of the findings (the step's input `author`), handed to a lens only beside its own
     return plan and {**plan, "author": os.environ.get("FACTORY_IN_AUTHOR", ""), "run": run.id, "subject": run.subject}

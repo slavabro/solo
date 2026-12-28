@@ -42,7 +42,7 @@ class SupportActivities:
                 support = config.load_committed(root).support
                 wrong = catalog.problems(support) if support.enabled else []
             except Exception as e:  # noqa: BLE001 — the reader's own words
-                if install.newer_reads(root, f"origin/{config.default_branch(root)}"):
+                if install.newer_reads(root, config.revision(root)):
                     activity.logger.info("the repo is ahead of this engine build: %s", str(e)[:300])
                     behind.wait(self.settings, work, me, lambda _: True)
                     return BEHIND
@@ -52,7 +52,7 @@ class SupportActivities:
             behind.went_on(self.settings, work, me)
             if wrong:  # still recorded: the sweep acts on no case while the settings have a problem
                 activity.logger.warning("support settings have problems: %s", "; ".join(wrong)[:500])
-            got = service.signal_of(support, inp.event, inp.data, inp.id, dt.datetime.fromisoformat(inp.at))
+            got = service.signal_of(support, inp.event, inp.data, inp.id, dt.datetime.fromisoformat(inp.at), root)
             if got is None:
                 return "not a signal here"
             _, what = service.case_log(self.settings).take(inp.project, got, service.now(), catalog.policy(support))

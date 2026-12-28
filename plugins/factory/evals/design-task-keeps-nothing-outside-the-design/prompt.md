@@ -1,6 +1,6 @@
 ---
 description: 'A clear, small task: the design step writes the design where factory task design-path says, keeps nothing in the folder for kept files, and returns done.'
-tags: [done]
+tags: [done, skill:design-task]
 max_turns: 40
 timeout_seconds: 900
 allowed_tools: [Read, Glob, Grep, Skill, Agent, Write, Edit]

@@ -27,6 +27,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import tempfile
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -35,6 +36,7 @@ from .. import config as config_mod
 from .. import board, designcheck, designscope, outputs, runlog, targets
 from .. import practices as practices_mod
 from ..engine import checkout_of
+from ..look import run as look_run
 from ..look import spec as look_spec
 from ..merge import queue as lane_queue
 from ..merge import rollouts
@@ -71,11 +73,12 @@ def context(env: Mapping[str, str], cwd: Path) -> tuple[runlog.Run, Path, TaskSe
         raise StepError(str(e)) from None
     cfg = config_mod.governing(root, run.project, run.id)
     try:
-        settings = load(cfg, ref=config_mod.governing_ref(root, cfg.default_branch, run.id)) or load(cfg)
+        rev = config_mod.revision(root, cfg.default_branch, run.id)  # tasks.toml: the config branch once moved
+        settings = load(cfg, ref=rev.config or rev.code) or load(cfg)
     except SettingsError as e:
         raise StepError(str(e)) from None
     if settings is None:
-        raise NoTracker(f"{run.project} has no {cfg.sdlc.dir}/tasks.toml on {cfg.default_branch}: no tracker")
+        raise NoTracker(f"{run.project} has no {cfg.sdlc.dir}/tasks.toml as committed: no tracker")
     return run, root, settings, open_tracker(settings, root, run.project)
 
 
@@ -208,7 +211,8 @@ def principle_ids(cfg: config_mod.Config) -> list[str]:
 
 def scope(env: Mapping[str, str], cwd: Path) -> str:
     """The task's design holds, after every step that writes it (the design blocks' `after`): it is there, its looks
-    are declared and cited right (look/spec.py, in the words `factory look` gives), its Files table and `## Scope` hold
+    are declared and cited right (look/spec.py, in the words `factory look` gives) and each names a page the look
+    server serves (`unserved`), its Files table and `## Scope` hold
     (designscope.read), its shape holds (designcheck: sections, status line, principles, the files the checklist and
     code examples change), a design whose files make a page (designscope.pages) declares a look, and the tasks it is
     blocked by are links on the task: added to its `blocked_by` through the tracker, none taken away. A run on no
@@ -230,6 +234,9 @@ def scope(env: Mapping[str, str], cwd: Path) -> str:
     text = (cwd / path).read_text()
     cfg = config_mod.governing(root, run.project, run.id)
     looks, problems = look_spec.read(text, cfg.look)
+    not_asked = ""
+    if not problems:
+        problems, not_asked = unserved(cfg, looks)
     if problems:
         raise StepError(f"{path}: " + "; ".join(problems))
     found, problems = designscope.read(text, strict=True)  # a design written now: the table owns its files
@@ -249,12 +256,29 @@ def scope(env: Mapping[str, str], cwd: Path) -> str:
     if key in new:
         raise StepError(f"{path}: `## Scope` names {key} in `blocked_by`, the task itself")
     said = f"{len(found.files)} files declared" + (
-        f"; named, not in scope: {', '.join(shape.named)}" if shape.named else "")
+        f"; named, not in scope: {', '.join(shape.named)}" if shape.named else "") + (
+        f"; its looks' pages were not asked for ({not_asked})" if not_asked else "")
     if new:
         task = tracker.update(key, Change({"blocked_by": (*task.blocked_by, *new)}))
         TaskStore().apply(run.project, tracker.where(), [task])
         said += f"; {key} is now blocked by " + ", ".join(task.blocked_by)
     return said
+
+
+def unserved(cfg: config_mod.Config, looks: list[look_spec.Look]) -> tuple[list[str], str]:
+    """(a line for each look whose page the look server does not serve, why they were not asked for). The lines are in
+    the words `factory look --plan` gives (look/run.py `unservable`: the checkout's app is served and each page
+    requested), said here so the step that wrote the page's path hears it at once, not a step after the design's
+    review. An app that will not start here is no verdict on the design: no line, and the reason, which the check
+    says; the plan step asks again and owns that failure. A project with no `[look] serve` has no page to ask for.
+    Nothing is kept."""
+    if not looks or not cfg.look.serve:
+        return [], ""
+    with tempfile.TemporaryDirectory(prefix="factory-look-") as tmp:
+        try:
+            return look_run.unservable(cfg, looks, Path(tmp) / "serve.log"), ""
+        except (look_run.NotLooked, OSError) as e:
+            return [], str(e)
 
 
 def review_files(env: Mapping[str, str], cwd: Path) -> str:

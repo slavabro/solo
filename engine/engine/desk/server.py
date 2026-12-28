@@ -82,7 +82,10 @@ KEPT_TYPES = {**dict.fromkeys(keptpage.PAGES, "text/html; charset=utf-8"), **kep
 COOKIE_MAX_AGE = 400 * 24 * 3600
 MARKER = "X-Factory-Desk"
 HEADERS = {
-    "Content-Security-Policy": "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+    # img-src: an image a person adds to a form shows as a thumbnail from the file itself (a blob: URL, ui/form.py
+    # images_field), before anything is sent
+    "Content-Security-Policy": ("default-src 'self'; img-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; "
+                                "form-action 'self'"),
     "X-Content-Type-Options": "nosniff",
     # same-origin, not no-referrer: under no-referrer a browser sends `Origin: null` even on a same-origin form POST
     # (Fetch, "serialize a request origin"), and the Origin check would refuse every change. same-origin still sends
@@ -559,8 +562,9 @@ class Desk:
         return production.read(settings, self.readings, lambda project, env: self.on_engine(
             settings, lambda c: production.rollout_run(c, project, env)))
 
-    def _runs_read(self, days: int) -> list[Any]:
-        return list(runlog.started_since(overview.since_trend(days)))  # runlog is untyped here: its runs, as a list
+    def _runs_read(self, days: int) -> overview.Window:
+        runs = list(runlog.started_since(overview.since_trend(days)))  # runlog is untyped here: its runs, as a list
+        return overview.Window(runs, runlog.endings_of(runs))
 
     def answered(self, settings: EngineSettings, days: int | None) -> Reading[list[dict[str, Any]]]:
         """Decisions answered, every one or those in the last `days`, kept behind the pages (`answered`): with no value
@@ -582,7 +586,7 @@ class Desk:
             glance=settings.glance, days=settings.retention_days,
             runs_read=runs, machines_read=machines, plan_read=plan, answered=answered,
             answered_today=overview.answered_today(answered.value or [], settings),
-            runs=runs.value or [],
+            runs=runs.value.runs if runs.value else [], endings=runs.value.endings if runs.value else None,
             running={name: self.readings.ask("flow.runs", name, partial(ops.open_flow_runs, settings, name))
                      for name in projects},  # each project's open runs, named, as the production console reads them
             steps={name: self.readings.ask("flow.steps", name, partial(ops.flow_step_names, settings, name))
@@ -768,6 +772,8 @@ class Desk:
             return Response(200, assets.SCRIPT, "text/javascript; charset=utf-8")
         if path == "/desk.css":
             return Response(200, assets.STYLE, "text/css; charset=utf-8")
+        if path == assets.SAMPLE_PICTURE_PATH:
+            return Response(200, assets.SAMPLE_PICTURE, "image/svg+xml")
         if path == "/design":
             return Response(200, pages.design_page(settings, args))
         if path == "/":
@@ -800,12 +806,29 @@ class Desk:
             if project not in {n for _, n in ops.ci_projects(settings)}:
                 return Response(404, pages.message_page(settings, "Not found", "That is not one of the engine's repos."))
             project_read: dict[str, Any] | None = None
+            history: dict[str, Any] | None = None
             try:
                 project_read, error = ops.project_settings(settings, project), ""
             except ops.OpError as e:
                 error = str(e)
+            try:  # read on its own: a lost config branch is its problem even where the settings refuse to read
+                history = ops.config_history(settings, project)  # paged on the page, by the list's own paging
+            except ops.OpError as e:
+                error = error or str(e)
             return Response(200, settings_pages.settings_page(settings, project, project_read, error, form, done,
-                                                              args.get("workflow", "")))
+                                                              args.get("workflow", ""), history, args))
+        if path == settings_pages.ENDINGS:
+            project = args.get("project", "")
+            if project not in {n for _, n in ops.ci_projects(settings)}:
+                return Response(404, pages.message_page(settings, "Not found", "That is not one of the engine's repos."))
+            ctx = api.Ctx(settings, "desk", lambda op: self.on_engine(settings, op), None, self.readings)
+            endings_read: dict[str, Any] | None = None
+            try:  # the API's read, as the API and the CLI return it
+                endings_read, error = api.perform(api.READS["endings"], ctx, {"project": project}), ""
+            except api.Refused as e:
+                error = str(e)
+            return Response(200, settings_pages.endings_page(settings, project, endings_read, error, form, done,
+                                                             args.get("workflow", "")))
         if path == "/review":
             project = args.get("project", "")
             if project not in {n for _, n in ops.ci_projects(settings)}:
@@ -881,7 +904,8 @@ class Desk:
             except ops.OpError as e:
                 return Response(404, pages.error_page(settings, "Add a flow", str(e), "/projects"))
             values: dict[str, str] = {k: args[k] for k in ("process", "name", "steps") if k in args}
-            return Response(200, pages.setup_page(settings, project_id, skills, scripts, form, values))
+            return Response(200, pages.setup_page(settings, project_id, skills, scripts, form, values,
+                                                  ops.moved(settings, project_id)))
         if path == "/add-step":
             try:
                 view = self.flow(settings, args.get("project", ""), args.get("process", ""))
@@ -914,14 +938,15 @@ class Desk:
             return Response(200, pages.run_page(settings, view, run, ops.run_actions(run["id"], woke.value or []),
                                                 ops.run_plan(settings, runlog.get(run["id"])),
                                                 ops.run_slept(settings, run["id"]),
-                                                self._heard(settings, runlog.get(run["id"]))))
+                                                self._heard(settings, runlog.get(run["id"])),
+                                                ops.run_told(settings, run_id)))
         if path == "/flow":
             try:
                 view = self.flow(settings, args.get("project", ""), args.get("process", ""), ui_list.window(args.get("days")))
             except ops.OpError as e:
                 return Response(404, pages.error_page(settings, "Flow", str(e), "/projects"))
             prs = self.github.repo(Path(view.root)).prs
-            notice = (pages.flow_notice(args.get("pr", ""), args.get("step", ""), prs, view.process)
+            notice = (pages.flow_notice(args.get("workflow", ""), args.get("step", ""))
                       if done == "flow-change" else pages.untrust_notice(args.get("step", "")) if done == "trust-stop"
                       else "")
             live = self.live(settings)
@@ -1067,7 +1092,8 @@ class Desk:
                 board = None
                 if view.settings is not None and not view.problems:
                     board = backlog.board(settings, project_id, factory_board.Filters(), waits=ops.waits(settings))
-                return Response(200, backlog_pages.settings_page(settings, view, board, form, args))
+                return Response(200, backlog_pages.settings_page(settings, view, board, form, args,
+                                                                 ops.moved(settings, project_id)))
             if path == "/backlog/new":
                 made = actions.plan(settings, project_id, "task.create", given={
                     k[3:]: v for k, v in args.items() if k.startswith("in.")})
@@ -1174,7 +1200,8 @@ class Desk:
             except ops.OpError as e:
                 back = "/setup?" + urlencode({"project": project_id, **values})
                 return Response(409, pages.error_page(settings, "Add a flow", str(e), back))
-            return Response(200, pages.confirm_setup(settings, project_id, values, process, form))
+            return Response(200, pages.confirm_setup(settings, project_id, values, process, form,
+                                                     ops.moved(settings, project_id)))
         if action == "draft-publish":
             try:
                 view = self.flow(settings, args.get("project", ""), args.get("process", ""))
@@ -1232,7 +1259,7 @@ class Desk:
                 return Response(409, pages.error_page(settings, "Tasks settings", str(e),
                                                       backlog_pages.settings_url(project_id)))
             return Response(200, backlog_pages.confirm_settings(settings, project_id, before, after, changes, fields,
-                                                                 form))
+                                                                 form, ops.moved(settings, project_id)))
         if action == "practice-set":
             fields = {k: v for k, v in args.items() if k not in ("action", "form", "confirmed")}
             back = review_pages.review_url(fields.get("project", ""))
@@ -1241,6 +1268,16 @@ class Desk:
                                     lambda op: self.on_engine(settings, op), None, self.readings), fields, preview=True)
             except api.Refused as e:
                 return Response(409, pages.error_page(settings, "Practice", str(e), back))
+            return Response(200, pages.confirm_preview(settings, api.ACTIONS[action].says, action, shown, fields,
+                                                       form, back))
+        if action == "endings-set":
+            fields = {k: v for k, v in args.items() if k not in ("action", "form", "confirmed")}
+            back = settings_pages.endings_url(fields.get("project", "")) + "#endings"
+            try:
+                shown = api.perform(api.ACTIONS[action], api.Ctx(settings, "desk",
+                                    lambda op: self.on_engine(settings, op), None, self.readings), fields, preview=True)
+            except api.Refused as e:
+                return Response(409, pages.error_page(settings, "How it ended", str(e), back))
             return Response(200, pages.confirm_preview(settings, api.ACTIONS[action].says, action, shown, fields,
                                                        form, back))
         if action == "user-set":
@@ -1266,9 +1303,10 @@ class Desk:
                 return Response(e.status, pages.error_page(settings, "How many at once", str(e), "/engine#at-once"))
             return Response(200, pages.confirm_preview(settings, api.ACTIONS[action].says, action, shown, fields, form,
                                                        "/engine#at-once"))
-        if action in ("settings-set", "engine-set", "feed-set"):
+        if action in ("settings-set", "config-revert", "engine-set", "feed-set"):
             fields = {k: v for k, v in args.items() if k not in ("action", "form", "confirmed")}
-            back = settings_pages.settings_url(fields.get("project", "")) if action == "settings-set" else "/engine"
+            back = (settings_pages.settings_url(fields.get("project", "")) if action in ("settings-set", "config-revert")
+                    else "/engine")
             try:
                 shown = api.perform(api.ACTIONS[action], api.Ctx(settings, "desk",
                                     lambda op: self.on_engine(settings, op), None, self.readings), fields, preview=True)
@@ -1435,8 +1473,11 @@ class Desk:
             return "/projects?" + urlencode({"done": "add-repo", "about": result.project}) + "#" + pages.anchor(result.project)
         if action == "remove-repo":
             return "/projects?" + urlencode({"done": "remove-repo", "entry": result.entry, "about": result.project})
-        if action == "settings-set":
-            return settings_pages.settings_url(project, {"done": "settings-set", "workflow": result["workflow"]})
+        if action in ("settings-set", "config-revert"):
+            return settings_pages.settings_url(project, {"done": action, "workflow": result["workflow"]})
+        if action == "endings-set":
+            return "/design?" + urlencode({"project": project, "done": action, "workflow": result["workflow"]}) + \
+                "#endings"
         if action == "practice-set":
             return review_pages.review_url(project, {"done": "practice-set", "workflow": result["workflow"]}) + \
                 "#practices"
@@ -1458,7 +1499,7 @@ class Desk:
         if action == "sdlc-init":
             self.github.forget(ops.repo_root(settings, project))
             return "/projects?" + urlencode({"done": "sdlc-init", "project": project, "process": process.strip(),
-                                             "pr": result["url"]}) + "#" + pages.anchor(project)
+                                             "workflow": result["workflow"]}) + "#" + pages.anchor(project)
         if action == "template-override":
             self.github.forget(ops.repo_root(settings, project))
             return pages.templates_url(project) + "&" + urlencode({"done": "template-override", "name": f.get("name", ""),
@@ -1476,7 +1517,8 @@ class Desk:
                 f"#step-{step}" if step and f.get("op") != "remove" else "")
         if action in ("draft-publish", "flow-change"):
             self.github.forget(ops.repo_root(settings, project))
-            done = {"done": "flow-change", "pr": result["url"]} | ({"step": step} if action == "flow-change" else {})
+            done = {"done": "flow-change", "workflow": result["workflow"]} | ({"step": step} if action == "flow-change"
+                                                                              else {})
             return back + "&" + urlencode(done)
         if action == "act":
             p = result.plan

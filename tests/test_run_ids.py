@@ -20,7 +20,7 @@ import isolation  # noqa: F401 — the user's state is never touched (tests/isol
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
 
-from sfactory import engine, runlog  # noqa: E402
+from sfactory import causes, endingsources, engine, runlog  # noqa: E402
 
 FACTORY = Path(__file__).resolve().parents[1] / "plugins" / "factory"
 
@@ -29,7 +29,10 @@ RUNS = 1200  # from 8 threads at once: many share a second (the test checks that
 
 def started(n: int) -> str:
     if n % 2:  # both ways a run is recorded: started, and refused (skipped)
-        return runlog.refused("p", "ship", target="task", subject=str(n), who="t", trigger="event", says="busy").id
+        return runlog.refused("p", "ship", target="task", subject=str(n), who="t", trigger="event",
+                              says=endingsources.FlowSource().ending(endingsources.RunFact(
+                                  "refused", 20, step=endingsources.THE_RUN, flow="ship", said="busy",
+                                  cls=causes.CONTRACT))).id
     return runlog.start("p", "/", "ship", target="task", subject=str(n), who="t", parallel=True).id
 
 

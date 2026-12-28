@@ -198,7 +198,7 @@ def snapshot(root: Path, provider: Provider | None = None, now: float | None = N
     provider = provider or for_project(proj.root, proj.settings)
     s = proj.settings
     try:
-        files = provider.ci_files(f"origin/{proj.default_branch}")
+        files = provider.ci_files(config_mod.revision(proj.root, proj.default_branch).code)
         ok, problems = routable(provider, "", files)
         superseded = provider.concurrency_problems(files)
         r = read(proj, provider, now)
@@ -313,7 +313,7 @@ def tick(root: Path, provider: Provider | None = None, now: float | None = None,
         current = target.name
     update_memory(proj.name, lambda m: {**m, "down_since": down, "checked_at": now, "target": current, "held": r.held,
                                         "seen": r.seen})
-    ok, _ = routable(provider, f"origin/{proj.default_branch}")
+    ok, _ = routable(provider, config_mod.revision(proj.root, proj.default_branch).code)
     if not ok:
         return report  # its jobs don't follow the router: a re-run would land where it already waits
     found = policy.stuck(r.pipelines, s.targets, r.health, current, now, s.stall_minutes * 60)
@@ -405,7 +405,7 @@ def summary(snap: Snapshot, now: float) -> dict:
 # ---- changing the project's [ci]: reviewed, then one PR ------------------------------------------------------------
 
 def _committed_toml(proj: Project) -> str:
-    return config_mod.text_at(proj.root, f"origin/{proj.default_branch}") or ""
+    return config_mod.text_at(proj.root, config_mod.revision(proj.root, proj.default_branch).code) or ""  # [ci] is the code's
 
 
 def settings_preview(root: Path, fields: dict[str, str]) -> list[tuple[str, str, str]]:

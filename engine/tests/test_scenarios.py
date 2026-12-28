@@ -250,7 +250,7 @@ class Scenario(EngineCase):
         """What a run did, for a failure's message: each step's result and cause, the last steps' logs, the lane, the
         pull requests and the agent's calls."""
         run = runlog.get(run_id)
-        lines = [f"{run_id} ({run.result or 'open'}): {runlog.why(run)}",
+        lines = [f"{run_id} ({run.result or 'open'}): {runlog.why(run, when=str)}",
                  *(f"{s.step}: {s.result} {s.cause}".strip() for s in run.steps)]
         for row in run.steps[-2:]:
             log = outputs.folder(run_id, row.step, row.attempt) / "log.txt"

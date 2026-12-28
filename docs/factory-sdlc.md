@@ -41,13 +41,13 @@ factory skillcheck . --strict            # lint the repo's skills, commands, sub
 factory sdlc templates                   # document templates: the factory's, overridden here, or the project's
 factory sdlc template show|override NAME [--pr]   # print one, or copy the factory's into <dir>/templates/
 factory sdlc sources                     # the sources a step can be given as an input
-factory sdlc init --steps a,b:opus,approve,factory:skillcheck,verify [--process ID] [--name N] [--pr]   # a flow from the repo's own skills and scripts, ending in open-pr (ID: default the flow task.start runs)
+factory sdlc init --steps a,b:opus,approve,factory:skillcheck,verify [--process ID] [--name N] [--pr]   # a flow from the repo's own skills and scripts, ending in open-pr (ID: default the flow task.start runs); --pr: a PR, or once moved a run of flow.add (live)
 factory step open-pr | publish-release | add-to-file | production-facts | settings-change   # the delivery Scripts, as a step runs them (below)
 factory sdlc diff BASE [HEAD] [--json] [--require settings]   # settings only, or what runs (exit 1 past --require)
 factory sdlc plan PROCESS [--json]       # the steps in the order they run, and how each runs (conversation, subagent, exec, ask)
 factory sdlc show PROCESS --spend [--since 30d|all] [--json]   # tokens and cost per step (plan vs billed), runs and sessions
 factory sdlc ruler [--process P] [--since 7d|all] [--until DATE] [--json]   # per flow: each task's time (machine, waiting for a person, in a queue), failed runs by class, rework, failed rollouts, each step's time and failures, and the settings changes that landed; the engine's /projects/{project}/ruler, from the run log
-factory sdlc set PROCESS STEP KEY=VALUE [--pr]             # one setting, through the one writer; --pr: as a PR off the default branch
+factory sdlc set PROCESS STEP KEY=VALUE [--pr]             # one setting, through the one writer; --pr: as a PR off the default branch, or once moved a run of flow.change (live)
 factory sdlc run start PROCESS [--task ID] [--data NAME=VALUE …] [--billing plan|billed]   # a run in this session, of the process as merged; --data: what it is given, as an action's inputs
 factory sdlc run next|status|stop RUN                     # what comes next; the run as recorded; end it
 factory sdlc run begin|end RUN STEP …                     # an agent step: its before / after actions run here
@@ -114,10 +114,11 @@ files (`flow.REENTRY_FILES`, named in its prompt: that paragraph, its last attem
 `flow.reentry_files` owns them). The design review (`factory:review-design`) and the review gate (`factory:review-code`)
 re-check only what changed and carry the other lenses forward, as their plan decides from the run's record (below);
 the words “full review” in the note ask for a full pass. The gate only reports, and changes nothing in the work: the bar step after it (`factory:review-bar`)
-holds its report to the bar. Where each finding is decides, by code: the gate's report reads each finding's place
-(`path:line`) against the diff it reviewed (`lenses.scope_of`), and every finding on the change's own lines is at the
-bar, whatever its severity; outside them, those of the step input `fix` (the block's default `blocking major`), and a
-place code cannot read counts as the change's, so nothing is left unread. Findings at the bar go back to the build
+holds its report to the bar. Where each finding is decides, by code: the gate's report reads the files each finding's
+place names against the diff it reviewed (`lenses.scope_of`), and every finding on a file the change touched is at the
+bar, whatever its severity; on other files only, those of the step input `fix` (the block's default `blocking major`), and a
+place code cannot read counts as the change's, so nothing is left unread. The line a place names decides nothing: a
+reviewer counts lines in whatever it read, the diff's own text as often as the file. Findings at the bar go back to the build
 through the bar's `on_fail`, and the build fixes each or says in `build.md` why it stands; the next review reads that
 answer. The bar sends back once since you last answered (the run's record: your `changes` or `revise`): what the
 review after the build still holds at the bar goes on to the merge question, shown first, open, and you decide, however
@@ -399,7 +400,13 @@ says the same role; one that replaces a factory block (`[sdlc] replace`) takes i
   `POST /projects/{project}/act` offer. Each says what it acts on (`on`), its default flow, what it `needs` of its
   port, and the inputs it asks for (`text`, `long`, a `flag` to tick, which the run's data holds as `yes`, or a
   `choice` of `kinds`, `buckets`, `priorities` or `sizes` from the tracker, or of `instances`, the environment's, for
-  an action on an environment). `.factory/actions.toml` binds a flow of the
+  an action on an environment, or `images`: pictures sent with it, at most one such input per action). An `images`
+  input is a JSON list of `{"name", "data"}` (base64; the engine CLI's `--image FILE` and the Desk's "+", drop and
+  paste build it): `plan` checks each by its signature (PNG, JPEG, GIF, WebP) and says the room a start has for them
+  (`image_room`, under Temporal's payload limit); `act` puts the bytes in the start's input and only their names,
+  types and sizes in the run's data, the plan every face shows and the action log (`engine/attachments.py`). The
+  input is offered only when the flow it runs has a step that takes `{"images": true}` and does not run one at a time
+  (`coalesce`); `factory sdlc check` refuses binding such an action to any other flow. `.factory/actions.toml` binds a flow of the
   project's to an action per filter value (`[task.start] feature = "feature-delivery"`; an environment's name; `*`
   for the rest, and the only key for an action on the project): it must take that subject (a manual trigger on the
   target whose filter lets it in). The run's data holds `action`, `target`, the subject and the inputs. `factory sdlc
@@ -488,6 +495,15 @@ leaves its decision.
   step writes the repo file, and after its commit the factory copies it in as the head holds it
   (`sdlc.made_from_repo`), so the kept copy is always the committed one. An agent never copies a repo file there.
 
+**How a step or run ended** is one record, never free text: a failed or interrupted step is ended with a typed `Ending`
+(`sfactory/endings.py`: kind, class, names, the source's own words), made by the adapter for where it ended
+(`sfactory/endingsources.py`, one per source, each passing `SourceContract`) and refused by `runlog.end` without it.
+Its sentence is the kind's entry in `sfactory/endings.toml` (a project adds or rewords kinds in `<sdlc dir>/endings.toml`,
+the `endings` settings kind; the Desk's project settings link to it, "How runs end"). `runlog.why` is the one reader every
+face uses: it reads the project's words from the project's checkout (`endingsources.home`, never a run's worktree,
+which goes when the run ends), works out itself whether the run waits for a person, and says times with the face's own
+`when` (`ui/fmt.py` `instant`, in the engine's zone). The class still decides routing.
+
 Scripts and actions see `$FACTORY_OUT` and `$FACTORY_RESULT` besides `$FACTORY_RUN`, `$FACTORY_STEP` and the rest.
 `factory sdlc run outputs RUN` prints it all. The Desk shows it on the run page, in a block's Output part, and as
 the block's "makes" line.
@@ -506,10 +522,13 @@ An agent or script step's `inputs` names what it is given, `{name: input}` (a na
 | `{"path": "docs/architecture.md"}` | the repo file's path in the run's checkout | it stays inside the repo |
 | `{"data": "report_to", "default": "docs/incidents"}` | the run's data of that name (an action's input, an event's data), else the default | its shape |
 | `{"decision": "approve"}` | the outcome a person gave at that human step (`approved`, `changes`, …), "" when none yet | the step is earlier |
+| `{"images": true}` | a folder in the step's inputs folder holding the images the run was started with (an action's `images` input), empty when none were given | its shape |
 
 A script sees each as `$FACTORY_IN_<NAME>` (a file's absolute path, or the text). An agent gets the same list in
 its prompt, in a session and in the engine alike. Templates and sources go in `<step>-<attempt>.in/`, beside the
-output folder, never in it. An input that can't be made (a kept file missing, `gh` absent) fails the step at its
+output folder, never in it. The images a run was started with are written once, by its start, into the run's own
+folder (`<outputs>/<run>/given/images/`), and copied from there into each step that takes them, so a step run again
+after an answer, a resumed run and a person's discussion find the same ones; they go with the run. An input that can't be made (a kept file missing, `gh` absent) fails the step at its
 start with the reason. A block's `takes` lists inputs every step of it must give. Every agent step of a run on a task
 is also given the source `task` as `task.md` there, written by code when it starts and named first in its prompt: the
 task's fields, its design file (`board.design_file`, the owner `factory task design-path` prints) and the ask with its
@@ -701,7 +720,9 @@ asks: each sleep is a new one. A run whose every try fails some new way goes on 
 (the ruler shows the machine time spent on repeated steps); when it comes back to an agent step that would read
 exactly what that step's last attempt read (the same tree, by the outputs record, and each of its `inputs` the same:
 an earlier step's kept file such as the author's answer the review gate judges, a source, a template) and nobody has
-answered since, it asks you, once per such return: continue runs the step, stop stops the run. A failure whose
+answered since, it asks you, once per such return: continue runs the step, stop stops the run. It asks before the
+attempt runs, so continue starts the step as any attempt starts, its own prompt with your words added, and what it
+makes lands in that attempt's folder. A failure whose
 route (`on_fail`, `exits`) aims at the step is an input it has not read until its first return there, so that return
 runs, as any changed input does; once read, the step has it: a new failure each round on unchanged work is still no
 progress. Beyond that, the run's cost cap
@@ -823,30 +844,56 @@ changed since. With `--pr` (and on the Desk) the copy is a PR opened by the engi
 
 **A settings change is a flow run.** The Desk's Tasks settings, CI settings, delivery policy and template override
 check and preview the change, then start the catalog's `settings.change` action (inputs `kind`, `name`, `values`: the
-fields as a JSON object). Its flow, `settings-change`, has one step, `factory:settings-change` (`factory step
-settings-change`), that opens the change as one PR off the default branch on `<prefix>-<run id>`, so a retried step
-opens no second PR. The kinds (`settings`, `tasks`, `ci`, `deploy-policy`, `verify`, `template`, `executors`,
-`dispatch`, `support`, `limits`, `landing`, `practice`) live in `sfactory/settingskinds.py`: each takes fields, never a path, and
+fields as a JSON object; `why`, kept on the change). Its flow, `settings-change`, has one step,
+`factory:settings-change` (`factory step settings-change`). A kind whose files are the factory's (each key's home:
+[factory-toml.md](factory-toml.md), "Where each setting lives") on a project that has moved is one checked commit on
+the branch `factory/config` (`configbranch.commit`, the branch's one writer): the change is laid over the code, read
+and checked as a run reads it (a floor step cannot go), committed with who, why, the run, its kind and the settings it
+changed as trailers, and pushed as a fast-forward under the run's key, so a retried step commits once. A push the
+branch moved under is a conflict and is not tried again ("another change landed first"); the remote out of reach is the
+world's (the step's one rerun). Every run that starts after it reads it: no PR, CI run or deploy. A run already open
+keeps the pair of commits it started on (`refs/factory/flows/<run>` and `refs/factory/config-pins/<run>`); following a
+change at a step's boundary is #695. A kind whose files are the code's, or any kind on a project that has not moved,
+opens one PR off the default branch on `<prefix>-<run id>`, as before. The kinds (`settings`, `tasks`, `ci`,
+`deploy-policy`, `verify`, `template`, `executors`, `dispatch`, `support`, `limits`, `landing`, `practice`, and `revert`
+and `move`, which act on the branch itself) live in `sfactory/settingskinds.py`: each takes fields, never a path, and
 touches only its own files. A setting the Flows page writes (`flow.configure`, or `flow.attach` with a setting) is
 written by its kind too (`config.WRITABLE_FACTS` names it).
+
+**A flow change is a flow run too.** The Flows page's change to a step or a flow, its draft's publish (`flow.change`,
+inputs `process` and `ops`), its "Add a flow" (`flow.add`), and `flow.attach`, `flow.detach` and `flow.configure` all
+start the one `flow-apply` flow, whose `factory flows step` makes the change one checked commit on `factory/config`
+(a PR for a project that has not moved, and for a setting the code needs). A change made in a session is also asked of
+the engine's own build (the `config-check` read): a flow naming a block that build lacks is refused before it commits.
+Only those two flows' script steps write the branch; an agent step cannot push it (the guard refuses it). Before a
+change of the code lands, the lane checks it with the branch's head at that moment, so a code change that would break
+the live config does not land.
+
+**History and undo.** Each change on `factory/config` is shown, newest first, under the project's Settings tab, by the
+API's `config-history` read and by `factory config history`: when, its title, who and why, its run, and whether it can
+be undone. `config-revert` (`factory config revert <commit>`, the row's Undo on the Desk) starts `settings.change` kind
+`revert`: one new commit writing back what that change wrote, live the same way. It refuses, naming the path, a change
+a later one touched again (undo that one first) and the move. Each live setting's read says who set it last, when and
+why (`set_by`).
 
 **Reviewers, practices and rules, in every face.** A project's Review tab on the Desk, the API's `lenses`,
 `practices` and `rules` reads, and `factory engine get lenses|practices|rules` show each reviewer that applies (its
 triggers and where it comes from: the factory, a practice, the project's `[[lens]]`), each practice (whether it applies
 here and why, its rules with the factory's fixed ones and the project's waivers marked, the project's addendum) and the
 factory's rules. The `practice-set` action (`factory engine do practice-set name=<practice> addendum=...`, the form
-under each practice) changes the project's addendum, waivers and all, as one PR through the `practice` kind, checked
-as every run's reader checks it. The factory's rules are shown only: every project follows them, so they change by a
+under each practice) changes the project's addendum, waivers and all, through the `practice` kind (one commit on
+`factory/config` once the project has moved, else one PR), checked as every run's reader checks it. The factory's rules are shown only: every project follows them, so they change by a
 PR to the factory.
 
 **Every project setting, in every face.** A project's Settings tab on the Desk, the API's `settings` read and
-`settings-set` action, and `factory engine get settings` / `factory engine do settings-set` all show every setting of
-`.factory.toml` as its default branch has it (its value in force, what the file says, its default) and change any
+`settings-set` action, and `factory engine get settings` / `factory engine do settings-set` all show every setting
+as its pair has it (its home and file, its value in force, what the file says, its default) and change any
 one-value setting by `<section>.<key>` through the `settings` kind: a list one item per line, an empty value back to
 the default, a value that holds already left out. A table or an array of tables (`[[lens]]`, `[worktree.env]`,
 `[ci.suites]`, …) is changed as its TOML, with its own header: it replaces the table wherever the file had it, an
-empty field takes it out, and the reader every run uses checks it before the PR opens. CI's settings (its provider
-too) and the delivery policy keep their own forms, which also change what follows from them.
+empty field takes it out, and the reader every run uses checks it before it is committed or its PR opens. A section
+that splits between the homes is two forms, so no save mixes them. CI's settings (its provider too) and the delivery
+policy keep their own forms, which also change what follows from them.
 
 **The line, in every face.** A project's Line tab on the Desk draws the API's `limits`, `landing`, `places` and `ruler`
 reads (also `factory engine get`): whether the line is over a limit and so dispatch starts only a fix to it, the lane
@@ -903,7 +950,9 @@ looks again, so that approval shows the looks of the merged head). Complete read
 it leaves a criterion citing `look:ID` unticked for the principal to judge at the merge approval. Every step that writes the design (the
 design, its revision and its review: the `design-task` and `review-design` blocks' default `after`) runs `factory task
 step scope`: the task's design is there, its looks block and citations hold (the rule `factory look --check` applies,
-nothing about the project or the machine), and its `## Scope` holds. It judges from the run: a run on no task, or in
+nothing about the project or the machine), each look names a page the look server serves (the checkout's app is served
+and each page requested, as `factory look --plan` does; an app that will not start is no verdict here and is the plan
+step's to say), and its `## Scope` holds. It judges from the run: a run on no task, or in
 a project whose tasks live in no tracker, has no task's design and nothing to check, so a flow never turns it off. Then `factory task step
 review-files` draws REVIEW.md's file lists from the design's Files table, so the person approving reads the files
 the build will change and no agent's copy of them (`factory task review-files DESIGN` prints them). A citation is a
@@ -1192,11 +1241,12 @@ step, `[upgrade] deprecation_check`. They are flows of their own, run by hand or
 step with its time and result, a project changes them once for every caller, and a call is added or removed like any
 step (on the Desk, or with `patch.skip`).
 
-- **CI is the one full test run.** No delivery flow runs the suite on the machine. A build proves what it touched
-  before its PR: after the build step, `factory verify --affected` runs the gate's commands and, for each tier that says
-  how (`affected`, `top` in `[[verify.tier]]`), the test modules that read what the change touched, decided from the
-  code (sfactory/gate.py `affected`); a failure goes back to the same session. A flow that runs the whole suite in a
-  step of its own right after (`test-suite`) sets the build's own `after`, which replaces the block's. `feature-delivery`, `quick-change`
+- **CI is the one full test run.** No delivery flow runs the tiers' tests on the machine. What a build hears before
+  its PR is the project's gate: after the build step, `factory verify --no-tiers` runs `[verify] commands` (here, in
+  seconds: the skills check, the OS check and the guard tests, the ones that read the whole repo), and a failure
+  goes back to the same session. A tier's tests are never run there: on one machine a real change's tests took 15 to
+  70 minutes a build (measured 27 Dec) and failed for reasons that were not the change's. A flow that sets a build's own `after` (as one that runs the whole suite in a step of its own right
+  after, `test-suite`, does) replaces the block's. `feature-delivery`, `quick-change`
   and `upgrade` open their pull request held once the work is built and reviewed, and wait for the checks on its head
   (`factory:ci-checks`, `factory pr checks`). Red checks go back to the build with the failed jobs' log at the end of
   the step's output, once for each cause (`on_fail`); the same red again asks you on the step. A
