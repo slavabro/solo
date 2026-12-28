@@ -1075,11 +1075,15 @@ def _nothing(project: sdlc.Project, run: runlog.Run, item: Any, name: str, targe
 
 
 def _copy_images(project: sdlc.Project, run: runlog.Run, item: Any, name: str, target: Path) -> str:
-    """The images the run was started with (`outputs.given_images`), copied into the step's inputs folder; an empty
-    folder when none were given. Every execution of the run and a person's own session find the same ones."""
+    """The images the run was started with, copied into the step's inputs folder from the run's own folder, as the run's
+    record (`outputs.GIVEN_KEY`) lists them; an empty folder when none were given. A missing or unreadable one is the
+    problem returned, naming it, so the step stops and says why instead of going on without it. Every execution of the
+    run and a person's own session find the same ones."""
     target.mkdir(parents=True, exist_ok=True)
-    kept = outputs.given_images(run.id)
-    for file in sorted(kept.iterdir()) if kept.is_dir() else ():
+    files, problem = outputs.restore_images(run.id, run.data.get(outputs.GIVEN_KEY, ""))
+    if problem:
+        return f"input `{name}`: {problem}"
+    for file in files:
         shutil.copyfile(file, target / file.name)
     return ""
 

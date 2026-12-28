@@ -60,6 +60,7 @@ from temporalio.service import RPCError, RPCStatusCode
 from engine import attachments, attributes, behind, discuss, factory
 from engine import prlisten, process, sleeps
 from factory_runtime.temporal import liveness
+from engine.activities import upkeep
 from engine.activities.repo import gone_on
 from factory_runtime.temporal.liveness import heard
 from engine import settings as settings_mod
@@ -283,19 +284,30 @@ class FlowActivities:
                 # work on a task that needs the code takes a run place, however it started (flow_place); a light run
                 # (an approval, an edit) does not
                 holds = inp.target == targets.TASK.key and not light
+                # every image `act` staged is still there (or, on a retry, already in the run's folder): a start that
+                # lost one records no run, and says which
+                before = runlog.started_by(activity.info().workflow_run_id) if inp.images else None
+                if lost := attachments.unkept(before.id if before else "", inp.upload, inp.images):
+                    return FlowStart(ok=False, reason=lost)
+                # the run's record of them, from the start's references: what its steps read (outputs.restore_images)
+                record = ({factory_outputs.GIVEN_KEY: json.dumps([i.model_dump() for i in inp.images])}
+                          if inp.images else {})
                 try:  # one open run per subject (runlog.busy, checked with the insert): a person's or a schedule's
                     run = factory_starts.begin(
                         project, ref.process, "engine", target=inp.target, subject=inp.subject, kinds=kinds, root="",
                         who=inp.who, session="", billing="plan", event=inp.event,
-                        data={**inp.data, **({runlog.SLOT: runlog.TAKES} if holds else {})}, depth=inp.depth,
+                        data={**inp.data, **record, **({runlog.SLOT: runlog.TAKES} if holds else {})},
+                        depth=inp.depth,
                         workflow=activity.info().workflow_id,
                         trigger="manual" if inp.trigger == "answer" else inp.trigger, person=inp.person,
                         execution=activity.info().workflow_run_id)
                 except (runlog.Busy, factory_starts.StartRefused) as e:
                     return FlowStart(ok=False, reason=str(e))
-            # the start's images into the run's own folder, once (a retry finds the same run and writes the same files);
-            # an OSError here fails the start like any other error of this activity
-            attachments.keep(run.id, inp.images)
+            # the start's images, staged by `act`, move into the run's own folder, once: a retry finds them there
+            # and moves nothing. A start recorded before references (task 754) still carries its bytes: they are
+            # written as they were then
+            attachments.promote(run.id, inp.upload, inp.images)
+            attachments.keep_old(run.id, inp.old_images)
             paths = flow_paths(self.settings, ref, run.id)  # the worktree is named after the run
             Path(paths.log).parent.mkdir(parents=True, exist_ok=True)
             Path(paths.worktree).mkdir(parents=True, exist_ok=True)  # where steps before the checkout run
@@ -937,11 +949,18 @@ class FlowActivities:
     @activity.defn(name="send_missed")
     async def send_missed(self) -> list[str]:
         """The upkeep pass's net for what could not be sent when it happened: the news owed (`send_owed`), then the
-        signals a waiting run missed (ops.tell_waiters). The runs told."""
+        signals a waiting run missed (ops.tell_waiters); after them, as it holds the client the probe needs, the staged
+        image folders no start owns (upkeep.sweep_uploads), whose failure is logged and never holds back the signals.
+        The runs told."""
         from engine import ops  # it imports this module
 
         await send_owed(self.client, self.settings)
-        return await ops.tell_waiters(self.client, self.settings)
+        told = await ops.tell_waiters(self.client, self.settings)
+        try:
+            await upkeep.sweep_uploads(self.client)
+        except Exception as e:  # noqa: BLE001 — a cancellation is no Exception and still ends the activity
+            log.warning("the staged image folders were not swept: %s", str(e)[:200])
+        return told
 
     @activity.defn(name="poll_events")
     async def poll_events(self) -> EmitResult:

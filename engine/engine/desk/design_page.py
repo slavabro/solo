@@ -314,7 +314,6 @@ def forms() -> str:
 # Two images a person added: a screenshot's long name (cut to its room, whole on hover) and a short one.
 ADDED = (("Screenshot 2026-12-27 at 09.14.52 – the checkout total after a refund.png", assets.SAMPLE_PICTURE_PATH),
          ("basket.png", assets.SAMPLE_PICTURE_PATH))
-SAMPLE_REF = FlowRef(repo="", project_id="acme/shop", process="")
 # a sample's action with an images input: `acme/shop`'s task.capture, as `actions.plan` shows it before anything runs
 CAPTURE = actions.Plan(
     project="acme/shop", action="task.capture", action_name="Draft a task", does="draft a task from your words",
@@ -325,20 +324,27 @@ CAPTURE = actions.Plan(
         actions.Input("images", "Images", "images", False,
                       "screenshots or pictures the drafting agent reads with your words; they are not added to the task "
                       "itself")))
-# the room its start leaves for images (base64 bytes), worked out as `actions.plan` does: `actions.room_of`
-ROOM = actions.room_of(CAPTURE, SAMPLE_REF, EngineSettings().temporal).image_room
+CAPTURE_REF = FlowRef(repo="", project_id=CAPTURE.project, process=CAPTURE.flow)  # where its start would go
+# the room its start leaves for images (base64 bytes) from the engine's `image_bytes`, and how many it takes, as
+# `actions.plan` works them out
+SHOWN = actions.room_of(CAPTURE, CAPTURE_REF, EngineSettings())
+ROOM, MOST = SHOWN.image_room, SHOWN.image_most
+# a refusal as the script says it: an image over the room
+REFUSED = attachments.TOO_BIG.format(name="screenshot.png", room=attachments.room_words(ROOM))
 
 
 def images() -> str:
-    """An `images` input (ui/form.py images_field): empty, with two images added, and while a file is dragged over it;
-    drawn on the server from the part's own markup (`ImagesState`), as the script draws them in the browser."""
+    """An `images` input (ui/form.py images_field): empty, with two images added, while a file is dragged over it, and
+    with a file refused; drawn on the server from the part's own markup (`ImagesState`), as the script draws them in the
+    browser."""
     def part(shown: form.ImagesState) -> str:
         return str(form.form_grid([form.images_field(
             "in.images", "Images (optional)", "screenshots or pictures the drafting agent reads with your words", ROOM,
-            sorted(attachments.SIGNATURES), attachments.words(ROOM), shown)]))
+            sorted(attachments.SIGNATURES), attachments.words(ROOM, MOST), shown, most=MOST)]))
     return str(ui.section("Images added to a form", part(form.ImagesState()))
                + ui.section("Two images added", part(form.ImagesState(added=ADDED)))
-               + ui.section("A file dragged over it", part(form.ImagesState(dropping=True))))
+               + ui.section("A file dragged over it", part(form.ImagesState(dropping=True)))
+               + ui.section("A file refused", part(form.ImagesState(refused=REFUSED))))
 
 
 def details() -> str:
