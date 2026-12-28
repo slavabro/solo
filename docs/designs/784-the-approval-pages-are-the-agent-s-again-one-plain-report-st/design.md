@@ -601,15 +601,15 @@ criterion's `grep` covers the names.)
 
 ## Acceptance Criteria
 
-- [ ] `plugins/factory/sdlc/flows/feature-delivery.json`: its `report` and `report-merge` steps run block `factory:report`, with the inputs in the table above (looks; checks, looks, evals, review, diff); the flows that extend it resolve with theirs (design to main: checks, diff) (test 6).
-- [ ] `plugins/factory/sdlc/blocks/report.toml` is `read_only = true` and makes `brief.html` and `finding.txt` and runs `factory page check` after (test 6).
-- [ ] `agentsandbox.build(read_only=True)`: the session can write only its output folders, the checkout and git's folders are denied, and the format's own verifier accepts the document against `agentprobe.boundary(read_only=True)`; `factory agent check` verifies it (tests 1, 2, 10).
-- [ ] `flow._end`: a read-only step whose session changed the repo fails as `CONTRACT` on every way its attempt ends, with the tree restored and nothing committed; the paths are named in the message (tests 4, 7).
-- [ ] `flow.context` tells a read-only step it changes nothing in the repo (test 9).
-- [ ] `sdlc.unchecked_heads` passes a flow with a read-only step between the review and CI and the merge question, and still refuses one with any other agent step there (test 5).
-- [ ] `plugins/factory/skills/report/SKILL.md` takes its facts from its inputs and keeps #433's guidelines; it names no code page (read; the eval, test 8).
-- [ ] `plugins/factory/sdlc/blocks/design-brief.toml`, `merge-brief.toml`, `plugins/factory/sfactory/approvalpage.py`, their `factory step` commands, `cli.shown_inputs` and `tests/test_approval_pages.py` are gone, and no file under `plugins`, `docs`, `tests`, `engine` names them except a design's history (`grep` finds none; `sdlc check` passes).
-- [ ] `docs/factory-sdlc.md`, "The report before an approval" and the `read_only` key, say what is true now, with no mention of code pages (read).
+- [x] `plugins/factory/sdlc/flows/feature-delivery.json`: its `report` and `report-merge` steps run block `factory:report`, with the inputs in the table above (looks; checks, looks, evals, review, diff); the flows that extend it resolve with theirs (design to main: checks, diff) (test 6).
+- [x] `plugins/factory/sdlc/blocks/report.toml` is `read_only = true` and makes `brief.html` and `finding.txt` and runs `factory page check` after (test 6).
+- [x] `agentsandbox.build(read_only=True)`: the session can write only its output folders, the checkout and git's folders are denied, and the format's own verifier accepts the document against `agentprobe.boundary(read_only=True)`; `factory agent check` verifies it (tests 1, 2, 10).
+- [x] `flow._end`: a read-only step whose session changed the repo fails as `CONTRACT` on every way its attempt ends, with the tree restored and nothing committed; the paths are named in the message (tests 4, 7).
+- [x] `flow.context` tells a read-only step it changes nothing in the repo (test 9).
+- [x] `sdlc.unchecked_heads` passes a flow with a read-only step between the review and CI and the merge question, and still refuses one with any other agent step there (test 5).
+- [x] `plugins/factory/skills/report/SKILL.md` takes its facts from its inputs and keeps #433's guidelines; it names no code page (read; the eval, test 8).
+- [x] `plugins/factory/sdlc/blocks/design-brief.toml`, `merge-brief.toml`, `plugins/factory/sfactory/approvalpage.py`, their `factory step` commands, `cli.shown_inputs` and `tests/test_approval_pages.py` are gone, and no file under `plugins`, `docs`, `tests`, `engine` names them except a design's history (`grep` finds none; `sdlc check` passes).
+- [x] `docs/factory-sdlc.md`, "The report before an approval" and the `read_only` key, say what is true now, with no mention of code pages (read).
 - [ ] The step's times after the change are compared with the table over every run since the merge and recorded in the task's closing comment: each step's median at or below its free-page mean (31 s, 44 s) and its slowest at or below the free-page slowest (83 s, 257 s), or a task filed with the figures (query of `runs.v5.db` by step id; after the rollout, not by a test).
 - [ ] The report skill's eval case `report-reads-its-inputs-is-done` passes with a real agent, and the checks in CLAUDE.md pass.
 
