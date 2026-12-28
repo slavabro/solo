@@ -13,7 +13,7 @@ Pages that show data change in place when the data changes, in the Desk and in a
 - Each part says when it was read as a time of day ("Read from GitHub at 14:03") instead of an age, so it stays true without a timer.
 - A part you are using (focus, an open menu, an unsent edit) is never swapped under you: it says "Updated" and "Show" puts in its newest version.
 - The API offers the same stream from the one table, the CLI can watch a read, and the System page shows the hub's numbers (streams open, reads watched, reads checked on a timer, changes, pushes, time from change to page, reconnects).
-- A project check refuses a page that polls on its own timer or opens a stream of its own; the Desk's own pages are checked with no exception.
+- A project check refuses a page that polls on its own timer or opens a stream of its own; the Desk's own pages are checked by glob, with one exemption: the server that serves the stream.
 
 ## New Files, Modified Files, Deleted Files and Totals
 
