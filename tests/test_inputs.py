@@ -255,12 +255,12 @@ class Inputs(unittest.TestCase):
         record = json.dumps([{"name": "Basket screenshot.png", "type": "image/png", "size": 12, "file": "basket.png"}])
         run = runlog.start("shop", str(self.repo), "notes", data={outputs.GIVEN_KEY: record})
         _, problem = flow.prepare_inputs(project, run, entry, 1)
-        self.assertIn("input `shots`: Basket screenshot.png: its stored image can't be read", problem)
-        self.assertIn("add it again by starting the task anew", problem)
+        self.assertIn("input `shots`: Basket screenshot.png was not kept with this run; start it again with the image.",
+                      problem)  # the image and the remedy, for any action: no byte count, no error text of the OS
         outputs.given_images(run.id).mkdir(parents=True)
         (outputs.given_images(run.id) / "basket.png").write_bytes(b"short")
         _, problem = flow.prepare_inputs(project, run, entry, 2)
-        self.assertIn("Basket screenshot.png: its stored image is not the size recorded (12 bytes)", problem)
+        self.assertIn("Basket screenshot.png was not kept whole with this run; start it again with the image.", problem)
 
     def test_the_images_input_and_an_actions_images_input_are_checked(self):
         self.assertEqual(sdlc.input_shape_problems({"shots": {"images": True}}), [])

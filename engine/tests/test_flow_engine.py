@@ -15,6 +15,7 @@ import re
 import inspect
 import json
 import os
+import random
 import subprocess
 import sys
 import uuid
@@ -939,16 +940,14 @@ class ImagesReachEveryStepThatTakesThem(EngineCase):
         self.commit({".factory/processes/pictures.json": json.dumps(PICTURES)})
 
     def staged_start(self, images: list[Any], key: str) -> FlowInput:
-        """The start `act` makes (actions.start_input): the images staged, references in `images` and the record."""
+        """The start `act` makes (actions.start_input): the images staged, their references once, in `images`."""
         from engine import attachments
         ref = FlowRef(repo=str(self.repo), project_id="local/demo", process="pictures")
         decoded = [attachments.Decoded(attachments.Image(name=n, type="image/png", size=len(raw), file=""), raw)
                    for n, raw in images]
-        upload = uuid.uuid4().hex if images else ""
+        upload = attachments.new_upload() if images else ""
         refs = attachments.stage(upload, f"{ref.workflow_prefix}/{key}", decoded) if images else []
-        record = {outputs.GIVEN_KEY: json.dumps([r.model_dump() for r in refs])} if refs else {}
-        return FlowInput(ref=ref, target="project", trigger="manual", person=True, data=record, images=refs,
-                         upload=upload)
+        return FlowInput(ref=ref, target="project", trigger="manual", person=True, images=refs, upload=upload)
 
     async def start(self, images: list[Any]) -> dict:
         key = f"pictures-{uuid.uuid4().hex[:6]}"
@@ -997,7 +996,7 @@ class ImagesReachEveryStepThatTakesThem(EngineCase):
 
     async def test_a_starts_recorded_history_holds_only_references_and_stays_small(self):
         from engine import attachments
-        big = SHOT + os.urandom(300_000)  # random: no compression could hide it, and far over any reference's size
+        big = SHOT + random.Random(812).randbytes(300_000)  # the same bytes every run; no compression hides them
         key = f"pictures-{uuid.uuid4().hex[:6]}"
         async with self.worker:
             await self.current()
@@ -1016,10 +1015,12 @@ class ImagesReachEveryStepThatTakesThem(EngineCase):
         bare = inp.model_copy(update={"images": [], "upload": "", "data": {}})
         refs = len(json.dumps([r.model_dump() for r in inp.images]).encode())
         size = data_converter().payload_converter.to_payloads([bare])[0].ByteSize()
-        # the start with the image's reference: the bare start, the reference twice (in `images` and the record, there
-        # escaped) and the upload's id, whatever the image weighs
-        self.assertLessEqual(started.ByteSize(), size + 3 * refs + 64)
+        # the start with the image's reference: the bare start, the reference once (in `images`) and the upload's id,
+        # whatever the image weighs
+        self.assertLessEqual(started.ByteSize(), size + refs + 64)
         self.assertFalse(list(attachments.staged()))  # moved into the run's folder
+        self.assertEqual(json.loads(runlog.get(first["run_id"]).data[outputs.GIVEN_KEY]),  # flow_start's record
+                         [r.model_dump() for r in inp.images])
 
     async def test_a_stored_image_gone_stops_the_step_naming_it(self):
         async with self.worker:
@@ -1036,35 +1037,23 @@ class ImagesReachEveryStepThatTakesThem(EngineCase):
         self.assertEqual((again["state"], step.step, step.result), ("failed", "revise-draft", "failed"), again)
         said = runlog.why(run, step.seq, when=str)
         assert said is not None
-        self.assertIn("basket.png: its stored image can't be read", said.text())  # the reason, naming the image
+        self.assertIn("basket.png was not kept with this run; start it again with the image", said.text())
         self.assertEqual(len(self.prompts()), 1)  # the revision's agent never ran without it
 
-    async def test_a_staged_image_gone_before_the_start_fails_it_naming_the_image_and_tries_once(self):
+    async def test_a_staged_image_gone_before_the_start_records_no_run_and_says_which(self):
         key = f"pictures-{uuid.uuid4().hex[:6]}"
         inp = self.staged_start([("basket.png", SHOT)], key)
         (outputs.uploads(inp.upload) / inp.images[0].file).unlink()
         async with self.worker:
             await self.current()
-            workflow_id = await flow_acts.start_flow(self.client, inp, key)
-            with self.assertRaises(Exception) as caught:
-                await self.result(workflow_id)
-            history = await self.client.get_workflow_handle(workflow_id).fetch_history()
-        chain, e = [], caught.exception
-        while e is not None:  # the workflow's failure, its activity's, the engine's own words
-            chain.append(str(e))
-            e = e.__cause__
-        self.assertIn("basket.png: the image was not kept", " | ".join(chain))
-        tries = [e for e in history.events if e.HasField("activity_task_started_event_attributes")]
-        self.assertEqual([e.activity_task_started_event_attributes.attempt for e in tries], [1])  # never retried
+            got = await self.result(await flow_acts.start_flow(self.client, inp, key))
+        self.assertEqual((got["state"], got["summary"]),
+                         ("skipped", "basket.png was not kept with this run; start it again with the image."))
+        self.assertEqual([r for r in runlog.open_runs() if r.process == "pictures"], [])  # nothing holds the subject
 
-    async def test_a_start_recorded_before_references_runs_and_replays(self):
-        """A start 754 recorded (each image's base64 in `images`), continued on this build: its images are written into
-        the run's folder as they were then, its steps find them, and its history replays."""
-        from temporalio.client import WorkflowHistory  # noqa: F401  the history type the replay reads
-        from temporalio.worker import Replayer
-        from factory_runtime.temporal import build_workflow_runner
-        from factory_runtime.temporal.liveness import Liveness
-        from engine.worker import PASSTHROUGH
+    async def test_a_start_shaped_as_754_recorded_it_runs_and_its_steps_find_the_images(self):
+        """A start 754 recorded (each image's base64 in `images`), continued on this build: it is read into
+        `old_images`, its images are written into the run's folder as they were then, and its steps find them."""
         key = f"pictures-{uuid.uuid4().hex[:6]}"
         old = {"ref": {"repo": str(self.repo), "project_id": "local/demo", "process": "pictures"}, "target": "project",
                "trigger": "manual", "person": True,
@@ -1079,12 +1068,6 @@ class ImagesReachEveryStepThatTakesThem(EngineCase):
             first = await self.result(workflow_id)
             self.assertEqual(first["state"], "waiting", first)
             self.assertEqual(self.given(first["run_id"], "draft", 1), {"shot.png": SHOT})
-            history = await self.client.get_workflow_handle(workflow_id).fetch_history()
-        replayer = Replayer(workflows=[flow_wf.FlowWorkflow], data_converter=data_converter(),
-                            workflow_runner=build_workflow_runner(PASSTHROUGH),
-                            interceptors=[Liveness.of(EngineSettings())])
-        got = await replayer.replay_workflow(history, raise_on_replay_failure=False)
-        self.assertIsNone(got.replay_failure)
 
     async def test_a_history_recorded_before_images_replays_and_its_start_carries_none(self):
         from temporalio.client import WorkflowHistory

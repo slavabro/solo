@@ -559,7 +559,7 @@ def new_task() -> str:
         Input("title", "Title", "text", True, ""), Input("kind", "Kind", "choice", False, "",
                                                          (("feature", "Feature"), ("bug", "Bug"))),
         Input("body", "What it asks", "long", False, "")))
-    words = actions.room_of(design_page.CAPTURE, settings())
+    words = actions.room_of(design_page.CAPTURE, design_page.CAPTURE_REF, settings())
     # two images added (one with a screenshot's long name) and a third refused, over the room: what the script draws
     shown = ui_form.ImagesState(added=design_page.ADDED, refused=design_page.REFUSED)
     return backlog_pages.new_task_page(settings(), made, TOKEN, words, shown)

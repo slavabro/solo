@@ -62,7 +62,10 @@ def given_images(run_id: str) -> Path:
     return given(run_id) / "images"
 
 
-GIVEN_KEY = "given_images"  # the run data key of the start's image references (JSON): `actions.start_input` writes it
+GIVEN_KEY = "given_images"  # the run data key of the start's image references (JSON): the engine's flow_start writes it
+# what a person reads when an image the start was given is not in the run's folder, or not whole: generic to the action
+NOT_KEPT = "{name} was not kept with this run; start it again with the image."
+NOT_WHOLE = "{name} was not kept whole with this run; start it again with the image."
 
 
 def uploads(upload: str) -> Path:
@@ -76,7 +79,8 @@ def restore_images(run_id: str, recorded: str) -> tuple[list[Path], str]:
     """The run's images as files, read from its record (`recorded`: the run data's `GIVEN_KEY`) and checked against it:
     (the files, "") or ([], the reason a person reads, naming the image). Unknown stays unknown: a missing or short file
     is a reason, never an empty list. A run with no record has the files its folder holds (a run started before images
-    travelled by reference kept them there unrecorded), so none at all when none were given."""
+    travelled by reference kept them there unrecorded: the note below says when this goes), so none at all when none
+    were given."""
     home = given_images(run_id)
     if not recorded:
         return (sorted(p for p in home.iterdir() if p.is_file()) if home.is_dir() else []), ""
@@ -84,15 +88,19 @@ def restore_images(run_id: str, recorded: str) -> tuple[list[Path], str]:
     for item in json.loads(recorded):
         file = home / item["file"]
         try:
-            ok = file.stat().st_size == item["size"]
-        except OSError as e:
-            return [], (f"{item['name']}: its stored image can't be read ({e.strerror or e}); add it again by starting "
-                        "the task anew")
-        if not ok:
-            return [], (f"{item['name']}: its stored image is not the size recorded ({item['size']} bytes); add it again "
-                        "by starting the task anew")
+            size = file.stat().st_size
+        except OSError:  # gone, or not readable: either way the step can't have it
+            return [], NOT_KEPT.format(name=item["name"])
+        if size != item["size"]:
+            return [], NOT_WHOLE.format(name=item["name"])
         files.append(file)
     return files, ""
+
+
+# The no-record branch of `restore_images`, with `FlowInput.old_images` and `attachments.keep_old` in the engine, read
+# runs started under task 754 (bytes in the start). They go together once no open run was started before references
+# (`runlog.open_runs()` holds none whose data lacks `GIVEN_KEY` while its folder holds images): then an absent record
+# means none given, and only. The removal is its own task (design 812, Open Questions).
 
 
 def result_path(out: Path) -> Path:

@@ -14,7 +14,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import dataclasses
-import json
 import uuid
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -22,6 +21,7 @@ from typing import Any
 from dataclasses import dataclass, field
 
 from temporalio.client import Client
+from temporalio.exceptions import WorkflowAlreadyStartedError
 from temporalio.service import RPCError, RPCStatusCode
 
 from engine import attachments, ops
@@ -33,7 +33,6 @@ from engine.factory import flow as factory_flow
 from engine.factory import flowsteps as factory_flowsteps
 from engine.factory import flowlib as factory_flowlib
 from engine.factory import locks as factory_locks
-from engine.factory import outputs as factory_outputs
 from engine.factory import org as factory_org
 from engine.factory import runlog as factory_runlog
 from engine.factory import sdlc as factory_sdlc
@@ -44,6 +43,11 @@ from engine.settings import EngineSettings
 
 Who = ops.Who
 ACTIONS_LOG = "act"
+# the answers by which Temporal's frontend says it did not take a start (it checked the request and refused it): only
+# then do its staged images belong to no one. Any other failure leaves the start's outcome unknown
+NOT_STARTED = frozenset({RPCStatusCode.ALREADY_EXISTS, RPCStatusCode.INVALID_ARGUMENT, RPCStatusCode.NOT_FOUND,
+                         RPCStatusCode.PERMISSION_DENIED, RPCStatusCode.UNAUTHENTICATED,
+                         RPCStatusCode.FAILED_PRECONDITION, RPCStatusCode.RESOURCE_EXHAUSTED})
 
 
 @dataclass(frozen=True)
@@ -84,8 +88,11 @@ class Plan:
     running_name: str = ""  # that run's flow, by its name
     fillable: bool = False  # refused only for an input not yet given: a form still shows the box to give it in
     # bytes of base64 images (with the typed words) its start may carry, as the screen's script counts them
-    # (attachments.room of engine.toml's `image_bytes`), 0 when its flow reads none; `act` checks the raw bytes
+    # (attachments.room of engine.toml's `image_bytes`), 0 when its flow reads none; `act` checks the same measure
     image_room: int = 0
+    # how many images its start may carry as references (attachments.count_room, measured on the start without the
+    # words: `act` measures again with them), 0 when its flow reads none
+    image_most: int = 0
 
     @property
     def ok(self) -> bool:
@@ -254,28 +261,30 @@ def plan(settings: EngineSettings, project_id: str, action: str, subject: str = 
             flow_factory=chosen in project.factory_flows, steps=steps, light=light, spends=spends,
             spend_switch=settings.unattended, inputs=tuple(inputs), given=given, refused=refused, production=touching,
             running=running, running_name=running_name, fillable=fillable)
-        return made if process is None else room_of(made, settings)
+        return made if process is None else room_of(made, ref, settings)
 
 
 def start_input(p: Plan, ref: FlowRef, by: Who = "cli", person: bool = True, extra: Mapping[str, str] | None = None,
                 depth: int = 0, images: Sequence[Image] = (), upload: str = "") -> FlowInput:
     """The flow's start for a checked plan, started `by` whom: the one builder of what `act` sends; it changes nothing.
-    The run's data holds the action, the target, the subject, what it was given (an image's summary) and the images'
-    references (`outputs.GIVEN_KEY`); the bytes are in the file store, never in the start."""
+    The run's data holds the action, the target, the subject and what it was given; the images only as their
+    references in `images`, once (`flow_start` writes the run's record of them, `outputs.GIVEN_KEY`). The bytes are in
+    the file store, never in the start."""
     target = factory_targets.BY_KEY[p.target]
+    pictures = attachments.names_of(p)  # their summary is the plan's and the log's: the references say more
     data = {**(extra or {}), "action": p.action, "target": target.key, **({target.data: p.subject} if p.subject else {}),
-            **{k: v for k, v in p.given.items() if v},
-            **({factory_outputs.GIVEN_KEY: json.dumps([i.model_dump() for i in images])} if images else {})}
+            **{k: v for k, v in p.given.items() if v and k not in pictures}}
     return FlowInput(ref=ref.model_copy(update={"process": p.flow}), target=target.key, subject=p.subject, who=by,
                      person=person, trigger="manual", data=data, depth=depth, images=list(images), upload=upload)
 
 
-def room_of(p: Plan, settings: EngineSettings) -> Plan:
+def room_of(p: Plan, ref: FlowRef, settings: EngineSettings) -> Plan:
     """The plan with the room its start leaves for images (`image_room`, base64 bytes as the screen's script counts
-    them), when it takes them; as it was otherwise."""
+    them) and how many it may carry (`image_most`), when it takes them; as it was otherwise."""
     if not any(i.type == attachments.KIND for i in p.inputs):
         return p
-    return dataclasses.replace(p, image_room=attachments.room(settings.image_bytes))
+    return dataclasses.replace(p, image_room=attachments.room(settings.image_bytes), image_most=attachments.count_room(
+        start_input(p, ref), settings.temporal.error_bytes, attachments.name_max()))
 
 
 def _takes(cfg: object, process: dict[str, object], name: str, target: str, subject: str) -> str:
@@ -314,22 +323,31 @@ async def act(client: Client, settings: EngineSettings, project_id: str, action:
                     if i.type == attachments.KIND and (raw := (given or {}).get(i.name))), [])
     wkey = key or workflow_key(checked)
     bare = start_input(checked, ref, who, person, extra, depth)
-    upload = uuid.uuid4().hex if decoded else ""  # the staged folder: a new id per start, so nothing else writes there
+    upload = attachments.new_upload() if decoded else ""  # the staged folder: a new one per start
     images: list[Image] = []
     if decoded:
         words = sum(len(v.encode()) for k, v in checked.given.items() if v and k not in attachments.names_of(checked))
         most = attachments.count_room(bare, settings.temporal.error_bytes, await asyncio.to_thread(attachments.name_max))
         if why := attachments.limit_problem(decoded, words, settings.image_bytes, most):
             raise ops.OpError(why)
+    # the sweep leaves a staged folder alone while its lock is held: from staging until the start is made
     with factory_locks.held(attachments.lock_of(upload), gone=True) if upload else contextlib.nullcontext():
-        try:  # the sweep leaves a staged folder alone while its lock is held: from staging until the start is made
+        try:
             if decoded:
                 images = await asyncio.to_thread(attachments.stage, upload, f"{bare.ref.workflow_prefix}/{wkey}",
                                                  decoded)
-            start = start_input(checked, ref, who, person, extra, depth, images, upload)
-            workflow_id = await flow_acts.start_flow(client, start, wkey, once=bool(key))
-        except BaseException as e:  # refused or failed: nothing owns the staged files
+        except BaseException:  # nothing was started: what was written is no one's
             await asyncio.to_thread(attachments.discard, upload)
+            raise
+        start = start_input(checked, ref, who, person, extra, depth, images, upload)
+        try:
+            workflow_id = await flow_acts.start_flow(client, start, wkey, once=bool(key))
+        except (RPCError, WorkflowAlreadyStartedError) as e:
+            # only a start the server said no to owns nothing; any other failure (a timeout, the server gone, a
+            # cancel once it was sent) may have started it, so its folder is left to the upkeep pass, which asks
+            # Temporal whether the start is open before it removes it (upkeep.sweep_uploads)
+            if isinstance(e, WorkflowAlreadyStartedError) or e.status in NOT_STARTED:
+                await asyncio.to_thread(attachments.discard, upload)
             if isinstance(e, RPCError) and e.status == RPCStatusCode.ALREADY_EXISTS:
                 raise ops.OpError(f"a run of {checked.flow} on {subject} is already starting") from None
             raise

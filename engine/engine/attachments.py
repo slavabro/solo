@@ -5,9 +5,10 @@ An action input of type `images` is a JSON list of {"name", "data"} (base64). `a
 (`stage`) and the flow carries references (`models.Image`) and the staged folder's id; `flow_start` moves the files into
 the run's own folder (`promote`), and each step that declares the `images` input form gets a copy from there
 (sfactory/flow.py `_copy_images`, which reads them through `outputs.restore_images`). No bytes are in any workflow,
-activity, signal, Update or continue-as-new input. The run log holds only `summary` and the references
-(`outputs.GIVEN_KEY`). The limits are the engine's own: `image_bytes` in all (engine.toml), and as many images as
-Temporal's error size takes as references (`count_room`).
+activity, signal, Update or continue-as-new input. The start holds the references once (`FlowInput.images`); the run's
+record of them (`outputs.GIVEN_KEY`) is written by `flow_start`. The limits are the engine's own: `image_bytes` in all
+(engine.toml), measured as the screen's script measures them (`room`), and as many images as Temporal's error size
+takes as references (`count_room`).
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ import binascii
 import json
 import os
 import shutil
+import uuid
 from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import NamedTuple
@@ -41,7 +43,7 @@ SIGNATURES: Mapping[str, tuple[tuple[bytes, ...], str]] = {
 
 WRONG_TYPE = "{name}: only PNG, JPEG, GIF and WebP images can be added."  # the types of SIGNATURES, as people name them
 TOO_BIG = "{name} does not fit: the images may be about {room} in all, with the words. Use a smaller or cropped image."
-TOO_MANY = "no more than {most} images can be added to one start."
+TOO_MANY = "{name}: no more than {most} images can be added at once."
 MARKER = "workflow"  # in a staged folder, written first: the workflow id of the start that owns it (`sweep_uploads`)
 
 
@@ -130,27 +132,33 @@ def names(images: Sequence[Image], limit: int) -> list[str]:
 
 
 def limit_problem(decoded: Sequence[Decoded], words: int, image_bytes: int, most: int) -> str:
-    """Why the images and the typed words (`words` raw bytes) can't be taken, in the screen's words, or "": more than
-    `image_bytes` in all, or more images than `most` (`count_room`)."""
+    """Why the images and the typed words (`words` raw bytes) can't be taken, in the screen's words, or "": measured as
+    the screen's script measures them (each image's base64 and the words' bytes, against `room(image_bytes)`), so the
+    screen and `act` take the same set; or more images than `most` (`count_room`)."""
     if len(decoded) > most:
-        return TOO_MANY.format(most=most)
-    if sum(d.image.size for d in decoded) + words > image_bytes:
+        return TOO_MANY.format(name=decoded[most].image.name, most=most)
+    if sum(room(d.image.size) for d in decoded) + words > room(image_bytes):
         return TOO_BIG.format(name=max(decoded, key=lambda d: d.image.size).image.name,
                               room=room_words(room(image_bytes)))
     return ""
 
 
+def new_upload() -> str:
+    """A staged folder's id: new for every start, so nothing else writes there. The one owner of its form, so
+    `count_room` measures the id a start carries."""
+    return uuid.uuid4().hex
+
+
 def count_room(start: FlowInput, error_bytes: int, name_max: int) -> int:
     """The most images a start may carry as references: Temporal's error size less the start serialized without images,
-    over the serialized size of one more reference, in `images` and in the run data's record (`outputs.GIVEN_KEY`), with
-    the longest name the store's files take (`name_max`, probed from the disk) made of the character JSON grows most.
-    A lower bound: compression only shrinks it."""
+    over the serialized size of one more reference (the start holds each once, in `images`), with the longest name the
+    store's files take (`name_max`, probed from the disk) made of the character JSON grows most, and a staged folder's
+    id (`new_upload`). A lower bound: compression only shrinks it."""
     converter = data_converter(error_bytes, error_bytes).payload_converter  # below the compress limit: uncompressed
+    upload = new_upload()
 
     def size(images: list[Image]) -> int:
-        record = {factory_outputs.GIVEN_KEY: json.dumps([i.model_dump() for i in images])} if images else {}
-        made = start.model_copy(update={"images": images, "upload": "f" * 32 if images else "",
-                                        "data": {**start.data, **record}})
+        made = start.model_copy(update={"images": images, "upload": upload if images else ""})
         return converter.to_payloads([made])[0].ByteSize()
     one = Image(name='"' * name_max, type="image/webp", size=2**63, file='"' * name_max)
     each = size([one, one]) - size([one])
@@ -192,29 +200,41 @@ def stage(upload: str, workflow_id: str, decoded: Sequence[Decoded]) -> list[Ima
     return refs
 
 
+def _moved(home: Path, image: Image) -> bool:
+    """The image is already in the run's folder `home`, at its recorded size: a try before this one moved it."""
+    target = home / image.file
+    return target.is_file() and target.stat().st_size == image.size
+
+
+def unkept(run_id: str, upload: str, images: Sequence[Image]) -> str:
+    """Why the start can't take its images, in the words a person reads naming the first one in neither the staged
+    folder `upload` nor the run's folder (`run_id`, "" while no run is recorded), or "". `flow_start` asks before it
+    records the run, so a start that lost an image records none."""
+    staged, home = factory_outputs.uploads(upload), factory_outputs.given_images(run_id) if run_id else None
+    for image in images:
+        if not (home is not None and _moved(home, image)) and not (upload and (staged / image.file).is_file()):
+            return str(factory_outputs.NOT_KEPT.format(name=image.name))
+    return ""
+
+
 def promote(run_id: str, upload: str, images: Sequence[Image]) -> None:
     """Move the staged files into the run's own folder (`outputs.given_images`), then remove the staged folder. Safe to
-    run twice: a file already there at its recorded size is done; one in neither place is a permanent failure naming it
-    (ValueError, which the activity raises as non-retryable)."""
+    run twice: a file already there at its recorded size is done. `flow_start` checked that each is in one place
+    (`unkept`); one gone since stays gone, and the step that reads it stops naming it (`outputs.restore_images`)."""
     if not images:
         return
     staged, home = factory_outputs.uploads(upload), factory_outputs.given_images(run_id)
     home.mkdir(parents=True, exist_ok=True)
     for image in images:
-        target = home / image.file
-        if target.is_file() and target.stat().st_size == image.size:
-            continue
-        source = staged / image.file
-        if not upload or not source.is_file():
-            raise ValueError(f"{image.name}: the image was not kept ({image.file} is in neither the staged folder nor "
-                             "the run's)")
-        shutil.move(source, target)
-    shutil.rmtree(staged, ignore_errors=True)
+        if not _moved(home, image) and upload and (source := staged / image.file).is_file():
+            shutil.move(source, home / image.file)
+    discard(upload)
 
 
 def keep_old(run_id: str, old: Sequence[Mapping[str, str]]) -> None:
     """Write the images of a start recorded before references (task 754: `FlowInput.old_images`, each with its base64)
-    into the run's own folder, as that build did; `outputs.restore_images` finds them there with no record."""
+    into the run's own folder, as that build did; `outputs.restore_images` finds them there with no record. Goes with
+    `FlowInput.old_images`, as the note below `outputs.restore_images` says."""
     if not old:
         return
     folder = factory_outputs.given_images(run_id)
@@ -272,7 +292,9 @@ def room_words(start_room: int) -> str:
     return str(ui_fmt.size(start_room * 3 // 4))
 
 
-def words(start_room: int) -> ui_form.ImagesWords:
-    """What the screen's part says, these same words: the room, and the refusals with `{name}` for its script to fill."""
+def words(start_room: int, most: int | None = None) -> ui_form.ImagesWords:
+    """What the screen's part says, these same words: the room, and the refusals with `{name}` for its script to fill
+    (`most`: the count `count_room` allows, which its script checks too, when the part is given it)."""
     return ui_form.ImagesWords(room=room_words(start_room), wrong_type=WRONG_TYPE,
-                               too_big=TOO_BIG.format(name="{name}", room=room_words(start_room)))
+                               too_big=TOO_BIG.format(name="{name}", room=room_words(start_room)),
+                               too_many=TOO_MANY.format(name="{name}", most=most) if most is not None else "")

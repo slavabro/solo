@@ -16,10 +16,11 @@ env_build_minutes = 30    # how long a shared environment's build ([worktree.env
 retention_days = 30       # how long Temporal keeps a closed run's history (the namespace's retention): how far back
                           # a read of it looks (a flow's trigger figure; what a step, a check or a day usually takes)
 join_minutes = 15         # how long a fleet join code works, unused (it ends once used, or when a newer one is made)
-image_bytes = 25165824    # the most raw bytes of images and typed words one start may carry in all; default: 24 MiB,
-                          # the drafting agent's API request limit (32 MiB, source: Anthropic Messages API "Request
-                          # size limits") less base64's one third. Stored once in the engine's file store, never in
-                          # Temporal's history.
+image_bytes = 25165824    # the most raw bytes of images one start may carry, with the typed words: measured as the
+                          # screen measures them (the images' base64 and the words' bytes against this in base64);
+                          # default: 24 MiB, the drafting agent's API request limit (32 MiB, source: Anthropic Messages
+                          # API "Request size limits") less base64's one third. Stored once in the engine's file
+                          # store, never in Temporal's history.
 heartbeat_timeout_seconds = 180  # how long a running step's worker may go unheard before Temporal takes it as lost
                           # (factory_runtime/temporal/liveness.py): the one bound on any activity. A step itself takes what it takes.
                           # Also how often the upkeep pass looks for what was left behind (leftover test servers,

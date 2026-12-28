@@ -400,11 +400,14 @@ says the same role; one that replaces a factory block (`[sdlc] replace`) takes i
   an action on an environment, or `images`: pictures sent with it, at most one such input per action). An `images`
   input is a JSON list of `{"name", "data"}` (base64; the engine CLI's `--image FILE` and the Desk's "+", drop and
   paste build it): `plan` checks each by its signature (PNG, JPEG, GIF, WebP) and says the room a start has for them
-  (`image_room`, from the engine setting `image_bytes`: raw bytes of images and typed words in all, a derived default,
-  changed like any engine setting); `act` stores the bytes once, staged in the engine's file store and moved into the
-  run's folder by its start, and the flow carries only references (name, type, size, file): no image bytes are in any
-  workflow input, activity input, signal or Update. The run's data, the plan every face shows and the action log hold
-  only names, types and sizes (`engine/attachments.py`). The
+  (`image_room`, from the engine setting `image_bytes`, a derived default changed like any engine setting: the images'
+  base64 and the typed words, as the Desk's script counts them; `image_most`, how many references Temporal's error size
+  takes); `act` stores the bytes once, staged in the engine's file store and moved into the run's folder by its start,
+  and the flow carries only references (name, type, size, file), once: no image bytes are in any workflow input,
+  activity input, signal or Update. The run's data holds the references (`given_images`, written by its start); the
+  plan every face shows and the action log hold only names, types and sizes (`engine/attachments.py`). A start the
+  server refused discards its staged images; one whose outcome is unknown leaves them to the upkeep pass, which asks
+  Temporal first. The
   input is offered only when the flow it runs has a step that takes `{"images": true}` and does not run one at a time
   (`coalesce`); `factory sdlc check` refuses binding such an action to any other flow. `.factory/actions.toml` binds a flow of the
   project's to an action per filter value (`[task.start] feature = "feature-delivery"`; an environment's name; `*`

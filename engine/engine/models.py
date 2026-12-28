@@ -104,6 +104,7 @@ class FlowInput(BaseModel):
     upload: str = ""  # the staged folder those files wait in until `flow_start` moves them into the run's folder
     # a start recorded before images travelled by reference (task 754) carried each one's base64 in `images`: only such
     # a start, continued as new on this build (a `behind` wait), has any here, and `flow_start` writes them as it did then
+    # (it goes, with its validator, as the note below `outputs.restore_images` says)
     old_images: list[dict[str, str]] = Field(default_factory=list)
 
     @model_validator(mode="before")

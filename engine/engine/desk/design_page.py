@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from engine import actions, attachments, ops
+from engine.models import FlowRef
 from engine.settings import EngineSettings
 from engine.desk import assets, figures, inbox_pages, pages
 from engine.factory import endingsources, flowgraph, flowstats, goals, ui, ui_detail as detail, ui_fmt, ui_form as form, ui_frame, ui_list as listview
@@ -323,8 +324,11 @@ CAPTURE = actions.Plan(
         actions.Input("images", "Images", "images", False,
                       "screenshots or pictures the drafting agent reads with your words; they are not added to the task "
                       "itself")))
-# the room its start leaves for images (base64 bytes) from the engine's `image_bytes`, as `actions.plan` works it out
-ROOM = actions.room_of(CAPTURE, EngineSettings()).image_room
+CAPTURE_REF = FlowRef(repo="", project_id=CAPTURE.project, process=CAPTURE.flow)  # where its start would go
+# the room its start leaves for images (base64 bytes) from the engine's `image_bytes`, and how many it takes, as
+# `actions.plan` works them out
+SHOWN = actions.room_of(CAPTURE, CAPTURE_REF, EngineSettings())
+ROOM, MOST = SHOWN.image_room, SHOWN.image_most
 # a refusal as the script says it: an image over the room
 REFUSED = attachments.TOO_BIG.format(name="screenshot.png", room=attachments.room_words(ROOM))
 
@@ -336,7 +340,7 @@ def images() -> str:
     def part(shown: form.ImagesState) -> str:
         return str(form.form_grid([form.images_field(
             "in.images", "Images (optional)", "screenshots or pictures the drafting agent reads with your words", ROOM,
-            sorted(attachments.SIGNATURES), attachments.words(ROOM), shown)]))
+            sorted(attachments.SIGNATURES), attachments.words(ROOM, MOST), shown, most=MOST)]))
     return str(ui.section("Images added to a form", part(form.ImagesState()))
                + ui.section("Two images added", part(form.ImagesState(added=ADDED)))
                + ui.section("A file dragged over it", part(form.ImagesState(dropping=True)))

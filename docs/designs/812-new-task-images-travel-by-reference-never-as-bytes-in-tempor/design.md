@@ -527,3 +527,26 @@ schemes = ["light", "dark"]
   `room(image_bytes)`), so the CLI's line is unchanged.
 - [ ] Build: the new-task sample now shows the refused note in place of the drop target (one status line says one
   thing); `/design` keeps the drop target and adds "A file refused".
+- [ ] Build, after the review's bar: the start holds the references once. `start_input` no longer writes the record or
+  the images input's summary into the start's data; `flow_start` writes the run's `given_images` from
+  `FlowInput.images` when it records the run, so `count_room` measures one reference per image. The summary stays in
+  the plan and the action log.
+- [ ] Build, after the review's bar: `flow_start` checks every image is staged (or, on a retry, already in the run's
+  folder) before it records the run (`attachments.unkept`), and returns `FlowStart(ok=False)` naming it, so no run is
+  left open; `promote` no longer raises (one gone in between is the step's reason, from `restore_images`). `act`
+  discards the staged folder only when nothing started (staging failed) or the server refused the start
+  (`actions.NOT_STARTED`, `WorkflowAlreadyStartedError`); any other failure leaves it to `sweep_uploads`, which now
+  runs after `tell_waiters`, its failure logged.
+- [ ] Build, after the review's bar: the Desk chooses the body limit by route, from the head: the largest webhook for
+  every request, `body_bytes(image_bytes)` only for an act from a signed-in Desk page or the API's `act` with a token
+  that may make it; engine.toml is read once per request, and its one failure sentence names it.
+- [ ] Build, after the review's bar: the count `count_room` allows is given to the images part (`data-most`, with
+  `TOO_MANY` in the screen's words), and its script refuses one more before the form is sent; the help does not name
+  the count, which is in the hundreds and only binds for many tiny images. It touches three files the Files table
+  does not list: `engine/engine/desk/act_pages.py` and `engine/engine/desk/backlog_pages.py` (pass the plan's
+  `image_most` to the part) and `plugins/factory/sfactory/ui/html.py` (the script's check).
+- [ ] Follow-up task to file (the build step files none). Recommended title: "Remove the 754 image path once no run
+  started before references is open". It removes `FlowInput.old_images` and its before-validator
+  (`engine/engine/models.py`), `attachments.keep_old`, and the no-record branch of `outputs.restore_images`, once
+  `runlog.open_runs()` holds no run whose data lacks `given_images` while its folder holds images; then an absent
+  record means none were given. The condition is written beside `restore_images`.

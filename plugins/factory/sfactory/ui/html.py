@@ -868,6 +868,7 @@ document.querySelectorAll("[data-images]").forEach((part) => {
   const row = part.querySelector("template").content.firstElementChild;
   const types = part.dataset.types.split(",");
   const room = Number(part.dataset.room);
+  const most = part.dataset.most ? Number(part.dataset.most) : Infinity;  // how many a start takes, when the part says
   const boxes = form ? [...form.querySelectorAll("textarea")] : [];
   const boxLabel = boxes.length && form.querySelector(`label[for="${boxes[0].id}"]`);
   const items = [];
@@ -891,6 +892,7 @@ document.querySelectorAll("[data-images]").forEach((part) => {
     for (const file of picked) {
       const name = file.name || "image";
       if (!types.includes(file.type)) { refused.push(fill(part.dataset.saysType, name)); continue; }
+      if (items.length >= most) { refused.push(fill(part.dataset.saysMany, name)); continue; }
       const data = await read(file);
       if (!data) { refused.push(`${name} could not be read.`); continue; }
       if (used() + data.length > room) { refused.push(fill(part.dataset.saysBig, name)); continue; }
