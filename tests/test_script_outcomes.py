@@ -958,7 +958,7 @@ class ConsumerPatches(Base):
         self.assertIn("sync", self.order())
         self.walk_from(self.starts(), "evals", ["unasked", "report-merge"])
 
-    def test_a_replaced_wait_that_does_not_report_a_conflict_loses_the_side_path_with_a_warning(self):  # (d)
+    def test_a_replaced_wait_that_does_not_report_a_conflict_loses_its_route_with_a_warning(self):  # (d)
         self.project({}, toml='[verify]\ncommands = ["true"]\n[sdlc]\nreplace = { "factory:landed" = '
                               '"repo:mygate" }\n',
                      blocks={"mygate.toml": 'kind = "script"\nname = "G"\ndoes = "g"\nrun = ["true"]\n'
@@ -967,7 +967,10 @@ class ConsumerPatches(Base):
         self.clean()
         self.assertTrue(any("`repo:mygate`" in w and "`conflict`" in w for w in self.report.warnings),
                         self.report.warnings)
-        self.assertFalse({"sync"} & set(self.order()))
+        plan = {e["id"]: e for e in flow.plan(self.p, "feature-delivery")}
+        self.assertEqual(plan["landed"]["exits"], {"checks": "build", "rollout": "end"})
+        self.assertEqual(plan["checks"]["exits"]["conflict"], "sync")  # the checks step still reaches the side path
+        self.assertIn("sync", self.order())
         self.starts()
 
     def test_a_step_inserted_after_the_naming_step_runs_on_the_normal_pass(self):  # (e)
@@ -1013,8 +1016,17 @@ class ConsumerPatches(Base):
         self.assertEqual(len(said), 1, said)
         self.assertIn("quality-fix", said[0])
 
-    def test_a_patch_without_the_landing_wait_leaves_the_side_path_out(self):  # (f)
+    def test_a_patch_without_the_landing_wait_keeps_the_side_path_for_the_checks_step(self):  # (f)
         self.project({"skip": ["landed"]})
+        self.clean()
+        plan = {e["id"]: e for e in flow.plan(self.p, "feature-delivery")}
+        self.assertEqual(plan["checks"]["exits"]["conflict"], "sync")  # a conflict CI never judged still goes to sync
+        self.assertIn("sync", self.order())
+        self.starts()
+
+    def test_a_patch_without_the_landing_wait_or_the_checks_step_leaves_the_side_path_out(self):  # (f')
+        self.project({"skip": ["landed", "open-pr", "checks", "name-in-pr"],  # as (b), and no landing wait
+                      "set": {"report-merge": {"inputs": {"looks": {"from": "look", "file": "looks.md"}}}}})
         self.clean()
         self.assertFalse({"sync"} & set(self.order()))
         self.starts()
