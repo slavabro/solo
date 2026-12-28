@@ -17,7 +17,6 @@
     factory flows step                     the factory:flow-apply block: a run's attach, detach or setting as one PR
     factory spec check                     every capability spec ([specs] dir) is well formed and each cited test exists
     factory os check                       OS-specific code only in the repo's owners of it ([os] in .factory.toml)
-    factory live check                     no page polls on its own timer or opens its own stream ([live])
     factory evals run -- CMD...            the evals tier's command over the cases the change reads (sfactory/evalselect.py)
     factory notify TITLE MESSAGE           a desktop notification on this machine (printed where it can show none)
     factory page check PATH                a page made for a person draws as written where it is shown (keptpage.py)
@@ -603,8 +602,6 @@ def main(argv: list[str] | None = None) -> int:
     spc = sub.add_parser("spec").add_subparsers(dest="action", required=True).add_parser("check")
     osc = sub.add_parser("os", help="OS-specific code only where [os] owners says: factory os check").add_subparsers(
         dest="action", required=True).add_parser("check")
-    sub.add_parser("live", help="no page polls on its own timer or opens its own stream: factory live check"
-                   ).add_subparsers(dest="action", required=True).add_parser("check")
     ag = sub.add_parser("agent", help="the agent's isolation: factory agent probe").add_subparsers(dest="action", required=True)
     agp = ag.add_parser("probe", help="run a fixed set of commands under a real run's sandbox and report what ran")
     agp.add_argument("--model", default="", help="the model tier (default: the catalog's cheap_model)")
@@ -754,10 +751,6 @@ def main(argv: list[str] | None = None) -> int:
         from . import oscheck
 
         return oscheck.check(cfg.root, cfg.os)
-    if args.cmd == "live":
-        from . import livecheck
-
-        return livecheck.check(cfg.root, cfg.live)
     if args.cmd == "step":
         return step(cfg, args)
     if args.cmd == "brief":

@@ -84,7 +84,7 @@ class Finding:
 class Doc:
     path: Path
     rel: str
-    kind: str  # skill | command | agent | reference | claude_md | doc ([scan] include)
+    kind: str  # skill | command | agent | reference | claude_md | doc ([scan] include) | file (a [[banned]] rule's paths)
     text: str
     fm: frontmatter.Frontmatter | None = None
     owner: Path | None = None  # skill directory, for skills and references
@@ -105,11 +105,13 @@ def discover(cfg: Config) -> list[Doc]:
         dirnames[:] = [d for d in dirnames if d not in cfg.skip_dirs]
         here = Path(dirpath)
         for name in filenames:
-            if not name.endswith(".md"):
-                continue
             path = here / name
             rel = path.relative_to(root).as_posix()
             if any(_match(rel, p) for p in cfg.exclude):
+                continue
+            if not name.endswith(".md"):
+                if any(b.paths and any(_match(rel, p) for p in b.paths) for b in cfg.banned):
+                    docs.append(Doc(path, rel, "file", path.read_text(errors="replace")))
                 continue
             parent, grand = here.name, here.parent
             kind = None
@@ -215,6 +217,9 @@ class Checker:
 
     def run(self, docs: list[Doc]) -> list[Finding]:
         for doc in docs:
+            if doc.kind == "file":  # code a [[banned]] rule names: only the rules that name it read it
+                self.check_banned(doc)
+                continue
             if doc.kind in ("skill", "command"):
                 self.check_invocable(doc)
             if doc.kind == "agent":
@@ -232,8 +237,9 @@ class Checker:
             self.check_banned(doc)
             if self.scope == "project":
                 self.check_home_paths(doc)
-        self.check_listing_budget(docs)
-        self.check_duplicates(docs)
+        prose = [d for d in docs if d.kind != "file"]
+        self.check_listing_budget(prose)
+        self.check_duplicates(prose)
         return self.findings
 
     def check_invocable(self, doc: Doc) -> None:
@@ -349,7 +355,7 @@ class Checker:
     def check_banned(self, doc: Doc) -> None:
         lines = doc.text.splitlines()
         for b in self.cfg.banned:
-            if not any(_match(doc.rel, p) for p in b.paths):
+            if b.paths is None and doc.kind == "file" or not any(_match(doc.rel, p) for p in b.paths or ["**"]):
                 continue
             rx = re.compile(b.pattern)
             for n, line in enumerate(lines, 1):

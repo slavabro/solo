@@ -49,9 +49,9 @@
 | SC015 | error | A path in backticks (with an extension or a trailing `/`) exists in the repo — the check that catches a skill stranded by a code rename. Placeholders (`my_`, `path/to`, `{x}`, `<x>`, `[x]`, `*`) are skipped; `[paths] allow` globs too |
 | SC016 | error | No `/Users/<name>/` or `/home/<name>/` in shared (project) files |
 | SC020 | warning | A long line (≥ 140 chars) appearing in two files is a copy that will drift — keep one owner |
-| SC021 | per pattern | Repo-specific `[[banned]]` patterns in `.skillcheck.toml`, each with the true replacement |
+| SC021 | per pattern | Repo-specific `[[banned]]` patterns in `.skillcheck.toml`, each with the true replacement; with no `paths` a rule reads the docs, with `paths` the files they name, code too (a page's own timer) |
 
-Suppress one line with `<!-- skillcheck: ignore SC021 -->` on it or the line above.
+Suppress one line with `<!-- skillcheck: ignore SC021 -->` (in code, a comment: `# skillcheck: ignore SC021 (why)`) on it or the line above.
 
 ## Not covered here
 

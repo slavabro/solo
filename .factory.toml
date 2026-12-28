@@ -130,10 +130,3 @@ owners = ["plugins/factory/sfactory/hostos.py", "runtime/factory_runtime/host.py
 "plugins/factory/sfactory/oscheck.py" = "the check itself names what it looks for"
 "tests/**" = "tests run each OS's path through stand-ins (the owner's contract tests are tests/test_hostos.py)"
 "runtime/tests/test_host.py" = "the runtime owner's contract tests, per OS"
-
-# the page code `factory live check` reads (sfactory/livecheck.py): every Desk module and every UI part, by glob, so a new
-# page module is checked by default; the one exemption is the server that serves the stream. The live parts stay current through the live module's one stream, never a timer or a stream of their own
-[live]
-pages = ["engine/engine/desk/*.py", "plugins/factory/sfactory/ui/*.py"]
-[live.exempt]
-"engine/engine/desk/server.py" = "the Desk's HTTP server: it serves the one live stream (/live) as text/event-stream"

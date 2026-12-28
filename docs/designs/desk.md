@@ -176,7 +176,7 @@ Windows: Engine › │ Machines › │ Not built yet: Incidents (#135) │ Ide
 ### A page that stays current
 
 Every page that shows data updates itself while it is open, through the live module (modules.md, `factory_runtime.live`)
-and nothing of its own: no page sets a timer or opens a stream (`factory live check`, `[live]` in .factory.toml).
+and nothing of its own: no page sets a timer or opens a stream (two `[[banned]]` page rules in `.skillcheck.toml`, which skillcheck holds every Desk module and UI part to).
 
 - **Parts name their reads.** A live part (`ui.live`) names the readings it draws in `data-reads` (`kind` or
   `kind:scope`, a reading's `wire`). The page's script (assets.py: the module's `client.js` and `regions.js`, then the

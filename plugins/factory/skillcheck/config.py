@@ -21,7 +21,9 @@ class Banned:
     pattern: str
     message: str
     severity: str = "error"
-    paths: list[str] = field(default_factory=lambda: ["**"])
+    # Globs of the files it reads. Unset: every doc skillcheck reads. Set: the files they name, docs or code, so a
+    # project forbids a pattern in its code here too (a page's own timer, a direct import), one mechanism for both.
+    paths: list[str] | None = None
 
 
 @dataclass

@@ -1556,6 +1556,7 @@ class Desk:
             chunks = api.STREAMS[0].open(ctx, query.get("read", []), sse.parse_seen(query.get("seen", [])))
         except UnknownRead as e:  # raised by the subscribe, before any header is sent
             return refused(422, f"Solo Desk: {e}\n")
+        # skillcheck: ignore SC021 (the Desk's server serves the one live stream; it is not a page opening its own)
         return Response(200, b"", "text/event-stream", {"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
                         stream=chunks)
 

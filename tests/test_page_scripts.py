@@ -25,7 +25,7 @@ sys.path.insert(0, str(ROOT / "plugins" / "factory"))
 sys.path.insert(0, str(ROOT / "runtime"))  # the live module's bindings: standard library only
 
 from factory_runtime.live.bindings import web  # noqa: E402
-from sfactory import livecheck  # noqa: E402
+from skillcheck import config as skillcheck_config  # noqa: E402
 from sfactory.ui import fmt, html as ui  # noqa: E402
 from sfactory.ui.listview import ONE_LIST, Band, Choice, Facet, Grouping, Sort, Spec, State  # noqa: E402
 
@@ -379,7 +379,8 @@ class LiveScriptTest(unittest.TestCase):
         connect = client[client.index("export function connect"):]
         self.assertIn("new EventSource", connect)  # the one: in the client's connect
         self.assertNotIn("setInterval", script)
-        timer = dict(livecheck.MARKERS)["a timer"]
+        timer = next(re.compile(b.pattern) for b in skillcheck_config.load(ROOT).banned  # this repo's page rule
+                     if b.message.startswith("a page polls on its own timer"))
         self.assertEqual([line for line in script.splitlines() if timer.search(line)], [])
         inlined = web.script(web.REGIONS)
         self.assertFalse(re.search(r"^(export|import) ", inlined, re.M))

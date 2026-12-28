@@ -6,3 +6,16 @@ ignore = ["plugins/*/skills/**", "home/skills/**"]
 pattern = '(?i)\bco-authored-by:|generated with \[claude'
 message = "no AI attribution lines (see CLAUDE.md)"
 paths = ["**/*.md"]
+
+# Every page that shows data stays current through the live module's one stream per tab (docs/designs/modules.md,
+# `factory_runtime.live`): no page code polls on its own timer or opens a stream of its own. The page code is every Desk
+# module and every UI part, by glob, so a new page module is held by default; a line that may says why on it.
+[[banned]]
+pattern = '\bsetInterval\s*\(|\brefetchInterval\b|\bsetTimeout\s*\([^;]*\bfetch\s*\('
+message = "a page polls on its own timer: draw the part with `live` over a read (docs/designs/modules.md, the live module)"
+paths = ["engine/engine/desk/*.py", "plugins/factory/sfactory/ui/*.py"]
+
+[[banned]]
+pattern = '\bnew\s+EventSource\b|\bnew\s+WebSocket\b|\btext/event-stream\b|\bEventSourceResponse\b'
+message = "a page opens a stream of its own: the live module's client opens the tab's one stream (docs/designs/modules.md)"
+paths = ["engine/engine/desk/*.py", "plugins/factory/sfactory/ui/*.py"]
