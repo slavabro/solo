@@ -1292,7 +1292,8 @@ step (on the Desk, or with `patch.skip`).
   `XDG_CONFIG_HOME`), with a flag whose value is in the same word (`-Rother/repo`, `-Fbody=@f`; the word after a flag
   that takes a value, such as `--body "-Werror now passes"`, is that value), when it names no repo and gh, as typed in
   the session's folder, would act on another repo than the tracker's (its `gh repo set-default`, an `upstream` remote,
-  a tracker kept in another repo: the line says to name the repo, `-R`, to route it), or on a machine with
+  a tracker kept in another repo; as gh does, only remotes on GitHub count, an ssh alias by the host `ssh -G` names
+  for it: the line says to name the repo, `-R`, to route it), or on a machine with
   no engine installed. `factory gh` is the catalog's
   `gh.run` (flow `gh-run`, one script step), offered only for a tracker that runs its own client (GitHub): it runs the
   arguments exactly as given in the caller's folder, with `GH_REPO` set to the tracker's repo as the adapter resolves

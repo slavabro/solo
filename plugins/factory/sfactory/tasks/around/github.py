@@ -412,13 +412,40 @@ def lands(hit: Found, mine: str) -> bool:
     return not hit.target or hit.target.lower() == mine.lower()
 
 
-def gh_default(cwd: str) -> str:
-    """The repo gh, as typed in the folder `cwd`, acts on when a call names none (owner/name; "" when no remote names
-    one), read from git's config with no network, in gh's own order: the remote marked `remote.<name>.gh-resolved`
-    (`gh repo set-default`: `base`, or the repo it names), else the first of the remotes named upstream, github and
-    origin, then the others."""
+def _ssh_host(alias: str) -> str:
+    """The host ssh connects to for `alias` (its config's `HostName`), as `ssh -G` prints it: read locally, no
+    connection; `alias` itself when ssh can't say."""
+    try:
+        got = subprocess.run(["ssh", "-G", "--", alias], capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    except OSError:  # no ssh on this machine
+        return alias
+    named = (line.split(None, 1) for line in got.stdout.splitlines() if line.startswith("hostname "))
+    return next((parts[1].strip().lower() for parts in named if len(parts) == 2), alias) if got.returncode == 0 else alias
+
+
+def _on_github(url: str, hosts: dict[str, str]) -> str:
+    """The repo (owner/name) a remote URL names on GitHub, as gh reads it, else "": a host of an scp-style or ssh:// URL
+    is first an alias of ssh's config (gh asks ssh the same way), asked once per alias (`hosts` keeps the answers)."""
     from ... import identity
 
+    project = identity.from_remote(url) or ""
+    if project.count("/") == 1:  # from_remote names a repo on GitHub's own host as owner/name, any other as host/path
+        return project
+    alias, _, path = project.partition("/")
+    scheme = url.strip().partition("://")[0].lower() if "://" in url else "ssh"
+    if not alias or path.count("/") != 1 or scheme not in ("ssh", "git+ssh", "ssh+git"):
+        return ""
+    if alias not in hosts:
+        hosts[alias] = _ssh_host(alias)
+    return path if hosts[alias] in identity.GITHUB_HOSTS else ""
+
+
+def gh_default(cwd: str) -> str:
+    """The repo gh, as typed in the folder `cwd`, acts on when a call names none (owner/name; "" when no remote names
+    one on GitHub), read from git's config with no network, as gh reads it: only the remotes on GitHub count (a host
+    resolved through ssh's config, `_on_github`), and of those, the one marked `remote.<name>.gh-resolved` (`gh repo
+    set-default`: `base`, or the repo it names), else the first of the remotes named upstream, github and origin, then
+    the others."""
     try:
         got = subprocess.run(["git", "config", "--get-regexp", r"^remote\..*\.(url|gh-resolved)$"], cwd=cwd,
                              capture_output=True, text=True)
@@ -430,8 +457,9 @@ def gh_default(cwd: str) -> str:
         key, _, value = line.partition(" ")
         name, _, var = key.removeprefix("remote.").rpartition(".")
         (urls if var == "url" else resolved).setdefault(name, value.strip())
-    order = sorted(urls, key=lambda n: -{"upstream": 3, "github": 2, "origin": 1}.get(n, 0))
-    repos = {n: identity.from_remote(urls[n]) or "" for n in order}
+    hosts: dict[str, str] = {}
+    repos = {n: repo for n, url in urls.items() if (repo := _on_github(url, hosts))}
+    order = sorted(repos, key=lambda n: -{"upstream": 3, "github": 2, "origin": 1}.get(n, 0))
     named = next((n for n in order if resolved.get(n)), "")
     if named:
         return repos[named] if resolved[named] == "base" else _repo(resolved[named])

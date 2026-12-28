@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import ast
 import json
+import os
 import re
 import shlex
 import subprocess
@@ -14,6 +15,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 import isolation  # noqa: F401,E402 — the user's state is never touched (tests/isolation.py)
@@ -254,6 +256,48 @@ class Rewrite(unittest.TestCase):
         self.assertTrue(around.route("gh issue close 5", "github", TRACKER, str(self.repo)).changed)  # origin only
         self.assertEqual(around.route("gh issue close 5", "github", TRACKER, "/nonexistent").found, ())
         self.assertIsNone(around.route("gh issue close 5", "github", {}, "/nonexistent"))  # no tracker repo known
+
+    def test_gh_set_default_naming_a_repo_decides_a_call_that_names_none(self):
+        base = Path(self.tmp.name) / "resolved"
+        for origin, names, routed in (("o/r", "other/repo", False), ("other/repo", "o/r", True)):
+            with self.subTest(origin=origin, names=names):
+                (base / origin).mkdir(parents=True)
+                repo = checkout(base / origin, f"https://github.com/{origin}.git")
+                subprocess.run(["git", "config", "remote.origin.gh-resolved", names], cwd=repo, check=True)
+                got = around.route("gh issue close 5", "github", TRACKER, str(repo))
+                self.assertEqual(got.changed, routed)
+                if not routed:
+                    self.assertEqual(got.found, ())
+                    self.assertIn("gh in this folder acts on other/repo, not the project's tracker (o/r)", got.context())
+
+    def test_only_the_remotes_gh_keeps_rank_and_an_ssh_alias_is_resolved_by_ssh(self):
+        base = Path(self.tmp.name) / "hosts"
+        base.mkdir()
+        log = base / "ssh.log"
+        bin_dir = base / "bin"
+        bin_dir.mkdir()
+        fake = bin_dir / "ssh"  # ssh -G as it answers for a config with `Host gh-work` → `HostName github.com`
+        fake.write_text(f'#!/bin/sh\necho "$*" >> "{log}"\n'
+                        'case "$3" in gh-work) echo "hostname github.com";; *) echo "hostname $3";; esac\n')
+        fake.chmod(0o755)
+        (base / "gitlab").mkdir()
+        mixed = checkout(base / "gitlab")  # origin o/r on GitHub, the tracker's
+        subprocess.run(["git", "remote", "add", "upstream", "https://gitlab.com/x/y.git"], cwd=mixed, check=True)
+        (base / "alias").mkdir()
+        alias = checkout(base / "alias", "git@gh-work:o/r.git")
+        subprocess.run(["git", "remote", "add", "upstream", "gh-work:o/r.git"], cwd=alias, check=True)
+        path = f"{bin_dir}:{os.environ.get('PATH', '')}"
+        with mock.patch.dict(os.environ, {"PATH": path}):
+            self.assertTrue(around.route("gh issue close 5", "github", TRACKER, str(mixed)).changed)  # GitLab's dropped
+            self.assertFalse(log.exists())  # an https remote is no ssh alias
+            self.assertTrue(around.route("gh issue close 5", "github", TRACKER, str(alias)).changed)
+            self.assertEqual(log.read_text(), "-G -- gh-work\n")  # one ssh -G per alias
+            self.assertTrue(around.route("gh -R o/r issue close 5", "github", TRACKER, str(alias)).changed)
+            self.assertEqual(log.read_text(), "-G -- gh-work\n")  # a call that names its repo asks no one
+        (base / "none").mkdir()
+        nothing = checkout(base / "none", "https://gitlab.com/o/r.git")
+        got = around.route("gh issue close 5", "github", TRACKER, str(nothing))
+        self.assertIn("gh in this folder acts on no GitHub repo", got.context())
 
     def test_a_call_inside_a_quoted_string_is_left_as_typed_with_the_context(self):
         for command in ('gh issue create --title x --body "a\ngh issue close 2"', 'echo "$(gh issue close 1)"',
