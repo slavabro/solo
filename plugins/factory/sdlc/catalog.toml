@@ -271,7 +271,7 @@ flow = "gh-run"
 needs = "client"
 inputs = [
   { name = "argv", label = "Arguments", type = "long", required = true, help = "the arguments of gh, as a JSON list of text" },
-  { name = "cwd", label = "Folder", type = "text", help = "the folder gh runs in (its checkout names the repo); the CLI sends its own" },
+  { name = "cwd", label = "Folder", type = "text", help = "the folder gh runs in, and only that: a call that names no repo lands in the tracker's repo, which gh is given as GH_REPO; the CLI sends its own" },
   { name = "stdin", label = "Standard input", type = "long", help = "what gh reads when an argument is -" },
 ]
 

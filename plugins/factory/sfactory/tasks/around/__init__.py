@@ -6,14 +6,16 @@ Which writes a client makes is the tracker kind's fact: one module per kind besi
 registers the kind (`github` → around/github.py), with the words a write starts with (`SHAPE`), its client's name
 (`CLIENT`), the variables that point the client at another place or identity (`ENVIRONMENT`), the face and action
 that run a routed call (`ROUTE`, `ACTION`), its rows (`WRITES`), the calls in a simple command (`calls`), what one call
-writes (`found`), whether that lands in the project's tracker (`ours`) and the step's check (`refuses`, against the
-adapter's own place, with the adapter's `places` for what only the tracker resolves). Running the client and reading
-the tracker are the adapter's (port.Client). A kind with no module has none the hook knows.
+writes (`found`), whether that lands in the project's tracker (`ours`: True, False, or why the route could not tell it
+lands there as typed) and the step's check (`refuses`, against the adapter's own place, with the adapter's `places`
+for what only the tracker resolves). Running the client and reading the tracker are the adapter's (port.Client). A
+kind with no module has none the hook knows.
 A routed line is allowed when it is that one call and nothing else, and the call names what it changes in its words;
 any other line, and a call that names it only by IDs the step resolves (`Found.opaque`), is rewritten and asked, so
 the session's own permission checks judge it. A call is left as typed, with a line of context, when the route
 could not run it as the caller meant: inside a quoted string, after a change of folder, with the client's environment
-set, with a flag whose value is in the same word (which the kind does not read, `Call.attached`), or with no engine on
+set, with a flag whose value is in the same word (which the kind does not read, `Call.attached`), where the kind's
+`ours` says why (a call that names no place, which the client as typed would take elsewhere), or with no engine on
 the machine to run it.
 Imported by the hook and by the `gh.run` step: no adapter, no config, standard library only.
 tests/test_trackerwrites.py holds each module to a registered kind, each row's action to the catalog and each row's
@@ -57,7 +59,9 @@ class Write:
 class Found:
     write: Write
     key: str  # the task the command names, or "KEY"
-    target: str  # the tracker the command names (GitHub: owner/name); "" when it names none: the checkout's own
+    target: str  # the tracker the command names (GitHub: owner/name); "" when it names none: the route runs it in the
+    # tracker's own (the adapter's place, which the client is given; GitHub: as GH_REPO), so the hook routes it only
+    # where the client as typed would take it there too (`ours`); the folder is only where the client runs
     host: str = ""  # the host the command names; "" when it names none: the tracker's own
     opaque: bool = False  # what it changes is named by IDs only the step resolves (`refuses`): asked, never allowed
 
@@ -160,11 +164,12 @@ def route(command: str, kind: str, tracker: Mapping[str, Any], cwd: str, environ
     for offset, part in spans:
         for call in module.calls(part):
             hit = module.found(call.words, call.repo)
-            if hit is None or not module.ours(hit, tracker, cwd):
+            where = module.ours(hit, tracker, cwd) if hit is not None else False
+            if hit is None or where is False:
                 continue
             at = offset + call.at
             named = [*exported, *(n for n in module.ENVIRONMENT if n in _ASSIGNS.findall(command[:at]))]
-            why = (ATTACHED.format(call.attached) if call.attached
+            why = (ATTACHED.format(call.attached) if call.attached else where if isinstance(where, str)
                    else QUOTED if not _outside_quotes(blanked[:at]) else MOVED if moved
                    else f"it runs with {', '.join(dict.fromkeys(named))} set, which points {module.CLIENT} at another "
                         f"place or identity than the one the route runs it as" if named

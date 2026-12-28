@@ -621,6 +621,8 @@ class TheTrackerRouteInASession(Repo):
         super().setUp()
         write(self.root, ".factory.toml", "")
         write(self.root, ".factory/tasks.toml", '[tracker]\nkind = "github"\n')
+        # the tracker is the checkout's origin, where gh as typed lands a call that names no repo too
+        subprocess.run(["git", "remote", "add", "origin", "https://github.com/o/r.git"], cwd=self.root, check=True)
         unrun = mock.patch.dict(os.environ)
         unrun.start()
         self.addCleanup(unrun.stop)

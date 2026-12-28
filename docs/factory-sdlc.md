@@ -1285,7 +1285,10 @@ step (on the Desk, or with `patch.skip`).
   any longer line, and a GraphQL write (which names nodes, not a repo), is rewritten and asked, so the session's own
   permission checks judge it. A call is left as typed, with a line saying it is not recorded, inside a quoted string,
   after a `cd` on the same line, with gh's own repo, host, token or config-folder variables set (`GH_CONFIG_DIR`,
-  `XDG_CONFIG_HOME`), with a flag whose value is in the same word (`-Rother/repo`, `-Fbody=@f`), or on a machine with
+  `XDG_CONFIG_HOME`), with a flag whose value is in the same word (`-Rother/repo`, `-Fbody=@f`; the word after a flag
+  that takes a value, such as `--body "-Werror now passes"`, is that value), when it names no repo and gh, as typed in
+  the session's folder, would act on another repo than the tracker's (its `gh repo set-default`, an `upstream` remote,
+  a tracker kept in another repo: the line says to name the repo, `-R`, to route it), or on a machine with
   no engine installed. `factory gh` is the catalog's
   `gh.run` (flow `gh-run`, one script step), offered only for a tracker that runs its own client (GitHub): it runs the
   arguments exactly as given in the caller's folder, with `GH_REPO` set to the tracker's repo as the adapter resolves

@@ -12,7 +12,9 @@ own word for standard input in place of the file it would read. It reads a flag 
 also takes) is not read here, so the hook leaves such a call as typed and the step refuses it (`attached`). Running `gh`
 and reading GitHub are the adapter's (providers/github.py `client` and `places`, through sfactory/gh.py, which alone
 says whom gh acts as); the step compares what a call names with the adapter's own repo (`place`), and the adapter runs
-gh with GH_REPO set to it, so a call that names no repo lands there whatever the folder.
+gh with GH_REPO set to it, so a call that names no repo lands there whatever the folder. So the hook routes a call
+that names no repo only where gh, as typed in the session's folder, would land it in the tracker too (`gh_default`):
+the route never changes which repo a call acts on.
 """
 
 from __future__ import annotations
@@ -20,6 +22,7 @@ from __future__ import annotations
 import json
 import re
 import shlex
+import subprocess
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -98,9 +101,16 @@ _URL_ARG = re.compile(r"(?:^urls?|[a-z0-9]Urls?)$")
 _ECHO = "clientMutationId"
 # a flag with its value in the same word, as gh's flag parser (pflag) also takes it: `-Fvalue`, `-F=value`, and after
 # boolean shorthands, `-iFvalue`; which shorthand takes a value is each gh command's own fact, so none is read here.
-# Only what pflag reads as shorthands: a dash, then two characters that are neither a space nor (the first) a dash, so
-# a value given as its own word that starts with a dash (`--body "- shipped"`, `-b "-1 from me"`) is no such flag
+# Only what pflag reads as shorthands: a dash, then two characters that are neither a space nor (the first) a dash
 _ATTACHED = re.compile(r"^-[^\s-]\S")
+# the flags this module reads that take a value, by the command they are given to ("" for any): pflag reads the word
+# after such a flag as its value whatever it holds (`--body "-Werror now passes"`), so that word is no flag. A
+# shorthand is listed only where it takes one: in `gh label create`, `-f` is `--force`, which takes none. A flag
+# listed for a command that has no such flag is no risk: gh refuses the call before it writes anything
+VALUED = {"": frozenset({"-R", "--repo", "--body", "--title", "--body-file", "--reason", "--recover", "--field",
+                         "--raw-field", "--input", "--method", "--hostname"}),
+          "issue": frozenset({"-b", "-t", "-F", "-r"}),
+          "api": frozenset({"-f", "-F", "-X"})}
 _SHELL = re.compile(r"^(?:&|\d*[<>])")  # where gh's words end in a simple command: `&`, a redirection
 Places = Callable[[Sequence[str]], Mapping[str, str]]  # the adapter's `places`: each node ID's repo, "" for none
 
@@ -122,9 +132,24 @@ def _repo(value: str) -> str:
     return "" if len(parts) < 2 or "{" in value else "/".join(parts[-2:])
 
 
+def _attached_at(words: Sequence[str]) -> list[int]:
+    """Where each word is that is a flag with its value in the same word, read by its place as pflag reads it: the
+    word a flag in VALUED takes is that flag's value, never a flag."""
+    at, command, value = [], "", False
+    for i, w in enumerate(words):
+        if value:
+            value = False
+        elif _ATTACHED.match(w):
+            at.append(i)
+        else:
+            command = command or ("" if w.startswith("-") else w)
+            value = w in VALUED[""] or w in VALUED.get(command, ())
+    return at
+
+
 def attached(words: Sequence[str]) -> str:
     """The first word that is a flag with its value in the same word (`-Rother/repo`, `-F=x`, `-iFx`), or ""."""
-    return next((w for w in words if _ATTACHED.match(w)), "")
+    return next((words[i] for i in _attached_at(words)), "")
 
 
 def _strip_repo(words: Sequence[str]) -> tuple[list[str], str]:
@@ -154,10 +179,10 @@ def calls(part: str) -> list[Call]:
             words = rest.replace("'", " ").replace('"', " ").split()
         words = [w.rstrip(")`") for w in words]  # a `$( … )` or backtick call ends at its close
         own = words[:next((i for i, w in enumerate(words) if _SHELL.match(w)), len(words))]  # gh's, not `& rm -rf x`
-        hidden = {w for w in own if _ATTACHED.match(w)}
-        kept, repo = _strip_repo(words)  # less the words gh alone reads, so the write they hide is still found
-        found.append(Call(word.start(), len(word.group()), tuple(w for w in kept if w not in hidden), repo,
-                          attached(own)))
+        hidden = set(_attached_at(own))
+        # less the words gh alone reads, so the write they hide is still found
+        kept, repo = _strip_repo([w for i, w in enumerate(words) if i not in hidden])
+        found.append(Call(word.start(), len(word.group()), tuple(kept), repo, attached(own)))
     return found
 
 
@@ -387,16 +412,55 @@ def lands(hit: Found, mine: str) -> bool:
     return not hit.target or hit.target.lower() == mine.lower()
 
 
-def ours(hit: Found, tracker: Mapping[str, Any], cwd: str) -> bool:
-    """The hook's question, in the session's checkout with no adapter: whether the write lands in the project's
-    tracker, `[tracker] repo`, else the checkout's origin (as the adapter takes it). A call that names no repo is the
-    tracker's, as `gh.run` lands it there. The step asks `lands` with the adapter's own repo."""
+def gh_default(cwd: str) -> str:
+    """The repo gh, as typed in the folder `cwd`, acts on when a call names none (owner/name; "" when no remote names
+    one), read from git's config with no network, in gh's own order: the remote marked `remote.<name>.gh-resolved`
+    (`gh repo set-default`: `base`, or the repo it names), else the first of the remotes named upstream, github and
+    origin, then the others."""
     from ... import identity
 
-    mine = str(tracker.get("repo", "") or "") or (identity.of(Path(cwd)) if hit.target else "")
-    if not mine:  # no repo named on either side: no git call
-        return not hit.host or hit.host.lower() in identity.GITHUB_HOSTS
-    return lands(hit, mine)
+    try:
+        got = subprocess.run(["git", "config", "--get-regexp", r"^remote\..*\.(url|gh-resolved)$"], cwd=cwd,
+                             capture_output=True, text=True)
+    except OSError:  # no such folder
+        return ""
+    urls: dict[str, str] = {}
+    resolved: dict[str, str] = {}
+    for line in got.stdout.splitlines():
+        key, _, value = line.partition(" ")
+        name, _, var = key.removeprefix("remote.").rpartition(".")
+        (urls if var == "url" else resolved).setdefault(name, value.strip())
+    order = sorted(urls, key=lambda n: -{"upstream": 3, "github": 2, "origin": 1}.get(n, 0))
+    repos = {n: identity.from_remote(urls[n]) or "" for n in order}
+    named = next((n for n in order if resolved.get(n)), "")
+    if named:
+        return repos[named] if resolved[named] == "base" else _repo(resolved[named])
+    return repos[order[0]] if order else ""
+
+
+def ours(hit: Found, tracker: Mapping[str, Any], cwd: str) -> bool | str:
+    """The hook's question, in the session's folder with no adapter: whether the write lands in the project's tracker,
+    `[tracker] repo`, else the checkout's origin (as the adapter takes it). A call that names a repo lands there. One
+    that names none lands where gh, as typed, would take it in this folder (`gh_default`), and the route must not
+    change which repo a call acts on: it is the tracker's only when that is the tracker's repo; else the answer is why
+    it is left as typed (name the repo to route it). A GraphQL write names nodes, not a repo: only its nodes say where
+    it lands, and the step holds each to the tracker's repo. The step asks `lands` with the adapter's own repo."""
+    from ... import identity
+
+    if hit.host and hit.host.lower() not in identity.GITHUB_HOSTS:
+        return False
+    mine = str(tracker.get("repo", "") or "")
+    if not mine and Path(cwd).is_dir():
+        mine = identity.of(Path(cwd))
+    if not mine or identity.is_local(mine):  # the project keeps no tracker on GitHub
+        return False
+    if hit.target or hit.opaque:
+        return lands(hit, mine)
+    typed = gh_default(cwd)
+    if typed.lower() == mine.lower():
+        return True
+    return (f"it names no repo, and gh in this folder acts on {typed or 'no GitHub repo'}, not the project's tracker "
+            f"({mine}): name the repo (`-R {mine}`) to route it")
 
 
 def _file_reads(words: Sequence[str]) -> list[tuple[int, str | None, str]]:
