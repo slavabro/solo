@@ -188,23 +188,6 @@ def show_inbox(as_json: bool) -> int:
     return 0
 
 
-def shown_inputs(cfg: config_mod.Config, run: Any, step: str) -> list[tuple[str, str]]:
-    """The inputs the running step is given, in its flow's order, each under the name of the step that made it (its
-    own name when given as text); by hand, with no run, the ones given ($FACTORY_IN_<NAME>), in name order."""
-    import os
-
-    from . import flow
-
-    if run is None:
-        return [(k.removeprefix("FACTORY_IN_").lower(), k.removeprefix("FACTORY_IN_").capitalize())
-                for k in sorted(os.environ) if k.startswith("FACTORY_IN_")]
-    with flow.at_ref(cfg.root, config_mod.revision(cfg.root, cfg.default_branch, run.id)) as project:
-        entries = {e["id"]: e for e in flow.plan(project, run.process)}
-    made = entries.get(step, {}).get("inputs", {})
-    return [(name, entries[item["from"]]["name"] if isinstance(item, dict) and item.get("from") in entries
-             else name.capitalize()) for name, item in made.items()]
-
-
 def step(cfg: config_mod.Config, args: argparse.Namespace) -> int:
     """A delivery Script (sfactory/delivery.py) as a flow step: options, else the step's inputs ($FACTORY_IN_<NAME>);
     its result (summary and link) into $FACTORY_RESULT; exit 1 with the reason when it can't."""
@@ -276,26 +259,6 @@ def step(cfg: config_mod.Config, args: argparse.Namespace) -> int:
 
             out = Path(os.environ["FACTORY_OUT"]) if os.environ.get("FACTORY_OUT") else Path.cwd()
             summary, links = skillsinventory.write(cfg.root, out), []
-        elif args.action in ("merge-brief", "design-brief"):
-            from . import approvalpage
-
-            out = Path(os.environ.get("FACTORY_OUT") or Path.cwd())
-            try:
-                if args.action == "merge-brief":
-                    summary = approvalpage.merge(given, out, shown_inputs(cfg, run, os.environ.get("FACTORY_STEP", "")))
-                else:
-                    key = run.on("task") if run else ""
-                    if not key:
-                        raise approvalpage.PageError("the design's page is asked on a task: run it on one")
-                    from .tasks import cli as tasks_cli
-
-                    found: list[str] = []
-                    if tasks_cli.design_path(cfg, key, found.append, must_exist=True):
-                        raise approvalpage.PageError(f"task {key} has no design to approve")
-                    summary = approvalpage.design(given, cfg.root / found[0], key, out)
-            except approvalpage.PageError as e:
-                raise delivery.DeliveryError(str(e)) from None
-            links = []
         elif args.action == "deprecations":
             from . import upgrade
 
@@ -725,10 +688,6 @@ def main(argv: list[str] | None = None) -> int:
     st.add_parser("bar", help="hold the change to the review's bar (inputs review, fix): findings at it go back to the build")
     st.add_parser("skills-inventory", help="what loads into an agent's context here, its token cost, what names each "
                   "skill and skillcheck's findings, for the skills review")
-    st.add_parser("merge-brief", help="the merge question's page and sentence from the run's records (inputs checks, "
-                  "looks, evals, review)")
-    st.add_parser("design-brief", help="the design approval's page and sentence from the design's REVIEW.md and the "
-                  "looks plan (input looks)")
     st.add_parser("deprecations", help="run [upgrade] deprecation_check; fails on a deprecation from our code")
     st.add_parser("upgrade-plan", help="the upgrade's plan (plan.json, plan.md): what this run's PR takes, what waits, "
                   "what becomes a task; reports `nothing` when nothing is left for the agent")
