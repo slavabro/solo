@@ -1235,7 +1235,17 @@ def _told(run: runlog.Run, seq: int) -> str:
     told = runlog.why(run, seq, when=ui_fmt.instant)
     if told is None:
         return ""
-    return told.sentence + (f"\n{told.by}:\n{told.quote}" if told.quote else "")
+    return told.sentence + (f"\n{told.by}:\n{told.quote}" if told.quote else "") + _evidence_at(run, seq, told)
+
+
+def _evidence_at(run: runlog.Run, seq: int, told: endings.Told) -> str:
+    """Where the attempt's evidence lies, for an agent that opens it: a face's link to a kept file, as its path (the
+    record keeps the file's name only); "" when the evidence is not one of the attempt's kept files."""
+    row = next((r for r in run.steps if r.seq == seq), None)
+    kept = next((o.get("kept") or [] for o in runlog.outputs(run.id) if o["seq"] == seq), []) if told.evidence else []
+    if row is None or told.evidence not in {k.get("name") for k in kept}:
+        return ""
+    return f"\n{told.evidence_label or 'The whole output'}: {outputs.folder(run.id, row.step, row.attempt) / told.evidence}"
 
 
 def _routed(row: runlog.StepRow, by: dict[str, dict[str, Any]]) -> bool:

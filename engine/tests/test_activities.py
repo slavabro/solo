@@ -733,9 +733,6 @@ class SettingsTest(unittest.TestCase):
             settings_mod.load(Path(f.name))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class WordsBetweenSteps(test_actions.Base):
     """A run that fails between steps on a project whose settings could not be read: the record crosses the workflow
@@ -805,3 +802,6 @@ class OldShapeInputs(test_actions.Base):
         assert closed is not None
         self.assertEqual((closed.kind, closed.quote), (endings.LEGACY, "the repo is gone"))
 
+
+if __name__ == "__main__":
+    unittest.main()

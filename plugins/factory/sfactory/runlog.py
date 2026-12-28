@@ -1115,10 +1115,10 @@ def ending_measure(project: str, since: dt.datetime | None = None) -> dict[str, 
     return {**measure_of(find(project, since=since)), "since": since.isoformat() if since else ""}
 
 
-def measure_of(runs_in: Iterable[Run]) -> dict[str, Any]:
-    """`ending_measure` over runs already read (a page's window)."""
+def measure_of(runs_in: Iterable[Run], known: Mapping[tuple[str, int], endings.Ending] | None = None) -> dict[str, Any]:
+    """`ending_measure` over runs already read (a page's window); `known`: their records, when read already."""
     runs_in = list(runs_in)
-    found = endings_of(runs_in)
+    found = known if known is not None else endings_of(runs_in)
     ended = complete = legacy = 0
     fell: dict[tuple[str, str], tuple[int, str]] = {}  # (step, kind): how many, and the first one's sentence
     for run in runs_in:

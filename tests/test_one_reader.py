@@ -10,6 +10,8 @@ import unittest
 from collections.abc import Iterator
 from pathlib import Path
 
+import isolation  # noqa: F401 — the user's state is never touched (tests/isolation.py)
+
 ROOT = Path(__file__).resolve().parents[1]
 TREES = (ROOT / "plugins" / "factory" / "sfactory", ROOT / "engine" / "engine", ROOT / "runtime" / "factory_runtime")
 READER = {"plugins/factory/sfactory/runlog.py"}

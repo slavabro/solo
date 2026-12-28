@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from typing import Any, Protocol, TypeVar
 
 ENVELOPE = "ending"  # the first key of an encoded record: its format's version
+# source: the stored record's format, defined here and documented at runlog.SCHEMA: a new shape is a new number
 VERSION = 1
 LEGACY = "ending.legacy"  # a row written before the record: its text, as recorded
 FALLBACK = "ending.fallback"  # a kind the catalogue does not hold

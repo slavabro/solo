@@ -559,8 +559,9 @@ class Desk:
         return production.read(settings, self.readings, lambda project, env: self.on_engine(
             settings, lambda c: production.rollout_run(c, project, env)))
 
-    def _runs_read(self, days: int) -> list[Any]:
-        return list(runlog.started_since(overview.since_trend(days)))  # runlog is untyped here: its runs, as a list
+    def _runs_read(self, days: int) -> overview.Window:
+        runs = list(runlog.started_since(overview.since_trend(days)))  # runlog is untyped here: its runs, as a list
+        return overview.Window(runs, runlog.endings_of(runs))
 
     def answered(self, settings: EngineSettings, days: int | None) -> Reading[list[dict[str, Any]]]:
         """Decisions answered, every one or those in the last `days`, kept behind the pages (`answered`): with no value
@@ -582,7 +583,7 @@ class Desk:
             glance=settings.glance, days=settings.retention_days,
             runs_read=runs, machines_read=machines, plan_read=plan, answered=answered,
             answered_today=overview.answered_today(answered.value or [], settings),
-            runs=runs.value or [],
+            runs=runs.value.runs if runs.value else [], endings=runs.value.endings if runs.value else None,
             running={name: self.readings.ask("flow.runs", name, partial(ops.open_flow_runs, settings, name))
                      for name in projects},  # each project's open runs, named, as the production console reads them
             steps={name: self.readings.ask("flow.steps", name, partial(ops.flow_step_names, settings, name))

@@ -13,7 +13,7 @@ the finding, the vitals strip, the rail, the split with its card, windows (`tile
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, NamedTuple
 from urllib.parse import urlencode
@@ -63,6 +63,15 @@ class Tasks:
 
 
 @dataclass(frozen=True)
+class Window:
+    """The overview.runs reading's value: the runs started in the trend's window and the endings kept with their
+    steps, read together behind the page, so a refresh reads neither (the problem rows and the endings line)."""
+
+    runs: list[Any]  # runlog.Run, newest first
+    endings: Mapping[tuple[str, int], Any]  # runlog.endings_of over those runs
+
+
+@dataclass(frozen=True)
 class Reads:
     """What the Overview shows, as the server read it for one page."""
 
@@ -71,6 +80,8 @@ class Reads:
     waiting: list[dict[str, Any]] = field(default_factory=list)  # ops.inbox: decisions, oldest first
     answered_today: int = 0  # decisions answered through ops since midnight
     runs: list[Any] = field(default_factory=list)  # runlog.Run started in the last `days`, newest first
+    # the endings kept with those runs' steps (runlog.endings_of), read with them (Window); None: read when told
+    endings: Mapping[tuple[str, int], Any] | None = None
     running: dict[str, Reading[Any]] = field(default_factory=dict)  # project → its open runs (ops.FlowRunNow), named
     steps: dict[str, Reading[Any]] = field(default_factory=dict)  # project → process → step id → name (ops.flow_step_names)
     ci: dict[str, Reading[Any]] = field(default_factory=dict)  # project → its CI snapshot (sfactory/ci/model.py)
@@ -373,7 +384,7 @@ def failed_runs(r: Reads, settings: EngineSettings, form: str) -> list[Problem]:
             continue
         where = link(pages.run_url_of(run.project, run.process, run.id),
                      f"{pages.project_label(run.project)} · {run.process} {run.about}".strip())
-        told = runlog.why(run, when=ops.said_when(settings))  # the one reader: its sentence, words, what to do
+        told = runlog.why(run, when=ops.said_when(settings), known=r.endings)  # the one reader, on what was read
         why = ui_detail.ending(told, (lambda d, says: confirm_button(d.action, dict(d.fields), says, quiet=True))
                                if form else None, "/log?" + urlencode({"run": run.id}) if told and told.evidence else ""
                                ) if told is not None else e("How it ended was not recorded.")
@@ -767,7 +778,7 @@ def endings_line(r: Reads) -> str:
     window; none when no step ended badly in it."""
     if runs_unknown(r) is not None:
         return ""
-    measured = runlog.measure_of(r.runs)
+    measured = runlog.measure_of(r.runs, r.endings)
     if not measured["ended"]:
         return ""
     return f'<p class="note">In the last {e(plural(r.days, "day"))}: {e(measured["says"])}</p>'

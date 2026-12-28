@@ -367,7 +367,8 @@ class FailedOrInterrupted(Session):
         note = runlog.why(runlog.get(run_id), runlog.get(run_id).steps[-1].seq, when=str)
         self.assertEqual((note.sentence, note.quote), ("At Verify, its check was not met.", ""))
         began = flow.begin(self.p, run_id, "build")
-        want = expected("- Verify failed: At Verify, its check was not met.")
+        log = outputs.folder(run_id, "verify", 1) / "log.txt"  # its kept output, where the step opens it
+        want = expected(f"- Verify failed: At Verify, its check was not met.\nOpen the whole output: {log}")
         self.assertEqual(paragraph(began["context"]), want)
         self.assertEqual(files_of(run_id, "build", 2)["feedback.md"], want + "\n")
 
