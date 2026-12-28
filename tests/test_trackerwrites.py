@@ -278,22 +278,40 @@ class Rewrite(unittest.TestCase):
         bin_dir.mkdir()
         fake = bin_dir / "ssh"  # ssh -G as it answers for a config with `Host gh-work` → `HostName github.com`
         fake.write_text(f'#!/bin/sh\necho "$*" >> "{log}"\n'
-                        'case "$3" in gh-work) echo "hostname github.com";; *) echo "hostname $3";; esac\n')
+                        'case "$3" in gh-work) echo "hostname github.com";; broken) exit 255;; '
+                        '*) echo "hostname $3";; esac\n')
         fake.chmod(0o755)
-        (base / "gitlab").mkdir()
-        mixed = checkout(base / "gitlab")  # origin o/r on GitHub, the tracker's
-        subprocess.run(["git", "remote", "add", "upstream", "https://gitlab.com/x/y.git"], cwd=mixed, check=True)
-        (base / "alias").mkdir()
-        alias = checkout(base / "alias", "git@gh-work:o/r.git")
-        subprocess.run(["git", "remote", "add", "upstream", "gh-work:o/r.git"], cwd=alias, check=True)
+
+        def asked() -> str:  # what ssh was asked since the last look
+            text = log.read_text() if log.exists() else ""
+            log.unlink(missing_ok=True)
+            return text
+
+        def with_upstream(name: str, origin: str, upstream: str) -> Path:
+            (base / name).mkdir()
+            repo = checkout(base / name, origin)
+            subprocess.run(["git", "remote", "add", "upstream", upstream], cwd=repo, check=True)
+            return repo
+
+        origin = "https://github.com/o/r.git"  # the tracker's, on GitHub
+        mixed = with_upstream("gitlab", origin, "https://gitlab.com/x/y.git")
+        scp = with_upstream("gitlab-ssh", origin, "git@gitlab.com:x/y.git")
+        broken = with_upstream("broken", origin, "git@broken:x/y.git")
+        alias = with_upstream("alias", "git@gh-work:o/r.git", "gh-work:o/r.git")
         path = f"{bin_dir}:{os.environ.get('PATH', '')}"
         with mock.patch.dict(os.environ, {"PATH": path}):
             self.assertTrue(around.route("gh issue close 5", "github", TRACKER, str(mixed)).changed)  # GitLab's dropped
-            self.assertFalse(log.exists())  # an https remote is no ssh alias
+            self.assertEqual(asked(), "")  # an https remote is no ssh alias
+            self.assertTrue(around.route("gh issue close 5", "github", TRACKER, str(scp)).changed)  # so is GitLab's scp
+            self.assertEqual(asked(), "-G -- gitlab.com\n")
+            self.assertTrue(around.route("gh issue close 5", "github", TRACKER, str(broken)).changed)  # ssh can't say
+            self.assertEqual(asked(), "-G -- broken\n")
             self.assertTrue(around.route("gh issue close 5", "github", TRACKER, str(alias)).changed)
-            self.assertEqual(log.read_text(), "-G -- gh-work\n")  # one ssh -G per alias
+            self.assertEqual(asked(), "-G -- gh-work\n")  # one ssh -G per alias
+            self.assertTrue(around.route("gh issue close 5", "github", {}, str(alias)).changed)  # the origin's id is o/r
+            self.assertEqual(asked(), "-G -- gh-work\n")  # once for both sides
             self.assertTrue(around.route("gh -R o/r issue close 5", "github", TRACKER, str(alias)).changed)
-            self.assertEqual(log.read_text(), "-G -- gh-work\n")  # a call that names its repo asks no one
+            self.assertEqual(asked(), "")  # a call that names its repo asks no one
         (base / "none").mkdir()
         nothing = checkout(base / "none", "https://gitlab.com/o/r.git")
         got = around.route("gh issue close 5", "github", TRACKER, str(nothing))

@@ -1,8 +1,9 @@
 """What a project is: its repository, the same id on every machine (docs/designs/fleet.md §2).
 
 A project's id is its repository's path on its forge: `owner/repo` on GitHub, `host/group/repo` anywhere else, read
-from the checkout's `origin` remote. A checkout without a remote is `local/<folder>`: it exists only on the machine
-that has it, and the id says so. Paths, folder names and `[repo] name` are never identities.
+from the checkout's `origin` remote. The forge is the host git connects to: for an ssh remote, the host ssh's config
+names for it (`Host gh-work`, `HostName github.com`), so a clone through an alias has the id it has elsewhere. A
+checkout without a remote is `local/<folder>`: it exists only on the machine that has it, and the id says so. Paths, folder names and `[repo] name` are never identities.
 
 Ids name Temporal ids and URLs as they are, and files and folders as their slug (`owner~repo`: `~` is never in an id,
 so the slug reads back), so every segment is checked: letters, digits, `.`, `_` and `-`, never `.` or `..` alone.
@@ -21,6 +22,7 @@ GITHUB_HOSTS = {GITHUB, "www.github.com", "ssh.github.com"}  # GitHub's other na
 _SEGMENT = re.compile(r"[A-Za-z0-9._-]+")
 _SCP = re.compile(r"^(?:[^@/]+@)?(?P<host>[^:/]+):(?P<path>.+)$")  # git@github.com:owner/repo.git
 _URL = re.compile(r"^[a-z][a-z0-9+.-]*://(?:[^@/]+@)?(?P<host>[^/:]+)(?::\d+)?/(?P<path>.+)$")
+_SSH = {"ssh", "git+ssh", "ssh+git"}  # the URL schemes git reaches through ssh, beside the scp-style form
 
 
 class IdentityError(ValueError):
@@ -35,14 +37,21 @@ def check(project: str) -> str:
     return project
 
 
-def from_remote(url: str) -> str | None:
-    """The project id a remote URL names, or None when it names none (a local path, a bundle)."""
+def from_remote(url: str, hosts: dict[str, str] | None = None) -> str | None:
+    """The project id a remote URL names, or None when it names none (a local path, a bundle). The host of an
+    scp-style or ssh:// URL that is not GitHub's is first read as an alias of ssh's config (`_ssh_host`), as git and gh
+    reach it; `hosts` keeps those answers when one caller reads several remotes."""
     url = url.strip()
     m = _URL.match(url) or (None if "://" in url else _SCP.match(url))
     if not m:
         return None
     path = m["path"].strip("/").removesuffix(".git").strip("/")
     host = m["host"].lower()
+    if host not in GITHUB_HOSTS and (url.partition("://")[0].lower() if "://" in url else "ssh") in _SSH:
+        hosts = {} if hosts is None else hosts
+        if host not in hosts:
+            hosts[host] = _ssh_host(host)
+        host = hosts[host]
     project = path if host in GITHUB_HOSTS else f"{host}/{path}"
     try:
         return check(project)
@@ -50,15 +59,27 @@ def from_remote(url: str) -> str | None:
         return None
 
 
-def of(root: Path) -> str:
+def _ssh_host(alias: str) -> str:
+    """The host ssh connects to for `alias` (its config's `HostName`), as `ssh -G` prints it: read locally, no
+    connection; `alias` itself when ssh can't say."""
+    try:
+        got = subprocess.run(["ssh", "-G", "--", alias], capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    except OSError:  # no ssh on this machine
+        return alias
+    named = (line.split(None, 1) for line in got.stdout.splitlines() if line.startswith("hostname "))
+    return next((parts[1].strip().lower() for parts in named if len(parts) == 2), alias) if got.returncode == 0 else alias
+
+
+def of(root: Path, hosts: dict[str, str] | None = None) -> str:
     """The project id of the checkout at `root` (a worktree's id is its repository's). Read each time (one quick git
     call): a remote that changes, or a folder cloned again, is never seen as it was. IdentityError when `root` is not
-    there: a checkout that is gone has no id to read, so whoever keeps it must know its id another way."""
+    there: a checkout that is gone has no id to read, so whoever keeps it must know its id another way. `hosts` as for
+    `from_remote`."""
     root = root.expanduser().resolve()
     if not root.is_dir():
         raise IdentityError(f"{root} is not a folder, so its repository can't be read")
     got = subprocess.run(["git", "remote", "get-url", "origin"], cwd=root, capture_output=True, text=True)
-    if got.returncode == 0 and (project := from_remote(got.stdout)):
+    if got.returncode == 0 and (project := from_remote(got.stdout, hosts)):
         return project
     return check(f"{LOCAL}/{_safe(_main_folder(root).name)}")
 
