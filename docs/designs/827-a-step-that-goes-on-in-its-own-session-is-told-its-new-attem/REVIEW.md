@@ -8,7 +8,7 @@ Stops finished builds failing "did not make build.md" because the agent saved th
 
 - Every prompt that continues a session into a new attempt now names that attempt's folder and the files to make.
 - A test holds every way a session can continue, so a new one cannot skip this.
-- The "did not make" message now says which folder was searched.
+- The "did not make" message now says which kind of place was searched (its folder, or the repo), and the engine's quote gives the folder.
 
 ## New Files, Modified Files, Deleted Files and Totals
 
@@ -28,7 +28,7 @@ Stops finished builds failing "did not make build.md" because the agent saved th
 - `plugins/factory/sfactory/endingsources.py`
   `StepFact.where`, optional, named in the `missing_file` ending.
 - `plugins/factory/sfactory/endings.toml`
-  `step.missing_file` names `where` (each file with its place) and says where it looked; a record without it keeps the old sentence.
+  `step.missing_file` names `where` (each file with the kind of place: "its folder", "the repo", the same in every attempt so failures group as one cause), is the engine's words, and its quote gives the folder; a record without `where` keeps the old sentence.
 - `tests/test_flow.py`
   Tests of `attempt_lines`, `context` and `goes_on` on a fixture project.
 - `engine/tests/test_flow_engine.py`
@@ -44,6 +44,7 @@ Totals: 1 new, 11 modified, 0 deleted
 
 ## Key Decisions
 
+- Why name the kind of place, not the folder, in the ending's names? Names are an ending's identity (failures are grouped by them) and are not redacted; the folder, with the home written `~`, goes in the quote.
 - Why tell the agent instead of finding the file in the old folder? The cause is a missing instruction; moving files by code would hide an agent writing in the wrong place.
 
 ## Open Questions
