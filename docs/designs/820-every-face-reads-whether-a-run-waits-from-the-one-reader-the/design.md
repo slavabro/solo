@@ -395,7 +395,7 @@ page = "/sample/backlog-task"
   cards when it is not current (`backlog_pages.waits_note`); no card repeats the cause and no page becomes an error
   page. Tasks settings draws no run, so it builds its board with no waits and never reads them: its link always
   opens. `Desk.waits_kept` raises only with no answer at all, as before the move; only `counted` reads it.
-- [ ] (build, after the merge question) The class (a page that draws from a kept reading keeps its page when a
+- [x] (build, after the merge question) The class (a page that draws from a kept reading keeps its page when a
   refresh fails, says how current it is once, and says it could not read when it has nothing) is held by
   `test_live_reads.AFailedRefreshKeepsThePage`, over every path the Desk answers (`desk_branches`) and the readings
   each page asks as it draws. Eleven readings already broke it on pages this change does not touch (the sidebar and
