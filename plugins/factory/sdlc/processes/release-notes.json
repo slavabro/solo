@@ -124,18 +124,28 @@
     },
     {
       "id": "sync",
-      "block": "factory:implement-feature",
+      "block": "factory:support-resolve",
       "description": "Merge main and resolve the conflict",
       "side": true,
-      "model": "sonnet",
-      "inputs": {
-        "design_decision": {
-          "decision": "approve"
-        }
-      },
-      "instructions": "The lane found the branch in conflict with main (git could not merge it). This step does one thing: resolve the open merge. Resolve the conflicts `git status` shows, keeping both sides' intent, and change nothing else: fix no other finding, tick nothing, and run no full test suite, by the factory's command or the suite's own: at most the tests of the files you resolved (CI runs on the merged work once it is pushed, and the lane tests the merged work again). This overrides the skill's section on a step that runs again. If no merge is open, nothing is left to resolve: say so. Do not commit: the factory commits.",
       "exits": {
-        "ok": "open-pr"
+        "ok": "approve-merge"
+      }
+    },
+    {
+      "id": "approve-merge",
+      "block": "factory:approve",
+      "description": "Approve the merge",
+      "side": true,
+      "asks": "always",
+      "shows": "the change with main merged in and its conflicts resolved (the changelog most likely); your yes to the notes was not for this head, so approving is for the work as it is now, and puts it back in the lane onto main",
+      "review": {
+        "set": "code"
+      },
+      "binds": "head",
+      "exits": {
+        "approved": "open-pr",
+        "changes": "sync",
+        "rejected": "end"
       }
     },
     {

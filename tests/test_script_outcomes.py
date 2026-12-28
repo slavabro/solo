@@ -12,6 +12,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from typing import Any
 from unittest import mock
 
 import isolation  # noqa: F401,E402 — the user's state is never touched (tests/isolation.py)
@@ -550,6 +551,51 @@ def conflict_unresolved(project: sdlc.Project) -> tuple[list[str], dict[str, lis
     return problems, held
 
 
+QUEUE = "factory:queue"  # the step that puts the work in the lane onto the default branch
+
+
+def lands_unseen(project: sdlc.Project) -> list[str]:
+    """Every step a `conflict` routes to (an agent resolved a merge there), held to what landing it needs: each way
+    from it to a step that puts the work in the lane (`factory:queue`) passes a human step that always asks and binds
+    the head, a fresh yes to the work as it is now; a step's `merged` exit (the person merged it themselves) is the
+    person's own act, not a way the flow takes. The ways are the flow's: each `exits` target, `on_fail.back_to`, and
+    the next step of the normal pass unless `exits.ok` (or a human step's `approved`) routes the pass elsewhere.
+    Returns what fails, one line each."""
+    problems: list[str] = []
+    for pid in sorted(project.processes):
+        entries = flow.plan(project, pid)
+        by, order = {e["id"]: e for e in entries}, [e["id"] for e in entries]
+
+        def ways(e: dict[str, Any]) -> list[str]:
+            exits = e.get("exits") or {}
+            out = [t for word, t in exits.items() if t in by and word != "merged"]
+            if isinstance(e.get("on_fail"), dict) and e["on_fail"].get("back_to") in by:
+                out.append(e["on_fail"]["back_to"])
+            if exits.get("ok") not in by and not (e["kind"] == "human" and "approved" in exits):
+                out += [i for i in order[order.index(e["id"]) + 1:] if not by[i]["side"]][:1]
+            return out
+
+        for step in entries:
+            target = (step.get("exits") or {}).get(CONFLICT_WORD)
+            if target not in by:
+                continue
+            todo, seen = [target], set()
+            while todo:
+                sid = todo.pop()
+                if sid in seen:
+                    continue
+                seen.add(sid)
+                e = by[sid]
+                if e["kind"] == "human" and e.get("asks") == "always" and e.get("binds") == "head":
+                    continue  # a fresh yes to the head the resolution left
+                if e["block"] == QUEUE:
+                    problems.append(f"{pid}: `{step['id']}` routes `{CONFLICT_WORD}` to `{target}`, from which "
+                                    f"`{sid}` puts the work in the lane with no yes to its head")
+                    break
+                todo += ways(e)
+    return problems
+
+
 class ConflictCatchesUp(Base):
     """The class #808 stands on: a step that ends with `conflict` (`factory:ci-checks`, `factory:landed`, any block
     that declares the word) fails, so the step its route takes it to gets the default branch merged in first and only
@@ -584,6 +630,23 @@ class ConflictCatchesUp(Base):
                 step["exits"] = exits
                 problems, _ = conflict_unresolved(project)
                 self.assertIn(f"feature-delivery: `checks` (factory:ci-checks) {said}", " | ".join(problems))
+        with self.subTest("an agent step the factory does not merge the default branch into first"):
+            project = shipped_project()
+            step = next(s for s in project.processes["feature-delivery"]["steps"] if s["id"] == "checks")
+            step["on_fail"] = "continue"  # its failed row sends nothing back: the design and the build end no round
+            problems, _ = conflict_unresolved(project)
+            self.assertIn("feature-delivery: `checks` (factory:ci-checks) routes `conflict` to `sync`, which the factory "
+                          "does not merge the default branch into first", " | ".join(problems))
+
+    def test_a_resolved_conflict_reaches_the_lane_only_through_a_fresh_yes_to_its_head(self):
+        self.assertEqual(lands_unseen(self.shipped()), [])
+
+    def test_a_resolution_that_goes_on_to_the_lane_unasked_fails_it(self):
+        project = self.shipped()
+        sync = next(s for s in project.processes["release-notes"]["steps"] if s["id"] == "sync")
+        sync["exits"] = {"ok": "open-pr"}  # past the merge approval: the yes to the notes was not for this head
+        self.assertIn("release-notes: `landed` routes `conflict` to `sync`, from which `queue` puts the work in the lane "
+                      "with no yes to its head", lands_unseen(project))
 
 
 class ShippedBehaviour(Outcomes):
@@ -942,13 +1005,18 @@ class ShippedFlows(Base):
                             "round when each passes" in e
                             for e in errors), errors)
 
-    def test_sync_is_told_the_design_decision_and_to_resolve_the_merge_only(self):
+    def test_every_sync_runs_the_one_resolve_block_and_no_prompt_of_its_own(self):
+        """One owner of what a merge-and-resolve step is told: the block's skill, and `flow.feedback` for what sent the
+        run there (the checks or the lane); no flow carries a copy, and no design check runs after it."""
+        for fid in ("feature-delivery", "quick-change", "release-notes"):
+            with self.subTest(fid):
+                step = next(s for s in sdlc.shipped(fid)["steps"] if s["id"] == "sync")
+                self.assertEqual(step["block"], "factory:support-resolve")
+                self.assertTrue(step["side"])
+                self.assertFalse({"instructions", "inputs", "after"} & set(step))
         sync = {e["id"]: e for e in flow.plan(self.p, "feature-delivery")}["sync"]
-        self.assertEqual(sync["inputs"], {"design_decision": {"decision": "approve"}})
-        self.assertTrue(sync["side"])
-        for words in ("resolve the open merge", "nothing else", "run no full test suite"):
-            self.assertIn(words, sync["instructions"])
-        self.assertNotIn("factory verify", sync["instructions"])
+        self.assertTrue(sync["merges_main"])  # the default branch merged in first, the merge left open for it
+        self.assertEqual(sync["after"], [])
 
 
 class ConsumerPatches(Base):

@@ -420,7 +420,8 @@ class QuickChange(unittest.TestCase):
 
     def test_it_has_two_agent_steps_and_the_review_is_not_on_the_dearest_model(self):
         by = {s["id"]: s for s in self.flow["steps"]}
-        agents = [s["id"] for s in self.flow["steps"] if s["block"] in ("factory:quick-change", "factory:review-code")]
+        agents = [s["id"] for s in self.flow["steps"]
+                  if s["block"] in ("factory:quick-change", "factory:review-code", "factory:support-resolve")]
         self.assertEqual(agents, ["build", "gate", "sync", "revise-merge"])  # the last two only when routed to
         self.assertEqual(by["gate"]["model"], "sonnet")
 
@@ -440,7 +441,7 @@ class QuickChange(unittest.TestCase):
         by = {s["id"]: s for s in self.flow["steps"]}
         main = {s["id"]: s for s in self.project.processes["feature-delivery"]["steps"]}
         differ = {"start": "its stage", "design": "its instructions: short, for no review", "build": "its block", "revise-merge": "its block, as build's",
-                  "sync": "its block and input", "gate": "its model and looks input", "approve-merge": "no report to show"}
+                  "gate": "its model and looks input", "approve-merge": "no report to show"}
         for sid in by:
             if sid in differ:
                 continue

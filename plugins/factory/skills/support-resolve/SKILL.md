@@ -1,6 +1,6 @@
 ---
 name: support-resolve
-description: Use when a support flow resolves a merge.
+description: Use when a flow's step resolves the merge of the default branch the factory left open in its worktree.
 disable-model-invocation: true
 metadata:
   department: upkeep
@@ -8,13 +8,14 @@ metadata:
 
 # Resolve a merge's conflicts
 
-The factory is merging the default branch into a pull request's branch. The merge is open in this worktree, with
-conflicts in it. You finish the resolution; the factory checks it, commits it and pushes it.
+The factory has merged the default branch into the run's branch. The merge is open in this worktree, with any
+conflicts in it. You finish the resolution; the factory commits it, and the flow's later steps check it and push it.
+What sent the run here (a check that found the conflict, the lane) is in the prompt's paragraph on why the step runs.
 
 ## 1. See both sides
 
-- `git status` lists the files in conflict. When there are none and the prompt says a check failed, mend what the
-  merge broke there, and only that.
+- `git status` lists the files in conflict. When there are none and the prompt says a check on the merge failed,
+  mend what the merge broke there, and only that; with neither, nothing is left to resolve: say so.
 - For each file, read what each side changed and why: `git log --merge -p -- FILE`, the branch's own commits and the
   default branch's.
 
@@ -23,8 +24,8 @@ conflicts in it. You finish the resolution; the factory checks it, commits it an
 - Keep what both sides meant. Take one side whole only when it holds everything the other one wanted.
 - Change nothing the merge does not need: no tidying, no new behaviour.
 - A generated file (a lock file, a snapshot) is made again by its tool, never joined by hand.
-- Leave no conflict marker. Run no tests: the next step runs the project's checks on the merge and sends a failure
-  back to you with its output.
+- Leave no conflict marker. Run no tests: the flow's checks run on the merge after you (its gate, or CI once it is
+  pushed), and a failure is sent back with its output.
 
 ## 3. When you must not
 

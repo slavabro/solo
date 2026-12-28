@@ -1209,7 +1209,7 @@ class SupportResolve(unittest.TestCase):
         self.assertEqual((verify["block"], verify["on_fail"]), ("factory:verify", {"back_to": "resolve"}))
         text = (Path(__file__).resolve().parents[1] / "plugins/factory/skills/support-resolve/SKILL.md").read_text()
         self.assertNotRegex(text, r"(?i)\brun the tests\b")
-        self.assertIn("the next step runs the project's checks", text)
+        self.assertIn("the flow's checks run on the merge after you", text)
 
 
 class CheckThePair(unittest.TestCase):
