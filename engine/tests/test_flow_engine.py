@@ -1461,7 +1461,8 @@ ECHO = {"name": "Echo", "runs_in": ["engine"], "triggers": [{"event": "run.ended
 
 class ConflictWaitTest(EngineCase):
     """A checks step waiting as `ci-checks` does (events it recorded, a match on its branch) is woken by the engine's own
-    matching of a `pr.conflicted` event, reads anew and ends `conflict`; a flow that does not route the word goes on."""
+    matching of a `pr.conflicted` event, reads anew and fails with `conflict`, which its route takes to the step that
+    resolves it; a flow that does not route the word never goes on as passed: its failure rule takes it."""
 
     BRANCH = "factory/flow-demo/demo-1"
     EVENT = {"pr": "7", "branch": BRANCH, "head": "h1", "url": "https://forge.example/pull/7"}  # events.read's shape
@@ -1469,7 +1470,7 @@ class ConflictWaitTest(EngineCase):
     def checks(self, route: dict[str, str]) -> dict[str, str]:
         wait = json.dumps({"summary": "#7 waits", "waits": {"branch": self.BRANCH}})
         word = json.dumps({"summary": "#7 conflicts", "outcome": "conflict"})
-        script = (f"if test -e {self.base}/conflict; then echo '{word}' > \"$FACTORY_RESULT\"; "
+        script = (f"if test -e {self.base}/conflict; then echo '{word}' > \"$FACTORY_RESULT\"; exit 1; "
                   f"else echo '{wait}' > \"$FACTORY_RESULT\"; fi")
         block = light(script) + 'waits = ["ci.branch_passed", "pr.merged", "pr.conflicted"]\noutcomes = ["conflict"]\n'
         step = {"id": "checks", "block": "repo:checks", **({"exits": route} if route else {})}
@@ -1494,18 +1495,19 @@ class ConflictWaitTest(EngineCase):
             res = await self.result(started)
             woke = await ops.run_woke(self.client, res["run_id"])
         run = runlog.get(res["run_id"])
-        self.assertEqual([(s.step, s.result, s.cause) for s in run.steps], [("checks", "ok", "conflict"), ("sync", "ok", "")])
+        self.assertEqual([(s.step, s.result, s.cause) for s in run.steps],
+                         [("checks", "failed", "conflict"), ("sync", "ok", "")])
         self.assertEqual([row["name"] for row in woke], ["pr.conflicted"])  # one wake: the other branch's woke nothing
 
-    async def test_a_flow_that_does_not_route_conflict_goes_on_to_its_next_step(self):
+    async def test_a_flow_that_does_not_route_conflict_never_goes_on_as_passed(self):
         (self.base / "conflict").touch()
         self.commit(self.checks({}))
         async with self.worker:
             await self.current()
             res = await self.result(await ops.run_flow(self.client, self.settings, str(self.repo), "delivery"))
         run = runlog.get(res["run_id"])
-        self.assertEqual(res["state"], "ok")  # the run did not end at the word
-        self.assertEqual([s.step for s in run.steps], ["checks", "next", "sync"])
+        self.assertEqual(res["state"], "failed")  # no route and no `on_fail`: the failure stops the run
+        self.assertEqual([(s.step, s.result, s.cause) for s in run.steps], [("checks", "failed", runlog.CHANGE)])
 
 
 def light(run: str) -> str:

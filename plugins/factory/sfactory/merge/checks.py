@@ -29,7 +29,7 @@ Say = Callable[[str], None]
 
 
 MERGED_WORD = "merged"  # the step's outcome for a pull request the person merged (blocks/ci-checks.toml `outcomes`)
-CONFLICT_WORD = "conflict"  # its outcome for a head that conflicts with its base: CI never runs on one
+CONFLICT_WORD = "conflict"  # the word it fails with for a head that conflicts with its base: CI never runs on one
 ENDS = {MERGED_WORD: "is merged", CONFLICT_WORD: "conflicts with its base, so CI never runs on it"}
 KEPT = "checks.md"  # what a step that waited keeps: CI passed on the pull request, and the commit it passed on
 
@@ -122,12 +122,13 @@ def check_once(forge: Forge, number: int, policy: Policy, say: Say, log: Callabl
                failed_on: Callable[[str], None] = lambda head: None,
                outcome: Callable[[str], None] = lambda word: None) -> tuple[int | None, str, str]:
     """One read of the checks on the pull request's head: (exit, its branch, its url). 0 passed, or merged by the
-    person (the goal: `outcome(MERGED_WORD)`, which the step's flow routes to the landing, never back to the build), or
-    a head with no checks that git says conflicts with its base ends the step `conflict` (`outcome(CONFLICT_WORD)`); git
-    not asked is 75; 1
-    red, with `log(head)` said last (where a step's tail shows it), closed without merging, or no CI that could ever
-    judge it; 75 the forge could not be read, or the world ended a job again after one re-run (the step runs again:
-    never the work before it); None not known yet,
+    person (the goal: `outcome(MERGED_WORD)`, which the step's flow routes to the landing, never back to the build); 1
+    red, with `log(head)` said last (where a step's tail shows it), closed without merging, no CI that could ever
+    judge it, or a head with no checks that git says conflicts with its base (`outcome(CONFLICT_WORD)`: the forge runs
+    no CI on one, so it fails with the word its flow routes to the step that resolves it, and a flow that does not
+    route it sends it where its failures go, never on as passed); 75 git could not be asked that, the forge could not
+    be read, or the world ended a job again after one re-run (the step runs again: never the work before it); None
+    not known yet,
     a re-run asked for, or the CI system re-running it itself (`hold(head)`, as the merge gate reads it): the step
     waits for the next CI run to finish on the branch. A head with no checks is read once more for whether CI could
     run at all: docs-only (`[merge] docs_only`, the paths CI skips) passes, and a repo with no CI configured
@@ -174,7 +175,7 @@ def check_once(forge: Forge, number: int, policy: Policy, say: Say, log: Callabl
         if merges:
             say(f"CONFLICT #{number}: it {ENDS[CONFLICT_WORD]}: resolve it with {pr.base}")
             outcome(CONFLICT_WORD)
-            return 0, pr.branch, pr.url
+            return 1, pr.branch, pr.url
     asked = _asked(out)
     mine = asked.get(seen.head, {})
     if mine.get("since") is not None:

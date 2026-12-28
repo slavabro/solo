@@ -390,12 +390,12 @@ class NoBudget(Base):
 
 
 CONFLICTS = ('kind = "script"\nname = "Checks"\ndoes = "Says the head conflicts with its base."\n'
-             'run = [' + json.dumps('echo \'{"summary": "#7 conflicts", "outcome": "conflict"}\' > "$FACTORY_RESULT"')
+             'run = [' + json.dumps('echo \'{"summary": "#7 conflicts", "outcome": "conflict"}\' > "$FACTORY_RESULT"; exit 1')
              + ']\noutcomes = ["conflict"]\nruns_in = ["session", "engine"]\n')
 
 
 class ConflictReturn(Base):
-    """A checks step that ends `conflict` routed back to an agent step (as `upgrade` and `skills-review` route it to
+    """A checks step that fails with `conflict` routed back to an agent step (as `upgrade` and `skills-review` route it to
     their work step) is bounded by the guard every return has, with no limit of its own: the first return runs, and the
     same word a second time asks a person."""
 
@@ -416,9 +416,11 @@ class ConflictReturn(Base):
             flow.end(p, run.id, "build", "ok")
             flow.execute(p, run.id, "checks")
             last = runlog.get(run.id).steps[-1]
-            self.assertEqual((last.step, last.result, last.cause), ("checks", "ok", "conflict"))
-            self.assertEqual(flow.advance(p, runlog.get(run.id))["step"]["id"], "build")
-            self.assertTrue(flow.begin(p, run.id, "build")["ok"])  # its first return runs
+            self.assertEqual((last.step, last.result, last.cause), ("checks", "failed", "conflict"))
+            self.assertEqual(flow.advance(p, runlog.get(run.id))["step"]["id"], "build")  # its route, not `on_fail`
+            back = flow.begin(p, run.id, "build")  # its first return runs, told why: what the engine merges main before
+            self.assertTrue(back["ok"])
+            self.assertIn("- Checks failed: Checks reported “conflict”", back["context"])
             flow.end(p, run.id, "build", "ok")
             got = flow.execute(p, run.id, "checks")  # the same word again: the step's guard asks, no third round runs
             self.assertEqual(got["result"], "asks")

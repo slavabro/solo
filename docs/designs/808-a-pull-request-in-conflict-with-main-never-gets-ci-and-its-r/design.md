@@ -7,9 +7,9 @@
 GitHub runs no `pull_request` workflow on a pull request that conflicts with its base, so a `factory:ci-checks` step
 on one reads "no checks yet" and waits for a CI run that never starts; no time ends the wait and nothing is shown
 (seen on #783's run, pull request #805). A conflicting head is a head CI can never judge: the step asks git (never the
-forge's lazily computed flag) and ends at once with a `conflict` outcome, ends 75 with the reason when git cannot be
+forge's lazily computed flag) and fails at once with the word `conflict`, ends 75 with the reason when git cannot be
 asked, the block waits on `pr.conflicted` too, and every shipped flow that uses the block routes `conflict` to the step
-that resolves it. A run already waiting is pinned to the old build and is freed by merging main into its branch (Rollout).
+that resolves it (a flow that does not route it sends it to its `on_fail`, never on as passed). A run already waiting is pinned to the old build and is freed by merging main into its branch (Rollout).
 
 ## Files to Create/Modify
 
@@ -17,26 +17,30 @@ that resolves it. A run already waiting is pinned to the old build and is freed 
 |---|---|---|---|
 | 1 | `plugins/factory/sfactory/merge/model.py` | Modify | `PullRequest` gains `base_sha`, the commit its base is at, which git is asked against |
 | 2 | `plugins/factory/sfactory/merge/github.py` | Modify | `pull_request` asks for and fills `baseRefOid` |
-| 3 | `plugins/factory/sfactory/merge/checks.py` | Modify | a head with no checks and CI configured asks git (`conflicts`): conflict ends `conflict`, not known ends 75; the outcome words and their sentences live here |
+| 2a | `plugins/factory/sfactory/merge/forge.py` | Modify | `Forge.pull_request`'s contract says it fills `base_sha` for an open pull request (review) |
+| 3 | `plugins/factory/sfactory/merge/checks.py` | Modify | a head with no checks and CI configured asks git (`conflicts`): conflict fails (exit 1) with the word `conflict`, not known ends 75; the outcome words and their sentences live here |
 | 4 | `plugins/factory/sfactory/merge/cli.py` | Modify | `factory pr checks` hands `check_once` the existing git conflict read and writes the outcome word it reports |
 | 5 | `plugins/factory/sdlc/blocks/ci-checks.toml` | Modify | declares the `conflict` outcome, waits on `pr.conflicted`, says so in `does` (block file; grants the new outcome and wait) |
 | 6 | `plugins/factory/sdlc/flows/feature-delivery.json` | Modify | `checks` routes `conflict` to `sync` (flow file) |
 | 7 | `plugins/factory/sdlc/flows/quick-change.json` | Modify | `checks` routes `conflict` to `sync` (flow file) |
 | 8 | `plugins/factory/sdlc/processes/upgrade.json` | Modify | `checks` routes `conflict` back to `upgrade` (process file) |
 | 9 | `plugins/factory/sdlc/processes/skills-review.json` | Modify | `checks` routes `conflict` back to `apply` (process file) |
+| 9a | `plugins/factory/sdlc/flows/design-to-main.json` | Modify | its patch gives `checks` `exits` `merged` → `queue`, `conflict` → `design` (flow file; review) |
 | 10 | `docs/factory-sdlc.md` | Modify | the `factory:ci-checks` row and the checks paragraph name the `conflict` end and the new wait |
-| 11 | `tests/test_merge.py` | Modify | git says conflict ends `conflict` whatever the forge's flag; git not asked ends 75; a conflict that appears during the wait ends it |
-| 12 | `tests/test_delivery_flow.py` | Modify | every shipped step using `factory:ci-checks` routes `conflict` |
+| 10a | `docs/designs/engine.md` | Modify | the pinning paragraph says a waiting step keeps its build's events and command across a deploy, freed only by an event it waits for (review: the lasting fact, in place of a rollout note) |
+| 11 | `tests/test_merge.py` | Modify | git says conflict fails with `conflict` whatever the forge's flag; the binding fills `base_sha`; git not asked ends 75; a conflict that appears during the wait ends it |
+| 12 | `tests/test_delivery_flow.py` | Modify | every shipped step using `factory:ci-checks` routes `conflict` to an agent step of its flow, no exception |
 | 13 | `tests/test_pr_events.py` | Modify | the `pr.conflicted` event the reader builds holds the match a waiting checks step records |
 | 14 | `tests/test_retry_rule.py` | Modify | a `conflict` routed back to an agent step is bounded by the existing same-cause guard: the same word a second time asks a person |
-| 15 | `engine/tests/test_flow_engine.py` | Modify | the engine wakes a step waiting on `pr.conflicted` by its own matching; a flow that does not route `conflict` goes on to its next step |
+| 15 | `engine/tests/test_flow_engine.py` | Modify | the engine wakes a step waiting on `pr.conflicted` by its own matching; a flow that does not route `conflict` never goes on as passed |
 
 ## Technical Design
 
 Root cause: `ci-checks` treats "no checks" as "CI has not started yet" always. For a conflicting head it is "CI
 never will". The block already has the generic place for "a head CI can never judge" (docs-only, closed, no CI
-configured, all in `check_once`); a conflict is one more case there, reported the way `merged` already is (exit 0 plus
-an outcome word the flow's `exits` routes).
+configured, all in `check_once`); a conflict is one more case there, reported the way `landed` reports its `conflict`
+(exit 1 plus the word, which the flow's `exits` routes; `flow.cause` makes a declared, routed word the failed row's
+cause, and an unrouted one is `change`, which `on_fail` takes).
 
 **Git decides, alone.** The forge's `mergeable` is computed lazily (GitHub answers null/UNKNOWN until it has, and a
 conflicting pull request reads UNKNOWN for long stretches: #805, #809 and #811 on 28 Dec), so a rule that needs the
@@ -52,7 +56,7 @@ is configured (the existing probe; no CI, or docs-only, passes as today before t
 
 | git's answer (`conflicts(base_sha, head)`) | The step |
 |---|---|
-| `True` (the merge has conflicts) | ends `conflict`: exit 0, outcome `conflict`, no CI run waited for |
+| `True` (the merge has conflicts) | fails with the word `conflict`: exit 1, no CI run waited for |
 | `False` (clean, or merely behind) | waits as today: CI will run |
 | `None` (git could not be asked) | says why and exits 75 (`TEMPFAIL`): the flow runs the step again by its existing rule (`transient_exits`), never the work before it; every face shows it as `check.unavailable` (`endingsources.py`) |
 
@@ -72,14 +76,18 @@ wrote (`{"branch": ...}`, `merge/cli.py` `waits`). `pr.conflicted`'s data (`even
 `url`, so `branch` matches. Adding `pr.conflicted` to the block's `waits` is all the engine needs; tests 6 and 7 prove it
 end to end and on the real event's shape.
 
-**Flows that do not route `conflict`.** An outcome a step's `exits` do not route is ignored (docs/factory-sdlc.md, "A
-script step reports a named outcome"): a step that passes with the word goes on to the next step. A project flow built
-on `ci-checks` without the route therefore goes on to the lane, which puts the conflict out and routes `landed`'s
-`conflict` (test 8). It never ends the run.
+**Flows that do not route `conflict`.** The step fails with the word, so an unrouted `conflict` is a plain failure
+(`flow.cause` gives `change`) and goes where the step's failures go (`on_fail`): never on to the lane as if CI had
+passed (test 8). A routed one is a failed row with the word as its cause, which is also what makes the factory merge
+the default branch into the route's agent step first and tell it why (`flow.catches_up`, `_reasons`); a passing word
+would do neither.
 
-**`upgrade` and `skills-review`** route `conflict` back to their work step. That is a return the existing guard bounds
-(`flow._failed_again`, which keeps a routed word as the step's cause): the same word a second time asks a person
-(and `_no_progress` asks at the work step for a return with nothing changed), so no new limit is added (test 9).
+**`upgrade` and `skills-review`** route `conflict` back to their work step, and `design-to-main` (which skips `sync`,
+taking the inherited route with it) to `design`. Those steps do not start from a fresh branch: they resolve the
+conflict the factory's catch-up merge leaves in their worktree (`outputs.catch_up`, before the first agent step after a
+failure), as `sync` does, and are told so; their skills merge nothing themselves. That is a return the existing guard
+bounds (`flow._failed_again`, which keeps a routed word as the step's cause): the same word a second time asks a person,
+so no new limit is added (test 9).
 
 **Rollout: runs already waiting.** A run is pinned to the flow and the build it started on (docs/designs/engine.md §6:
 `flow_start` pins the flow's commit, every step of the engine runs under `FACTORY_CODE` of its own build,
@@ -102,8 +110,8 @@ stale-base risk stays bounded as designed: the lane's own git build catches a co
 | Git cannot be asked | exit 75 with the reason | The same silent wait with another cause is not allowed; 75 is how the block ends when the world gets in the way |
 | Where it is decided | `check_once`, only when no checks exist | Only then can CI never judge; a head with checks keeps today's behaviour and the lane's conflict handling |
 | `conflicts` parameter | required, no default | A default that answers "no conflict" or "not known" would be a guess; tests pass a fake |
-| How the step reports it | exit 0 with outcome `conflict` | Same as `merged`; the flow routes it, a failure would send the build back, which cannot resolve a merge |
-| Processes with no `sync` step | route back to their work step (`upgrade`, `apply`) | No sync step exists there; the existing no-progress guard bounds a repeat |
+| How the step reports it | exit 1 with the word `conflict` | As `landed` reports its `conflict`: a routed word goes to its `exits` target ahead of `on_fail`, and the failed row is what brings the default branch into that step first; unrouted, `on_fail` takes it, so CI never judged is never passed |
+| Flows with no `sync` step | route to the agent step the factory merges main into first (`upgrade`, `apply`, `design`) | No sync step exists there; the catch-up merge leaves the conflict for that step; the same-cause guard bounds a repeat |
 | Runs already waiting | merge main into the branch and push | Pinned runs keep their old build; CI on the merged head wakes the wait they hold, while stop and start would redo the run from its first step |
 | "sdlc check holds every flow to route it" | a test over every shipped `ci-checks` step | `sdlc check` already refuses an `exits` word the block does not declare; a rule that every block outcome be routed would refuse optional outcomes elsewhere (`landed`'s unrouted `rules`), a wider change than this bug |
 
@@ -192,15 +200,15 @@ def check_once(forge: Forge, number: int, policy: Policy, say: Say, log: Callabl
         if merges:
             say(f"CONFLICT #{number}: it {ENDS[CONFLICT_WORD]}: resolve it with {pr.base}")
             outcome(CONFLICT_WORD)
-            return 0, pr.branch, pr.url
+            return 1, pr.branch, pr.url
     asked = _asked(out)
 ```
-(The docstring's first sentence gains: "a head with no checks that git says conflicts with its base ends the step
-`conflict` (`outcome(CONFLICT_WORD)`); git not asked is 75".)
+(The docstring's 1 case gains: "a head with no checks that git says conflicts with its base (`outcome(CONFLICT_WORD)`),
+which its flow routes, or else `on_fail` takes"; the 75 case gains "git could not be asked that".)
 
 ```python
 # plugins/factory/sfactory/merge/cli.py  (in main, the `checks` action: `merged` becomes `ended`; git answers conflicts)
-        def ended(word: str) -> None:  # a flow step routes on the word (its `exits`): merged to the landing, conflict to the sync
+        def ended(word: str) -> None:  # a flow step routes on the word (its `exits`): merged to the landing, conflict to the step that resolves it
             if result := os.environ.get("FACTORY_RESULT"):
                 Path(result).write_text(json.dumps({"summary": f"#{args.number} {head_checks.ENDS[word]}",
                                                     "outcome": word}))
@@ -219,9 +227,10 @@ outcomes = ["merged", "conflict"]
 waits = ["ci.branch_passed", "ci.branch_failed", "pr.merged", "pr.closed", "pr.conflicted"]
 ```
 In `does`: replace "Holds, reviews and conflicts are the merge gate's, not this step's." with "A head that conflicts with
-its base (git says so, never the forge's flag) gets no CI from the forge, so with no checks on it the step ends
-`conflict`, which its flow routes to the step that merges the default branch in; when git cannot be asked it exits 75, so
-the flow runs the step again. A conflict that appears while it waits (`pr.conflicted`) ends it too. Holds and reviews are
+its base (git says so, never the forge's flag) gets no CI from the forge, so with no checks on it the step fails with
+the word `conflict`, which its flow routes to the step that resolves it (the factory merges the default branch in before
+that step), and a flow that does not route it sends it where its failures go (`on_fail`), never on as passed; when git
+cannot be asked it exits 75, so the flow runs the step again. A conflict that appears while it waits (`pr.conflicted`) ends it too. Holds and reviews are
 the merge gate's, not this step's.", and add `pr.conflicted` to the `waits` list it quotes.
 
 ```json
@@ -245,12 +254,20 @@ the merge gate's, not this step's.", and add `pr.conflicted` to the `waits` list
         "conflict": "apply"
       }
 ```
+```json
+// plugins/factory/sdlc/flows/design-to-main.json  (patch.set "checks": `set` replaces `exits` whole, before skip drops routes to `sync`)
+      "checks": {
+        "on_fail": {"back_to": "design"},
+        "exits": {"merged": "queue", "conflict": "design"}
+      }
+```
 
 ```python
 # engine/tests/test_flow_engine.py  (a new class beside the test that wakes a step on `pr.merged`, reusing EngineCase and `light`)
 class ConflictWaitTest(EngineCase):
     """A checks step waiting as `ci-checks` does (events it recorded, a match on its branch) is woken by the engine's own
-    matching of a `pr.conflicted` event, reads anew and ends `conflict`; a flow that does not route the word goes on."""
+    matching of a `pr.conflicted` event, reads anew and fails with `conflict`, which its route takes to the step that
+    resolves it; a flow that does not route the word never goes on as passed: its failure rule takes it."""
 
     BRANCH = "factory/flow-demo/demo-1"
     EVENT = {"pr": "7", "branch": BRANCH, "head": "h1", "url": "https://forge.example/pull/7"}  # events.read's shape
@@ -258,7 +275,7 @@ class ConflictWaitTest(EngineCase):
     def checks(self, route: dict[str, str]) -> dict[str, str]:
         wait = json.dumps({"summary": "#7 waits", "waits": {"branch": self.BRANCH}})
         word = json.dumps({"summary": "#7 conflicts", "outcome": "conflict"})
-        script = f"if test -e {self.base}/conflict; then echo '{word}' > \"$FACTORY_RESULT\"; else echo '{wait}' > \"$FACTORY_RESULT\"; fi"
+        script = f"if test -e {self.base}/conflict; then echo '{word}' > \"$FACTORY_RESULT\"; exit 1; else echo '{wait}' > \"$FACTORY_RESULT\"; fi"
         block = light(script) + 'waits = ["ci.branch_passed", "pr.merged", "pr.conflicted"]\noutcomes = ["conflict"]\n'
         step = {"id": "checks", "block": "repo:checks", **({"exits": route} if route else {})}
         return {".factory/blocks/checks.toml": block, ".factory/blocks/note.toml": light("true"),
@@ -282,18 +299,18 @@ class ConflictWaitTest(EngineCase):
             res = await self.result(started)
             woke = await ops.run_woke(self.client, res["run_id"])
         run = runlog.get(res["run_id"])
-        self.assertEqual([(s.step, s.result, s.cause) for s in run.steps], [("checks", "ok", "conflict"), ("sync", "ok", "")])
+        self.assertEqual([(s.step, s.result, s.cause) for s in run.steps], [("checks", "failed", "conflict"), ("sync", "ok", "")])
         self.assertEqual([row["name"] for row in woke], ["pr.conflicted"])  # one wake: the other branch's woke nothing
 
-    async def test_a_flow_that_does_not_route_conflict_goes_on_to_its_next_step(self):
+    async def test_a_flow_that_does_not_route_conflict_never_goes_on_as_passed(self):
         (self.base / "conflict").touch()
         self.commit(self.checks({}))
         async with self.worker:
             await self.current()
             res = await self.result(await ops.run_flow(self.client, self.settings, str(self.repo), "delivery"))
         run = runlog.get(res["run_id"])
-        self.assertEqual(res["state"], "ok")  # the run did not end at the word
-        self.assertEqual([s.step for s in run.steps], ["checks", "next", "sync"])
+        self.assertEqual(res["state"], "failed")  # no route and no `on_fail`: the failure stops the run
+        self.assertEqual([(s.step, s.result, s.cause) for s in run.steps], [("checks", "failed", runlog.CHANGE)])
 ```
 
 ## Principles
@@ -304,7 +321,7 @@ class ConflictWaitTest(EngineCase):
 - principles.root-cause: root cause is "no checks means not yet" even when CI can never start; the class (a head CI can never judge) gains its missing member in the one place that decides it, decided by git, the one fact that does not lag.
 - principles.simple: one field, one git question, one outcome word, four routes; the forge flag, the `mergeable` field and any new event, setting or check are not added.
 - principles.prior-art: Zuul merges the change onto the branch tip itself and reports MERGE_CONFLICT with no jobs run, never asking the forge; GitHub documents that `pull_request` workflows do not run on conflicting PRs; the landing wait here already puts a conflict out.
-- principles.scales: a flow using the block adds one `exits` entry; the shipped-flow test finds any that omit it; one that omits it goes on as an unrouted word does.
+- principles.scales: a flow using the block adds one `exits` entry; the shipped-flow test finds any that omit it; one that omits it fails to its `on_fail`, never on.
 - principles.a-setting: none: no tunable value; the wait stays event-driven.
 - principles.one-owner: the conflict rule stays in `events.git_conflicts`/`PlainGit.conflicts`; outcome words and sentences in `checks.ENDS`; the wake in `Wait.wakes`.
 - principles.one-pattern: no page.
@@ -317,23 +334,24 @@ class ConflictWaitTest(EngineCase):
 - Names: `CONFLICT_WORD`, `ENDS` in `merge/checks.py`; `PullRequest.base_sha`; no new files.
 - `git_conflicts` is imported, not copied; `check_once` takes `conflicts` as a required parameter so its tests need no git.
 - Cases: git `True` → `conflict` whatever the forge's flag; git `False` → waits; git `None` or no `base_sha` → 75 with the reason, never a silent wait; head has checks → judged by them; no CI configured or docs-only → passes as today (before git is asked); merged or closed → as today.
-- Do not read the forge's `mergeable` or `mergeStateStatus` in the step; do not make `conflict` a failure (`on_fail` would send the build back); do not add a `sync` step to the processes; do not add a limit to the `upgrade`/`skills-review` return.
+- Do not read the forge's `mergeable` or `mergeStateStatus` in the step; do not report `conflict` as a pass (an unrouted pass would go on with no CI); do not add a `sync` step to the processes; do not add a limit to the `upgrade`/`skills-review` return.
 - The `pr.conflicted` event is only raised for factory branches (`events.FACTORY_HEADS`), which are the branches these steps run on.
 
 ## Testing Approach
 
 | # | Test | File | Kind or tier | Description |
 |---|---|---|---|---|
-| 1 | git says conflict ends `conflict` whatever the forge's flag | `tests/test_merge.py` (`ChecksTests`) | unit | no checks, `conflicts` True: exit 0, outcome `conflict`, no re-run asked; the PR carries no `mergeable` fact at all |
-| 2 | a conflict that appears during the wait ends it | `tests/test_merge.py` | unit | first read `conflicts` False waits (None); the next read True ends `conflict`, via `run_checks` |
+| 1 | git says conflict fails with `conflict` whatever the forge's flag | `tests/test_merge.py` (`ChecksTests`) | unit | no checks, `conflicts` True: exit 1, outcome `conflict`, no re-run asked; the PR carries no `mergeable` fact at all |
+| 1a | the forge binding fills `base_sha` | `tests/test_merge.py` (`GitHubTests`) | unit | `baseRefOid` is asked for and read into `base_sha`; a reply without it gives `""` (review) |
+| 2 | a conflict that appears during the wait ends it | `tests/test_merge.py` | unit | first read `conflicts` False waits (None); the next read True fails with `conflict`, via `run_checks` |
 | 3 | git `False` keeps waiting; a head with checks is judged by them and git is not asked | `tests/test_merge.py` | unit | `conflicts` raises if called for a head with checks |
 | 4 | git not asked ends 75 with the reason | `tests/test_merge.py` | unit | `conflicts` None, and an empty `base_sha`: exit 75, the line names the head, the base and "exit 75" |
 | 5 | `factory pr checks` writes the `conflict` outcome | `tests/test_merge.py` (CLI, like the `merged` test) | unit | `FACTORY_RESULT` holds outcome `conflict`; the CLI's git read is the real `git_conflicts` against a temp repo with a conflicting branch |
 | 6 | the real `pr.conflicted` event holds a waiting checks step's match | `tests/test_pr_events.py` | unit | `events.read` on a conflicting factory PR: its data satisfies `runlog.Wait(("ci.branch_passed", "pr.conflicted"), {"branch": b}).wakes`; another branch's does not |
-| 7 | the engine wakes a step waiting on `pr.conflicted` by its own matching | `engine/tests/test_flow_engine.py` (`ConflictWaitTest`) | integration (Temporal test env) | the step waits; an event for another branch wakes nothing; the event for its branch wakes it, it reads anew, ends `conflict` and the run goes to `sync`; `run_woke` shows the one wake |
-| 8 | a flow that does not route `conflict` goes on | `engine/tests/test_flow_engine.py` (`ConflictWaitTest`) | integration | the step ends ok with the word and no `exits`: the run goes on to its next steps and ends ok |
-| 9 | a `conflict` routed back to an agent step is bounded | `tests/test_retry_rule.py` | unit | step `checks` ends ok with cause `conflict`, routed to `build`; the return with the tree and inputs unchanged asks a person (`AGAIN`) and runs no third time unasked; reuse `build_then_verify`'s fixtures |
-| 10 | every shipped `ci-checks` step routes `conflict` | `tests/test_delivery_flow.py` | unit | beside the `merged` loop: `exits["conflict"]` is a step that exists |
+| 7 | the engine wakes a step waiting on `pr.conflicted` by its own matching | `engine/tests/test_flow_engine.py` (`ConflictWaitTest`) | integration (Temporal test env) | the step waits; an event for another branch wakes nothing; the event for its branch wakes it, it reads anew, fails with `conflict` and the run goes to `sync`; `run_woke` shows the one wake |
+| 8 | a flow that does not route `conflict` never goes on as passed | `engine/tests/test_flow_engine.py` (`ConflictWaitTest`) | integration | the step fails with the word and no `exits` or `on_fail`: cause `change`, the run ends failed, `next` never runs |
+| 9 | a `conflict` routed back to an agent step is bounded | `tests/test_retry_rule.py` | unit | step `checks` fails with cause `conflict`, routed to `build` (not `on_fail`), which is told why; the same word again asks a person (`AGAIN`) and runs no third time unasked |
+| 10 | every shipped `ci-checks` step routes `conflict` | `tests/test_delivery_flow.py` | unit | beside the `merged` loop: `exits["conflict"]` is an agent step of the flow, in every shipped flow, no exception |
 
 Reuse `FakeForge`, `pr()`, `run_checks` (gains `conflicts` and `outcome` keywords, `conflicts` defaulting to
 `lambda base, head: False` in the helper only; the direct call near line 305 passes one), `run_cli` in
@@ -345,15 +363,15 @@ Reuse `FakeForge`, `pr()`, `run_checks` (gains `conflicts` and `outcome` keyword
 
 1. Add `base_sha` to `PullRequest` in `plugins/factory/sfactory/merge/model.py`.
 2. Request `baseRefOid` and fill `base_sha` in `plugins/factory/sfactory/merge/github.py`.
-3. Add `CONFLICT_WORD`, `ENDS`, the required `conflicts` parameter and the git-asked end (conflict, or 75) to `check_once` in `plugins/factory/sfactory/merge/checks.py`.
+3. Add `CONFLICT_WORD`, `ENDS`, the required `conflicts` parameter and the git-asked end (conflict fails with the word, or 75) to `check_once` in `plugins/factory/sfactory/merge/checks.py`.
 4. Pass `git_conflicts(cfg.root)` and write the outcome word in `plugins/factory/sfactory/merge/cli.py`.
 5. Declare the outcome and the wait in `plugins/factory/sdlc/blocks/ci-checks.toml`.
 6. Route `conflict` to `sync` in `plugins/factory/sdlc/flows/feature-delivery.json`.
 7. Route `conflict` to `sync` in `plugins/factory/sdlc/flows/quick-change.json`.
 8. Route `conflict` to `upgrade` in `plugins/factory/sdlc/processes/upgrade.json`.
-9. Route `conflict` to `apply` in `plugins/factory/sdlc/processes/skills-review.json`.
-10. Update the `factory:ci-checks` row and the checks paragraph in `docs/factory-sdlc.md`: the `conflict` end (git's word, 75 when git cannot be asked), the new wait, that the forge's flag only wakes early and the step's own read decides, and that a run already waiting on an old build is freed by merging main into its branch.
-11. Add tests 1 to 5 to `tests/test_merge.py`.
+9. Route `conflict` to `apply` in `plugins/factory/sdlc/processes/skills-review.json`, and to `design` in `plugins/factory/sdlc/flows/design-to-main.json`'s patch.
+10. Update the `factory:ci-checks` row and the checks paragraph in `docs/factory-sdlc.md`: the `conflict` end (git's word, 75 when git cannot be asked), the new wait, and that the forge's flag only wakes early and the step's own read decides; `docs/designs/engine.md`'s pinning paragraph says a waiting step is freed only by an event it already waits for (a `ci-checks` wait: CI once main is merged into its branch).
+11. Add tests 1 to 5 (and 1a) to `tests/test_merge.py`, and say in `Forge.pull_request` (`plugins/factory/sfactory/merge/forge.py`) that it fills `base_sha`.
 12. Add test 6 to `tests/test_pr_events.py`.
 13. Add tests 7 and 8 (`ConflictWaitTest`) to `engine/tests/test_flow_engine.py`.
 14. Add test 9 to `tests/test_retry_rule.py`.
@@ -362,19 +380,21 @@ Reuse `FakeForge`, `pr()`, `run_checks` (gains `conflicts` and `outcome` keyword
 
 ## Acceptance Criteria
 
-- [x] `merge/checks.py` `check_once` returns exit 0 with outcome `conflict` for a head with no checks that git says conflicts, whatever the forge's flag; the step reads no `mergeable` fact (tests 1, 5).
+- [x] `merge/checks.py` `check_once` returns exit 1 with the word `conflict` for a head with no checks that git says conflicts, whatever the forge's flag; the step reads no `mergeable` fact; the GitHub binding fills `base_sha` (tests 1, 1a, 5).
 - [x] When git cannot be asked (`conflicts` None, or no `base_sha`) it returns 75 with a line naming why; it never waits silently (test 4).
-- [x] A conflict that appears while the step waits ends it `conflict` on the next read (test 2); a head with checks never asks git (test 3).
+- [x] A conflict that appears while the step waits fails it with `conflict` on the next read (test 2); a head with checks never asks git (test 3).
 - [x] A `pr.conflicted` event for the waiting step's branch wakes it through the engine's own matching, an event for another branch does not, and the real event's data holds the match (tests 6, 7).
 - [x] `ci-checks.toml` declares `outcomes = ["merged", "conflict"]` and waits on `pr.conflicted`; `factory sdlc check` passes.
-- [x] Every shipped step using `factory:ci-checks` routes `conflict` (test 10); a flow that does not route it goes on to its next step and the run does not end (test 8).
-- [x] `upgrade` and `skills-review` route `conflict` to their work step, and the same word a second time asks a person through the existing same-cause guard; no new limit exists (test 9).
+- [x] Every shipped step using `factory:ci-checks` routes `conflict` to an agent step of its flow, `design-to-main` included (test 10); a flow that does not route it never goes on as passed: its `on_fail` takes it (test 8).
+- [x] `upgrade`, `skills-review` and `design-to-main` route `conflict` to their work step, which the factory merges main into first and tells why, and the same word a second time asks a person through the existing same-cause guard; no new limit exists (test 9).
 - [x] `docs/factory-sdlc.md` names the `conflict` end, git's word, the 75 and the new wait.
 
 ## Open Questions
 
-- [x] Where `upgrade` and `skills-review` (no `sync` step) route `conflict`. Decided: back to their work step (`upgrade`, `apply`), because those steps rebuild on a fresh branch from the default branch and no sync step exists there; the existing no-progress guard bounds a repeat.
+- [x] Where `upgrade` and `skills-review` (no `sync` step) route `conflict`. Decided: back to their work step (`upgrade`, `apply`). Corrected after review: those steps do not rebuild from a fresh branch; they resolve the conflict the factory's catch-up merge leaves in their worktree, which happens because the step now fails with the word (below); the same-cause guard bounds a repeat.
 - [x] Whether `sdlc check` should itself refuse a step that leaves a block outcome unrouted. Decided: not in this fix (test 10 holds the shipped flows; test 8 holds what an unrouted flow does); a generic rule would also touch `landed`'s optional outcomes and project flows, so file it separately if wanted.
 - [x] Whether the engine matches `pr.conflicted` to the waiting step like `pr.merged`. Decided: yes, `Wait.wakes` matches by event name in the recorded `events` and data `match` (`branch`); the block's `waits` is the only change (tests 6, 7).
 - [x] Whether the forge's flag should be a condition. Decided: no, git alone; the flag is lazy.
-- [ ] (found in the build) `design-to-main` extends `feature-delivery` and skips its side step `sync`, and a skipped side step takes the routes to it with it (`sdlc.py` patch apply, `_drop_routes_to`). So its `checks` step inherits no `conflict` route: a conflicting design pull request now ends the step with the word unrouted and goes on to the merge question (as test 8 shows), where it used to wait forever. Recommended: leave it so in this change (its file is not in the Files table) and file a follow-up if that flow should route `conflict` to `design`. Test 10 holds every shipped `ci-checks` step to route `conflict` to a step of its flow, or else to have no `sync` step.
+- [x] (found in the build) `design-to-main` skips `sync`, which took the inherited `conflict` route with it, so a conflicting design pull request went on to the merge question with no CI. Decided at the review's bar: its patch routes `conflict` to `design` (Files 9a), and test 10 holds every shipped flow with no exception.
+- [x] (review's bar) Exit 0 or exit 1 for `conflict`. Decided: exit 1 with the word, as `landed` reports its own `conflict`. The approved design chose exit 0 on the reading that a failure goes to `on_fail`; the code routes a declared, routed word ahead of `on_fail` (`flow.cause`, the router's `last.cause in routes`), so the person's decision (the outcome routed to sync) holds. Exit 1 also makes an unrouted word fail closed, and the failed row is what `flow.catches_up` and `_reasons` need to merge main into `sync` (or the work step) first and tell it why; a passing word gave neither, so `sync` would have started without main merged in.
+- [x] (review's bar) Where the note for runs already waiting lives. Decided: the one-off note left the reference doc; it stays in this design's Rollout and the PR body, and the lasting fact (a waiting step keeps its build's events and command across a deploy, and only an event it waits for frees it) is in `docs/designs/engine.md`'s pinning paragraph (Files 10a), which also says how the person's note frees such a run.

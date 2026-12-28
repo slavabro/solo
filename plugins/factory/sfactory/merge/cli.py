@@ -107,7 +107,7 @@ def main(argv: list[str], repo: Path | None = None) -> int:
                 Path(result).write_text(json.dumps({"summary": f"#{args.number} is red at {head[:7]}",
                                                     "facts": {"head": head}}))
 
-        def ended(word: str) -> None:  # a flow step routes on the word (its `exits`): merged to the landing, conflict to the sync
+        def ended(word: str) -> None:  # a flow step routes on the word (its `exits`): merged to the landing, conflict to the step that resolves it
             if result := os.environ.get("FACTORY_RESULT"):
                 Path(result).write_text(json.dumps({"summary": f"#{args.number} {head_checks.ENDS[word]}",
                                                     "outcome": word}))

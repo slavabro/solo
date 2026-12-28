@@ -1185,14 +1185,11 @@ class TheShippedFlow(unittest.TestCase):
                 with self.subTest(flow=pid, step=checks["id"]):
                     target = checks["exits"]["merged"]
                     self.assertIn(target, {"end"} | {e["id"] for e in entries if e["block"] == "factory:queue"})
-                    # a head that conflicts gets no CI: the word goes to a step of the flow that can resolve it, unless
-                    # the flow's patch skipped the side step its base routes it to (the route goes with it, so the word
-                    # goes on, as an unrouted word does: design-to-main skips sync)
-                    routed = checks["exits"].get("conflict")
-                    if routed is None:
-                        self.assertNotIn("sync", {e["id"] for e in entries}, (pid, checks["exits"]))
-                    else:
-                        self.assertIn(routed, {e["id"] for e in entries}, (pid, checks["exits"]))
+                    # a head that conflicts gets no CI: every shipped flow routes the word to a step of its own that
+                    # the engine brings the default branch into first, so it is resolved there (a flow that does not
+                    # route it sends it to `on_fail`, never on as passed: the engine test)
+                    self.assertIn(checks["exits"].get("conflict"), {e["id"] for e in entries}, (pid, checks["exits"]))
+                    self.assertEqual(next(e for e in entries if e["id"] == checks["exits"]["conflict"])["kind"], "agent")
         self.assertGreaterEqual(landing, 4)  # feature delivery's and quick change's queue and landed
 
     def test_the_evals_step_keeps_its_record_and_the_merge_brief_reads_it(self):
