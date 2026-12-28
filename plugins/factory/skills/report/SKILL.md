@@ -8,12 +8,11 @@ metadata:
 
 # Show the principal
 
-The shipped flows' design and merge approvals get their pages from code (`factory:design-brief`,
-`factory:merge-brief`): they show what the run recorded. This skill is for a page that needs judgement to compose.
-
 Turn what the earlier steps made (design, review, checks, pull request, data) into **one page a person understands at a
-glance**. They remember nothing about the task. The subject is `$FACTORY_SUBJECT`; the task's facts are in the task file
-your step's context names, the pull request's in `gh pr view`. Present it as you would to a colleague at a whiteboard, in two minutes.
+glance**. They remember nothing about the task. Your facts are your inputs, listed in your step's context ("Your
+inputs: …"), and the task file it names (its fields, its design file, the ask and its comments): read those, never the
+tracker. For a design, REVIEW.md and any mockup sit beside the design file the task names. Reach for `gh pr view` only for
+what no input gives. Present it as you would to a colleague at a whiteboard, in two minutes.
 
 In `$FACTORY_OUT` write:
 

@@ -2457,9 +2457,11 @@ REVIEW, CI = "review", "ci"  # the roles (catalog [roles]) of the judgments a he
 def unchecked_heads(entries: list[dict[str, Any]]) -> list[str]:
     """The routes `writer → asker` along which a step that asks a person about the head (`binds: head`) is reached from
     a step that may change the work without the flow's review and then its CI after it (each when the flow has one). A writer is every agent step but the review
-    itself: the factory commits whatever an agent step leaves, whatever its block is for. Every route is followed: the
+    itself and a step whose block is `read_only` (its session writes only its output folder and a change to the repo
+    fails it at its close, nothing committed): the factory commits whatever any other agent step leaves, whatever its block is for.
+    Every route is followed: the
     normal pass, each `exits` target and each `on_fail.back_to`; a route back through the review and CI is fine.
-    `entries` are the flow's steps in order, each with its block's `kind`."""
+    `entries` are the flow's steps in order, each with its block's `kind` (and `read_only`)."""
     by = {e["id"]: e for e in entries}
     order = [e["id"] for e in entries]
     reviewed = any(e.get("role") == REVIEW for e in entries)
@@ -2480,7 +2482,7 @@ def unchecked_heads(entries: list[dict[str, Any]]) -> list[str]:
                 out.append(nxt)
         return out
 
-    writers = [e["id"] for e in entries if e.get("kind") == "agent" and e.get("role") != REVIEW]
+    writers = [e["id"] for e in entries if e.get("kind") == "agent" and e.get("role") != REVIEW and not e.get("read_only")]
     found: list[str] = []
     for writer in writers:
         seen: set[tuple[str, int]] = set()
@@ -2507,7 +2509,7 @@ def unchecked_heads(entries: list[dict[str, Any]]) -> list[str]:
 
 def head_problems(project: "Project", process: dict[str, Any]) -> list[str]:
     """`unchecked_heads` on a flow as it runs (its calls expanded), in `check`'s words."""
-    entries = [{**s, "kind": block.kind, "role": block.role} for s in _all_steps(process)
+    entries = [{**s, "kind": block.kind, "role": block.role, "read_only": block.read_only} for s in _all_steps(process)
                if isinstance(s.get("block"), str) and (block := project.blocks.get(s["block"])) is not None]
     return [f"step `{route.split(' → ')[1]}` asks about a head that step `{route.split(' → ')[0]}` may have changed with "
             "no review and CI after it: an agent step's work is committed, so put it before the review or make it a "
