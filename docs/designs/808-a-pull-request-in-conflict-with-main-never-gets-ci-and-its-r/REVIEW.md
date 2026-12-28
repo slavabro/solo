@@ -35,7 +35,15 @@ A run whose pull request conflicts with main no longer waits forever for CI that
 - `plugins/factory/sdlc/processes/skills-review.json`
   `checks` routes `conflict` back to `apply` (process file)
 - `plugins/factory/sdlc/flows/design-to-main.json`
-  `checks` routes `conflict` to `design` (flow file)
+  `checks` and `landed` route `conflict` to `design` (flow file)
+- `plugins/factory/sdlc/processes/release-notes.json`
+  a conflict the lane finds goes to a new `sync` step that merges main and resolves it, then back to opening the PR
+- `plugins/factory/sfactory/sdlc.py`
+  in a flow the factory ships, a route a replacing block cannot take is left out whatever its target, with a warning
+- `plugins/factory/sfactory/callflow.py`
+  tells that rule whether the flow is the factory's own
+- `tests/test_sdlc.py`
+  a replaced checks or landing block that does not report `conflict` leaves design-to-main valid, with a warning
 - `docs/factory-sdlc.md`
   the `factory:ci-checks` row and the checks paragraph name the `conflict` end and the new wait
 - `docs/designs/engine.md`
@@ -43,15 +51,17 @@ A run whose pull request conflicts with main no longer waits forever for CI that
 - `tests/test_merge.py`
   git says conflict fails with `conflict` whatever the forge's flag; GitHub's base commit is read; git not asked ends 75; a conflict that appears during the wait ends it
 - `tests/test_delivery_flow.py`
-  every shipped step using `factory:ci-checks` routes `conflict` to an agent step of its flow
+  keeps the `merged` route; the `conflict` route is held by the conformance test in `tests/test_script_outcomes.py`
 - `tests/test_pr_events.py`
   the `pr.conflicted` event the reader builds holds the match a waiting checks step records
 - `tests/test_retry_rule.py`
   a `conflict` routed back to an agent step is bounded by the "failed the same way again" guard
+- `tests/test_script_outcomes.py`
+  every shipped step whose block reports `conflict` routes it to an agent step the factory merges main into first, on first entry and on re-entry; `sync` stays in a patched feature delivery while `checks` routes to it
 - `engine/tests/test_flow_engine.py`
   the engine wakes a step waiting on `pr.conflicted` by its own matching; a flow that does not route `conflict` never goes on as passed
 
-Totals: 0 new, 18 modified, 0 deleted
+Totals: 0 new, 23 modified, 0 deleted
 
 ## Key Decisions
 

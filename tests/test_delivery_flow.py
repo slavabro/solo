@@ -1185,11 +1185,8 @@ class TheShippedFlow(unittest.TestCase):
                 with self.subTest(flow=pid, step=checks["id"]):
                     target = checks["exits"]["merged"]
                     self.assertIn(target, {"end"} | {e["id"] for e in entries if e["block"] == "factory:queue"})
-                    # a head that conflicts gets no CI: every shipped flow routes the word to a step of its own that
-                    # the engine brings the default branch into first, so it is resolved there (a flow that does not
-                    # route it sends it to `on_fail`, never on as passed: the engine test)
-                    self.assertIn(checks["exits"].get("conflict"), {e["id"] for e in entries}, (pid, checks["exits"]))
-                    self.assertEqual(next(e for e in entries if e["id"] == checks["exits"]["conflict"])["kind"], "agent")
+                    # its `conflict` goes to an agent step the factory merges main into first, in every shipped flow:
+                    # test_script_outcomes.ConflictCatchesUp holds that for every block that reports the word
         self.assertGreaterEqual(landing, 4)  # feature delivery's and quick change's queue and landed
 
     def test_the_evals_step_keeps_its_record_and_the_merge_brief_reads_it(self):

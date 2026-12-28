@@ -2,10 +2,13 @@
 
 It answers one question, the checks of the exact head the forge has: passed, red (with the failed jobs' log handed
 back, so the build that made the head can fix it), or ended by the world (a cancelled or timed-out job, re-run once
-per head). Holds, reviews, conflicts and a behind branch are the lane's. Read once: not known yet, a flow step waits
-for the next CI run to finish on the branch (`ci.branch_passed`, `ci.branch_failed`) and reads again; no time ends it.
+per head). A head with no checks that git says conflicts with its base gets no CI from the forge: it fails at once
+with the word `conflict`. Holds, reviews, a behind branch and a conflict that appears after the checks are read are
+the lane's. Read once: not known yet, a flow step waits for the next CI run to finish on the branch
+(`ci.branch_passed`, `ci.branch_failed`, or `pr.conflicted`) and reads again; no time ends it.
 
-    factory pr checks <n>    exit 0 passed, 1 red or not open, 75 the world (run the step again); not yet: a step's
+    factory pr checks <n>    exit 0 passed, 1 red, not open, or a conflicting head with no checks (the word
+                             `conflict`), 75 the world or git could not be asked (run the step again); not yet: a step's
                              result says what it waits for (exit 0), and by hand it says so and exits 75
 
 Passed, it keeps `checks.md` in the step's output folder: the commit they passed on, which a report cites.

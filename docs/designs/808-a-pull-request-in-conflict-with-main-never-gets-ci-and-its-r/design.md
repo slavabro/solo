@@ -25,15 +25,19 @@ that resolves it (a flow that does not route it sends it to its `on_fail`, never
 | 7 | `plugins/factory/sdlc/flows/quick-change.json` | Modify | `checks` routes `conflict` to `sync` (flow file) |
 | 8 | `plugins/factory/sdlc/processes/upgrade.json` | Modify | `checks` routes `conflict` back to `upgrade` (process file) |
 | 9 | `plugins/factory/sdlc/processes/skills-review.json` | Modify | `checks` routes `conflict` back to `apply` (process file) |
-| 9a | `plugins/factory/sdlc/flows/design-to-main.json` | Modify | its patch gives `checks` `exits` `merged` → `queue`, `conflict` → `design` (flow file; review) |
+| 9a | `plugins/factory/sdlc/flows/design-to-main.json` | Modify | its patch gives `checks` `exits` `merged` → `queue`, `conflict` → `design`, and `landed` `conflict` → `design` (flow file; review; `landed` found by the conformance test) |
 | 10 | `docs/factory-sdlc.md` | Modify | the `factory:ci-checks` row and the checks paragraph name the `conflict` end and the new wait |
 | 10a | `docs/designs/engine.md` | Modify | the pinning paragraph says a waiting step keeps its build's events and command across a deploy, freed only by an event it waits for (review: the lasting fact, in place of a rollout note) |
 | 11 | `tests/test_merge.py` | Modify | git says conflict fails with `conflict` whatever the forge's flag; the binding fills `base_sha`; git not asked ends 75; a conflict that appears during the wait ends it |
-| 12 | `tests/test_delivery_flow.py` | Modify | every shipped step using `factory:ci-checks` routes `conflict` to an agent step of its flow, no exception |
+| 12 | `tests/test_delivery_flow.py` | Modify | test 10's `conflict` half moves to the conformance test (row 16), which holds it with no allowance; test 10 keeps the `merged` route |
 | 13 | `tests/test_pr_events.py` | Modify | the `pr.conflicted` event the reader builds holds the match a waiting checks step records |
 | 14 | `tests/test_retry_rule.py` | Modify | a `conflict` routed back to an agent step is bounded by the existing same-cause guard: the same word a second time asks a person |
 | 15 | `engine/tests/test_flow_engine.py` | Modify | the engine wakes a step waiting on `pr.conflicted` by its own matching; a flow that does not route `conflict` never goes on as passed |
-| 16 | `tests/test_script_outcomes.py` | Modify | the consumer-patch tests (d) and (f): `sync` stays while `checks` routes `conflict` to it, and leaves the plan only when no step routes to it (found in the build: CI) |
+| 16 | `tests/test_script_outcomes.py` | Modify | the consumer-patch tests (d) and (f): `sync` stays while `checks` routes `conflict` to it, and leaves the plan only when no step routes to it (found in the build: CI); `ConflictCatchesUp`, the conformance test: every shipped step whose block reports `conflict` routes it to an agent step `flow.catches_up` holds for (merge bar); design-to-main's `landed` test routes `conflict` |
+| 17 | `plugins/factory/sfactory/sdlc.py` | Modify | `side_pruned` drops a route a replacing block cannot take whatever its target in a flow the factory ships (`shipped`), with the same warning; a project's own flow keeps the refusal (the person's answer) |
+| 18 | `plugins/factory/sfactory/callflow.py` | Modify | `expand` tells `side_pruned` whether the flow is the factory's own (`project.factory_flows`) |
+| 19 | `plugins/factory/sdlc/processes/release-notes.json` | Modify | `landed` routes `conflict` to a side `sync` step like feature delivery's (`factory:implement-feature`, its merge-and-resolve instructions), whose `ok` goes back to `open-pr` (process file; the person's answer) |
+| 20 | `tests/test_sdlc.py` | Modify | a shipped flow drops `design-to-main`'s `conflict` routes for a replaced `factory:ci-checks` and `factory:landed` that do not report it, with a warning; the project's own flow is still refused |
 
 ## Technical Design
 
@@ -86,7 +90,8 @@ would do neither.
 **`upgrade` and `skills-review`** route `conflict` back to their work step, and `design-to-main` (which skips `sync`,
 taking the inherited route with it) to `design`. Those steps do not start from a fresh branch: they resolve the
 conflict the factory's catch-up merge leaves in their worktree (`outputs.catch_up`, before the first agent step after a
-failure), as `sync` does, and are told so; their skills merge nothing themselves. That is a return the existing guard
+failure), as `sync` does, and are told so; their skills merge nothing themselves: the factory merges and commits,
+the agent resolves only what the merge leaves (`flow.feedback`; `ConflictCatchesUp` holds `flow.catches_up` for them). That is a return the existing guard
 bounds (`flow._failed_again`, which keeps a routed word as the step's cause): the same word a second time asks a person,
 so no new limit is added (test 9).
 
@@ -260,6 +265,10 @@ the merge gate's, not this step's.", and add `pr.conflicted` to the `waits` list
       "checks": {
         "on_fail": {"back_to": "design"},
         "exits": {"merged": "queue", "conflict": "design"}
+      },
+      "landed": {
+        "on_fail": {"back_to": "design"},
+        "exits": {"conflict": "design", "rollout": "end"}
       }
 ```
 
@@ -335,7 +344,7 @@ class ConflictWaitTest(EngineCase):
 - Names: `CONFLICT_WORD`, `ENDS` in `merge/checks.py`; `PullRequest.base_sha`; no new files.
 - `git_conflicts` is imported, not copied; `check_once` takes `conflicts` as a required parameter so its tests need no git.
 - Cases: git `True` → `conflict` whatever the forge's flag; git `False` → waits; git `None` or no `base_sha` → 75 with the reason, never a silent wait; head has checks → judged by them; no CI configured or docs-only → passes as today (before git is asked); merged or closed → as today.
-- Do not read the forge's `mergeable` or `mergeStateStatus` in the step; do not report `conflict` as a pass (an unrouted pass would go on with no CI); do not add a `sync` step to the processes; do not add a limit to the `upgrade`/`skills-review` return.
+- Do not read the forge's `mergeable` or `mergeStateStatus` in the step; do not report `conflict` as a pass (an unrouted pass would go on with no CI); do not add a `sync` step to `upgrade` or `skills-review`; do not add a limit to the `upgrade`/`skills-review` return.
 - The `pr.conflicted` event is only raised for factory branches (`events.FACTORY_HEADS`), which are the branches these steps run on.
 
 ## Testing Approach
@@ -351,8 +360,8 @@ class ConflictWaitTest(EngineCase):
 | 6 | the real `pr.conflicted` event holds a waiting checks step's match | `tests/test_pr_events.py` | unit | `events.read` on a conflicting factory PR: its data satisfies `runlog.Wait(("ci.branch_passed", "pr.conflicted"), {"branch": b}).wakes`; another branch's does not |
 | 7 | the engine wakes a step waiting on `pr.conflicted` by its own matching | `engine/tests/test_flow_engine.py` (`ConflictWaitTest`) | integration (Temporal test env) | the step waits; an event for another branch wakes nothing; the event for its branch wakes it, it reads anew, fails with `conflict` and the run goes to `sync`; `run_woke` shows the one wake |
 | 8 | a flow that does not route `conflict` never goes on as passed | `engine/tests/test_flow_engine.py` (`ConflictWaitTest`) | integration | the step fails with the word and no `exits` or `on_fail`: cause `change`, the run ends failed, `next` never runs |
-| 9 | a `conflict` routed back to an agent step is bounded | `tests/test_retry_rule.py` | unit | step `checks` fails with cause `conflict`, routed to `build` (not `on_fail`), which is told why; the same word again asks a person (`AGAIN`) and runs no third time unasked |
-| 10 | every shipped `ci-checks` step routes `conflict` | `tests/test_delivery_flow.py` | unit | beside the `merged` loop: `exits["conflict"]` is an agent step of the flow, in every shipped flow, no exception |
+| 9 | a `conflict` routed back to an agent step is bounded, and that step gets main merged in first | `tests/test_retry_rule.py`; `tests/test_script_outcomes.py` (`ConflictCatchesUp`) | unit | step `checks` fails with cause `conflict`, routed to `build` (not `on_fail`), which is told why; the same word again asks a person (`AGAIN`) and runs no third time unasked. `ConflictCatchesUp`: over every shipped flow and process, every step whose block declares `conflict` routes it to an agent step for which `flow.catches_up` is True on an engine run whose last row is that step failed with `conflict`, on first entry (a side `sync`) and on re-entry (`upgrade`, `apply`, `design`); a flow routing it nowhere or to a script step fails it |
+| 10 | every shipped `ci-checks` step routes `conflict` | `tests/test_script_outcomes.py` (`ConflictCatchesUp`) | unit | held by the conformance test of test 9, for every block that reports the word (`ci-checks`, `landed`, `support-merge`), no allowance; `tests/test_delivery_flow.py` keeps the `merged` route |
 
 Reuse `FakeForge`, `pr()`, `run_checks` (gains `conflicts` and `outcome` keywords, `conflicts` defaulting to
 `lambda base, head: False` in the helper only; the direct call near line 305 passes one), `run_cli` in
@@ -378,6 +387,9 @@ Reuse `FakeForge`, `pr()`, `run_checks` (gains `conflicts` and `outcome` keyword
 14. Add test 9 to `tests/test_retry_rule.py`.
 15. Add test 10 to `tests/test_delivery_flow.py`.
 16. Run the tests named in Testing Approach (`python3 -m unittest tests.test_merge tests.test_pr_events tests.test_retry_rule tests.test_delivery_flow tests.test_sdlc`, and in the engine virtualenv `(cd engine && python -m unittest tests.test_flow_engine.ConflictWaitTest)`) and fix what they report.
+17. Drop a route a replacing block cannot take in a shipped flow, whatever its target, in `plugins/factory/sfactory/sdlc.py` (`side_pruned`) and `plugins/factory/sfactory/callflow.py`, with its test in `tests/test_sdlc.py`.
+18. Route `release-notes`' `landed` `conflict` to a side `sync` step in `plugins/factory/sdlc/processes/release-notes.json`.
+19. Add `ConflictCatchesUp` to `tests/test_script_outcomes.py` over every shipped flow and starter, with no exception, and run it with the tests of items 16 and 17.
 
 ## Acceptance Criteria
 
@@ -386,8 +398,8 @@ Reuse `FakeForge`, `pr()`, `run_checks` (gains `conflicts` and `outcome` keyword
 - [x] A conflict that appears while the step waits fails it with `conflict` on the next read (test 2); a head with checks never asks git (test 3).
 - [x] A `pr.conflicted` event for the waiting step's branch wakes it through the engine's own matching, an event for another branch does not, and the real event's data holds the match (tests 6, 7).
 - [x] `ci-checks.toml` declares `outcomes = ["merged", "conflict"]` and waits on `pr.conflicted`; `factory sdlc check` passes.
-- [x] Every shipped step using `factory:ci-checks` routes `conflict` to an agent step of its flow, `design-to-main` included (test 10); a flow that does not route it never goes on as passed: its `on_fail` takes it (test 8).
-- [x] `upgrade`, `skills-review` and `design-to-main` route `conflict` to their work step, which the factory merges main into first and tells why, and the same word a second time asks a person through the existing same-cause guard; no new limit exists (test 9).
+- [x] Every shipped step using `factory:ci-checks` routes `conflict` to an agent step of its flow, `design-to-main` included (test 10, `ConflictCatchesUp`); a flow that does not route it never goes on as passed: its `on_fail` takes it (test 8).
+- [x] `upgrade`, `skills-review` and `design-to-main` route `conflict` to their work step, which the factory merges main into first and tells why (`tests/test_script_outcomes.py` `ConflictCatchesUp`: `flow.catches_up` for every shipped step its `conflict` routes to, first entry and re-entry), and the same word a second time asks a person through the existing same-cause guard; no new limit exists (test 9).
 - [x] `docs/factory-sdlc.md` names the `conflict` end, git's word, the 75 and the new wait.
 
 ## Open Questions
@@ -400,3 +412,5 @@ Reuse `FakeForge`, `pr()`, `run_checks` (gains `conflicts` and `outcome` keyword
 - [x] (review's bar) Exit 0 or exit 1 for `conflict`. Decided: exit 1 with the word, as `landed` reports its own `conflict`. The approved design chose exit 0 on the reading that a failure goes to `on_fail`; the code routes a declared, routed word ahead of `on_fail` (`flow.cause`, the router's `last.cause in routes`), so the person's decision (the outcome routed to sync) holds. Exit 1 also makes an unrouted word fail closed, and the failed row is what `flow.catches_up` and `_reasons` need to merge main into `sync` (or the work step) first and tell it why; a passing word gave neither, so `sync` would have started without main merged in.
 - [x] (review's bar) Where the note for runs already waiting lives. Decided: the one-off note left the reference doc; it stays in this design's Rollout and the PR body, and the lasting fact (a waiting step keeps its build's events and command across a deploy, and only an event it waits for frees it) is in `docs/designs/engine.md`'s pinning paragraph (Files 10a), which also says how the person's note frees such a run.
 - [x] (found in the build: CI red on `test_script_outcomes`) Two consumer-patch tests held that skipping or replacing the landing wait drops `sync`; with `checks` routing `conflict` to it, `sync` stays. Decided: those tests (Files 16) now hold that it stays for `checks` and that the replaced gate loses only its own route, and a new case skips both waits and finds `sync` out.
+- [x] (merge bar, round 3) Prove that the step a `conflict` routes to gets main merged in first. Decided: one conformance test, `tests/test_script_outcomes.py` `ConflictCatchesUp`, over every shipped flow and process (the flows and the starters a project copies in) and every block that declares the word (read from the blocks); it replaces test 10's `conflict` half. It holds for `upgrade` and `apply`, so they keep their routes: the factory merges and commits, their agents resolve what the merge leaves.
+- [x] (found by the conformance test) Two shipped `landed` steps left `conflict` unrouted: `design-to-main`'s (routing it to `design` made `sdlc check` refuse the shipped flow in a project that replaces `factory:landed` with a block that does not report `conflict`, and its `checks` route had the same gap for a replaced `factory:ci-checks`) and the `release-notes` starter's (no routes, no failure rule, no agent step that resolves a merge). Decided by the person: in a flow the factory ships, a route a replacing block cannot take is dropped whatever its target, with the same warning, and a project's own flow is still refused (Files 17, 18, 20); `release-notes` gets a side `sync` step like feature delivery's, whose `ok` goes back to `open-pr` (Files 19). The conformance test holds every shipped flow with no exception.

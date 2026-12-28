@@ -19,6 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factor
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from sfactory import brief, config, engine, flow, outputs, runlog, sdlc  # noqa: E402
+from shipped import shipped_project  # noqa: E402
 from test_flow import SHOP, Base, ending_for, git, make_project, told  # noqa: E402
 
 # The gate's command reads "<word> <exit code>" from $GATE_CTL: it writes the word ("-" for none) to its result file
@@ -506,6 +507,85 @@ class CatchUp(Outcomes):
         self.assertFalse(flow.catches_up(self.p, run, self.entry(run.id, "brief")))
 
 
+CONFLICT_WORD = "conflict"  # a merge conflict, as the blocks that report it name it
+
+
+def conflict_unresolved(project: sdlc.Project) -> tuple[list[str], dict[str, list[str]]]:
+    """Every step of every flow of `project` whose block can end with `conflict` (read from the blocks' `outcomes`),
+    held to what a conflict needs: its `exits` route the word to an agent step, and the factory merges the default
+    branch into that step first (`flow.catches_up`) on an engine run whose last row is the step failed with the word,
+    rows built as `CatchUp` builds its own: the normal pass up to the step, each ok, then the step failed. Returns
+    what fails, one line each, and the steps that held by how they were entered ("first": a side step entered by the
+    route; "again": a step of the normal pass that ran before)."""
+    reports = {ref for ref, block in project.blocks.items() if CONFLICT_WORD in block.outcomes}
+    problems: list[str] = []
+    held: dict[str, list[str]] = {"first": [], "again": []}
+    for pid in sorted(project.processes):
+        entries = flow.plan(project, pid)
+        by = {e["id"]: e for e in entries}
+        for step in (e for e in entries if e["block"] in reports):
+            where = f"{pid}: `{step['id']}` ({step['block']})"
+            target = (step.get("exits") or {}).get(CONFLICT_WORD)
+            if target not in by:
+                problems.append(f"{where} routes `{CONFLICT_WORD}` to {target or 'nowhere'}, not a step of its flow")
+                continue
+            if by[target]["kind"] != "agent":
+                problems.append(f"{where} routes `{CONFLICT_WORD}` to `{target}`, a {by[target]['kind']} step")
+                continue
+            normal = [e["id"] for e in entries if not e["side"]]
+            before = normal[:normal.index(step["id"])] if step["id"] in normal else normal
+            run = runlog.start(SHOP, project.cfg.root.as_posix(), pid, executor="engine").id
+            for sid in before:
+                runlog.begin(run, sid)
+                runlog.end(run, "ok")
+            runlog.begin(run, step["id"])
+            runlog.end(run, "failed", cause=CONFLICT_WORD, ending=ending_for("failed", CONFLICT_WORD))
+            caught = flow.catches_up(project, runlog.get(run), by[target])
+            runlog.finish(run, "failed")
+            if not caught:
+                problems.append(f"{where} routes `{CONFLICT_WORD}` to `{target}`, which the factory does not merge the "
+                                "default branch into first")
+                continue
+            held["again" if target in before else "first"].append(f"{pid}: {step['id']} → {target}")
+    return problems, held
+
+
+class ConflictCatchesUp(Base):
+    """The class #808 stands on: a step that ends with `conflict` (`factory:ci-checks`, `factory:landed`, any block
+    that declares the word) fails, so the step its route takes it to gets the default branch merged in first and only
+    resolves what the merge leaves (`flow.feedback` tells it so). Held over every flow and process the factory ships."""
+
+    @staticmethod
+    def shipped() -> sdlc.Project:
+        """Every flow and process the factory ships: a project's own flows, and the starters a project copies in
+        (`upgrade`, `skills-review`), each as the factory has it."""
+        project = shipped_project()
+        for fid in sdlc.starters():
+            project.processes.setdefault(fid, sdlc.shipped(fid))
+        return project
+
+    def test_every_shipped_conflict_goes_to_an_agent_step_the_factory_merges_the_default_branch_into_first(self):
+        project = self.shipped()
+        self.assertLessEqual({"factory:ci-checks", "factory:landed"},
+                             {ref for ref, b in project.blocks.items() if CONFLICT_WORD in b.outcomes})
+        problems, held = conflict_unresolved(project)
+        self.assertEqual(problems, [])
+        for first in ("feature-delivery: checks → sync", "release-notes: landed → sync"):
+            self.assertIn(first, held["first"])  # a side sync, entered first by the route
+        for again in ("upgrade: checks → upgrade", "skills-review: checks → apply", "design-to-main: checks → design"):
+            self.assertIn(again, held["again"])  # a work step that ran before, entered again
+
+    def test_a_flow_that_routes_the_word_nowhere_or_to_a_script_step_fails_it(self):
+        for exits, said in (({"merged": "queue"}, "routes `conflict` to nowhere"),
+                            ({"merged": "queue", "conflict": "open-pr"}, "routes `conflict` to `open-pr`, a script step")):
+            with self.subTest(exits):
+                project = shipped_project()
+                step = next(s for s in project.processes["feature-delivery"]["steps"] if s["id"] == "checks")
+                step["exits"] = exits
+                problems, _ = conflict_unresolved(project)
+                self.assertIn(f"feature-delivery: `checks` (factory:ci-checks) {said}", " | ".join(problems))
+
+
 class ShippedBehaviour(Outcomes):
     """A script with no `exits` routes as every flow did before."""
 
@@ -846,12 +926,12 @@ class ShippedFlows(Base):
     def test_design_to_main_has_no_short_path_and_a_conflict_still_goes_back_to_design(self):
         plan = {e["id"]: e for e in flow.plan(self.p, "design-to-main")}
         self.assertFalse({"sync"} & set(plan))
-        self.assertEqual(plan["landed"]["exits"], {"rollout": "end"})
-        self.assertEqual(flow.cause(plan["landed"], [], "conflict"), runlog.CHANGE)  # the word is not routed: a plain failure
+        self.assertEqual(plan["landed"]["exits"], {"conflict": "design", "rollout": "end"})
+        self.assertEqual(flow.cause(plan["landed"], [], "conflict"), "conflict")  # routed: the factory merges main into design first
         order = [i for i, e in plan.items() if not e["side"]]  # a side step is entered by a route
         run_id = runlog.start(SHOP, str(self.repo), "design-to-main").id
         self.walk(run_id, order[:order.index("landed")])
-        self.fails(run_id, "landed")
+        self.fails(run_id, "landed", "conflict")
         self.assertEqual(self.next(run_id), "design")
 
     def test_a_patch_that_puts_the_side_path_on_the_normal_pass_is_refused(self):

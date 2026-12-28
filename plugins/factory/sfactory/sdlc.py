@@ -1796,7 +1796,7 @@ def _pass_target(step: Mapping[str, Any], project: Project) -> Any:
     return exits.get({"script": "ok", "agent": "ok", "human": "approved"}[block.kind], "next") if isinstance(exits, dict) else "next"
 
 
-def side_pruned(project: Project, steps: list[Any]) -> tuple[list[Any], list[str], list[Any]]:
+def side_pruned(project: Project, steps: list[Any], shipped: bool = False) -> tuple[list[Any], list[str], list[Any]]:
     """(the steps that run, a note for each side path left out that a step that runs routes to, the steps left out).
     A side path is a run of side steps in a row (`"side": true`; never a parallel group), left out whole for the first
     of: a step on it needs a project setting that is unset; one resumes, or routes to, a step the flow does not have, or routes
@@ -1804,8 +1804,10 @@ def side_pruned(project: Project, steps: list[Any]) -> tuple[list[Any], list[str
     run onto the normal pass, a merge never pushed, or off the end of the flow, a failure ending the run ok); nothing
     on the normal pass routes to it (said by no note: a patch dropped what routed there). A route to a path left out is
     dropped (a word routed there is a plain failure again, which `on_fail` takes); so is a route a replacing block
-    (`[sdlc] replace`) cannot take, because it does not report the word. A route from the normal pass to a step the
-    flow never had stays, for `check` to refuse. Pure."""
+    (`[sdlc] replace`) cannot take, because it does not report the word: a route to a side step in any flow, and in a
+    flow the factory ships (`shipped`: the project neither wrote nor patched it) a route to any step, with the same
+    note; a project's own flow keeps such a route to a step of its normal pass, for `check` to refuse. A route from the
+    normal pass to a step the flow never had stays, for `check` to refuse. Pure."""
     tops = [s for s in steps if isinstance(s, dict)]
     paths: list[list[dict[str, Any]]] = []
     for i, step in enumerate(tops):
@@ -1814,8 +1816,6 @@ def side_pruned(project: Project, steps: list[Any]) -> tuple[list[Any], list[str
                 paths[-1].append(step)
             else:
                 paths.append([step])
-    if not paths:
-        return steps, [], []
     every = [x for s in tops for x in (s, *[i for i in s.get("steps") or [] if isinstance(i, dict)])]
     known, ids, side = {s.get("id") for s in every}, [s.get("id") for s in tops], {s["id"] for p in paths for s in p}
     notes: list[str] = []
@@ -1826,15 +1826,19 @@ def side_pruned(project: Project, steps: list[Any]) -> tuple[list[Any], list[str
         for word, target in (exits.items() if isinstance(exits, dict) else ()):
             if not isinstance(target, str):  # a malformed route: `check` says so
                 continue
-            if target in side and block is not None and block.kind == "script" and word != "ok" \
-                    and word not in block.outcomes and step.get("block") in project.replaced:
+            cannot = block is not None and block.kind == "script" and word != "ok" and word not in block.outcomes \
+                and step.get("block") in project.replaced
+            if cannot and (target in side or shipped):
                 dropped.add((step.get("id"), word))
                 notes.append(f"step `{step.get('id')}` runs `{block.ref}` in place of `{step.get('block')}`, which "
-                             f"does not report `{word}`: its route to side step `{target}` is left out")
+                             f"does not report `{word}`: its route to {'side step ' if target in side else ''}"
+                             f"`{target}` is left out")
             elif target in side:
                 into.setdefault(target, []).append(f"`{step.get('id')}` exits.{word} → `{target}`")
         if (back := next(iter(_routes({"on_fail": step.get("on_fail")})), None)) in side:
             into.setdefault(back, [])  # reached by a failure's way back, with no route to drop
+    if not paths and not dropped:
+        return steps, [], []
 
     def why(path: list[dict[str, Any]]) -> str:
         mine = [s.get("id") for s in path]

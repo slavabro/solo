@@ -74,6 +74,7 @@
           "back_to": "design"
         },
         "exits": {
+          "conflict": "design",
           "rollout": "end"
         }
       },
