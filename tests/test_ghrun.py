@@ -208,7 +208,7 @@ sys.stdout.write(open({str(self.answer)!r}).read())
 
     def answers(self, outputs: list | None = None, **record: object) -> None:
         if outputs is None:
-            outputs = [{"step": "run", "summary": json.dumps({"command": "gh …", "cwd": "/x", **record}), "note": ""}]
+            outputs = [{"step": "run", "summary": json.dumps({"command": "gh …", "cwd": "/x", **record}), "why": None}]
         self.answer.write_text(json.dumps({"ok": record.get("exit", 1) == 0, "run": "r1", "outputs": outputs}))
 
     def inputs(self) -> list[dict[str, str]]:
@@ -250,7 +250,7 @@ sys.stdout.write(open({str(self.answer)!r}).read())
         self.assertIn("usage: factory gh", out)
         self.answer.write_text(json.dumps({"error": {"code": "refused", "message": "In memory · b can't run the client"}}))
         self.assertEqual(self.face(["issue", "close", "1"])[::2], (1, "factory gh: In memory · b can't run the client\n"))
-        self.answers(outputs=[{"step": "run", "summary": "", "note": "`gh issue list` is no write"}])
+        self.answers(outputs=[{"step": "run", "summary": "", "why": {"text": "`gh issue list` is no write"}}])
         self.assertEqual(self.face(["issue", "list"])[::2], (1, "factory gh: `gh issue list` is no write\n"))
         self.answer.write_text("not json")
         self.assertEqual(self.face(["issue", "close", "1"])[0], 1)

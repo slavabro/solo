@@ -57,10 +57,10 @@ def main(argv: list[str], cfg: Config) -> int:
         return 1
     try:
         record = json.loads(step.get("summary") or "")
-    except ValueError:  # refused before gh ran: the step's note says why
+    except ValueError:  # refused before gh ran: the step's ending says why (`why`, the one reader's: runlog.why)
         record = None
     if not isinstance(record, dict) or "exit" not in record:
-        print(f"factory gh: {step.get('note') or step.get('summary') or _words(got.get('error'))}", file=sys.stderr)
+        print(f"factory gh: {(step.get('why') or {}).get('text') or step.get('summary') or _words(got.get('error'))}", file=sys.stderr)
         return 1
     sys.stdout.write(record.get("stdout") or "")
     sys.stderr.write(record.get("stderr") or "")

@@ -453,7 +453,7 @@ async def cmd_task(client: Client, settings: EngineSettings, a: argparse.Namespa
               file=sys.stdout if a.json else sys.stderr)
         return 1
     if a.wait:
-        return await _wait(client, done, a.json)
+        return await _wait(client, settings, done, a.json)
     if a.json:
         print(json.dumps({"ok": True, "workflow": done.workflow_id, "flow": done.plan.flow, "run": done.run,
                           "destination": done.destination}))
@@ -465,19 +465,19 @@ async def cmd_task(client: Client, settings: EngineSettings, a: argparse.Namespa
     return 0
 
 
-async def _wait(client: Client, done: Any, as_json: bool) -> int:
+async def _wait(client: Client, settings: EngineSettings, done: Any, as_json: bool) -> int:
     """The run's end, as its workflow says it (no timer, no poll), then what its steps left. 0: the run succeeded."""
     from engine.workflows.flow import FlowWorkflow
 
     ended = await client.get_workflow_handle_for(FlowWorkflow.run, done.workflow_id).result()
     ok = ended.state == "ok"
     run = done.run or ended.run_id
-    left = await asyncio.to_thread(ops.run_outputs, run) if run else []
+    left = await asyncio.to_thread(ops.run_outputs, settings, run) if run else []
     if as_json:
         print(json.dumps({"ok": ok, "run": run, "state": ended.state, "outputs": left,
                           **({} if ok else {"error": ended.summary or f"the run {run} ended {ended.state}"})}))
     else:
-        print("\n".join(str(o["summary"] or o["note"]) for o in left))
+        print("\n".join(str(o["summary"] or (o["why"] or {}).get("text", "")) for o in left))
     return 0 if ok else 1
 
 

@@ -763,7 +763,7 @@ class BacklogEngineTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
             [run] = [r for r in runlog.runs(project) if r.process == "gh-run"]
             self.assertEqual((run.who, run.result), ("cli", "ok"))
             self.assertTrue(run.started and run.ended)
-            [step] = [o for o in ops.run_outputs(run.id) if o["step"] == "run"]
+            [step] = [o for o in ops.run_outputs(self.settings, run.id) if o["step"] == "run"]
             record = json.loads(step["summary"])
             self.assertEqual(record, {"command": "gh issue close 1 --reason 'not planned'", "cwd": str(here), "exit": 0,
                                       "stdout": "Closed issue #1\n", "stderr": ""})
@@ -786,7 +786,7 @@ class BacklogEngineTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
             self.assertEqual((code, said["ok"]), (1, False))
             last = said["outputs"][-1]
             self.assertEqual(json.loads(last["summary"])["exit"], 3)
-            self.assertIn("GitHub said no", last["note"] + said.get("error", ""))
+            self.assertIn("GitHub said no", ((last["why"] or {}).get("text") or "") + said.get("error", ""))
             code, said = await wait(["issue", "list"])  # refused before gh ran: the step's words
             self.assertEqual((code, said["ok"]), (1, False))
             self.assertIn("is no write", json.dumps(said))
