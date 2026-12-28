@@ -10,22 +10,22 @@
 
 | # | File | Action | Description |
 |---|------|--------|-------------|
-| 1 | `plugins/factory/sfactory/outputs.py` | Modify | `changes` reads each path with its status letters; `uncommitted` derives from it; `commit` stages by status in both paths |
+| 1 | `plugins/factory/sfactory/outputs.py` | Modify | `statuses` (built; first drafted as `changes`, a name `outputs.py` already has) reads each path with its status letters; `uncommitted` derives from it; `commit` stages by status in both paths |
 | 2 | `tests/test_outputs.py` | Modify | Real-repo tests, one per staging state, for both commit paths |
 
 ## Technical Design
 
 Root cause: the commit step treats "differs from HEAD" as "needs `git add`". A staged deletion differs from HEAD but needs no add. `git status --porcelain -z` says which is which (`D ` = deleted and staged, nothing in the tree).
 
-Flow in `commit`: `changes(root, paths)` gives `(xy, path)` pairs; add `-A` only paths whose `xy != "D "`; commit the rest of the list with `--only`, which takes the staged deletions along (reproduced in the task). Two more states fall out of reading status with `--no-renames`:
+Flow in `commit`: `statuses(root, paths)` gives `(xy, path)` pairs; add `-A` only paths whose `xy != "D "`; commit the rest of the list with `--only`, which takes the staged deletions along (reproduced in the task). Two more states fall out of reading status with `--no-renames`:
 
 - `git mv` shows as `D ` (old) + `A ` (new). Today's parser reads the rename's source from the next entry and drops it, so the old path's deletion would stay staged and uncommitted under `--only`; with `--no-renames` both are plain entries, and the `R`/`C` special case is deleted. `touched` already names both paths.
 - A file staged then deleted from the tree is `AD`: after `git add -A` it is in neither HEAD, index nor tree, and `git commit --only` would refuse it ("not known to git"). It is added (to clear the stale index entry) and left out of the commit list. Staged-then-edited (`AM`) and tracked-staged-then-deleted (`MD`) add and commit normally.
 
 | Decision | Choice | Rationale |
 |---|---|---|
-| Tell paths apart | git's status letters, read by `changes` | The ask: never try-and-read-the-error (`principles.root-cause`) |
-| API | `changes` new; `uncommitted` stays, returns `changes`' paths | Only `commit` calls `uncommitted`; one parse, one owner (`principles.one-owner`) |
+| Tell paths apart | git's status letters, read by `statuses` | The ask: never try-and-read-the-error (`principles.root-cause`) |
+| API | `statuses` new; `uncommitted` stays, returns `statuses`' paths | Only `commit` calls `uncommitted`; one parse, one owner (`principles.one-owner`) |
 | Merge path | Same staging helper | Same defect on the same line; the merge commit has no `--only`, the index already holds deletions |
 | Code vs agent | Entirely code | A commit is code (`principles.code-over-agent`); no flow or skill changes |
 
@@ -33,7 +33,7 @@ Flow in `commit`: `changes(root, paths)` gives `(xy, path)` pairs; add `-A` only
 
 ```python
 # plugins/factory/sfactory/outputs.py  (replaces `uncommitted`; `commit` below it)
-def changes(root: Path, paths: list[str]) -> list[tuple[str, str]]:
+def statuses(root: Path, paths: list[str]) -> list[tuple[str, str]]:
     """(status letters, path) of each of `paths` that differs from HEAD in the working tree, as git says it:
     the index letter then the tree letter ("D " is a deletion already staged). Renames are read as the deletion
     and the addition they are, so each path stands alone."""
@@ -45,7 +45,7 @@ def changes(root: Path, paths: list[str]) -> list[tuple[str, str]]:
 
 def uncommitted(root: Path, paths: list[str]) -> list[str]:
     """Which of `paths` differ from HEAD in the working tree (what a step left for the factory to commit)."""
-    return [path for _, path in changes(root, paths)]
+    return [path for _, path in statuses(root, paths)]
 
 
 def _stage(root: Path, found: list[tuple[str, str]], extra: list[str] = ()) -> list[str]:
@@ -68,10 +68,10 @@ def commit(root: Path, paths: list[str], message: str) -> str:
                   and re.search(rb"(?m)^(<<<<<<<|>>>>>>>) ", (root / p).read_bytes())]
         if marked:
             raise OSError("conflicts left unresolved in " + ", ".join(marked))
-        _stage(root, changes(root, paths), open_)
+        _stage(root, statuses(root, paths), open_)
         _git(root, "commit", "-q", "-m", message)
         return _git(root, "rev-parse", "HEAD").strip()
-    found = changes(root, paths)
+    found = statuses(root, paths)
     left = _stage(root, found)
     if not left:
         return ""
@@ -91,7 +91,7 @@ def commit(root: Path, paths: list[str], message: str) -> str:
 - principles.prior-art: `git commit --only` and porcelain v1 status, per git's own docs and the reproduction in the task.
 - principles.scales: any number of paths; no per-path code.
 - principles.a-setting: no tunable value.
-- principles.one-owner: `changes` is the one parse of status; `commit` the one committer.
+- principles.one-owner: `statuses` is the one parse of status; `commit` the one committer.
 - principles.one-pattern: no page.
 - principles.decision-first: no report or page.
 - principles.no-magic-values: status letters come from git; no timeout or count.
@@ -118,14 +118,14 @@ Reuse `git` and the temp-repo helpers from `tests/test_flow.py` (`make_project`)
 
 ## Implementation Checklist
 
-1. [x] Modify `plugins/factory/sfactory/outputs.py`: add `changes`, rewrite `uncommitted` on it, add `_stage`, rewrite `commit` to use both.
+1. [x] Modify `plugins/factory/sfactory/outputs.py`: add `statuses`, rewrite `uncommitted` on it, add `_stage`, rewrite `commit` to use both.
 2. [x] Add the five tests to `tests/test_outputs.py`.
 3. [x] Run `python3 -m unittest tests.test_outputs` and fix what it reports.
 
 ## Acceptance Criteria
 
 - [ ] `outputs.commit` commits a `git rm` deletion, a `git mv` rename, a staged-then-edited file and a staged-then-deleted file, in the ordinary and the open-merge path, leaving the worktree clean of them (`tests/test_outputs.py`).
-- [ ] `outputs.changes` is the only reader of `git status` letters and `commit` never adds a path whose status is `D ` (read the code).
+- [ ] `outputs.statuses` is the only reader of `git status` letters and `commit` never adds a path whose status is `D ` (read the code).
 - [ ] The `git rm` test fails on the old code with the pathspec error.
 - [ ] A resume of runs 784 and 786 can commit their left files once deployed (follows from the first criterion; no code of its own).
 

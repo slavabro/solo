@@ -17,7 +17,7 @@ Fixes the step commit that fails, and leaves a step's work uncommitted, when the
 ## Modified Files
 
 - `plugins/factory/sfactory/outputs.py`
-  `changes` reads each path with its status letters; `uncommitted` derives from it; `commit` stages by status in both paths
+  `statuses` reads each path with its status letters; `uncommitted` derives from it; `commit` stages by status in both paths
 - `tests/test_outputs.py`
   Real-repo tests, one per staging state, for both commit paths
 
