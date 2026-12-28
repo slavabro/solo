@@ -361,11 +361,11 @@ page = "/sample/backlog-task"
 
 ## Acceptance Criteria
 
-- [ ] `reports/fill.py`'s run state comes from `brief.person_wait`: an agent's question reads "Waits for you at <step>: <question>", a support-handled wait "With support at <step>" (`tests/test_report_fill.py`).
-- [ ] `pages.run_state` and `pages.run_picture` read `ops.Waits`; neither reads a step kind (`test_every_face_waits`, tests 1 to 4).
-- [ ] The conformance test passes with the reader replaced by a stand-in on all eight faces, and fails when a face function compares "human" and says a waiting state.
-- [ ] `counted` for every project reads `ops.waits` once per refresh (`engine/tests/test_desk.py`).
-- [ ] `backlog.board` and `board_if_any` need no `waits` from a caller that builds one board (`engine/engine/backlog.py`).
+- [x] `reports/fill.py`'s run state comes from `brief.person_wait`: an agent's question reads "Waits for you at <step>: <question>", a support-handled wait "With support at <step>" (`tests/test_report_fill.py`).
+- [x] `pages.run_state` and `pages.run_picture` read `ops.Waits`; neither reads a step kind (`test_every_face_waits`, tests 1 to 4).
+- [x] The conformance test passes with the reader replaced by a stand-in on all eight faces, and fails when a face function compares "human" and says a waiting state.
+- [x] `counted` for every project reads `ops.waits` once per refresh (`engine/tests/test_desk.py`).
+- [x] `backlog.board` and `board_if_any` need no `waits` from a caller that builds one board (`engine/engine/backlog.py`).
 - [ ] The run page's state and step picture read in both themes at phone width with the wait's words and no sideways scroll (look:run-page); the backlog board card keeps its wait mark and question (look:backlog-board); the task drawer shows the agent's question once (look:backlog-task); `factory task board` cuts it to the terminal's width; the backlog samples use the sample clock; `test_agent_question_waits.py` pins no markup.
 
 ## Open Questions
