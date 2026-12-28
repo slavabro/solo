@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factor
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from sfactory import flow, outputs, runlog  # noqa: E402
-from test_flow import FEATURE, SHOP, Base, git, make_project  # noqa: E402
+from test_flow import FEATURE, SHOP, Base, git, make_project, told  # noqa: E402
 
 
 class SentBack(Base):
@@ -22,7 +22,7 @@ class SentBack(Base):
         self.tree = self.base / "worktree"
         git("worktree", "add", "-q", "-b", "work", str(self.tree), "origin/main", cwd=repo)
         self.run_ = runlog.start(SHOP, str(self.tree), "feature", target="task", subject="T-7", executor="engine")
-        at = flow.at_ref(repo, "origin/main")
+        at = flow.at_ref(repo, flow.config_mod.Revision("origin/main", ""))
         self.project = at.__enter__()
         self.addCleanup(at.__exit__, None, None, None)
 
@@ -65,7 +65,7 @@ class SentBack(Base):
         flow.begin(self.project, self.run_.id, "design", attempt=2)
         ended = flow.end(self.project, self.run_.id, "design", "ok", attempt=2)
         self.assertEqual(ended["result"], "failed")
-        self.assertIn("conflicts left unresolved in note", ended["outputs"]["note"])
+        self.assertIn("conflicts left unresolved in note", told(self.run_.id, "design"))
         runlog.finish(self.run_.id, "failed")
         runlog.reopen(self.run_.id)
         flow.begin(self.project, self.run_.id, "design", attempt=3)

@@ -301,8 +301,9 @@ def run(cfg: config_mod.Config, model: str = "", keep: bool = False, if_changed:
     tree, folder = tmp / "tree", tmp / "out"
     folder.mkdir()
     env = dict(os.environ)
-    subprocess.run(["git", "fetch", "-q", "origin", cfg.default_branch], cwd=cfg.root, env=env, capture_output=True)
-    added = subprocess.run(["git", "worktree", "add", "-q", "--detach", str(tree), f"origin/{cfg.default_branch}"],
+    config_mod.fetch(cfg.root, cfg.default_branch)  # the pair: the tree's settings read the config branch as fetched
+    added = subprocess.run(["git", "worktree", "add", "-q", "--detach", str(tree),
+                            config_mod.revision(cfg.root, cfg.default_branch).code],
                            cwd=cfg.root, capture_output=True, text=True)
     if added.returncode:
         print(f"factory: cannot make a scratch worktree: {added.stderr.strip()}")

@@ -60,7 +60,9 @@ def engine_blocks(run: Any, usual_of: Callable[[str], fmt.Spread | None], info: 
     if run.ended:
         word = RESULT_STATE.get(run.result or "", "unknown")
         failed_at = next((r for r in reversed(steps) if r.result == "failed"), None)
-        text = f"Failed at {name(failed_at.step)}" if word == "failed" and failed_at else ENDED_WORDS.get(word, (run.result or "Ended").capitalize())
+        told = runlog.why(run, when=fmt.instant) if word == "failed" else None  # the one reader's sentence, as every face says it
+        text = told.sentence if told is not None else f"Failed at {name(failed_at.step)}" if word == "failed" and \
+            failed_at else ENDED_WORDS.get(word, (run.result or "Ended").capitalize())
         states.append({"word": word, "text": text})
     elif open_step and info and info.kinds.get(open_step.step) == "human":
         states.append({"word": "waiting", "text": f"Needs you: {name(open_step.step)}"})

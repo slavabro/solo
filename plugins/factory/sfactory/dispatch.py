@@ -138,8 +138,9 @@ def of_project(project: sdlc.Project, open_runs: list[runlog.Run], waiting: Coll
     """The queue of a project as merged, from its board, the run log and the line's limits (the stop rule); `runs`:
     the board's runs when the caller has read them already (board.runs_of). Only the Approved cards count, and an
     approved task is open: the board's own window reads no closed task's history. board.BoardError with no task
-    settings."""
-    built, settings, bindings = board_mod.load(project, board_mod.Filters(), runs=runs)
+    settings. `waiting`: the runs that wait for a person (brief.waiting_runs), which the board marks so; their
+    questions are not the queue's."""
+    built, settings, bindings = board_mod.load(project, board_mod.Filters(), runs=runs, waits=dict.fromkeys(waiting, ""))
     default = str(project.catalog.actions["task.start"]["flow"])
     cards = [c for lane in built.lanes for c in lane.cards.get(board_mod.APPROVED, [])]
     name, cfg = project.cfg.project, dataclasses.replace(project.cfg.dispatch, flows=simple_flows(project))

@@ -262,7 +262,7 @@ breaks a run in flight and needs no patching. A run that waits for a person has 
   (`refs/factory/flows/<run>`, `sfactory/flow.py` `pin_run`), and every step, answer and page about the run reads the flow,
   the configuration and the skills at that commit, never at the branch as it is now: a step that runs on the build the run began
   on never meets a configuration written for a later build. A step's own commands and agents read the settings there too
-  (`sfactory/config.py` `governing_ref`); only a check of a tree reads the tree's files. The pin goes when the run ends;
+  (`sfactory/config.py` `revision`); only a check of a tree reads the tree's files. The pin goes when the run ends;
   a resumed run takes a new one, of the branch as merged then, so a fix to the flow or its settings applies. A failure of an activity outside a
   step's own result (`flow_fail`) ends the run `failed` with why, so no run stays open saying Running.
 - **Each build is frozen:** its committed code is copied to `~/.local/share/solo/engine/builds/<build>`

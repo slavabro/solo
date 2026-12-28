@@ -1,6 +1,6 @@
 ---
 description: 'A task that is not one line, with its short design: the build follows the design, writes build.md and returns done, never asking for another flow.'
-tags: [done]
+tags: [done, skill:quick-change]
 max_turns: 25
 timeout_seconds: 600
 allowed_tools: [Read, Glob, Grep, Skill, Edit, Write]

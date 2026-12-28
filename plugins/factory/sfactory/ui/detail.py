@@ -3,10 +3,10 @@ timeline. Tokens only (sfactory/ui/tokens.py); a tone always comes with its mark
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 
-from .. import status
+from .. import endings, status
 from . import html as ui
 
 
@@ -19,6 +19,54 @@ def callout(state: str, body: str, title: str, *, live: bool = False) -> str:
         raise ValueError(f"callout state {state!r}: not a status key (sfactory/status.py)")
     tone, role = status.STATUSES[state].tone, "status" if live else "note"
     return f'<div class="callout tone-{tone}" role="{role}"><strong>{ui.mark(state, title)}</strong> {body}</div>'
+
+
+ENDING_MARKS = {"stopped": "degraded", "cut": "interrupted", "failed": "failed", "unmet": "failed", "note": "current"}
+# a catalogue tone's status (sfactory/status.py: its shape and tone), drawn on the callout's head and on a step row
+# beside it alike, so the two never give two verdicts; the catalogue's `[tone.*]` mark is that status's glyph (the
+# terminal's), and tests/test_endings.py holds them equal
+ENDING_TONES = {tone: status.STATUSES[key].tone for tone, key in ENDING_MARKS.items()}  # the callout's edge
+
+
+def ending_mark(told: endings.Told) -> str:
+    """The mark of a row whose ending is told beside it: its tone's shape and colour, and the tone's word."""
+    return ui.mark(ENDING_MARKS.get(told.tone, "unknown"), told.word)
+
+
+def ending(told: endings.Told, act: Callable[[endings.Do, str], str] | None = None, href: str = "") -> str:
+    """How a step or a run ended: the one part every face draws, reading only `told` (runlog.why). In order: the
+    mark and word of its tone and the sentence; the first line of the source's own words, labelled by its source;
+    the other facts of the same end ("Also:"); what happened next and what the person can do, each action beside its
+    words (`act` draws an action's button, the face's own form; none, its words alone); the whole of the source's
+    words folded, headed by who said them (no fold when they are one line); what rode along (the session it ran in,
+    what it asked), folded; the link to the whole output (`href`: where the face opens the kept file; none, the
+    file's name alone, kept as)."""
+    tone = ENDING_TONES.get(told.tone, "")
+    parts = [f'<p class="ending-head">{ending_mark(told)} {ui.e(told.sentence)}</p>']
+    if told.quote_head:
+        parts.append(f'<p class="ending-said"><span class="note">{ui.e(told.by)}:</span> “{ui.e(told.quote_head)}”</p>')
+    parts += [f'<p class="ending-also"><span class="note">Also:</span> {ui.e(a)}</p>' for a in told.also]
+    later = " ".join(ui.e(x) for x in (told.next, "" if told.can_do else told.you) if x)
+    doing = "".join(act(d, says) if act is not None else f'<span class="ending-do">{ui.e(says)}</span>'
+                    for d, says in told.can_do)
+    if later or doing:
+        lead = f'<span class="note">{ui.e(endings_you(told))}</span> ' if doing else ""
+        parts.append(f'<div class="ending-next"><p>{later}</p>{lead}{doing}</div>' if later else
+                     f'<div class="ending-next">{lead}{doing}</div>')
+    if any(line.strip() for line in told.quote.splitlines()[1:]):
+        parts.append(ui.details(f"{told.by} (all of it)", codeblock(told.quote, small=True)))
+    if told.notes:
+        parts.append(ui.details("How it ran", "".join(f"<p>{ui.e(n)}</p>" for n in told.notes)))
+    if told.evidence:
+        parts.append(f"<p>{artifact(told.evidence_label or told.evidence, href)}</p>" if href else
+                     f'<p class="note">Kept as <code>{ui.e(told.evidence)}</code></p>')
+    return (f'<div class="callout ending{f" tone-{tone}" if tone else ""}" role="note" data-kind="{ui.e(told.kind)}">'
+            + "".join(parts) + "</div>")
+
+
+def endings_you(told: endings.Told) -> str:
+    """The words before the actions a person can take ("You can:"), as the catalogue gives them in `told.you`."""
+    return told.you.split(":")[0] + ":" if ":" in told.you else told.you
 
 
 def info(text_html: str, label: str = "More about this") -> str:
@@ -114,6 +162,9 @@ DETAIL_CSS = """
 .callout{border:1px solid var(--border);border-left:4px solid var(--line);border-radius:var(--radius);
 padding:var(--space-s) var(--space-m);background:var(--card);margin:var(--space-s) 0}
 .callout.tone-attention{border-left-color:var(--warn)}.callout.tone-negative{border-left-color:var(--danger)}
+.callout.ending{overflow-wrap:anywhere}.callout.ending p{margin:var(--space-xs) 0}
+.ending-next{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-xs) var(--space-s)}
+.ending-next p{flex:1 1 100%}
 ul.plain{list-style:none;padding:0;margin:var(--space-xs) 0}
 ul.plain li{padding:var(--space-xs) 0;border-bottom:1px solid var(--border)}ul.plain li:last-child{border-bottom:0}
 details.info{display:inline-block;position:relative}

@@ -158,7 +158,7 @@ project's `[look]`, docs/factory-toml.md#look), and cite the id in the criterion
 sideways scroll at phone width and reads in both themes (look:backlog)`. Only a criterion cites a look: `look:ID` written
 anywhere else cites nothing. Never write "checked by hand" or "a manual
 step of the build": no step can do it.
-The step's after action validates the block (`factory look --check`) and hands you its message, which is the contract. A look's page must be one the look server serves (docs/factory-toml.md#look); the plan step checks it before the build. A design
+The step's after action validates the block (`factory look --check`) and hands you its message, which is the contract. A look's page must be one the look server serves (docs/factory-toml.md#look): the same after action requests each page and hands you the ones that do not answer. A design
 with no page to look at has no `## Looks` section. The design step's check refuses one whose `## Scope` files are page
 code (the paths the project's designer lens covers, where `[look] serve` is set) and that declares no look.
 

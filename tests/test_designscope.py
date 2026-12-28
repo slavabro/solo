@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factor
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from sfactory import brief, config, designscope, flow, runlog, sdlc  # noqa: E402
-from test_flow import git, make_project  # noqa: E402
+from test_flow import ending_for, git, make_project  # noqa: E402
 
 DESIGN = "docs/designs/{key}-x/design.md"
 
@@ -89,7 +89,7 @@ class Repo(unittest.TestCase):
         row = runlog.begin(run.id, step)
         runlog.output_begin(run.id, row.seq, step, row.attempt, "")
         runlog.output_end(run.id, row.seq, head=head)
-        runlog.end(run.id, result)
+        runlog.end(run.id, result, ending=ending_for(result))
 
     def test_the_rules_among_the_files_are_the_protected_paths(self):
         files = ["app.py", ".factory.toml", ".factory/tasks.toml", ".claude/skills/x/SKILL.md", ".factoryish"]
@@ -138,7 +138,7 @@ class Repo(unittest.TestCase):
 
         def scope() -> str:
             with mock.patch.object(designscope, "open_prs", return_value=([], "")), \
-                    flow.at_ref(self.repo, "HEAD") as project:
+                    flow.at_ref(self.repo, config.Revision("HEAD", "")) as project:
                 return brief._scope(rec=brief.record(runlog.get(run.id)), run=runlog.get(run.id), root=self.repo,
                                     project=project)["text"]
 
@@ -163,7 +163,7 @@ class Repo(unittest.TestCase):
         runlog.output_end(other.id, row.seq, files=[{"path": "lib.py", "kind": "code", "added": 1, "removed": 0}])
         prs = [{"number": 41, "title": "Tune the gate", "headRefName": "x", "files": [{"path": ".factory.toml"}]}]
         with mock.patch.object(designscope, "open_prs", return_value=(prs, "")), \
-                flow.at_ref(self.repo, "HEAD") as project:
+                flow.at_ref(self.repo, config.Revision("HEAD", "")) as project:
             view = brief._scope(rec=brief.record(runlog.get(run.id)), run=runlog.get(run.id), root=self.repo,
                                 project=project)
         text = view["text"]
@@ -173,7 +173,7 @@ class Repo(unittest.TestCase):
         self.assertIn(f"- lib.py: run {other.id} (feature on task 9)", text)
         self.assertNotIn("- app.py:", text)
         with mock.patch.object(designscope, "open_prs", return_value=([], "gh: not logged in")), \
-                flow.at_ref(self.repo, "HEAD") as project:
+                flow.at_ref(self.repo, config.Revision("HEAD", "")) as project:
             text = brief._scope(rec=brief.record(runlog.get(run.id)), run=runlog.get(run.id), root=self.repo,
                                 project=project)["text"]
         self.assertIn("Open pull requests could not be read (gh: not logged in): this covers the open runs only.", text)

@@ -18,7 +18,7 @@ from temporalio.exceptions import ApplicationError
 from engine import process, steps
 from factory_runtime.temporal import liveness
 from factory_runtime.temporal.liveness import heard
-from engine.factory import config, runner
+from engine.factory import causes, config, endings, endingsources, runner
 from engine.factory import flow as factory_flow
 from engine.models import RunPaths, StepInput, StepResult
 
@@ -46,14 +46,38 @@ def run_env(cfg: Any, paths: RunPaths, run_name: str) -> dict[str, str]:
     return steps.run_env(cfg, paths, run_name)
 
 
+def unprepared(repo: str, step: str, said: str, permanent: bool, log: str = "",
+               since: int | None = None) -> dict[str, Any]:
+    """The record of a step whose working copy could not be made ready (`step.unprepared`), as it crosses Temporal: no
+    words. They are kept beside the run's log as this attempt's own evidence (`runner.attempt_evidence`): what the
+    preparation wrote to the run's log from `since` (its size when this preparation began), else `said`; flow_end and
+    flow_close read them back. `step` is "" where the activity is not told it: the workflow, which knows it, names it
+    (workflows/flow.py `ending_of`)."""
+    kept = str(runner.attempt_evidence(Path(log), f"{step or 'run'}.prepare", since=since, text=said,
+                                       of=Path(log))) if log else ""
+    record: dict[str, Any] = endings.plain(endingsources.StepSource().ending(endingsources.StepFact(
+        step, "unprepared", causes.CONTRACT if permanent else causes.WORLD, endingsources.excerpt_lines(Path(repo)),
+        said=said, evidence=kept)), quote=False)
+    return record
+
+
+def unreadable(repo: str) -> dict[str, Any]:
+    """The record of a project whose checkout or settings could not be read (`flow.unreadable`), as it crosses
+    Temporal: no words (flow_end and flow_close quote the failure's own, the `problem` the workflow sends). No step:
+    the workflow names the one it was at (`ending_of`); between steps none is at fault."""
+    record: dict[str, Any] = endings.plain(endingsources.FlowSource().ending(endingsources.RunFact(
+        "unreadable", endingsources.excerpt_lines(Path(repo)), cls=causes.CONTRACT)), quote=False)
+    return record
+
+
 def _repo_config(repo: str, run: str) -> Any:
     root = Path(repo)
     if not (root / ".git").exists():
-        raise ApplicationError(f"{repo} is not a git checkout", type="RepoMissing", non_retryable=True)
+        raise ApplicationError(f"{repo} is not a git checkout", unreadable(repo), type="RepoMissing", non_retryable=True)
     try:
         return config.load_committed(root, run)  # what is merged, never a stale checkout (D-14), as the run started
     except config.ConfigError as e:
-        raise ApplicationError(str(e), type="ConfigInvalid", non_retryable=True) from None
+        raise ApplicationError(str(e), unreadable(repo), type="ConfigInvalid", non_retryable=True) from None
 
 
 @activity.defn(name="prepare_worktree")
@@ -62,6 +86,8 @@ async def prepare_worktree(inp: StepInput) -> StepResult:
     change (not opted in, invalid config) comes back as ok=False; anything else that failed raises: Temporal tries it
     once, and the run fails as the world's, for the flow's rule (once for each cause) to decide."""
     await asyncio.to_thread(process.kill_stale, Path(inp.paths.worktree))  # an agent a dead worker left in it
+    log = Path(inp.paths.log)
+    began = log.stat().st_size if log.is_file() else 0  # this preparation's part of the run's log starts here
     proc = await asyncio.create_subprocess_exec(
         sys.executable, "-m", "engine.steps", "prepare",
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True,
@@ -75,14 +101,19 @@ async def prepare_worktree(inp: StepInput) -> StepResult:
         task.cancel()
         raise
     if proc.returncode:
-        raise ApplicationError(f"prepare crashed: {err.decode()[-1000:]}", type="PrepareCrashed")
+        crashed = err.decode()[-1000:]
+        raise ApplicationError(f"prepare crashed: {crashed}",
+                               unprepared(inp.repo, inp.step, crashed, False, inp.paths.log, began), type="PrepareCrashed")
     result = json.loads(out.decode().strip().splitlines()[-1])
     code, message = int(result["code"]), str(result["message"])
     if code == 0:
         return StepResult(ok=True)
     if code in steps.FINAL:
-        return StepResult(ok=False, message=message, permanent=True)
-    raise ApplicationError(message, type="PrepareFailed")  # the world's (a network, a flaky setup)
+        return StepResult(ok=False, message=message, permanent=True,
+                          ending=unprepared(inp.repo, inp.step, message, True, inp.paths.log, began))
+    # the world's (a network, a flaky setup)
+    raise ApplicationError(message, unprepared(inp.repo, inp.step, message, False, inp.paths.log, began),
+                           type="PrepareFailed")
 
 
 @activity.defn(name="deliver_report")

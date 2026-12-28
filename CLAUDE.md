@@ -38,6 +38,14 @@ never name a project's domain, paths or people (docs may cite a consumer as an e
    logic or a capability of its own. What must not change from a face says why, and is still shown. Every declared
    setting is held to it by `engine/tests/test_every_face.py` (engineering rules §8).
 
+## Tests never read this repository's own settings
+
+A test of what the factory ships reads `tests/shipped.py` (`shipped_project()`) or a fixture project (`make_project` in
+`tests/test_flow.py`), never `sdlc.load(config.load(ROOT))`: the factory is an ordinary project, so its flows and
+settings change freely. Whether the real settings are valid is asked only by the self-checks below. A test that must
+read the repository itself (its workflows, its deploy config) is listed with its reason in `SELF_CHECKS` of
+`tests/test_no_own_settings.py`, which fails on any other.
+
 ## Check before you push
 
 The same for work by hand and inside a flow's agent step: the tests that cover what you changed, by name, and the
@@ -62,6 +70,9 @@ claude plugin validate --strict . && claude plugin validate --strict plugins/fac
   bindings with their conformance suite); the factory supplies it, the product runs it (D-15).
 - **A setting a face saves:** a kind in `plugins/factory/sfactory/settingskinds.py`, saved by the `settings.change` action (`docs/factory-sdlc.md`, "A settings change is a flow run"),
   and named on the read that shows it and the action that changes it (`settings=` in `engine/api.py`; rule 12).
+- **A setting key:** its home, code (`.factory.toml`, by PR) or factory (`factory/config`, live), is set once in
+  `plugins/factory/sfactory/confighome.py`; a key in the wrong file is refused (`docs/factory-toml.md`).
+- **A way a step or run ends, or its sentence:** a kind in `plugins/factory/sfactory/endings.toml` (with its sample) and, for a new source, an adapter in `endingsources.py` that passes `SourceContract`; faces read it only through `runlog.why`, never the stored note (`docs/factory-sdlc.md`, "What a step leaves"). `runtime/factory_runtime/endings/` holds byte-identical copies of the core and contract: change the plugin's file and copy it.
 - **A check:** a `RULES` entry + method in `plugins/factory/skillcheck/checks.py`, a test in `tests/test_skillcheck.py`,
   a row in the rules reference with its source.
 - **A skill for every repo:** `plugins/factory/skills/<name>/SKILL.md` (invoked as `/factory:<name>`).

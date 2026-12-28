@@ -10,6 +10,7 @@ from typing import Any
 # The size the Temporal server itself warns at; at `limit.blobSize.error` (2 MiB) it refuses the payload, and a workflow
 # whose completion is refused retries its task for ever.
 BLOB_SIZE_WARN = 512 * 1024  # source: Temporal server dynamic config `limit.blobSize.warn`, default 512 KiB
+BLOB_SIZE_ERROR = 2 * 1024 * 1024  # source: Temporal server dynamic config `limit.blobSize.error`, default 2 MiB
 
 
 @dataclass(frozen=True)
@@ -20,6 +21,8 @@ class TemporalSettings:
     # The server's own warn size, as its dynamic config sets it (BLOB_SIZE_WARN when it is the server's default):
     compress_min_bytes: int = BLOB_SIZE_WARN  # a payload the server would warn about is zlib-compressed
     warn_bytes: int = BLOB_SIZE_WARN  # one still that big once compressed is logged as a warning
+    # The server's own error size (BLOB_SIZE_ERROR when it is the server's default):
+    error_bytes: int = BLOB_SIZE_ERROR  # the most one payload may be before the server refuses it
     tls: bool = False  # True for a server behind TLS (Temporal Cloud); mTLS: pass a TLSConfig to get_client
     api_key: str | None = field(default=None, repr=False)  # Temporal Cloud API key; implies TLS
     # how long a running activity's worker may go unheard before Temporal takes it as lost and the activity goes to its
@@ -32,14 +35,14 @@ class TemporalSettings:
     def __post_init__(self) -> None:
         if not self.task_queue or not self.server_url or not self.namespace:
             raise ValueError("TemporalSettings needs a task_queue, server_url and namespace")
-        if self.compress_min_bytes < 1 or self.warn_bytes < 1:
+        if self.compress_min_bytes < 1 or self.warn_bytes < 1 or self.error_bytes < 1:
             raise ValueError("payload limits must be at least 1 byte")
         if self.heartbeat_timeout_seconds < 1:
             raise ValueError("heartbeat_timeout_seconds must be at least 1 second")
 
     @classmethod
     def from_env(cls, prefix: str = "TEMPORAL_", **defaults: Any) -> TemporalSettings:
-        """`<prefix>` + TASK_QUEUE, SERVER_URL, NAMESPACE, COMPRESS_MIN_BYTES, WARN_BYTES, TLS, API_KEY,
+        """`<prefix>` + TASK_QUEUE, SERVER_URL, NAMESPACE, COMPRESS_MIN_BYTES, WARN_BYTES, ERROR_BYTES, TLS, API_KEY,
         HEARTBEAT_TIMEOUT_SECONDS;
         `defaults` fill what the environment leaves out."""
         values: dict[str, Any] = dict(defaults)

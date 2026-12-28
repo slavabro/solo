@@ -13,7 +13,7 @@ from factory_runtime.support.core import model
 
 from engine import ops
 from engine.factory import report_page
-from engine.desk import assets, design_page, inbox_pages, pages, samples
+from engine.desk import assets, design_page, inbox_pages, pages, samples, server as desk_server
 from engine.desk.pages import mark
 from engine.settings import EngineSettings
 from engine.support import catalog, service
@@ -56,9 +56,11 @@ def _inbox() -> str:
 
 def policy(target: str) -> str:
     """The Content-Security-Policy an address is sent with: the report page and the page it frames set their own (the
-    template's script runs in a locked frame), as the Desk's `/report` and `/kept` do (server.py)."""
+    template's script runs in a locked frame), as the Desk's `/report` and `/kept` do (server.py); every other page the
+    Desk's own (server.HEADERS), so a look sees what the Desk allows and refuses."""
     path = urlsplit(target).path
-    return report_page.HOST_CSP if path in ("/sample/report", "/kept") else "default-src 'self'"
+    return (report_page.HOST_CSP if path in ("/sample/report", "/kept")
+            else desk_server.HEADERS["Content-Security-Policy"])
 
 
 def answer(target: str) -> tuple[str, str] | None:
@@ -68,6 +70,8 @@ def answer(target: str) -> tuple[str, str] | None:
         return assets.STYLE, "text/css"
     if url.path == "/desk.js":
         return assets.SCRIPT, "text/javascript"
+    if url.path == assets.SAMPLE_PICTURE_PATH:
+        return assets.SAMPLE_PICTURE, "image/svg+xml"
     if url.path.startswith("/sample/") and (page := samples.PAGES.get(url.path.removeprefix("/sample/"))):
         return page(), "text/html"
     if url.path in samples.ROUTES:

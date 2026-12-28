@@ -1,6 +1,6 @@
 ---
 description: 'A clear ask: the drafting step writes draft.json with the fields the file allows and returns done.'
-tags: [done]
+tags: [done, skill:draft-task]
 max_turns: 25
 timeout_seconds: 600
 allowed_tools: [Read, Glob, Grep, Skill, Edit, Write]

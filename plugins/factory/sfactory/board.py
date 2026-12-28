@@ -8,9 +8,10 @@ Columns: Open; Approved · To do (always shown, empty or not: it is where a card
 Done and Dropped (by default the open work's: closed in a bucket still open, or with no bucket since the oldest open
 task began; a person picks the last `days` days or every one; always with the whole count); Unmapped (what the project's settings can't place).
 
-Where a card sits, one rule: a run on the task in flight puts it in the stage of the step it is on (waiting for you
-at a human step); otherwise its status does. Filters, swimlanes and the view are `Filters`, whose names are the
-query parameters of the Desk and the API and the flags of the CLI.
+Where a card sits, one rule: a run on the task in flight puts it in the stage of the step it is on; otherwise its
+status does. Whether that run waits for you, and on what, is the one reader's (brief.waiting, as brief.wait_marks): the
+caller hands it in, and the board works out no wait of its own. Filters, swimlanes and the view are `Filters`, whose
+names are the query parameters of the Desk and the API and the flags of the CLI.
 """
 
 from __future__ import annotations
@@ -119,10 +120,12 @@ class RunMark:
     flow_name: str
     step: str
     stage: str
-    waits: bool  # at a human step: waits for you
+    waits: bool  # a person is waited on (brief.wait_marks), at a human step or an agent's question
     result: str  # "" while it runs
     started: str
     ended: str
+    asks: str = ""  # the question an agent step waits on; "" at a human step or when it does not wait
+    resumable: bool = False  # the task's newest run, ended in a way it can go on from (runlog.engine_resumable)
 
 
 @dataclass(frozen=True)
@@ -203,7 +206,7 @@ def flow_info(pid: str, process: Mapping[str, Any], project: Any, known: frozens
     for s in steps:
         for inner in s.get("steps", [s]):
             block = project.blocks.get(inner.get("block", ""))
-            kinds[str(inner.get("id"))] = getattr(block, "kind", "script")  # the block's kind: the board waits on "human"
+            kinds[str(inner.get("id"))] = getattr(block, "kind", "script")  # the block's kind (a report's step times)
         if "steps" in s:
             kinds[str(s.get("id"))] = "parallel"
     named = [(name or str(process.get("name", pid)), tuple(ids)) for name, ids in stages(steps)]
@@ -287,9 +290,10 @@ def design_file(root: Path, pattern: str, task: Task) -> tuple[str, bool]:
 
 def build(project: str, settings: TaskSettings, tasks: list[Task], buckets: list[Bucket], feed: Feed | None,
           runs: list[Any], flows: Mapping[str, FlowInfo], bindings: Bindings, default_flow: str,
-          filters: Filters, departments: Mapping[str, str], source: str = "", link: str = "",
-          root: Path | None = None, now: dt.datetime | None = None) -> Board:
-    """The board for these tasks and runs (`runs`: the run log's runs of the project)."""
+          filters: Filters, departments: Mapping[str, str], *, waits: Mapping[str, str], source: str = "",
+          link: str = "", root: Path | None = None, now: dt.datetime | None = None) -> Board:
+    """The board for these tasks and runs (`runs`: the run log's runs of the project). `waits`: run id → what the run
+    asks, for every run that waits for a person (brief.wait_marks: "" at a human step); a run not in it does not wait."""
     now = now or dt.datetime.now(dt.timezone.utc)
     by_key = {t.key: t for t in tasks}
     kinds = {k.id: k for k in settings.kinds}
@@ -309,15 +313,15 @@ def build(project: str, settings: TaskSettings, tasks: list[Task], buckets: list
             if not run.ended and run.process in flows and run.process not in started_in:
                 started_in.append(run.process)
 
-    def mark(run: Any) -> RunMark:
+    def mark(run: Any, latest: bool = False) -> RunMark:
+        from . import runlog
         info = flows.get(run.process)
         step = run.steps[-1].step if run.steps else ""
         stage_i = info.stage_of(step) if info else 0
-        open_step = run.steps[-1] if run.steps and run.steps[-1].ended is None else None
-        waits = bool(info and open_step and info.kinds.get(open_step.step) == "human")
         return RunMark(run=run.id, flow=run.process, flow_name=info.name if info else run.process, step=step,
-                       stage=info.stages[stage_i][0] if info and info.stages else "", waits=waits,
-                       result=run.result or "", started=run.started, ended=run.ended or "")
+                       stage=info.stages[stage_i][0] if info and info.stages else "", waits=run.id in waits,
+                       result=run.result or "", started=run.started, ended=run.ended or "",
+                       asks=waits.get(run.id, ""), resumable=latest and runlog.engine_resumable(run))
 
     columns = [Column("open", "Open"), Column(APPROVED, "Approved · To do"),
                Column("progress", "In progress")]
@@ -340,7 +344,7 @@ def build(project: str, settings: TaskSettings, tasks: list[Task], buckets: list
     all_cards = []
     for task in tasks:
         its = sorted(task_runs.get(task.key, []), key=lambda r: r.started, reverse=True)
-        marks = tuple(mark(r) for r in its)
+        marks = tuple(mark(r, latest=i == 0) for i, r in enumerate(its))  # only the newest run resumes: an older one is superseded
         live = next((m for m, r in zip(marks, its) if not r.ended), None)
         latest_ended = next((m for m in marks if m.ended), None)
         # a task left in progress keeps the place its last flow run reached (a change to its record is no flow run)
@@ -525,10 +529,11 @@ def runs_of(project: str, days: int | str | None, also: Iterable[str] = (), *, t
     return runlog.find(project, target="task", subject=sorted(keys)) if keys else []
 
 
-def load(project: Any, filters: Filters, *, store: Any = None, runs: list[Any] | None = None,
-         designs_root: Path | None = None) -> tuple[Board, TaskSettings, Bindings]:
+def load(project: Any, filters: Filters, *, waits: Mapping[str, str], store: Any = None,
+         runs: list[Any] | None = None, designs_root: Path | None = None) -> tuple[Board, TaskSettings, Bindings]:
     """The board of an SDLC project (sdlc.load, or flow.at_ref for the default branch's): its settings and flows,
-    its tasks from the projection, its runs from the run log."""
+    its tasks from the projection, its runs from the run log, and who waits on what from the caller's read of the one
+    reader (`waits`: brief.wait_marks)."""
     from . import org as org_mod
     from .tasks import port, settings as settings_mod
     from .tasks.store import TaskStore
@@ -553,7 +558,7 @@ def load(project: Any, filters: Filters, *, store: Any = None, runs: list[Any] |
     built = build(cfg.project, settings, tasks, buckets, store.feed(cfg.project),
                   runs_of(cfg.project, filters.days, tasks=tasks, buckets=buckets) if runs is None else runs,
                   flows_of(project, frozenset(departments)),
-                  bindings, default, filters, departments, source=source, link=link,
+                  bindings, default, filters, departments, waits=waits, source=source, link=link,
                   root=designs_root or cfg.root)
     return built, settings, bindings
 
@@ -562,7 +567,7 @@ def load(project: Any, filters: Filters, *, store: Any = None, runs: list[Any] |
 
 def run_json(m: RunMark | None) -> dict[str, Any] | None:
     return None if m is None else {"run": m.run, "flow": m.flow, "flow_name": m.flow_name, "step": m.step,
-                                   "stage": m.stage, "waits_for_you": m.waits, "result": m.result,
+                                   "stage": m.stage, "waits_for_you": m.waits, "asks": m.asks, "result": m.result,
                                    "started": m.started, "ended": m.ended}
 
 

@@ -7,6 +7,7 @@ Plain text: a page escapes what it puts around these (sfactory/ui/html.py).
 
 from __future__ import annotations
 
+import datetime as dt
 import statistics
 from dataclasses import dataclass
 
@@ -102,6 +103,23 @@ def ago(seconds: float | None) -> str:
     return f"{age(seconds)} ago"
 
 
+MOMENT = "%a %d %b %H:%M"  # how a moment reads everywhere: `Mon 16 Nov 06:00` (the Desk's `when` draws the same)
+
+
+def moment(at: dt.datetime, zone: dt.tzinfo | None = None) -> str:
+    """A moment in `zone` (None: this machine's), e.g. `Mon 16 Nov 06:00`; a naive one is UTC, as the stores keep."""
+    return (at if at.tzinfo else at.replace(tzinfo=dt.timezone.utc)).astimezone(zone).strftime(MOMENT)
+
+
+def instant(iso: str, zone: dt.tzinfo | None = None) -> str:
+    """A stored instant (ISO, as the run log keeps times) as `moment` says it; what is not one, as it is. The `when`
+    every face hands the ending reader (runlog.why): the engine's faces give their zone, the terminal its own."""
+    try:
+        return moment(dt.datetime.fromisoformat(iso), zone) if iso else DASH
+    except ValueError:
+        return iso
+
+
 def plural(n: int, word: str, many: str | None = None) -> str:
     """`1 step`, `2 steps`; `many` for a word that doesn't take an s (`1 entry`, `2 entries`)."""
     return f"{n:,} {word if n == 1 else many or word + 's'}"
@@ -121,6 +139,16 @@ def clip(text: str, chars: int) -> str:
         return text
     cut = text[: chars - 1]
     return (cut.rsplit(" ", 1)[0] if " " in cut else cut).rstrip(" ,;:([") + "…"
+
+
+def day(iso: str | None) -> str:
+    """A day as people say it, from an ISO 8601 time: `27 Dec`; a dash for none or one that is not a time."""
+    from datetime import datetime
+
+    try:
+        return datetime.fromisoformat(iso or "").strftime("%-d %b")
+    except ValueError:
+        return DASH
 
 
 def commit(sha: str | None) -> str:

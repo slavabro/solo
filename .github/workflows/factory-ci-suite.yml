@@ -59,6 +59,11 @@ jobs:
             ${{ inputs.factory }}
             ${{ inputs.python-version-file }}
           sparse-checkout-cone-mode: false
+      - name: Fetch the config branch when it exists
+        run: |
+          if git ls-remote --exit-code origin refs/heads/factory/config >/dev/null; then
+            git fetch --no-tags --depth=1 origin +refs/heads/factory/config:refs/remotes/origin/factory/config
+          fi
       - id: pyver
         run: echo "version=$(tr -d '[:space:]' < "${{ inputs.python-version-file }}")" >> "$GITHUB_OUTPUT"
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -99,6 +104,11 @@ jobs:
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Fetch the config branch when it exists
+        run: |
+          if git ls-remote --exit-code origin refs/heads/factory/config >/dev/null; then
+            git fetch --no-tags --depth=1 origin +refs/heads/factory/config:refs/remotes/origin/factory/config
+          fi
       - id: pyver
         run: echo "version=$(tr -d '[:space:]' < "${{ inputs.python-version-file }}")" >> "$GITHUB_OUTPUT"
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -146,6 +156,11 @@ jobs:
             ${{ inputs.factory }}
             ${{ inputs.python-version-file }}
           sparse-checkout-cone-mode: false
+      - name: Fetch the config branch when it exists
+        run: |
+          if git ls-remote --exit-code origin refs/heads/factory/config >/dev/null; then
+            git fetch --no-tags --depth=1 origin +refs/heads/factory/config:refs/remotes/origin/factory/config
+          fi
       - id: pyver
         run: echo "version=$(tr -d '[:space:]' < "${{ inputs.python-version-file }}")" >> "$GITHUB_OUTPUT"
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

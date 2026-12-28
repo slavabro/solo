@@ -14,7 +14,9 @@ not touched, so the yes still stands for its head. Each fact is about one exact 
 - a change already current with the base lands on its own head's checks, without a second run;
 - failed checks are run again once before the change is put out, so one flaky test does not eject it, and checks
   that fail on their own re-run put it out;
-- the base moved by someone outside the lane: the candidate is built again on it.
+- the base moved by someone outside the lane: the candidate is built again on it;
+- a candidate that would break the live config (the flows and settings on the config branch, read with the candidate's
+  code at the branch's head as it lands) is put out naming what breaks: the branch may have moved after CI ran.
 
 A change that conflicts, fails, was pushed since its yes, or no longer passes the merge gate's rules (`decide.permits`,
 the one owner of may-this-land) is put out: the reason, and the failed jobs' log, are written on the pull request and
@@ -41,6 +43,7 @@ from typing import Any
 
 from ..causes import TEMPFAIL
 from .. import config as config_mod
+from .. import confighome
 from .. import gh as gh_mod, runlog
 from ..events import LANE_HEADS, commit_of
 from . import queue
@@ -109,6 +112,8 @@ class Lane:
     rerunning: dict[str, str] = field(default_factory=dict)
     waits_on: str = ""  # the candidate whose checks the pass ended waiting for
     about: str = ""  # its pull request's url when the candidate is that pull request's own head (its CI is the PR's)
+    # what keeps a pair (a candidate's code, the config branch's head) from being live (`live_at`); None: not checked
+    live: Callable[[config_mod.Revision], list[str]] | None = None
 
     # ---- entry -------------------------------------------------------------------------------------------------
 
@@ -285,6 +290,11 @@ class Lane:
         if self.git.tip(self.base) != entry.base:
             self.rebuild(train)
             return Turn.AGAIN, f"{self.base} moved outside the lane: building the candidate again"
+        if broken := self.breaks_config(entry.candidate, entry.base):
+            self.put_out(entry, "rules", f"it would break the live config on {confighome.BRANCH}: "
+                         + "; ".join(broken))  # each, whole: the PR's comment is where the author reads them
+            self.rebuild(train[1:])  # built on top of it
+            return Turn.AGAIN, f"#{entry.pr} put out: it would break the live config"
         refused = self.git.push(entry.candidate, self.base)
         if refused:
             self.rebuild(train)
@@ -292,6 +302,20 @@ class Lane:
         pr = self.forge.pull_request(entry.pr)
         self.landed(entry, pr.branch, pr.cross_repo)
         return Turn.AGAIN, f"#{entry.pr} landed as {short(entry.candidate)}"
+
+    def breaks_config(self, candidate: str, base: str) -> list[str]:
+        """What the candidate's code breaks in the live config: the problems of the config branch's head now (the
+        remote's) read with it that the same head read with `base` does not already have, so a config already broken
+        on the default branch (a stricter engine, a change landed outside the lane) puts out no PR that did not cause
+        it. Nothing for a project with no config branch: its own checks read its one file."""
+        if self.live is None or not (head := self.git.tip(confighome.BRANCH)):
+            return []
+        self.git.fetch(head)
+        found = self.live(config_mod.Revision(candidate, head))
+        if not found:
+            return []
+        already = set(self.live(config_mod.Revision(base, head)))
+        return [p for p in found if p not in already]
 
     def follow(self) -> rollouts_mod.Rollout | None:
         """Record which rollout carries each landed change and how it went; the newest finished rollout when it
@@ -361,6 +385,19 @@ class Lane:
     def rebuild(self, entries: list[queue.Entry]) -> None:
         for e in entries:
             queue.put(e, state=queue.QUEUED, candidate="", base="", reruns=0, reason="waiting its turn")
+
+
+def live_at(root: Path, rev: config_mod.Revision) -> list[str]:
+    """What keeps the pair `rev` of the repo at `root` from being live (sdlc.live_problems), each in words, its files
+    named from the repo's root (never the folder the pair was read in, so two pairs' problems compare); a pair that
+    cannot be read at all says why."""
+    from .. import flow, sdlc
+
+    try:
+        with flow.at_ref(root, rev) as project:
+            return [p.replace(f"{project.cfg.root}/", "") for p in sdlc.live_problems(project)]
+    except (flow.FlowError, sdlc.SdlcError, config_mod.ConfigError) as e:
+        return [str(e)]
 
 
 def unknown_labelled(project: str, forge: Forge) -> list[int]:

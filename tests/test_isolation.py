@@ -16,7 +16,7 @@ from pathlib import Path
 import isolation  # noqa: F401,E402 — the user's state is never touched (tests/isolation.py)
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
 
-from sfactory import costconfig, engine, runlog, stores  # noqa: E402
+from sfactory import config, costconfig, engine, flow, gate, runenv, runlog, stores  # noqa: E402
 from sfactory.tasks import store  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -27,30 +27,45 @@ class Isolation(unittest.TestCase):
     def test_tests_launched_inside_a_flow_step_do_not_inherit_its_run(self):
         import os
         import subprocess
-        env = {**os.environ, "FACTORY_RUN": "a-run", "FACTORY_SUBJECT": "7", "FACTORY_IN_BODY": "x", "FACTORY_DATA_TASK": "7",
-               "FACTORY_ENGINE_PYTHON": "/a/builds/python"}
+        run = {"FACTORY_RUN": "a-run", "FACTORY_SUBJECT": "7", "FACTORY_IN_BODY": "x", "FACTORY_DATA_TASK": "7",
+               "FACTORY_RESULT": "/a/run/result.json", "FACTORY_STEP": "build", "FACTORY_PROJECT": "a/project",
+               "FACTORY_ENGINE_PYTHON": "/a/builds/python",
+               **{name: "x" for name in gate.TOLD}}  # what a gate step tells a tier's command, from its owner
+        env = {**os.environ, **run}
         code = ("import sys, os; sys.path.insert(0, 'tests'); import isolation; "
-                "print(isolation.IN_A_RUN, [k for k in os.environ if k.startswith('FACTORY_') and k in isolation.RUN_VARS "
+                f"print(isolation.IN_A_RUN, [k for k in os.environ if k in {sorted(run)!r} or k in isolation.RUN_VARS "
                 "or k.startswith(('FACTORY_IN_', 'FACTORY_DATA_'))])")
         out = subprocess.run([sys.executable, "-c", code], cwd=ROOT, env=env, capture_output=True, text=True).stdout.strip()
         self.assertEqual(out, "True []")  # it knows it was launched from a run, and hands every test a clean environment
 
-    def test_every_name_a_steps_commands_get_is_cleared(self):
-        """A step's `after` check runs the tests in the step's own environment (`flow.step_env`): each name it sets is
-        one the isolation clears, so a test that asks "am I in a step?" (a $FACTORY_RESULT to write) is not told yes."""
+    def test_every_name_a_gate_step_tells_a_tiers_command_is_cleared(self):
+        # isolation.py runs before any sfactory module, so it names them itself: held here to their owner, gate.TOLD,
+        # and gate.TOLD to what gate.told really sets, for a step that names a tier and one that asks every tier
+        self.assertLessEqual(set(gate.TOLD), set(isolation.RUN_VARS))
         import tempfile
-        from unittest import mock
-
-        from sfactory import flow
-
         with tempfile.TemporaryDirectory() as tmp:
-            run = runlog.Run(id="r1", project="o/r", root=tmp, process="p", target="task", subject="7", who="", session="",
-                             executor="engine", billing="plan", started="", event="", data={"task": "7"})
-            with mock.patch.dict(os.environ, {}, clear=True):
-                set_ = flow.step_env(run, "build", "after", 1, {"body": "x"})
-        named = {k for k in set_ if k.startswith("FACTORY_") and not k.startswith(("FACTORY_IN_", "FACTORY_DATA_"))}
-        self.assertLessEqual(named, set(isolation.RUN_VARS))
+            Path(tmp, ".factory.toml").write_text('[[verify.tier]]\nname = "unit"\nwhen = ["**"]\ncommands = ["u"]\n'
+                                                  '[[verify.tier]]\nname = "evals"\nwhen = ["**"]\ncommands = ["e"]\n')
+            told = gate.told(config.load(Path(tmp)), ["evals"], True)
+        self.assertEqual({name for env in told.values() for name in env}, set(gate.TOLD))
 
+    def test_every_name_of_the_factorys_a_runs_environment_sets_is_cleared(self):
+        # held to the two places that say what a run's commands see: runenv.start (what a run begins with) and
+        # flow.step_env (what each step adds). A name either adds that isolation.py does not clear would hand a test
+        # launched inside a flow step that step's own run, step or project.
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            run = runlog.start("shop", tmp, "feature", target="task", subject="7", data={"pr": "7"}, executor="engine")
+            self.addCleanup(runlog.finish, run.id, "stopped")  # it leaves no open run for the tests after it
+            had = dict(os.environ)
+            sets = {**runenv.start(config.load(Path(tmp)), Path(tmp), run.id, "factory/a-branch"),
+                    **flow.step_env(run, "build", "run", 1, {"body": "x"})}
+        names = {name for name, value in sets.items() if name.startswith("FACTORY_") and had.get(name) != value}
+        self.assertLessEqual({"FACTORY_RUN", "FACTORY_BRANCH", "FACTORY_OUT", engine.RUN_PYTHON, flow.IN_FLOW,
+                              "FACTORY_IN_BODY", "FACTORY_DATA_PR", "FACTORY_DATA_TASK"}, names)  # both places, read
+        kept = sorted(name for name in names if name not in isolation.RUN_VARS
+                      and not name.startswith(("FACTORY_IN_", "FACTORY_DATA_")))
+        self.assertEqual(kept, [], "a run's environment sets these, and tests/isolation.py does not clear them")
 
     def test_the_run_log_the_tasks_and_the_engine_state_resolve_outside_the_users_state(self):
         for path in (runlog.db_path(), store.db_path(), stores.state_dir()):

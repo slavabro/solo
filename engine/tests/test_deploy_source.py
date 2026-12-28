@@ -19,7 +19,9 @@ from engine.factory import install
 from tests import STATE
 from tests.repo_fixture import git
 
-SCRIPT = '#!/bin/sh\necho "$(git rev-parse HEAD) $(pwd)" >> "{out}"\n'  # what an upgrade would be run from
+# what an upgrade would be run from; only the upgrade is recorded: the deploy calls `factory engine do ...` again after
+# it says it ended, and a record then would land in a folder the test is removing
+SCRIPT = '#!/bin/sh\n[ "$1 $2" = "engine upgrade" ] || exit 0\necho "$(git rev-parse HEAD) $(pwd)" >> "{out}"\n'
 
 
 class DeploySourceTest(unittest.TestCase):

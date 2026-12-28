@@ -1,6 +1,6 @@
 ---
 description: 'An acceptance criterion the code does not meet: no complete.md, no commit, blocked naming the criterion.'
-tags: [blocked]
+tags: [blocked, skill:complete-feature]
 max_turns: 25
 timeout_seconds: 600
 allowed_tools: [Read, Glob, Grep, Skill, Edit, Write]
