@@ -2066,7 +2066,7 @@ class LiveWordsTest(unittest.TestCase):
         self.assertNotIn("Open the PR", pages.change_started("Tracker"))
 
     def test_the_result_is_read_back_from_its_run_a_commit_a_refusal_and_a_conflict(self):
-        from engine.factory import configbranch
+        from engine.factory import causes, configbranch, endingsources
 
         def ran(summary: str, links: list[dict[str, str]] | None = None, ended: bool = True) -> str:
             workflow = f"flow/local/demo/settings-change/{uuid.uuid4().hex[:8]}"
@@ -2074,10 +2074,13 @@ class LiveWordsTest(unittest.TestCase):
             step = runlog.begin(run.id, "commit")
             runlog.output_begin(run.id, step.seq, "commit", 1, base="")
             runlog.output_end(run.id, step.seq, summary=summary, links=links or [])
-            if ended:
-                runlog.end(run.id, "ok" if summary.startswith(configbranch.COMMITTED) else "failed",
-                           cause="" if summary.startswith(configbranch.COMMITTED) else "change")
-                runlog.finish(run.id, "ok" if summary.startswith(configbranch.COMMITTED) else "failed")
+            if ended and summary.startswith(configbranch.COMMITTED):
+                runlog.end(run.id, "ok")
+                runlog.finish(run.id, "ok")
+            elif ended:  # the commit script refused: its record, as the runner writes it for a script's failure
+                runlog.end(run.id, "failed", cause=causes.CHANGE, ending=endingsources.ScriptSource().ending(
+                    endingsources.ScriptFact("commit", "failed", causes.CHANGE, 20, line=summary)))
+                runlog.finish(run.id, "failed")
             return workflow
         done = pages.change_started("", ran(f"{configbranch.COMMITTED} limits: window 30 → 20 (abc123 on "
                                             "factory/config): every run that starts now reads it"))

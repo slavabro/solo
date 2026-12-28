@@ -22,6 +22,12 @@ from engine.models import FeedRef
 from tests.repo_fixture import git
 from tests.test_flow_engine import EngineCase, make_flow_repo
 
+
+def told(run: runlog.Run) -> str:
+    """Why the run ended, as the terminal tells it (runlog.why, the one reader): empty when nothing ended badly."""
+    said = runlog.why(run, when=str)
+    return said.text() if said is not None else ""
+
 ROOT = Path(__file__).resolve().parents[2]
 PROJECT = "local/demo"
 FOLDER = ".factory"
@@ -105,7 +111,7 @@ class LiveConfig(EngineCase):
         await self.result(acted.workflow_id)
         run = runlog.of_workflow(acted.workflow_id)
         assert run is not None
-        self.assertEqual(run.result, "ok", runlog.why(run))
+        self.assertEqual(run.result, "ok", told(run))
         said = [str(o.get("summary") or "") for o in runlog.outputs(run.id)]
         self.assertTrue(any(x.startswith(f"{configbranch.COMMITTED} ") for x in said), said)  # what the Desk reads
         self.assertFalse([link for o in runlog.outputs(run.id) for link in o.get("links") or []])  # no PR
@@ -172,8 +178,8 @@ class LiveConfig(EngineCase):
             await self.result(acted.workflow_id)
             run = runlog.of_workflow(acted.workflow_id)
             self.assertIsNotNone(run)
-            self.assertEqual(run.result, "failed", runlog.why(run))
-            self.assertIn("no-such-model", runlog.why(run))
+            self.assertEqual(run.result, "failed", told(run))
+            self.assertIn("no-such-model", told(run))
             self.assertEqual(self.head(), before)
 
     async def test_a_schedule_changed_on_the_branch_is_in_the_engines_schedules_once_the_feed_reads_it(self):
