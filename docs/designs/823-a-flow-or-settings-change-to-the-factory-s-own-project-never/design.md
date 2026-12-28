@@ -182,9 +182,9 @@ Reuse `make_project` (`tests/test_flow.py`).
 
 ## Acceptance Criteria
 
-- [ ] `tests/test_backlog.py`, `test_report_steps.py`, `test_delivery_flow.py`, `test_step_waits.py` pass with and without a project patch of `feature-delivery`.
-- [ ] `tests/test_no_own_settings.py` fails when a module outside `SELF_CHECKS` loads `ROOT`'s project.
-- [ ] All 14 calls are moved, deleted as a duplicate of the self-checks, or listed with a reason.
+- [x] `tests/test_backlog.py`, `test_report_steps.py`, `test_delivery_flow.py`, `test_step_waits.py` pass with and without a project patch of `feature-delivery`.
+- [x] `tests/test_no_own_settings.py` fails when a module outside `SELF_CHECKS` loads `ROOT`'s project.
+- [x] All 14 calls are moved, deleted as a duplicate of the self-checks, or listed with a reason.
 - [ ] ~~`flow-apply` and `settings-change` wait on the PR they opened (`checks`) and queue it (`queue`); a live commit ends the run at once.~~ Out of this change: the separate task on how a step learns the run's PR.
 - [ ] PR #819 is re-run on the new base (done when this lands, by the principal's flow, not by this change).
 
