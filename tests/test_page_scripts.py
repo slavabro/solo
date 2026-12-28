@@ -12,13 +12,11 @@ import re
 import subprocess
 import sys
 import tempfile
-import time
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
-from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 import isolation  # noqa: F401,E402 — the user's state is never touched (tests/isolation.py)
@@ -46,7 +44,7 @@ const MATCH = {
   "time[data-clock]": (el) => el.tag === "time" && "data-clock" in el.attrs,
   "time[data-live-at]": (el) => el.tag === "time" && "data-live-at" in el.attrs,
   ".live-state > [data-state]": (el) => "data-state" in el.attrs && cls(el.parentElement || {attrs: {}}, "live-state"),
-  ".row-panel": (el) => cls(el, "row-panel"), ".toolbar": (el) => cls(el, "toolbar"),
+  ".live-state": (el) => cls(el, "live-state"), ".row-panel": (el) => cls(el, "row-panel"), ".toolbar": (el) => cls(el, "toolbar"),
   ":popover-open": (el) => el.popped, "input[data-keep]": (el) => el.tag === "input" && "data-keep" in el.attrs,
   "input:checked": (el) => el.tag === "input" && el.checked,
   "input[data-band]": (el) => el.tag === "input" && "data-band" in el.attrs,
@@ -336,6 +334,10 @@ def assembled() -> str:
 
 
 STUBS = r"""
+  const RealDate = globalThis.Date;  // "today" is the scenario's (given.today), never the machine's
+  class Date extends RealDate {
+    constructor(...a) { if (a.length) super(...a); else super(given.today === undefined ? RealDate.now() : given.today * 1000); }
+  }
   const timers = [], asked = [], answers = [], sources = [];
   let updates = 0;
   const setTimeout = (f, ms) => { const t = {f, ms, live: true}; timers.push(t); return t; };
@@ -364,7 +366,8 @@ STUBS = r"""
   const word = () => document.querySelectorAll(".live-state > [data-state]").find((e) => !e.hidden)
     .textContent.replace(/\s+/g, " ").trim();
 """
-AT = datetime(2026, 11, 20, 14, 3, tzinfo=timezone.utc).timestamp()  # a read of a day before the test's: its time says the date too
+AT = datetime(2026, 11, 20, 14, 3, tzinfo=timezone.utc).timestamp()  # a read: 20 Nov 14:03 UTC
+TODAY = AT + 3600  # the scenario's now, 15:03 the same day: the browser's `Date` and fmt.clock's `now` both take it
 
 
 class LiveScriptTest(unittest.TestCase):
@@ -426,18 +429,13 @@ class LiveScriptTest(unittest.TestCase):
   out.shown = {list: text("live-list").includes("newer"), notes: list.querySelectorAll("[data-updated]").length,
     focus: document.activeElement === list};
   out.timers_after = timers.filter((t) => t.live).length;
-""", next=Tree(self.desk("new", ("D", "A", "C"))).root, last=Tree(self.desk("newer", ("D", "A", "C"))).root, at=AT)
+""", next=Tree(self.desk("new", ("D", "A", "C"))).root, last=Tree(self.desk("newer", ("D", "A", "C"))).root, at=AT,
+                  today=TODAY)
         self.assertEqual(got["opened"], ["/live?read=costs"])  # one stream for the page's reads, each named once
         self.assertEqual((got["connecting"], got["live"]), ("Connecting…", "Live"))
         self.assertEqual(got["timers"], [60_000])  # one: the silence past the beat's bound
-        with mock.patch.dict(os.environ, {"TZ": "UTC"}):
-            time.tzset()
-            try:
-                said = fmt.clock(AT)
-            finally:
-                os.environ.pop("TZ")
-                time.tzset()
-        self.assertEqual(said, "20 Nov 14:03")
+        said = fmt.clock(AT, now=TODAY, tz=timezone.utc)
+        self.assertEqual(said, "14:03")  # read today: the time alone
         self.assertEqual(got["pushed"], {"fetched": 1, "asOf": True, "updates": 1, "word": f"Stale · as of {said}",
                                          "open": False, "kept": {"pick:A": True, "pick:C": False, "pick:D": False},
                                          "clock": said})  # clockText writes fmt.clock's text
@@ -446,6 +444,29 @@ class LiveScriptTest(unittest.TestCase):
         self.assertEqual(got["twice"], 1)  # one note however many pushes come while it is held
         self.assertEqual(got["shown"], {"list": True, "notes": 0, "focus": True})
         self.assertEqual(got["timers_after"], 1)
+
+
+class ClockTest(unittest.TestCase):
+    """A time of day, the one form on the server (fmt.clock) and in the browser (`clockText`): the date before it only
+    when it is not today. Zone and today are given, never the machine's."""
+
+    UTC = timezone.utc
+    TIMES = {"same day": AT, "a minute before midnight, the day before": AT - (14 * 3600 + 4 * 60),
+             "midnight, its own day": AT - (14 * 3600 + 3 * 60)}
+
+    def test_today_is_the_time_alone_and_any_other_day_says_its_date(self):
+        said = {what: fmt.clock(at, now=TODAY, tz=self.UTC) for what, at in self.TIMES.items()}
+        self.assertEqual(said, {"same day": "14:03", "a minute before midnight, the day before": "19 Nov 23:59",
+                                "midnight, its own day": "00:00"})
+        plus_two = timezone(timedelta(hours=2))  # the same instant in another zone: 16:03 there
+        self.assertEqual(fmt.clock(AT, now=TODAY, tz=plus_two), "16:03")
+
+    def test_the_browser_writes_what_the_server_writes(self):
+        page = "".join(f'<p id="t{i}">{ui.clock(at)}</p>' for i, at in enumerate(self.TIMES.values()))
+        got = run(page, STUBS + assembled(), r"""
+  out.said = [0, 1, 2].map((i) => document.getElementById("t" + i).textContent);
+""", today=TODAY)  # node runs in UTC (`run`)
+        self.assertEqual(got["said"], [fmt.clock(at, now=TODAY, tz=self.UTC) for at in self.TIMES.values()])
 
 
 if __name__ == "__main__":

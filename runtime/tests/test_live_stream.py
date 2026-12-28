@@ -73,11 +73,10 @@ class ThreadTickerTest(TickerContract, unittest.TestCase):
             self.event.clear()
 
     def after_cancel(self, ticker, calls):
+        # the proof: every ticker thread has ended, so nothing is left that could call again
         for thread in [t for t in threading.enumerate() if t.name == threaded.ThreadTicker.NAME]:
             thread.join(LIMIT)
             self.assertFalse(thread.is_alive())
-        was = calls[0]
-        self.assertEqual(calls[0], was)
 
 
 if __name__ == "__main__":

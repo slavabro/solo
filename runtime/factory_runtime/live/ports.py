@@ -17,9 +17,11 @@ class Clock(Protocol):
 
 
 class Producer(Protocol):
-    def produce(self, key: ReadKey) -> None:
-        """Read `key` again and answer with `Hub.publish` (from any thread, now or later). A call while a read of the
-        key runs makes it read once more after, and calls made meanwhile are one."""
+    def produce(self, key: ReadKey, again: bool = True) -> None:
+        """Answer `key` with `Hub.publish` (from any thread, now or later). `again` (a probe's tick, a change): read it
+        again now, whatever is held, since the tick or the change is the reason; not (the key's first viewer): a value
+        held and current may be answered as it is. A call with `again` while a read of the key runs makes it read once
+        more after, and calls made meanwhile are one."""
 
 
 class Ticker(Protocol):

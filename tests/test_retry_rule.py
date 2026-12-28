@@ -67,7 +67,15 @@ class Rule(Base):
         self.assertEqual((nxt["step"]["id"], nxt["how"], nxt["open"], nxt["outcomes"]), ("build", "ask", True,
                                                                                          ["continue", "stop"]))
         self.assertEqual(brief.waiting_runs(), {self.run_.id})
+        self.assertFalse(flow.asked_before_it_ran(self.run_.id, "verify"))  # that one failed after it ran
         flow.answer(self.p, self.run_.id, "build", "continue", who="cli", person=True)
+        # asked before the attempt ran: the answer goes with the step's own prompt, and says to do the step again
+        # (seen live, 27 Dec: a session of the last attempt, told only "go on: fix what failed", made nothing in the
+        # new attempt's folder, and the run ended failed)
+        self.assertTrue(flow.asked_before_it_ran(self.run_.id, "build"))
+        told = flow.answer_prompt(self.run_.id, "build")
+        self.assertIn("The person says go on: do the step again on the work as it stands", told)
+        self.assertNotIn("fix what failed", told)
         self.assertTrue(flow.begin(self.p, self.run_.id, "build")["ok"])  # the same open attempt runs, asked once
         (Path(self.run_.root) / "why.txt").write_text("test_gamma failed")
         flow.end(self.p, self.run_.id, "build", "ok")

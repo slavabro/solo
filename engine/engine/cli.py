@@ -20,7 +20,7 @@ from temporalio.client import Client
 
 from factory_runtime import fanout
 from factory_runtime.temporal import get_client
-from engine import actions, api, discuss, ops, registry, settings as settings_mod, tokens
+from engine import actions, api, discuss, live, ops, registry, settings as settings_mod, tokens
 from engine.desk import server as desk
 from engine.factory import flow as factory_flow, hostos as install_hostos, install, runlog, status, targets, ui_fmt
 from engine.readings import Readings
@@ -169,25 +169,25 @@ def api_get(settings: EngineSettings, path: str) -> http.client.HTTPResponse:
                          "`factory engine status` says why") from None
 
 
-MEASURES = (("viewers", "Streams open"), ("keys", "Reads watched"), ("probed", "Reads checked on a timer"),
-            ("changes", "Changes heard"), ("pushes", "Pushes"), ("reconnects", "Reconnects"))
-
-
 def measures_lines(m: dict[str, Any]) -> list[str]:
-    """The live hub's measures as the System page says them: whole counts, the lag in seconds to 0.1 s, "no push yet"
-    before any push, never 0."""
-    lag = (f"{m['lag_last']:.1f} s / {m['lag_max']:.1f} s" if m.get("lag_last") is not None
-           and m.get("lag_max") is not None else "no push yet")
-    return ([f"{label}: {m[key]}" for key, label in MEASURES[:5]] + [f"From change to page, last / worst: {lag}"]
-            + [f"{MEASURES[5][1]}: {m['reconnects']}"])
+    """The live hub's measures as the System page says them (engine/live.py `measure_rows`), one per line."""
+    return [f"{label}: {value}" for label, value in live.measure_rows(m)]
+
+
+def desk_read(settings: EngineSettings, path: str, values: dict[str, str]) -> tuple[int, dict[str, Any]]:
+    """A read the table marks `desk` (only the Desk's process holds what it answers), asked of the Desk's API: the
+    status and the body as the API answered."""
+    query = ("?" + urlencode(values)) if values else ""
+    resp = api_get(settings, desk.API_ROOT + path + query)
+    return resp.status, json.loads(resp.read() or b"{}")
 
 
 def cmd_live(settings: EngineSettings, a: argparse.Namespace) -> int:
-    """The live hub's measures, from the Desk that keeps it (the table's `live` read)."""
-    resp = api_get(settings, desk.API_ROOT + "/engine/live")
-    body = json.loads(resp.read() or b"{}")
-    if resp.status != HTTPStatus.OK:
-        raise SystemExit(f"factory engine: {body.get('error', {}).get('message', resp.reason)}")
+    """The live hub's measures as lines: the table's `live` read, asked of the Desk that keeps it (`desk_read`, as
+    `get /engine/live` asks it)."""
+    status, body = desk_read(settings, "/engine/live", {})
+    if status != HTTPStatus.OK:
+        raise SystemExit(f"factory engine: {body.get('error', {}).get('message', status)}")
     if a.json:
         print(json.dumps(body["data"]))
     else:
@@ -544,6 +544,11 @@ async def cmd_table(client: Client, settings: EngineSettings, a: argparse.Namesp
         if found is None:
             raise SystemExit(f"factory engine: no read at {a.path} (`factory engine get /` lists them)")
         entry, values, preview = found
+        if isinstance(entry, api.Read) and entry.desk:  # held by the Desk's process: asked of its API, as every face
+            path = a.path if a.path.startswith("/") else "/" + a.path
+            status, body = await asyncio.to_thread(desk_read, settings, path, _pairs(a.values))
+            print(json.dumps(body, indent=1, ensure_ascii=False))
+            return 0 if status == HTTPStatus.OK else 1
     else:
         if a.action not in api.ACTIONS:
             raise SystemExit(f"factory engine: no action {a.action} (`factory engine get /` lists them)")

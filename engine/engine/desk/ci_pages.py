@@ -17,7 +17,7 @@ from urllib.parse import urlencode
 
 from engine.readings import Reading
 from engine.desk.pages import shown as with_age
-from engine.desk.pages import (Col, actions, ago, alert, as_of, change_started, live_region, project_label, project_url, tab_back, confirm_button, confirm_page, details, e, empty, info, layout, lede,
+from engine.desk.pages import (Col, actions, alert, as_of, change_started, live_region, project_label, project_url, tab_back, confirm_button, confirm_page, details, e, empty, info, layout, lede,
                                link, mark, mechanics, notice, part, plural, post_form, table)
 from engine.factory import display as display_mod
 from engine.factory import ui_list
@@ -158,7 +158,8 @@ def _runs(rows: list[tuple[str, Snapshot, Pipeline]], now: float, with_project: 
         cells = [link(ci_url(name), project_label(name))] if with_project else []
         cells += [state_mark(p.state), f'{link(pipeline_url(name, p.id), p.workflow)}<div class="note">'
                   f'{e(p.title[:80])}</div>', f"<code>{e(p.branch[:40])}</code>", progress(snap.views.get(p.id)),
-                  duration(p.took()), e(ago(now - p.created) if p.created else "—")]
+                  duration(p.took()), ui.clock(p.created) if p.created else "—"]  # a time of day: a live part's
+        # age would go untrue between pushes
         out.append(cells)
     cols = [Col("Project", phone=False)] if with_project else []
     cols += [Col("Result"), Col("Workflow", phone=False), Col("Branch"), Col("Progress"), Col("Took", num=True),

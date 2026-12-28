@@ -70,15 +70,18 @@ class FakeTicker:
 
 @dataclass
 class FakeProducer:
-    """Records each `produce`; `answer(key)`, when set, gives what it publishes to `hub` at once."""
+    """Records each `produce` (`asked`, and whether it was asked to read again in `again`); `answer(key)`, when set,
+    gives what it publishes to `hub` at once."""
 
     answer: Callable[[ReadKey], Answer | None] | None = None
     hub: object = None
     asked: list[ReadKey] = field(default_factory=list)
+    again: list[bool] = field(default_factory=list)
     called: threading.Event = field(default_factory=threading.Event)
 
-    def produce(self, key: ReadKey) -> None:
+    def produce(self, key: ReadKey, again: bool = True) -> None:
         self.asked.append(key)
+        self.again.append(again)
         self.called.set()
         if self.answer is not None and self.hub is not None:
             got = self.answer(key)

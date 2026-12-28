@@ -710,17 +710,10 @@ def decide() -> str:
 def live_states() -> str:
     """A live page's state word in each of its five states, each with its time, and a part held under a person's edit
     with its "Updated" note: the design system's samples of a page that stays current (/design)."""
-    at = ui.clock(_T)
-    def one(state: str, key: str, word: str) -> str:
-        after = ui.STATE_TIME.get(state)
-        again = ' <a href="">Reload</a>' if state == "lost" else ""
-        return (f'<p><span class="live-state"><span data-state="{state}">{ui.mark(key, word)}'
-                f'{f"{ui.e(after)} {at}" if after else ""}{again}</span></span></p>')
-    note = ('<p class="note updated-note" data-updated role="status">Updated '
-            '<button type="button" class="quiet">Show</button></p>')
-    held = (f'<div class="live updated">{note}<p>A part someone is typing in keeps what they see; its newest version '
-            'waits behind Show.</p></div>')
-    return "".join(one(*x) for x in ui.STATES) + held
+    states = "".join(f"<p>{ui.live_state(shown=state, at=_T, closed=state == 'lost')}</p>" for state, _, _ in ui.STATES)
+    held = (f'<div class="live updated">{ui.updated_note(template=False)}<p>A part someone is typing in keeps what '
+            'they see; its newest version waits behind Show.</p></div>')
+    return states + held
 
 
 # one entry per moved page; the build adds each as its page moves. A page that reads the clock takes NOW.

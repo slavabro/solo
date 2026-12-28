@@ -9,6 +9,7 @@ the form token (`form`); the notice after a change is built from what the engine
 
 from __future__ import annotations
 
+import dataclasses
 import re
 import time
 from collections import Counter
@@ -22,13 +23,14 @@ from urllib.parse import parse_qsl, quote, urlencode, urlsplit
 from zoneinfo import ZoneInfo
 
 from engine import delivery, health as engine_health, ops, production, registry, schedules
+from engine.live import NO_PUSH, measure_rows, seconds_text
 from engine import settings as settings_mod
 from engine.desk import figures
 from engine.desk.repos import CI, PR, RepoGitHub
 from engine import readings
 from engine.readings import Reading
 from engine.factory import display as display_mod
-from engine.factory import deploy_policy, enginesource, flowgraph, flowlib, flowstats, identity, install, outputs, report_model, runlog, sdlc, status, ui, ui_detail, ui_fmt, ui_form, ui_frame
+from engine.factory import deploy_policy, enginesource, flowgraph, flowlib, flowstats, identity, install, outputs, report_model, runlog, runner, sdlc, status, ui, ui_detail, ui_fmt, ui_form, ui_frame
 from engine.factory import flow as factory_flow
 from engine.factory import targets as factory_targets
 from engine.factory import agent as factory_agent
@@ -115,7 +117,7 @@ def empty(text: str, how: str = "") -> str:
 
 def shown(read: Reading[Any], value_html: str, quiet: bool = False) -> str:
     """A live value with how current it is (ui.reading)."""
-    return str(ui.reading(value_html, read.age(), read.error, read.stale(), read.source, quiet))
+    return str(ui.reading(value_html, read.read_at, read.error, read.stale(), read.source, quiet))
 
 
 READ_AGAIN = "read-again"  # the page's one form for Try again (layout writes it, with the form token)
@@ -143,13 +145,14 @@ def as_of(*reads: Reading[Any], now: float | None = None) -> str:
 def read_note(read: Reading[Any] | None, what: str) -> str:
     """How current one reading is, in a list's finding line (ui.read_note); None: not asked for yet."""
     read = read if read is not None else Reading()
-    return str(ui.read_note(what, read.age(), read.source, read.error, read.stale()))
+    return str(ui.read_note(what, read.read_at, read.source, read.error, read.stale()))
 
 
-def live_region(region: str, reads: Iterable[Reading[Any] | None], body: str) -> str:
+def live_region(region: str, reads: Iterable[Reading[Any] | None], body: str, reload: bool = False) -> str:
     """A part of a page kept current while it is open (ui.live): it names the readings it draws, by their live keys
-    (`Reading.wire`), and a push of any of them redraws it. Each one named is a kind the Desk declares a fetch for."""
-    return str(ui.live(region, [r.wire for r in reads if r is not None and r.wire], body))
+    (`Reading.wire`), and a push of any of them redraws it. Each one named is a kind the Desk declares a fetch for.
+    `reload` as ui.live says."""
+    return str(ui.live(region, [r.wire for r in reads if r is not None and r.wire], body, reload))
 
 
 def zone(settings: EngineSettings) -> ZoneInfo:
@@ -391,13 +394,9 @@ def sections(shell: ops.FrameState) -> list[ui_frame.NavSection]:
 def measures_html(m: Any) -> str:
     """The live hub's own numbers (factory_runtime.live Measures): a finding first, then each figure with its unit; the
     lag "no push yet" before any push, never 0."""
-    lag = (f"the last push came {m.lag_last:.1f} s after its change" if m.lag_last is not None else "no push yet")
+    lag = f"the last push came {seconds_text(m.lag_last)} after its change" if m.lag_last is not None else NO_PUSH
     finding = f"{plural(m.viewers, 'stream')} watch {plural(m.keys, 'read')}; {lag}."
-    seconds = (f"{m.lag_last:.1f} s / {m.lag_max:.1f} s" if m.lag_last is not None and m.lag_max is not None
-               else "no push yet")
-    rows = [["Streams open", f"{m.viewers}"], ["Reads watched", f"{m.keys}"], ["Reads checked on a timer", f"{m.probed}"],
-            ["Changes heard", f"{m.changes}"], ["Pushes", f"{m.pushes}"],
-            ["From change to page, last / worst", seconds], ["Reconnects", f"{m.reconnects}"]]
+    rows = measure_rows(dataclasses.asdict(m))
     return f"<p>{e(finding)}</p>" + table([Col("Measure"), Col("Value", num=True)], [[e(a), e(b)] for a, b in rows])
 
 
@@ -455,8 +454,8 @@ def layout(title: str, here: str, settings: EngineSettings, live: Live | None, b
              f'<input type="hidden" name="form" value="{e(settings.form)}"></form>'
              if isinstance(settings, DeskSettings) and settings.form else "")
     templates = ""
-    if "data-live" in body:  # a page with a live part says first whether it is current, and holds the "Updated" note
-        status = str(ui.live_state()) + status
+    if ui.is_live(body):  # a page with a live part says first whether it is current, and holds the "Updated" note
+        status = str(ui.live_state(runner.liveness_bound())) + status
         templates = str(ui.updated_note())
     return document(title, here, (top or str(head(title, back=back))) + body + again, sections(shell), status,
                     templates)
@@ -2635,7 +2634,10 @@ document.querySelectorAll("form[data-dirty]").forEach((f) => {
     }
   };
   clocks();
-  liveRegions({url: "/live", keep, onState: show});
+  const note = () => document.getElementById("live-updated").content.firstElementChild.cloneNode(true);
+  const bound = Number(document.querySelector(".live-state")?.dataset.bound) || null;  // the page's, until a beat says it
+  liveRegions({url: "/live", keep, onState: show, note, bound,
+               views: "summary, input[data-band]", viewKey: (el) => el.dataset.band || el.textContent});
   document.addEventListener("factory:updated", clocks);
 })();
 """
@@ -2777,7 +2779,7 @@ def reading_page(settings: EngineSettings, title: str, what: str, back: str = ""
     """A page whose slow read has not come back yet: it says what is read, never waits for it, and its live part
     names the reading, so the read's end is pushed and the page itself comes back (`data-reload`)."""
     here, project = place_of(back) if back else ("", "")
-    region = live_region("reading", [read], f"<p>{being_read(what)}</p>").replace(" data-live ", " data-live data-reload ", 1)
+    region = live_region("reading", [read], f"<p>{being_read(what)}</p>", reload=True)
     return layout(title, here, settings, None, region, project=project)
 
 
@@ -3241,7 +3243,7 @@ def serving_cell(views: list[Any]) -> tuple[str, str]:
             notes.append(e(h.says))
     fine = [v.health for v in checked if v.health.value is not None and not v.health.error and not v.health.stale()]
     if fine:
-        notes.append(f"read {e(ago(max(r.age() or 0.0 for r in fine)))}")
+        notes.append(f"read at {ui.clock(min(r.read_at for r in fine if r.read_at is not None))}")  # the oldest
     if worst in ("down", "degraded"):
         notes.append(f'its machine may be the cause: {link("/fleet", "Fleet")}')
     if len(views) == 1 and views[0].instance.url:
@@ -3288,7 +3290,7 @@ def running_cell(p: Any, views: list[Any], labels: Labels) -> tuple[str, str]:
     if len(views) > 1:
         notes.append(f"on {sum(r.version == newest.version for r in running)} of {len(views)} instances")
     if newest.ended:
-        notes.append(f"since {e(ui_fmt.ago(time.time() - datetime.fromisoformat(newest.ended).timestamp()))}")
+        notes.append(f"since {ui.clock(datetime.fromisoformat(newest.ended).timestamp())}")
     return (f'<span class="words">{title}</span>' if title else release_link(p.project, newest.version,
                                                                                       labels)), " · ".join(notes)
 

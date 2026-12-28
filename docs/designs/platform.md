@@ -155,8 +155,9 @@ general mechanism"), designed with the backlog ([backlog.md](backlog.md)):
 **On the Desk:**
 
 - **Ages:** a reading's age is shown by the design system: beside a value by `ui.reading`, once for a section by
-  `ui.as_of`, and in a list's finding line by `ui.read_note`. Each says when it was read, says "stale" past `stale`,
-  and gives the reason when the last try failed. No page computes an age itself.
+  `ui.as_of`, and in a list's finding line by `ui.read_note`. Each says when it was read as a time of day
+  (`ui.clock`), says "stale" past `stale`, and gives the reason when the last try failed. No page computes an age
+  itself, and no live part shows one (an age would go untrue between pushes; a Desk test walks every live part).
 - **Live regions:**
   - A read-only region of a page (`ui.live`: a finding, a table; never a form or a button, so nothing moves under a
     click) is kept current by one small script (`desk.js`) while the page is visible. It may hold view-only state
@@ -166,8 +167,9 @@ general mechanism"), designed with the backlog ([backlog.md](backlog.md)):
     last ETag (`If-None-Match`), and put each region's new HTML in place. A page is rendered from kept readings, so
     reading it again costs a render, not a read; an unchanged page is a 304. No page reads itself on a timer.
   - One redraw at a time; a push during one asks for one more. The stream closes while the tab is hidden and resumes
-    from the versions it holds. A region the person is using (focus, an open menu, a changed field) is held and says
-    "Updated · Show".
+    from the versions it holds. A region the person is using (focus on a control in it, an open menu, a changed field)
+    is held and says "Updated · Show"; focus on a disclosure or a group's fold is not use, and comes back after the
+    swap.
   - `factory:updated` fires on the document after each refresh, for a script that works on what a region holds (the
     list's search narrows the new rows).
   - Every page still works without JavaScript.

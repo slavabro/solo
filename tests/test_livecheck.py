@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import fnmatch
 import io
 import shutil
 import sys
@@ -80,10 +81,15 @@ class LiveCheckTest(unittest.TestCase):
 
 
 class ThisRepoTest(unittest.TestCase):
-    def test_the_factory_s_pages_stay_current_through_the_live_module_with_no_exemption(self):
+    def test_the_factory_s_pages_stay_current_through_the_live_module_and_only_the_server_is_exempt(self):
         settings = config.load(ROOT).live
         self.assertTrue(settings.on)
-        self.assertEqual(settings.exempt, {})
+        self.assertEqual(list(settings.exempt), ["engine/engine/desk/server.py"])  # it serves the stream
+        pages = [p for p in livecheck.tracked(ROOT) if p.endswith(".py")
+                 and p.startswith(("engine/engine/desk/", "plugins/factory/sfactory/ui/"))]
+        unread = [p for p in pages if p not in settings.exempt
+                  and not any(fnmatch.fnmatch(p, g) for g in settings.pages)]
+        self.assertEqual(unread, [])  # every Desk module and UI part is page code, a new one too
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             code = livecheck.check(ROOT, settings)

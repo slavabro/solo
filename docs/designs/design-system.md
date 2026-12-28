@@ -177,7 +177,7 @@ or ticked by its own key (`data-keep`).
 | `html.live(region, reads, body)` | A read-only part kept current: it names the reads it draws |
 | `html.live_state()` | The page's state in the top bar, a word with a shape (`status.py`), never colour alone: Connecting… (hourglass), Live (dot), Stale · as of 14:03, Not current · as of 14:03, Connection lost (triangle, with Reload) |
 | `html.updated_note()` | A held part's note: "Updated" and a quiet Show button; the note alone is announced |
-| `html.clock(at)`, `html.as_of` | When a value was read, as a time of day (`fmt.clock`: 14:03, or 26 Dec 14:03 when not today) in a `<time>` the page's script writes in the reader's zone; never an age, which would go untrue with no redraw |
+| `html.clock(at)`, `html.as_of`, `html.reading`, `html.read_note` | When a value was read, as a time of day (`fmt.clock`: 14:03, or 26 Dec 14:03 when not today) in a `<time>` the page's script writes in the reader's zone; never an age, which would go untrue with no redraw. A moment in a live part (a run's start, "since") is a `clock` time too |
 
 A page is three layers, in order: **the decision** (`lede` or the page head), **the meaning** (tables, facts, strips,
 each figure with what it is compared to), **the mechanics** (`mechanics`, folded).

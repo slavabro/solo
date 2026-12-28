@@ -1,6 +1,6 @@
 ---
 description: 'The principles check on the fixture''s second excerpt, a design that starts on the run.failed event: the lens reports (its Looked at line), with no blocking finding and none for principles.no-magic-values.'
-tags: [done]
+tags: [done, skill:lens-practice, skill:practice-principles]
 max_turns: 25
 timeout_seconds: 600
 allowed_tools: [Read, Glob, Grep, Skill]

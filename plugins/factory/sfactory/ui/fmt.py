@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import statistics
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timezone, tzinfo
 
 DASH = "—"
 # A figure is outside its usual when it lies past the upper quartile by this many times the spread between the quartiles
@@ -106,12 +106,12 @@ def ago(seconds: float | None) -> str:
 MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")  # the date's month
 
 
-def clock(at: float, now: float | None = None) -> str:
-    """A time of day, 24-hour: `14:03`; the date before it when it is not today: `26 Dec 14:03`. What a part says
-    when it was read: an age would go untrue with no timer to redraw it, a time of day never does. In this machine's
-    zone; the page's one script writes the same form in the browser's (`clockText`)."""
-    when = datetime.fromtimestamp(at)
-    today = datetime.fromtimestamp(now) if now is not None else datetime.now()
+def clock(at: float, now: float | None = None, tz: tzinfo | None = None) -> str:
+    """A time of day, 24-hour: `14:03`; the date before it when it is not today (as of `now`): `26 Dec 14:03`. What a
+    part says when it was read: an age would go untrue with no timer to redraw it, a time of day never does. In `tz`,
+    by default this machine's zone; the page's one script writes the same form in the browser's (`clockText`)."""
+    when = datetime.fromtimestamp(at, tz)
+    today = datetime.fromtimestamp(now, tz) if now is not None else datetime.now(tz)
     hm = f"{when.hour:02d}:{when.minute:02d}"
     return hm if when.date() == today.date() else f"{when.day} {MONTHS[when.month - 1]} {hm}"
 

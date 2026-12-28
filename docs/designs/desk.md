@@ -184,15 +184,19 @@ and nothing of its own: no page sets a timer or opens a stream (`factory live ch
   stream at `/api/v1/live` to a token of scope read, and `factory engine watch READ` prints it.
 - **Pushed on change.** Each kind is read one way, declared once (`Readings.declare`); the hub keeps one producer per
   viewed key. A read kept is told to it (`Readings`' `kept` hook) and becomes a push only when its version changed
-  (the value, its error or stale flag; never its clock). A change the Desk makes itself (`Readings.changed`, `stale`)
-  reads the viewed keys again; a change another process makes is announced on the notice socket (`live.sock` in the
-  state folder): every store commit that changed rows (`stores.open_db`), every worker activity's end
-  (`live.Announcing`) and each pair a feed is told is stale. A source that sends no change (GitHub, a health probe)
-  is probed at its reader's own `fresh` while someone views it, and never when nobody does.
+  (the value, its error or stale flag; never its clock, nor the clocks of the readings it nests). A change the Desk
+  makes itself (`Readings.changed`, `stale`) reads the viewed keys again, and a person's own is read before their
+  next page even while a stream views it; a change another process makes is announced on the notice socket
+  (`live.sock` in the state folder): every commit to the factory's record that changed rows (`stores.open_db`; a
+  derived cache, the usage scan's, passes `record=False` and stays quiet), every worker activity's end
+  (`live.Announcing`) and each pair a feed is told is stale (only that subject's keys are read again). A source that
+  sends no change (GitHub, a health probe) is read at each tick of its reader's own `fresh` while someone views it,
+  and never when nobody does.
 - **A push redraws the page once.** The page fetches itself and swaps each part's new HTML in place, keeping what the
-  reader opened, folded or ticked. A part the person is using (focus, an open menu, a field they changed) is held:
-  it says "Updated · Show", and Show puts the newest version in. A part whose first read was under way
-  (`data-reload`) brings the whole page back.
+  reader opened, folded or ticked. A part the person is using (focus on a control in it, an open menu, a field they
+  changed) is held: it says "Updated · Show", and Show puts the newest version in. A part whose first read was under
+  way (`data-reload`) brings the whole page back. A swap that names more reads (a project added) reopens the stream
+  for them.
 - **The page says whether it is current**, in the top bar: Connecting… until the first beat, Live, Stale · as of
   14:03 (a read past its `stale_at`), Not current · as of 14:03 (a read's last try failed), Connection lost (silence
   past the liveness bound, or a refused stream, with Reload). Times are times of day (`ui.clock`), never an age,

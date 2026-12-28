@@ -330,7 +330,8 @@ def connect(db: Path | None = None) -> sqlite3.Connection:
     store says it is being rebuilt (`rebuilding`). Each store, new or rebuilt, has its own `made` mark, so a reader
     that kept what it read (Kept) knows its rows are from another store."""
     db = DB if db is None else db
-    con = stores.open_db(db, f"{SCHEMA}\nINSERT OR REPLACE INTO meta VALUES('schema', '{SCHEMA_VERSION}');")
+    con = stores.open_db(db, f"{SCHEMA}\nINSERT OR REPLACE INTO meta VALUES('schema', '{SCHEMA_VERSION}');",
+                         record=False)  # a cache of the transcripts' scan: its refresh is no change to the record
     con.execute("PRAGMA synchronous=NORMAL")
     if _version(con) != SCHEMA_VERSION:
         with locks.held(db.with_name(db.name + ".scan")):

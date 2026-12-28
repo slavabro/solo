@@ -7,33 +7,30 @@ default_branch = "main"
 commands = [
   "PYTHONPATH=plugins/factory python3 -m skillcheck . --strict",
   "PYTHONPATH=plugins/factory python3 -m sfactory os check",
+  # the guards: tests that read the whole repo and so judge every change, in seconds; a build hears them before its PR
+  # (factory verify --no-tiers), and the suites below are the checks on the PR
+  "cd tests && python3 -m unittest test_values_guard test_at_once_guard test_flow_ids_guard test_name test_nothing_unused test_stores test_suite_rule test_launcher",
 ]
 
 [[verify.tier]]            # the tools, skills, hooks and docs: their tests read the whole repo
 name = "tools"
 when = ["**"]
 commands = ["python3 -m unittest discover -s tests"]
-top = "tests"
-affected = "cd tests && python3 -m unittest {modules}"
 
 [[verify.tier]]            # the shared runtime ships apart and depends on nothing else here
 name = "runtime"
 when = ["runtime/**"]
 commands = ["cd runtime && ../.venv/bin/python -m unittest discover -s tests -t ."]
-top = "runtime"
-affected = "cd runtime && ../.venv/bin/python -m unittest {modules}"
 
 [[verify.tier]]            # the engine runs on the runtime and the factory plugin, and its tests run home/bin/factory
 name = "engine"
 when = ["engine/**", "runtime/**", "plugins/factory/**", "home/bin/**"]
 commands = ["cd engine && ../.venv/bin/python -m mypy engine && ../.venv/bin/python -m unittest discover -s tests -t ."]
-top = "engine"
-affected = "cd engine && ../.venv/bin/python -m unittest {modules}"
 
 [[verify.tier]]            # a real agent with the changed skills returns its result and says blocked when it should
 name = "evals"             # (plugins/factory/evals/README.md): paid model calls, so on the engine's machine or by hand only
-when = ["plugins/factory/skills/**", "plugins/factory/sdlc/flows/**", "plugins/factory/sdlc/blocks/**", "plugins/factory/evals/**"]
-commands = ["test -n \"$CI\" || claude plugin eval plugins/factory --trust-plugin --scaffold --ablation none --runs 1 --model sonnet --allow-tools Write Edit --no-publish --max-cost-usd 5 ${FACTORY_OUT:+--output-dir \"$FACTORY_OUT\"}"]  # CI set: it spends nothing
+when = ["plugins/factory/skills/**", "plugins/factory/evals/**", "plugins/factory/sfactory/agentresult.py"]  # what its cases read (evals/README.md)
+commands = ["test -n \"$CI\" || PYTHONPATH=plugins/factory python3 -m sfactory evals run -- claude plugin eval plugins/factory --trust-plugin --scaffold --ablation none --runs 1 --model sonnet --allow-tools Write Edit --no-publish --max-cost-usd 5 ${FACTORY_OUT:+--output-dir \"$FACTORY_OUT\"}"]  # CI set: it spends nothing
 result = "aggregate-result.json"   # in a flow step, written to the step's folder and kept whole: its record shows every case
 
 [worktree]                 # each run gets its own venv: an upgrade installs into it
@@ -134,9 +131,9 @@ owners = ["plugins/factory/sfactory/hostos.py", "runtime/factory_runtime/host.py
 "tests/**" = "tests run each OS's path through stand-ins (the owner's contract tests are tests/test_hostos.py)"
 "runtime/tests/test_host.py" = "the runtime owner's contract tests, per OS"
 
-# the page code `factory live check` reads (sfactory/livecheck.py): the Desk's page modules, by name, with no exemption;
-# its live parts stay current through the live module's one stream, never a timer or a stream of their own
+# the page code `factory live check` reads (sfactory/livecheck.py): every Desk module and every UI part, by glob, so a new
+# page module is checked by default; the one exemption is the server that serves the stream. The live parts stay current through the live module's one stream, never a timer or a stream of their own
 [live]
-pages = ["engine/engine/desk/pages.py", "engine/engine/desk/ci_pages.py", "engine/engine/desk/flows_pages.py",
-         "engine/engine/desk/inbox_pages.py", "engine/engine/desk/overview.py", "engine/engine/desk/repos.py",
-         "engine/engine/desk/samples.py", "plugins/factory/sfactory/ui/html.py"]
+pages = ["engine/engine/desk/*.py", "plugins/factory/sfactory/ui/*.py"]
+[live.exempt]
+"engine/engine/desk/server.py" = "the Desk's HTTP server: it serves the one live stream (/live) as text/event-stream"

@@ -537,26 +537,27 @@ def empty(text: str, how: str = "") -> str:
     return f'<p class="empty">{text}{" " + how if how else ""}</p>'
 
 
-def reading(value_html: str, age: float | None, error: str = "", stale: bool = False, source: str = "",
+def reading(value_html: str, read_at: float | None, error: str = "", stale: bool = False, source: str = "",
             quiet: bool = False) -> str:
-    """A live value with how current it is, the one way (engine/readings.py): "read 2 min ago" in the note's ink;
-    "! Stale" with the age when its reader says it is too old; "Not current" with the reason when the last try failed
-    (the last good value still shown). Never read and failing: the reason alone; never read yet: "Reading…". `quiet`: a value in a table, whose
-    section says once when it was read (as_of): only stale or failed values say anything."""
+    """A live value with how current it is, the one way (engine/readings.py): "read from GitHub at 14:03" in the note's
+    ink; "! Stale" with that time when its reader says it is too old; "Not current" with the reason when the last try
+    failed (the last good value still shown). Never read and failing: the reason alone; never read yet: "Reading…".
+    `quiet`: a value in a table, whose section says once when it was read (as_of): only stale or failed values say
+    anything. A time of day (`clock`), never an age, as `as_of` says why."""
     src = f" from {e(source)}" if source else ""
-    if age is None and not error:  # its first read is under way: the page shows it once it is in
+    if read_at is None and not error:  # its first read is under way: the page shows it once it is in
         return f'{mark("reading", "Reading…")} <span class="note">the first read{src} is under way</span>'
-    if age is None:
+    if read_at is None:
         return f'{mark("unknown", "Couldn’t read")} <span class="note">{e(error)}</span>'
-    when = fmt.ago(age)
+    when = f"read{src} at {clock(read_at)}"
     if quiet and (error or stale):  # in a table: the shape and its word; the section's as_of says why, once
         return f'{value_html} <span class="reading">{mark("unknown", "Not current") if error else mark("degraded", "Stale")}</span>'
     if error:
         return (f'{value_html} <span class="reading">{mark("unknown", "Not current")} '
-                f'<span class="note">read {e(when)}{src}; the last try failed: {e(error)}</span></span>')
+                f'<span class="note">{when}; the last try failed: {e(error)}</span></span>')
     if stale:
-        return f'{value_html} <span class="reading">{mark("degraded", "Stale")} <span class="note">read {e(when)}{src}</span></span>'
-    return value_html if quiet else f'{value_html} <span class="reading note">read {e(when)}{src}</span>'
+        return f'{value_html} <span class="reading">{mark("degraded", "Stale")} <span class="note">{when}</span></span>'
+    return value_html if quiet else f'{value_html} <span class="reading note">{when}</span>'
 
 
 def clock(at: float) -> str:
@@ -583,19 +584,20 @@ def as_of(read_at: float | None, source: str, error: str = "", stale: bool = Fal
     return f'<p class="as-of note">Read {src}at {at}.</p>'
 
 
-def read_note(what: str, age: float | None, source: str, error: str = "", stale: bool = False) -> str:
-    """`as_of` in a few words, for a `summary` line: `what` was read ("Spend over 30 days, read 1 min ago"), its
-    source on hover. Anything but current is said in a shape and words too."""
-    when = fmt.ago(age)
-    if age is None:
+def read_note(what: str, read_at: float | None, source: str, error: str = "", stale: bool = False) -> str:
+    """`as_of` in a few words, for a `summary` line: `what` was read ("Spend over 30 days, read at 14:03"), its
+    source on hover. Anything but current is said in a shape and words too. A time of day, as `as_of`."""
+    if read_at is None:
         said = mark("unknown", f"{what} could not be read") + f": {e(error)}" if error else \
             mark("reading", f"{what} is being read")
-    elif error:
-        said = mark("unknown", f"{what} is not current") + f": read {e(when)}; the last try failed: {e(error)}"
-    elif stale:
-        said = mark("degraded", f"{what} is stale") + f": read {e(when)}"
     else:
-        said = f"{e(what)}, read {e(when)}"
+        when = f"read at {clock(read_at)}"
+        if error:
+            said = mark("unknown", f"{what} is not current") + f": {when}; the last try failed: {e(error)}"
+        elif stale:
+            said = mark("degraded", f"{what} is stale") + f": {when}"
+        else:
+            said = f"{e(what)}, {when}"
     return f'<span class="note read-note"{f" title={chr(34)}From {e(source)}{chr(34)}" if source else ""}>{said}</span>'
 
 
@@ -615,14 +617,24 @@ def progress(steps: Sequence[tuple[str, str, bool]]) -> str:
     return '<span class="progress">' + '<span class="arrow" aria-hidden="true">→</span>'.join(out) + "</span>"
 
 
-def live(region: str, reads: Sequence[str], body: str) -> str:
+LIVE = "data-live"  # what marks a live part: `live` writes it, `is_live` finds it, regions.js looks for it
+
+
+def live(region: str, reads: Sequence[str], body: str, reload: bool = False) -> str:
     """A part of a page kept current while it is open: it names the reads it draws (`Reading.wire`), the page
     subscribes to the union of every part's reads over one stream, and a push of one of them swaps this part's new HTML
     in place (the live module's regions.js). A part the person is using is left as it is and says it was updated.
     Read-only parts only. View-only state (disclosures, folded groups) is kept as the reader left it; ticks and folded
-    rows by their key (`data-keep`)."""
+    rows by their key (`data-keep`). `reload`: a part the next page no longer has brings the whole page back (a page
+    drawn while its first read was under way)."""
     names = " ".join(dict.fromkeys(r for r in reads if r))
-    return f'<div class="live" id="live-{e(region)}" data-live data-reads="{e(names)}">{body}</div>'
+    again = " data-reload" if reload else ""
+    return f'<div class="live" id="live-{e(region)}" {LIVE}{again} data-reads="{e(names)}">{body}</div>'
+
+
+def is_live(html: str) -> bool:
+    """Whether `html` holds a part `live` drew: a page with one says in its top bar whether it is current."""
+    return f" {LIVE}" in html
 
 
 # the page's state: (state, its status in status.py, its word); `stale` and `failed` are the words `as_of` uses
@@ -631,25 +643,36 @@ STATES = (("connecting", "connecting", "Connecting…"), ("live", "live", "Live"
 STATE_TIME = {"stale": " · as of", "failed": " · as of", "lost": ", showing values from"}  # the words before its time
 
 
-def live_state() -> str:
-    """The page's state as a word and a shape, in the top bar of a page with a live part: all five drawn, `connecting`
-    shown until the client hears the first beat; the client unhides the one that holds and fills in its time. Never
-    colour alone: each is a status of status.py."""
+def live_state(bound: float | None = None, shown: str = "connecting", at: float | None = None,
+               closed: bool = False) -> str:
+    """The page's state as a word and a shape, in the top bar of a page with a live part: all five drawn, `shown`
+    (`connecting` until the client hears the first beat) unhidden; the client unhides the one that holds and fills in
+    its time. `at` and `closed` draw a state as the client would (the design system's samples); `bound`, the liveness
+    bound, tells the client how long silence may last before a beat has said it. Never colour alone: each is a status
+    of status.py."""
     def one(state: str, key: str, word: str) -> str:
         after = STATE_TIME.get(state)
-        time = f'{e(after)} <time data-live-at hidden></time>' if after else ""
-        again = ' <a href="" data-reload hidden>Reload</a>' if state == "lost" else ""
-        return (f'<span data-state="{state}"{"" if state == "connecting" else " hidden"}>'
-                f'{mark(key, word)}{time}{again}</span>')
-    return ('<span class="live-state" role="status" aria-live="polite">'
+        here = state == shown
+        time = ""
+        if after:  # the client fills in the time; a state drawn with `at` says it already
+            time = f"{e(after)} " + (clock(at) if here and at is not None else "<time data-live-at hidden></time>")
+        again = f' <a href="" data-reload{"" if here and closed else " hidden"}>Reload</a>' if state == "lost" else ""
+        return f'<span data-state="{state}"{"" if here else " hidden"}>{mark(key, word)}{time}{again}</span>'
+    limit = f' data-bound="{bound:g}"' if bound is not None else ""
+    return (f'<span class="live-state" role="status" aria-live="polite"{limit}>'
             + "".join(one(*x) for x in STATES) + "</span>")
 
 
-def updated_note() -> str:
-    """The note a held part shows: it was updated, and a way to show it (a template the client copies). The note alone
-    is announced; the button is the design system's quiet button (its tap target at phone width)."""
-    return ('<template id="live-updated"><p class="note updated-note" data-updated role="status">Updated '
-            '<button type="button" class="quiet">Show</button></p></template>')
+UPDATED_NOTE = "live-updated"  # the template's id: the Desk's script hands the client a copy of it (regions.js `note`)
+
+
+def updated_note(template: bool = True) -> str:
+    """The note a held part shows: it was updated, and a way to show it, as the template the client copies (or, not
+    `template`, the note itself, as the design system's sample shows it). The note alone is announced; the button is
+    the design system's quiet button (its tap target at phone width)."""
+    note = ('<p class="note updated-note" data-updated role="status">Updated '
+            '<button type="button" class="quiet">Show</button></p>')
+    return f'<template id="{UPDATED_NOTE}">{note}</template>' if template else note
 
 
 # ---- a flow drawn ----------------------------------------------------------------------------------------------

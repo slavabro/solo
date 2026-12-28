@@ -46,7 +46,7 @@ from engine.desk.server import Desk, EngineDown, make_server
 from engine.readings import READERS, Kept, Reader, Readings
 from engine import live as live_mod
 from factory_runtime.live.testing.fakes import FakeClock, FakeTicker
-from engine.factory import enginedeploy, install, runlog, runner, ui
+from engine.factory import enginedeploy, install, runlog, runner, ui, ui_fmt
 from engine.settings import NAMESPACE, EngineSettings
 from engine.support import service
 from engine.worker import make_worker
@@ -213,7 +213,9 @@ class RenderTest(unittest.TestCase):
         stale = pages.ci_mark(failed, quiet=False)
         self.assertIn("Passing", stale)  # the last good value, still shown
         self.assertIn("Not current", stale)
-        self.assertIn("read 25 min ago; the last try failed: gh took longer than 15 s", stale)
+        assert failed.read_at is not None  # when it was read, as a time of day: an age would go untrue between pushes
+        self.assertIn("read at <time", stale)
+        self.assertIn(f">{ui_fmt.clock(failed.read_at)}</time>; the last try failed: gh took longer than 15 s", stale)
         self.assertIn('data-state="unknown"', pages.prs_html(repos.Reading(error="gh failed")))
 
     def test_what_started_a_run_and_the_schedule_in_words(self):
@@ -1610,7 +1612,7 @@ class KeptReadsTest(unittest.TestCase, Isolated, Served):
         for name, found in (("top bar", top), ("Engine tile", tile), ("engine window", window),
                             ("the engine page's top bar", engine_top)):
             assert found is not None, name
-            shown = found.group(1).replace(ui.live_state(), "")  # the page's own state: every word drawn, one shown
+            shown = found.group(1).replace(ui.live_state(runner.liveness_bound()), "")  # the page's own state: every word drawn, one shown
             self.assertIn('data-state="reading"', shown, name)
             self.assertNotIn('data-state="unknown"', shown, name)
 

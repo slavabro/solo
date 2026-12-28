@@ -39,7 +39,6 @@ from collections.abc import Callable, Coroutine, Hashable, Iterator
 from concurrent.futures import Future
 from concurrent.futures import TimeoutError as FutureTimeout
 from dataclasses import dataclass, field, replace
-from functools import partial
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -876,8 +875,7 @@ class Desk:
             if path == "/flows":
                 # never waits: the first read starts behind the page, an old one refreshes (as the Overview's costs)
                 days = ui_list.window(args.get("days"))  # every run until the person picks a window
-                figures = self.readings.ask("flows.figures", scope(days),
-                                            partial(self.flows_figures, settings, catalogue, days))
+                figures = self.readings.ask("flows.figures", scope(days))  # through its one declared fetch
                 return Response(200, flows_pages.flows_page(settings, catalogue, github, args, form, figures, flows_read))
             entry = next((x for x in catalogue.entries if x.id == args.get("id") and x.home == args.get("home", "")), None)
             if entry is None:

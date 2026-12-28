@@ -7,6 +7,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
+import dataclasses
 import http.client
 import io
 import json
@@ -14,19 +15,21 @@ import os
 import re
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from typing import Any
 from unittest import mock
 
 from factory_runtime.live import Beat, Push, Scope, UnknownRead
-from factory_runtime.live.core.hub import Hub
+from factory_runtime.live.core.hub import Hub, Measures
 from factory_runtime.live.testing.fakes import FakeClock, FakeProducer, FakeTicker
 
 from engine import cli, live as live_mod, ops, settings as settings_mod, tokens
+from engine.desk import pages
 from engine.activities import feeds as feed_activities
 from engine.factory import stores
-from engine.readings import READERS, Reader, Readings
+from engine.readings import READERS, Reader, Reading, Readings
 from engine.settings import EngineSettings
 from tests import STATE
 from tests.test_desk import Isolated, Served, behind_pages
@@ -39,9 +42,9 @@ BOUND = 60.0  # the liveness bound the fake hub is given
 class Wired:
     """Readings and a hub on fakes, wired as the Desk wires them."""
 
-    def __init__(self, readers: dict[str, Reader]) -> None:
+    def __init__(self, readers: dict[str, Reader], background: bool = False) -> None:
         self.ticker, self.clock = FakeTicker(), FakeClock()
-        self.readings = Readings(background=False, readers=readers,
+        self.readings = Readings(background=background, readers=readers,
                                  kept=lambda kind, reading: self.producer.answer(kind, reading),
                                  on_change=lambda kind, subject: self.hub.changed(kind, subject))
         self.hub, self.producer = live_mod.build(self.readings, lambda: BOUND, self.ticker, self.clock)
@@ -90,6 +93,61 @@ class ProducerTest(unittest.TestCase):
         self.w.hub.subscribe(["t", "g:acme/app"], {}, lambda: None)
         self.assertEqual([t.seconds for t in self.w.ticker.running], [45])
 
+    def test_two_ticks_of_a_probe_are_two_reads(self):
+        calls = [0]
+
+        def fetch(key: str | None) -> int:
+            calls[0] += 1
+            return 1
+        self.w.readings.declare("g", fetch)
+        self.w.hub.subscribe(["g:acme/app"], {}, lambda: None)
+        self.assertEqual(calls[0], 1)  # its first viewer: never read, so read
+        self.w.ticker.advance(30)
+        self.w.ticker.advance(30)
+        self.assertEqual(calls[0], 3)  # each tick reads: the tick is the reason, not the value's age
+
+    def test_a_failed_read_is_not_tried_again_by_a_new_viewer_before_fresh(self):
+        calls = [0]
+
+        def fetch(key: str | None) -> int:
+            calls[0] += 1
+            raise OSError("GitHub is down")
+        self.w.readings.declare("g", fetch)
+        first = self.w.hub.subscribe(["g:acme/app"], {}, lambda: None)
+        first.close()
+        again = self.w.hub.subscribe(["g:acme/app"], {}, lambda: None)  # a reconnect: a new channel
+        self.assertEqual(calls[0], 1)
+        self.assertEqual([p.error for p in self.w.pushes(again)], ["GitHub is down"])  # told as kept
+
+    def test_an_event_about_one_subject_reads_only_its_viewed_keys_and_a_kind_with_none_is_not_told(self):
+        calls: list[str | None] = []
+
+        def fetch(key: str | None) -> str:
+            calls.append(key)
+            return f"ci of {key}"
+        self.w.readings.declare("g", fetch)
+        self.w.hub.subscribe(["g:acme/app", "g:acme/web"], {}, lambda: None)
+        changes = self.w.hub.measures().changes
+        self.w.readings.stale("g", "acme/app")
+        self.assertEqual(calls, ["acme/app", "acme/web", "acme/app"])  # one GitHub call, not one per viewed key
+        self.w.readings.stale("t")  # nothing of it kept or being read
+        self.assertEqual(self.w.hub.measures().changes, changes + 1)
+
+    def test_a_value_that_nests_readings_pushes_nothing_when_only_their_clocks_moved(self):
+        @dataclasses.dataclass
+        class View:  # as production's ProductView: readings inside the value
+            name: str
+            health: Reading[str]
+        health = ["up"]
+        self.w.readings.declare("g", lambda key: View(key or "", Reading(health[0], time.time(), reader=READERS["production"])))
+        sub = self.w.hub.subscribe(["g:acme/app"], {}, lambda: None)
+        self.assertEqual(len(self.w.pushes(sub)), 1)
+        self.w.ticker.advance(30)  # read again: the nested read_at and age moved, nothing a person reads did
+        self.assertEqual(self.w.pushes(sub), [])
+        health[0] = "down"
+        self.w.ticker.advance(30)
+        self.assertEqual(len(self.w.pushes(sub)), 1)
+
     def test_a_failed_read_is_one_push_with_its_reason_and_keeps_the_last_value(self):
         sub = self.w.hub.subscribe(["t"], {}, lambda: None)
         self.w.pushes(sub)
@@ -99,6 +157,35 @@ class ProducerTest(unittest.TestCase):
         self.assertEqual(failed.error, "the run log is locked")
         self.assertEqual(self.w.readings.of("t").peek(None).value, 1)  # the last good value stays
         self.assertEqual(self.w.hub.measures().viewers, 1)  # the subscription is open
+
+
+class PersonsChangeTest(unittest.TestCase):
+    """A person's own change is read before their next page, even while a stream views the key: the hub's read of it
+    keeps the key expired until it is kept, and the page waits for that read."""
+
+    def test_a_viewed_key_changed_by_a_person_is_read_to_its_end_before_the_next_page(self):
+        w = Wired({"t": Reader("t", "the run log", fresh=60, bound=540, local=True)}, background=True)
+        n, go = {"v": 1}, threading.Event()
+        go.set()
+
+        def fetch(key: str | None) -> int:
+            self.assertTrue(go.wait(LIMIT), "the read was never let go")
+            return n["v"]
+        w.readings.declare("t", fetch)
+        self.assertEqual(w.readings.answering().read("t").value, 1)
+        w.hub.subscribe(["t"], {}, lambda: None)  # the page the person acts from keeps its stream open
+        go.clear()
+        n["v"] = 2
+        kept = w.readings.of("t")
+        real = kept._wait
+
+        def waiting(key: str | None, seconds: float | None) -> None:  # the next page waits: now the read may end
+            go.set()
+            real(key, LIMIT)
+        kept._wait = waiting  # type: ignore[method-assign]
+        self.addCleanup(go.set)
+        w.readings.changed()  # the action: expires the key, and the hub reads it again behind the page
+        self.assertEqual(w.readings.read("t").value, 2)
 
 
 class DeclaredTest(unittest.TestCase, Isolated, Served):
@@ -111,9 +198,7 @@ class DeclaredTest(unittest.TestCase, Isolated, Served):
         self.serve(self, EngineSettings(time_zone="UTC", server_port=1))
         self.sign_in()
 
-    def test_every_reader_declares_its_scope_and_scopes_are_held_to_it(self):
-        for kind, r in READERS.items():
-            self.assertIn(r.scope, Scope.ALL, kind)
+    def test_the_hub_holds_each_key_to_its_reader_s_scope(self):
         hub = Hub(live_mod.Specs(self.desk.readings), FakeProducer(), FakeTicker(), FakeClock(), lambda: BOUND)
         hub.subscribe(["flows.figures", "flows.figures:7"], {}, lambda: None)  # optional: with and without
         for wrong in ("flow.runs", "fleet:acme/app", "nothing"):
@@ -334,6 +419,28 @@ class RoutesTest(unittest.TestCase, Isolated, Served):
         self.assertIn("Live pages", page)
         self.assertIn("no push yet", page)
         self.assertNotRegex(page, r"From change to page, last / worst</td><td[^>]*>0")
+        got = io.StringIO()  # the table's generic `get` reaches the same read: the Desk holds it, so it asks the Desk
+        with mock.patch.dict(os.environ, {cli.TOKEN_VAR: token}), contextlib.redirect_stdout(got):
+            code = asyncio.run(cli.cmd_table(None, settings, argparse.Namespace(command="get", path="/engine/live",
+                                                                                values=[])))
+        self.assertEqual((code, json.loads(got.getvalue())["data"]["viewers"]), (0, 0))
+
+
+class MeasuresTextTest(unittest.TestCase):
+    """The hub's figures as each face says them, from one table (engine/live.py `measure_rows`)."""
+
+    M = Measures(viewers=3, keys=5, probed=2, changes=7, pushes=11, lag_last=0.44, lag_max=2.05, reconnects=1)
+
+    def test_the_lag_reads_to_a_tenth_of_a_second_last_then_worst_and_the_counts_whole(self):
+        # 0.44 -> "0.4"; 2.05 is held as 2.04999… in binary, so Python's .1f gives "2.0"
+        lines = cli.measures_lines(dataclasses.asdict(self.M))
+        self.assertEqual(lines, ["Streams open: 3", "Reads watched: 5", "Reads checked on a timer: 2",
+                                 "Changes heard: 7", "Pushes: 11", "From change to page, last / worst: 0.4 s / 2.0 s",
+                                 "Reconnects: 1"])
+        html = pages.measures_html(self.M)
+        self.assertIn("3 streams watch 5 reads; the last push came 0.4 s after its change.", html)
+        cells = re.findall(r"<td[^>]*>(.*?)</td>", html)
+        self.assertEqual(list(zip(cells[::2], cells[1::2])), [tuple(line.split(": ", 1)) for line in lines])
 
 
 if __name__ == "__main__":

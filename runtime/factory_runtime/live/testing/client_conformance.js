@@ -44,6 +44,10 @@ class El {
   constructor(tag, attrs = {}, kids = []) {
     this.tag = tag; this.attrs = { ...attrs }; this.kids = []; this.parentElement = null; this.listeners = {};
     this.value = attrs.value || ""; this.defaultValue = attrs.value || ""; this.type = attrs.type || "text";
+    if (tag === "select") {  // as a browser's: options, and no defaultValue at all
+      this.defaultValue = undefined; this.type = "select-one"; this.multiple = false;
+      this.options = (attrs.options || []).map((o) => ({ selected: !!o.selected, defaultSelected: !!o.selected }));
+    }
     this.popped = false; this.open = false; this.scrollTop = 0; this.focused = 0; this.textContent = attrs.text || "";
     this.classes = new Set();
     this.classList = { add: (c) => this.classes.add(c), remove: (c) => this.classes.delete(c), contains: (c) => this.classes.has(c) };
@@ -64,6 +68,7 @@ class El {
       "[data-scroll]": () => "data-scroll" in this.attrs, ":popover-open": () => this.popped,
       "input": () => this.tag === "input", "textarea": () => this.tag === "textarea", "select": () => this.tag === "select",
       "button": () => this.tag === "button", "details > summary": () => this.tag === "summary" && this.parentElement?.tag === "details",
+      "summary": () => this.tag === "summary", "input[data-band]": () => this.tag === "input" && "data-band" in this.attrs,
     }[s] || (() => { throw new Error("the stand-in does not answer " + s); }))());
   }
   querySelectorAll(sel) { return this.all().filter((k) => k.matches(sel)); }
@@ -71,6 +76,7 @@ class El {
   addEventListener(name, fn) { (this.listeners[name] ||= []).push(fn); }
   click() { for (const fn of this.listeners.click || []) fn(); }
   focus() { this.focused += 1; document.activeElement = this; }
+  setAttribute(k, v) { this.attrs[k] = v; }
   cloneNode() { const c = new El(this.tag, this.attrs, this.kids.map((k) => k.cloneNode())); c.textContent = this.textContent; return c; }
   // a region's HTML is the name of a fragment the case made (FRAGMENTS), so swapping in a version is exact
   get innerHTML() { return this.attrs["data-fragment"] || ""; }
@@ -79,34 +85,47 @@ class El {
 const FRAGMENTS = {
   plain: () => [new El("p")], v2: () => [new El("p")], v3: () => [new El("p")],
   form: () => [new El("input", { value: "kept" })],
+  folds: () => [new El("details", {}, [new El("summary", { text: "How" })]), new El("input", { type: "checkbox", "data-band": "ops" })],
+  folds2: () => [new El("input", { type: "checkbox", "data-band": "ops" }), new El("details", {}, [new El("summary", { text: "How" })])],
 };
 const region = (id, reads, fragment = "plain") => { const r = new El("div", { id, "data-live": "", "data-reads": reads }); r.innerHTML = fragment; return r; };
 
 const docListeners = {};
-const note = new El("p", { "data-updated": "" }, [new El("button")]);
+const note = () => new El("p", { "data-updated": "", text: "the page's own note" }, [new El("button")]);
 globalThis.document = {
   hidden: false, activeElement: null, body: null,
+  createElement: (tag) => new El(tag),
   querySelectorAll: (sel) => document.body.querySelectorAll(sel),
-  getElementById: (id) => id === "live-updated" ? { content: { firstElementChild: note } } : document.body.all().find((k) => k.id === id) || null,
+  getElementById: (id) => document.body.all().find((k) => k.id === id) || null,
   addEventListener: (name, fn) => { (docListeners[name] ||= []).push(fn); },
   removeEventListener: (name, fn) => { docListeners[name] = (docListeners[name] || []).filter((f) => f !== fn); },
   dispatchEvent: (ev) => { for (const fn of docListeners[ev.type] || []) fn(ev); },
 };
 const setHidden = (hidden) => { document.hidden = hidden; document.dispatchEvent(new Event("visibilitychange")); };
 
-// the page as the server would draw it next: region id -> fragment name
+// the page as the server would draw it next: region id -> fragment name, or {fragment, reads}
 let served = {};
 const fetched = [];
+// each fetch takes the next answer: "reject", {status}, or a promise the case resolves (a slow answer); none: 200
+let answers = [];
+let updates = 0;
 globalThis.location = { href: "http://desk/page", reload: () => { fetched.push("reload"); } };
 globalThis.fetch = async (url, opts) => {
   fetched.push(url);
+  let answer = answers.shift();
+  if (answer && answer.then) answer = await answer;
+  if (answer === "reject") throw new TypeError("Failed to fetch");
   const page = JSON.stringify(served);
-  return { status: 200, text: async () => page, headers: { get: () => "etag-1" } };
+  return { status: answer?.status ?? 200, text: async () => page, headers: { get: () => "etag-1" } };
 };
 globalThis.DOMParser = class {
   parseFromString(text) {
     const page = JSON.parse(text);
-    return { getElementById: (id) => id in page ? (() => { const r = new El("div", { id, "data-reads": "a" }); r.attrs["data-fragment"] = page[id]; return r; })() : null };
+    const drawn = (id) => {
+      const it = typeof page[id] === "string" ? { fragment: page[id], reads: "a" } : page[id];
+      const r = new El("div", { id, "data-reads": it.reads }); r.attrs["data-fragment"] = it.fragment; return r;
+    };
+    return { getElementById: (id) => id in page ? drawn(id) : null };
   }
 };
 const flush = async () => { for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r)); };
@@ -114,8 +133,9 @@ const flush = async () => { for (let i = 0; i < 20; i++) await new Promise((r) =
 // ---- the binding under test, behind one shape: mount(reads) -> {state(), values?, part} --------------------------------
 
 const reset = (bodyKids) => {
-  sources.length = 0; timers.list = []; timers.now = 0; fetched.length = 0; served = {};
+  sources.length = 0; timers.list = []; timers.now = 0; fetched.length = 0; served = {}; answers = []; updates = 0;
   for (const k of Object.keys(docListeners)) delete docListeners[k];
+  document.addEventListener("factory:updated", () => { updates += 1; });
   document.hidden = false; document.activeElement = null;
   document.body = new El("body", {}, bodyKids);
 };
@@ -123,11 +143,11 @@ const reset = (bodyKids) => {
 let mount;
 if (which === "regions") {
   const { liveRegions } = await import(new URL("regions.js", web));
-  mount = (reads) => {
+  mount = (reads, options = {}) => {
     const parts = reads.map((r, i) => region("live-" + i, r));
     reset(parts);
     let last = null;
-    liveRegions({ url: "/live", onState: (s) => { last = s; } });
+    liveRegions({ url: "/live", onState: (s) => { last = s; }, note, ...options });
     return { state: () => last || { state: "connecting", at: null }, parts };
   };
 } else if (which === "react") {
@@ -230,6 +250,32 @@ it("holds: focus, an open popover and an edited field hold a part; nothing else 
   eq(holds(part, null), true, "popover");
   part.kids[0].popped = false;
   eq(holds(part, new El("p")), false, "focus elsewhere");
+  eq(holds(part, part), false, "the part itself, as Show focuses it");
+  const summary = new El("summary");
+  const folds = new El("div", {}, [new El("details", {}, [summary])]);
+  eq([holds(folds, summary), holds(folds, summary, "summary")], [true, false], "a control that only changes the view");
+});
+
+it("holds: a select the person left as drawn does not hold; one they changed does", async () => {
+  const { holds } = await import(new URL("client.js", web));
+  const chosen = new El("select", { options: [{}, { selected: true }] });
+  const first = new El("select", { options: [{}, {}] });
+  first.options[0].selected = true;  // drawn with no option selected: a browser starts it on its first
+  const part = new El("div", {}, [chosen, first]);
+  eq(holds(part, null), false, "as drawn");
+  chosen.options[0].selected = true; chosen.options[1].selected = false;
+  eq(holds(part, null), true, "changed");
+});
+
+it("hidden, shown again and no frame comes: lost after the bound", async () => {
+  const page = mount(["a"]);
+  beat(1000, 60);
+  setHidden(true);
+  setHidden(false);
+  advance(59_999);
+  eq(page.state().state, "live", "inside the bound");
+  advance(1);
+  eq(page.state().state, "lost", "past it");
 });
 
 if (which === "regions") {
@@ -259,6 +305,109 @@ if (which === "regions") {
     part.querySelector("[data-updated]").querySelector("button").click();
     eq([part.innerHTML, part.querySelectorAll("[data-updated]").length, document.activeElement === part],
        ["v3", 0, true], "shown");
+    served = { "live-0": "v2" };
+    push("a", { v: 3 });
+    await flush();
+    eq([part.innerHTML, part.querySelectorAll("[data-updated]").length], ["v2", 0], "after Show, the next push is swapped in");
+  });
+
+  it("the page's bound before any beat: a first load that hears nothing is lost after it", async () => {
+    const page = mount(["a"], { bound: 60 });
+    advance(59_999);
+    eq(page.state().state, "connecting", "inside the bound");
+    advance(1);
+    eq(page.state(), { state: "lost", at: null, closed: false }, "past it");
+  });
+
+  it("an unchanged (304) or refused (502) answer swaps nothing and says nothing; the next push fetches", async () => {
+    const page = mount(["a"]);
+    beat(1000);
+    served = { "live-0": "v2" };
+    for (const [n, status] of [[1, 304], [2, 502]]) {
+      answers = [{ status }];
+      push("a", { v: n });
+      await flush();
+      eq([fetched.length, page.parts[0].innerHTML, updates], [n, "plain", 0], String(status));
+    }
+    push("a", { v: 3 });
+    await flush();
+    eq([fetched.length, page.parts[0].innerHTML, updates], [3, "v2", 1], "the next push");
+  });
+
+  it("a fetch that fails swaps nothing, and the next push fetches again", async () => {
+    const page = mount(["a"]);
+    beat(1000);
+    served = { "live-0": "v2" };
+    answers = ["reject"];
+    push("a");
+    await flush();
+    eq([fetched.length, page.parts[0].innerHTML, updates], [1, "plain", 0], "failed");
+    push("a", { v: 2 });
+    await flush();
+    eq([fetched.length, page.parts[0].innerHTML], [2, "v2"], "not stuck as busy");
+  });
+
+  it("pushes that come during a fetch make one more fetch, not one each", async () => {
+    mount(["a"]);
+    beat(1000);
+    let answer;
+    answers = [new Promise((r) => { answer = r; })];
+    push("a", { v: 1 });
+    push("a", { v: 2 });
+    push("a", { v: 3 });
+    await flush();
+    eq(fetched.length, 1, "one at a time");
+    answer({ status: 200 });
+    await flush();
+    eq(fetched.length, 2, "one more after it");
+  });
+
+  it("a part marked to reload that the next page lacks brings the whole page back", async () => {
+    const page = mount(["a"]);
+    page.parts[0].attrs["data-reload"] = "";
+    beat(1000);
+    served = {};
+    push("a");
+    await flush();
+    eq(fetched, ["http://desk/page", "reload"], "reloaded");
+  });
+
+  it("focus on a disclosure or a fold does not hold: the part is swapped and the focus put back on that control", async () => {
+    const page = mount(["a"], { views: "summary, input[data-band]", viewKey: (el) => el.dataset.band || el.textContent });
+    const part = page.parts[0];
+    part.innerHTML = "folds";
+    beat(1000);
+    for (const [focus, find, v] of [["summary", "summary", 1], ["input[data-band]", "input[data-band]", 2]]) {
+      const was = part.querySelector(focus);
+      was.focus();
+      served = { "live-0": v === 1 ? "folds2" : "folds" };
+      push("a", { v });
+      await flush();
+      const now = part.querySelector(find);
+      eq([part.innerHTML === served["live-0"], now !== was, document.activeElement === now], [true, true, true], focus);
+    }
+  });
+
+  it("a swap that names more reads reopens the stream for them, with the versions held", async () => {
+    mount(["a"]);
+    beat(1000);
+    served = { "live-0": { fragment: "v2", reads: "a b:7" } };
+    push("a");
+    await flush();
+    eq([open().length, open()[0].url], [1, "/live?read=a&read=b%3A7&seen=a%40a-1"], "reopened");
+  });
+
+  it("with no note of the page's own, the module draws its own", async () => {
+    const page = mount(["a"], { note: undefined });
+    const part = page.parts[0];
+    part.innerHTML = "form";
+    beat(1000);
+    document.activeElement = part.kids[0];
+    served = { "live-0": "v2" };
+    push("a");
+    await flush();
+    const said = part.querySelector("[data-updated]");
+    eq([said.textContent, said.querySelector("button").textContent], ["Updated ", "Show"], "its own note");
   });
 } else {
   it("a push gives the value", async () => {

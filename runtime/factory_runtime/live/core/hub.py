@@ -24,7 +24,7 @@ class Measures:
     viewers: int  # streams open: a tab, an API client or a CLI watch each
     keys: int  # reads watched
     probed: int  # reads checked on a timer: one ticker per viewed key whose source cannot tell
-    changes: int  # changes announced (`changed`)
+    changes: int  # changes told (`changed`): one per key named, or one per kind when it names none
     pushes: int
     lag_last: float | None  # seconds from a change to its push being taken by a viewer; None: no push yet
     lag_max: float | None
@@ -101,7 +101,7 @@ class Hub:
                 if channel is None:
                     spec = self._spec_of(key.kind)
                     channel = self._channels[key] = _Channel(key, spec)
-                    if spec.probe_every is not None:
+                    if spec.probe_every is not None:  # each tick reads again: the tick is the reason, never an age
                         channel.cancel = self._ticker.every(spec.probe_every, partial(self._producer.produce, key))
                     begin.append(key)
                 channel.viewers.add(sub)
@@ -111,7 +111,7 @@ class Hub:
                 if channel.latest is not None and channel.latest.version != seen.get(str(key)):
                     sub.pending[str(key)] = channel.latest
         for key in begin:
-            self._producer.produce(key)
+            self._producer.produce(key, again=False)  # a current value held is answered as it is
         sub.wake()
         return sub
 
@@ -125,7 +125,7 @@ class Hub:
             for key in hit:
                 self._channels[key].asked_at = now
         for key in hit:
-            self._producer.produce(key)
+            self._producer.produce(key, again=True)  # a change: read again, whatever is held
 
     def publish(self, key: ReadKey, answer: Answer) -> None:
         """A producer's answer. Nobody views the key: dropped. The same version as the last: kept for new viewers,
@@ -139,6 +139,8 @@ class Hub:
                         answer.stale_at)
             same = channel.latest is not None and channel.latest.version == push.version
             channel.latest = push
+            if same:
+                channel.asked_at = None  # the change it answered found nothing new: no later push is measured from it
             # a viewer that came back holding this version (a restart lost the hub's own) is owed nothing
             woken = [] if same else [s for s in channel.viewers if s.seen.get(push.key) != push.version]
             for sub in woken:

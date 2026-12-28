@@ -1,6 +1,6 @@
 ---
 description: 'The build step''s design_decision input is missing: the build changes nothing and is blocked, saying so.'
-tags: [blocked]
+tags: [blocked, skill:implement-feature]
 max_turns: 25
 timeout_seconds: 600
 allowed_tools: [Read, Glob, Grep, Skill, Edit, Write]

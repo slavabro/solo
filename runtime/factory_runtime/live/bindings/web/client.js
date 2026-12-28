@@ -20,23 +20,37 @@ export function stateOf({ heard, lost, closed, reads, heardAt, now }) {
   return { state: "live", at: heardAt };
 }
 
-// A region a person is using is never swapped: it has the focus, an open popover, or a field they changed and have not
-// sent (its value differs from its default).
-export function holds(region, active) {
-  if (active && region.contains(active)) return true;
+// A region a person is using is never swapped: the focus is on a control inside it (the region itself, focused by
+// "Show", is not use; nor is a control matching `views`, one that only changes what the part shows, as a disclosure),
+// it has an open popover, or a field they changed and have not sent.
+export function holds(region, active, views = "") {
+  if (active && active !== region && region.contains(active) && !(views && active.matches(views))) return true;
   if (region.querySelector(":popover-open")) return true;
-  return [...region.querySelectorAll("input, textarea, select")].some(
-    (f) => f.type !== "hidden" && f.type !== "checkbox" && f.value !== f.defaultValue);
+  return [...region.querySelectorAll("input, textarea, select")].some(liveEdited);
+}
+
+// A field changed from what the page drew: a select by its options (it has no defaultValue; with no option drawn
+// selected, a single select starts on its first), any other by its value.
+function liveEdited(f) {
+  if (f.type === "hidden" || f.type === "checkbox") return false;
+  if (f.options) {
+    const options = [...f.options];
+    const drawn = options.some((o) => o.defaultSelected);
+    return options.some((o, i) => o.selected !== (drawn ? o.defaultSelected : !f.multiple && i === 0));
+  }
+  return f.value !== f.defaultValue;
 }
 
 // Connect the page's reads. `env` carries what the page gives: timer(fn, ms) -> handle, clear(handle), onPush(push),
-// onState({state, at, closed}); `open(url)` only in a test (the client opens the one EventSource itself).
-// Returns {visible(bool), close()}.
-export function connect({ url, reads, env, visible = true }) {
+// onState({state, at, closed}); `open(url)` only in a test (the client opens the one EventSource itself). `bound`: the
+// liveness bound as the page was drawn with it, until a beat says it; each stream opened is lost after that much
+// silence. Returns {visible(bool), reads(list), close()}: `reads` reopens the stream for other reads, with the
+// versions held.
+export function connect({ url, reads, env, visible = true, bound: drawn = null }) {
   const open = env.open || ((u) => new EventSource(u));
   const seen = {};
   const meta = {};
-  let source = null, silence = null, bound = null, heardAt = null, now = null;
+  let source = null, silence = null, bound = drawn, heardAt = null, now = null;
   let heard = false, lost = false, closed = false;
   const report = () => env.onState(stateOf({ heard, lost, closed, reads: meta, heardAt, now }));
   const arm = () => {
@@ -49,6 +63,7 @@ export function connect({ url, reads, env, visible = true }) {
     const query = reads.map((r) => "read=" + encodeURIComponent(r))
       .concat(Object.entries(seen).map(([k, v]) => "seen=" + encodeURIComponent(k + "@" + v)));
     source = open(url + "?" + query.join("&"));
+    arm();  // silence past the bound from now says lost: a stream that never answers too, on a return or a first load
     source.addEventListener("beat", (e) => { const b = JSON.parse(e.data); bound = b.bound; frame(b.at); });
     source.addEventListener("read", (e) => {
       const push = JSON.parse(e.data);
@@ -70,6 +85,7 @@ export function connect({ url, reads, env, visible = true }) {
   start();
   return {
     visible(shown) { visible = shown; if (shown) start(); else stop(); },
+    reads(next) { reads = next; if (source !== null) { stop(); start(); } },
     close() { visible = false; stop(); },
   };
 }

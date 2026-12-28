@@ -6,6 +6,7 @@ Run: python3 -m unittest discover -s tests -p 'test_evals.py'"""
 
 import re
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -37,6 +38,17 @@ def cases() -> list[Path]:
     return sorted(p.parent for p in EVALS.glob("*/prompt.md"))
 
 
+def tag_problems(prompt: Path, skills: set[str]) -> list[str]:
+    """What is wrong with a case's `skill:` tags (evals/README.md): the skill its prompt calls is not among them, or one
+    names no skill of the plugin."""
+    keys, body = frontmatter(prompt)
+    tags = re.findall(r"skill:([a-z-]+)", keys.get("tags", ""))
+    called = re.match(r"/factory:([a-z-]+)", body.strip())
+    problems = [] if called and called[1] in tags else [
+        "tag the case with the skill its prompt calls: skill:<name> (evals/README.md)"]
+    return problems + [f"skill:{t} names no skill the plugin has" for t in sorted(set(tags) - skills)]
+
+
 def words(text: str) -> str:
     return " ".join(text.replace("''", "'").split())
 
@@ -60,6 +72,23 @@ class TheCases(unittest.TestCase):
                 self.assertIn(said[1], skills)
                 scaffold = re.search(r"scaffold_script:\s*(\S+)", (case / "case.yaml").read_text())
                 self.assertTrue(scaffold and (case / scaffold[1]).is_file())
+
+    def test_each_case_is_tagged_with_the_skills_it_reads(self):
+        skills = {p.parent.name for p in (PLUGIN / "skills").glob("*/SKILL.md")}
+        for case in cases():
+            with self.subTest(case.name):
+                self.assertEqual(tag_problems(case / "prompt.md", skills), [])
+
+    def test_a_case_without_the_tag_of_the_skill_it_calls_is_refused(self):
+        skills = {p.parent.name for p in (PLUGIN / "skills").glob("*/SKILL.md")}
+        with tempfile.TemporaryDirectory() as tmp:
+            prompt = Path(tmp) / "prompt.md"
+            prompt.write_text("---\ndescription: 'a new case'\ntags: [done]\n---\n/factory:quick-change 41\n")
+            self.assertEqual(tag_problems(prompt, skills),
+                             ["tag the case with the skill its prompt calls: skill:<name> (evals/README.md)"])
+            prompt.write_text("---\ndescription: 'a new case'\ntags: [done, skill:quick-change, skill:no-such]\n---\n"
+                              "/factory:quick-change 41\n")
+            self.assertEqual(tag_problems(prompt, skills), ["skill:no-such names no skill the plugin has"])
 
     def test_each_case_asks_for_the_result_in_the_schemas_words_and_grades_it(self):
         props = agentresult.SCHEMA["properties"]
@@ -120,20 +149,22 @@ class TheTier(unittest.TestCase):
     def names(self, *paths: str) -> list[str]:
         return [t.name for t in config.tiers_for(self.cfg, list(paths))]
 
-    def test_a_change_to_a_skill_a_flow_or_a_block_runs_the_evals(self):
-        for path in ("plugins/factory/skills/quick-change/SKILL.md", "plugins/factory/sdlc/flows/quick-change.json",
-                     "plugins/factory/sdlc/blocks/quick-change.toml", "plugins/factory/evals/x/prompt.md"):
+    def test_a_change_to_what_its_cases_read_runs_the_evals(self):  # as the selection reads them (sfactory/evalselect.py)
+        for path in ("plugins/factory/skills/quick-change/SKILL.md", "plugins/factory/evals/x/prompt.md",
+                     "plugins/factory/evals/README.md", "plugins/factory/sfactory/agentresult.py"):
             with self.subTest(path):
                 self.assertIn("evals", self.names(path))
 
-    def test_a_change_elsewhere_does_not(self):
-        for path in ("engine/engine/ops.py", "plugins/factory/sfactory/flow.py", "docs/factory-toml.md"):
+    def test_a_change_elsewhere_does_not(self):  # a flow or a block is read by no case
+        for path in ("engine/engine/ops.py", "plugins/factory/sfactory/flow.py", "docs/factory-toml.md",
+                     "plugins/factory/sdlc/flows/quick-change.json", "plugins/factory/sdlc/blocks/quick-change.toml"):
             with self.subTest(path):
                 self.assertNotIn("evals", self.names(path))
 
     def test_it_runs_the_plugins_suite_and_spends_nothing_in_ci(self):
         [command] = self.tier.commands
-        self.assertRegex(command, r"^test -n \"\$CI\" \|\| claude plugin eval plugins/factory ")
+        self.assertRegex(command, r"^test -n \"\$CI\" \|\| PYTHONPATH=plugins/factory python3 -m sfactory evals run -- "
+                                  r"claude plugin eval plugins/factory ")
         for flag in ("--max-cost-usd", "--no-publish", "--trust-plugin", "--scaffold"):
             self.assertIn(flag, command)
 

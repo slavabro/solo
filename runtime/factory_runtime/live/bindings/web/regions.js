@@ -2,15 +2,36 @@
 // page fetch itself once and swap each part's new HTML in, unless the person is using it.
 import { connect, holds } from "./client.js";
 
+// The note a held part shows when the page gives none of its own: "Updated" and a Show button.
+function liveNote() {
+  const note = document.createElement("p");
+  note.setAttribute("data-updated", "");
+  note.setAttribute("role", "status");
+  note.textContent = "Updated ";
+  const show = document.createElement("button");
+  show.type = "button";
+  show.textContent = "Show";
+  note.append(show);
+  return note;
+}
+
 // `keep(region)` (optional) saves what the page wants kept across a swap and returns the function that restores it.
-// `onState(state)` draws the page's state. Returns the client's link, or null on a page with no live part.
-export function liveRegions({ url, keep = () => () => {}, onState, env = {} }) {
+// `onState(state)` draws the page's state. `note()` makes the note a held part shows: an element with
+// `[data-updated]` holding one button (by default the module's own). `views`: a selector for the controls that only
+// change what a part shows (a disclosure by default); focus on one is no use of the part, and the swap puts the focus
+// back on the same control, found by `viewKey`. `bound`: the liveness bound the page was drawn with (connect).
+// Returns the client's link, or null on a page with no live part.
+export function liveRegions({ url, keep = () => () => {}, onState, note = liveNote, views = "summary",
+                              viewKey = (el) => el.textContent, bound = null, env = {} }) {
   const regions = () => [...document.querySelectorAll("[data-live]")];
   if (!regions().length) return null;
-  const reads = [...new Set(regions().flatMap((r) => (r.dataset.reads || "").split(" ").filter(Boolean)))];
+  const readsOf = () => [...new Set(regions().flatMap((r) => (r.dataset.reads || "").split(" ").filter(Boolean)))];
+  let reads = readsOf();
   let busy = false, again = false, tag = null;
   const latest = new WeakMap();  // a held region's newest version: what "Show" puts in
   const swap = (region, next) => {
+    const at = document.activeElement;
+    const focused = at && at !== region && region.contains(at) && at.matches(views) ? viewKey(at) : null;
     const was = new Map([...region.querySelectorAll("details > summary")].map((s) => [s.textContent, s.parentElement.open]));
     const scrolls = [...region.querySelectorAll("[data-scroll]")].map((s) => s.scrollTop);
     const restore = keep(region);
@@ -21,6 +42,7 @@ export function liveRegions({ url, keep = () => () => {}, onState, env = {} }) {
     });
     region.querySelectorAll("[data-scroll]").forEach((s, i) => { s.scrollTop = scrolls[i] || 0; });
     restore();
+    if (focused !== null) [...region.querySelectorAll(views)].find((c) => viewKey(c) === focused)?.focus({preventScroll: true});
     region.classList.remove("updated");
     latest.delete(region);
   };
@@ -28,14 +50,14 @@ export function liveRegions({ url, keep = () => () => {}, onState, env = {} }) {
     latest.set(region, next);
     region.classList.add("updated");
     if (region.querySelector("[data-updated]")) return;
-    const note = document.getElementById("live-updated").content.firstElementChild.cloneNode(true);
-    note.querySelector("button").addEventListener("click", () => {
+    const said = note();
+    said.querySelector("button").addEventListener("click", () => {
       swap(region, latest.get(region));
       region.tabIndex = -1;
-      region.focus();
+      region.focus();  // the part itself, never a control in it: it is not held for that (holds)
       document.dispatchEvent(new Event("factory:updated"));
     });
-    region.prepend(note);
+    region.prepend(said);
   };
   const redraw = async () => {  // one page fetch at a time; a push that comes meanwhile asks for one more
     if (busy) { again = true; return; }
@@ -43,24 +65,29 @@ export function liveRegions({ url, keep = () => () => {}, onState, env = {} }) {
     try {
       do {
         again = false;
-        const res = await fetch(location.href, {credentials: "same-origin", headers: tag ? {"If-None-Match": tag} : {}});
-        if (res.status !== 200) continue;
+        let res;
+        try {
+          res = await fetch(location.href, {credentials: "same-origin", headers: tag ? {"If-None-Match": tag} : {}});
+        } catch { continue; }  // the Desk did not answer: nothing is swapped, the next push asks again
+        if (res.status !== 200) continue;  // unchanged (304) or refused: nothing is swapped, the tag stays
         const fresh = new DOMParser().parseFromString(await res.text(), "text/html");
         let all = true;
         for (const region of regions()) {
           const next = fresh.getElementById(region.id);
           if (!next && "reload" in region.dataset) { location.reload(); return; }  // a page whose first read came back
           if (!next) continue;
-          if (holds(region, document.activeElement)) { hold(region, next); all = false; continue; }
+          if (holds(region, document.activeElement, views)) { hold(region, next); all = false; continue; }
           swap(region, next);
         }
         tag = all ? res.headers.get("ETag") : null;
+        const now = readsOf();  // a swap may name reads the stream does not carry yet (a project added)
+        if ([...now].sort().join(" ") !== [...reads].sort().join(" ")) { reads = now; link.reads(now); }
         document.dispatchEvent(new Event("factory:updated"));
       } while (again);
     } finally { busy = false; }
   };
   const link = connect({
-    url, reads, visible: !document.hidden,
+    url, reads, bound, visible: !document.hidden,
     env: {timer: (f, ms) => setTimeout(f, ms), clear: (h) => clearTimeout(h), onState, onPush: () => { redraw(); },
           ...env},
   });

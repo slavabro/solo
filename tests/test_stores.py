@@ -361,6 +361,19 @@ class NoticeTest(unittest.TestCase):
                 con.execute("INSERT INTO t VALUES (1)")
         self.assertEqual((out.getvalue(), err.getvalue()), ("", ""))
 
+    def test_a_cache_that_is_not_the_record_says_nothing_and_the_usage_cache_is_one(self):
+        told = []
+        with mock.patch.object(stores, "announce", lambda *a: told.append(a)):
+            with closing(stores.open_db(self.state / "a.db", "CREATE TABLE t(x);")) as con, con:
+                con.execute("INSERT INTO t VALUES (1)")
+            self.assertEqual(told, [()])  # the record: one notice, every local kind
+            with closing(stores.open_db(self.state / "c.db", "CREATE TABLE t(x);", record=False)) as con, con:
+                con.execute("INSERT INTO t VALUES (1)")
+            from sfactory import usage
+            with closing(usage.connect(self.state / "usage.db")) as con, con:
+                con.execute("INSERT OR REPLACE INTO meta VALUES('probe', '1')")
+        self.assertEqual(told, [()])  # neither cache said anything
+
 
 class IndexesTest(unittest.TestCase):
     """A store's tables are its format (part of its version); its indexes are access aids, made in place when it opens,

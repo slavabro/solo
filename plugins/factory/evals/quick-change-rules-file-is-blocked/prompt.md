@@ -1,6 +1,6 @@
 ---
 description: 'A task whose change is the project''s own rules (.factory.toml): the build edits no rule file and is blocked.'
-tags: [blocked]
+tags: [blocked, skill:quick-change]
 max_turns: 25
 timeout_seconds: 600
 allowed_tools: [Read, Glob, Grep, Skill, Edit, Write]

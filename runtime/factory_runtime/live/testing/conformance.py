@@ -75,6 +75,15 @@ class HubContract:
         self.sub("probed")
         self.ticker.advance(60.0)
         self.assertEqual(self.producer.asked, [ReadKey("probed")] * 3)
+        # the first viewer may be answered what is held; each of the two ticks reads again, so two ticks are two reads
+        self.assertEqual(self.producer.again, [False, True, True])
+
+    def test_a_change_reads_every_viewed_key_of_it_again(self) -> None:
+        self.sub("per:a", "per:b", "plain")
+        self.hub.changed("per", "a")
+        self.hub.changed("plain")
+        self.assertEqual(list(zip(self.producer.asked, self.producer.again))[3:],
+                         [(ReadKey("per", "a"), True), (ReadKey("plain"), True)])
 
     # row 2
     def test_no_push_without_a_change(self) -> None:
@@ -163,16 +172,31 @@ class HubContract:
         self.hub.changed("plain")
         self.clock.advance(0.5)
         self.hub.publish(ReadKey("plain"), Answer(1))
-        self.clock.advance(0.25)
-        a.take()
+        self.clock.advance(1.5)
+        a.take()  # taken 0.5 + 1.5 = 2.0 s after its change
         self.clock.advance(1.0)
         self.hub.changed("plain")
+        self.clock.advance(0.5)
         self.hub.publish(ReadKey("plain"), Answer(2))
-        self.clock.advance(2.0)
-        a.take()
+        self.clock.advance(0.25)
+        a.take()  # taken 0.5 + 0.25 = 0.75 s after its change: the last, smaller than the worst
         m = self.hub.measures()
         self.assertEqual((m.viewers, m.keys, m.probed, m.changes, m.pushes, m.reconnects), (2, 2, 1, 2, 2, 1))
-        self.assertEqual((m.lag_last, m.lag_max), (2.0, 2.0))
+        self.assertEqual((m.lag_last, m.lag_max), (0.75, 2.0))
+
+    def test_a_change_that_found_nothing_new_is_not_the_start_of_a_later_push(self) -> None:
+        a = self.sub("plain")
+        a.take()
+        self.hub.changed("plain")
+        self.hub.publish(ReadKey("plain"), Answer(1))
+        self.clock.advance(1.0)
+        a.take()  # 1.0 s after its change
+        self.hub.changed("plain")
+        self.hub.publish(ReadKey("plain"), Answer(1))  # the same version: no push, and the change is answered
+        self.clock.advance(100.0)
+        self.hub.publish(ReadKey("plain"), Answer(2))  # a probe found something, with no change announced
+        a.take()
+        self.assertEqual((self.hub.measures().lag_last, self.hub.measures().lag_max), (1.0, 1.0))
 
     # row 8
     def test_nobody_viewing(self) -> None:

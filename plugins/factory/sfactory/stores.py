@@ -213,7 +213,7 @@ class NoticingConnection(sqlite3.Connection):
         return bool(out)
 
 
-def open_db(path: Path, schema: str, indexes: str = "") -> sqlite3.Connection:
+def open_db(path: Path, schema: str, indexes: str = "", record: bool = True) -> sqlite3.Connection:
     """A connection to the SQLite store at `path`. A new file is made whole before anyone can open it: built under a
     name of its own (WAL journal, then `schema`), then linked into place, which fails when another process got there
     first, and theirs is kept. So no connection ever switches a file's journal mode while another holds it, the one
@@ -222,7 +222,9 @@ def open_db(path: Path, schema: str, indexes: str = "") -> sqlite3.Connection:
     `schema` is the store's format, its tables (and any index that is a rule, a UNIQUE one): a change to it is a new
     version. `indexes` are access aids (`CREATE INDEX IF NOT EXISTS`): made in place the first time this process opens
     the file, with no new version, so an older file gains them and keeps every row, and an older build neither sees nor
-    needs them. A commit that changed rows tells the Desk (`NoticingConnection`)."""
+    needs them. `record`: the store is part of the factory's record, so a commit that changed rows tells the Desk
+    (`NoticingConnection`); a cache derived from elsewhere (the usage scans of the transcripts) passes False and stays
+    quiet, since no page reads it as the record and its refresh changes nothing a page shows."""
     if not path.exists():
         path.parent.mkdir(parents=True, exist_ok=True)
         fd, made = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".new")
@@ -238,7 +240,7 @@ def open_db(path: Path, schema: str, indexes: str = "") -> sqlite3.Connection:
         finally:
             for name in (made, *(made + s for s in SIDECARS)):
                 Path(name).unlink(missing_ok=True)
-    con = sqlite3.connect(path, timeout=busy(), factory=NoticingConnection)
+    con = sqlite3.connect(path, timeout=busy(), factory=NoticingConnection if record else sqlite3.Connection)
     if indexes and (key := (str(path), os.stat(path).st_ino, indexes)) not in _INDEXED:
         con.executescript(indexes)
         _INDEXED.add(key)

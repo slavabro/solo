@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import collections
 import re
+from html.parser import HTMLParser
 import unittest
 from typing import Any
 from unittest import mock
@@ -24,6 +25,36 @@ PROJECT = "local/demo"
 # The reads behind the pages: the run log (every read of it opens it), the actions log, the lane and the machine
 # registry, each of which grows with history or the fleet. A redraw takes them only through its reading.
 KEPT = ((runlog, ("connect",)), (ops, ("read_actions", "fleet")), (lane_queue, ("entries",)))
+
+
+AGE = re.compile(r"\bago\b|\bjust now\b")  # what ui_fmt.ago writes: an age, which goes untrue between pushes
+VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"}
+
+
+class LiveText(HTMLParser):
+    """The text inside each `data-live` part of a page, one string per part."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.parts: list[str] = []
+        self._depth = 0  # open elements inside the current part; 0: outside any
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag in VOID:
+            return
+        if self._depth:
+            self._depth += 1
+        elif any(name == "data-live" for name, _ in attrs):
+            self._depth = 1
+            self.parts.append("")
+
+    def handle_endtag(self, tag: str) -> None:
+        if self._depth and tag not in VOID:
+            self._depth -= 1
+
+    def handle_data(self, data: str) -> None:
+        if self._depth:
+            self.parts[-1] += data
 
 
 class ARefreshReadsOnlyWhatIsKept(unittest.TestCase, Isolated, Served):
@@ -47,6 +78,19 @@ class ARefreshReadsOnlyWhatIsKept(unittest.TestCase, Isolated, Served):
                 if status == 200 and re.search(r"data-live[^>]*data-reads=", page):  # a region ui.live drew
                     found.append(target)
         return found
+
+    def test_no_live_part_says_an_age(self) -> None:
+        """A part is redrawn only when what it shows changes, so a time in it is a time of day (ui.clock), never an
+        age ("2 min ago"), which would go untrue on a page left open."""
+        pages = self.live_pages()
+        self.assertIn("/", pages)
+        for target in pages:
+            parser = LiveText()
+            parser.feed(self.get(target)[2])
+            self.assertTrue(parser.parts, target)
+            for text in parser.parts:
+                with self.subTest(target):
+                    self.assertIsNone(AGE.search(text), " ".join(text.split())[:300])
 
     def test_a_live_pages_refresh_runs_no_read_of_its_own(self) -> None:
         pages = self.live_pages()

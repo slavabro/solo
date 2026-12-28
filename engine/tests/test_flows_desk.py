@@ -484,7 +484,7 @@ class FlowsFiguresPageTest(Fixture, unittest.TestCase):
         for dept in {x.department for x in self.view.entries}:
             self.assertIn(f'id="department-{dept or "none"}"', body)
         self.assertIn("2 runs · $0.20 · $0.10 a run · $0.04 billed", text(body))
-        self.assertIn("Spend at list rates so far, read just now", text(body))
+        self.assertRegex(text(body), r"Spend at list rates so far, read at (\d+ \w+ )?\d\d:\d\d")  # a time of day, never an age
 
     def test_the_toggle_draws_a_table_or_the_cards(self):
         """Test 6."""

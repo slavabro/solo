@@ -275,8 +275,9 @@ class Kept(Generic[T]):
                 with self._settled:
                     done = key not in self._dirty
                     self._dirty.discard(key)
-                    if done:
+                    if done:  # this read began after every change to the key: it answers a person's too
                         self._refreshing.discard(key)
+                        self._expired.discard(key)
                         self._settled.notify_all()
         finally:
             if not done:
@@ -350,22 +351,27 @@ class Kept(Generic[T]):
             self._refresh(key, fetch)
 
     def behind(self, key: Key) -> bool:
-        """Expired, announced changed, failed or older than `fresh`: what a look would read again."""
+        """Expired, never read, or tried `fresh` ago or more (a failed try too: it is not tried again before `fresh`
+        is over, as `get` says): what a look would read again."""
         with self._lock:
             have = self._reads.get(key)
             expired = key in self._expired
-        return (expired or have is None or have.read_at is None or bool(have.error)
-                or time.time() - have.tried_at >= self.fresh)
+        return expired or have is None or time.time() - have.tried_at >= self.fresh
 
-    def produce(self, key: Key) -> None:
-        """What the hub's producer calls: a fresh kept value is told to the hub as it is; an old, expired or announced
-        one is read again behind the page. UnknownRead when the kind has no declared fetch."""
+    def produce(self, key: Key, again: bool = True) -> None:
+        """What the hub's producer calls. `again` (a probe's tick, a change): read it again now; a read under way reads
+        once more after. Not (its first viewer): a kept value that is not `behind` is told to the hub as it is, else it
+        is read behind the page. The expired mark stays until the read is kept, so a page loaded meanwhile waits for
+        that read (`get`). UnknownRead when the kind has no declared fetch."""
         fetch = self.fetch_of(key)
-        if not self.behind(key):
+        if not again and not self.behind(key):
             self._kept(self.reader.kind, self.peek(key))
             return
         with self._lock:
-            self._expired.discard(key)  # read now: the next look takes this read, as `get` does after its own
+            if key in self._refreshing:
+                if again:
+                    self._dirty.add(key)
+                return
         self.refresh(key, fetch)
 
     def reread(self, key: Key, fetch: Callable[[], T | Stamped[T]]) -> Reading[T]:
@@ -381,16 +387,19 @@ class Kept(Generic[T]):
         with self._lock:
             return list(self._reads)
 
-    def expire(self, wait: bool = True, of: Callable[[Key], bool] = lambda key: True) -> None:
+    def expire(self, wait: bool = True, of: Callable[[Key], bool] = lambda key: True) -> list[Key]:
         """Changed (the keys `of` picks; every key by default): `wait`, the next look reads again and waits `first`
         for it (a person sees what they did); not, the reads count as old, and the next look refreshes them behind the
-        page. A read under way reads again once it ends, either way."""
+        page. A read under way reads again once it ends, either way. The keys it picked, kept or being read."""
         with self._lock:
-            self._dirty.update(k for k in self._refreshing if of(k))
+            reading = [k for k in self._refreshing if of(k)]
+            kept = [k for k in self._reads if of(k)]
+            self._dirty.update(reading)
             if wait:
-                self._expired.update(k for k in self._reads if of(k))
+                self._expired.update(kept)
             else:
                 self._reads = {k: replace(r, tried_at=0.0) if of(k) else r for k, r in self._reads.items()}
+            return list(dict.fromkeys([*kept, *reading]))
 
     def again(self) -> int:
         """A person asked to try again: each key whose last try failed is read before it is next shown. How many."""
@@ -411,8 +420,9 @@ class Kept(Generic[T]):
 
 class Readings:
     """Every reader's kept reads, by kind: what the Desk's request threads share. `kept(kind, reading)` hears each read
-    kept and `on_change(kind, subject)` each kind a change expired: the live hub's producer and its `changed`, given as
-    callables so this imports no hub."""
+    kept and `on_change(kind, scope)` what a change expired: the live hub's producer and its `changed`, given as
+    callables so this imports no hub. `scope` is one key it expired (its wire scope, "" for a kind read once), or None
+    when it expired every key of the kind; a kind with no key kept or being read is not told."""
 
     def __init__(self, background: bool = True, readers: dict[str, Reader] | None = None,
                  kept: Callable[[str, Reading[Any]], None] = lambda kind, reading: None,
@@ -440,8 +450,7 @@ class Readings:
         shown (a person's own change); not: behind the next look (a flow's step, an agent's call). Each kind expired
         is told to `on_change`, so the pages that show it are pushed its new version."""
         for kind, kept in self._kept.items():
-            if kept.reader.local:
-                kept.expire(wait)
+            if kept.reader.local and kept.expire(wait):
                 self._on_change(kind, None)
 
     def again(self, kind: str = "") -> int:
@@ -474,14 +483,20 @@ class Readings:
     def stale(self, kind: str = "", subject: str = "", wait: bool = True) -> None:
         """An event said these changed: each key of `kind` whose subject is `subject` (the key itself, or a compound
         key's first part) is read again before it is next used. No subject: every key of the kind; no kind: every key
-        kept (a full read). `wait` as `changed` says (a notice from another process: not). Each kind expired is told
-        to `on_change`."""
+        kept (a full read). `wait` as `changed` says (a notice from another process: not). `on_change` is told each
+        key a subject picked, by its exact scope (the hub matches scopes exactly; the subject rule is this one's), or
+        the kind once when there is no subject."""
         def of(key: Key) -> bool:
             return not subject or key == subject or (key or "").split(SCOPE_PARTS)[0] == subject
         for name, kept in self._kept.items():
-            if not kind or name == kind:
-                kept.expire(wait, of)
+            if kind and name != kind:
+                continue
+            picked = kept.expire(wait, of)
+            if not subject and picked:
                 self._on_change(name, None)
+            elif subject:
+                for key in picked:
+                    self._on_change(name, key or "")
 
     def of(self, kind: str) -> Kept[Any]:
         return self._kept[kind]

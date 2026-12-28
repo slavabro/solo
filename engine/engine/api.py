@@ -59,22 +59,26 @@ VERSION = 1
 
 # ---- the one encoder -----------------------------------------------------------------------------------------------
 
-def encode(value: Any) -> Any:
+def encode(value: Any, clocks: bool = True) -> Any:
     """Any value the service returns, as JSON-ready data: a value that says what it carries (`as_dict`: the flow
     figures, never their samples) by that, dataclasses and the engine's models by their fields, paths and times as
-    text, a Reading as its value with where it came from and how old it is."""
+    text, a Reading as its value with where it came from and how old it is. `clocks` off: a nested Reading leaves out
+    when it was read and its age (`READING_CLOCK`), which move at every read and encode whatever the value: the form
+    the live hub's change test reads, so a re-read that found nothing new is no push (engine/live.py)."""
     if isinstance(value, Reading):
-        return {"value": encode(value.value), "reading": reading_meta(value)}
+        meta = reading_meta(value)
+        return {"value": encode(value.value, clocks),
+                "reading": meta if clocks else {k: v for k, v in meta.items() if k not in READING_CLOCK}}
     if callable(getattr(value, "as_dict", None)) and not isinstance(value, type):
-        return encode(value.as_dict())
+        return encode(value.as_dict(), clocks)
     if dataclasses.is_dataclass(value) and not isinstance(value, type):
-        return {f.name: encode(getattr(value, f.name)) for f in dataclasses.fields(value)}
+        return {f.name: encode(getattr(value, f.name), clocks) for f in dataclasses.fields(value)}
     if isinstance(value, BaseModel):  # the engine's own models (a rollout run): by their fields, never their repr
-        return encode(value.model_dump(mode="json"))
+        return encode(value.model_dump(mode="json"), clocks)
     if isinstance(value, dict):
-        return {str(k): encode(v) for k, v in value.items()}
+        return {str(k): encode(v, clocks) for k, v in value.items()}
     if isinstance(value, (list, tuple, set, frozenset)):
-        return [encode(v) for v in value]
+        return [encode(v, clocks) for v in value]
     if isinstance(value, Path):
         return str(value)
     if isinstance(value, datetime):
@@ -82,6 +86,10 @@ def encode(value: Any) -> Any:
     if value is None or isinstance(value, (str, int, float, bool)):
         return value
     return str(value)
+
+
+READING_CLOCK = frozenset({"read_at", "age_seconds"})  # a reading's own clock in `reading_meta`; its staleness stays,
+# since a page says "Stale" and turning so is a change a person sees
 
 
 def reading_meta(r: Reading[Any]) -> dict[str, Any]:
@@ -141,6 +149,7 @@ class Read:
     run: Callable[[Ctx, dict[str, str]], Any]
     scope: Scope = "read"
     settings: tuple[str, ...] = ()  # the settings it shows with their values, by name (above P)
+    desk: bool = False  # answered only by the Desk's process (its live hub): every face outside it asks the Desk's API
 
 
 @dataclass(frozen=True)
@@ -165,7 +174,7 @@ def _live(ctx: Ctx, p: dict[str, str]) -> Any:
     """The live hub's own measures: streams open, reads watched and checked on a timer, changes heard, pushes, the lag
     from a change to a page (None before any push, never 0) and reconnects."""
     if ctx.hub is None:
-        raise Refused("no live hub here: the Desk keeps it (factory engine live asks the Desk)", 503, "no-hub")
+        raise Refused("no live hub here: the Desk keeps it (a face outside the Desk asks its API)", 503, "no-hub")
     return ctx.hub.measures()
 
 
@@ -1038,10 +1047,13 @@ def _flows_figures(ctx: Ctx, view: ops.FlowsView, days: int | None) -> ops.Flows
 def _flows(ctx: Ctx, p: dict[str, str]) -> Any:
     """The catalogue, each flow with its runs and spend, every run's or over the `days` asked for, from the kept reading
     (the Desk's own, never waited for; the CLI's waits, readings.background False): None while it has never been read,
-    never zeros."""
+    never zeros. In the Desk it is read through the kind's one declared fetch, as the Desk's pages read it; a process
+    that declares none (the CLI's, which ends with its answer) reads it here."""
     view = ops.flows_view(ctx.settings)
     days = _window(p)
-    figures = ctx.readings.ask("flows.figures", readings_mod.scope(days), partial(_flows_figures, ctx, view, days))
+    declared = ctx.readings.of("flows.figures").declared_fetch
+    figures = ctx.readings.ask("flows.figures", readings_mod.scope(days),
+                               None if declared else partial(_flows_figures, ctx, view, days))
     read = figures.value
     out = encode(view)
     for entry, x in zip(out["entries"], view.entries):
@@ -1235,7 +1247,7 @@ READS: dict[str, Read] = {r.name: r for r in (
          "table's TOML; user-set changes them", lambda ctx, p: ops.user_settings(), settings=("factory.toml:*",)),
     Read("live", "/engine/live", "the live hub's measures: streams open, reads watched, reads checked on a timer, "
          "changes heard, pushes, the seconds from a change to its push (last and worst; null before any) and "
-         "reconnects", _live),
+         "reconnects", _live, desk=True),
     Read("routes", "/", "this table: every read and action", lambda ctx, p: describe()),
 )}
 
@@ -1243,8 +1255,8 @@ READS: dict[str, Read] = {r.name: r for r in (
 def describe() -> dict[str, Any]:
     """The API as data: what `factory engine get /` and GET /api/v1/ answer."""
     return {"api": VERSION,
-            "reads": [{"name": r.name, "method": "GET", "path": "/api/v1" + r.path, "says": r.says, "scope": r.scope}
-                      for r in READS.values()],
+            "reads": [{"name": r.name, "method": "GET", "path": "/api/v1" + r.path, "says": r.says, "scope": r.scope,
+                       "desk": r.desk} for r in READS.values()],
             "actions": [{"name": a.name, "method": "POST", "path": "/api/v1" + a.path, "says": a.says,
                          "scope": a.scope, "preview": a.preview is not None,
                          "fields": [{"name": f.name, "says": f.says, "required": f.required} for f in a.fields]}

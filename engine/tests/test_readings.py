@@ -116,7 +116,7 @@ class ReadingsTest(unittest.TestCase):
         kept: Kept[str] = Kept(Reader("slow", "a slow source", fresh=60, bound=540))
         first = kept.ask("k", lambda: (go.wait(5), "value")[1])
         self.assertEqual((first.value, first.read_at, first.error), (None, None, ""))  # being read
-        self.assertIn("Reading…", ui.reading(first.value, first.age(), first.error, first.stale(), "a slow source"))
+        self.assertIn("Reading…", ui.reading(first.value, first.read_at, first.error, first.stale(), "a slow source"))
         go.set()
         deadline = time.time() + 5
         while kept.peek("k").read_at is None and time.time() < deadline:
@@ -404,12 +404,18 @@ class DeclaredTest(unittest.TestCase):
         self.assertEqual(got.stale_at(), got.read_at + 60 + 540)
         self.assertIsNone(Reading(reader=self.readers["t"]).stale_at())
 
-    def test_a_change_and_a_stale_event_tell_each_kind_they_expired(self):
+    def test_a_change_and_a_stale_event_tell_what_they_expired_by_its_exact_key(self):
         self.readings.changed(wait=False)
-        self.assertEqual(self.changes, [("t", None)])  # only the factory's own record
+        self.assertEqual(self.changes, [])  # nothing kept or being read: nobody to tell
+        self.readings.declare("g", lambda key: 1)
+        self.readings.read("t", None, lambda: 1)
+        for key in ("acme/app", scope("acme/app", "7"), "other/app"):
+            self.readings.read("g", key)
+        self.readings.changed(wait=False)
+        self.assertEqual(self.changes, [("t", None)])  # only the factory's own record, every key of it
         self.changes.clear()
-        self.readings.stale("g", "acme/app")
-        self.assertEqual(self.changes, [("g", None)])
+        self.readings.stale("g", "acme/app")  # the subject is a key, or a compound key's first part
+        self.assertEqual(self.changes, [("g", "acme/app"), ("g", "acme/app|7")])
         self.changes.clear()
         self.readings.stale()
         self.assertEqual(sorted(self.changes), [("g", None), ("t", None)])
@@ -418,14 +424,17 @@ class DeclaredTest(unittest.TestCase):
         n = {"v": 1}
         self.readings.declare("g", lambda key: n["v"])
         kept = self.readings.of("g")
-        kept.produce("acme/app")  # never read: read now
+        kept.produce("acme/app", again=False)  # its first viewer, never read: read now
         self.assertEqual([r.value for _, r in self.kept], [1])
         n["v"] = 2
-        kept.produce("acme/app")  # fresh: told as kept, the fetch not called
+        kept.produce("acme/app", again=False)  # fresh: told as kept, the fetch not called
         self.assertEqual([r.value for _, r in self.kept], [1, 1])
         self.readings.stale("g", "acme/app", wait=False)
-        kept.produce("acme/app")  # announced changed: read again
+        kept.produce("acme/app", again=False)  # announced changed: read again
         self.assertEqual([r.value for _, r in self.kept], [1, 1, 2])
+        n["v"] = 3
+        kept.produce("acme/app")  # a probe's tick or a change: read again, fresh or not
+        self.assertEqual([r.value for _, r in self.kept], [1, 1, 2, 3])
 
     def test_every_reader_declares_its_scope(self):
         for kind, r in READERS.items():
@@ -437,8 +446,17 @@ class ShownTest(unittest.TestCase):
         r = Reader("t", "GitHub", fresh=60, bound=stale_after - 60)
         return Reading("v", None if age is None else time.time() - age, error, time.time(), r)
 
+    @staticmethod
+    def at(r: Reading[str]) -> str:
+        """When `r` was read, as the page says it: a time of day (never an age, which a push would leave untrue)."""
+        assert r.read_at is not None
+        return fmt.clock(r.read_at)
+
     def test_a_value_says_how_current_it_is_in_words_and_a_shape(self):
-        self.assertIn("read 2 min ago from GitHub", pages.shown(self.reading(150), "<b>v</b>"))
+        read = self.reading(150)
+        said = pages.shown(read, "<b>v</b>")
+        self.assertIn(f"read from GitHub at {self.at(read)}", re.sub(r"<[^>]+>", "", said))
+        self.assertNotIn("ago", said)
         stale = pages.shown(self.reading(900), "<b>v</b>")
         self.assertIn("Stale", stale)
         self.assertIn('data-state="degraded"', stale)  # a shape with the word, never colour alone
@@ -465,13 +483,14 @@ class ShownTest(unittest.TestCase):
         reader = Reader("t", "GitHub", fresh=60, bound=540)
         never, read = Reading(reader=reader), self.reading(150)
         said = pages.read_note(read, "Spend")
-        self.assertIn("Spend, read 2 min ago", said)
+        self.assertIn(f"Spend, read at {self.at(read)}", re.sub(r"<[^>]+>", "", said))
         self.assertIn('title="From GitHub"', said)
         self.assertNotIn("data-state", said)  # current: nothing to point at
+        stale, failed = self.reading(900), self.reading(150, "offline")
         for shown, words in ((None, "Spend is being read"), (never, "Spend is being read"),
                              (self.reading(None, "gh: <offline>"), "Spend could not be read: gh: &lt;offline&gt;"),
-                             (self.reading(900), "Spend is stale: read 15 min ago"),
-                             (self.reading(150, "offline"), "Spend is not current: read 2 min ago; the last try failed: offline")):
+                             (stale, f"Spend is stale: read at {self.at(stale)}"),
+                             (failed, f"Spend is not current: read at {self.at(failed)}; the last try failed: offline")):
             said = pages.read_note(shown, "Spend")
             self.assertIn(words, re.sub(r"<[^>]+>", "", said))
             self.assertIn("data-state", said)  # a shape with the words
