@@ -87,7 +87,7 @@ class ReportSteps(unittest.TestCase):
         step whose every input resolves to a step of that flow (or a source): the design's `looks`; the merge's checks,
         looks, evals, the review and the patch; design to main, which skips look, evals and the bar, its checks and
         patch."""
-        project = sdlc.load(config.load(ROOT))
+        project = shipped_project()
         pids = ["feature-delivery", *sorted(f.stem for f in (ROOT / "plugins/factory/sdlc/flows").glob("*.json")
                                             if json.loads(f.read_text()).get("extends") == "feature-delivery")]
         self.assertLessEqual({"design-to-main", "quality-fix"}, set(pids))

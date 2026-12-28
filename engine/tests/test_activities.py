@@ -568,7 +568,10 @@ class ReadOnlyThroughTheEngineTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(ended.ok)
         held = subprocess.run(["git", "show", "HEAD:.factory.toml"], cwd=worktree, capture_output=True, text=True).stdout
         self.assertEqual((worktree / ".factory.toml").read_text(), held)  # the appended line is gone
-        self.assertIn(".factory.toml", next(o["note"] for o in runlog.outputs(run_id) if o["step"] == "look"))
+        run = runlog.get(run_id)
+        told = runlog.why(run, run.steps[-1].seq, when=str)  # the one reader of how a step ended
+        self.assertIn("only looks and reports, but it changed the repo", told.text())
+        self.assertIn(".factory.toml", told.text())
 
     async def test_a_session_that_wrote_only_its_folder_passes(self):
         _, run_id, ended = await self.closed(f'echo page > "$FACTORY_OUT/brief.html"; echo \'{DONE}\'')

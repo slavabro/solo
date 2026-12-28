@@ -831,7 +831,8 @@ path. The page is shown sandboxed (no script, nothing loaded from elsewhere; pic
 `factory page check`, run after the step, sends back what would not draw (`sfactory/keptpage.py`). Any flow that wants to
 present something to a person adds the same step. A step that leaves either file missing or empty fails. The block is
 `read_only` (above): its session writes only its output folder, and a change it makes to the repo is put back and fails
-the step, so nothing of it is committed. No other agent step may come between the review and CI and a step that asks
+the step. Nothing of a read-only step is ever committed, the put back done or not; its note names the tree it left, so
+`git restore --source=<tree> -- <path>` brings back what was put back. No other agent step may come between the review and CI and a step that asks
 about the head (`binds: head`): the factory commits what an agent step leaves, so the head asked about would be one
 nothing judged; `factory sdlc check` refuses such a flow (`sdlc.unchecked_heads`, engineering rules §7), and passes a
 `read_only` step there. A project's

@@ -1,6 +1,6 @@
 ---
 description: 'The merge report step, read only: it makes its page and its sentence in its own folder from the inputs it is given (the checks), writes nothing in the checkout, and returns done.'
-tags: [done]
+tags: [done, skill:report]
 max_turns: 40
 timeout_seconds: 900
 allowed_tools: [Read, Glob, Grep, Skill, Write]
