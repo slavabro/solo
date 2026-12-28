@@ -493,14 +493,14 @@ schemes = ["light", "dark"]
 
 ## Acceptance Criteria
 
-- [ ] `FlowInput` and `Image` (`engine/engine/models.py`) hold no image bytes; a test reads a `task.capture` start's recorded history and finds only references, and the largest allowed start's payload is at most Temporal's error size by construction (`count_room`).
-- [ ] The draft and revise-draft steps copy every stored image into their inputs (`flow._copy_images`); a missing or wrong-size one returns the reason naming it and the step stops.
-- [ ] `image_bytes` in `engine/engine/settings.py` has a derived default, is shown and changed in the Desk, API and CLI, and `engine/tests/test_every_face.py` passes with no gap entry.
-- [ ] The Desk's body limit (`engine/engine/desk/server.py`) derives from `image_bytes`, and a request over it is refused with 413.
+- [x] `FlowInput` and `Image` (`engine/engine/models.py`) hold no image bytes; a test reads a `task.capture` start's recorded history and finds only references, and the largest allowed start's payload is at most Temporal's error size by construction (`count_room`).
+- [x] The draft and revise-draft steps copy every stored image into their inputs (`flow._copy_images`); a missing or wrong-size one returns the reason naming it and the step stops.
+- [x] `image_bytes` in `engine/engine/settings.py` has a derived default, is shown and changed in the Desk, API and CLI, and `engine/tests/test_every_face.py` passes with no gap entry.
+- [x] The Desk's body limit (`engine/engine/desk/server.py`) derives from `image_bytes`, and a request over it is refused with 413.
 - [ ] `ImagesState` draws the refused look and `/design` shows it, at phone width and in both themes (look:design-images).
-- [ ] `images_refusal` through a called flow has its tests, with unknown staying unknown (`tests/test_inputs.py`).
+- [x] `images_refusal` through a called flow has its tests, with unknown staying unknown (`tests/test_inputs.py`).
 - [ ] `ImagesInARealBrowser` passes in CI's log.
-- [ ] A refused or failed start leaves no staged folder; the upkeep pass removes an orphan.
+- [x] A refused or failed start leaves no staged folder; the upkeep pass removes an orphan.
 
 ## Open Questions
 
