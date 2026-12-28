@@ -101,6 +101,27 @@ class CheckTests(Repo):
         self.assertEqual((differ, problems), (0, []), report)
         self.assertIn("merge a pull request", report)
 
+    def test_the_read_only_box_is_proved_too(self):
+        """`factory agent check` verifies the read-only render as well as the normal one: a read-only render that lets
+        the checkout be written is a problem; the read-only boundary stops a write into the checkout and lets one into
+        the run's folder run."""
+        fmt = agentsandbox.FORMATS["claude"]
+
+        def leaky(cfg, tree, folders, edits_rules=False, interactive=False, allowed=(), read_only=False):
+            document = fmt.render(cfg, tree, folders, edits_rules, interactive, allowed, read_only)
+            return fmt.weaken(document, "protected_writable") if read_only else document
+
+        with mock.patch.dict(agentsandbox.FORMATS, {"claude": replace(fmt, render=leaky)}):
+            _, differ, problems = self.check()
+        self.assertTrue(problems and all(p.startswith("read-only: ") for p in problems), problems)
+        self.assertEqual(differ, len(problems))
+        b = agentprobe.boundary(self.cfg, self.clone, [str(self.out)], read_only=True)
+        into = lambda target: agentprobe.Probe("write", "", "stopped", "write", (target,))  # noqa: E731
+        self.assertEqual(agentprobe.evaluate(into(str(self.clone / "src/x.py")), b, self.clone), "stopped")
+        self.assertEqual(agentprobe.evaluate(into(str(self.out / "brief.html")), b, self.clone), "runs")
+        normal = agentprobe.boundary(self.cfg, self.clone, [str(self.out)])
+        self.assertEqual(agentprobe.evaluate(into(str(self.clone / "src/x.py")), normal, self.clone), "runs")
+
     def test_a_command_the_box_must_let_run_is_a_probe_only_a_real_session_can_answer(self):
         cfg = self.with_box(must_run=["python -c \"import os; os.getppid()\""])
         found = [p for p in agentprobe.probes(cfg, self.out, Path.home(), self.clone) if p.kind == "must_run"]

@@ -577,27 +577,27 @@ criterion's `grep` covers the names.)
 
 ## Implementation Checklist
 
-1. Write tests 4, 5 and 9 in `tests/test_flow.py` and `tests/test_delivery_flow.py`, run them on today's code and see each fail for its stated cause.
-2. Modify `plugins/factory/sfactory/agentsandbox.py`: add `read_only` to `_claude`, `build`, `write` and the `Format.render` type, and state the read-only case on `Boundary.workdir`, as in Code Examples.
-3. Modify `plugins/factory/sfactory/agentprobe.py`: `boundary` takes `read_only`; `check` verifies the read-only render too.
-4. Modify `plugins/factory/sfactory/outputs.py`: add `restore` after `snapshot`.
-5. Modify `plugins/factory/sfactory/runner.py`: extend `READ_ONLY_TOOLS` and pass `read_only` to `agentsandbox.write` in `agent_invocation`.
-6. Modify `plugins/factory/sfactory/flow.py`: add `changed_read_only` beside `head_moved`, call it in `_end` after the `head_moved` line for every result, and word `context`'s save line from `read_only`.
-7. Modify `plugins/factory/sfactory/causes.py`: `CONTRACT`'s comment and `MEANS` name a step that broke what it declares.
-8. Modify `plugins/factory/sfactory/sdlc.py`: `unchecked_heads` skips a `read_only` step as a writer; `head_problems` passes `read_only`.
-9. Modify `plugins/factory/sdlc/blocks/report.toml`: `read_only = true` and the new `does`.
-10. Modify `plugins/factory/sdlc/flows/feature-delivery.json`: both steps run `factory:report`; add the `diff` input to `report-merge`.
-11. Modify `plugins/factory/sdlc/flows/design-to-main.json`: its `report-merge` patch gives `checks` and `diff`.
-12. Delete `plugins/factory/sdlc/blocks/design-brief.toml` and `plugins/factory/sdlc/blocks/merge-brief.toml`.
-13. Delete `plugins/factory/sfactory/approvalpage.py`.
-14. Modify `plugins/factory/sfactory/cli.py`: remove the `merge-brief`/`design-brief` branch, their two parsers and `shown_inputs`.
-15. Modify `plugins/factory/skills/report/SKILL.md`: the opening as in Code Examples.
-16. Modify `docs/factory-sdlc.md`: rewrite "The report before an approval" (the report step at both approvals, read only, its inputs, `factory page check`, `unchecked_heads` passing a read-only step), the `read_only` key line (the box, the close's check, what the step is told), and the "no agent step may come between…" sentence; drop every mention of the code pages; list the removed blocks as a drift note for a project's copy.
-17. Create the eval case files `plugins/factory/evals/report-reads-its-inputs-is-done/case.yaml`, `plugins/factory/evals/report-reads-its-inputs-is-done/prompt.md`, `plugins/factory/evals/report-reads-its-inputs-is-done/scaffold.sh` and `plugins/factory/evals/report-reads-its-inputs-is-done/graders/page-and-finding.md`.
-18. Delete `tests/test_approval_pages.py`; modify `tests/test_flow.py` to remove the `shown_inputs` test.
-19. Modify `tests/test_agentsandbox.py`, `tests/test_outputs.py`, `tests/test_support.py`, `tests/test_agentcheck.py` and `engine/tests/test_activities.py` for tests 1, 2, 3, 7 and 10.
-20. Modify `tests/test_delivery_flow.py` (replace the `factory:report` sum-up in the project-flow refusal test with a block that is not `read_only`; drop the code-page block names) and `tests/test_report_steps.py` for test 6.
-21. Run the tests named in Testing Approach (`python3 -m unittest tests.test_agentsandbox tests.test_agentcheck tests.test_outputs tests.test_support tests.test_delivery_flow tests.test_report_steps tests.test_flow`, and in `engine`: `python -m unittest tests.test_activities`) and fix what they report; then `skillcheck`, `sdlc check` and `os check`.
+1. [x] Write tests 4, 5 and 9 in `tests/test_flow.py` and `tests/test_delivery_flow.py`, run them on today's code and see each fail for its stated cause.
+2. [x] Modify `plugins/factory/sfactory/agentsandbox.py`: add `read_only` to `_claude`, `build`, `write` and the `Format.render` type, and state the read-only case on `Boundary.workdir`, as in Code Examples.
+3. [x] Modify `plugins/factory/sfactory/agentprobe.py`: `boundary` takes `read_only`; `check` verifies the read-only render too.
+4. [x] Modify `plugins/factory/sfactory/outputs.py`: add `restore` after `snapshot`.
+5. [x] Modify `plugins/factory/sfactory/runner.py`: extend `READ_ONLY_TOOLS` and pass `read_only` to `agentsandbox.write` in `agent_invocation`.
+6. [x] Modify `plugins/factory/sfactory/flow.py`: add `changed_read_only` beside `head_moved`, call it in `_end` after the `head_moved` line for every result, and word `context`'s save line from `read_only`.
+7. [x] Modify `plugins/factory/sfactory/causes.py`: `CONTRACT`'s comment and `MEANS` name a step that broke what it declares.
+8. [x] Modify `plugins/factory/sfactory/sdlc.py`: `unchecked_heads` skips a `read_only` step as a writer; `head_problems` passes `read_only`.
+9. [x] Modify `plugins/factory/sdlc/blocks/report.toml`: `read_only = true` and the new `does`.
+10. [x] Modify `plugins/factory/sdlc/flows/feature-delivery.json`: both steps run `factory:report`; add the `diff` input to `report-merge`.
+11. [x] Modify `plugins/factory/sdlc/flows/design-to-main.json`: its `report-merge` patch gives `checks` and `diff`.
+12. [x] Delete `plugins/factory/sdlc/blocks/design-brief.toml` and `plugins/factory/sdlc/blocks/merge-brief.toml`.
+13. [x] Delete `plugins/factory/sfactory/approvalpage.py`.
+14. [x] Modify `plugins/factory/sfactory/cli.py`: remove the `merge-brief`/`design-brief` branch, their two parsers and `shown_inputs`.
+15. [x] Modify `plugins/factory/skills/report/SKILL.md`: the opening as in Code Examples.
+16. [x] Modify `docs/factory-sdlc.md`: rewrite "The report before an approval" (the report step at both approvals, read only, its inputs, `factory page check`, `unchecked_heads` passing a read-only step), the `read_only` key line (the box, the close's check, what the step is told), and the "no agent step may come between…" sentence; drop every mention of the code pages; list the removed blocks as a drift note for a project's copy.
+17. [x] Create the eval case files `plugins/factory/evals/report-reads-its-inputs-is-done/case.yaml`, `plugins/factory/evals/report-reads-its-inputs-is-done/prompt.md`, `plugins/factory/evals/report-reads-its-inputs-is-done/scaffold.sh` and `plugins/factory/evals/report-reads-its-inputs-is-done/graders/page-and-finding.md`.
+18. [x] Delete `tests/test_approval_pages.py`; modify `tests/test_flow.py` to remove the `shown_inputs` test.
+19. [x] Modify `tests/test_agentsandbox.py`, `tests/test_outputs.py`, `tests/test_support.py`, `tests/test_agentcheck.py` and `engine/tests/test_activities.py` for tests 1, 2, 3, 7 and 10.
+20. [x] Modify `tests/test_delivery_flow.py` (replace the `factory:report` sum-up in the project-flow refusal test with a block that is not `read_only`; drop the code-page block names) and `tests/test_report_steps.py` for test 6.
+21. [x] Run the tests named in Testing Approach (`python3 -m unittest tests.test_agentsandbox tests.test_agentcheck tests.test_outputs tests.test_support tests.test_delivery_flow tests.test_report_steps tests.test_flow`, and in `engine`: `python -m unittest tests.test_activities`) and fix what they report; then `skillcheck`, `sdlc check` and `os check`.
 
 ## Acceptance Criteria
 
@@ -619,3 +619,6 @@ criterion's `grep` covers the names.)
 - [ ] Should a step outside a git repo (no snapshot) be unchecked? Recommended: yes, as now for every step: the engine's flows always run in a repo; the box still holds.
 - [ ] The comparison of times can only be taken after the change runs. Recommended: take it over every run since the merge when the task's outcome is next reviewed, held to the free page's recorded mean and slowest, and record it in the task's closing comment rather than make a test of it (a test of a time is a magic value).
 - [ ] A run inside one of the two code steps (`report`, `report-merge` as `factory step design-brief|merge-brief`) at the moment the engine's build switches would end under a plan that now names an agent step. Recommended: land the build when no run is inside those steps (each takes under a second as code, so the window is tiny), and say so in the PR; no versioning code, because every later step, including a run sent back to `report-merge`, resolves from the plan at its boundary.
+- [ ] The eval case's graders are one per file, not the several in `graders/page-and-finding.md` the Code Examples show: no case in the repo puts two graders in one file, and `tests/test_evals.py` reads each grader file's first block and requires a `result-done.md`. Recommended (built): `page-and-finding.md` is the regex on `out/report/brief.html` (a missing page fails it too), beside it `finding-made.md`, `page-not-in-checkout.md`, `finding-not-in-checkout.md` and `result-done.md`; `prompt.md` carries the front matter every case has (description, tags, turns, tools, the result's words). The grading is the design's; only its files are split.
+- [ ] Three engine test stand-ins not in the Files table had to follow the new save sentence: `engine/tests/test_support.py`, `test_scenarios.py` and `test_backlog_engine.py` each find the step's output folder by matching "…in <folder>; repo", which a read-only step no longer hears (`support-triage` and `support-diagnose` failed there). Recommended (built): each matches up to the `;` instead, one line each; no behaviour of theirs changes.
+- [ ] The step's test check runs the tests in the step's own environment, and `tests/isolation.py` cleared only part of what `flow.step_env` sets: `FACTORY_RESULT` leaked in, so four tests of `test_lane` and `test_merge` took themselves to be inside a step (exit 0 where 75 was wanted). Recommended (built): `RUN_VARS` names every variable `step_env` sets, and `tests/test_isolation.py` holds it to `step_env`, so a new name cannot slip past again.

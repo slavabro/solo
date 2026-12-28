@@ -35,6 +35,22 @@ class Isolation(unittest.TestCase):
         out = subprocess.run([sys.executable, "-c", code], cwd=ROOT, env=env, capture_output=True, text=True).stdout.strip()
         self.assertEqual(out, "True []")  # it knows it was launched from a run, and hands every test a clean environment
 
+    def test_every_name_a_steps_commands_get_is_cleared(self):
+        """A step's `after` check runs the tests in the step's own environment (`flow.step_env`): each name it sets is
+        one the isolation clears, so a test that asks "am I in a step?" (a $FACTORY_RESULT to write) is not told yes."""
+        import tempfile
+        from unittest import mock
+
+        from sfactory import flow
+
+        with tempfile.TemporaryDirectory() as tmp:
+            run = runlog.Run(id="r1", project="o/r", root=tmp, process="p", target="task", subject="7", who="", session="",
+                             executor="engine", billing="plan", started="", event="", data={"task": "7"})
+            with mock.patch.dict(os.environ, {}, clear=True):
+                set_ = flow.step_env(run, "build", "after", 1, {"body": "x"})
+        named = {k for k in set_ if k.startswith("FACTORY_") and not k.startswith(("FACTORY_IN_", "FACTORY_DATA_"))}
+        self.assertLessEqual(named, set(isolation.RUN_VARS))
+
 
     def test_the_run_log_the_tasks_and_the_engine_state_resolve_outside_the_users_state(self):
         for path in (runlog.db_path(), store.db_path(), stores.state_dir()):

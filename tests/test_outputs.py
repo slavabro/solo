@@ -56,6 +56,39 @@ class Sorting(unittest.TestCase):
                 config.load(root)
 
 
+class Restore(unittest.TestCase):
+    """`restore`: the working tree put back to a snapshot, the index and HEAD left as they are."""
+
+    def test_a_tree_returns_to_its_snapshot_and_nothing_else_moves(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            subprocess.run(["git", "init", "-q", "-b", "main"], cwd=root, check=True)
+            for rel, text in {"src/changed.py": "a = 1\n", "gone.md": "here\n", "kept.md": "kept\n"}.items():
+                (root / rel).parent.mkdir(parents=True, exist_ok=True)
+                (root / rel).write_text(text)
+            git("add", "-A", cwd=root)
+            git("commit", "-qm", "start", cwd=root)
+            (root / "staged.md").write_text("staged\n")
+            git("add", "staged.md", cwd=root)  # in the index, not in HEAD: the step began with it
+            (root / "loose.md").write_text("untracked\n")  # untracked when the step began
+            base, head = outputs.snapshot(root), git("rev-parse", "HEAD", cwd=root)
+            index = git("ls-files", "-s", cwd=root)
+            (root / "src/changed.py").write_text("a = 2\n")
+            (root / "gone.md").unlink()
+            (root / "loose.md").write_text("rewritten\n")
+            (root / "src/new").mkdir()
+            (root / "src/new/added.py").write_text("b = 1\n")
+            put_back = outputs.restore(root, base)
+            self.assertEqual(sorted(put_back), ["gone.md", "loose.md", "src/changed.py", "src/new/added.py"])
+            self.assertEqual(outputs.snapshot(root), base)
+            self.assertEqual(((root / "src/changed.py").read_text(), (root / "gone.md").read_text(),
+                              (root / "loose.md").read_text(), (root / "kept.md").read_text()),
+                             ("a = 1\n", "here\n", "untracked\n", "kept\n"))
+            self.assertFalse((root / "src/new/added.py").exists())
+            self.assertEqual((git("rev-parse", "HEAD", cwd=root), git("ls-files", "-s", cwd=root)), (head, index))
+            self.assertEqual(outputs.restore(root, base), [])  # nothing left to put back
+
+
 class ReadStarts(unittest.TestCase):
     """What a step hands over, read from its result file: only the agreed shape."""
 

@@ -1,9 +1,12 @@
 """The flows that ask the principal to approve a design or a merge write the report first: one visual page, `brief.html`,
-made by the step `factory:report` (skill `report`), checked to draw, and shown by the approval that follows it."""
+made by the step `factory:report` (skill `report`, a `read_only` block) from the facts its step gives it as inputs,
+checked to draw, and shown by the approval that follows it."""
 
 from __future__ import annotations
 
+import json
 import os
+import re
 import sys
 import tempfile
 import unittest
@@ -41,7 +44,7 @@ class ReportSteps(unittest.TestCase):
     def test_every_approval_of_a_task_flow_has_a_report_written_since_the_last_approval(self):
         checked = 0
         pages = {ref for ref, b in sdlc.factory_blocks().items() if "brief.html" in b.defaults.get("makes", [])}
-        self.assertIn("factory:merge-brief", pages)  # the merge's page is made by code (engineering rules §7)
+        self.assertEqual(pages, {"factory:report"})  # one way to make the page
         for name, flow in self.flows().items():
             blocks = [s["block"] for s in flow["steps"]]
             if not DELIVERS & set(blocks) or not pages & set(blocks):
@@ -60,7 +63,7 @@ class ReportSteps(unittest.TestCase):
         seen = 0
         blocks = sdlc.factory_blocks()
         pages = {ref for ref, b in blocks.items() if "brief.html" in b.defaults.get("makes", [])}
-        self.assertTrue({"factory:design-brief", "factory:merge-brief"} <= pages)  # both approvals' pages are code's
+        self.assertTrue(blocks["factory:report"].read_only)  # it only looks and reports: its page, nothing in the repo
         for name, flow in self.flows().items():
             steps = flow["steps"]
             for i, step in enumerate(steps):
@@ -68,13 +71,41 @@ class ReportSteps(unittest.TestCase):
                     continue
                 where = f"{name}.{step['id']}"
                 self.assertEqual(blocks[step["block"]].defaults["makes"], MAKES, where)
-                if step["block"] == "factory:report":  # an agent's page is checked to draw; code's is drawn by a test
-                    self.assertEqual([h["run"] for h in self.resolved(step)["after"]], [CHECK], where)
+                self.assertEqual([h["run"] for h in self.resolved(step)["after"]], [CHECK], where)
                 approval = next(s for s in steps[i + 1:] if s["block"] == "factory:approve")
                 self.assertIn({"from": step["id"], "file": "brief.html"}, approval.get("review", {}).get("files", []),
                               f"{where}: the approval '{approval['id']}' does not show the page")
                 seen += 1
         self.assertGreaterEqual(seen, 2)  # the design approval and the merge approval of feature delivery
+
+    def test_both_approvals_of_feature_delivery_and_the_flows_it_extends_to_run_the_report_with_their_facts(self):
+        """Each approval of feature delivery, and of every flow that extends it, is reached through a `factory:report`
+        step whose every input resolves to a step of that flow (or a source): the design's `looks`; the merge's checks,
+        looks, evals, the review and the patch; design to main, which skips look, evals and the bar, its checks and
+        patch."""
+        project = sdlc.load(config.load(ROOT))
+        pids = ["feature-delivery", *sorted(f.stem for f in (ROOT / "plugins/factory/sdlc/flows").glob("*.json")
+                                            if json.loads(f.read_text()).get("extends") == "feature-delivery")]
+        self.assertLessEqual({"design-to-main", "quality-fix"}, set(pids))
+        want = {"report": ["looks"], "report-merge": ["checks", "looks", "evals", "review", "diff"]}
+        for pid in pids:
+            with self.subTest(flow=pid):
+                entries = flow.plan(project, pid)
+                ids = [e["id"] for e in entries]
+                by = {e["id"]: e for e in entries}
+                for step, names in want.items():
+                    if pid == "design-to-main" and step == "report-merge":
+                        names = ["checks", "diff"]
+                    entry = by[step]
+                    self.assertEqual((entry["block"], entry["kind"], entry["read_only"]), ("factory:report", "agent", True))
+                    self.assertEqual(list(entry["inputs"]), names)
+                    for name, item in entry["inputs"].items():
+                        if sdlc.input_kind(item) == "from":
+                            self.assertIn(item["from"], ids[:ids.index(step)], f"{pid}.{step}: {name}")
+                    self.assertEqual(entry["inputs"].get("diff", {"source": "diff"}), {"source": "diff"})
+                    asker = next(e for e in entries[ids.index(step) + 1:] if e["block"] == "factory:approve")
+                    self.assertIn({"from": step, "file": "brief.html"}, asker["review"]["files"])
+                self.assertEqual(by["report-merge"]["inputs"]["checks"], {"from": "checks", "file": "checks.md"})
 
     def test_the_shipped_flows_load_without_a_problem_about_the_report(self):
         project = sdlc.load(config.load(ROOT))
@@ -87,7 +118,10 @@ class ReportSteps(unittest.TestCase):
                      "Do not explain the answers", "First view", "`factory page style`", "factory page check",
                      "The files the step requires win"):
             self.assertIn(need, text, need)
-        for gone in ("factory report write", "JSON", "what is the decision", "each way cost", "template"):
+        self.assertIn("Your facts are your inputs", text)  # read from its inputs, not looked up
+        self.assertIsNone(re.search(r"factory:\w+-brief", text))  # no page made by code beside it
+        for gone in ("factory report write", "JSON", "what is the decision", "each way cost", "template",
+                     "`factory task show`"):
             self.assertNotIn(gone, text)
         self.assertNotIn("## Verdict", text)  # no fixed heading list: the agent shapes the page to the task
 

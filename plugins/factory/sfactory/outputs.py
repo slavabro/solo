@@ -144,6 +144,20 @@ def snapshot(root: Path) -> str:
         return _git(root, "write-tree", env=env).strip()
 
 
+def restore(root: Path, tree: str) -> list[str]:
+    """Put the working tree back to `tree` (a snapshot of it, `snapshot`): each path the tree and the tree now differ in
+    is written as `tree` has it, or deleted when `tree` lacks it. The index and HEAD are not touched. The paths put back.
+    Each git call is bounded as the module's others are (`_git`)."""
+    now = snapshot(root)
+    paths = touched(root, tree, now)
+    for path in paths:
+        if _git(root, "ls-tree", "--name-only", tree, "--", path).strip():  # `tree` holds the path
+            _git(root, "restore", f"--source={tree}", "--worktree", "--", path)
+        else:
+            (root / path).unlink(missing_ok=True)
+    return paths
+
+
 def branch_paths(root: Path, commit: str, tree: str, default_branch: str) -> set[str] | None:
     """The paths the branch changes as of `commit` (its work as `tree`, a tree or that commit): its diff from where it
     meets the default branch, so what a merge of that branch brought in is not the branch's own. None when git cannot

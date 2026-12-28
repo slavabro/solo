@@ -63,7 +63,7 @@ with open(base / "agent-calls.log", "a") as f:
 first = prompt.splitlines()[0].split()
 skill, task = first[0].lstrip("/").split(":")[-1], (first[1] if len(first) > 1 else "")
 does = json.loads(Path(os.environ["STANDIN_SCENARIO"]).read_text()).get(task, [])
-out = Path(re.search(r"for the person who decides\) in (.+?); repo", prompt).group(1))
+out = Path(re.search(r"for the person who decides\) in (.+?); ", prompt).group(1))  # what follows says how it saves
 
 def once(what):
     mark = base / f"did-{what}-{task}"

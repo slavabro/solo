@@ -62,7 +62,7 @@ DRAFTER = """
 import json, re, sys
 from pathlib import Path
 prompt = sys.argv[1]
-out = Path(re.search(r"for the person who decides\) in (.+?); repo", prompt).group(1))
+out = Path(re.search(r"for the person who decides\) in (.+?); ", prompt).group(1))  # what follows says how it saves
 (out / "prompt.txt").write_text(prompt)
 title = "Filter, smaller" if "make it smaller" in prompt else "Filter the backlog"
 (out / "draft.json").write_text(json.dumps({"title": title, "body": "**Problem.** No filter.", "kind": "feature",

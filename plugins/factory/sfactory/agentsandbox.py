@@ -70,15 +70,20 @@ def protected(cfg: Any, worktree: Path, edits_rules: bool = False, allowed: Coll
 
 
 def _claude(cfg: Any, worktree: Path, folders: list[str], edits_rules: bool = False,
-            interactive: bool = False, allowed: Collection[str] = ()) -> dict[str, Any]:
+            interactive: bool = False, allowed: Collection[str] = (), read_only: bool = False) -> dict[str, Any]:
     """Claude Code's settings: the sandbox (docs: code.claude.com/docs/en/sandboxing), no prompts (`interactive`: a
     person is there to answer them) and, unless `[agent] attribution` allows it, no AI attribution in its commits and
     pull requests (`attribution`: an empty string hides it). A flow step's session runs its subagents and commands in
     the foreground (`env`): one started in the background lets the step's turn end while it runs, and the client then
     returns the step's result without it (the review gate said done before any lens reported, 24 Dec); a person's own
-    session keeps the client's default."""
+    session keeps the client's default. `read_only` (a block that only looks and reports): it may write only the run's
+    folders, so the whole checkout is denied (a Bash command by the box, the Write and Edit tools by their rules) and
+    git's folders are not writable: it commits nothing."""
     box = cfg.agent_sandbox
     rules = protected(cfg, worktree, edits_rules, allowed)
+    if read_only:
+        rules = list(dict.fromkeys([str(worktree.resolve()), *rules]))
+    writable = [*folders] if read_only else [*folders, *git_dirs(worktree), *box.write]
     return {
         "sandbox": {
             "enabled": True,
@@ -87,7 +92,7 @@ def _claude(cfg: Any, worktree: Path, folders: list[str], edits_rules: bool = Fa
             "allowUnsandboxedCommands": False,  # no model-chosen way out of the box
             "excludedCommands": list(box.excluded),
             "enableWeakerNetworkIsolation": box.tls_service,
-            "filesystem": {"allowWrite": [*folders, *git_dirs(worktree), *box.write],
+            "filesystem": {"allowWrite": writable,
                            "denyWrite": rules,  # a Bash command cannot rewrite the rules; the Edit tool is refused below
                            "denyRead": [str(Path(p).expanduser()) for p in box.hide]},
             "network": {"allowedDomains": [*box.domains, *box.extra_domains], "allowLocalBinding": box.local_binding},
@@ -110,7 +115,7 @@ class Boundary:
     allowed: tuple[str, ...]  # the allow rules (a bare `Bash` allows every shell command not denied)
     default_branch: str
     local_binding: bool = False  # the gate starts a test server on a local port
-    workdir: str = ""  # the folder the agent runs in: always writable, whatever else is listed
+    workdir: str = ""  # the folder the agent runs in: writable, except what `protected` holds (a read-only box holds all of it)
     protected: tuple[str, ...] = ()  # the project's rules (absolute): not writable even inside the workdir
 
 
@@ -174,7 +179,7 @@ def _weaken_claude(document: dict[str, Any], kind: str) -> dict[str, Any]:
 @dataclass(frozen=True)
 class Format:
     name: str
-    render: Callable[[Any, Path, list[str], bool, bool, Collection[str]], dict[str, Any]]  # (config, worktree, the run's folders, edits_rules, interactive, allowed) -> the client's document
+    render: Callable[[Any, Path, list[str], bool, bool, Collection[str], bool], dict[str, Any]]  # (config, worktree, the run's folders, edits_rules, interactive, allowed, read_only) -> the client's document
     verify: Callable[[dict[str, Any], Boundary], list[str]]  # (the unattended document, boundary) -> what is wrong; [] when it holds
     weaken: Callable[[dict[str, Any], str], dict[str, Any]]  # (document, a WEAKENINGS name) -> a document wrong that way
 
@@ -183,20 +188,20 @@ FORMATS: dict[str, Format] = {"claude": Format("claude", _claude, _verify_claude
 
 
 def build(cfg: Any, worktree: Path, folders: list[str], edits_rules: bool = False,
-          interactive: bool = False, allowed: Collection[str] = ()) -> dict[str, Any] | None:
+          interactive: bool = False, allowed: Collection[str] = (), read_only: bool = False) -> dict[str, Any] | None:
     """The settings document for a run, or None when the config keeps the command list as the only fence. The project's rules
     are not writable; `edits_rules` (a block that keeps skills true to the code) opens the skills folders and nothing else;
-    `allowed` opens the rules files the run's approved design declares, and nothing else.
-    `interactive`: a person is at the session, so what no rule settles is asked, not refused."""
+    `allowed` opens the rules files the run's approved design declares, and nothing else; `read_only` opens only the
+    run's folders. `interactive`: a person is at the session, so what no rule settles is asked, not refused."""
     if cfg.agent_isolation != "sandbox":
         return None
-    return FORMATS[cfg.agent_sandbox.format].render(cfg, worktree, folders, edits_rules, interactive, allowed)
+    return FORMATS[cfg.agent_sandbox.format].render(cfg, worktree, folders, edits_rules, interactive, allowed, read_only)
 
 
 def write(cfg: Any, worktree: Path, folders: list[str], where: Path, edits_rules: bool = False,
-          interactive: bool = False, allowed: Collection[str] = ()) -> Path | None:
+          interactive: bool = False, allowed: Collection[str] = (), read_only: bool = False) -> Path | None:
     """Write the run's settings to `where` / SETTINGS_NAME; the path, or None when there is no sandbox."""
-    document = build(cfg, worktree, folders, edits_rules, interactive, allowed)
+    document = build(cfg, worktree, folders, edits_rules, interactive, allowed, read_only)
     if document is None:
         return None
     where.mkdir(parents=True, exist_ok=True)

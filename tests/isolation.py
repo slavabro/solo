@@ -17,8 +17,10 @@ from pathlib import Path
 # that asks "am I inside a flow step?" must get the answer it sets up, not the one it was launched under. What a run's environment
 # sets is cleared before any module reads it; IN_A_RUN keeps whether the tests were launched from one, for the few that need the host
 # (the processes, the memory) and cannot have it inside a box.
+# Every name a step's commands get (`flow.step_env`: tests/test_isolation.py holds this list to it).
 RUN_VARS = ("FACTORY_RUN", "FACTORY_FLOW_RUN", "FACTORY_TARGET", "FACTORY_SUBJECT", "FACTORY_BRANCH", "FACTORY_REPORT",
-            "FACTORY_DEFAULT_BRANCH", "FACTORY_ATTEMPT", "FACTORY_OUT", "FACTORY_ENGINE_PYTHON")
+            "FACTORY_DEFAULT_BRANCH", "FACTORY_ATTEMPT", "FACTORY_OUT", "FACTORY_ENGINE_PYTHON", "FACTORY_PROCESS",
+            "FACTORY_STEP", "FACTORY_PROJECT", "FACTORY_PHASE", "FACTORY_RESULT")
 IN_A_RUN = any(os.environ.get(name) for name in RUN_VARS)
 for name in [*RUN_VARS, *(n for n in os.environ if n.startswith(("FACTORY_IN_", "FACTORY_DATA_")))]:
     os.environ.pop(name, None)

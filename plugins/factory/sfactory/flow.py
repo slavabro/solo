@@ -1113,9 +1113,11 @@ def context(project: sdlc.Project, entry: dict[str, Any], run: runlog.Run, attem
         lines.append(f"Read also, in {files[0].parent}: previous.md (your last attempt "
                      "and what it left) and changes.md (what changed in the work since, with the command that shows the "
                      "patch); feedback.md holds this paragraph. A file missing there could not be written.")
-    lines.append(f"Save any file worth keeping (for a later step, or for the person who decides) in {out}; repo "
-                 "changes stay in the repo, where the factory commits them after this step: never save a copy of a "
-                 "repo file there, the commit is its record.")
+    keeps = ("this step only looks and reports: save nothing anywhere else, and change nothing in the repo (a change "
+             "fails this step); never save a copy of a repo file there" if entry.get("read_only") else
+             "repo changes stay in the repo, where the factory commits them after this step: never save a copy of a "
+             "repo file there, the commit is its record")
+    lines.append(f"Save any file worth keeping (for a later step, or for the person who decides) in {out}; {keeps}.")
     if filed := delivery.filed_tasks(run):
         lines.append("This run filed " + ", ".join(f"task {key} ({url})" for key, url in filed) + ". When your work "
                      "closes one, write this JSON to " + str(outputs.result_path(out)) + ': {"links": [{"label": '
@@ -1435,6 +1437,23 @@ def head_moved(run: runlog.Run, row: runlog.StepRow) -> str:
         return ""
     return (f"HEAD moved during the step ({began[:10]} to {now[:10] or 'none'}): an agent step never commits, merges, "
             "rebases or resets; it leaves its changes in the worktree and the factory commits them")
+
+
+def changed_read_only(run: runlog.Run, row: runlog.StepRow) -> str:
+    """Why a read-only step broke its contract by changing the repo, "" when it did not: the tree is compared with the
+    base its attempt recorded when it opened (`_open_outputs`) and put back to it (`outputs.restore`), so nothing of it
+    is committed. No base (not a repo): nothing to compare."""
+    record = next((o for o in runlog.outputs(run.id) if o["seq"] == row.seq), None)
+    base, root = (record or {}).get("base") or "", Path(run.root)
+    if not base:
+        return ""
+    try:
+        if outputs.snapshot(root) == base:
+            return ""
+        put_back = outputs.restore(root, base)
+    except OSError as e:
+        return f"a step that only looks and reports may have changed the repo, and it could not be checked: {e}"
+    return ("a step that only looks and reports changed the repo, which it may not (put back): " + ", ".join(put_back))
 
 
 UNREAD = targets.UNREAD
@@ -1761,6 +1780,8 @@ def _end(project: sdlc.Project, run_id: str, step: str, result: str, problem: st
         problem = f"{problem}; {asked}" if problem else asked
     if result != "interrupted" and (moved := head_moved(run, open_step)):
         result, cause, problem = "failed", runlog.CONTRACT, f"{problem}; {moved}" if problem else moved
+    if entry.get("read_only") and (broke := changed_read_only(run, open_step)):
+        result, cause, problem = "failed", runlog.CONTRACT, f"{problem}; {broke}" if problem else broke
     ok, found = _close_outputs(project, run, open_step, entry, result == "ok", problem)
     if result == "ok" and not ok:
         result = "failed"
