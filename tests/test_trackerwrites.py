@@ -230,14 +230,16 @@ class Rewrite(unittest.TestCase):
 
     def test_a_call_with_ghs_own_environment_set_is_left_as_typed(self):
         for command in ("GH_REPO=other/repo gh issue close 1", "GH_TOKEN=t gh issue comment 1 -b x",
-                        "GH_HOST=ghe.example.com gh issue close 1", "export GH_REPO=other/repo && gh issue close 1"):
+                        "GH_HOST=ghe.example.com gh issue close 1", "export GH_REPO=other/repo && gh issue close 1",
+                        "GH_CONFIG_DIR=~/.config/gh-work gh issue close 1"):
             with self.subTest(command):
                 routed = self.route(command)
                 self.assertEqual((routed.command, routed.found), (command, ()))
                 self.assertIn("set, which points gh at another place or identity", routed.context())
-        exported = around.route("gh issue close 1", "github", TRACKER, str(self.repo), {"GITHUB_TOKEN": "t"})
-        self.assertEqual((exported.command, exported.found), ("gh issue close 1", ()))
-        self.assertIn("GITHUB_TOKEN", exported.context())
+        for name in ("GITHUB_TOKEN", "GH_CONFIG_DIR"):  # set in the session's own environment
+            exported = around.route("gh issue close 1", "github", TRACKER, str(self.repo), {name: "t"})
+            self.assertEqual((exported.command, exported.found), ("gh issue close 1", ()))
+            self.assertIn(name, exported.context())
         self.assertTrue(around.route("gh issue close 1", "github", TRACKER, str(self.repo), {"GH_DEBUG": "1"}).changed)
 
     def test_with_no_engine_to_run_it_every_write_is_left_as_typed(self):
@@ -264,6 +266,13 @@ class Rewrite(unittest.TestCase):
                 self.assertIsNone(self.route(command))
                 self.assertIn("is no write", gh_table.refuses(shlex.split(command)[1:], TRACKER, str(self.repo)))
 
+    def test_a_body_given_with_an_equals_sign_makes_a_post_with_no_method(self):
+        for flag in ("--field=body=x", "--raw-field=body=x"):
+            with self.subTest(flag):
+                routed = self.route(f"gh api repos/o/r/issues/1/comments {flag}")
+                self.assertEqual([f.write.what for f in routed.found], ["comment on an issue"])
+        self.assertIsNone(self.route("gh api repos/o/r/issues/1/comments"))  # no body: a GET, a read
+
     def test_a_call_to_another_host_is_not_the_trackers(self):
         other = "gh api --hostname ghe.example.com -X POST repos/o/r/issues/1/comments -f body=x"
         self.assertIsNone(self.route(other))
@@ -283,18 +292,112 @@ class Rewrite(unittest.TestCase):
         self.assertIn("is no write", gh_table.refuses(["pr", "create", "--fill"], TRACKER, cwd))
         self.assertIn("not the project's tracker", gh_table.refuses(["-R", "other/repo", "issue", "close", "1"], TRACKER, cwd))
 
-    def test_a_caller_with_no_folder_of_its_own_may_not_have_gh_read_a_file(self):
+    def test_the_step_never_has_gh_read_a_file_whatever_the_run_was_given(self):
         cwd = str(self.repo)
         for argv in (["issue", "comment", "1", "--body-file", "/etc/passwd"], ["issue", "comment", "1", "-F", "n.md"],
+                     ["issue", "comment", "1", "--body-file=n.md"],
                      ["api", "repos/o/r/issues/1/comments", "-F", "body=@/etc/passwd"],
+                     ["api", "repos/o/r/issues/1/comments", "--field=body=@n.md"],
                      ["api", "repos/o/r/issues/1/comments", "--input=body.json"],
                      ["issue", "create", "--title", "x", "--recover", "r.json"]):
             with self.subTest(argv):
-                self.assertIn("on the engine's machine", gh_table.refuses(argv, TRACKER, cwd, local=False))
-                self.assertEqual(gh_table.refuses(argv, TRACKER, cwd, local=True), "")
+                self.assertIn("has gh read", gh_table.refuses(argv, TRACKER, cwd))
         for argv in (["issue", "comment", "1", "--body-file", "-"], ["api", "repos/o/r/issues/1/comments", "-F", "body=@-"],
                      ["api", "repos/o/r/issues/1/comments", "-f", "body=@not-a-file"]):
-            self.assertEqual(gh_table.refuses(argv, TRACKER, cwd, local=False), "", argv)
+            self.assertEqual(gh_table.refuses(argv, TRACKER, cwd), "", argv)
+
+    def test_the_face_sends_the_one_file_gh_would_read_as_standard_input(self):
+        for argv, sent in ((["issue", "comment", "1", "--body-file", "n.md"], ["issue", "comment", "1", "--body-file", "-"]),
+                           (["-R", "o/r", "issue", "comment", "1", "-F", "n.md"], ["-R", "o/r", "issue", "comment", "1", "-F", "-"]),
+                           (["issue", "edit", "1", "--body-file=n.md"], ["issue", "edit", "1", "--body-file=-"]),
+                           (["api", "repos/o/r/issues/1/comments", "-F", "body=@n.md"],
+                            ["api", "repos/o/r/issues/1/comments", "-F", "body=@-"]),
+                           (["api", "repos/o/r/issues/1/comments", "--field=body=@n.md"],
+                            ["api", "repos/o/r/issues/1/comments", "--field=body=@-"]),
+                           (["api", "repos/o/r/issues", "--input", "n.md"], ["api", "repos/o/r/issues", "--input", "-"])):
+            with self.subTest(argv):
+                self.assertEqual(gh_table.through_stdin(argv), (sent, "n.md"))
+        for argv in (["issue", "create", "--recover", "r.json"], ["issue", "close", "1"],  # none gh takes on stdin, none
+                     ["api", "repos/o/r/issues", "-F", "title=@t.md", "-F", "body=@b.md"],  # two files, one stdin
+                     ["api", "repos/o/r/issues/1/comments", "-F", "body=@n.md", "-F", "x=@-"]):  # stdin taken already
+            with self.subTest(argv):
+                self.assertEqual(gh_table.through_stdin(argv), (argv, ""))
+
+
+class Nodes(unittest.TestCase):
+    """A GraphQL mutation names nodes, not a repo: the step resolves every node it names with one read through the
+    client, and runs it only when each is in the tracker's repo."""
+
+    REPOS = {"I_mine": "o/r", "I_theirs": "other/repo", "LA_mine": "O/R", "R_mine": "o/r"}
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.repo = str(checkout(Path(cls.tmp.name)))
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def setUp(self):
+        self.asked: list[list[str]] = []
+
+    def ask(self, argv: list[str]):
+        """GitHub's answer to the resolving read: each node's repository, null for an ID it does not know."""
+        self.asked.append(argv)
+        ids = json.loads(re.search(r"nodes\(ids: (\[.*?\])\)", argv[argv.index("-f") + 1])[1])
+        nodes = [None if i not in self.REPOS else {"nameWithOwner": self.REPOS[i]} if i.startswith("R_")
+                 else {"repository": {"nameWithOwner": self.REPOS[i]}} for i in ids]
+        return subprocess.CompletedProcess(argv, 0, json.dumps({"data": {"nodes": nodes}}), "")
+
+    def refuses(self, query: str, *variables: str, ask=True) -> str:
+        argv = ["api", "graphql", "-f", f"query={query}", *variables]
+        return gh_table.refuses(argv, TRACKER, self.repo, ask=self.ask if ask else None)
+
+    def test_a_mutation_naming_the_trackers_own_issue_runs(self):
+        self.assertEqual(self.refuses('mutation { closeIssue(input: {issueId: "I_mine"}) { clientMutationId } }'), "")
+        [argv] = self.asked
+        self.assertEqual(argv[:3], ["api", "graphql", "-f"])
+        self.assertEqual(self.refuses('mutation($id: ID!) { deleteIssue(input: {issueId: $id}) { x } }', "-f", "id=I_mine"), "")
+        self.assertEqual(self.refuses('mutation { updateIssue(input: {id: "I_mine", labelIds: ["LA_mine"], '
+                                      'clientMutationId: "anything"}) { x } }'), "")
+        self.assertEqual(self.refuses('mutation($input: UpdateIssueInput!) { updateIssue(input: $input) { x } }',
+                                      "-f", "input[id]=I_mine", "-f", "input[labelIds][]=LA_mine"), "")
+        self.assertEqual(self.refuses('mutation { createIssue(input: {repositoryId: "R_mine", title: "x"}) { x } }'), "")
+        self.assertEqual(len(self.asked), 5)  # one read for each call, however many nodes it names
+
+    def test_a_mutation_naming_another_repos_issue_is_refused(self):
+        for query, variables in (('mutation { deleteIssue(input: {issueId: "I_theirs"}) { x } }', ()),
+                                 ('mutation { closeIssue(input: {issueId: "I_mine"}) { x } '
+                                  'b: closeIssue(input: {issueId: "I_theirs"}) { x } }', ()),
+                                 ('mutation($id: ID!) { closeIssue(input: {issueId: $id}) { x } }', ("-f", "id=I_theirs")),
+                                 ('mutation { transferIssue(input: {issueId: "I_mine", repositoryId: "I_theirs"}) { x } }', ())):
+            with self.subTest(query):
+                said = self.refuses(query, *variables)
+                self.assertIn("I_theirs (other/repo)", said)
+                self.assertIn("not the project's tracker", said)
+
+    def test_a_node_that_cannot_be_resolved_or_checked_is_refused(self):
+        for query, variables, said in (
+                ('mutation { closeIssue(input: {issueId: "I_unknown"}) { x } }', (), "I_unknown (no repository)"),
+                ('mutation($id: ID!) { closeIssue(input: {issueId: $id}) { x } }', (), "`$id` names a node"),
+                ('mutation($id: ID!) { closeIssue(input: {issueId: $id}) { x } }', ("-F", "id=@-"), "from a file or standard input"),
+                ('mutation { reopenIssue(input: {}) { x } }', (), "names no node"),
+                ('mutation { addSubIssue(input: {issueId: "I_mine", subIssueUrl: "https://github.com/other/repo/issues/1"}) '
+                 '{ x } }', (), "by its address")):
+            with self.subTest(query, variables=variables):
+                self.assertIn(said, self.refuses(query, *variables))
+        self.assertIn("only a read of GitHub resolves",
+                      self.refuses('mutation { closeIssue(input: {issueId: "I_mine"}) { x } }', ask=False))
+
+    def test_a_read_that_fails_refuses_the_call(self):
+        def failing(argv):
+            return subprocess.CompletedProcess(argv, 1, "", "HTTP 401: Bad credentials")
+        argv = ["api", "graphql", "-f", 'query=mutation { closeIssue(input: {issueId: "I_mine"}) { x } }']
+        self.assertIn("HTTP 401: Bad credentials", gh_table.refuses(argv, TRACKER, self.repo, ask=failing))
+        self.assertIn("the project's tracker (o/r)", gh_table.refuses(  # with no repo set, the checkout's is the tracker's
+            ["api", "graphql", "-f", 'query=mutation { closeIssue(input: {issueId: "I_theirs"}) { x } }'], {}, self.repo,
+            ask=self.ask))
 
 
 class Answer(unittest.TestCase):
@@ -323,6 +426,13 @@ class Answer(unittest.TestCase):
                 self.assertEqual(out["updatedInput"], {"command": routed.command})
                 self.assertIn("factory gh", out["updatedInput"]["command"])
                 self.assertIn("the rest of the line is yours to allow", out["permissionDecisionReason"])
+
+    def test_a_routed_graphql_call_is_asked_never_allowed(self):
+        command = "gh api graphql -f query='mutation { closeIssue(input: {issueId: \"I\"}) { x } }'"
+        routed = around.route(command, "github", {}, ".")
+        out = around.answer(routed, {"command": command})["hookSpecificOutput"]
+        self.assertEqual((out["permissionDecision"], out["updatedInput"]["command"]), ("ask", "factory " + command))
+        self.assertIn("checked only when it runs", out["permissionDecisionReason"])
 
     def test_with_nothing_changed_it_says_so_in_context_only(self):
         routed = around.route('echo "$(gh issue close 1)"', "github", {}, ".")

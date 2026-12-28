@@ -39,14 +39,21 @@ NOT_PLANNED = 'gh issue close 1 --reason "not planned"'
 
 def stub_gh(folder: Path) -> tuple[Path, Path]:
     """A `gh` that records each call (its arguments, folder, stdin and token) and answers: `fail` in its arguments
-    exits 3 with GitHub's words; `api` prints JSON, as GitHub's does."""
+    exits 3 with GitHub's words; a read of nodes answers each one's repository from `nodes.json` beside it (null for
+    one it does not hold); `api` prints JSON, as GitHub's does."""
     log = folder / "gh.log"
     gh = folder / "gh"
     gh.write_text(f"""#!{sys.executable}
-import json, os, sys
+import json, os, re, sys
 with open({str(log)!r}, "a") as f:
     f.write(json.dumps({{"argv": sys.argv[1:], "cwd": os.getcwd(), "stdin": sys.stdin.read(),
                         "token": os.environ.get("GH_TOKEN", "")}}) + "\\n")
+read = re.search(r"nodes\\(ids: (\\[.*?\\])\\)", " ".join(sys.argv))
+if read:
+    known = json.load(open({str(folder / "nodes.json")!r})) if os.path.exists({str(folder / "nodes.json")!r}) else {{}}
+    print(json.dumps({{"data": {{"nodes": [{{"repository": {{"nameWithOwner": known[i]}}}} if i in known else None
+                                         for i in json.loads(read[1])]}}}}))
+    sys.exit(0)
 if "fail" in sys.argv:
     print("GitHub said no", file=sys.stderr)
     sys.exit(3)
@@ -117,13 +124,10 @@ class Step(unittest.TestCase):
                                   "stdout": "closed\n", "stderr": "a note from gh\n"})
         self.assertEqual(json.loads(said), record)
 
-    def test_a_file_and_a_heredoc_reach_gh_as_given(self):
-        (self.here / "note.md").write_text("from a file\n")
-        self.run_step(["api", "repos/o/r/issues/1/comments", "-F", "body=@note.md"])
+    def test_a_heredoc_reaches_gh_as_given(self):
         self.run_step(["issue", "comment", "1", "--body-file", "-"], stdin="line one\nline 'two'\n")
-        first, second = calls(self.log)
-        self.assertEqual(first["argv"], ["api", "repos/o/r/issues/1/comments", "-F", "body=@note.md"])
-        self.assertEqual(second["stdin"], "line one\nline 'two'\n")
+        [call] = calls(self.log)
+        self.assertEqual(call["stdin"], "line one\nline 'two'\n")
 
     def test_a_failing_gh_fails_the_step_with_its_words_and_still_leaves_its_record(self):
         run = runlog.start(config.load(self.repo).project, str(self.repo), "gh-run")
@@ -135,18 +139,28 @@ class Step(unittest.TestCase):
         self.assertEqual(json.loads(json.loads(result.read_text())["summary"])["exit"], 3)
         self.assertEqual(len(calls(self.log)), 1)  # one run, one call
 
-    def test_a_call_with_no_folder_of_its_own_may_not_have_gh_read_a_file_here(self):
-        run = runlog.start(config.load(self.repo).project, str(self.repo), "gh-run")
-        env = {"FACTORY_RUN": run.id, "FACTORY_RESULT": str(self.base / "api.json"),
-               "FACTORY_DATA_ARGV": json.dumps(["-R", "o/r", "issue", "comment", "1", "--body-file", "/etc/passwd"])}
-        try:
-            with self.assertRaisesRegex(steps.StepError, "reads /etc/passwd on the engine's machine"):
-                steps.client(env, self.repo)
-            env["FACTORY_DATA_ARGV"] = json.dumps(["-R", "o/r", "issue", "comment", "1", "--body-file", "-"])
-            steps.client(env | {"FACTORY_DATA_STDIN": "a note"}, self.repo)  # standard input is no file
-        finally:
-            runlog.finish(run.id, "ok")
+    def test_an_api_call_with_a_folder_and_a_file_to_read_is_refused_and_no_gh_runs(self):
+        (self.here / "note.md").write_text("from a file\n")
+        for argv in (["-R", "o/r", "issue", "comment", "1", "--body-file", "/etc/passwd"],
+                     ["api", "repos/o/r/issues/1/comments", "-F", "body=@note.md"]):
+            with self.subTest(argv), self.assertRaisesRegex(steps.StepError, "has gh read"):
+                self.run_step(argv, cwd=self.here)  # a folder sent, as the Desk's and the API's form may
+        self.assertEqual(calls(self.log), [])
+        self.run_step(["-R", "o/r", "issue", "comment", "1", "--body-file", "-"], stdin="a note")  # stdin is no file
         self.assertEqual([c["stdin"] for c in calls(self.log)], ["a note"])
+
+    def test_a_graphql_write_runs_only_when_every_node_it_names_is_in_the_trackers_repo(self):
+        (self.base / "nodes.json").write_text(json.dumps({"I_mine": "o/r", "I_theirs": "other/repo"}))
+        theirs = ["api", "graphql", "-f", 'query=mutation { deleteIssue(input: {issueId: "I_theirs"}) { clientMutationId } }']
+        with self.assertRaisesRegex(steps.StepError, r"I_theirs \(other/repo\).*not the project's tracker"):
+            self.run_step(theirs)
+        [read] = calls(self.log)
+        self.assertIn("nodes(ids:", read["argv"][3])  # the one read ran; the mutation did not
+        mine = ["api", "graphql", "-f", 'query=mutation { closeIssue(input: {issueId: "I_mine"}) { clientMutationId } }']
+        self.run_step(mine)
+        _, read, ran = calls(self.log)
+        self.assertIn('nodes(ids: ["I_mine"])', read["argv"][3])
+        self.assertEqual(ran["argv"], mine)
 
     def test_a_gh_that_cannot_start_fails_with_the_adapters_words(self):
         self.tracker(f'[tracker]\nkind = "github"\nrepo = "o/r"\ngh = "{self.base / "no-such-gh"}"\n')
@@ -259,8 +273,22 @@ sys.stdout.write(open({str(self.answer)!r}).read())
         self.assertEqual(code, 1)
         self.assertIn("not installed", err)
 
+    def test_a_file_gh_would_read_is_sent_as_its_text_on_standard_input(self):
+        note = self.base / "note.md"
+        note.write_text("From a file, with 'quotes'.\n")
+        self.face(["issue", "comment", "1", "--body-file", str(note)])
+        self.face(["api", "repos/o/r/issues/1/comments", "-F", f"body=@{note}"])
+        first, second = self.inputs()
+        self.assertEqual(json.loads(first["argv"]), ["issue", "comment", "1", "--body-file", "-"])
+        self.assertEqual(json.loads(second["argv"]), ["api", "repos/o/r/issues/1/comments", "-F", "body=@-"])
+        self.assertEqual([first["stdin"], second["stdin"]], ["From a file, with 'quotes'.\n"] * 2)
+        code, out, err = self.face(["issue", "comment", "1", "--body-file", str(self.base / "gone.md")])
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn(f"factory gh: could not read {self.base / 'gone.md'}", err)
+        self.assertEqual(len(self.inputs()), 2)  # no run for a file that does not read
+
     def test_ghs_own_variables_set_here_are_refused_and_no_run_starts(self):
-        for name in ("GH_REPO", "GH_HOST", "GH_TOKEN"):
+        for name in ("GH_REPO", "GH_HOST", "GH_TOKEN", "GH_CONFIG_DIR"):
             with self.subTest(name), mock.patch.dict(os.environ, {name: "x"}):
                 code, out, err = self.face(["issue", "close", "1"])
                 self.assertEqual((code, out), (1, ""))

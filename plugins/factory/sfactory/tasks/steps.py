@@ -205,7 +205,7 @@ def client(env: Mapping[str, str], cwd: Path) -> str:
     where = given.get("cwd") or str(cwd)
     if not Path(where).is_dir():
         raise StepError(f"the folder {where} is not on this machine")
-    if why := module.refuses(argv, settings.tracker, where, local=bool(given.get("cwd"))):
+    if why := module.refuses(argv, settings.tracker, where, ask=lambda read: tracker.client(read, Path(where), "")):
         raise StepError(why)
     try:
         done = tracker.client(argv, Path(where), given.get("stdin", ""))

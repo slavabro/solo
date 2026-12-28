@@ -11,12 +11,16 @@ classify a call (its repo, its method, a close's reason) and never builds or cha
 
 from __future__ import annotations
 
+import json
 import re
 import shlex
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    import subprocess
 
 from ...agentresult import LEAD
 from . import Call, Found, Write
@@ -24,9 +28,11 @@ from . import Call, Found, Write
 CLIENT = "gh"
 SHAPE = re.compile(r"\bgh\s+(?:issue|api|label|-R|--repo)\b")  # what a write starts with; hooks.json's prefilter is a
 # literal copy (the shell matches before Python starts), which tests/test_trackerwrites.py holds to it
-# gh's own variables for which repo, host and identity it acts on (`gh help environment`): the route runs gh with the
-# engine's environment, so a call with one of these set would not be the same call there
-ENVIRONMENT = ("GH_REPO", "GH_HOST", "GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN")
+# gh's own variables for which repo, host and identity it acts on (`gh help environment`; GH_CONFIG_DIR picks the
+# hosts.yml that holds its login): the route runs gh with the engine's environment, so a call with one of these set
+# would not be the same call there
+ENVIRONMENT = ("GH_REPO", "GH_HOST", "GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN",
+               "GH_CONFIG_DIR")
 ROUTE = "factory gh"  # the face that runs a routed call (tasks/gh.py)
 ACTION = "gh.run"  # the catalog action it starts
 BODY_FLAGS = {"-f", "-F", "--field", "--raw-field", "--input"}  # given with no method, `gh api` sends POST
@@ -79,6 +85,14 @@ _TARGET = re.compile(r"^repos/([^/]+/[^/]+)/")
 _GQL = re.compile(r'"""(?:[^"\\]|\\.|"(?!""))*"""|"(?:[^"\\\n]|\\.)*"|#[^\n]*|[_A-Za-z]\w*|\.\.\.|\S')
 _NAME = re.compile(r"[_A-Za-z]\w*")
 _OPEN = {"(": ")", "{": "}", "[": "]"}
+STDIN = re.compile(r"(?:^|[=@])-$")  # gh's words for standard input: `--input -`, `--body-file=-`, `-F body=@-`
+# a GraphQL argument or variable that names nodes (`id`, `issueId`, `labelIds`), and one that names an issue by its
+# address (`subIssueUrl`), which no read of nodes resolves; `clientMutationId` is the caller's own text, echoed back
+_NODE_ARG = re.compile(r"(?:^ids?|[a-z0-9]Ids?)$")
+_URL_ARG = re.compile(r"(?:^urls?|[a-z0-9]Urls?)$")
+_ECHO = "clientMutationId"
+NODE_TYPES = ("Issue", "IssueComment", "Label", "Milestone")  # the rows' subjects, each in a repository
+Ask = Callable[[list[str]], "subprocess.CompletedProcess[str]"]  # runs one read with the tracker's client
 
 
 def _flag(words: Sequence[str], *names: str) -> str:
@@ -182,9 +196,91 @@ def _top_fields(tokens: Sequence[str]) -> list[str] | None:
     return names
 
 
-def _tokens(query: str) -> list[str]:
-    """A GraphQL document's tokens less its comments, strings and commas, which name no operation and no field."""
-    return [t for t in _GQL.findall(query) if not t.startswith(("#", '"')) and t != ","]
+def _tokens(query: str, strings: bool = False) -> list[str]:
+    """A GraphQL document's tokens less its comments and commas, and its strings unless `strings`: none of them names
+    an operation or a field."""
+    return [t for t in _GQL.findall(query) if not t.startswith("#") and t != "," and (strings or not t.startswith('"'))]
+
+
+def _text(token: str) -> str:
+    """A GraphQL string token's value (its escapes are JSON's)."""
+    if token.startswith('"""'):
+        return token[3:-3]
+    try:
+        return str(json.loads(token))
+    except ValueError:
+        return token[1:-1]
+
+
+def _named_in_query(tokens: Sequence[str]) -> tuple[list[str], set[str], str]:
+    """What a document's arguments name: the node IDs written in it, the variables that carry node IDs (declared `ID`,
+    or given to an argument that names nodes), and why it cannot be checked ("" when it can)."""
+    ids, variables, depth, i = [], set(), 0, 0
+    while i < len(tokens):
+        t = tokens[i]
+        depth += (t == "(") - (t == ")")
+        if t == "$" and i + 2 < len(tokens) and tokens[i + 2] == ":":  # a declaration, `$name: [ID!]!`
+            if next((x for x in tokens[i + 3:] if x != "["), "") == "ID":
+                variables.add(tokens[i + 1])
+            i += 3
+            continue
+        if depth and _NAME.fullmatch(t) and t != _ECHO and tokens[i + 1:i + 2] == [":"]:
+            if _URL_ARG.search(t):
+                return ids, variables, f"`{t}` names an issue by its address, which no read of nodes resolves: name it by its node ID"
+            if _NODE_ARG.search(t):
+                at = i + 2
+                end = _close(tokens, at) if tokens[at:at + 1] == ["["] else at + (2 if tokens[at:at + 1] == ["$"] else 1)
+                value = tokens[at + 1:end - 1] if tokens[at:at + 1] == ["["] else tokens[at:end]
+                j = 0
+                while j < len(value):
+                    if value[j] == "$" and j + 1 < len(value):
+                        variables.add(value[j + 1])
+                        j += 2
+                        continue
+                    if value[j].startswith('"'):
+                        ids.append(_text(value[j]))
+                    elif value[j] != "null":
+                        return ids, variables, f"`{t}` holds what is no node ID"
+                    j += 1
+                i = max(end, i + 1)
+                continue
+        i += 1
+    return ids, variables, ""
+
+
+def nodes(words: Sequence[str]) -> tuple[list[str], str]:
+    """Every node ID a `gh api graphql` call's arguments and variables name, once each, in order, and why they cannot
+    all be known from its words ("" when they can): a variable read from a file or standard input, one that names
+    nodes and is given no value, an issue named by its address, or no node named at all."""
+    given = _given(words)
+    query = next((text for _, name, text in given if name == "query"), "")
+    ids, variables, why = _named_in_query(_tokens(query, strings=True))
+    if why:
+        return [], why
+    bases = set()
+    for flag, name, text in given:
+        if name in ("query", "operationName"):
+            continue
+        keys = [name.partition("[")[0], *re.findall(r"\[([^\]]*)\]", name)]
+        field, bases = next(k for k in reversed(keys) if k), bases | {keys[0]}
+        if flag in ("-F", "--field") and text.startswith("@"):
+            return [], f"it reads `{name}` from a file or standard input, which this cannot check: give it in the command"
+        if _URL_ARG.search(field):
+            return [], f"`{name}` names an issue by its address, which no read of nodes resolves: name it by its node ID"
+        if keys[0] in variables or (field != _ECHO and _NODE_ARG.search(field)):
+            ids.append(text)
+    if missing := sorted(variables - bases):
+        return [], f"`${missing[0]}` names a node and is given no value here"
+    if not ids:
+        return [], "it names no node this can check"
+    return list(dict.fromkeys(ids)), ""
+
+
+def node_read(ids: Sequence[str], host: str = "") -> list[str]:
+    """gh's arguments for the one read that answers the repository of each node (null for one GitHub does not know)."""
+    on = " ".join(f"... on {kind} {{ repository {{ nameWithOwner }} }}" for kind in NODE_TYPES)
+    query = f"query {{ nodes(ids: {json.dumps(list(ids))}) {{ {on} ... on Repository {{ nameWithOwner }} }} }}"
+    return ["api", "graphql", "-f", f"query={query}", *(["--hostname", host] if host else [])]
 
 
 def mutation_fields(query: str) -> list[str] | None:
@@ -228,7 +324,7 @@ def _graphql(words: Sequence[str], repo: str, host: str) -> Found | None:
     rows = [next((w for w in WRITES if w.reason in ("", reason) and name in w.graphql), None) for name in names]
     if any(row is None for row in rows):
         return None
-    return Found(rows[0], "KEY", repo, host)  # a mutation names nodes, not a repo: the checkout's
+    return Found(rows[0], "KEY", repo, host, opaque=True)  # a mutation names nodes, not a repo: the step resolves them
 
 
 def _method(words: Sequence[str]) -> str:
@@ -282,24 +378,69 @@ def ours(hit: Found, tracker: Mapping[str, Any], cwd: str) -> bool:
     return (hit.target.lower() or here) == (mine or here)
 
 
-def reads_file(words: Sequence[str]) -> str:
-    """The first argument that has gh read a file on the machine it runs on (`gh api -F k=@path` or `--input path`;
-    `gh issue … -F|--body-file path` or `--recover path`), or ""; standard input (`-`, `@-`) is no file."""
-    api = bool(words) and words[0] == "api"
+def _file_reads(words: Sequence[str]) -> list[tuple[int, str | None, str]]:
+    """Each argument that has gh read a file on the machine it runs on (`gh api -F k=@path` or `--input path`; `gh issue
+    … -F|--body-file path` or `--recover path`) as (its index, the same argument reading standard input instead, None
+    when gh has no such form, the path); standard input (`-`, `@-`) is no file."""
+    api, found = bool(words) and words[0] == "api", []
     for i, w in enumerate(words):
         flag, eq, inline = w.partition("=") if w.startswith("--") else (w, "", "")
-        value = inline if eq else (words[i + 1] if i + 1 < len(words) else "")
-        field = value.partition("=")[2]
+        at, value = (i, inline) if eq else (i + 1, words[i + 1] if i + 1 < len(words) else "")
+        name, _, field = value.partition("=")
         if api and flag in ("-F", "--field") and field.startswith("@") and field != "@-":
-            return value
-        if flag in (("--input",) if api else ("-F", "--body-file", "--recover")) and value not in ("", "-"):
-            return value
-    return ""
+            found.append((at, f"{flag}={name}=@-" if eq else f"{name}=@-", field[1:]))
+        elif flag in (("--input",) if api else ("-F", "--body-file")) and value not in ("", "-"):
+            found.append((at, f"{flag}=-" if eq else "-", value))
+        elif not api and flag == "--recover" and value:
+            found.append((at, None, value))
+    return found
 
 
-def refuses(argv: Sequence[str], tracker: Mapping[str, Any], cwd: str, local: bool = True) -> str:
+def reads_file(words: Sequence[str]) -> str:
+    """The first file a call has gh read on the machine it runs on, or ""."""
+    return next((path for _, _, path in _file_reads(words)), "")
+
+
+def through_stdin(argv: Sequence[str]) -> tuple[list[str], str]:
+    """The arguments with the one file gh would read replaced by gh's own word for standard input, and that file's
+    path, so the caller sends its text; the arguments as given and "" when they read no file, more than one, one gh
+    cannot take on standard input, or standard input already."""
+    reads = _file_reads(argv)
+    if len(reads) != 1 or reads[0][1] is None or any(STDIN.search(w) for w in argv):
+        return list(argv), ""
+    at, word, path = reads[0]
+    return [*argv[:at], str(word), *argv[at + 1:]], path
+
+
+def _outside(hit: Found, words: Sequence[str], mine: str, ask: Ask | None) -> str:
+    """Why the nodes a GraphQL write names are not all the tracker's (`mine`, owner/name), by one read through `ask`
+    (the tracker's client); "" when each is."""
+    ids, why = nodes(words)
+    if why:
+        return why
+    if ask is None:
+        return "it names nodes, which only a read of GitHub resolves"
+    done = ask(node_read(ids, hit.host))
+    try:
+        got = json.loads(done.stdout)["data"]["nodes"]
+    except (ValueError, KeyError, TypeError):
+        got = None
+    if done.returncode or not isinstance(got, list) or len(got) != len(ids):
+        return f"the read of the nodes it names failed: {(done.stderr or done.stdout).strip() or 'no answer'}"
+    bad = []
+    for node_id, node in zip(ids, got):
+        node = node if isinstance(node, dict) else {}
+        repo = str(node.get("nameWithOwner") or (node.get("repository") or {}).get("nameWithOwner") or "")
+        if repo.lower() != mine.lower():
+            bad.append(f"{node_id} ({repo or 'no repository'})")
+    return f"it names {', '.join(bad)}, not the project's tracker ({mine})" if bad else ""
+
+
+def refuses(argv: Sequence[str], tracker: Mapping[str, Any], cwd: str, ask: Ask | None = None) -> str:
     """Why `gh.run` may not run these arguments, or "": what is no write to the project's tracker is for `gh` itself.
-    `local`: the caller sent its own folder on this machine (`factory gh`); only then may gh read a file here."""
+    gh never reads a file here, whatever the run was given (`factory gh` sends a file's text as standard input). A
+    GraphQL write runs only when every node it names is in the tracker's repo: `ask` runs the one read that says so
+    with the tracker's client (none: refused)."""
     words, repo = _strip_repo(argv)
     hit = found(words, repo)
     line = f"{CLIENT} {shlex.join(argv)}"
@@ -309,7 +450,13 @@ def refuses(argv: Sequence[str], tracker: Mapping[str, Any], cwd: str, local: bo
     if not ours(hit, tracker, cwd):
         where = "/".join(x for x in (hit.host, hit.target) if x) or f"the repo of {cwd}"
         return f"`{line}` writes to {where}, not the project's tracker: run it with `{CLIENT}` itself"
-    if not local and (path := reads_file(words)):
-        return (f"`{line}` reads {path} on the engine's machine, which only a caller that sends its own folder may have "
-                f"it do: send the text as standard input (`-`)")
+    if path := reads_file(words):
+        return (f"`{line}` has gh read {path} on the machine the run runs on, which no run's input decides: send the "
+                f"text as standard input (`-`; `factory gh` sends a file's text so)")
+    if hit.opaque:
+        from ... import identity
+
+        mine = str(tracker.get("repo", "") or "") or identity.of(Path(cwd))
+        if why := _outside(hit, words, mine, ask):
+            return f"`{line}` is refused: {why}"
     return ""
