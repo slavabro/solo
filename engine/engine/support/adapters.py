@@ -21,7 +21,7 @@ from factory_runtime.support.core.operations import Operation, Outcome
 
 from engine import ops
 from engine.activities import flows as flow_acts
-from engine.factory import ci_providers, config, events as factory_events, hostos, runenv, runlog, tasks_model, tasks_steps
+from engine.factory import ci_providers, config, endingsources, events as factory_events, hostos, runenv, runlog, tasks_model, tasks_steps
 from engine.factory import flow as factory_flow, limits as factory_limits, runner, tasks_store
 from engine.models import FlowRef
 from engine.settings import EngineSettings
@@ -73,11 +73,11 @@ def scrubbed() -> dict[str, str]:
 
 @contextmanager
 def committed_tree(repo: Path) -> Iterator[Path]:
-    """A detached tree of the commit the project's settings were read at (`config.governing_ref`), removed after: what
+    """A detached tree of the code commit the project's settings were read at (`config.revision`), removed after: what
     a project's own command runs in, never the served checkout with whatever branch or edits a person has there."""
     with tempfile.TemporaryDirectory(prefix="support-") as tmp:
         tree = Path(tmp) / "tree"
-        done = git(repo, "worktree", "add", "--detach", "--quiet", str(tree), config.governing_ref(repo))
+        done = git(repo, "worktree", "add", "--detach", "--quiet", str(tree), config.revision(repo).code)
         if done.returncode:
             raise RuntimeError(f"no tree at the default branch: {(done.stderr or done.stdout).strip()[-200:]}")
         try:
@@ -107,9 +107,18 @@ class EngineOperator:
 
     def run(self, operation: Operation, case: Case) -> Outcome:
         try:
-            return self._does[operation.id](operation, case)
+            done = self._does[operation.id](operation, case)
         except Exception as e:  # noqa: BLE001 — the port's contract: what cannot be done is said, never raised
-            return Outcome(False, f"could not {operation.says}: {str(e)[:300]}")
+            done = Outcome(False, f"could not {operation.says}: {str(e)[:300]}")
+        return done if done.done else self._not_done(operation, done)
+
+    def _not_done(self, operation: Operation, done: Outcome) -> Outcome:
+        """What could not be done, told as every ending is (`support.not_done`): the catalogue's sentence, then what
+        the operation said, quoted."""
+        told = endingsources.catalogue(self.repo).told(endingsources.OperatorSource().ending(endingsources.OperatorFact(
+            sentence(operation.says).rstrip("."), done.says, self.cfg.logs.excerpt_lines)))
+        said = f"\n{told.by}: “{told.quote}”" if told.quote else ""
+        return Outcome(False, told.sentence + said, done.watch, done.awaits)
 
     def _command(self, operation: Operation, case: Case) -> Outcome:
         """A project's own command, run in the default branch's tree: what its committed settings declared."""

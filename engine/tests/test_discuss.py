@@ -132,7 +132,7 @@ class DiscussTest(DiscussCase):
             head = subprocess.run(["git", "log", "-1", "--format=%H"], cwd=run.root, capture_output=True, text=True)
             self.assertEqual(head.stdout.strip(), revised["commit_sha"])  # the head of the run's branch
             self.assertFalse(discuss.pending(run_id).exists())  # its record goes once the step has ended
-            self.assertIn(discuss.NOTE, json.dumps(runlog.outputs(run_id)))
+            self.assertIn(discuss.NOTE, runlog.words_of(run).values())  # the person's note, kept as their words
 
     async def test_a_change_only_to_a_kept_file_is_recorded(self):
         self.person_does('echo "the plan, as we said" > "$out/plan.md"\n')
@@ -216,6 +216,32 @@ class DiscussTest(DiscussCase):
             self.assertEqual(self.person_calls(), [])  # no session started on any of them
             self.assertFalse(discuss.pending(run_id).exists())
             self.assertTrue(self.waits(run_id))
+
+
+class DiscussFindsTheRunsImages(DiscussCase):
+    """#754: a person's own session of a revise step that takes the images finds them in its inputs folder, from the
+    run's own folder, as the engine's step would."""
+
+    async def test_a_discussed_revision_has_the_images_the_run_was_started_with(self):
+        from engine import attachments
+        from engine.activities import flows as flow_acts
+        from engine.models import FlowInput, FlowRef, Image
+        from tests.test_flow_engine import PICTURES, SHOT
+        self.commit({".factory/processes/pictures.json": json.dumps(PICTURES)})
+        async with self.worker:
+            await self.current()
+            ref = FlowRef(repo=str(self.repo), project_id="local/demo", process="pictures")
+            refs = attachments.stage("discussed", f"{ref.workflow_prefix}/pictures-discussed", [attachments.Decoded(
+                Image(name="shot.png", type="image/png", size=len(SHOT), file=""), SHOT)])  # as `act` stages them
+            inp = FlowInput(ref=ref, target="project", trigger="manual", person=True, images=refs, upload="discussed")
+            first = await self.result(await flow_acts.start_flow(self.client, inp, "pictures-discussed"))
+            self.assertEqual(first["state"], "waiting", first)
+            run_id = first["run_id"]
+            await discuss.discuss(self.client, self.settings, run_id)
+        self.assertEqual(len(self.person_calls()), 1)
+        folder = factory_flow.inputs_folder(run_id, "revise-draft", 1) / "images"
+        self.assertEqual([(f.name, f.read_bytes()) for f in folder.iterdir()], [("shot.png", SHOT)])
+        self.assertIn(str(folder), self.person_calls()[0])  # the session is told where they are
 
 
 class DiscussRefusedOrCutShort(DiscussCase):

@@ -1,6 +1,10 @@
 """factory — Solo's command line.
 
-    factory config                         the repo's resolved .factory.toml
+    factory config                         the repo's resolved settings, each with its home (with the code in
+                                           .factory.toml, or live on factory/config)
+    factory config history [--json]        the config branch's changes: who, why, the run, whether it can be undone
+    factory config revert COMMIT [--why W] undo one change of the config branch (settings.change kind revert)
+    factory config move [--why W]          carry the factory's settings and flows to factory/config (kind move)
     factory upgrade scan [--json|--md]     what can be upgraded, how far, with release-notes links
     factory upgrade plan [--json]          the run's plan: what one PR takes, what waits, what becomes a task
     factory upgrade deprecations [FILE]    deprecation warnings from our own code in test/build output (stdin if no FILE)
@@ -15,9 +19,12 @@
                                            `exists QUERY`, which run the repo's [tasks] new / exists
     factory gh ARGS…                       a gh write to the project's GitHub tracker as a recorded flow run (gh.run)
     factory sdlc ...                       the repo's SDLC: blocks, processes, gates (`factory sdlc --help`)
-    factory flows step                     the factory:flow-apply block: a run's attach, detach or setting as one PR
+    factory flows step                     the factory:flow-apply block: a run's flow edit (change, add, attach,
+                                           detach, a setting a flow needs) as one commit on factory/config once the
+                                           project has moved, else as one PR
     factory spec check                     every capability spec ([specs] dir) is well formed and each cited test exists
     factory os check                       OS-specific code only in the repo's owners of it ([os] in .factory.toml)
+    factory evals run -- CMD...            the evals tier's command over the cases the change reads (sfactory/evalselect.py)
     factory notify TITLE MESSAGE           a desktop notification on this machine (printed where it can show none)
     factory page check PATH                a page made for a person draws as written where it is shown (keptpage.py)
     factory page style                     the Desk's look as CSS, to paste into such a page
@@ -34,7 +41,8 @@
                                            keep the run's environment's production facts as facts.md (read only)
     factory step changed                   did a step (input `step`), or the run's branch, change files
     factory step deprecations              run [upgrade] deprecation_check; fails on a deprecation from our code
-    factory step settings-change           the run's settings change (kind, name, values) as one PR
+    factory step settings-change           the run's settings change (kind, name, values): one commit on
+                                           factory/config for how the factory works here, one PR for the code's
                                            (sfactory/settingskinds.py; the `settings.change` action's step)
                                            (each `step` option defaults to the step's input of that name)
     factory brief RUN [--step S] [--json] [--facts-only]
@@ -144,7 +152,7 @@ def show_brief(args: argparse.Namespace) -> int:
     if (root / ".git").exists():
         try:
             cfg = config_mod.load(root)
-            with flow.at_ref(root, f"origin/{cfg.default_branch}") as project:
+            with flow.at_ref(root, config_mod.revision(root, cfg.default_branch)) as project:
                 found = brief.build(project, run, step, write=not args.facts_only)
             brief.save(found)
         except (flow.FlowError, config_mod.ConfigError) as e:
@@ -191,7 +199,7 @@ def shown_inputs(cfg: config_mod.Config, run: Any, step: str) -> list[tuple[str,
     if run is None:
         return [(k.removeprefix("FACTORY_IN_").lower(), k.removeprefix("FACTORY_IN_").capitalize())
                 for k in sorted(os.environ) if k.startswith("FACTORY_IN_")]
-    with flow.at_ref(cfg.root, config_mod.governing_ref(cfg.root, cfg.default_branch, run.id)) as project:
+    with flow.at_ref(cfg.root, config_mod.revision(cfg.root, cfg.default_branch, run.id)) as project:
         entries = {e["id"]: e for e in flow.plan(project, run.process)}
     made = entries.get(step, {}).get("inputs", {})
     return [(name, entries[item["from"]]["name"] if isinstance(item, dict) and item.get("from") in entries
@@ -203,7 +211,7 @@ def step(cfg: config_mod.Config, args: argparse.Namespace) -> int:
     its result (summary and link) into $FACTORY_RESULT; exit 1 with the reason when it can't."""
     import os
 
-    from . import delivery, runlog
+    from . import causes, configbranch, delivery, runlog
 
     def given(name: str) -> str:
         return os.environ.get(f"FACTORY_IN_{name.upper()}", "")
@@ -253,7 +261,7 @@ def step(cfg: config_mod.Config, args: argparse.Namespace) -> int:
 
             if run is None:
                 raise delivery.DeliveryError("this runs inside a flow run (no FACTORY_RUN)")
-            ref = config_mod.governing_ref(cfg.root, cfg.default_branch, run.id)
+            ref = config_mod.revision(cfg.root, cfg.default_branch, run.id)
             with flow.at_ref(cfg.root, ref) as project:  # the flow this run follows, not the one its branch may change
                 if step := given("step"):
                     moved, name = flow.changed_since_tests(project, run, step, os.environ.get("FACTORY_STEP", ""))
@@ -317,6 +325,11 @@ def step(cfg: config_mod.Config, args: argparse.Namespace) -> int:
             path = delivery.add_to_file(cfg.root, src, target, args.at or given("at") or "top")
             summary = f"Added {src.name} to the {args.at or given('at') or 'top'} of {path.relative_to(cfg.root.resolve())}"
             links = []
+    except configbranch.Transient as e:  # the remote could not be asked: the world's, the step's one rerun is safe
+        if result := os.environ.get("FACTORY_RESULT"):
+            Path(result).write_text(json.dumps({"summary": f"Not done: {e}"}))
+        print(f"factory step {args.action}: {e}", file=sys.stderr)
+        return causes.TEMPFAIL
     except (delivery.DeliveryError, ValueError) as e:
         if result := os.environ.get("FACTORY_RESULT"):
             said, facts = getattr(e, "cause", ""), getattr(e, "facts", {})
@@ -406,9 +419,11 @@ def sent_back(run: Any, step: str, since: int) -> bool:
 
 
 def settings_change(cfg: config_mod.Config, run: Any, env: Mapping[str, str]) -> tuple[str, list[dict[str, str]]]:
-    """The `settings.change` action's step: the run's kind, name and values (FACTORY_DATA_*) as one PR, under the
-    run's id (a retry opens no second PR). (summary, links); DeliveryError with the reason when it can't."""
-    from . import delivery, settingskinds
+    """The `settings.change` action's step: the run's kind, name and values (FACTORY_DATA_*) as one checked commit on
+    the config branch when they describe how the factory works here, else as one PR (code-home settings, a project
+    that has not moved, the move's own PR), under the run's id (a retry makes no second). (summary, links);
+    DeliveryError with the reason when it can't; configbranch.Transient passes up (the step exits 75)."""
+    from . import configbranch, delivery, settingskinds
     from .tasks import steps as task_steps
 
     if run is None:
@@ -423,11 +438,50 @@ def settings_change(cfg: config_mod.Config, run: Any, env: Mapping[str, str]) ->
     try:
         root = engine.checkout_of(run.project, cfg.root)
         made = settingskinds.publish(config_mod.load(root, run.project), given.get("kind", ""), given.get("name", ""),
-                                     values, run.id)
+                                     values, run.id, who=run.who, why=given.get("why", ""), executor=run.executor)
     except (settingskinds.KindError, LookupError) as e:
         raise delivery.DeliveryError(str(e)) from None
+    if not made.get("url"):  # a commit on the config branch: live for every run that starts now
+        return (f"{configbranch.COMMITTED} {made['title']} ({made['sha'][:12]} on {made['branch']}): every run that "
+                "starts now reads it"), []
     number = made["url"].rstrip("/").rsplit("/", 1)[-1]
     return f"Opened {made['title']}", [{"label": f"PR #{number}" if number.isdigit() else "PR", "url": made["url"]}]
+
+
+def config_change(cfg: config_mod.Config, args: argparse.Namespace) -> int:
+    """`factory config history|revert|move`: thin forms of the one table (engine/api.py), as every face is. The
+    history is the `config-history` read; a revert is the `config-revert` action, the move the `act` action starting
+    settings.change kind `move`: each checked and started by the engine's service, never here."""
+    from . import engine
+
+    if args.action == "history":
+        answer = engine.get(f"/projects/{cfg.project}/config-history")
+    elif args.action == "revert":
+        answer = engine.do("config-revert", {"project": cfg.project, "commit": args.commit, "why": args.why})
+    else:
+        answer = engine.do("act", {"project": cfg.project, "act": "settings.change", "in.kind": "move",
+                                   "in.why": args.why})
+    if "error" in answer:
+        print(f"factory config {args.action}: {answer['error'].get('message', '')}", file=sys.stderr)
+        return 1
+    data = answer.get("data") or {}
+    if args.action != "history":
+        print(data.get("notice") or f"started {data.get('workflow', '')}: the Desk's Runs shows it")
+        return 0
+    if getattr(args, "json", False):
+        print(json.dumps(data, indent=2))
+        return 0
+    rows = data.get("changes", [])
+    if problem := data.get("problem"):
+        print(f"{problem['heading']}: {problem['said']}")  # the read's own heading and words, as the Desk shows them
+    if not rows and not problem:
+        print(data.get("empty", "No change yet"))
+    for row in rows:
+        print(f"{row['day']}  {row['sha'][:12]}  {row['title']}")  # the day as the Desk shows the same read
+        print(f"  {row['who']}" + (f": {row['why']}" if row.get("why") else "")
+              + (f" · run {row['run']}" if row.get("run") else ""))
+        print(f"  {row['undo']}" if row.get("undo") else f"  undo: factory config revert {row['sha'][:12]}")
+    return 0
 
 
 def doc_show(name: str) -> int:
@@ -500,8 +554,15 @@ def main(argv: list[str] | None = None) -> int:
             print("factory flows: only `step` (the factory:flow-apply block); read every flow with "
                   "`factory engine get /flows`", file=sys.stderr)
             return 2
+        from . import causes, configbranch
+
         try:
             print(flowsteps.apply_step(os.environ, Path.cwd()))
+        except configbranch.Transient as e:  # the remote could not be asked: the step's one rerun is safe
+            if result := os.environ.get("FACTORY_RESULT"):
+                Path(result).write_text(json.dumps({"summary": f"Not done: {e}"}))
+            print(f"factory flows step: {e}", file=sys.stderr)
+            return causes.TEMPFAIL
         except (flow.FlowError, sdlc.SdlcError, config_mod.ConfigError, LookupError, ValueError) as e:
             if result := os.environ.get("FACTORY_RESULT"):
                 Path(result).write_text(json.dumps({"summary": f"Not done: {e}"}))
@@ -538,6 +599,10 @@ def main(argv: list[str] | None = None) -> int:
         from . import gate
 
         return gate.main(argv[lead + 1:], config_mod.trusted(_root(Path(argv[1]) if lead else None)))
+    if argv[lead:lead + 1] == ["evals"]:  # which eval cases a change runs: what the evals tier's command runs through
+        from . import evalselect
+
+        return evalselect.main(argv[lead + 1:], config_mod.trusted(_root(Path(argv[1]) if lead else None)))
     if argv[lead:lead + 1] == ["look"]:  # looking at the pages a design declares: what the flow's look step runs
         from .look import cli as look_cli
 
@@ -589,7 +654,15 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="factory", description=__doc__.split("\n\n")[0])
     ap.add_argument("--repo", type=Path)
     sub = ap.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("config")
+    cf = sub.add_parser("config").add_subparsers(dest="action")  # alone: the settings in force, with each one's home
+    ch = cf.add_parser("history", help="the config branch's changes, newest first, each with whether it can be undone")
+    ch.add_argument("--json", action="store_true")
+    cr = cf.add_parser("revert", help="undo one change of the config branch: starts settings.change kind revert")
+    cr.add_argument("commit")
+    cr.add_argument("--why", default="")
+    cm = cf.add_parser("move", help="carry the factory's settings and flows to the config branch: starts "
+                                    "settings.change kind move")
+    cm.add_argument("--why", default="")
     up = sub.add_parser("upgrade").add_subparsers(dest="action", required=True)
     sc = up.add_parser("scan")
     sc.add_argument("--json", action="store_true")
@@ -611,6 +684,7 @@ def main(argv: list[str] | None = None) -> int:
     ag.add_parser("check", help="the probes evaluated from the config, no model: what the settings and rules make of each")
     sub.add_parser("skillcheck", help="lint the repo's skills, commands, subagents and CLAUDE.md files: factory skillcheck --help")  # parsed by skillcheck.cli above
     sub.add_parser("verify", help="run the project's own gate for this branch's change ([verify] commands and the tiers it touches): factory verify --help")  # parsed by gate.main above
+    sub.add_parser("evals", help="run the evals tier's command over the cases the change reads: factory evals run -- CMD...")  # parsed by evalselect.main above
     sub.add_parser("look", help="look at the pages a design declares, at its widths and colour schemes: factory look --help")  # parsed by look.cli.main above
     sub.add_parser("practices", help="the practices (best practice for builders and reviewers) and which apply here: factory practices --help")  # parsed by practices.main
     sub.add_parser("lenses", help="which of the project's reviewers a change or a design calls for: factory lenses --help")  # parsed by lenses.main
@@ -687,10 +761,16 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
 
     cfg = (config_mod.governing if args.cmd == "step" else config_mod.load)(_root(args.repo))
+    if args.cmd == "config" and args.action:
+        return config_change(cfg, args)
     if args.cmd == "config":
+        from . import confighome
+
         data = asdict(cfg)
         data["root"] = str(cfg.root)
         data["explicit"] = sorted(cfg.explicit)  # a set is not JSON
+        data["homes"] = {name: {"home": confighome.LABELS[home], "file": confighome.file_of(home, cfg.sdlc.dir)}
+                         for name, home in config_mod.declared().items() if home}
         print(json.dumps(data, indent=2))
         return 0
     if args.cmd == "upgrade" and args.action == "scan":

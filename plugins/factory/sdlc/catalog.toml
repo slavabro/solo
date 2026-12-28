@@ -236,6 +236,7 @@ flow = "task-intake"
 needs = "create"
 inputs = [
   { name = "ask", label = "What do you want?", type = "long", required = true, help = "in your own words; you approve the drafted task before it is made" },
+  { name = "images", label = "Images", type = "images", help = "screenshots or pictures the drafting agent reads with your words; they are not added to the task itself" },
 ]
 
 [actions."task.update"]
@@ -317,13 +318,37 @@ inputs = [{ name = "from", label = "File", type = "text", required = true, help 
 
 [actions."settings.change"]
 name = "Change settings"
-does = "opens a PR that changes one kind of the project's settings (settings: any setting by <section>.<key>, a table as its TOML; practice: the project's addendum to a practice; tasks, ci, deploy-policy, support, template, dispatch), from the fields a page checked"
+does = "changes one kind of the project's settings: a setting of how the factory works here is one checked commit on the config branch, read by every run that starts after it; a setting the code needs is a PR (`factory config` shows each setting's home)"
 on = "project"
 flow = "settings-change"
 inputs = [
-  { name = "kind", label = "Kind", type = "text", required = true, help = "settings, practice, tasks, ci, deploy-policy, support, template or dispatch" },
-  { name = "name", label = "Name", type = "text", help = "the template's name, for a template override; the practice's, for its addendum" },
+  { name = "kind", label = "Kind", type = "text", required = true, help = "the kind of settings (a kind it does not know is refused with the list); revert writes back one earlier change, move carries the project's settings and flows to the config branch" },
+  { name = "name", label = "Name", type = "text", help = "the template's name, for a template override; the practice's, for its addendum; the commit, for a revert" },
   { name = "values", label = "Values", type = "long", help = "the fields, as a JSON object of text" },
+  { name = "why", label = "Why", type = "text", help = "why it changes, kept on the commit and shown in the history" },
+]
+
+[actions."flow.change"]
+name = "Change a flow"
+does = "changes one of the project's flows (a step's model or route, an added or removed step) as one checked commit on the config branch, read by every run that starts after it"
+on = "project"
+flow = "flow-apply"
+inputs = [
+  { name = "process", label = "Flow", type = "text", required = true, help = "the flow's id" },
+  { name = "ops", label = "Changes", type = "long", required = true, help = "the changes, as a JSON list of ops (flow.op_to_dict)" },
+  { name = "why", label = "Why", type = "text", help = "why it changes, kept on the commit and shown in the history" },
+]
+
+[actions."flow.add"]
+name = "Add a flow"
+does = "adds a flow from the project's skills as one checked commit on the config branch, read by every run that starts after it"
+on = "project"
+flow = "flow-apply"
+inputs = [
+  { name = "process", label = "Flow", type = "text", required = true, help = "the new flow's id" },
+  { name = "name", label = "Name", type = "text", required = true, help = "the flow's name" },
+  { name = "steps", label = "Steps", type = "long", required = true, help = "its steps in order, as a JSON list of [skill, model]" },
+  { name = "why", label = "Why", type = "text", help = "why it is added, kept on the commit and shown in the history" },
 ]
 
 [actions."support.close"]
@@ -363,7 +388,7 @@ inputs = [{ name = "sandbox", label = "Probe the agent's safety box", type = "fl
 
 [actions."flow.attach"]
 name = "Attach a flow"
-does = "takes a flow from the factory's library into the project, as a PR you merge"
+does = "takes a flow from the factory's library into the project, live on the config branch (a PR you merge for a project that has not moved)"
 on = "project"
 flow = "flow-apply"
 inputs = [{ name = "flow_id", label = "Flow", type = "choice", of = "attachable_flows", required = true },
@@ -372,14 +397,14 @@ inputs = [{ name = "flow_id", label = "Flow", type = "choice", of = "attachable_
 
 [actions."flow.detach"]
 name = "Detach a flow"
-does = "removes a flow's file from the project, as a PR you merge"
+does = "removes a flow's file from the project, live on the config branch (a PR you merge for a project that has not moved)"
 on = "project"
 flow = "flow-apply"
 inputs = [{ name = "flow_id", label = "Flow", type = "choice", of = "detachable_flows", required = true }]
 
 [actions."flow.configure"]
 name = "Change a flow's setting"
-does = "sets one of the settings a flow needs in the project's .factory.toml, as a PR you merge"
+does = "sets one of the settings a flow needs, live on the config branch (a PR you merge for a setting the code needs, or a project that has not moved)"
 on = "project"
 flow = "flow-apply"
 inputs = [{ name = "flow_id", label = "Flow", type = "choice", of = "configurable_flows", required = true },

@@ -85,7 +85,7 @@ class Starters(unittest.TestCase):
     def drive(self, starter: str, data: dict[str, str], write) -> runlog.Run:
         """Every step to the end, as the run skill drives it: agents by the stand-in, scripts and decisions here."""
         run = runlog.start("repo", str(self.repo), starter, data=data)
-        with flow.at_ref(self.repo, "origin/main") as p:
+        with flow.at_ref(self.repo, config.Revision("origin/main", "")) as p:
             while True:
                 nxt = flow.advance(p, runlog.get(run.id))
                 if nxt["state"] == "done":

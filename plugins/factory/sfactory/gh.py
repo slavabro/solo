@@ -137,3 +137,36 @@ def api_all(root: Path, path: str, key: str = "", until: Callable[[list[Any]], b
 def missing(e: GhError) -> bool:
     """Whether GitHub said the thing asked for isn't there (a 404), as opposed to failing."""
     return "Not Found" in str(e) or "HTTP 404" in str(e)
+
+
+# ---- a branch's ruleset: what the forge holds a branch to, whoever pushes -----------------------------------------
+
+RULESET_RULES = ("deletion", "non_fast_forward")  # the branch is never deleted, and moves only forward
+
+
+class NoRulesets(GhError):
+    """The forge has no rulesets for this repository (a plan without them, another forge): the branch is then guarded
+    by the factory's own writer and the agent guard alone."""
+
+
+def ruleset(root: Path, name: str, run_: Run | None = None) -> dict[str, Any] | None:
+    """The repository's ruleset called `name`, or None when it has none by that name. NoRulesets when the forge has
+    none to read."""
+    try:
+        found = api_all(root, "repos/{owner}/{repo}/rulesets", run_=run_)
+    except GhError as e:
+        if missing(e) or "HTTP 403" in str(e) or "Upgrade to GitHub Pro" in str(e):
+            raise NoRulesets(f"the forge holds no rulesets here ({e})") from None
+        raise
+    return next((r for r in found if isinstance(r, dict) and r.get("name") == name), None)
+
+
+def ensure_ruleset(root: Path, branch: str, run_: Run | None = None) -> dict[str, Any]:
+    """The ruleset that keeps `branch` from being deleted or moved other than forward, named by the branch: found when
+    it is there, made when it is not (check, then act), so asking twice makes one. NoRulesets when the forge has none."""
+    if (found := ruleset(root, branch, run_)) is not None:
+        return found
+    body = {"name": branch, "target": "branch", "enforcement": "active",
+            "conditions": {"ref_name": {"include": [f"refs/heads/{branch}"], "exclude": []}},
+            "rules": [{"type": rule} for rule in RULESET_RULES]}
+    return api(root, "repos/{owner}/{repo}/rulesets", method="POST", run_=run_, body=body) or body

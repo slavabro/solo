@@ -1,0 +1,606 @@
+# The factory's catalogue of sentences: the one list. A project adds its own kinds, or rewords a factory kind's
+# sentence, in its SDLC folder's endings.toml (the `endings` settings kind). A sentence is built from the kind's names
+# and the class' `whose` only; the source's words are quoted beside it.
+
+[class.world]
+whose = "something outside the change"
+[class.budget]
+whose = "the limit you set"
+[class.contract]
+whose = "how the step is set up"
+[class.change]
+whose = "the change itself"
+
+[source.agent]
+label = "The agent's last words"
+evidence = "Open the agent's whole output"
+[source.command]
+label = "What the command said"
+evidence = "Open the whole output"
+[source.client]
+label = "What the agent's client reported"
+evidence = "Open the agent's whole output"
+[source.person]
+label = "Your words"
+[source.operator]
+label = "What the operation said"
+[source.recorded]
+label = "As recorded"
+[source.signal]
+label = "What the signal carried"
+[source.engine]
+label = "What the engine knows"
+
+# each tone's mark is the glyph of the status a face draws it with (ui/detail.py ENDING_MARKS; a test holds them equal)
+[tone.stopped]
+mark = "!"
+word = "Stopped"
+[tone.failed]
+mark = "✕"
+word = "Failed"
+[tone.unmet]
+mark = "✕"
+word = "Not met"
+[tone.cut]
+mark = "☾"
+word = "Cut short"
+[tone.note]
+mark = "●"
+word = "Noted"
+
+[you]
+nothing = "Nothing for you to do."
+can = "You can:"
+ended = "Start a new run of the flow if it is still wanted."
+
+[result]
+# every result a run or a step row can hold (runlog): an unmapped one is never formatted
+ok = "ended well"
+approved = "was approved"
+changes = "was sent back for changes"
+rejected = "was turned down"
+failed = "failed"
+interrupted = "was cut short"
+stopped = "was stopped"
+refused = "was refused"
+
+[next.again_running]
+says = "Started again at {at}; it is running."
+[next.again_passed]
+says = "Tried again at {at} and it passed."
+[next.again_failed]
+says = "Tried again at {at} and it ended badly again."
+[next.held_person]
+says = "The run waits for you: {what}."
+[next.held_by_system]
+says = "The run is held: {what}."
+[next.resumable]
+says = "The run stopped here."
+[next.ended]
+says = "The run {result}."
+
+[do.flow-resume]
+says = "Resume from this step"
+[do."flow-resume.run"]
+says = "Resume the run"
+[do.answer]
+says = "Answer"
+[do.flow-run]
+says = "Start a new run"
+
+[[kind]]
+id = "agent.exited"
+source = "agent"
+classes = ["world"]
+names = ["step"]
+tone = "stopped"
+quotes = true
+says = "{step} stopped by {whose}."
+sample = { step = "Build" }
+sample_said = "You've hit your weekly limit · resets Dec 29 at 11am (Asia/Jerusalem)"
+
+[[kind]]
+id = "agent.signalled"
+source = "agent"
+classes = ["world"]
+names = ["step"]
+tone = "stopped"
+says = "{step} was stopped before it finished, by {whose}."
+sample = { step = "Build" }
+
+[[kind]]
+id = "agent.over_budget"
+source = "agent"
+classes = ["budget"]
+names = ["step", "minutes"]
+tone = "stopped"
+says = "{step} used up the time you allowed ({minutes} minutes) and was stopped."
+sample = { step = "Report", minutes = "15" }
+
+[[kind]]
+id = "agent.no_result"
+source = "agent"
+classes = ["contract"]
+names = ["step"]
+tone = "failed"
+says = "{step} ended without saying whether it was done."
+sample = { step = "Design" }
+
+[[kind]]
+id = "agent.refused"
+source = "client"
+classes = ["contract"]
+names = ["step"]
+tone = "failed"
+quotes = true
+says = "{step} was refused commands it needed, so it could not do its work."
+sample = { step = "Docs" }
+sample_said = "Bash(export FACTORY_RUN=1 *)"
+
+[[kind]]
+id = "agent.changed_rules"
+source = "client"
+classes = ["change"]
+names = ["step"]
+tone = "failed"
+quotes = true
+says = "{step} changed the project's rules, which no step may."
+sample = { step = "Build" }
+sample_said = ".factory.toml"
+
+[[kind]]
+id = "agent.missing"
+source = "engine"
+classes = ["contract"]
+names = ["step", "client"]
+tone = "failed"
+says = "{step} could not start: the agent's program {client} is not on this machine."
+sample = { step = "Build", client = "codex" }
+
+[[kind]]
+id = "step.missing_file"
+source = "command"
+classes = ["change"]
+names = ["step", "files"]
+tone = "failed"
+says = "{step} did not leave {files}, which it must make."
+sample = { step = "Build", files = "build.md" }
+
+[[kind]]
+id = "step.no_worktree"
+source = "engine"
+classes = ["world"]
+names = ["step"]
+tone = "stopped"
+says = "{step} could not start: its working copy is gone."
+sample = { step = "Build" }
+
+[[kind]]
+id = "step.unprepared"
+source = "command"
+classes = ["world", "contract"]
+names = ["step"]
+tone = "stopped"
+quotes = true
+says = "{step} could not start: preparing its working copy failed, because of {whose}."
+sample = { step = "Build" }
+sample_said = "npm ci: lockfile is out of date"
+
+[[kind]]
+id = "step.not_ready"
+source = "engine"
+classes = ["change", "world", "budget", "contract"]
+names = ["step"]
+tone = "failed"
+quotes = true
+says = "{step} could not do its work: something it needs was not ready."
+sample = { step = "Build" }
+sample_said = "the task: no design file docs/designs/792/design.md"
+
+[[kind]]
+id = "step.not_caught_up"
+source = "command"
+classes = ["change"]
+names = ["step"]
+tone = "failed"
+quotes = true
+says = "{step} could not start: its branch could not be brought up to date with the default branch."
+sample = { step = "Build" }
+sample_said = "CONFLICT (content): Merge conflict in docs/BACKLOG.md"
+
+[[kind]]
+id = "step.moved_head"
+source = "engine"
+classes = ["contract"]
+names = ["step"]
+tone = "failed"
+quotes = true
+says = "{step} moved the branch itself, which only the factory may do."
+sample = { step = "Build" }
+sample_said = "HEAD moved from 89789e1 to eee8cc9 during the step"
+
+[[kind]]
+id = "step.not_committed"
+source = "command"
+classes = ["change"]
+names = ["step"]
+tone = "failed"
+quotes = true
+says = "What {step} changed could not be saved as a commit."
+sample = { step = "Docs" }
+sample_said = "error: cannot lock ref 'HEAD'"
+
+[[kind]]
+id = "step.not_done"
+source = "command"
+classes = ["change", "world", "budget", "contract"]
+names = ["step"]
+tone = "failed"
+quotes = true
+says = "{step} said its work was not done."
+sample = { step = "Deploy" }
+sample_said = "Not done: the environment is held"
+
+[[kind]]
+id = "step.said_failed"
+source = "agent"
+classes = ["change", "world", "budget", "contract"]
+names = ["step"]
+tone = "failed"
+says = "{step} was ended as failed by the session that ran it."
+sample = { step = "Build" }
+
+[[kind]]
+id = "check.failed"
+source = "command"
+classes = ["change", "world"]
+names = ["step"]
+optional = ["check"]
+tone = "unmet"
+quotes = true
+says = "At {step}, the check “{check}” was not met."
+says_without = "At {step}, its check was not met."
+sample = { step = "Review bar", check = "the review's findings are within the bar" }
+sample_said = "2 findings at the review's bar (blocking, major)"
+
+[[kind]]
+id = "check.timed_out"
+source = "command"
+classes = ["change", "world"]
+names = ["step"]
+optional = ["check"]
+tone = "stopped"
+says = "At {step}, the check “{check}” did not finish in its time and was stopped."
+says_without = "At {step}, its check did not finish in its time and was stopped."
+sample = { step = "Verify", check = "the tests of what the change touched pass" }
+
+[[kind]]
+id = "check.stopped"
+source = "command"
+classes = ["world"]
+names = ["step"]
+optional = ["check"]
+tone = "stopped"
+says = "At {step}, the check “{check}” was stopped from outside."
+says_without = "At {step}, its check was stopped from outside."
+sample = { step = "Checks", check = "the pull request's checks pass" }
+
+[[kind]]
+id = "check.unavailable"
+source = "command"
+classes = ["world"]
+names = ["step"]
+optional = ["check"]
+tone = "stopped"
+quotes = true
+says = "At {step}, the check “{check}” could not run: {whose} kept it from its work."
+says_without = "At {step}, its check could not run: {whose} kept it from its work."
+sample = { step = "Look again", check = "the pages look right" }
+sample_said = "the app exited (1) before it answered"
+
+[[kind]]
+id = "check.cost_cap"
+source = "command"
+classes = ["budget"]
+names = ["step"]
+tone = "stopped"
+quotes = true
+says = "At {step}, the work was not done when the run reached the cost you allowed, so it stopped."
+sample = { step = "Build" }
+sample_said = "the tests of what the change touched do not pass"
+
+[[kind]]
+id = "script.reported"
+source = "command"
+classes = ["change"]
+names = ["step", "word"]
+tone = "failed"
+quotes = true
+says = "{step} reported “{word}”."
+sample = { step = "Merge", word = "conflict" }
+sample_said = "CONFLICT in docs/BACKLOG.md"
+
+[[kind]]
+id = "human.changes"
+source = "person"
+names = ["step"]
+tone = "note"
+quotes = true
+says = "You asked for changes at {step}."
+sample = { step = "Approve the design" }
+sample_said = "Split it in two"
+
+[[kind]]
+id = "human.rejected"
+source = "person"
+names = ["step"]
+tone = "note"
+quotes = true
+says = "You turned down {step}."
+sample = { step = "Approve the design" }
+sample_said = "Not now"
+
+[[kind]]
+id = "person.noted"
+source = "person"
+names = ["step", "outcome"]
+tone = "note"
+quotes = true
+says = "You answered {step}: {outcome}."
+sample = { step = "Approve the design", outcome = "approved" }
+sample_said = "Go ahead, but keep it small"
+
+[[kind]]
+id = "person.stopped"
+source = "person"
+classes = ["budget"]
+names = ["step"]
+tone = "stopped"
+says = "You stopped {step} when it ran past its time."
+sample = { step = "Report" }
+sample_said = "It has had long enough"
+
+[[kind]]
+id = "handover.said"
+source = "command"
+names = ["step"]
+tone = "note"
+quotes = true
+says = "{step} handed work over."
+sample = { step = "Hand over" }
+sample_said = "started 2 runs, held back 1"
+
+[[kind]]
+id = "flow.inner"
+source = "command"
+classes = ["change", "world", "budget", "contract"]
+names = ["step", "flow"]
+tone = "failed"
+says = "{step} ran {flow}, and that run did not finish, because of {whose}."
+sample = { step = "Deliver", flow = "Feature delivery" }
+
+[[kind]]
+id = "flow.refused"
+source = "command"
+classes = ["contract"]
+names = ["step", "flow"]
+tone = "failed"
+quotes = true
+says = "{step} could not start {flow}: it was refused."
+sample = { step = "Deliver", flow = "Feature delivery" }
+sample_said = "a run of it is already open for this task"
+
+[[kind]]
+id = "flow.move_refused"
+source = "engine"
+classes = ["contract"]
+names = []
+optional = ["step"]
+tone = "failed"
+quotes = true
+says = "The engine could not go on at {step}: the factory refused its next move, so the run stopped."
+says_without = "The engine could not go on: the factory refused its next move, so the run stopped."
+sample = { step = "Build" }
+sample_said = "step `build` is not the open step of run feature-delivery-20261227-150913"
+
+[[kind]]
+id = "flow.unreadable"
+source = "engine"
+classes = ["contract"]
+names = []
+optional = ["step"]
+tone = "failed"
+quotes = true
+says = "{step} could not go on: the project's checkout or its settings could not be read."
+says_without = "The run could not go on: the project's checkout or its settings could not be read."
+sample = { step = "Build" }
+sample_said = ".factory.toml: [dispatch] max_parallel must be a number"
+
+[[kind]]
+id = "engine.silent"
+source = "engine"
+classes = ["world"]
+names = ["step"]
+tone = "cut"
+says = "{step} went silent: the engine heard nothing from it, so it was taken as lost."
+sample = { step = "Build" }
+
+[[kind]]
+id = "engine.out_of_time"
+source = "engine"
+classes = ["world"]
+names = ["step"]
+tone = "stopped"
+says = "{step} could not be tried again in the time it had."
+sample = { step = "Build" }
+
+[[kind]]
+id = "engine.slept"
+source = "engine"
+names = ["step", "from", "to"]
+times = ["from", "to"]
+tone = "cut"
+says = "The machine slept from {from} to {to} while {step} ran, so it was cut short."
+sample = { step = "Build", from = "2026-12-27T00:10:00Z", to = "2026-12-27T05:40:00Z" }
+
+[[kind]]
+id = "engine.between_steps"
+source = "engine"
+classes = ["world"]
+names = []
+tone = "stopped"
+says = "The engine stopped the run between steps; no step is at fault."
+
+[[kind]]
+id = "run.stopped"
+source = "person"
+names = ["who"]
+tone = "note"
+quotes = true
+says = "The run was stopped by {who}."
+sample = { who = "you" }
+sample_said = "A newer run replaces it"
+
+[[kind]]
+id = "run.cost_cap"
+source = "engine"
+classes = ["budget"]
+names = []
+tone = "stopped"
+says = "The run reached the cost you allowed, so it stopped."
+
+[[kind]]
+id = "run.unfiled"
+source = "command"
+classes = ["world"]
+names = ["count"]
+tone = "failed"
+quotes = true
+says = "{count} tasks the run kept could not be filed."
+sample = { count = "2" }
+sample_said = "the tracker refused the request"
+
+[[kind]]
+id = "support.not_done"
+source = "operator"
+names = ["operation"]
+tone = "failed"
+quotes = true
+says = "{operation} could not be done."
+sample = { operation = "Try the run again" }
+sample_said = "the run's worktree is gone"
+
+[[kind]]
+id = "ending.legacy"
+source = "recorded"
+names = ["step", "result"]
+tone = "failed"
+quotes = false
+by = "core"
+says = "{step} {result}; this was written before endings were recorded, shown as it was kept."
+sample = { step = "Build", result = "failed" }
+sample_said = "AgentFailed: the agent exited with 1"
+
+[[kind]]
+id = "ending.fallback"
+source = "command"
+names = ["step"]
+tone = "failed"
+quotes = true
+by = "core"
+says = "{step} ended badly, and how was not recorded."
+sample = { step = "Build" }
+sample_said = "whatever the source said"
+
+# a signal support raises, keyed by its event: the same catalogue, the engine's composition root fills the names
+[[kind]]
+id = "run.failed"
+source = "signal"
+names = ["flow", "on"]
+tone = "failed"
+says = "{flow} failed{on}"
+sample = { flow = "Feature delivery", on = " on #784" }
+
+[[kind]]
+id = "run.stuck"
+source = "signal"
+names = ["flow", "on"]
+tone = "stopped"
+says = "{flow} is stuck{on}"
+sample = { flow = "Feature delivery", on = " on #784" }
+
+[[kind]]
+id = "run.again"
+source = "signal"
+names = ["flow", "on"]
+tone = "failed"
+says = "{flow} failed the same way again{on}"
+sample = { flow = "Feature delivery", on = " on #784" }
+
+[[kind]]
+id = "schedule.paused"
+source = "signal"
+names = ["flow", "on"]
+tone = "stopped"
+says = "{flow} is paused after repeated failures{on}"
+sample = { flow = "Feature delivery", on = " on #784" }
+
+[[kind]]
+id = "ci.failed"
+source = "signal"
+names = ["workflow", "branch"]
+tone = "failed"
+says = "CI workflow {workflow} failed on {branch}"
+sample = { workflow = "ci", branch = "main" }
+
+[[kind]]
+id = "ci.branch_failed"
+source = "signal"
+names = ["workflow", "branch"]
+tone = "failed"
+says = "CI workflow {workflow} failed on {branch}"
+sample = { workflow = "ci", branch = "a branch" }
+
+[[kind]]
+id = "pr.conflicted"
+source = "signal"
+names = ["pr"]
+tone = "failed"
+says = "Pull request #{pr} conflicts with the default branch"
+sample = { pr = "812" }
+
+[[kind]]
+id = "pr.behind"
+source = "signal"
+names = ["pr"]
+tone = "note"
+says = "Pull request #{pr} is behind the default branch"
+sample = { pr = "812" }
+
+[[kind]]
+id = "production.down"
+source = "signal"
+names = ["instance", "environment", "health"]
+tone = "failed"
+says = "{instance} in {environment} is {health}"
+sample = { instance = "api", environment = "production", health = "down" }
+
+[[kind]]
+id = "production.degraded"
+source = "signal"
+names = ["instance", "environment", "health"]
+tone = "stopped"
+says = "{instance} in {environment} is {health}"
+sample = { instance = "api", environment = "production", health = "degraded" }
+
+[[kind]]
+id = "rollout.failed"
+source = "signal"
+names = ["instance", "environment"]
+tone = "failed"
+says = "A rollout failed on {instance} in {environment}"
+sample = { instance = "api", environment = "production" }
+
+[rules]
+# Vocabulary no sentence may hold: the engine's own words. tests/test_endings.py reads this list.
+banned = ["world", "budget", "contract", "Lost", "cause", "attempt", "activity", "heartbeat", "workflow run", "exit code"]

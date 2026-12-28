@@ -1,0 +1,212 @@
+{
+ "from": "runs.v5.db, the steps that ended failed or interrupted from 20 to 27 Dec 2026, one row frozen per shape (the home folder as ~, the owner and repository generalised)",
+ "total": 115,
+ "rows": [
+  {
+   "shape": "exit 1",
+   "rows": 80,
+   "result": "failed",
+   "cause": "conflict",
+   "step": "merge-gate",
+   "today": "`factory pr gate \"$(gh pr view --json number -q .number)\" --wait-minutes \"${FACTORY_IN_WAIT_MINUTES:-40}\"` failed (exit 1):\nGATE #430 FIX  feature-delivery: 417\n   ci:    passed (9/9)\n   why:   merge conflict with main\n   fix:   Merge origin/main into the branch, resolve the conflicts, run the project's checks, push.\n   https://github.com/owner/repo/pull/430\nNOT MERGED #430: FIX",
+   "source": "check",
+   "fact": {
+    "step": "Review bar",
+    "check": "",
+    "code": 1,
+    "cls": "change",
+    "lines": 20,
+    "line": "2 findings at the review's bar (blocking, major)"
+   },
+   "kind": "check.failed",
+   "sentence": "At Review bar, its check was not met."
+  },
+  {
+   "shape": "exit 75",
+   "rows": 3,
+   "result": "failed",
+   "cause": "transient",
+   "step": "look-again",
+   "today": "`factory look \"$(factory task design-path \"$FACTORY_SUBJECT\")\"` failed (exit 75):\nfactory look: the app exited (1) before it answered; its output is in serve.log",
+   "source": "check",
+   "fact": {
+    "step": "Look again",
+    "check": "",
+    "code": 75,
+    "cls": "world",
+    "lines": 20,
+    "line": "factory look: the app exited (1) before it answered; its output is in serve.log"
+   },
+   "kind": "check.unavailable",
+   "sentence": "At Look again, its check could not run: something outside the change kept it from its work."
+  },
+  {
+   "shape": "exit -15",
+   "rows": 2,
+   "result": "failed",
+   "cause": "change",
+   "step": "landed",
+   "today": "`factory pr landed \"$(gh pr view --json number -q .number)\" --wait-minutes \"${FACTORY_IN_WAIT_MINUTES:-120}\"` failed (exit -15)\nFull output: ~/.local/state/solo/outputs/feature-delivery-20261223-101236-4271/landed-1/log.txt",
+   "source": "check",
+   "fact": {
+    "step": "Checks",
+    "check": "",
+    "code": -15,
+    "cls": "world",
+    "lines": 20,
+    "line": ""
+   },
+   "kind": "check.stopped",
+   "sentence": "At Checks, its check was stopped from outside."
+  },
+  {
+   "shape": "missing file",
+   "rows": 12,
+   "result": "failed",
+   "cause": "resumed",
+   "step": "build",
+   "today": "did not make build.md",
+   "source": "step",
+   "fact": {
+    "step": "Build",
+    "how": "missing_file",
+    "cls": "change",
+    "lines": 20,
+    "files": "build.md"
+   },
+   "kind": "step.missing_file",
+   "sentence": "Build did not leave build.md, which it must make."
+  },
+  {
+   "shape": "agent exited",
+   "rows": 5,
+   "result": "failed",
+   "cause": "resumed",
+   "step": "build",
+   "today": "AgentFailed: the agent exited with 1; output ~/.local/state/solo/logs/owner~repo/flow-feature-delivery/feature-delivery-20261221-185420-ac26.agent.md",
+   "source": "agent",
+   "fact": {
+    "step": "Build",
+    "how": "exited",
+    "lines": 20,
+    "last_words": "You've hit your weekly limit · resets Dec 29 at 11am (Asia/Jerusalem)",
+    "fmt": "claude-stream"
+   },
+   "kind": "agent.exited",
+   "sentence": "Build stopped by something outside the change."
+  },
+  {
+   "shape": "over budget",
+   "rows": 5,
+   "result": "failed",
+   "cause": "resumed",
+   "step": "report",
+   "today": "AgentOverBudget: the agent ran past its 15-minute budget and was stopped; what it did is in ~/.local/state/solo/logs/owner~repo/flow-feature-delivery/feature-delivery-20261220-175707-0892.agent.md",
+   "source": "agent",
+   "fact": {
+    "step": "Report",
+    "how": "over_budget",
+    "lines": 20,
+    "minutes": "15"
+   },
+   "kind": "agent.over_budget",
+   "sentence": "Report used up the time you allowed (15 minutes) and was stopped."
+  },
+  {
+   "shape": "refused",
+   "rows": 1,
+   "result": "failed",
+   "cause": "resumed",
+   "step": "docs",
+   "today": "the agent was refused 1 command it needed, so the step cannot have done its work; to allow them add to `[agent] extra_allowed_tools`: Bash(export FACTORY_OUT=~/.local/state/solo/outputs/feature-delivery-20261221-070008-d70a/docs-3)",
+   "source": "agent",
+   "fact": {
+    "step": "Docs",
+    "how": "refused",
+    "lines": 20,
+    "listed": "Bash(export FACTORY_OUT=~/.local/state/solo/outputs/x/docs-3)"
+   },
+   "kind": "agent.refused",
+   "sentence": "Docs was refused commands it needed, so it could not do its work."
+  },
+  {
+   "shape": "changed rules",
+   "rows": 1,
+   "result": "failed",
+   "cause": "",
+   "step": "build",
+   "today": "the step changed the project's rules, which no step may: .factory.toml",
+   "source": "agent",
+   "fact": {
+    "step": "Build",
+    "how": "changed_rules",
+    "lines": 20,
+    "listed": ".factory.toml"
+   },
+   "kind": "agent.changed_rules",
+   "sentence": "Build changed the project's rules, which no step may."
+  },
+  {
+   "shape": "silent",
+   "rows": 3,
+   "result": "failed",
+   "cause": "resumed:world",
+   "step": "build",
+   "today": "activity Heartbeat timeout",
+   "source": "engine",
+   "fact": {
+    "step": "Build",
+    "how": "silent"
+   },
+   "kind": "engine.silent",
+   "sentence": "Build went silent: the engine heard nothing from it, so it was taken as lost."
+  },
+  {
+   "shape": "out of time",
+   "rows": 1,
+   "result": "interrupted",
+   "cause": "",
+   "step": "docs",
+   "today": "Not enough time to schedule next retry before activity ScheduleToClose timeout, giving up retrying",
+   "source": "engine",
+   "fact": {
+    "step": "Docs",
+    "how": "out_of_time"
+   },
+   "kind": "engine.out_of_time",
+   "sentence": "Docs could not be tried again in the time it had."
+  },
+  {
+   "shape": "asked",
+   "rows": 1,
+   "result": "failed",
+   "cause": "resumed:contract",
+   "step": "gate",
+   "today": "asked “The review gate cannot run: the build's fixes are not committed. The branch head is still 512a998 (\"#780 Complete\"). The build's work is still only in the worktree, uncommitted: 13 files, +165/−65, its fixes for the 12 review findings. build.md says it has been there since the second build pass.\n\nBecause nothing was committed, the factory's lens plan reports \"nothing moved since the last review\". It carries every lens forward and launches none. A report built now would just repeat the earlier 12 findings against code that no longer exists, and the bar step would send the run back to the build again, round and round.\n\nIn gate mode I'm not allowed to commit, stash or change anything, so I stopped here and wrote no review.json.\n\nCan you commit the build's changes on branch factory/flow-quality-fix/quality-fix-20261227-092300-macbook-pro-m4-0000, or have the factory commit them? I recommend committing them as \"#780 Build\" in the worktree. Once that's done I'll re-plan and run the lenses on the new head in this same session.”, answered “Committed: the build's fixes are now commit 8137942 (#780 Build) on the run's branch, worktree clean. Re-plan and review the new head.”; HEAD moved during the step (512a9981cc to 81379425d1): an agent step never commits, merges, rebases or resets; it leaves its changes in the worktree and the factory commits them",
+   "source": "flow",
+   "fact": {
+    "how": "stopped",
+    "lines": 20,
+    "who": "you",
+    "said": "stop"
+   },
+   "kind": "run.stopped",
+   "sentence": "The run was stopped by you."
+  },
+  {
+   "shape": "nothing kept",
+   "rows": 1,
+   "result": "failed",
+   "cause": "resumed:engine",
+   "step": "build",
+   "today": "",
+   "source": "engine",
+   "fact": {
+    "step": "",
+    "how": "between_steps"
+   },
+   "kind": "engine.between_steps",
+   "sentence": "The engine stopped the run between steps; no step is at fault."
+  }
+ ]
+}

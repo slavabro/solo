@@ -9,7 +9,7 @@
     {"id": "gather", "block": "factory:task-context", "stage": "Draft", "description": "Gather the backlog",
      "makes": ["backlog.md"]},
     {"id": "draft", "block": "factory:draft-task", "description": "Draft the task",
-     "inputs": {"backlog": {"from": "gather", "file": "backlog.md"}}, "makes": ["draft.json"]},
+     "inputs": {"backlog": {"from": "gather", "file": "backlog.md"}, "images": {"images": true}}, "makes": ["draft.json"]},
     {"id": "check", "block": "factory:task-check-draft", "description": "Check the draft",
      "inputs": {"draft": {"from": "draft", "file": "draft.json"}}, "makes": ["draft.md", "draft.json"],
      "on_fail": {"back_to": "draft"}},
@@ -19,7 +19,7 @@
      "exits": {"revise": "revise-draft", "changes": "draft", "rejected": "end", "timeout": "end"}},
     {"id": "revise-draft", "block": "factory:draft-task", "description": "Revise the draft", "side": true, "resume": "draft",
      "instructions": "Change only what the person asked for: leave everything else as it is, and say in your summary what you changed.",
-     "exits": {"ok": "check"}},
+     "inputs": {"images": {"images": true}}, "exits": {"ok": "check"}},
     {"id": "create", "block": "factory:task-create-draft", "description": "Create the task",
      "inputs": {"draft": {"from": "check", "file": "draft.json"}}, "requires": {"approve": "approved"}}
   ]

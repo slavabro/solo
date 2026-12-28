@@ -20,6 +20,7 @@ sys.path.insert(0, str(ROOT / "plugins" / "factory"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from sfactory import delivery, config, flow, lenses, runlog, runner, sdlc, targets  # noqa: E402
+from test_flow import told  # noqa: E402
 from test_reentry import Session  # noqa: E402
 
 SKILLS = ROOT / "plugins" / "factory" / "skills"
@@ -59,7 +60,7 @@ class NoAgentStepCommits(Session):
                 self.assertFalse(done["ok"])
                 row = runlog.get(run_id).steps[-1]
                 self.assertEqual((row.result, row.cause), ("failed", runlog.CONTRACT))
-                self.assertIn("HEAD moved during the step", done["outputs"]["note"])
+                self.assertIn("HEAD moved during the step", told(run_id, "build"))
                 runlog.finish(run_id, "failed")
 
     def test_an_agent_is_denied_the_commands_that_move_head(self):

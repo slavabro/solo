@@ -161,7 +161,7 @@ class Gate(Repo):
     def test_every_flow_with_a_review_gate_plans_checks_and_reports_the_same_way(self):
         """By its block, never by a flow: any flow that has the gate, a new one too, gets the plan, the check and the
         report as they are, and no flow overrides them."""
-        with flow.at_ref(self.repo, "origin/main") as project:
+        with flow.at_ref(self.repo, config.Revision("origin/main", "")) as project:
             gates = [(name, e) for name in project.processes for e in flow.plan(project, name)
                      if e["block"] == "factory:review-code"]
         self.assertTrue(gates)
@@ -248,7 +248,7 @@ class DesignReview(Repo):
     def test_every_flow_with_a_design_review_plans_checks_and_reports_the_same_way(self):
         """By its block, never by a flow: any flow with a design review, a new one too, gets the same plan, check and
         report as the gate, in design mode, and no flow overrides them."""
-        with flow.at_ref(self.repo, "origin/main") as project:
+        with flow.at_ref(self.repo, config.Revision("origin/main", "")) as project:
             reviews = [(name, e) for name in project.processes for e in flow.plan(project, name)
                        if e["block"] == "factory:review-design"]
         self.assertTrue(reviews)

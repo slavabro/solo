@@ -150,6 +150,17 @@ class StateFolderTest(unittest.TestCase):
             if s.children:
                 self.assertIn(s.children, stores.PLACE, "a store's children are a place of their own")
 
+    def test_the_staged_images_place_is_declared_with_its_owner_and_every_way_it_ends(self):
+        """`uploads`: the images `act` staged for a start that has no run yet (#812). Its owner names the folder, and
+        what ends one is said: moved into its run, discarded with a refused start, swept when no start owns it."""
+        from sfactory import outputs
+        place = stores.PLACE["uploads"]
+        self.assertEqual(place.owner, "sfactory/outputs.py")
+        for way in ("attachments.promote", "attachments.discard", "upkeep.sweep_uploads"):
+            self.assertIn(way, place.ends)
+        with mock.patch.dict(os.environ, {"FACTORY_RUNS_DB": "/s/runs.db"}):
+            self.assertEqual(outputs.uploads("ab12"), Path("/s/uploads/ab12"))
+
     def test_a_name_not_declared_is_refused(self):
         self.assertEqual(stores.place(Path("/s"), "logs"), Path("/s/logs"))
         with self.assertRaisesRegex(KeyError, "declare it in sfactory/stores.py"):

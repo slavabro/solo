@@ -21,7 +21,7 @@ sys.path.insert(0, str(ROOT / "plugins" / "factory"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from sfactory import config, flow, outputs, runlog, sdlc, sources, templates  # noqa: E402
-from test_flow import git, make_project  # noqa: E402
+from test_flow import git, make_project, told  # noqa: E402
 
 NOTES = """# Release notes for 1.2
 
@@ -169,7 +169,7 @@ class Inputs(unittest.TestCase):
 
     def test_a_steps_inputs_reach_it_as_files_and_text_and_a_check_reads_what_the_writer_kept(self):
         run = runlog.start("shop", str(self.repo), "notes", target="task", subject="1.2", data={"tag": "v1.2.0"})
-        with flow.at_ref(self.repo, "origin/main") as p:
+        with flow.at_ref(self.repo, config.Revision("origin/main", "")) as p:
             began = flow.begin(p, run.id, "write")
             self.assertTrue(began["ok"], began)
             for line in ("- template: ", "(the template release-notes)", "- facts: ", "- audience: users"):
@@ -186,7 +186,7 @@ class Inputs(unittest.TestCase):
         # the second attempt of write keeps a better draft; the check reads the latest
         runlog.finish(run.id, "failed")  # one open run on a task at a time
         run = runlog.start("shop", str(self.repo), "notes", target="task", subject="1.2")
-        with flow.at_ref(self.repo, "origin/main") as p:
+        with flow.at_ref(self.repo, config.Revision("origin/main", "")) as p:
             began = flow.begin(p, run.id, "write")
             (Path(began["out"]) / "notes.md").write_text(NOTES)
             flow.end(p, run.id, "write", "ok")
@@ -195,7 +195,7 @@ class Inputs(unittest.TestCase):
 
     SAMPLES = {"text": "plain", "from": {"from": "write", "file": "notes.md"}, "template": {"template": "release-notes"},
                "source": {"source": "task"}, "path": {"path": "CHANGELOG.md"}, "data": {"data": "tag", "default": "x"},
-               "decision": {"decision": "gate"}}
+               "decision": {"decision": "gate"}, "images": {"images": True}}
 
     def test_every_input_form_is_handled_by_every_layer_that_reads_one(self):
         """The tables are held to `INPUT_FORMS` on import (`closed.covering`); here one of every form goes through
@@ -215,6 +215,109 @@ class Inputs(unittest.TestCase):
         self.assertEqual(flow.context(project, entry, run, 1).count("\n- "), len(self.SAMPLES))
         values, problem = flow.prepare_inputs(project, run, entry, 1)
         self.assertEqual(set(values), set(self.SAMPLES))
+
+    def test_the_images_a_run_was_started_with_are_copied_into_each_step_that_takes_them(self):
+        """`{"images": true}`: the run's own `given/images/` folder (moved there by the engine's start), copied into the
+        step's inputs folder when it starts, as the run's record lists them; an empty folder when the run was given
+        none, and its context says so. A run with no record keeps what its folder holds (started before references)."""
+        project = sdlc.load(config.load(self.repo))
+        entry = {"id": "write", "inputs": {"shots": {"images": True}}}
+        bare = runlog.start("shop", str(self.repo), "notes")
+        values, problem = flow.prepare_inputs(project, bare, entry, 1)
+        self.assertEqual(problem, "")
+        self.assertEqual(Path(values["shots"]), flow.inputs_folder(bare.id, "write", 1) / "images")
+        self.assertEqual(list(Path(values["shots"]).iterdir()), [])  # there, and empty
+        self.assertIn("an empty folder when none were given", flow.context(project, entry, bare, 1))
+        self.assertFalse(outputs.given(bare.id).exists())
+        runlog.finish(bare.id, "ok")
+        shots = {"shot.png": b"\x89PNG\r\n\x1a\none", "shot-2.png": b"\x89PNG\r\n\x1a\ntwo"}
+        recorded = json.dumps([{"name": n.replace("-2", ""), "type": "image/png", "size": len(raw), "file": n}
+                               for n, raw in shots.items()])
+        for record in (recorded, ""):  # its record (this build's start), and none (a start before references)
+            run = runlog.start("shop", str(self.repo), "notes", data={outputs.GIVEN_KEY: record} if record else None)
+            kept = outputs.given_images(run.id)
+            kept.mkdir(parents=True)
+            for name, raw in shots.items():
+                (kept / name).write_bytes(raw)
+            for attempt in (1, 2):  # the step run again finds the same ones
+                values, problem = flow.prepare_inputs(project, run, entry, attempt)
+                self.assertEqual(problem, "", record)
+                got = Path(values["shots"])
+                self.assertEqual({f.name: f.read_bytes() for f in got.iterdir()}, shots)
+            self.assertEqual({f.name for f in kept.iterdir()}, set(shots))  # copied, not moved
+            runlog.finish(run.id, "ok")
+
+    def test_a_stored_image_missing_or_of_another_size_stops_the_step_naming_it(self):
+        """The run's record says which images it was given: one missing from its folder, or not the size recorded, is
+        the problem that stops the step, naming the image; never an empty folder the step goes on with."""
+        project = sdlc.load(config.load(self.repo))
+        entry = {"id": "write", "inputs": {"shots": {"images": True}}}
+        record = json.dumps([{"name": "Basket screenshot.png", "type": "image/png", "size": 12, "file": "basket.png"}])
+        run = runlog.start("shop", str(self.repo), "notes", data={outputs.GIVEN_KEY: record})
+        _, problem = flow.prepare_inputs(project, run, entry, 1)
+        self.assertIn("input `shots`: Basket screenshot.png was not kept with this run; start it again with the image.",
+                      problem)  # the image and the remedy, for any action: no byte count, no error text of the OS
+        outputs.given_images(run.id).mkdir(parents=True)
+        (outputs.given_images(run.id) / "basket.png").write_bytes(b"short")
+        _, problem = flow.prepare_inputs(project, run, entry, 2)
+        self.assertIn("Basket screenshot.png was not kept whole with this run; start it again with the image.", problem)
+
+    def test_the_images_input_and_an_actions_images_input_are_checked(self):
+        self.assertEqual(sdlc.input_shape_problems({"shots": {"images": True}}), [])
+        for bad in ({"images": False}, {"images": "yes"}, {"images": True, "default": "x"}):
+            self.assertTrue(sdlc.input_shape_problems({"shots": bad}), bad)
+        action = {"name": "New", "does": "drafts it", "on": "project", "flow": "task-intake",
+                  "inputs": [{"name": "ask", "label": "Ask", "type": "long"},
+                             {"name": "shots", "label": "Shots", "type": "images"}]}
+        self.assertEqual(sdlc.action_problems(action), [])
+        twice = {**action, "inputs": [*action["inputs"], {"name": "more", "label": "More", "type": "images"}]}
+        self.assertTrue(any("at most one input of type `images`" in p for p in sdlc.action_problems(twice)))
+
+    def test_an_action_that_takes_images_runs_only_flows_that_read_them_and_never_one_at_a_time(self):
+        """`factory sdlc check`: an action with an `images` input bound (by the project, its catalog default or its
+        department's table) to a flow with no step that reads them, or to one that runs one at a time, is refused, by
+        the rule the faces offer the input by (`sdlc.images_refusal`)."""
+        reads = {"name": "Reads", "runs_in": ["engine"], "triggers": [{"manual": True}],
+                 "steps": [{"id": "look", "block": "factory:approve", "inputs": {"shots": {"images": True}}}]}
+        (self.repo / ".factory/processes/reads.json").write_text(json.dumps(reads))
+        (self.repo / ".factory/processes/reads-one.json").write_text(json.dumps({**reads, "coalesce": True}))
+        cfg = config.load(self.repo)
+        project = sdlc.load(cfg)
+        self.assertEqual(sdlc.images_binding_problems(cfg, project), [])  # task.capture runs task-intake, which reads them
+        self.assertEqual(sdlc.images_refusal(project, "reads"), "")
+        for flow_id, why in (("notes", "flow `notes` has no step that reads images"),
+                             ("reads-one", "flow `reads-one` runs one at a time (coalesce)")):
+            (self.repo / ".factory/actions.toml").write_text(f'[task.capture]\n"*" = "{flow_id}"\n')
+            cfg = config.load(self.repo)
+            [said] = sdlc.images_binding_problems(cfg, sdlc.load(cfg))
+            self.assertIn(f'[actions."task.capture"] takes images, but {why}', said)
+            self.assertIn(said, sdlc.check(cfg).errors)
+
+    def test_images_reached_through_a_called_flow_are_judged_by_the_called_steps_and_unknown_stays_unknown(self):
+        """`images_refusal` reads a flow with its calls expanded: a call of a flow that reads images reads them; a call
+        of one that reads none is refused naming the flow started; a call that cannot be resolved is no proof that
+        nothing reads them, so it refuses nothing; a called flow that runs one at a time does not make the flow
+        started one."""
+        reads = {"name": "Reads", "runs_in": ["engine"], "triggers": [{"manual": True}],
+                 "steps": [{"id": "look", "block": "factory:approve", "inputs": {"shots": {"images": True}}}]}
+        blind = {**reads, "name": "Blind", "steps": [{"id": "look", "block": "factory:approve"}]}
+
+        def calling(target: str) -> dict:
+            return {"name": f"Calls {target}", "runs_in": ["engine"], "triggers": [{"manual": True}],
+                    "steps": [{"id": "inner", "block": "factory:flow", "flow": target}]}
+
+        flows = {"reads": reads, "blind": blind, "reads-one": {**reads, "coalesce": True},
+                 "calls-reads": calling("reads"), "calls-blind": calling("blind"),
+                 "calls-nothing": calling("no-such-flow"), "calls-one": calling("reads-one")}
+        for flow_id, definition in flows.items():
+            (self.repo / f".factory/processes/{flow_id}.json").write_text(json.dumps(definition))
+        project = sdlc.load(config.load(self.repo))
+        self.assertEqual(sdlc.images_refusal(project, "calls-reads"), "")
+        self.assertEqual(sdlc.images_refusal(project, "calls-blind"),
+                         "flow `calls-blind` has no step that reads images ({\"images\": true})")
+        self.assertEqual(sdlc.images_refusal(project, "calls-nothing"), "")  # unknown stays unknown
+        self.assertEqual(sdlc.images_refusal(project, "calls-one"), "")
+        self.assertIn("coalesce", sdlc.images_refusal(project, "reads-one"))  # the flow started is what joins a run
 
     def test_an_agent_step_on_a_task_is_handed_the_task_and_its_design_file_by_code(self):
         """Engineering rules §7: where the task's ask and its design live is code's to find, once, for every agent step
@@ -244,7 +347,7 @@ class Inputs(unittest.TestCase):
         folder = flow.inputs_folder(run.id, "write", 1)
         self.assertIn(f"The task this run works on: {folder / 'task.md'}", flow.context(
             sdlc.load(config.load(self.repo)), entry, run, 1))
-        with flow.at_ref(self.repo, "origin/main") as p:
+        with flow.at_ref(self.repo, config.Revision("origin/main", "")) as p:
             began = flow.begin(p, run.id, "write")
         self.assertIn(f"The task this run works on: {folder / 'task.md'}", began["context"])
         self.assertIn("Excel opens it too.", (folder / "task.md").read_text())  # written by code before the agent starts
@@ -255,14 +358,14 @@ class Inputs(unittest.TestCase):
 
     def test_a_missing_kept_file_or_source_stops_the_step_with_the_reason(self):
         run = runlog.start("shop", str(self.repo), "notes")
-        with flow.at_ref(self.repo, "origin/main") as p:
+        with flow.at_ref(self.repo, config.Revision("origin/main", "")) as p:
             began = flow.begin(p, run.id, "write")
             (Path(began["out"]) / "notes.md").write_text(NOTES)
             flow.end(p, run.id, "write", "ok")
             (Path(began["out"]) / "notes.md").unlink()
             done = flow.execute(p, run.id, "check")
         self.assertFalse(done["ok"])
-        self.assertIn("hasn't kept `notes.md`", done["outputs"]["note"])
+        self.assertIn("hasn't kept `notes.md`", told(run.id, "check"))
 
     def test_sources_say_what_they_give_and_are_made_from_the_repo(self):
         run = runlog.start("shop", str(self.repo), "notes", target="task", subject="7", event="pr.merged", data={"pr": "9"})

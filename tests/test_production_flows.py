@@ -173,7 +173,7 @@ class RuntimeRule(Repo):
 
     def test_a_person_who_started_it_by_hand_lets_it_act(self):
         run = self.run_of("now", trigger="manual", person=True)
-        with flow.at_ref(self.root, "origin/main") as p:
+        with flow.at_ref(self.root, config.Revision("origin/main", "")) as p:
             done = flow.execute(p, run.id, "hold", self.act)
         self.assertTrue(done["ok"])
         self.assertEqual(self.acted, [("pause", "production")])
@@ -183,7 +183,7 @@ class RuntimeRule(Repo):
         for kw in ({"trigger": "manual", "person": False}, {"trigger": "event", "event": "production.down"},
                    {"trigger": "schedule"}):
             run = self.run_of("now", **kw)
-            with flow.at_ref(self.root, "origin/main") as p:
+            with flow.at_ref(self.root, config.Revision("origin/main", "")) as p:
                 done = flow.execute(p, run.id, "hold", self.act)
                 self.assertFalse(done["ok"], kw)
                 self.assertIn("it runs only in a run a person started, or after a person approved a step of it",
@@ -193,26 +193,26 @@ class RuntimeRule(Repo):
 
     def test_a_persons_approval_lets_an_events_run_act_and_a_self_approval_does_not(self):
         run = self.run_of("hold", trigger="event", event="production.down", data={"hold_it": "yes"})
-        with flow.at_ref(self.root, "origin/main") as p:
+        with flow.at_ref(self.root, config.Revision("origin/main", "")) as p:
             flow.answer(p, run.id, "approve", "approved", who="desk", person=True)
             self.assertEqual((runlog.get(run.id).steps[0].who, runlog.get(run.id).steps[0].person), ("desk", True))
             self.assertTrue(flow.execute(p, run.id, "hold", self.act)["ok"])
         self.assertEqual(len(self.acted), 1)
         scripted = self.run_of("hold", trigger="event", event="production.down", data={"hold_it": "yes"})
-        with flow.at_ref(self.root, "origin/main") as p:
+        with flow.at_ref(self.root, config.Revision("origin/main", "")) as p:
             flow.answer(p, scripted.id, "approve", "approved", who="token:ci", person=False)  # a script's token
             self.assertFalse(flow.execute(p, scripted.id, "hold", self.act)["ok"])
         self.assertEqual(len(self.acted), 1)
         auto = self.run_of("hold", trigger="event", event="production.down", data={"hold_it": "yes"})
         runlog.begin(auto.id, "approve")
         runlog.end(auto.id, "approved", auto=True)  # a trusted step approved itself: no person's yes
-        with flow.at_ref(self.root, "origin/main") as p:
+        with flow.at_ref(self.root, config.Revision("origin/main", "")) as p:
             self.assertFalse(flow.execute(p, auto.id, "hold", self.act)["ok"])
         self.assertEqual(len(self.acted), 1)
 
     def test_a_session_never_changes_production(self):
         run = self.run_of("now", trigger="manual", person=True)
-        with flow.at_ref(self.root, "origin/main") as p:
+        with flow.at_ref(self.root, config.Revision("origin/main", "")) as p:
             done = flow.execute(p, run.id, "hold")
             self.assertEqual(flow.session_problems(flow.plan(p, "now")),
                              ["step `hold`: it changes production, and only the engine does that"])
@@ -225,7 +225,7 @@ class RuntimeRule(Repo):
         mark = flow.inputs_folder(run.id, "hold", row.attempt) / "production-act.json"
         mark.parent.mkdir(parents=True, exist_ok=True)
         mark.write_text(json.dumps({"acting": "pause"}))  # an earlier try began acting, and the engine stopped
-        with flow.at_ref(self.root, "origin/main") as p:
+        with flow.at_ref(self.root, config.Revision("origin/main", "")) as p:
             done = flow.execute(p, run.id, "hold", self.act)
         self.assertEqual((done["ok"], self.acted), (False, []))
         self.assertIn("look at the Production page before running it again", done["outputs"]["summary"])
@@ -239,7 +239,7 @@ class RuntimeRule(Repo):
         self.assertEqual(code, 1)
         self.assertIn("a flow step (run some-run) can't answer a decision", err.getvalue())
         self.assertEqual(runlog.get(run.id).steps, [])
-        with flow.at_ref(self.root, "origin/main") as p:
+        with flow.at_ref(self.root, config.Revision("origin/main", "")) as p:
             env = flow._env(runlog.get(run.id), "hold", "run", 1)
         self.assertEqual(env[flow.IN_FLOW], run.id)  # every step's commands and actions run with it set
 
@@ -276,7 +276,7 @@ class RuntimeRule(Repo):
             seen.update(argv=argv, env=kw.get("env"))
             return subprocess.CompletedProcess(argv, 0, '{"summary": "x"}', "")
 
-        with flow.at_ref(self.root, "origin/main") as p, mock.patch.object(brief.subprocess, "run", fake):
+        with flow.at_ref(self.root, config.Revision("origin/main", "")) as p, mock.patch.object(brief.subprocess, "run", fake):
             brief.written(p, run, {"head": "abc", "base": "", "after": "", "files": [], "outputs": []}, [], None)
         allowed = seen["argv"][seen["argv"].index("--allowedTools") + 1].split(",")
         self.assertFalse([t for t in allowed if t.startswith("Bash")])
@@ -285,7 +285,7 @@ class RuntimeRule(Repo):
 
     def test_a_step_whose_when_isnt_set_is_skipped_and_the_run_goes_on(self):
         run = self.run_of("hold", trigger="manual", person=True)  # no hold_it in its data
-        with flow.at_ref(self.root, "origin/main") as p:
+        with flow.at_ref(self.root, config.Revision("origin/main", "")) as p:
             flow.answer(p, run.id, "approve", "approved")
             self.assertEqual(flow.advance(p, runlog.get(run.id)), {"state": "done", "result": "ok", "run": run.id, "events": []})
         self.assertEqual([(s.step, s.result) for s in runlog.get(run.id).steps],
@@ -297,7 +297,7 @@ class Inputs(Repo):
     def test_the_runs_data_is_an_input_with_a_default(self):
         self.flows(hold=hold_flow(steps=[{**PAUSE, "inputs": {"reason": {"data": "why", "default": "no reason"}}}]))
         self.commit()
-        with flow.at_ref(self.root, "origin/main") as p:
+        with flow.at_ref(self.root, config.Revision("origin/main", "")) as p:
             entry = flow.plan(p, "hold")[0]
             given = runlog.start("local/shop", str(self.root), "hold", data={"why": "a bad release"}, trigger="event")
             bare = runlog.start("local/shop", str(self.root), "hold", trigger="event")

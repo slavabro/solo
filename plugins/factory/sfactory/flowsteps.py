@@ -1,6 +1,8 @@
-"""The factory:flow-apply block (`factory flows step`): the run's attach, detach or new setting as one PR, and the reads
-flowlib's rules take (a project's flows as merged, the factory's library) and the option lists the actions offer. The
-rules are flowlib's; this writes only inside the temporary tree flow.publish_once gives it, and the run's result
+"""The factory:flow-apply block (`factory flows step`): the run's flow edit (an attach, a detach, a flow's setting, a
+flow's ops, an added flow) as one checked commit on the config branch once the project has moved, live for every run
+that starts after it, or one PR before it has (and for a setting the code needs); and the reads flowlib's rules take
+(a project's flows as merged, the factory's library) and the option lists the actions offer. The rules are flowlib's;
+this writes only inside the temporary tree flow.commit_change or flow.publish_once gives it, and the run's result
 file."""
 
 from __future__ import annotations
@@ -12,7 +14,7 @@ from pathlib import Path
 
 from . import bindings as bindings_mod
 from . import config as config_mod
-from . import delivery, engine, flow, flowlib, runlog, sdlc, settingskinds
+from . import configbranch, confighome, delivery, engine, flow, flowlib, runlog, sdlc, settingskinds
 from .flowlib import attach_problem, detach_problem
 
 RepoChange = Callable[[Path], tuple[list[str], str, str]]  # a repo change: (paths it may touch, title, body)
@@ -67,8 +69,7 @@ def configure_change(cfg: config_mod.Config, name: str, said: str) -> Callable[[
             raise flow.FlowError(str(e)) from None
         shown = "\n".join(lines)
         return (paths, f"config: set {name}",
-                f"Sets `{name}` in `{config_mod.CONFIG_NAME}`:\n\n```\n{shown}\n```\n\nRuns read the default "
-                "branch, so it applies once this merges.")
+                f"Sets `{name}` in `{paths[0]}`:\n\n```\n{shown}\n```\n\n" + settingskinds.applies(paths[0]))
     return change
 
 
@@ -114,7 +115,7 @@ def attach_change(flow_id: str) -> Callable[[Path], tuple[list[str], str, str]]:
         rel = str(path.relative_to(tree))
         return ([rel], f"sdlc({flow_id}): attach the library flow",
                 f"Attaches the factory's `{flow_id}` flow: `{rel}` refers to it, so it follows the library.\n\n"
-                "Its schedules, if it has any, start paused. Runs read the default branch, so it applies once this merges.")
+                "Its schedules, if it has any, start paused.")
     return change
 
 
@@ -134,8 +135,7 @@ def detach_change(flow_id: str) -> Callable[[Path], tuple[list[str], str, str]]:
         lost = flowlib.detach_words(how, flow_id in sdlc.action_flows())[1]
         path.unlink()
         return ([rel], f"sdlc({flow_id}): detach the flow",
-                f"Removes `{rel}`: {lost}; its schedules, if any, go with it. It applies once this merges; git keeps "
-                "the file's history.")
+                f"Removes `{rel}`: {lost}; its schedules, if any, go with it. Git keeps the file's history.")
     return change
 
 
@@ -148,25 +148,79 @@ def both(first: RepoChange, then: RepoChange) -> RepoChange:
     return change
 
 
+EDITS = {"flow.change": "change", "flow.add": "add"}  # besides flowlib.VERBS: a flow's ops, an added flow
+
+
+def setting_home(name: str) -> str:
+    """The home of a setting a flow's form writes (flowlib.SETTINGS), asked of confighome."""
+    setting = flowlib.SETTINGS.get(name)
+    return (confighome.home((*setting.table, setting.key)) or confighome.FACTORY) if setting else confighome.FACTORY
+
+
+def lands_by_pr(live: bool, verb: str, setting: str = "") -> bool:
+    """Whether a flow edit (`verb`, with the setting it sets) opens a PR rather than committing on the config branch:
+    every edit before the project has moved (`live`: flow.moved), and after it only a setting the code needs. The one
+    rule the action's preview and the step both ask, so the words said before match what the run does."""
+    return not live or (verb == "configure" and setting_home(setting) == confighome.CODE)
+
+
 def apply_step(env: Mapping[str, str], cwd: Path, gh: str = "gh") -> str:
-    """The factory:flow-apply block: the run's action (FACTORY_DATA_ACTION) on the flow FACTORY_DATA_FLOW_ID, as one
-    PR. Safe to run twice: the branch is the run's, and a PR already opened for it is the answer."""
+    """The factory:flow-apply block: the run's action (FACTORY_DATA_ACTION) on its flow, as one checked commit on the
+    config branch once the project has moved (a setting the code needs still as a PR), else as one PR. Safe to run
+    twice: the commit is keyed by the run, the branch is the run's, and a PR already opened for it is the answer."""
     run = runlog.get(env.get("FACTORY_RUN", "")) if env.get("FACTORY_RUN") else None
     if run is None:
         raise flow.FlowError("a flow step runs inside a flow run (no FACTORY_RUN)")
-    action, flow_id = env.get("FACTORY_DATA_ACTION", ""), env.get("FACTORY_DATA_FLOW_ID", "").strip()
-    if action not in flowlib.VERBS or not sdlc.ID.fullmatch(flow_id):
-        raise flow.FlowError(f"needs flow.attach, flow.detach or flow.configure and a flow id, not `{action}` `{flow_id}`")
+    action = env.get("FACTORY_DATA_ACTION", "")
+    flow_id = (env.get("FACTORY_DATA_PROCESS", "") if action in EDITS else env.get("FACTORY_DATA_FLOW_ID", "")).strip()
+    if (action not in flowlib.VERBS and action not in EDITS) or not sdlc.ID.fullmatch(flow_id):
+        raise flow.FlowError(f"needs flow.change, flow.add, flow.attach, flow.detach or flow.configure and a flow id, "
+                             f"not `{action}` `{flow_id}`")
     cfg = config_mod.load(engine.checkout_of(run.project, cwd), run.project)
-    verb = flowlib.VERBS[action]
-    mine = flowlib.branch(verb, flow_id, run.id)
-    if verb == "configure":
-        setting = env.get("FACTORY_DATA_SETTING", "")
+    live = flow.moved(cfg)
+    verb = EDITS.get(action) or flowlib.VERBS[action]
+    setting = env.get("FACTORY_DATA_SETTING", "")
+    if verb == "change":
+        try:
+            ops = [flow.op_from_dict(d) for d in json.loads(env.get("FACTORY_DATA_OPS", "") or "[]")]
+        except (json.JSONDecodeError, TypeError, AttributeError) as e:
+            raise flow.FlowError(f"ops: a JSON list of changes (flow.op_to_dict), not {e}") from None
+        if not ops:
+            raise flow.FlowError("ops: give at least one change")
+        change, what = flow.ops_change(flow_id, ops, live=live), f"change {flow_id}"
+    elif verb == "add":
+        try:
+            steps = [(str(i), str(m)) for i, m in json.loads(env.get("FACTORY_DATA_STEPS", "") or "[]")]
+        except (json.JSONDecodeError, TypeError, ValueError) as e:
+            raise flow.FlowError(f"steps: a JSON list of [skill, model], not {e}") from None
+        change = flow.init_change(flow_id, env.get("FACTORY_DATA_NAME", "") or flow_id, steps, live=live)
+        what = f"add {flow_id}"
+    elif verb == "configure":
         change, what = configure_change(cfg, setting, env.get("FACTORY_DATA_VALUE", "")), f"set {setting} for {flow_id}"
     else:
         change = attach_change(flow_id) if verb == "attach" else detach_change(flow_id)
         what = f"{verb} {flow_id}"
-        if verb == "attach" and (setting := env.get("FACTORY_DATA_SETTING", "")):  # its setting in the same PR
+    if not lands_by_pr(live, verb, setting):
+        later, committed = "", setting
+        if verb == "attach" and setting:  # its setting: in the same commit when live, else its own PR
+            if lands_by_pr(live, "configure", setting):
+                made = flow.publish_once(cfg, flowlib.branch("configure", flow_id, run.id),
+                                         configure_change(cfg, setting, env.get("FACTORY_DATA_VALUE", "")), gh=gh)
+                later, committed = f"; {setting} is the code's, so it opened a PR: {made['url']}", ""
+            else:
+                change = both(change, configure_change(cfg, setting, env.get("FACTORY_DATA_VALUE", "")))
+                what += f" with {setting} set"
+        made = flow.commit_change(cfg, change, run.id, kind="flow", who=run.who,
+                                  why=env.get("FACTORY_DATA_WHY", ""), executor=run.executor,
+                                  settings=(committed,) if committed else ())
+        return _said(f"{configbranch.COMMITTED} the change to {what} ({made['sha'][:12]} on {made['branch']}): every run that starts "
+                     f"now reads it{later}", "")
+    if verb in ("change", "add"):
+        made = flow.publish_change(cfg, f"factory/sdlc-{verb}-{flow_id}", change, run.id, gh=gh)
+        return _said(f"Opened the PR to {what}: it applies once merged", made["url"])
+    mine = flowlib.branch(verb, flow_id, run.id)
+    if verb != "configure":
+        if verb == "attach" and setting:  # its setting in the same PR
             change = both(change, configure_change(cfg, setting, env.get("FACTORY_DATA_VALUE", "")))
             what += f" with {setting} set"
         # another run's change of this flow still open: the same change is answered with its PR, another refused
@@ -185,5 +239,5 @@ def apply_step(env: Mapping[str, str], cwd: Path, gh: str = "gh") -> str:
 
 def _said(said: str, url: str) -> str:
     if result := os.environ.get("FACTORY_RESULT"):
-        Path(result).write_text(json.dumps({"summary": said, "links": [{"label": "PR", "url": url}]}))
-    return f"{said}\n{url}"
+        Path(result).write_text(json.dumps({"summary": said, "links": [{"label": "PR", "url": url}] if url else []}))
+    return f"{said}\n{url}" if url else said

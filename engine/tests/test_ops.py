@@ -686,7 +686,8 @@ class RunsBehindTest(Fixture, unittest.TestCase):
         self.assertEqual((times.failed, times.attempts), (2, 3))
         row = ops.flows_figures(self.settings, ops.flows_view(self.settings), now, 30).by_flow[("", "upgrade")]
         self.assertEqual(metric.value(row.times.steps["upgrade"]), metric.value(times))  # what the list row shows
-        self.assertEqual([(w.project, w.text) for w in times.whys], [(API, ""), (WEB, "web broke")])
+        old = "upgrade failed; this was written before endings were recorded, shown as it was kept."  # the reader's
+        self.assertEqual([(w.project, w.text) for w in times.whys], [(API, old), (WEB, f"{old} As recorded: “web broke”")])
         self.assertTrue(name)
         _, mine, own, _ = ops.runs_behind(self.settings, "upgrade", "failed", "upgrade", project=WEB, now=now,
                                          days=30)

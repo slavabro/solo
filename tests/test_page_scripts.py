@@ -33,7 +33,8 @@ const inside = (el, test) => { for (let p = el.parentElement; p; p = p.parentEle
 const MATCH = {
   "[data-row]": has("data-row"), "[data-why]": has("data-why"), "[data-list]": has("data-list"),
   "[data-group]": has("data-group"), "[data-nomatch]": has("data-nomatch"), "[data-found]": has("data-found"),
-  "[data-live]": has("data-live"), "[data-close]": has("data-close"), "summary": (el) => el.tag === "summary",
+  "[data-live]": has("data-live"), "[data-close]": has("data-close"), "[data-images]": has("data-images"),
+  "summary": (el) => el.tag === "summary",
   ".row-panel": (el) => cls(el, "row-panel"), ".toolbar": (el) => cls(el, "toolbar"),
   ":popover-open": (el) => el.popped, "input[data-keep]": (el) => el.tag === "input" && "data-keep" in el.attrs,
   "input:checked": (el) => el.tag === "input" && el.checked,

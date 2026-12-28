@@ -1,6 +1,6 @@
 kind = "script"
-name = "Publish the settings change"
-does = "Opens the run's settings change (its kind, name and values) as one PR off the default branch; only the kind's own files change."
+name = "Commit the settings change"
+does = "Checks the run's settings change (its kind, name and values) and commits it on the config branch when it describes how the factory works here: live for every run that starts after it, one commit that says who, why and which run. A setting the code needs, and a project that has not moved, open one PR off the default branch instead; only the kind's own files change. A refusal or a conflict ends the step failed with its words; a git or network failure exits 75."
 run = ["factory step settings-change"]
 runs_in = ["session", "engine"]
 checkout = false

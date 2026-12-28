@@ -17,7 +17,7 @@ from record_fixture import read_only_record  # noqa: E402
 import isolation  # noqa: F401,E402 — the user's state is never touched (tests/isolation.py)
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
 
-from sfactory import bindings, config, flow, runlog, sdlc, stores, targets  # noqa: E402
+from sfactory import bindings, causes, config, endingsources, flow, runlog, sdlc, stores, targets  # noqa: E402
 from sfactory.deploy import records  # noqa: E402
 from sfactory.deploy.inventory import Entry  # noqa: E402
 from sfactory.deploy.settings import Place  # noqa: E402
@@ -305,10 +305,15 @@ class Busy(unittest.TestCase):
         mine = runlog.get(runlog.start("o/r", "/x", "deploy", who="token:laptop", person=True).id)
         self.assertTrue(mine.person)
         no = runlog.refused("o/r", "nightly", target="project", subject="", who="factory", trigger="schedule",
-                            says="the spend switch is off")
+                            says=endingsources.FlowSource().ending(endingsources.RunFact(
+                                "refused", 20, step=endingsources.THE_RUN, flow="Nightly",
+                                said="the spend switch is off", cls=causes.CONTRACT)))
         got = runlog.get(no.id)
-        self.assertEqual((got.result, got.says, got.trigger, got.ended is not None),
-                         ("skipped", "the spend switch is off", "schedule", True))
+        told = runlog.why(got, when=str)
+        assert told is not None
+        self.assertEqual((got.result, told.sentence, told.quote, got.trigger, got.ended is not None),
+                         ("skipped", "The run could not start Nightly: it was refused.", "the spend switch is off",
+                          "schedule", True))
         with self.assertRaises(runlog.RunLogError):
             runlog.start("o/r", "/x", "qa", trigger="answer")
 

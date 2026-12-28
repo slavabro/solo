@@ -77,11 +77,12 @@ def context(env: Mapping[str, str], cwd: Path) -> tuple[runlog.Run, Path, TaskSe
         raise StepError(str(e)) from None
     cfg = config_mod.governing(root, run.project, run.id)
     try:
-        settings = load(cfg, ref=config_mod.governing_ref(root, cfg.default_branch, run.id)) or load(cfg)
+        rev = config_mod.revision(root, cfg.default_branch, run.id)  # tasks.toml: the config branch once moved
+        settings = load(cfg, ref=rev.config or rev.code) or load(cfg)
     except SettingsError as e:
         raise StepError(str(e)) from None
     if settings is None:
-        raise NoTracker(f"{run.project} has no {cfg.sdlc.dir}/tasks.toml on {cfg.default_branch}: no tracker")
+        raise NoTracker(f"{run.project} has no {cfg.sdlc.dir}/tasks.toml as committed: no tracker")
     return run, root, settings, open_tracker(settings, root, run.project)
 
 

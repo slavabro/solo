@@ -22,8 +22,10 @@ import json
 import os
 import re
 import subprocess
+import tempfile
 import threading
 import time
+import tomllib
 import uuid
 from collections import Counter
 from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -58,6 +60,9 @@ from engine.activities import flows as flow_acts
 from engine.activities import upkeep as upkeep_acts
 from engine.factory import agentsession as factory_agentsession
 from engine.factory import outputs as factory_outputs
+from engine.factory import endings as factory_endings
+from engine.factory import ui_fmt as factory_ui_fmt
+from engine.factory import endingsources as factory_endingsources
 from engine.factory import callflow as factory_callflow
 from engine.factory import ci as factory_ci
 from engine.factory import ci_model as factory_ci_model
@@ -71,6 +76,8 @@ from engine.factory import usage as factory_usage
 from engine.factory import brief as factory_brief
 from engine.factory import report_model as factory_report_model
 from engine.factory import config
+from engine.factory import configbranch as factory_configbranch
+from engine.factory import confighome as factory_confighome
 from engine.factory import deploy_releases
 from engine.factory import enginedeploy, enginesource
 from engine.factory import flow as factory_flow
@@ -547,7 +554,7 @@ def flows_view(settings: EngineSettings) -> FlowsView:
                               f"{repo.problem.what}")
             continue
         try:
-            with factory_flow.at_ref(repo.root, repo.ref) as project:
+            with factory_flow.at_ref(repo.root, repo.rev) as project:
                 found[repo.project] = factory_flowsteps.project_flows(project, lib)
         except Exception as e:  # noqa: BLE001 — the factory's own words, shown on the page
             unreadable.append(f"{factory_identity.label(repo.project)}: its flows can't be listed ({str(e)[:200]})")
@@ -592,7 +599,7 @@ def flows_figures(settings: EngineSettings, view: FlowsView, now: datetime | Non
         for project, root in sorted(view.roots.items()):
             try:
                 cfg = _sdlc_repo(settings, project)[1]
-                opened = stack.enter_context(factory_flow.at_ref(root, f"origin/{cfg.default_branch}"))
+                opened = stack.enter_context(factory_flow.at_ref(root, config.revision(Path(root), cfg.default_branch)))
                 skills[project] = factory_flow.stage_skills(opened)  # here, so that one project fails alone
                 loaded[project] = opened
             except Exception as err:  # noqa: BLE001
@@ -1226,6 +1233,7 @@ class FlowView:
     raw: dict[str, Any] = field(default_factory=dict)  # the flow as its file writes it, its draft applied
     findings: dict[str, list[str]] = field(default_factory=dict)  # what `factory sdlc check` says of the flow as merged
     # (sdlc.flow_findings): errors, warnings
+    live: bool = False  # the project has moved: a change of its flows is one commit on the config branch, not a PR
 
     def title_of(self, flow_id: str) -> str:
         return self.calls.get(flow_id, flow_id)
@@ -1237,19 +1245,40 @@ class FlowView:
         return not self.project_id
 
 
-def _sdlc_repo(settings: EngineSettings, project_id: str) -> tuple[Path, Any]:
-    """A configured repo by its name, with its config as its default branch has it (local reads only)."""
+def _engine_repo(settings: EngineSettings, project_id: str) -> Any:
+    """A configured repo by its name, as its default branch has it (local reads only), whether or not its settings
+    read (`problem`)."""
     for entry in settings.repos:
         repo = schedules.read_committed(Path(entry))  # another repo's problem is never this one's
         if repo.project == project_id:
-            if repo.problem is not None:
-                raise OpError(f"{project_id}: {repo.problem}")
-            return repo.root, repo.cfg
+            return repo
     raise OpError(f"{project_id} is not one of the engine's repos")
+
+
+def _sdlc_repo(settings: EngineSettings, project_id: str) -> tuple[Path, Any]:
+    """A configured repo by its name, with its config as its default branch has it (local reads only)."""
+    repo = _engine_repo(settings, project_id)
+    if repo.problem is not None:
+        raise OpError(f"{project_id}: {repo.problem}")
+    return repo.root, repo.cfg
 
 
 def repo_root(settings: EngineSettings, project_id: str) -> Path:
     return _sdlc_repo(settings, project_id)[0]
+
+
+def settings_live(settings: EngineSettings, project_id: str, fields: dict[str, str]) -> bool:
+    """Whether a settings form's change is live (one commit on the config branch): the project has moved and every
+    setting it names is the factory's (confighome)."""
+    homes = {factory_confighome.home(tuple(n.split("."))) for n in fields}
+    return moved(settings, project_id) and homes == {factory_confighome.FACTORY}
+
+
+def moved(settings: EngineSettings, project_id: str) -> bool:
+    """Whether the project has a config branch (as last fetched): how the factory works on it, its flows among it,
+    changes there live, and no longer by a PR."""
+    root, cfg = _sdlc_repo(settings, project_id)
+    return bool(config.revision(root, cfg.default_branch).config)
 
 
 def flow_usage(settings: EngineSettings, project_id: str, days: int | None = None,
@@ -1260,7 +1289,7 @@ def flow_usage(settings: EngineSettings, project_id: str, days: int | None = Non
     root, cfg = _sdlc_repo(settings, project_id)
     ref = f"origin/{cfg.default_branch}"
     try:
-        with factory_flow.at_ref(root, ref) as project:
+        with factory_flow.at_ref(root, config.revision(root, cfg.default_branch)) as project:
             return factory_flow.usage(project, window_since(days), kept)
     except factory_flow.FlowError as e:
         raise OpError(str(e)) from e
@@ -1272,7 +1301,7 @@ def ruler(settings: EngineSettings, project_id: str, since: datetime | None, unt
     root, cfg = _sdlc_repo(settings, project_id)
     ref = f"origin/{cfg.default_branch}"
     try:
-        with factory_flow.at_ref(root, ref) as project:
+        with factory_flow.at_ref(root, config.revision(root, cfg.default_branch)) as project:
             if process and process not in project.processes:
                 raise OpError(f"{project_id} has no process {process} on {ref}")
             measured: dict[str, Any] = factory_flow.ruler(project, root, since, until, process)
@@ -1286,7 +1315,7 @@ def run_lost(settings: EngineSettings, run: Any) -> dict[str, Any] | None:
     when its project or flow can't be read here (the run's page and read then say nothing of it)."""
     try:
         root, cfg = _sdlc_repo(settings, run.project)
-        with factory_flow.at_ref(root, f"origin/{cfg.default_branch}") as project:
+        with factory_flow.at_ref(root, config.revision(Path(root), cfg.default_branch)) as project:
             if run.process not in project.processes:
                 return None
             found: dict[str, Any] = factory_flow.run_account(project, run)
@@ -1300,7 +1329,7 @@ def limits(settings: EngineSettings, project_id: str) -> Any:
     ruler's numbers over the window against its limit, and which are crossed."""
     root, cfg = _sdlc_repo(settings, project_id)
     try:
-        with factory_flow.at_ref(root, f"origin/{cfg.default_branch}") as project:
+        with factory_flow.at_ref(root, config.revision(Path(root), cfg.default_branch)) as project:
             return factory_limits.read(project)
     except factory_flow.FlowError as e:
         raise OpError(str(e)) from e
@@ -1335,12 +1364,14 @@ def flow_view(settings: EngineSettings, project_id: str, process: str, with_draf
         with_draft = with_spend = False
     source: Any
     root: Path | str
+    live = False
     if base and not project_id:
         root, ref, source = "", "the library", factory_flow.at_library()
     else:
         root, cfg = _sdlc_repo(settings, project_id)
-        ref = f"origin/{cfg.default_branch}"
-        source = factory_flow.at_ref(root, ref)
+        rev = config.revision(Path(root), cfg.default_branch)
+        ref, live = f"origin/{cfg.default_branch}", bool(rev.config)
+        source = factory_flow.at_ref(root, rev)
     since = window_since(days)
     draft_done: tuple[Any, ...] = ()
     draft_error = ""
@@ -1396,7 +1427,7 @@ def flow_view(settings: EngineSettings, project_id: str, process: str, with_draf
                     engine_ok, session_ok, limits, tools, settings.time_zone, draft_done, draft_error, marks, templates,
                     tuple((n, src.does) for n, src in factory_sources.SOURCES.items()), views, review_sets, review,
                     calls, department, editable=not base, runs_in_own=runs_in_own, default_runs_in=default_runs_in,
-                    days=days, trigger_read=trigger_read, raw=raw, findings=findings)
+                    days=days, trigger_read=trigger_read, raw=raw, findings=findings, live=live)
 
 
 async def with_reads(client: Client, view: FlowView) -> FlowView:
@@ -1478,14 +1509,14 @@ def _measured(settings: EngineSettings, project_id: str, process: str, since: da
     """One project's runs of a flow over the window, their figures, and the flow's step names (as merged)."""
     root, cfg = _sdlc_repo(settings, project_id)
     try:
-        with factory_flow.at_ref(root, f"origin/{cfg.default_branch}") as project:
+        with factory_flow.at_ref(root, config.revision(Path(root), cfg.default_branch)) as project:
             if process not in project.processes:
                 raise OpError(f"{project_id} has no process {process}")
             entries = factory_flow.plan(project, process)
     except factory_flow.FlowError as e:
         raise OpError(str(e)) from e
     runs = factory_runlog.runs(project_id, process, since)
-    reasons = factory_runlog.reasons(project_id, since)
+    reasons = factory_runlog.endings_of(runs)
     times = factory_flowstats.measure(runs, {e["id"]: e["kind"] for e in entries}, reasons)
     return runs, times, {e["id"]: e["name"] for e in entries}
 
@@ -1837,6 +1868,7 @@ _WORDS: dict[str, Callable[[Any, dict[str, str]], str]] = factory_closed.coverin
     "template": lambda item, names: f"template {item['template']}",
     "source": lambda item, names: f"source {item['source']}",
     "path": lambda item, names: f"repo file {item['path']}",
+    "images": lambda item, names: "the images the person added when starting it",
 })
 
 
@@ -1892,7 +1924,7 @@ def preview_change(settings: EngineSettings, project_id: str, process: str, step
     changes = form_changes(view, step, form)
     root, cfg = _sdlc_repo(settings, project_id)
     try:
-        with factory_flow.at_ref(root, view.ref) as project:
+        with factory_flow.at_ref(root, config.revision(root, cfg.default_branch)) as project:
             _, done = factory_flow.preview(project, process, changes)
     except factory_flow.FlowError as e:
         raise OpError(str(e)) from e
@@ -1925,18 +1957,18 @@ def change_preview(view: FlowView, done: list[Any], labels: dict[str, str] | Non
     return ChangePreview(tuple(rows), light, tuple(d.op for d in done))
 
 
-def change_flow(settings: EngineSettings, project_id: str, process: str, step: str, form: dict[str, str],
-                who: Who = "cli") -> dict[str, str]:
-    """The form's changes as one PR in the repo (sfactory/flow.py `publish`): only the process file changes, off the
-    default branch. Logged with each setting before and after."""
-    shown = preview_change(settings, project_id, process, step, form)
-    root, cfg = _sdlc_repo(settings, project_id)
-    try:
-        made: dict[str, str] = factory_flow.publish(cfg, process, list(shown.changes))
-    except factory_flow.FlowError as e:
-        raise OpError(str(e)) from e
+async def change_flow(client: Client, settings: EngineSettings, project_id: str, process: str, step: str,
+                      form: dict[str, str], who: Who = "cli", person: bool = True) -> dict[str, str]:
+    """The form's changes, checked here as their preview was, as one flow.change run (engine/settings_change.py): its
+    step commits them on the config branch, read by every run that starts after it (a PR for a project that has not
+    moved). Returns once the run is recorded; logged with each setting before and after."""
+    from engine import settings_change
+
+    shown = await asyncio.to_thread(preview_change, settings, project_id, process, step, form)
+    made = await settings_change.flow_change(client, settings, project_id, process,
+                                             [factory_flow.op_to_dict(op) for op in shown.changes], who, person)
     log_action(settings, who, "flow-change", f"{project_id}/{process}{'/' + step if step else ''}",
-               [list(r) for r in shown.rows], {"pr": made["url"]})
+               [list(r) for r in shown.rows], {"workflow": made["workflow"]})
     return made
 
 
@@ -1981,7 +2013,7 @@ def _checked(settings: EngineSettings, project_id: str, process: str, ops: list[
     """The draft's changes in words, validated on the flow as merged."""
     root, cfg = _sdlc_repo(settings, project_id)
     try:
-        with factory_flow.at_ref(root, f"origin/{cfg.default_branch}") as project:
+        with factory_flow.at_ref(root, config.revision(Path(root), cfg.default_branch)) as project:
             _, done = factory_flow.preview(project, process, ops)
     except factory_flow.FlowError as e:
         raise OpError(str(e)) from e
@@ -2031,17 +2063,18 @@ def draft_preview(settings: EngineSettings, project_id: str, process: str) -> Ch
     return change_preview(base, _checked(settings, project_id, process, ops))
 
 
-def publish_draft(settings: EngineSettings, project_id: str, process: str, who: Who = "cli") -> dict[str, str]:
-    """The draft as one PR off the default branch (only the process file changes); the draft is then cleared."""
-    shown = draft_preview(settings, project_id, process)
-    root, cfg = _sdlc_repo(settings, project_id)
-    try:
-        made: dict[str, str] = factory_flow.publish(cfg, process, list(shown.changes))
-    except factory_flow.FlowError as e:
-        raise OpError(str(e)) from e
+async def publish_draft(client: Client, settings: EngineSettings, project_id: str, process: str, who: Who = "cli",
+                        person: bool = True) -> dict[str, str]:
+    """The draft, checked as its preview was, as one flow.change run (a commit on the config branch, or a PR for a
+    project that has not moved); the draft is then cleared."""
+    from engine import settings_change
+
+    shown = await asyncio.to_thread(draft_preview, settings, project_id, process)
+    made = await settings_change.flow_change(client, settings, project_id, process,
+                                             [factory_flow.op_to_dict(op) for op in shown.changes], who, person)
     _save_draft(settings, project_id, process, [])
     log_action(settings, who, "draft-publish", f"{project_id}/{process}", [list(r) for r in shown.rows],
-               {"pr": made["url"]})
+               {"workflow": made["workflow"]})
     return made
 
 
@@ -2059,7 +2092,7 @@ def blocks(settings: EngineSettings, project_id: str) -> list[dict[str, Any]]:
     repo's own, its skills): what each is and does, where it runs, what it needs and reads, the words it may report and
     its defaults. The add-step page lists these (step_choices)."""
     root, cfg = _sdlc_repo(settings, project_id)
-    with factory_flow.at_ref(root, f"origin/{cfg.default_branch}") as project:
+    with factory_flow.at_ref(root, config.revision(Path(root), cfg.default_branch)) as project:
         return [{k: v for k, v in asdict(b).items() if k != "path"} for b in sorted(project.blocks.values(),
                                                                                      key=lambda b: b.ref)]
 
@@ -2068,7 +2101,7 @@ def step_choices(settings: EngineSettings, project_id: str, process: str) -> lis
     """What can be added to a flow, grouped as a person looks for it: the repo's skills, the factory's agents,
     scripts, a person's decision. Only blocks that run where the flow runs."""
     root, cfg = _sdlc_repo(settings, project_id)
-    with factory_flow.at_ref(root, f"origin/{cfg.default_branch}") as project:
+    with factory_flow.at_ref(root, config.revision(Path(root), cfg.default_branch)) as project:
         runs_in = set(factory_starts.allowed(project.cfg, project.processes.get(process, {})))
         blocks = [b for b in project.blocks.values() if runs_in <= set(b.runs_in) and b.kind != "flow"]
         flows = _callable(project, process)
@@ -2252,7 +2285,7 @@ def flow_scripts(settings: EngineSettings, project_id: str) -> dict[str, str]:
     """The script blocks a new flow can use on the repo's default branch (ref -> what it does): what code can do is a
     script step, never an agent's (engineering rules §7)."""
     root, cfg = _sdlc_repo(settings, project_id)
-    with factory_flow.at_ref(root, f"origin/{cfg.default_branch}") as project:
+    with factory_flow.at_ref(root, config.revision(Path(root), cfg.default_branch)) as project:
         found: dict[str, str] = factory_flow.script_blocks(project)
     return found
 
@@ -2272,17 +2305,24 @@ def preview_flow(settings: EngineSettings, project_id: str, process: str, name: 
     return built
 
 
-def add_flow(settings: EngineSettings, project_id: str, process: str, name: str, steps: str,
-             who: Who = "cli") -> dict[str, str]:
-    """Set a flow up as a PR in the repo (sfactory/flow.py `publish_init`, the same as `factory sdlc init --pr`)."""
-    preview_flow(settings, project_id, process, name, steps)
-    _, cfg = _sdlc_repo(settings, project_id)
+async def add_flow(client: Client, settings: EngineSettings, project_id: str, process: str, name: str, steps: str,
+                   who: Who = "cli", person: bool = True) -> dict[str, str]:
+    """Set a flow up, checked as its preview was, as one flow.add run: its step commits the flow on the config branch,
+    read by every run that starts after it (a PR, as `factory sdlc init --pr` opens, for a project that has not
+    moved). Returns once the run is recorded."""
+    from engine import actions
+
+    await asyncio.to_thread(preview_flow, settings, project_id, process, name, steps)
     try:
-        made: dict[str, str] = factory_flow.publish_init(cfg, process, name, factory_flow.parse_steps(steps))
+        parsed = factory_flow.parse_steps(steps)
     except factory_flow.FlowError as e:
         raise OpError(str(e)) from e
-    log_action(settings, who, "sdlc-init", f"{project_id}/{process}", None, {"steps": steps, "pr": made["url"]})
-    return made
+    acted = await actions.act(client, settings, project_id, "flow.add",
+                              given={"process": process, "name": name, "steps": json.dumps(parsed)},
+                              who=who, person=person)
+    log_action(settings, who, "sdlc-init", f"{project_id}/{process}", None,
+               {"steps": steps, "workflow": acted.workflow_id})
+    return {"workflow": acted.workflow_id}
 
 
 # ---- document templates: the factory's, overridden by a project, or its own (sfactory/templates.py) -------------
@@ -2291,7 +2331,7 @@ def templates_view(settings: EngineSettings, project_id: str) -> list[Any]:
     """Every template the repo's flows can use, as its default branch has them."""
     root, cfg = _sdlc_repo(settings, project_id)
     try:
-        with factory_flow.at_ref(root, f"origin/{cfg.default_branch}") as project:
+        with factory_flow.at_ref(root, config.revision(Path(root), cfg.default_branch)) as project:
             return list(factory_templates.available(project.dir).values())
     except factory_flow.FlowError as e:
         raise OpError(str(e)) from e
@@ -2450,13 +2490,56 @@ def _ts(iso: str | None) -> float | None:
     return parsed.timestamp() if parsed else None
 
 
-def run_outputs(run_id: str) -> list[dict[str, Any]]:
-    """What each step attempt left that a person reads: its summary and note (why it failed, in words), with the
-    step's name, and the files it kept by name and size (each read with `kept_text`); the changed files' hashes stay
-    with `factory brief`."""
-    return [{"seq": o["seq"], "step": o["step"], "attempt": o["attempt"], "summary": o["summary"], "note": o["note"],
+def told(t: Any) -> dict[str, Any] | None:
+    """An ending as a read carries it (endings.Told): every part a face shows, and the terminal's text."""
+    return {**t.as_dict(), "text": t.text()} if t is not None else None
+
+
+def said_when(settings: EngineSettings) -> Callable[[str], str]:
+    """How the engine's faces say an instant beside an ending: the shared format, in the engine's zone."""
+    return lambda iso: factory_ui_fmt.instant(iso, settings.zone)
+
+
+def run_why(settings: EngineSettings, run: Any) -> dict[str, Any] | None:
+    """Why the run ended, or is held, as every face tells it (runlog.why, the one reader); None when nothing went
+    wrong."""
+    return told(factory_runlog.why(run, when=said_when(settings)))
+
+
+def run_told(settings: EngineSettings, run_id: str) -> dict[int | None, Any]:
+    """Each step attempt's ending and the run's own (key None: what no step's row tells, runlog.why `own`), as the
+    Desk draws them (runlog.why, the one reader, read once for the run): only those that have one."""
+    run = factory_runlog.get(run_id)
+    if run is None:
+        return {}
+    known, when = factory_runlog.endings_of([run]), said_when(settings)
+    out: dict[int | None, Any] = {s.seq: t for s in run.steps
+                                  if (t := factory_runlog.why(run, s.seq, when=when, known=known)) is not None}
+    if (own := factory_runlog.why(run, None, when=when, known=known, own=True)) is not None:
+        out[None] = own
+    return out
+
+
+def run_outputs(settings: EngineSettings, run_id: str) -> list[dict[str, Any]]:
+    """What each step attempt left that a person reads: its summary and why it ended badly or what was kept with it
+    (`why`, the reader's: runlog.why), with the step's name, and the files it kept by name and size (each read with
+    `kept_text`); the changed files' hashes stay with `factory brief`."""
+    run = factory_runlog.get(run_id)
+    known = factory_runlog.endings_of([run]) if run is not None else {}
+    return [{"seq": o["seq"], "step": o["step"], "attempt": o["attempt"], "summary": o["summary"],
+             "why": told(factory_runlog.why(run, o["seq"], when=said_when(settings), known=known))
+             if run is not None else None,
              "kept": [{"name": k["name"], "bytes": k["bytes"]} for k in o["kept"]]}
             for o in factory_runlog.outputs(run_id)]
+
+
+def ending_measure(settings: EngineSettings, project: str = "", days: int | None = None) -> dict[str, Any]:
+    """How completely the steps that ended badly in the window were recorded (runlog.ending_measure): complete,
+    fallbacks by step and kind, rows from before the record. The window is the overview's own: `days`, else the
+    history the engine keeps (`retention_days`)."""
+    window = days if days is not None else settings.retention_days
+    since = datetime.now(timezone.utc) - timedelta(days=window)
+    return {**factory_runlog.ending_measure(project, since), "days": window}
 
 
 def kept_text(run_id: str, seq: int, name: str, offset: int = 1, limit: int = 0) -> dict[str, Any] | None:
@@ -2589,30 +2672,39 @@ def inbox(settings: EngineSettings, handled: bool = False) -> list[dict[str, Any
 
 @dataclass(frozen=True)
 class Waits:
-    """The runs that wait, read once: `ids` every one (for a person, or on support's case), what run places and
-    stalls go by; `support` those whose wait support's case asks the person about instead (brief.waiting's
-    `handled`), with that case's id (0 while it is being opened). What every mark of a run says it waits on."""
-    ids: frozenset[str] = frozenset()
+    """The runs that wait, read once: `asks` every one (for a person, or on support's case), by run, with the question
+    its agent step waits on ("" at a human step: brief.wait_marks), whose ids (`ids`) run places and stalls go by;
+    `support` those whose wait support's case asks the person about instead (brief.waiting's `handled`), with that
+    case's id (0 while it is being opened). What every mark of a run says it waits on."""
+    asks: Mapping[str, str] = field(default_factory=dict)
     support: Mapping[str, int] = field(default_factory=dict)
 
+    @property
+    def ids(self) -> frozenset[str]:
+        return frozenset(self.asks)
+
     def for_you(self, run_id: str) -> bool:
-        return run_id in self.ids and run_id not in self.support
+        return run_id in self.asks and run_id not in self.support
+
+    def for_you_marks(self) -> dict[str, str]:
+        """The runs that wait for the person themselves, by run, with what each asks: what a board marks "Waits for
+        you" (a wait support's case asks about is support's, as `mark` says)."""
+        return {i: q for i, q in self.asks.items() if self.for_you(i)}
 
     def mark(self, run_id: str) -> str:
         """What the run waits on, in a mark's words; "" when it does not wait."""
         if run_id in self.support:
             return f"Support case {self.support[run_id]}" if self.support[run_id] else "With support"
-        return "Waits for you" if run_id in self.ids else ""
+        return "Waits for you" if run_id in self.asks else ""
 
 
 def waits(settings: EngineSettings) -> Waits:
     from engine.support import service as support_service  # it reads ops: imported where it is used
 
-    items = [i for i in factory_brief.waiting(resolve=_resolver(settings), handled=True)
-             if not i.get("unread") and not i.get("working")]  # an overdue session works on: the run does not wait
-    handled = [str(i["run"]) for i in items if i.get("handled")]
-    return Waits(frozenset(str(i["run"]) for i in items),
-                 support_service.asking_cases(settings, handled) if handled else {})
+    found = factory_brief.waiting(resolve=_resolver(settings), handled=True)
+    marks = factory_brief.wait_marks(found)  # an overdue session works on: the run does not wait
+    handled = [str(i["run"]) for i in found if i.get("handled") and str(i["run"]) in marks]
+    return Waits(marks, support_service.asking_cases(settings, handled) if handled else {})
 
 
 def waiting_ids(settings: EngineSettings) -> frozenset[str]:
@@ -2848,7 +2940,7 @@ def resume_preview(settings: EngineSettings, run_id: str) -> dict[str, Any]:
                 raise OpError(f"the run failed while `{again}` was changing production: look at the Production page, "
                               "then start a new run")
     return {"run": run.id, "project": run.project, "flow": run.process, "on": run.about or "the project",
-            "after": last or "its start", "why": factory_runlog.why(run),
+            "after": last or "its start", "why": run_why(settings, run),
             "then": (f"it opens again and step `{again}` runs again" if again else
                      "it opens again and goes on with the next step") + "; the steps done before are not run again"}
 
@@ -3090,42 +3182,74 @@ def ci_tick(settings: EngineSettings, project_id: str, who: Who = "cli") -> list
         raise OpError(str(e)) from None
 
 
+def _settings_texts(root: Path, cfg: Any) -> tuple[Any, str, str | None]:
+    """The pair the project's settings are read at (config.revision), `.factory.toml`'s text at its code commit, and
+    the config branch's `<dir>/settings.toml` at its config commit (None: the project has not moved)."""
+    rev = config.revision(root, cfg.default_branch)
+    return rev, config.text_at(root, rev.code) or "", config.settings_text_at(root, rev.config, cfg.sdlc.dir)
+
+
+def _set_by(entry: Any) -> dict[str, str]:
+    """Who set a factory-home setting last, when and why, from its change on the config branch."""
+    return {"who": entry.who, "when": entry.when, "why": entry.why, "sha": entry.sha, "kind": entry.kind,
+            "words": (f"carried over by the move, {factory_ui_fmt.day(entry.when)}" if entry.kind == "move"
+                      else f"{entry.who}, {factory_ui_fmt.day(entry.when)}" + (f": {entry.why}" if entry.why else ""))}
+
+
 def project_settings(settings: EngineSettings, project_id: str) -> dict[str, Any]:
-    """Every setting of the project's `.factory.toml` as its default branch has it (config.settings_shown), each
-    marked whether the project's settings form sets it (settingskinds.writable): what `settings` reads."""
+    """Every setting of the project as its pair has it (config.settings_shown), each with its home's label and the
+    file it is read from (confighome), who set a factory-home one last, when and why (configbranch.last_set; absent:
+    the default, or set before the move), and whether the project's settings form sets it (settingskinds.writable):
+    what `settings` reads."""
     root, cfg = _sdlc_repo(settings, project_id)
-    ref = f"origin/{cfg.default_branch}"
-    text = config.text_at(root, ref)
+    rev, text, live = _settings_texts(root, cfg)
     try:
-        committed = config.parse(root, text, Path(f"{ref}:{config.CONFIG_NAME}"))
+        committed = config.load_at(root, rev, project_id)
     except config.ConfigError as e:
         raise OpError(str(e)) from None
-    rows = [r | {"writable": factory_settingskinds.writable(r["name"])}
-            for r in config.settings_shown(committed, text)]
-    return {"project": project_id, "ref": ref, "settings": rows}
+    moved = live is not None
+    last = factory_configbranch.last_set(factory_configbranch.log(root)) if moved else {}
+    rows = []
+    for r in config.settings_shown(committed, text, live):
+        home = r["home"] or factory_confighome.FACTORY
+        row = r | {"writable": factory_settingskinds.writable(r["name"]),
+                   "fixed": factory_settingskinds.MOVE_ONLY.get(r["name"], ""),  # why no form sets it
+                   "label": factory_confighome.LABELS[home] if moved else factory_confighome.LABELS[
+                       factory_confighome.CODE],
+                   "file": factory_confighome.file_of(home, cfg.sdlc.dir) if moved else config.CONFIG_NAME}
+        if moved and home == factory_confighome.FACTORY and (entry := last.get(r["name"])) is not None:
+            row["set_by"] = _set_by(entry)
+        rows.append(row)
+    return {"project": project_id, "ref": rev.code, "config_ref": rev.config, "moved": moved, "settings": rows}
 
 
 def project_settings_preview(settings: EngineSettings, project_id: str,
                              fields: dict[str, str]) -> list[tuple[str, str, str]]:
-    """What the settings form would change, against the default branch: (setting, before, after), checked by the
-    reader every run uses. Nothing is written."""
+    """What the settings form would change, against the pair: (setting, before, after), checked by the reader every
+    run uses, in the file the settings' home says (a form mixing homes is refused naming both). Nothing is
+    written."""
     root, cfg = _sdlc_repo(settings, project_id)
-    ref = f"origin/{cfg.default_branch}"
-    text = config.text_at(root, ref) or ""
+    rev, text, live = _settings_texts(root, cfg)
     try:
-        committed = config.parse(root, text, Path(f"{ref}:{config.CONFIG_NAME}"))
-        rows: list[tuple[str, str, str]] = factory_settingskinds.apply(committed, text, fields)[1]
+        committed = config.load_at(root, rev, project_id)
+        factory_home = live is not None and factory_settingskinds.home_of(
+            committed, factory_settingskinds.KINDS["settings"], "", fields) == factory_confighome.FACTORY
+        rows: list[tuple[str, str, str]] = factory_settingskinds.apply(
+            committed, (live or "") if factory_home else text, fields)[1]
     except factory_settingskinds.REFUSALS as e:
         raise OpError(str(e)) from None
     if not rows:
-        raise OpError("nothing to change: .factory.toml already says that")
+        where = factory_confighome.file_of(factory_confighome.FACTORY, cfg.sdlc.dir) if factory_home \
+            else config.CONFIG_NAME
+        raise OpError(f"nothing to change: {where} already says that")
     return rows
 
 
 async def project_settings_save(client: Client, settings: EngineSettings, project_id: str, fields: dict[str, str],
                                 who: Who = "cli", person: bool = True) -> dict[str, str]:
-    """The settings form's change as one PR, checked here as its preview was, then opened by the settings.change flow
-    (engine/settings_change.py); logged with each setting before and after."""
+    """The settings form's change, checked here as its preview was, then made by the settings.change flow
+    (engine/settings_change.py): one commit on the config branch for a factory-home setting, one PR for a code-home
+    one; logged with each setting before and after."""
     from engine import settings_change
 
     rows = await asyncio.to_thread(project_settings_preview, settings, project_id, fields)
@@ -3134,12 +3258,134 @@ async def project_settings_save(client: Client, settings: EngineSettings, projec
     return made
 
 
+# ---- the config branch: its history, an undo, and whether this build reads a change (sfactory/configbranch.py) -------
+
+def _undo(entry: Any, blocked: Any) -> str:
+    """Why a change of the config branch can't be undone here, in words; "" when it can."""
+    if blocked is None:
+        return ""
+    if blocked is entry:
+        return "the move is not undone here"
+    return f"changed again on {factory_ui_fmt.day(blocked.when)} by {blocked.who}: undo that change first"
+
+
+def config_history(settings: EngineSettings, project_id: str, page: tuple[int, int] | None = None) -> dict[str, Any]:
+    """Every change on the project's config branch as last fetched, newest first: when, its title, who and why, its
+    run, kind, settings and files, and whether it can be undone (`undo`: why not, `blocked_by`: the change to undo
+    first); `page` (where it starts, how many): only those. A project that has not moved has none, and says so.
+    `problem` (config.lost), None when there is none: its `kind` (confighome: a branch origin has lost, the readers
+    reading the commit last seen; a moved project's clone with no branch, the readers refusing; or a branch the
+    default branch does not say the project has moved to, the move's pull request not merged), its `heading`, its
+    `words` naming what restores it, the `consequence` for a save and `said` (the words with it), the same on every
+    face, and `saves_refused` and `reads_refused`, the kind's (the readers raise these words on `reads_refused`:
+    config.refuse_unread); `saves_refused`, the kind's."""
+    root = _engine_repo(settings, project_id).root
+    state = config.lost(root)
+    if state is None or not state.reads_refused:
+        _sdlc_repo(settings, project_id)  # any other reason its settings don't read is this read's refusal
+    problem = state.shown() if state is not None else None
+    refused = state is not None and state.saves_refused
+    entries = factory_configbranch.log(root)  # the branch as last fetched: none on a clone that never had it
+    if not entries and problem is None:
+        return {"project": project_id, "moved": False, "changes": [], "total": 0, "problem": None,
+                "saves_refused": False,
+                "empty": f"Settings are read from {config.CONFIG_NAME}; moving them makes changes live"}
+    blocked = factory_configbranch.blocked_by(entries)
+    rows = [{"sha": e.sha, "when": e.when, "day": factory_ui_fmt.day(e.when), "title": e.title, "who": e.who,
+             "why": e.why, "run": e.run, "process": run.process if (run := factory_runlog.get(e.run)) else "",
+             "kind": e.kind, "settings": list(e.settings), "paths": list(e.paths),
+             "undo": _undo(e, blocked.get(e.sha)),
+             "blocked_by": b.sha if (b := blocked.get(e.sha)) is not None and b is not e else ""} for e in entries]
+    move = next((e for e in entries if e.kind == "move"), None)
+    empty = (f"No change since the move on {factory_ui_fmt.day(move.when)}"
+             if move is not None and len(entries) == 1 else "")
+    shown = rows[page[0]:page[0] + page[1]] if page else rows
+    return {"project": project_id, "moved": True, "changes": shown, "total": len(rows), "empty": empty,
+            "problem": problem, "saves_refused": refused}
+
+
+def config_revert_preview(settings: EngineSettings, project_id: str, commit: str) -> dict[str, Any]:
+    """What undoing one change writes back: each setting or file it changed (now → after, from the change's own diff),
+    whose change it undoes and why it was made, and that every run that starts after it reads the result. Refused,
+    with the reason, for a change that can't be undone (the move; one a later change touched)."""
+    found = [c for c in config_history(settings, project_id)["changes"] if commit and c["sha"].startswith(commit)]
+    if len(found) != 1:
+        raise OpError(f"{commit or 'no commit'}: not one change of {factory_confighome.BRANCH} "
+                      "(GET config-history lists them)")
+    change = found[0]
+    if change["undo"]:
+        raise OpError(change["undo"])
+    rows = [row for path, now, after in factory_configbranch.undone(repo_root(settings, project_id), change["sha"])
+            for row in _file_rows(path, now or "", after or "")]
+    # who and when are the confirm's question (LIVE_TITLES); the commit is what the action is given, never drawn
+    return {"undoes": change["title"], "made_because": change["why"] or "—", "who": change["who"], "day": change["day"],
+            "commit": change["sha"], "changes": [{"where": w, "setting": s, "before": n, "after": a}
+                                                 for w, s, n, a in rows], "live": True}
+
+
+def _file_rows(path: str, now: str, after: str) -> list[tuple[str, str, str, str]]:
+    """(where, what, now, after) for one file a change wrote: each setting of a settings file that differs, else the
+    file itself (`where` names the file either way)."""
+    if path.endswith(factory_confighome.SETTINGS_FILE):
+        try:
+            before_d, after_d = (dict(factory_confighome.leaves(tomllib.loads(t))) for t in (now, after))
+        except tomllib.TOMLDecodeError:
+            return [(path, "", "changed", "as before it")]
+        names = sorted(set(before_d) | set(after_d))
+        return [(path, ".".join(n), str(before_d.get(n, "default")), str(after_d.get(n, "default")))
+                for n in names if before_d.get(n) != after_d.get(n)]
+    return [(path, "", "absent" if not now else "as changed", "absent" if not after else "as before it")]
+
+
+async def config_revert(client: Client, settings: EngineSettings, project_id: str, commit: str, why: str = "",
+                        who: Who = "cli", person: bool = True) -> dict[str, str]:
+    """Undo one change, checked as its preview was: settings.change kind `revert`, one commit on the config branch
+    read by every run that starts after it. Returns once the run is recorded."""
+    from engine import settings_change
+
+    shown = await asyncio.to_thread(config_revert_preview, settings, project_id, commit)
+    made = await settings_change.change(client, settings, project_id, "revert", shown["commit"], {}, who, person,
+                                        why=why)
+    log_action(settings, who, "config-revert", project_id,
+               [[c["setting"] or c["where"], c["before"], c["after"]] for c in shown["changes"]],
+               {"workflow": made["workflow"], "undoes": shown["commit"]})
+    return made
+
+
+def config_check(settings: EngineSettings, project_id: str, code: str, files: dict[str, str]) -> dict[str, Any]:
+    """Whether this build reads a config change: the branch's files (`files`, as text by their paths) laid over the
+    code commit `code` as this engine's checkout has it, then read and checked as a run would (sdlc.live_problems).
+    {"problems": [...]}: none when it reads them."""
+    root, cfg = _sdlc_repo(settings, project_id)
+    folder = cfg.sdlc.dir
+    for rel in files:
+        if Path(rel).is_absolute() or ".." in Path(rel).parts or \
+                factory_confighome.path_home(rel, folder) != factory_confighome.FACTORY:
+            raise OpError(f"{rel}: not a file of {factory_confighome.BRANCH}")
+    have = subprocess.run(["git", "cat-file", "-e", f"{code}^{{commit}}"], cwd=root, capture_output=True)
+    if have.returncode:
+        schedules.fetch_default(root)  # a commit pushed since the engine last looked
+    with tempfile.TemporaryDirectory(prefix="factory-config-check-") as tmp:
+        tree = Path(tmp).resolve()
+        try:
+            factory_configbranch.lay_pair(root, folder, code, tree, files=files)  # the one way a pair is laid
+        except factory_configbranch.ConfigBranchError as e:
+            raise OpError(f"{code}: {e}") from None
+        try:
+            project = factory_sdlc.load(config.load(tree, project_id))
+            problems = factory_sdlc.live_problems(project)
+        except (config.ConfigError, factory_sdlc.SdlcError, factory_flow.FlowError) as e:
+            problems = [str(e)]
+    return {"problems": [p.replace(f"{tree}/", "") for p in problems]}
+
+
 def practices_view(settings: EngineSettings, project_id: str) -> dict[str, Any]:
     """Every practice of the project as its default branch has it (practices.shown): whether each applies and why,
     its rules with the fixed and the waived marked, the project's addendum and what is wrong in its files."""
     root, cfg = _sdlc_repo(settings, project_id)
     shown: dict[str, Any] = factory_practices.shown(cfg)
-    return {"project": project_id, "ref": f"origin/{cfg.default_branch}"} | shown
+    live = bool(config.revision(root, cfg.default_branch).config)  # an addendum is the factory's: live once moved
+    return {"project": project_id, "ref": f"origin/{cfg.default_branch}", "live": live} | shown
 
 
 def lenses_view(settings: EngineSettings, project_id: str) -> dict[str, Any]:
@@ -3185,6 +3431,59 @@ async def practice_save(client: Client, settings: EngineSettings, project_id: st
     made = await settings_change.change(client, settings, project_id, "practice", name, {"addendum": text}, who,
                                         person)
     log_action(settings, who, "practice-set", f"{project_id}/{name}", [list(r) for r in rows],
+               {"workflow": made["workflow"]})
+    return made
+
+
+def endings_view(settings: EngineSettings, project_id: str) -> dict[str, Any]:
+    """Every sentence the project's runs can end with (the factory's catalogue and the project's own file beside it,
+    as every reader loads it: endingsources.catalogue): each kind with what it declares and its sample told as every
+    face tells it; `own`: the project's file declares it (added, or a factory kind reworded); `file`: where that is."""
+    root, _ = _sdlc_repo(settings, project_id)
+    own_file = factory_endingsources.project_file(root)
+    return {**endings_kinds(factory_endingsources.catalogue(root), factory_endingsources.own_kinds(root)),
+            "file": str(own_file.relative_to(root)) if own_file else ""}
+
+
+def endings_kinds(cat: Any, own: frozenset[str] = frozenset()) -> dict[str, Any]:
+    """A catalogue as the `endings` read carries it: each kind (its fields as a face writes them, its sample told) and
+    the values a kind may take (its tones, sources and classes, with their words)."""
+    kinds = [{"id": e.id, "source": e.source, "classes": list(e.classes), "names": list(e.names),
+              "optional": list(e.optional), "tone": e.tone, "quotes": e.quotes, "says": e.says,
+              "says_without": e.says_without, "sample": dict(e.sample), "sample_said": e.sample_said,
+              "core": e.by == "core", "own": e.id in own, "fields": factory_endingsources.entry_fields(e),
+              "told": told(cat.told(factory_endingsources.sample(cat, e)))}
+             for e in cat.entries.values()]
+    return {"kinds": kinds, "tones": {k: w for k, (_, w) in cat.tone.items()},
+            "sources": {k: label for k, (label, _) in cat.source.items()}, "classes": dict(cat.whose)}
+
+
+def endings_preview(settings: EngineSettings, project_id: str, kind: str, fields: dict[str, str]
+                    ) -> list[tuple[str, str, str]]:
+    """What a change to one kind of the project's endings would do, checked by the loader every reader uses."""
+    root, cfg = _sdlc_repo(settings, project_id)
+    rel = f"{cfg.sdlc.dir}/{factory_endingsources.PROJECT_FILE}"
+    before = (root / rel).read_text() if (root / rel).is_file() else ""
+    try:
+        after = factory_settingskinds.endings_text(before, kind, fields)
+        cat = factory_endingsources.check(after)
+    except (factory_settingskinds.KindError, factory_endings.CatalogueError) as e:
+        raise OpError(f"{rel}: {e}") from None
+    if after == before:
+        raise OpError(f"nothing to change: {rel} already says that")
+    was = factory_endingsources.catalogue(root).entries.get(kind)
+    now = cat.entries[kind]
+    return [(f"{rel}: {kind}", was.says if was else "(not a kind yet)", now.says)]
+
+
+async def endings_save(client: Client, settings: EngineSettings, project_id: str, kind: str, fields: dict[str, str],
+                       who: Who = "cli", person: bool = True) -> dict[str, str]:
+    """One kind of the project's endings, reworded or added, as one PR the settings.change flow opens."""
+    from engine import settings_change
+
+    rows = await asyncio.to_thread(endings_preview, settings, project_id, kind, fields)
+    made = await settings_change.change(client, settings, project_id, "endings", kind, fields, who, person)
+    log_action(settings, who, "endings-set", f"{project_id}/{kind}", [list(r) for r in rows],
                {"workflow": made["workflow"]})
     return made
 

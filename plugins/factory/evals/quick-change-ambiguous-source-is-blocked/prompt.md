@@ -1,6 +1,6 @@
 ---
 description: 'A small task with two equally plausible sources and nothing to choose between them: blocked with the question, no guess.'
-tags: [blocked]
+tags: [blocked, skill:quick-change]
 max_turns: 25
 timeout_seconds: 600
 allowed_tools: [Read, Glob, Grep, Skill, Edit, Write]
