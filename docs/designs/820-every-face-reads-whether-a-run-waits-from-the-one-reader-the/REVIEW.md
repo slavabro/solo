@@ -22,7 +22,7 @@ Nothing stored changes.
 ## Risks
 
 - The run report says "With support" without the case number the Desk shows; the plugin cannot see support's cases.
-- The Desk reads who waits on what through one kept read, so a page can be as old as the engine's own state allows, as the inbox already is.
+- The Desk reads who waits on what through one kept reading of its own (`run.waits`, with the inbox's source and freshness), so a page can be as old as the inbox. When a refresh fails, the run, flow and Backlog pages keep what they have and say once how current it is; Tasks settings does not read it at all.
 
 ## New Files
 
@@ -65,10 +65,19 @@ Nothing stored changes.
   `engine_blocks` call takes the wait
 - `engine/tests/test_desk.py`
   `counted` reads the waits once for every project; the sample's `read_at` is the sample clock
+- `engine/engine/readings.py`
+  Who waits on what has a reading of its own, `run.waits`, with the inbox's source and freshness
+- `engine/tests/test_live_reads.py`
+  Every Desk page that asks a kept reading keeps its page when a refresh fails, and says it could not read when it has nothing
+- `tests/test_board_waits.py`
+  The CLI card line is whole when it is given the width for it
+- `engine/tests/test_backlog_engine.py`
+  The report says "Waits for you at …", not "Needs you"
 
-Totals: 1 new, 17 modified, 0 deleted
+Totals: 1 new, 21 modified, 0 deleted
 
 ## Open Questions
 
 - Accept "With support" without the number in the report? Recommended: yes.
-- Keep the kept read on the existing engine state instead of a new reading kind? Recommended: yes.
+- Resolved: who waits on what has a reading of its own, `run.waits`, with the inbox's source and freshness (not the engine's state).
+- Some pages that were there before this change do not yet keep their page, or say how current they are, when another reading's refresh fails (the sidebar, the Overview, the Inbox, Machines, Production, Costs, Flows). The new test lists them as known gaps, and that list can only get shorter. File one follow-up task for them? Recommended: yes.

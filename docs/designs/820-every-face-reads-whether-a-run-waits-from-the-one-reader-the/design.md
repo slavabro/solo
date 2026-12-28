@@ -28,6 +28,10 @@ Task 780 made the board, the Desk card, the task page, the CLI, the API and the 
 | 16 | `engine/tests/test_desk_design.py` | Modify | `run_page` call passes the waits |
 | 17 | `engine/tests/test_endings_faces.py` | Modify | `engine_blocks` call takes the wait |
 | 18 | `engine/tests/test_desk.py` | Modify | `counted` reads the waits once for every project; the sample's `read_at` is the sample clock |
+| 19 | `engine/engine/readings.py` | Modify | Who waits on what has a reading of its own, `run.waits`, with the inbox's source and freshness (build, after review) |
+| 20 | `engine/tests/test_live_reads.py` | Modify | Every Desk page that asks a kept reading keeps its page when a refresh fails, and says it could not read when it has nothing (build, after the merge question) |
+| 21 | `tests/test_board_waits.py` | Modify | The CLI card line is whole when it is given the width for it (build) |
+| 22 | `engine/tests/test_backlog_engine.py` | Modify | The report says "Waits for you at …", not "Needs you" (build) |
 
 No rules file (skill, `.factory.toml`, `.factory/`) changes.
 
@@ -383,12 +387,21 @@ page = "/sample/backlog-task"
   its step picture agree. Resolved after review: the open step's Result cell says the same mark, and the page shows
   the question whole ("Asks you"); a call box holding the wait says the run's mark, as the step inside it does
   (`CALL_WORDS` has no "waiting" entry).
-- [ ] (build, after review) The run page, the flow page, `runs_html` and `run_state` take the waits as the kept
+- [x] (build, after review) The run page, the flow page, `runs_html` and `run_state` take the waits as the kept
   `Reading[ops.Waits]` (`Desk.waits_read`), not a bare `ops.Waits`: an open run says how current that read is
-  (`pages.as_of`), and a failed first read draws the page with the run's own state and the cause, never a 404. The
-  counts and the Backlog pages, which show no reading's age, read `Desk.waits_kept`, which raises when the read failed
-  or its last refresh did (their own "couldn't read" path); every project's Backlog says it on each card.
-  Recommended: keep.
+  (`pages.as_of`), and a failed first read draws the page with the run's own state and the cause, never a 404.
+  Resolved at the merge question: the Backlog pages do the same. A project's board and every project's Backlog take
+  the `Reading`, draw what it keeps (no answer at all: each run in its own state) and say once above the board or the
+  cards when it is not current (`backlog_pages.waits_note`); no card repeats the cause and no page becomes an error
+  page. Tasks settings draws no run, so it builds its board with no waits and never reads them: its link always
+  opens. `Desk.waits_kept` raises only with no answer at all, as before the move; only `counted` reads it.
+- [ ] (build, after the merge question) The class (a page that draws from a kept reading keeps its page when a
+  refresh fails, says how current it is once, and says it could not read when it has nothing) is held by
+  `test_live_reads.AFailedRefreshKeepsThePage`, over every path the Desk answers (`desk_branches`) and the readings
+  each page asks as it draws. Eleven readings already broke it on pages this change does not touch (the sidebar and
+  top bar, the Overview, the Inbox, Machines, Production, Costs, Flows); the test lists them in `GAPS`, each with what
+  it does, and fails when one of them holds on every page, so the list only shrinks. Recommended: file one task, "Every
+  Desk page keeps its page and says how current it is when a kept reading's refresh fails", which empties `GAPS`.
 - [ ] (build) Three tests outside the Files table pinned words this design changes and were updated by one line each:
   `tests/test_board_waits.py` (the card line is now cut to the terminal: the test sets `COLUMNS=200` for "whole"),
   `engine/tests/test_backlog_engine.py` (the report says "Waits for you at You decide", not "Needs you: …").

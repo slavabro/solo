@@ -171,9 +171,9 @@ class EveryFaceReadsTheOneReader(unittest.TestCase, Isolated, Served):
             self.assertEqual((factory_brief.person_wait(project, run) or {}).get("question"), MARKER)
 
     def test_who_waits_not_read_is_said_on_each_page_and_no_page_is_lost(self):
-        """ops.waits fails: the run and flow pages still draw, the run as its own state says, and say they couldn't
-        read who waits, with the cause; the project's backlog says so on its error page, every project's backlog on
-        each project's card. None says the run is not found, and none says nothing waits."""
+        """ops.waits fails with no answer kept: the run, flow and Backlog pages still draw, each run as its own state
+        says, and say once that they couldn't read who waits, with the cause; Tasks settings never reads it. None says
+        the run is not found, none says nothing waits, and no card repeats the cause."""
         cause = "the case log is locked"
         patch = mock.patch.object(ops, "waits", side_effect=OSError(cause))
         patch.start()
@@ -187,13 +187,16 @@ class EveryFaceReadsTheOneReader(unittest.TestCase, Isolated, Served):
                 self.assertIn("Couldn’t read", body)
                 self.assertIn(cause, body)
                 self.assertNotIn("Waits for you", body)
-        status, _, body = self.get(f"/backlog?project={PROJECT}")
-        self.assertEqual(status, 409)
-        self.assertIn("Couldn’t read who waits on what", body)
-        self.assertIn(cause, body)
-        status, _, body = self.get("/backlog")
+        for page, path in (("board", f"/backlog?project={PROJECT}"), ("every backlog", "/backlog")):
+            with self.subTest(page):
+                status, _, body = self.get(path)
+                self.assertEqual(status, 200)
+                self.assertEqual(body.count("Couldn’t read"), 1)
+                self.assertEqual(body.count(cause), 1)  # once, above the board or the cards
+                self.assertNotIn("Waits for you", body)
+        status, _, body = self.get(f"/backlog/settings?project={PROJECT}")
         self.assertEqual(status, 200)
-        self.assertIn(cause, body)
+        self.assertNotIn(cause, body)  # it draws no run: who waits is not its read
 
 
 def decides_from_kind(source: str) -> list[str]:

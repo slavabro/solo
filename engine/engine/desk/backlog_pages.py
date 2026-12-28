@@ -21,12 +21,12 @@ from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlencode
 
-from engine import schedules
+from engine import ops, schedules
 from engine.actions import Plan
 from engine.backlog import BoardView, SettingsView, runnable
 from engine.desk.act_pages import has_box, input_html
 from engine.desk.pages import flow_url, has_report, report_url, run_url_of as run_url
-from engine.desk.pages import (Col, actions, ago, alert, change_started, confirm_button, confirm_page, details, e, empty, facts, hidden, info, layout, lede,
+from engine.desk.pages import (Col, actions, ago, alert, as_of, change_started, confirm_button, confirm_page, details, e, empty, facts, hidden, info, layout, lede,
                                link, mark, mechanics, notice, part, plural, post_form, project_label,
                                project_url, tab_back, table)
 from engine.factory import bindings as factory_bindings, ui, ui_detail, ui_form, ui_list
@@ -34,6 +34,7 @@ from engine.factory import board as factory_board
 from engine.factory import identity, tasks_model, tasks_port, tasks_settings
 from engine.factory import brief as factory_brief
 from engine.factory import targets as factory_targets
+from engine.readings import Reading
 from engine.settings import EngineSettings
 
 Board = Any  # sfactory.board.Board (standard library, outside this package's type check)
@@ -649,11 +650,21 @@ def confirm_dispatch_on(settings: EngineSettings, queue: Any, project_id: str, s
                         "Turn on", form, backlog_url(project_id))
 
 
+def waits_note(read: Reading[ops.Waits], now: dt.datetime | None = None) -> str:
+    """How current who waits on what is (pages.as_of), once above the runs it marks, when it is not: its last try
+    failed (the runs say what is kept), it is stale, or it has no answer (each run in its own state); "" when current.
+    `now`: the page's moment (the clock when None)."""
+    at = now.timestamp() if now else None
+    return as_of(read, now=at) if read.error or read.value is None or read.stale(at) else ""
+
+
 def backlog_page(settings: EngineSettings, view: BoardView, project_id: str, args: Mapping[str, str], form: str,
-                 dispatch: str = "", whole: Board | None = None, now: dt.datetime | None = None) -> str:
+                 dispatch: str = "", whole: Board | None = None, now: dt.datetime | None = None, *,
+                 waits: Reading[ops.Waits]) -> str:
     """One project's backlog: the finding, dispatch, the toolbar, the view and a task's details. `whole`: the board
     with nothing narrowing it (`whole_filters`), which the toolbar counts over and a task outside the filters is
-    found on. `now`: the page's moment, which the feed's age is taken at (the clock when None)."""
+    found on. `now`: the page's moment, which the feed's age is taken at (the clock when None). `waits`: the reading
+    the board's run marks came from, said once above the view when it is not current (waits_note)."""
     b = view.board
     can_create = "create" in view.can
     new = f'<a class="button" href="{e(new_url(project_id))}">+ New task</a>' if can_create else ""
@@ -671,7 +682,7 @@ def backlog_page(settings: EngineSettings, view: BoardView, project_id: str, arg
             drawer = drawer_html(view, b, card, project_id, args.get("expand") == "1", form)
     return layout(f"{project_label(project_id)} backlog", "/backlog", settings, None,
                   done_notice(args, project_id) + finding(b, project_id) + dispatch + problems + head
-                  + f'<div class="bview view-{e(b.filters.view)}">{body}</div>' + drawer, project=project_id, tab="backlog")
+                  + waits_note(waits, now) + f'<div class="bview view-{e(b.filters.view)}">{body}</div>' + drawer, project=project_id, tab="backlog")
 
 
 @dataclass(frozen=True)
@@ -771,16 +782,18 @@ def index_finding(projects: list[ProjectBacklog]) -> str:
     return lede("; ".join(said) + "." if said else "The engine serves no project yet.")
 
 
-def backlog_index(settings: EngineSettings, projects: list[ProjectBacklog]) -> str:
+def backlog_index(settings: EngineSettings, projects: list[ProjectBacklog], waits: Reading[ops.Waits],
+                  now: dt.datetime | None = None) -> str:
     """Every project of the engine as a compact card, those with a board first (the ones waiting for you leading),
-    then those that can't be read, then those with no tracker yet; by name within each."""
+    then those that can't be read, then those with no tracker yet; by name within each. `waits`: the one reading
+    every card's "need you" came from, said once above the cards when it is not current (waits_note)."""
     def order(pb: ProjectBacklog) -> tuple[int, int, str]:
         waits = pb.view.board.counts["waits"] if pb.view is not None else 0
         return (0 if pb.view is not None else 1 if pb.problem else 2, -waits, project_label(pb.project).lower())
     ordered = sorted(projects, key=order)
     cards = "".join(project_card(pb) for pb in ordered)
     return layout("Backlog", "/backlog", settings, None,
-                  index_finding(ordered) + (f'<div class="pgrid">{cards}</div>' if cards else ""))
+                  index_finding(ordered) + waits_note(waits, now) + (f'<div class="pgrid">{cards}</div>' if cards else ""))
 
 
 def no_tracker_page(settings: EngineSettings, project_id: str) -> str:

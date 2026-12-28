@@ -622,14 +622,16 @@ def backlog_view() -> BoardView:
 def backlog_board() -> str:
     """One project's Backlog board: a card whose run waits on its agent's question says so in words, with the question."""
     view = backlog_view()
-    return backlog_pages.backlog_page(settings(), view, PROJECT, {}, TOKEN, whole=view.board, now=NOW)
+    return backlog_pages.backlog_page(settings(), view, PROJECT, {}, TOKEN, whole=view.board, now=NOW,
+                                      waits=Reading(ops.Waits(), NOW.timestamp()))
 
 
 def backlog_task() -> str:
     """The same board with task 7's details open (`?task=7`): its run note and runs table say the run waits for you,
     with the question its build agent asks."""
     view = backlog_view()
-    return backlog_pages.backlog_page(settings(), view, PROJECT, {"task": "7"}, TOKEN, whole=view.board, now=NOW)
+    return backlog_pages.backlog_page(settings(), view, PROJECT, {"task": "7"}, TOKEN, whole=view.board, now=NOW,
+                                      waits=Reading(ops.Waits(), NOW.timestamp()))
 
 
 def tasks_settings_page() -> str:

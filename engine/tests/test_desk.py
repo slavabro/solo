@@ -1939,9 +1939,10 @@ class WaitsReadOnceTest(unittest.TestCase):
                 desk.waits_kept(EngineSettings())
             self.assertIn("the run log is locked", desk.waits_read(EngineSettings()).error)
 
-    def test_who_waits_is_a_reading_of_its_own_and_an_old_answer_after_a_failed_refresh_is_never_current(self) -> None:
+    def test_who_waits_is_a_reading_of_its_own_and_an_old_answer_after_a_failed_refresh_is_kept_with_why(self) -> None:
         """Kept under `run.waits` (the inbox's source and freshness), not inside the engine's state; a refresh that
-        failed keeps the last answer with why, which the run page says as not current and a board refuses."""
+        failed keeps the last answer with why: the pages say it once as not current (pages.as_of) and the counts go
+        on with it, as before the read moved here. Only no answer at all is raised."""
         desk = Desk(load_settings=lambda: EngineSettings(), github=repos.GitHub(background=False), background=False)
         self.addCleanup(desk.close)
         settings = EngineSettings()
@@ -1958,8 +1959,7 @@ class WaitsReadOnceTest(unittest.TestCase):
             kept = desk.waits_read(settings)
             self.assertIs(kept.value, one)  # the last good answer, with why the refresh failed
             self.assertIn("the case log is locked", kept.error)
-            with self.assertRaisesRegex(ops.OpError, "the case log is locked"):
-                desk.waits_kept(settings)
+            self.assertIs(desk.waits_kept(settings), one)
 
     def test_the_backlog_samples_are_read_on_the_sample_clock(self) -> None:
         """The feed was read two minutes before the samples' moment, and the pages age it at that moment."""
