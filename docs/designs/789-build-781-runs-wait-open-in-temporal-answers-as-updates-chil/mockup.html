@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MOCKUP #789: a paused run, and an engine with a run that cannot move</title>
+<style>
+:root{--bg:#fff;--card:#fbfbfa;--fg:#1e1d1b;--muted:#544e4c;--border:#1e1d1b1f;--head:#f1f0ee;--accent:#3e63dd;--on-accent:#fff;--ink:#3a5bc7;--done:#00705f;--warn:#8f5300;--danger:#c01048;--pill-info:#e6edfe;--pill-attention:#fff1c2;--pill-negative:#ffe6ec;--pill-neutral:#efeeec;--mono:ui-monospace,SFMono-Regular,Menlo,monospace;--r:4px;color-scheme:light dark}
+@media (prefers-color-scheme:dark){:root{--bg:#111;--card:#191919;--fg:#fbfbfa;--muted:#c3c2bb;--border:#fbfbfa24;--head:#222221;--ink:#9eb1ff;--done:#0bd8b6;--warn:#ffca16;--danger:#ff92ad;--pill-info:#182449;--pill-attention:#302008;--pill-negative:#3a141e;--pill-neutral:#2a2a28}}
+*{box-sizing:border-box}body{margin:0;font:14px system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--fg)}
+.banner{background:var(--pill-attention);color:var(--fg);padding:8px 14px;font-weight:600;border-bottom:1px solid var(--border)}
+.wrap{display:flex;gap:22px;flex-wrap:wrap;padding:22px;align-items:flex-start}
+.frame{border:1px solid var(--border);border-radius:var(--r);background:var(--bg);overflow:hidden}
+.desk{width:760px;max-width:100%}.phone{width:390px;max-width:100%}
+.top{background:var(--card);border-bottom:1px solid var(--border);padding:10px 14px;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.pill{display:inline-block;border-radius:999px;padding:2px 10px;font-size:12px;border:1px solid var(--border);white-space:nowrap}
+.pill.warn{background:var(--pill-attention)}.pill.bad{background:var(--pill-negative)}.pill.info{background:var(--pill-info)}.pill.ok{background:var(--pill-neutral)}
+main{padding:14px}h1{font-size:24px;margin:0 0 4px}h2{font-size:14px;margin:18px 0 6px}
+.note{font-size:12px;color:var(--muted)}.mono{font-family:var(--mono)}
+.finding{border:1px solid var(--border);border-left:4px solid var(--warn);background:var(--card);border-radius:var(--r);padding:10px 14px;margin:10px 0}
+.finding b{display:block;font-size:14px}
+.actions{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0}
+button{min-height:44px;padding:0 16px;border-radius:var(--r);border:1px solid var(--border);background:var(--card);color:var(--fg);font:inherit}
+button.primary{background:var(--accent);color:var(--on-accent);border-color:var(--accent)}
+.scroll{overflow-x:auto}table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:6px 10px;border-bottom:1px solid var(--border);vertical-align:top}th{background:var(--head);font-size:12px}
+.parts{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0}
+</style></head><body>
+<div class="banner">MOCKUP: not production code. Data shapes: runlog.paused (who, why, at), flow.wait_of kinds, Vitals.parts with the new `runs` part.</div>
+<div class="wrap">
+
+<section class="frame desk" aria-label="Run page at desk width, paused">
+  <div class="top"><b>Runs</b><span class="note">feature-delivery-20261228-193226-macbook-pro-m4-0000</span></div>
+  <main>
+    <h1>Build 781</h1>
+    <div><span class="pill warn">&#9208; Paused</span> <span class="pill info">step: build (agent)</span> <span class="pill ok">waits for you to unpause</span></div>
+    <div class="finding"><b>Paused by slavab, 14 min ago: "checking the migration before it goes on"</b>
+      <span class="note">The session stopped on its last heartbeat and its work is kept. Unpause continues it in the same session.</span></div>
+    <div class="actions">
+      <form><button class="primary" type="button">Unpause</button></form>
+      <form><button type="button">Stop&hellip;</button></form>
+    </div>
+    <h2>Steps</h2>
+    <div class="scroll"><table>
+      <tr><th>Step</th><th>Kind</th><th>State</th><th>Since</th></tr>
+      <tr><td>design</td><td>agent</td><td><span class="pill ok">&#10003; ok</span></td><td>11:02</td></tr>
+      <tr><td>approve design</td><td>human</td><td><span class="pill ok">&#10003; approved by slavab</span></td><td>11:20</td></tr>
+      <tr><td>build</td><td>agent</td><td><span class="pill warn">&#9208; paused</span></td><td>12:41</td></tr>
+    </table></div>
+    <p class="note">Same words on the board, <span class="mono">factory task show</span> and the inbox: "paused by slavab". A run that waits on a person reads "waits for you: &lt;question&gt;".</p>
+    <h2>From the CLI</h2>
+    <p class="mono">factory engine flow pause RUN --note "why" &middot; factory engine flow unpause RUN</p>
+  </main>
+</section>
+
+<section class="frame phone" aria-label="Run page at 390 px, paused">
+  <div class="top"><b>Runs</b></div>
+  <main>
+    <h1>Build 781</h1>
+    <div><span class="pill warn">&#9208; Paused</span> <span class="pill info">build</span></div>
+    <div class="finding"><b>Paused by slavab, 14 min ago</b><span class="note">"checking the migration before it goes on". Its work is kept.</span></div>
+    <div class="actions"><button class="primary" type="button">Unpause</button><button type="button">Stop&hellip;</button></div>
+    <div class="scroll"><table>
+      <tr><th>Step</th><th>State</th></tr>
+      <tr><td>design</td><td><span class="pill ok">&#10003; ok</span></td></tr>
+      <tr><td>build</td><td><span class="pill warn">&#9208; paused</span></td></tr>
+    </table></div>
+  </main>
+</section>
+
+<section class="frame desk" aria-label="Engine health with a run that cannot move">
+  <div class="top"><b>Engine degraded</b> <span class="pill bad">&#9888; 1 run cannot move</span></div>
+  <main>
+    <div class="parts">
+      <span class="pill ok">&#10003; temporal healthy</span><span class="pill ok">&#10003; build healthy</span>
+      <span class="pill ok">&#10003; worker healthy</span><span class="pill bad">&#9888; runs degraded</span>
+    </div>
+    <div class="finding" style="border-left-color:var(--danger)"><b>run feature-delivery-20261227-091809-macbook-pro-m4-0000 cannot move</b>
+      <span class="note">its workflow task failed 6 times (Temporal's Task Failures view names why). Until it is fixed the run waits open and nobody is told by a push: it is shown here, on the Inbox and in the API.</span></div>
+    <div class="scroll"><table>
+      <tr><th>Run</th><th>Why it cannot move</th><th>Build</th></tr>
+      <tr><td class="mono">feature-delivery-2026&hellip;0000</td><td>workflow task failed 6 times</td><td class="mono">d5851b349e76</td></tr>
+      <tr><td class="mono">quality-fix-2026&hellip;0000</td><td>pinned to build 9c1f0a77be2d, which no worker polls</td><td class="mono">9c1f0a77be2d</td></tr>
+    </table></div>
+    <p class="note">Same part, same words in <span class="mono">GET /api/v1/health</span> and <span class="mono">factory engine status</span>.</p>
+  </main>
+</section>
+
+</div></body></html>
