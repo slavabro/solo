@@ -1,6 +1,6 @@
 # #808: A pull request in conflict with main never gets CI, and its run's checks step waits on it forever
 
-**Design:** drafting
+**Design:** approved
 
 ## Description
 
@@ -9,7 +9,7 @@ on one reads "no checks yet" and waits for a CI run that never starts; no time e
 (seen on #783's run, pull request #805). A conflicting head is a head CI can never judge: the step asks git (never the
 forge's lazily computed flag) and ends at once with a `conflict` outcome, ends 75 with the reason when git cannot be
 asked, the block waits on `pr.conflicted` too, and every shipped flow that uses the block routes `conflict` to the step
-that resolves it. A run already waiting is pinned to the old build and is freed by the existing stop and start (Rollout).
+that resolves it. A run already waiting is pinned to the old build and is freed by merging main into its branch (Rollout).
 
 ## Files to Create/Modify
 
@@ -86,12 +86,15 @@ unchanged asks a person once, so no new limit is added (test 9).
 `plugins/factory/launch`). So a deploy changes neither the `factory pr checks` such a run runs, nor its `exits`, nor the
 `events` its wait recorded (no `pr.conflicted` in them); the engine has no rule that reads a waiting step again on a deploy
 (`tell_waiters` tells only runs held for the spend switch or for a place), and any wake would run the old build's check,
-which waits again. The run `feature-delivery-20261227-112636-macbook-pro-m4-0000` (task 783, pull request 805, waiting
-since 27 Dec 19:52 UTC) is freed by the existing actions, after this deploys: `factory engine flow stop RUN` (action
-`flow-stop`; it ends `stopped`, its pushed branch and the pull request stay) and then starting the flow again on the task
-(action `flow-run`; a run a person ended starts anew, `runlog.resumable`), whose run pins the new build and flow: its checks
-step asks git, ends `conflict`, and the run goes to `sync`. The same for every other run waiting in `checks` (`factory
-engine status` lists them). This is an acceptance criterion, done and verified by the person who deploys (below).
+which waits again. Stop and start is not the way: `runlog.resumable` resumes only a failed or interrupted run, and a run
+a person stopped starts anew from its first step, redoing its design and build. Such a run is freed by the events its wait
+already listens to: main is merged into its branch (the merge the sync step makes) and pushed, the forge then starts CI,
+and `ci.branch_passed` or `ci.branch_failed` wakes the old wait. That is done for the runs of tasks 783 and 786 outside
+this change; the docs say how such a run is freed.
+
+**The forge's flag.** The step never reads it. The event reader's `pr.conflicted` (`events._pr_state`) still needs the
+forge to say CONFLICTING before it asks git, so that wake is only an early one and the step's own read decides. The
+stale-base risk stays bounded as designed: the lane's own git build catches a conflict that appears later.
 
 | Decision | Choice | Rationale |
 |---|---|---|
@@ -101,7 +104,7 @@ engine status` lists them). This is an acceptance criterion, done and verified b
 | `conflicts` parameter | required, no default | A default that answers "no conflict" or "not known" would be a guess; tests pass a fake |
 | How the step reports it | exit 0 with outcome `conflict` | Same as `merged`; the flow routes it, a failure would send the build back, which cannot resolve a merge |
 | Processes with no `sync` step | route back to their work step (`upgrade`, `apply`) | No sync step exists there; the existing no-progress guard bounds a repeat |
-| Runs already waiting | stop, then start again | Pinned runs keep their old build: no wake can make them read with new code |
+| Runs already waiting | merge main into the branch and push | Pinned runs keep their old build; CI on the merged head wakes the wait they hold, while stop and start would redo the run from its first step |
 | "sdlc check holds every flow to route it" | a test over every shipped `ci-checks` step | `sdlc check` already refuses an `exits` word the block does not declare; a rule that every block outcome be routed would refuse optional outcomes elsewhere (`landed`'s unrouted `rules`), a wider change than this bug |
 
 Agent steps: none added. The `sync` agent step is unchanged (its judgment is resolving the conflict); detection and
@@ -295,7 +298,7 @@ class ConflictWaitTest(EngineCase):
 
 ## Principles
 
-- principles.reuse: `events.git_conflicts` for the decision (git, as the lane's `conflicts`/`build`), the `merged` outcome path for the report, `TEMPFAIL`/`transient_exits` for git not asked, `pr.conflicted` and `Wait.wakes` for the wake, the landing's `conflict`→`sync` route, `flow._no_progress` for a repeat, stop and start for a pinned run; the forge's `mergeable` flag was weighed and rejected (lazy).
+- principles.reuse: `events.git_conflicts` for the decision (git, as the lane's `conflicts`/`build`), the `merged` outcome path for the report, `TEMPFAIL`/`transient_exits` for git not asked, `pr.conflicted` and `Wait.wakes` for the wake, the landing's `conflict`→`sync` route, `flow._no_progress` for a repeat, the wait's own CI events for a pinned run; the forge's `mergeable` flag was weighed and rejected (lazy).
 - principles.a-flow: the route is each flow's `exits`; detection is `factory pr checks` run by the step; no engine special path.
 - principles.generic: names no project; `ci-checks` holds for every project and forge through `PullRequest.base_sha` and git.
 - principles.root-cause: root cause is "no checks means not yet" even when CI can never start; the class (a head CI can never judge) gains its missing member in the one place that decides it, decided by git, the one fact that does not lag.
@@ -349,7 +352,7 @@ Reuse `FakeForge`, `pr()`, `run_checks` (gains `conflicts` and `outcome` keyword
 7. Route `conflict` to `sync` in `plugins/factory/sdlc/flows/quick-change.json`.
 8. Route `conflict` to `upgrade` in `plugins/factory/sdlc/processes/upgrade.json`.
 9. Route `conflict` to `apply` in `plugins/factory/sdlc/processes/skills-review.json`.
-10. Update the `factory:ci-checks` row and the checks paragraph in `docs/factory-sdlc.md`: the `conflict` end (git's word, 75 when git cannot be asked), the new wait, and that a run already waiting is stopped and started again after the deploy.
+10. Update the `factory:ci-checks` row and the checks paragraph in `docs/factory-sdlc.md`: the `conflict` end (git's word, 75 when git cannot be asked), the new wait, that the forge's flag only wakes early and the step's own read decides, and that a run already waiting on an old build is freed by merging main into its branch.
 11. Add tests 1 to 5 to `tests/test_merge.py`.
 12. Add test 6 to `tests/test_pr_events.py`.
 13. Add tests 7 and 8 (`ConflictWaitTest`) to `engine/tests/test_flow_engine.py`.
@@ -367,7 +370,6 @@ Reuse `FakeForge`, `pr()`, `run_checks` (gains `conflicts` and `outcome` keyword
 - [ ] Every shipped step using `factory:ci-checks` routes `conflict` (test 10); a flow that does not route it goes on to its next step and the run does not end (test 8).
 - [ ] `upgrade` and `skills-review` route `conflict` to their work step, and a repeat with nothing changed asks a person through the existing guard; no new limit exists (test 9).
 - [ ] `docs/factory-sdlc.md` names the `conflict` end, git's word, the 75 and the new wait.
-- [ ] After this deploys, run `feature-delivery-20261227-112636-macbook-pro-m4-0000` (task 783, pull request 805) is stopped (`factory engine flow stop`) and started again on the task, and its new run's `checks` step ends `conflict` and goes to `sync` (checked in `factory engine status` and the run's page; the same for any other run then waiting in `checks`).
 
 ## Open Questions
 
@@ -375,4 +377,4 @@ Reuse `FakeForge`, `pr()`, `run_checks` (gains `conflicts` and `outcome` keyword
 - [x] Whether `sdlc check` should itself refuse a step that leaves a block outcome unrouted. Decided: not in this fix (test 10 holds the shipped flows; test 8 holds what an unrouted flow does); a generic rule would also touch `landed`'s optional outcomes and project flows, so file it separately if wanted.
 - [x] Whether the engine matches `pr.conflicted` to the waiting step like `pr.merged`. Decided: yes, `Wait.wakes` matches by event name in the recorded `events` and data `match` (`branch`); the block's `waits` is the only change (tests 6, 7).
 - [x] Whether the forge's flag should be a condition. Decided: no, git alone; the flag is lazy.
-- [ ] Whether a new `feature-delivery` run on task 783, started after the stop, begins at `checks` or from its first step with the existing branch and pull request 805. Recommended: the person who deploys starts it with `flow-run`, reads its first steps on the run's page, and if it starts from the beginning stops there and files the gap as a task (a way to start a flow at a step); I could not confirm from the code that a start reuses an open pull request, and the criterion above is checked by that person, not by a test.
+- [ ] (found in the build) `design-to-main` extends `feature-delivery` and skips its side step `sync`, and a skipped side step takes the routes to it with it (`sdlc.py` patch apply, `_drop_routes_to`). So its `checks` step inherits no `conflict` route: a conflicting design pull request now ends the step with the word unrouted and goes on to the merge question (as test 8 shows), where it used to wait forever. Recommended: leave it so in this change (its file is not in the Files table) and file a follow-up if that flow should route `conflict` to `design`. Test 10 holds every shipped `ci-checks` step to route `conflict` to a step of its flow, or else to have no `sync` step.

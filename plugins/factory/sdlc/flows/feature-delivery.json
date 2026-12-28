@@ -218,7 +218,8 @@
         "back_to": "build"
       },
       "exits": {
-        "merged": "queue"
+        "merged": "queue",
+        "conflict": "sync"
       }
     },
     {

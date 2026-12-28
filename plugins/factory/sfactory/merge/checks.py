@@ -20,6 +20,7 @@ from enum import StrEnum
 from pathlib import Path
 
 from ..causes import TEMPFAIL
+from ..events import Conflicts
 from .decide import Policy, ci_words, gate_green, short, standing, world_failed
 from .forge import Forge, ForgeError
 from .model import FAILED_CONCLUSIONS, MERGED, WORLD_CONCLUSIONS, Check, PullRequest
@@ -28,6 +29,8 @@ Say = Callable[[str], None]
 
 
 MERGED_WORD = "merged"  # the step's outcome for a pull request the person merged (blocks/ci-checks.toml `outcomes`)
+CONFLICT_WORD = "conflict"  # its outcome for a head that conflicts with its base: CI never runs on one
+ENDS = {MERGED_WORD: "is merged", CONFLICT_WORD: "conflicts with its base, so CI never runs on it"}
 KEPT = "checks.md"  # what a step that waited keeps: CI passed on the pull request, and the commit it passed on
 
 
@@ -112,14 +115,16 @@ def newest_failed(checks: tuple[Check, ...]) -> str:
     return max((c.started for c in standing(checks) if c.conclusion in FAILED_CONCLUSIONS), default="")
 
 
-def check_once(forge: Forge, number: int, policy: Policy, say: Say, log: Callable[[str], str],
+def check_once(forge: Forge, number: int, policy: Policy, say: Say, log: Callable[[str], str], conflicts: Conflicts,
                hold: Callable[[str], tuple[bool, str] | None] = lambda head: None,
                passed: Callable[[Reading], None] = lambda seen: None, out: Path | None = None,
                configured: Callable[[], bool] = lambda: True,
                failed_on: Callable[[str], None] = lambda head: None,
                outcome: Callable[[str], None] = lambda word: None) -> tuple[int | None, str, str]:
     """One read of the checks on the pull request's head: (exit, its branch, its url). 0 passed, or merged by the
-    person (the goal: `outcome(MERGED_WORD)`, which the step's flow routes to the landing, never back to the build); 1
+    person (the goal: `outcome(MERGED_WORD)`, which the step's flow routes to the landing, never back to the build), or
+    a head with no checks that git says conflicts with its base ends the step `conflict` (`outcome(CONFLICT_WORD)`); git
+    not asked is 75; 1
     red, with `log(head)` said last (where a step's tail shows it), closed without merging, or no CI that could ever
     judge it; 75 the forge could not be read, or the world ended a job again after one re-run (the step runs again:
     never the work before it); None not known yet,
@@ -160,6 +165,15 @@ def check_once(forge: Forge, number: int, policy: Policy, say: Say, log: Callabl
                 return 1, pr.branch, pr.url
             say(f"CHECKS #{number}: no CI is configured here: nothing to wait for")
             passed(Reading(State.PASSED, "no CI configured", seen.head))
+            return 0, pr.branch, pr.url
+        merges = conflicts(pr.base_sha, pr.head) if pr.base_sha else None  # git's word, never the forge's flag
+        if merges is None:
+            say(f"NOT KNOWN #{number}: git could not be asked whether {short(pr.head)} conflicts with {pr.base} "
+                f"(the head or the base is not in this clone after a fetch, or git failed) (exit {TEMPFAIL}: run it again)")
+            return TEMPFAIL, pr.branch, pr.url
+        if merges:
+            say(f"CONFLICT #{number}: it {ENDS[CONFLICT_WORD]}: resolve it with {pr.base}")
+            outcome(CONFLICT_WORD)
             return 0, pr.branch, pr.url
     asked = _asked(out)
     mine = asked.get(seen.head, {})
