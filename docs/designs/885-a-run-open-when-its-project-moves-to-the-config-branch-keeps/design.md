@@ -1,6 +1,6 @@
 # #885: A run open when its project moves to the config branch keeps reading its settings
 
-**Design:** drafting
+**Design:** approved
 
 ## Description
 
@@ -457,13 +457,13 @@ Fixtures to reuse: `Remote`, `git`, `commit_all` (`tests/test_flow_pin.py`); `MO
 
 ## Implementation Checklist
 
-1. Move `split` into `plugins/factory/sfactory/configbranch.py` (with `import tomllib` and `tomledit`), and make `lay_branch` fill a missing settings file with the factory half (`split`) of the commit's own code config.
-2. Delete `split` from `plugins/factory/sfactory/settingskinds.py`; make `_move` call `configbranch.split` and `_moving` lay its files through `configbranch.lay_branch`.
-3. Change `config_commit` and `side` in `plugins/factory/sfactory/projectfacts.py`, adding `_refs`, `_config_of` and `_says_moved`.
-4. Change `load` and `laid` in `plugins/factory/sfactory/config.py`.
-5. Replace the "Every reader reads the same place" paragraph in `docs/factory-toml.md`.
-6. Add `UNMOVED`, `move` and the `OpenAtTheMove` class (tests 1–5) to `tests/test_factory_side.py`.
-7. Run the tests named in Testing Approach (`python3 -m unittest tests.test_factory_side tests.test_settings_kinds tests.test_configbranch tests.test_flow_pin`) and fix what they report.
+1. [x] Move `split` into `plugins/factory/sfactory/configbranch.py` (with `import tomllib` and `tomledit`), and make `lay_branch` fill a missing settings file with the factory half (`split`) of the commit's own code config.
+2. [x] Delete `split` from `plugins/factory/sfactory/settingskinds.py`; make `_move` call `configbranch.split` and `_moving` lay its files through `configbranch.lay_branch`.
+3. [x] Change `config_commit` and `side` in `plugins/factory/sfactory/projectfacts.py`, adding `_refs`, `_config_of` and `_says_moved`.
+4. [x] Change `load` and `laid` in `plugins/factory/sfactory/config.py`.
+5. [x] Replace the "Every reader reads the same place" paragraph in `docs/factory-toml.md`.
+6. [x] Add `UNMOVED`, `move` and the `OpenAtTheMove` class (tests 1–5) to `tests/test_factory_side.py`.
+7. [x] Run the tests named in Testing Approach (`python3 -m unittest tests.test_factory_side tests.test_settings_kinds tests.test_configbranch tests.test_flow_pin`) and fix what they report.
 
 ## Acceptance Criteria
 
