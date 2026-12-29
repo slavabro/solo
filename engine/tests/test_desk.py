@@ -2182,6 +2182,42 @@ class EngineReadsTest(unittest.TestCase):
         self.assertFalse(self.desk._thread.is_alive())
         self.assertTrue(self.desk.loop.is_closed())
 
+    def test_closing_says_how_many_page_reads_it_waits_for_and_nothing_when_none(self) -> None:
+        """The Desk's own stop line, through Desk.close: a stop that waits for a read is not taken for a hang, and a
+        clean stop prints nothing."""
+        reading, go = threading.Event(), threading.Event()
+
+        def fetch() -> ops.Waits:
+            reading.set()
+            go.wait()
+            return ops.Waits({})
+
+        class Told(io.StringIO):
+            def write(self, text: str) -> int:  # the line is said before the wait: the read may end now
+                written = super().write(text)
+                go.set()
+                return written
+
+        read = threading.Thread(target=self.desk.readings.of("run.waits").refresh, args=(None, fetch))
+        read.start()
+        self.addCleanup(read.join)
+        self.addCleanup(go.set)
+        reading.wait()
+        told, closer = Told(), threading.Thread(target=self.desk.close)
+        with contextlib.redirect_stderr(told):
+            closer.start()
+            said = go.wait(10)  # a test's bound: a Desk that said nothing would wait for the held read for ever
+            go.set()
+            closer.join()
+        self.assertTrue(said, "the Desk waited for a page read and said nothing")
+        self.assertEqual(told.getvalue(), "factory desk: stopping; waiting for 1 page read still under way\n")
+        quiet = Desk(load_settings=lambda: EngineSettings(), github=repos.GitHub(background=False), background=False)
+        self.addCleanup(quiet.close)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            quiet.close()
+        self.assertEqual(err.getvalue(), "")
+
 
 
 def setting_row(name: str, home: str, value: Any, moved: bool = True, **more: Any) -> dict[str, Any]:
