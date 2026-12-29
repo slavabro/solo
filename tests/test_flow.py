@@ -672,6 +672,40 @@ class CutOffWorkTests(Base):
         self.assertEqual(self.committed(), ["a.txt", "b.txt"])  # never the commit's c.txt
         self.assertEqual([f["path"] for f in self.record()["files"]], ["a.txt", "b.txt"])
 
+    def test_an_attempt_that_closed_with_nothing_to_commit_ends_the_carry(self):
+        flow.begin(self.project, self.run_.id, "design")
+        self.assertTrue(flow.end(self.project, self.run_.id, "design", "ok")["ok"])  # nothing to commit: none made
+        flow.answer(self.project, self.run_.id, "approve", "changes", who="p", person=True, note="again")
+        (self.repo / "x.txt").write_text("no attempt of the step made it\n")
+        flow.begin(self.project, self.run_.id, "design")
+        ended = flow.end(self.project, self.run_.id, "design", "ok")
+        row = runlog.get(self.run_.id).steps[-1]
+        self.assertEqual((ended["ok"], row.result, row.attempt), (False, "failed", 2))
+        self.assertEqual(ended["ending"]["kind"], "step.left_uncommitted")
+        self.assertIn("Design ended with x.txt uncommitted in the worktree", told(self.run_.id, "design"))
+        self.assertEqual(git("rev-parse", "HEAD", cwd=self.repo), self.start)  # never committed as the step's work
+        self.assertEqual(git("status", "--porcelain", cwd=self.repo), "?? x.txt")
+
+    def test_a_commit_that_fails_fails_the_step_and_the_next_attempt_commits_its_work(self):
+        hook = self.repo / ".git" / "hooks" / "pre-commit"
+        hook.parent.mkdir(exist_ok=True)
+        hook.write_text("#!/bin/sh\necho refused by the hook >&2\nexit 1\n")
+        hook.chmod(0o755)
+        flow.begin(self.project, self.run_.id, "design")
+        (self.repo / "a.txt").write_text("the step's\n")
+        ended = flow.end(self.project, self.run_.id, "design", "ok")
+        row = runlog.get(self.run_.id).steps[-1]
+        self.assertEqual((ended["ok"], row.result), (False, "failed"))
+        self.assertEqual(ended["ending"]["kind"], "step.not_committed")  # its own ending, not the leftover guard's
+        self.assertEqual(git("rev-parse", "HEAD", cwd=self.repo), self.start)
+        hook.unlink()
+        runlog.finish(self.run_.id, "failed")
+        runlog.reopen(self.run_.id)
+        flow.begin(self.project, self.run_.id, "design", attempt=2)  # with no edit of its own
+        self.assertTrue(flow.end(self.project, self.run_.id, "design", "ok", attempt=2)["ok"])
+        self.assertEqual(self.committed(), ["a.txt"])  # the failed commit's work, carried
+        self.assertEqual(git("status", "--porcelain", cwd=self.repo), "")
+
     def test_each_attempt_keeps_its_own_base_and_a_resumed_one_is_told_the_cut_off_paths(self):
         self.cut_off("a.txt")
         now = outputs.snapshot(self.repo)  # the tree as the resumed attempt begins: a.txt is in it

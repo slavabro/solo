@@ -1481,36 +1481,25 @@ def carried(run: runlog.Run, row: runlog.StepRow, record: dict[str, Any]) -> tup
     """What earlier attempts of this step left uncommitted, which this attempt's commit takes in as the step's work:
     the tree the earliest of them began on, and each path that differs from it in the tree this attempt began on
     (`record`, its outputs record), less a path a commit since brought in (another step's, the catch-up merge of the
-    default branch: `head` moved) or a merge left open brings in (MERGE_HEAD): those are not this step's. The attempts
-    are the step's latest ones before this, in a row, that committed nothing (cut off before their outputs closed, or
-    their commit failed), so it chains across any number of them. Read at the close (`_close_outputs`): each attempt's
-    `base` stays the tree it began on, which `_no_progress` and changes.md read. ("", []) when there is none."""
+    default branch: `head` moved) or a merge left open brings in (`outputs.merge_brings`): those are not this step's.
+    The attempts are the step's latest ones before this, in a row, whose work no commit holds: cut off before their
+    outputs closed (no `after`), or closed with files and no commit (their commit failed). It chains across any number
+    of them, and ends at one that committed or closed with nothing to commit: the tree was committed then, and what
+    appeared since is no attempt's of this step. Read at the close (`_close_outputs`): each attempt's `base` stays the
+    tree it began on, which `_no_progress` and changes.md read. ("", []) when there is none."""
     root, records = Path(run.root), {o["seq"]: o for o in runlog.outputs(run.id)}
     first: dict[str, Any] | None = None
     for earlier in reversed([s for s in run.steps if s.step == row.step and s.seq < row.seq]):
         found = records.get(earlier.seq)
         if not found or not found.get("base") or found.get("commit_sha"):
             break
+        if found.get("after") and not found.get("files"):  # it closed with nothing to commit
+            break
         first = found
     if first is None or not record.get("base") or not outputs.is_repo(root):
         return "", []
-    theirs = set(outputs.touched(root, first.get("head") or "", record.get("head") or ""))
-    if outputs.merging(root):
-        meets = outputs._git(root, "merge-base", "HEAD", "MERGE_HEAD", check=False).strip()
-        theirs |= set(outputs.touched(root, meets, "MERGE_HEAD"))
+    theirs = {*outputs.touched(root, first.get("head") or "", record.get("head") or ""), *outputs.merge_brings(root)}
     return first["base"], [p for p in outputs.touched(root, first["base"], record["base"]) if p not in theirs]
-
-
-def _left(root: Path, paths: list[str]) -> list[str]:
-    """The paths the worktree holds uncommitted that a step's commit of `paths` leaves out (a merge left open is
-    committed whole: what it holds goes in too): what no later step or review may start on top of. [] outside a repo."""
-    if not outputs.is_repo(root):
-        return []
-    taken = set(paths)
-    if outputs.merging(root):
-        taken |= set(outputs.conflicted(root))
-        taken |= {p for p in outputs._git(root, "diff", "--cached", "--name-only", "-z").split("\0") if p}
-    return [p for _, p in outputs.statuses(root, ["."]) if p not in taken]
 
 
 def _open_outputs(run: runlog.Run, row: runlog.StepRow, base: str = "") -> None:
@@ -1649,13 +1638,20 @@ def _close_outputs(project: sdlc.Project, run: runlog.Run, row: runlog.StepRow, 
                 files = sorted([*(f for f in files if f["path"] not in earlier), *(whole[p] for p in earlier if p in whole)],
                                key=lambda f: (outputs.KINDS.index(f["kind"]), f["path"]))
                 paths += [p for p in earlier if p not in paths]
-            left = _left(root, paths) if ok else []  # what its commit leaves out: the step fails, and its commit says so
-            made = outputs.commit(root, paths, commit_message(project, run, row, entry, ok and not left, files))
+            fails = ok and bool(outputs.leaves(root, paths))  # its commit leaves paths out: it says the step failed
+            made = outputs.commit(root, paths, commit_message(project, run, row, entry, ok and not fails, files))
     except OSError as e:
-        ok = ok and not outputs.merging(root)  # a step that left the merge open has not done its work
         notes.append(f"repo changes not committed: {e}")
         unsaved = endingsources.StepSource().ending(endingsources.StepFact(name, "not_committed", runlog.CHANGE, lines,
                                                                            said=str(e)))
+    guarded = ok and not entry.get("read_only")
+    if guarded:  # what the commit left, whether it raised or not: no later step starts on top of it
+        try:
+            left = outputs.leaves(root, [])
+        except OSError as e:
+            notes.append(f"repo changes not read: {e}")
+            unsaved = unsaved or endingsources.StepSource().ending(endingsources.StepFact(
+                name, "not_committed", runlog.CHANGE, lines, said=str(e)))
     from_repo = sdlc.made_from_repo(entry.get("makes", []), entry.get("inputs", {}))
     keep_committed(root, out, from_repo)
     kept = outputs.kept(out)
@@ -1671,7 +1667,9 @@ def _close_outputs(project: sdlc.Project, run: runlog.Run, row: runlog.StepRow, 
         parts.append(endingsources.StepSource().ending(endingsources.StepFact(
             name, "missing_file", runlog.CHANGE, lines, files=", ".join(from_repo.get(m, m) for m in missing))))
     parts.append(unsaved)
-    if left:  # no later step or review starts on top of paths no step committed: a person commits or removes them
+    if guarded and unsaved is not None:  # its commit failed: its work is left, and its next attempt carries it
+        ok = False
+    elif left:  # no later step or review starts on top of paths no step committed: a person commits or removes them
         ok = False
         notes.append("left uncommitted: " + ", ".join(left))
         parts.append(endingsources.StepSource().ending(endingsources.StepFact(

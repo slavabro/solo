@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factor
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from sfactory import flow, outputs, runlog  # noqa: E402
-from test_flow import FEATURE, SHOP, Base, git, make_project, told  # noqa: E402
+from test_flow import FEATURE, SHOP, SLEPT, Base, git, make_project, told  # noqa: E402
 
 
 class SentBack(Base):
@@ -58,6 +58,34 @@ class SentBack(Base):
         self.assertEqual(flow.end(self.project, self.run_.id, "design", "ok", attempt=2)["result"], "ok")
         self.assertFalse(outputs.merging(self.tree))
         self.assertEqual(len(git("log", "-1", "--format=%P", cwd=self.tree).split()), 2)  # a merge commit
+
+    def test_a_conflict_beside_a_clean_change_from_main_is_committed_whole_and_the_step_ends_ok(self):
+        self.sent_back()
+        self.main_moves(note="main's\n", other="main's other\n")  # one path conflicts, the other merges cleanly
+        flow.begin(self.project, self.run_.id, "design", attempt=2)
+        self.assertEqual(outputs.conflicted(self.tree), ["note"])
+        (self.tree / "note").write_text("both\n")
+        ended = flow.end(self.project, self.run_.id, "design", "ok", attempt=2)
+        self.assertEqual((ended["result"], [f["path"] for f in ended["outputs"]["files"]]), ("ok", ["note"]))
+        self.assertEqual(len(git("log", "-1", "--format=%P", cwd=self.tree).split()), 2)  # one merge commit
+        self.assertTrue(git("log", "-1", "--format=%B", cwd=self.tree).endswith(": ok."))  # main's path is the merge's
+        self.assertEqual(git("status", "--porcelain", cwd=self.tree), "")
+
+    def test_a_cut_off_attempts_work_is_carried_across_a_merge_and_main_s_paths_are_not_the_steps(self):
+        self.sent_back()
+        flow.begin(self.project, self.run_.id, "design", attempt=2)
+        (self.tree / "a.txt").write_text("the cut-off attempt's\n")
+        runlog.end(self.run_.id, "interrupted", ending=SLEPT)
+        self.main_moves(note="main's\n", other="main's other\n")
+        outputs.catch_up(self.tree, "main")  # the factory's catch-up merge, left open on its conflict
+        self.assertEqual(outputs.conflicted(self.tree), ["note"])
+        self.assertEqual(flow.advance(self.project, runlog.get(self.run_.id))["attempt"], 3)
+        flow.begin(self.project, self.run_.id, "design", attempt=3)
+        (self.tree / "note").write_text("both\n")
+        ended = flow.end(self.project, self.run_.id, "design", "ok", attempt=3)
+        self.assertEqual((ended["result"], [f["path"] for f in ended["outputs"]["files"]]), ("ok", ["a.txt", "note"]))
+        self.assertIn("a.txt", git("show", "--name-only", "--format=", "HEAD", cwd=self.tree).split())
+        self.assertEqual(git("status", "--porcelain", cwd=self.tree), "")
 
     def test_a_step_that_leaves_the_conflict_fails_and_the_next_try_finds_it_still_there(self):
         self.sent_back()

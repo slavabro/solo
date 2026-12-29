@@ -10,8 +10,10 @@ A step commits only what it `touched` between its begin-snapshot and its end-sna
 
 | # | File | Action | Description |
 |---|------|--------|-------------|
-| 1 | `plugins/factory/sfactory/flow.py` | Modify | `carried` and `_left` (new); `_close_outputs` commits the carried paths and fails an ok step whose commit leaves others; `_end` and `_close_script` record that ending's class |
+| 1 | `plugins/factory/sfactory/flow.py` | Modify | `carried` (new); `_close_outputs` commits the carried paths, fails a step whose commit fails, and fails an ok step whose commit leaves others; `_end` and `_close_script` record that ending's class |
+| 1a | `plugins/factory/sfactory/outputs.py` | Modify | `leaves` and `merge_brings` (new) beside `commit`; the open-merge rule (`_merge_takes`) written once, which `commit` stages by and `leaves` reads (see Open Questions) |
 | 2 | `tests/test_flow.py` | Modify | `CutOffWorkTests`: both behaviours on a real temporary git repo |
+| 2a | `tests/test_catch_up.py` | Modify | `SentBack`: the open-merge branches of `leaves` and `merge_brings` (see Open Questions) |
 | 3 | `plugins/factory/sfactory/endings.toml` | Modify | The kind `step.left_uncommitted` (departure from the first design: see Open Questions) |
 | 4 | `plugins/factory/sfactory/endingsources.py` | Modify | `StepSource` gives the new kind, with its `files` |
 | 5 | `tests/test_endings_sources.py` | Modify | The new kind's contract case |
@@ -33,9 +35,9 @@ attempt 3: base=T1 (its own, holds attempt 2's edits) ── edits? ── after
 | Decision | Choice | Rationale |
 |---|---|---|
 | Where the carry is held | Worked out at the close by `flow.carried(run, row, record)`; each attempt's recorded `base` stays the tree it began on | `_no_progress` and changes.md read `base` as that tree; storing the carry there told a resumed agent nothing changed. No new column (a column is a new store version) |
-| Where the earlier work is found | The step's earlier rows in the run log: their `outputs` records (`base`, `head`, `commit_sha`), walked back while each committed nothing | Chains across any number of cut-offs; works for rows whose `output_end` never ran |
-| What is not carried | A path a commit since brought in (`head` moved: another step, the catch-up merge) or an open merge brings in (MERGE_HEAD) | Not this step's work; its paths are never named as the step's |
-| Guard | `_left` works out, before the commit, the uncommitted non-ignored paths the commit leaves out; an ok step with any fails as `step.left_uncommitted`, class `contract`, naming them. Its own work is committed, and the commit says it failed | The ask's second criterion; caught at the step that sees it, not at the review gate. A kind of its own, since `step.not_committed` says the step's change could not be saved; a person must act, so a retry of the step is no help |
+| Where the earlier work is found | The step's earlier rows in the run log: their `outputs` records (`base`, `head`, `after`, `files`, `commit_sha`), walked back over rows cut off before they closed (no `after`) or whose commit failed (`files`, no `commit_sha`); the walk ends at one that committed or closed with nothing to commit | Chains across any number of cut-offs; works for rows whose `output_end` never ran |
+| What is not carried | A path a commit since brought in (`head` moved: another step, the catch-up merge) or an open merge brings in (`outputs.merge_brings`) | Not this step's work; its paths are never named as the step's |
+| Guard | `outputs.leaves(root, paths)`, beside `commit` and by its rule, gives the uncommitted non-ignored paths a commit of `paths` leaves out: read before the commit, its message says the step failed; read after the attempt, an ok step with any fails as `step.left_uncommitted`, class `contract`, naming them. A commit that raises fails the step as `step.not_committed`, and its next attempt carries the work | The ask's second criterion; caught at the step that sees it, not at the review gate. A kind of its own, since `step.not_committed` says the step's change could not be saved; a person must act, so a retry of the step is no help |
 | Agent vs code | No agent step changes; all of it is code in the factory's close of a step (rule 11) | |
 
 ## Principles
@@ -50,15 +52,15 @@ attempt 3: base=T1 (its own, holds attempt 2's edits) ── edits? ── after
 - principles.one-pattern: no page; the failure shows through the existing ending text in every face.
 - principles.decision-first: no page.
 - principles.a-setting: none; nothing to tune.
-- principles.one-owner: `outputs.py` owns snapshot/touched/commit; `_close_outputs` stays the one place a step's commit is made.
+- principles.one-owner: `outputs.py` owns snapshot/touched/commit and what a commit takes and leaves (`leaves`, `merge_brings`, one open-merge rule); `_close_outputs` stays the one place a step's commit is made.
 - principles.no-magic-values: both rules derive from facts held (recorded `head`, `commit_sha`, `base`, the worktree's status); no timer or count.
 - principles.code-over-agent: all code; no agent step touched.
 
 ## Constraints & Verification
 
-- Carry only from the step's own earlier rows in the same run, only while they recorded no `commit_sha`.
+- Carry only from the step's own earlier rows in the same run: rows cut off before their outputs closed, or whose close recorded files and no `commit_sha`; stop at one that committed or closed with nothing to commit.
 - A person's session base stays the attempt's recorded base; the cut-off attempt's work is still carried and committed with theirs.
-- Errors: a git failure while committing is `step.not_committed`; leftover paths after a commit are `step.left_uncommitted`; a step already failing keeps its own ending (the guard runs only for `ok`).
+- Errors: a git failure while committing is `step.not_committed` and fails the step; leftover paths after the commit attempt are `step.left_uncommitted`; a step already failing keeps its own ending (the guard runs only for `ok`).
 - Do not add a settings key or a column; do not read `.factory-run/` (excluded by the repo's git info) specially.
 - The files list of a carried attempt includes the earlier attempts' files: that is the commit's content.
 
@@ -76,15 +78,19 @@ attempt 3: base=T1 (its own, holds attempt 2's edits) ── edits? ── after
 | 6 | `test_a_persons_base_is_the_attempts_base_and_the_cut_off_work_goes_in_with_theirs` | a person's session base |
 | 7 | `test_ok_step_with_a_dirty_worktree_fails_with_the_paths` | agent step: `step.left_uncommitted`, paths named |
 | 8 | `test_a_script_step_on_a_dirty_worktree_fails_with_the_paths_and_on_a_clean_one_ends_ok` | script step, both trees |
+| 9 | `test_an_attempt_that_closed_with_nothing_to_commit_ends_the_carry` | a stray file after an attempt with nothing to commit fails the next with `step.left_uncommitted`, uncommitted |
+| 10 | `test_a_commit_that_fails_fails_the_step_and_the_next_attempt_commits_its_work` | a hook rejects the commit: the step fails as `step.not_committed`; the next attempt commits the work |
+| 11 | `test_catch_up.SentBack.test_a_conflict_beside_a_clean_change_from_main_is_committed_whole_and_the_step_ends_ok` | `leaves`' open-merge rule: main's clean path is the merge's, the commit says ok |
+| 12 | `test_catch_up.SentBack.test_a_cut_off_attempts_work_is_carried_across_a_merge_and_main_s_paths_are_not_the_steps` | `merge_brings`: the carry across an open merge names none of main's paths |
 
 Also the new kind's case in `tests/test_endings_sources.py`.
 
 ## Implementation Checklist
 
-1. [x] Add `carried` and `_left` to `plugins/factory/sfactory/flow.py`; `_close_outputs` commits the carried paths and applies the guard.
+1. [x] Add `carried` to `plugins/factory/sfactory/flow.py`, and `leaves` and `merge_brings` beside `commit` in `plugins/factory/sfactory/outputs.py`; `_close_outputs` commits the carried paths and applies the guard.
 2. [x] Add the ending kind `step.left_uncommitted` and its source; record its class in `_end` and `_close_script`.
 3. [x] Add the tests above.
-4. [x] Run `python3 -m unittest tests.test_flow tests.test_flow_retries tests.test_endings_sources tests.test_outputs` and fix what they report.
+4. [x] Run `python3 -m unittest tests.test_flow tests.test_flow_retries tests.test_endings_sources tests.test_outputs tests.test_catch_up` and fix what they report.
 
 ## Acceptance Criteria
 
@@ -100,4 +106,5 @@ Also the new kind's case in `tests/test_endings_sources.py`.
 - [x] Where the carry is held. Decided at the review's bar: not in the outputs record's `base`. `base` stays the tree each attempt began on, which `_no_progress` and changes.md read as such. Storing the carry there told a resumed agent nothing changed, and made two attempts look equal whenever a carry happened. The carry is worked out at the close: `flow.carried(run, row, record)` replaces `carried_base` and `_open_outputs` is back as it was. It walks back over the step's latest attempts that committed nothing, so it chains, and returns the earliest one's begin-tree and the paths that differ from it in this attempt's begin-tree. A path a commit since brought in (`head` moved: another step, the catch-up merge) or an open merge brings in (MERGE_HEAD) is not carried. So a catch-up merge no longer stops the carry, and its paths are never named as the step's. No new column: a column is a new store version (`runlog.py`).
 - [x] A person-supplied base. With the carry no longer a base, the person's base is still the attempt's recorded base, so it "wins" where a base is read. The cut-off attempt's work goes into the step's commit with theirs, because it is the step's work. Leaving it out would fail the step on its own earlier work, the very bug (`test_a_persons_base_is_the_attempts_base_and_the_cut_off_work_goes_in_with_theirs`).
 - [x] The guard's ending. Decided at the review's bar: a kind of its own, `step.left_uncommitted` ("{step} ended with {files} uncommitted in the worktree, which no step's commit holds: commit or remove them before the run goes on."), class `contract`, the class `step.moved_head` already uses for the factory's commit contract: a person changes it. `_end` and `_close_script` record that class as the row's cause. `step.not_committed` stays for a commit that failed. The leftover paths are worked out before the commit, so the step's own commit says it failed. This restates acceptance criteria 1, 3 and 4: `flow.carried` (not `carried_base`) chains across cut-offs and excludes paths that commits or merges since brought in; the guard fails with `step.left_uncommitted`; one ending kind is added, and no setting or column.
-- [x] Main moved under the build (checks run 1 at 64aff38 failed on the PR's merge with main). #821 replaced `outputs.uncommitted` with `outputs.statuses` (renames read as their deletion and addition), and #784 added `read_only` steps and `ReadOnlyKeepsItsWord`. Decided and built: `_left` reads `outputs.statuses(root, ["."])`; a `read_only` step keeps its own close (it commits nothing and fails as `step.changed_repo`), so the carry and the guard apply to steps that commit; and `test_a_read_only_step_that_wrote_only_its_folder_passes_and_a_writer_is_committed_as_ever` removes its stray `kept.py` before the writer step, as test 4's decision did for `test_outputs.py`.
+- [x] Main moved under the build (checks run 1 at 64aff38 failed on the PR's merge with main). #821 replaced `outputs.uncommitted` with `outputs.statuses` (renames read as their deletion and addition), and #784 added `read_only` steps and `ReadOnlyKeepsItsWord`. Decided and built: `_left` reads `outputs.statuses(root, ["."])` (since replaced by `outputs.leaves`, below); a `read_only` step keeps its own close (it commits nothing and fails as `step.changed_repo`), so the carry and the guard apply to steps that commit; and `test_a_read_only_step_that_wrote_only_its_folder_passes_and_a_writer_is_committed_as_ever` removes its stray `kept.py` before the writer step, as test 4's decision did for `test_outputs.py`.
+- [x] The merge question asked for changes (one round): what a step's commit takes and what it leaves was decided in three places (`outputs.commit`, `flow._left`, `flow.carried`). Decided and built as asked: `outputs.leaves(root, paths)` and `outputs.merge_brings(root)` beside `commit`, the open-merge rule written once (`outputs._merge_takes`: the paths the index holds changed from HEAD, which git lists a merge's conflicted paths among), which `commit` stages by and `leaves` reads; `flow._left` is gone and flow.py calls `outputs._git` for none of this. `carried` walks back only over rows cut off before they closed (no `after`) or whose close recorded files and no `commit_sha`, and stops at one that closed with nothing to commit (test 9). A commit that raises fails the step as `step.not_committed`, merge open or not, and the next attempt carries the work (test 10); after the commit attempt, what `outputs.leaves(root, [])` reports fails an ok step as `step.left_uncommitted`. The open-merge lines have tests that fail without them (tests 11, 12). This adds `outputs.py` and `tests/test_catch_up.py` to the Files table (rows 1a, 2a).
