@@ -1,1 +1,10 @@
-{"extends": "factory:upgrade"}
+{
+  "extends": "factory:upgrade",
+  "patch": {
+    "set": {
+      "upgrade": {
+        "model": "opus"
+      }
+    }
+  }
+}
