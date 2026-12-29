@@ -83,6 +83,18 @@ class ReadOnePullRequest(Base):
         self.assertEqual([e.id for e in heard], ["ci.branch_passed:9", "ci.branch_failed:8/2"])
         self.assertIn("run list --commit h1", " | ".join(self.calls()))  # only the runs on the PR's own head
 
+    def test_a_conflict_on_its_branch_wakes_a_waiting_checks_step_and_one_on_another_branch_does_not(self):
+        # the waits the checks block records and the match `factory pr checks` writes, against the real event's data
+        waits = tuple(tomllib.loads((ROOT / "plugins/factory/sdlc/blocks/ci-checks.toml").read_text())["waits"])
+        listed = {"number": 4, "url": URL, "headRefName": "factory/fix", "headRefOid": "h1", "baseRefOid": "b1",
+                  "mergeable": "CONFLICTING", "mergeStateStatus": "DIRTY"}
+        gh = self.gh({"pr list": [listed, {**listed, "number": 5, "headRefName": "factory/other"}]})
+        got = events.read(self.base, "main", set(events.PR_STATES), gh=gh, conflicts=lambda base, head: True)
+        self.assertEqual([(e.name, e.data["branch"]) for e in got],
+                         [("pr.conflicted", "factory/fix"), ("pr.conflicted", "factory/other")])
+        wait = runlog.Wait(waits, {"branch": "factory/fix"})
+        self.assertEqual([wait.wakes(e.name, e.data) for e in got], [True, False])
+
     def test_merged_and_closed_are_its_state_as_the_poll_says_it(self):
         for state, name in (("MERGED", "pr.merged"), ("CLOSED", "pr.closed")):
             with self.subTest(state=state):

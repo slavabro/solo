@@ -252,6 +252,14 @@ class EngineCase(unittest.IsolatedAsyncioTestCase):
         found = re.search(r"--(session-id|resume) (\S+)", call)
         return ({"session-id": "new", "resume": "resume"}[found[1]], found[2]) if found else ("", "")
 
+    def gone_on(self, run: runlog.Run, step: str, go_on: Callable[..., str]) -> str:
+        """What the step's own session is told going on into its last attempt (`go_on`: flow.go_on_after_world or
+        go_on_after_sleep), from the project as the run read it: its new attempt's folder and the files it makes."""
+        ref = FlowRef(repo=str(self.repo), project_id="", process=run.process)
+        with flow_acts.merged(ref, run.id) as project:
+            entry = {e["id"]: e for e in factory_flow.plan(project, run.process)}[step]
+            return go_on(project, entry, run, max(s.attempt for s in run.steps if s.step == step))
+
     def commit(self, files: dict[str, str]) -> None:
         for rel, text in files.items():
             (self.repo / rel).write_text(text)
@@ -1282,7 +1290,7 @@ class WorldTimeoutTest(EngineCase):
         self.assertEqual((run.failures("look"), run.caused("look", runlog.WORLD)), (0, 1))  # no try of the change
         hung, again = self.prompts()
         self.assertEqual(self.session(again), ("resume", self.session(hung)[1]))  # its own session, by its ID
-        self.assertIn(factory_flow.WORLD_GO_ON, again)
+        self.assertIn(self.gone_on(run, "look", factory_flow.go_on_after_world), again)
 
 
 
@@ -1343,7 +1351,7 @@ class SleptTimeoutTest(SleptCase):
         self.assertEqual(slept.step if slept else None, "look")  # the run page says it, from the same record
         lost, again = self.prompts()
         self.assertEqual(self.session(again), ("resume", self.session(lost)[1]))  # its own session goes on, by its ID
-        self.assertIn(factory_flow.SLEPT_GO_ON, again)
+        self.assertIn(self.gone_on(run, "look", factory_flow.go_on_after_sleep), again)
 
     async def test_a_session_lost_with_no_sleep_in_it_is_the_worlds_failure(self):
         self.nap = None  # a hang: the machine stayed awake
@@ -1457,6 +1465,57 @@ HEARS = {"name": "Hears", "runs_in": ["engine"], "triggers": [{"event": "run.end
          "steps": [{"id": "note", "block": "repo:note"}]}
 ECHO = {"name": "Echo", "runs_in": ["engine"], "triggers": [{"event": "run.ended", "on": "task"}],
         "steps": [{"id": "note", "block": "repo:note"}]}
+
+
+class ConflictWaitTest(EngineCase):
+    """A checks step waiting as `ci-checks` does (events it recorded, a match on its branch) is woken by the engine's own
+    matching of a `pr.conflicted` event, reads anew and fails with `conflict`, which its route takes to the step that
+    resolves it; a flow that does not route the word never goes on as passed: its failure rule takes it."""
+
+    BRANCH = "factory/flow-demo/demo-1"
+    EVENT = {"pr": "7", "branch": BRANCH, "head": "h1", "url": "https://forge.example/pull/7"}  # events.read's shape
+
+    def checks(self, route: dict[str, str]) -> dict[str, str]:
+        wait = json.dumps({"summary": "#7 waits", "waits": {"branch": self.BRANCH}})
+        word = json.dumps({"summary": "#7 conflicts", "outcome": "conflict"})
+        script = (f"if test -e {self.base}/conflict; then echo '{word}' > \"$FACTORY_RESULT\"; exit 1; "
+                  f"else echo '{wait}' > \"$FACTORY_RESULT\"; fi")
+        block = light(script) + 'waits = ["ci.branch_passed", "pr.merged", "pr.conflicted"]\noutcomes = ["conflict"]\n'
+        step = {"id": "checks", "block": "repo:checks", **({"exits": route} if route else {})}
+        return {".factory/blocks/checks.toml": block, ".factory/blocks/note.toml": light("true"),
+                ".factory/processes/delivery.json": json.dumps({
+                    "name": "Delivery", "runs_in": ["engine"], "triggers": [{"manual": True}],
+                    "steps": [step, {"id": "next", "block": "repo:note"}, {"id": "sync", "block": "repo:note"}]})}
+
+    async def wake(self, data: dict[str, str]) -> None:
+        await flow_acts.emit(self.client, self.settings, EmitInput(event="pr.conflicted", repo=str(self.repo), data=data,
+                                                                   id=f"pr.conflicted:#7:{data['head']}:{data['branch']}"))
+
+    async def test_a_pr_conflicted_event_wakes_the_waiting_step_which_reads_anew_and_routes_conflict(self):
+        self.commit(self.checks({"conflict": "sync"}))
+        async with self.worker:
+            await self.current()
+            started = await ops.run_flow(self.client, self.settings, str(self.repo), "delivery")
+            await self.until(lambda: any(r.held == runlog.EVENT for r in runlog.open_runs()), "the step waits")
+            await self.wake({**self.EVENT, "branch": "factory/another"})  # another branch's conflict: no match, no wake
+            (self.base / "conflict").touch()  # git now says it conflicts: what the step's next read finds
+            await self.wake(self.EVENT)
+            res = await self.result(started)
+            woke = await ops.run_woke(self.client, res["run_id"])
+        run = runlog.get(res["run_id"])
+        self.assertEqual([(s.step, s.result, s.cause) for s in run.steps],
+                         [("checks", "failed", "conflict"), ("sync", "ok", "")])
+        self.assertEqual([row["name"] for row in woke], ["pr.conflicted"])  # one wake: the other branch's woke nothing
+
+    async def test_a_flow_that_does_not_route_conflict_never_goes_on_as_passed(self):
+        (self.base / "conflict").touch()
+        self.commit(self.checks({}))
+        async with self.worker:
+            await self.current()
+            res = await self.result(await ops.run_flow(self.client, self.settings, str(self.repo), "delivery"))
+        run = runlog.get(res["run_id"])
+        self.assertEqual(res["state"], "failed")  # no route and no `on_fail`: the failure stops the run
+        self.assertEqual([(s.step, s.result, s.cause) for s in run.steps], [("checks", "failed", runlog.CHANGE)])
 
 
 def light(run: str) -> str:

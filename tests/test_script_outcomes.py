@@ -12,6 +12,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from typing import Any
 from unittest import mock
 
 import isolation  # noqa: F401,E402 — the user's state is never touched (tests/isolation.py)
@@ -19,6 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factor
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from sfactory import brief, config, engine, flow, outputs, runlog, sdlc  # noqa: E402
+from shipped import shipped_project  # noqa: E402
 from test_flow import SHOP, Base, ending_for, git, make_project, told  # noqa: E402
 
 # The gate's command reads "<word> <exit code>" from $GATE_CTL: it writes the word ("-" for none) to its result file
@@ -369,7 +371,8 @@ class Routing(Outcomes):
         self.gate("conflict", 0)  # the command passes and names a word, but leaves no gate.md
         done = self.step(run_id, "check")
         self.assertFalse(done["ok"])
-        self.assertIn("did not leave gate.md, which it must make", told(run_id, "check"))
+        self.assertIn("did not leave gate.md in its folder, which it must make", told(run_id, "check"))
+        self.assertIn(f"Looked for gate.md in {outputs.folder(run_id, 'check', 1)}.", told(run_id, "check"))
         row = runlog.get(run_id).steps[-1]
         self.assertEqual((row.result, row.cause), ("failed", runlog.CHANGE))  # the work's failure: on_fail takes it and counts it
         self.assertEqual(self.next(run_id), "work")
@@ -507,6 +510,194 @@ class CatchUp(Outcomes):
         runlog.finish(run.id, "ok")
         run = self.rows(*self.FIRST, ("work", "ok", ""), ("check", "ok", ""))
         self.assertFalse(flow.catches_up(self.p, run, self.entry(run.id, "brief")))
+
+
+CONFLICT_WORD = "conflict"  # a merge conflict, as the blocks that report it name it
+
+
+def conflict_unresolved(project: sdlc.Project) -> tuple[list[str], dict[str, list[str]]]:
+    """Every step of every flow of `project` whose block can end with `conflict` (read from the blocks' `outcomes`),
+    held to what a conflict needs: its `exits` route the word to an agent step, and the factory merges the default
+    branch into that step first (`flow.catches_up`) on an engine run whose last row is the step failed with the word,
+    rows built as `CatchUp` builds its own: the normal pass up to the step, each ok, then the step failed. Returns
+    what fails, one line each, and the steps that held by how they were entered ("first": a side step entered by the
+    route; "again": a step of the normal pass that ran before)."""
+    reports = {ref for ref, block in project.blocks.items() if CONFLICT_WORD in block.outcomes}
+    problems: list[str] = []
+    held: dict[str, list[str]] = {"first": [], "again": []}
+    for pid in sorted(project.processes):
+        entries = flow.plan(project, pid)
+        by = {e["id"]: e for e in entries}
+        for step in (e for e in entries if e["block"] in reports):
+            where = f"{pid}: `{step['id']}` ({step['block']})"
+            target = (step.get("exits") or {}).get(CONFLICT_WORD)
+            if target not in by:
+                problems.append(f"{where} routes `{CONFLICT_WORD}` to {target or 'nowhere'}, not a step of its flow")
+                continue
+            if by[target]["kind"] != "agent":
+                problems.append(f"{where} routes `{CONFLICT_WORD}` to `{target}`, a {by[target]['kind']} step")
+                continue
+            normal = [e["id"] for e in entries if not e["side"]]
+            before = normal[:normal.index(step["id"])] if step["id"] in normal else normal
+            run = runlog.start(SHOP, project.cfg.root.as_posix(), pid, executor="engine").id
+            for sid in before:
+                runlog.begin(run, sid)
+                runlog.end(run, "ok")
+            runlog.begin(run, step["id"])
+            runlog.end(run, "failed", cause=CONFLICT_WORD, ending=ending_for("failed", CONFLICT_WORD))
+            caught = flow.catches_up(project, runlog.get(run), by[target])
+            runlog.finish(run, "failed")
+            if not caught:
+                problems.append(f"{where} routes `{CONFLICT_WORD}` to `{target}`, which the factory does not merge the "
+                                "default branch into first")
+                continue
+            held["again" if target in before else "first"].append(f"{pid}: {step['id']} → {target}")
+    return problems, held
+
+
+QUEUE = "factory:queue"  # the step that puts the work in the lane onto the default branch
+# The shipped steps a `conflict` is left unrouted on, each with why: {"flow: `step` (block)": reason}. The test fails on
+# one listed here that routes the word now, so the list only shrinks.
+UNROUTED = {
+    "release-notes: `landed` (factory:landed)":
+        "its change is made by code (`factory:add-to-file` writes one changelog entry), so a conflict is resolved by "
+        "making the entry again on the default branch as it is now, never by an agent merging it (rule 11): task 844, "
+        "\"A change made by code is made again on the current default branch when it conflicts\", which covers the apply "
+        "flows too",
+}
+
+
+def lands_unseen(project: sdlc.Project) -> list[str]:
+    """Every step a `conflict` routes to (an agent resolved a merge there), held to what landing it needs: each way
+    from it to a step that puts the work in the lane (`factory:queue`) passes a human step that always asks and binds
+    the head, a fresh yes to the work as it is now; a step's `merged` exit (the person merged it themselves) is the
+    person's own act, not a way the flow takes. The ways are the flow's: each `exits` target, `on_fail.back_to`, and
+    the next step of the normal pass unless `exits.ok` (or a human step's `approved`) routes the pass elsewhere.
+    Returns what fails, one line each."""
+    problems: list[str] = []
+    for pid in sorted(project.processes):
+        entries = flow.plan(project, pid)
+        by, order = {e["id"]: e for e in entries}, [e["id"] for e in entries]
+
+        def ways(e: dict[str, Any]) -> list[str]:
+            exits = e.get("exits") or {}
+            out = [t for word, t in exits.items() if t in by and word != "merged"]
+            if isinstance(e.get("on_fail"), dict) and e["on_fail"].get("back_to") in by:
+                out.append(e["on_fail"]["back_to"])
+            if exits.get("ok") not in by and not (e["kind"] == "human" and "approved" in exits):
+                out += [i for i in order[order.index(e["id"]) + 1:] if not by[i]["side"]][:1]
+            return out
+
+        for step in entries:
+            target = (step.get("exits") or {}).get(CONFLICT_WORD)
+            if target not in by:
+                continue
+            todo, seen = [target], set()
+            while todo:
+                sid = todo.pop()
+                if sid in seen:
+                    continue
+                seen.add(sid)
+                e = by[sid]
+                if e["kind"] == "human" and e.get("asks") == "always" and e.get("binds") == "head":
+                    continue  # a fresh yes to the head the resolution left
+                if e["block"] == QUEUE:
+                    problems.append(f"{pid}: `{step['id']}` routes `{CONFLICT_WORD}` to `{target}`, from which "
+                                    f"`{sid}` puts the work in the lane with no yes to its head")
+                    break
+                todo += ways(e)
+    return problems
+
+
+class ConflictCatchesUp(Base):
+    """The class #808 stands on: a step that ends with `conflict` (`factory:ci-checks`, `factory:landed`, any block
+    that declares the word) fails, so the step its route takes it to gets the default branch merged in first and only
+    resolves what the merge leaves (`flow.feedback` tells it so). Held over every flow and process the factory ships."""
+
+    @staticmethod
+    def shipped() -> sdlc.Project:
+        """Every flow and process the factory ships: a project's own flows, and the starters a project copies in
+        (`upgrade`, `skills-review`), each as the factory has it."""
+        project = shipped_project()
+        for fid in sdlc.starters():
+            project.processes.setdefault(fid, sdlc.shipped(fid))
+        return project
+
+    def test_every_shipped_conflict_goes_to_an_agent_step_the_factory_merges_the_default_branch_into_first(self):
+        project = self.shipped()
+        self.assertLessEqual({"factory:ci-checks", "factory:landed"},
+                             {ref for ref, b in project.blocks.items() if CONFLICT_WORD in b.outcomes})
+        problems, held = conflict_unresolved(project)
+        excepted = {p.split(" routes ")[0] for p in problems} & set(UNROUTED)
+        self.assertEqual([p for p in problems if p.split(" routes ")[0] not in UNROUTED], [])
+        self.assertEqual(excepted, set(UNROUTED))  # an exception no longer needed is taken off the list
+        for first in ("feature-delivery: checks → sync", "feature-delivery: landed → sync", "quick-change: checks → sync"):
+            self.assertIn(first, held["first"])  # a side sync, entered first by the route
+        for again in ("upgrade: checks → upgrade", "skills-review: checks → apply", "design-to-main: checks → design"):
+            self.assertIn(again, held["again"])  # a work step that ran before, entered again
+
+    def test_a_flow_that_routes_the_word_nowhere_or_to_a_script_step_fails_it(self):
+        for exits, said in (({"merged": "queue"}, "routes `conflict` to nowhere"),
+                            ({"merged": "queue", "conflict": "open-pr"}, "routes `conflict` to `open-pr`, a script step")):
+            with self.subTest(exits):
+                project = shipped_project()
+                step = next(s for s in project.processes["feature-delivery"]["steps"] if s["id"] == "checks")
+                step["exits"] = exits
+                problems, _ = conflict_unresolved(project)
+                self.assertIn(f"feature-delivery: `checks` (factory:ci-checks) {said}", " | ".join(problems))
+        with self.subTest("an agent step the factory does not merge the default branch into first"):
+            project = shipped_project()
+            step = next(s for s in project.processes["feature-delivery"]["steps"] if s["id"] == "checks")
+            step["on_fail"] = "continue"  # its failed row sends nothing back: the design and the build end no round
+            problems, _ = conflict_unresolved(project)
+            self.assertIn("feature-delivery: `checks` (factory:ci-checks) routes `conflict` to `sync`, which the factory "
+                          "does not merge the default branch into first", " | ".join(problems))
+
+    def test_a_resolved_conflict_reaches_the_lane_only_through_a_fresh_yes_to_its_head(self):
+        self.assertEqual(lands_unseen(self.shipped()), [])
+
+
+# A flow whose conflict path is release notes' shape: a yes to the work (`approve`, not bound to its head) comes before
+# the lane, and the resolver's own approval (`approve-merge`, bound to the head) is a side step only `sync` reaches.
+LANDS = {
+    "name": "Lands", "runs_in": ["engine"], "triggers": [{"manual": True}],
+    "steps": [
+        {"id": "build", "block": "repo:build"},
+        {"id": "approve", "block": "factory:approve", "asks": "always"},
+        {"id": "queue", "block": "factory:queue"},
+        {"id": "landed", "block": "factory:landed", "requires": {"approve": "approved"}, "exits": {"conflict": "sync"}},
+        {"id": "sync", "block": "factory:resolve-merge", "side": True, "exits": {"ok": "approve-merge"}},
+        {"id": "approve-merge", "block": "factory:approve", "side": True, "asks": "always", "binds": "head",
+         "exits": {"approved": "queue", "rejected": "end"}},
+    ],
+}
+
+
+class LandsUnseen(Base):
+    """`lands_unseen`, the guard over every flow: after a resolve step the lane is never reached without a yes bound
+    to the head the resolution left; any other human step on the way (an earlier yes to the work) is not one."""
+
+    def project(self, **change: dict[str, Any]) -> sdlc.Project:
+        steps = [{**s, **change.get(s["id"], {})} for s in LANDS["steps"]]
+        for s in steps:
+            for key in [k for k, v in s.items() if v is None]:
+                del s[key]
+        base = Path(tempfile.mkdtemp(dir=self.base))  # a repo of its own for each shape
+        return sdlc.load(config.load(make_project(base, {"lands": {**LANDS, "steps": steps}})))
+
+    UNSEEN = "lands: `landed` routes `conflict` to `sync`, from which `queue` puts the work in the lane with no yes to its head"
+
+    def test_a_resolution_that_reaches_the_lane_through_a_yes_bound_to_its_head_holds(self):
+        project = self.project()
+        self.assertEqual(sdlc.check(project.cfg).errors, [])  # a flow a project may write
+        self.assertEqual(lands_unseen(project), [])
+
+    def test_a_resolution_that_goes_on_to_the_lane_unasked_fails_it(self):
+        for why, change in (("straight to the lane", {"sync": {"exits": {"ok": "queue"}}}),
+                            ("to an approval that does not bind the head", {"sync": {"exits": {"ok": "approve"}}}),
+                            ("to its approval with `binds` dropped", {"approve-merge": {"binds": None}})):
+            with self.subTest(why):
+                self.assertIn(self.UNSEEN, lands_unseen(self.project(**change)))
 
 
 class ShippedBehaviour(Outcomes):
@@ -849,12 +1040,12 @@ class ShippedFlows(Base):
     def test_design_to_main_has_no_short_path_and_a_conflict_still_goes_back_to_design(self):
         plan = {e["id"]: e for e in flow.plan(self.p, "design-to-main")}
         self.assertFalse({"sync"} & set(plan))
-        self.assertEqual(plan["landed"]["exits"], {"rollout": "end"})
-        self.assertEqual(flow.cause(plan["landed"], [], "conflict"), runlog.CHANGE)  # the word is not routed: a plain failure
+        self.assertEqual(plan["landed"]["exits"], {"conflict": "design", "rollout": "end"})
+        self.assertEqual(flow.cause(plan["landed"], [], "conflict"), "conflict")  # routed: the factory merges main into design first
         order = [i for i, e in plan.items() if not e["side"]]  # a side step is entered by a route
         run_id = runlog.start(SHOP, str(self.repo), "design-to-main").id
         self.walk(run_id, order[:order.index("landed")])
-        self.fails(run_id, "landed")
+        self.fails(run_id, "landed", "conflict")
         self.assertEqual(self.next(run_id), "design")
 
     def test_a_patch_that_puts_the_side_path_on_the_normal_pass_is_refused(self):
@@ -865,13 +1056,19 @@ class ShippedFlows(Base):
                             "round when each passes" in e
                             for e in errors), errors)
 
-    def test_sync_is_told_the_design_decision_and_to_resolve_the_merge_only(self):
-        sync = {e["id"]: e for e in flow.plan(self.p, "feature-delivery")}["sync"]
-        self.assertEqual(sync["inputs"], {"design_decision": {"decision": "approve"}})
-        self.assertTrue(sync["side"])
-        for words in ("resolve the open merge", "nothing else", "run no full test suite"):
-            self.assertIn(words, sync["instructions"])
-        self.assertNotIn("factory verify", sync["instructions"])
+    def test_every_sync_runs_the_one_resolve_block_and_no_prompt_of_its_own(self):
+        """One owner of what a merge-and-resolve step is told: the block's skill, and `flow.feedback` for what sent the
+        run there (the checks or the lane); no flow carries a copy, and the project's gate (the block's, not the design check) runs after it."""
+        for fid in ("feature-delivery", "quick-change"):
+            with self.subTest(fid):
+                step = next(s for s in sdlc.shipped(fid)["steps"] if s["id"] == "sync")
+                self.assertEqual(step["block"], "factory:resolve-merge")
+                self.assertTrue(step["side"])
+                self.assertFalse({"instructions", "inputs", "after"} & set(step))
+                sync = {e["id"]: e for e in flow.plan(self.p, fid)}["sync"]
+                self.assertTrue(sync["merges_main"])  # the default branch merged in first, the merge left open for it
+                # the block's own after: the project's gate on the resolved merge, never the design check
+                self.assertEqual([a["run"] for a in sync["after"]], ["factory verify --no-tiers"])
 
 
 class ConsumerPatches(Base):
@@ -961,7 +1158,7 @@ class ConsumerPatches(Base):
         self.assertIn("sync", self.order())
         self.walk_from(self.starts(), "evals", ["unasked", "report-merge"])
 
-    def test_a_replaced_wait_that_does_not_report_a_conflict_loses_the_side_path_with_a_warning(self):  # (d)
+    def test_a_replaced_wait_that_does_not_report_a_conflict_loses_its_route_with_a_warning(self):  # (d)
         self.project({}, toml='[verify]\ncommands = ["true"]\n[sdlc]\nreplace = { "factory:landed" = '
                               '"repo:mygate" }\n',
                      blocks={"mygate.toml": 'kind = "script"\nname = "G"\ndoes = "g"\nrun = ["true"]\n'
@@ -970,7 +1167,10 @@ class ConsumerPatches(Base):
         self.clean()
         self.assertTrue(any("`repo:mygate`" in w and "`conflict`" in w for w in self.report.warnings),
                         self.report.warnings)
-        self.assertFalse({"sync"} & set(self.order()))
+        plan = {e["id"]: e for e in flow.plan(self.p, "feature-delivery")}
+        self.assertEqual(plan["landed"]["exits"], {"checks": "build", "rollout": "end"})
+        self.assertEqual(plan["checks"]["exits"]["conflict"], "sync")  # the checks step still reaches the side path
+        self.assertIn("sync", self.order())
         self.starts()
 
     def test_a_step_inserted_after_the_naming_step_runs_on_the_normal_pass(self):  # (e)
@@ -1016,8 +1216,17 @@ class ConsumerPatches(Base):
         self.assertEqual(len(said), 1, said)
         self.assertIn("quality-fix", said[0])
 
-    def test_a_patch_without_the_landing_wait_leaves_the_side_path_out(self):  # (f)
+    def test_a_patch_without_the_landing_wait_keeps_the_side_path_for_the_checks_step(self):  # (f)
         self.project({"skip": ["landed"]})
+        self.clean()
+        plan = {e["id"]: e for e in flow.plan(self.p, "feature-delivery")}
+        self.assertEqual(plan["checks"]["exits"]["conflict"], "sync")  # a conflict CI never judged still goes to sync
+        self.assertIn("sync", self.order())
+        self.starts()
+
+    def test_a_patch_without_the_landing_wait_or_the_checks_step_leaves_the_side_path_out(self):  # (f')
+        self.project({"skip": ["landed", "open-pr", "checks", "name-in-pr"],  # as (b), and no landing wait
+                      "set": {"report-merge": {"inputs": {"looks": {"from": "look", "file": "looks.md"}}}}})
         self.clean()
         self.assertFalse({"sync"} & set(self.order()))
         self.starts()
@@ -1079,9 +1288,10 @@ class TheirRecords(Outcomes):
                     self.assertEqual(told.quote_head, "gate: -")
 
     def test_a_step_that_leaves_no_file_it_must_make(self):
-        _, _, told = self.ended("makes", "-", 0)
-        self.assertEqual((told.kind, told.sentence, told.also),
-                         ("step.missing_file", "Gate did not leave gate.md, which it must make.", ()))
+        run_id, row, told = self.ended("makes", "-", 0)
+        self.assertEqual((told.kind, told.sentence, told.quote, told.also),
+                         ("step.missing_file", "Gate did not leave gate.md in its folder, which it must make.",
+                          f"Looked for gate.md in {outputs.folder(run_id, 'check', row.attempt)}.", ()))
         _, _, told = self.ended("makes", "-", 1)  # its check failed: a file is asked only of a step that passed
         self.assertEqual((told.kind, told.sentence, told.also), ("check.failed", "At Gate, its check was not met.", ()))
 

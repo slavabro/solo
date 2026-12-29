@@ -263,7 +263,10 @@ breaks a run in flight and needs no patching. A run that waits for a person has 
   the configuration and the skills at that commit, never at the branch as it is now: a step that runs on the build the run began
   on never meets a configuration written for a later build. A step's own commands and agents read the settings there too
   (`sfactory/config.py` `revision`); only a check of a tree reads the tree's files. The pin goes when the run ends;
-  a resumed run takes a new one, of the branch as merged then, so a fix to the flow or its settings applies. A failure of an activity outside a
+  a resumed run takes a new one, of the branch as merged then, so a fix to the flow or its settings applies. A step
+  that waits for an event keeps the events it recorded and its build's command across a deploy (no deploy reads a
+  waiting step again), so only an event it already waits for frees it: a `ci-checks` wait, CI on its branch once the
+  default branch is merged into it and pushed. A failure of an activity outside a
   step's own result (`flow_fail`) ends the run `failed` with why, so no run stays open saying Running.
 - **Each build is frozen:** its committed code is copied to `~/.local/share/solo/engine/builds/<build>`
   with its own virtualenv and its own worker service, so restarting a worker never runs another build's code.

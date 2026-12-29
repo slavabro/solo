@@ -50,7 +50,8 @@ TRACKER_OPS = ("tasks", "get", "create", "update", "changes", "buckets", "setup"
 #   review the review gate's code lens reports a major finding once: the bar sends it back to the build
 #   same   sent back, the build changes nothing
 #   answer sent back, the build changes no code and answers in its build.md why the finding stands
-# The design step writes a short design that holds (design(): what the design's check reads). Every build writes work/<task>.txt, and a build sent back adds a line to work/<task>.rounds: it acts on what sent
+# A session that goes on (resumed by its ID) keeps the skill, task and folder it began with, but for a folder its prompt
+# names anew (a new attempt's). The design step writes a short design that holds (design(): what the design's check reads). Every build writes work/<task>.txt, and a build sent back adds a line to work/<task>.rounds: it acts on what sent
 # it back (the run asks a person when a step comes back to the work unchanged: flow._no_progress); the sync resolves a
 # merge by keeping both sides.
 AGENT = r'''
@@ -62,8 +63,18 @@ with open(base / "agent-calls.log", "a") as f:
     f.write(prompt + "\x1e")
 first = prompt.splitlines()[0].split()
 skill, task = first[0].lstrip("/").split(":")[-1], (first[1] if len(first) > 1 else "")
+told = re.search(r"for the person who decides\) in (.+?); ", prompt)  # what follows says how it saves
+out = told.group(1) if told else ""
+# a session remembers what it began with (its skill, task and folder); one that goes on is told only what changed
+session = re.search(r"--(session-id|resume) (\S+)", prompt)
+kept = base / f"session-{session.group(2)}.json" if session else None
+if session and session.group(1) == "resume" and kept.exists():
+    skill, task, began = json.loads(kept.read_text())
+    out = out or began
+elif kept is not None:
+    kept.write_text(json.dumps([skill, task, out]))
+out = Path(out)
 does = json.loads(Path(os.environ["STANDIN_SCENARIO"]).read_text()).get(task, [])
-out = Path(re.search(r"for the person who decides\) in (.+?); ", prompt).group(1))  # what follows says how it saves
 
 def once(what):
     mark = base / f"did-{what}-{task}"
@@ -89,7 +100,7 @@ if skill == "review-code":  # the lenses the factory planned each answer in thei
             Path(lens["answer"]).write_text(json.dumps({"findings": found if lens["name"] == "code" else [],
                                                         "looked_at": "the diff"}))
     done()
-if "resolve the open merge" in prompt:
+if skill == "resolve-merge":  # the sync: the factory merged main in and left the merge open
     for path in Path(".").rglob("*.txt"):
         text = path.read_text()
         if "<<<<<<<" in text:
@@ -417,7 +428,7 @@ class Scenario(EngineCase):
         crashed = calls.index(self.calls_of("T-1")[0])
         again = calls[crashed + 1]  # the rule's one rerun: its own session goes on from where it stopped
         self.assertEqual(self.session(again), ("resume", self.session(calls[crashed])[1]))  # by its ID
-        self.assertIn(factory_flow.WORLD_GO_ON, again)
+        self.assertIn(self.gone_on(run, "build", factory_flow.go_on_after_world), again)
         self.assertGreaterEqual(self.forge.reruns(), 1)  # the job the world ended was run again
         self.assertEqual([run.failures(s) for s in ("build", "checks")], [0, 0])
         self.assertEqual([(s.result, s.cause) for s in run.steps if s.step == "build"],

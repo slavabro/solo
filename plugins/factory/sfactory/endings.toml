@@ -159,12 +159,15 @@ sample = { step = "Build", client = "codex" }
 
 [[kind]]
 id = "step.missing_file"
-source = "command"
+source = "engine"
 classes = ["change"]
 names = ["step", "files"]
+optional = ["where"]  # each file with the kind of place it was looked for in; a record kept before it said none
 tone = "failed"
-says = "{step} did not leave {files}, which it must make."
-sample = { step = "Build", files = "build.md" }
+says = "{step} did not leave {where}, which it must make."
+says_without = "{step} did not leave {files}, which it must make."
+sample = { step = "Build", files = "build.md", where = "build.md in its folder" }
+sample_said = "Looked for build.md in ~/.local/state/solo/outputs/feature-delivery-1/build-3."
 
 [[kind]]
 id = "step.no_worktree"

@@ -13,7 +13,9 @@ class ForgeError(Exception):
 
 class Forge(Protocol):
     def pull_request(self, number: int) -> PullRequest:
-        """The pull request with the checks of its head commit."""
+        """The pull request with the checks of its head commit, and, open, `base_sha`: the commit its base branch is at,
+        which `ci-checks` asks git whether the head conflicts with (left empty, a head with no checks ends 75, never a
+        wait)."""
 
     def files(self, number: int) -> tuple[str, ...]:
         """Every path the pull request changes."""
