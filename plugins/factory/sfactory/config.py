@@ -150,19 +150,29 @@ class Files:
     schema: list[str] = field(default_factory=list)  # stored data: migrations, SQL, schema files
 
 
+BAR_SENDS_BACK = ("new", "not answered")  # the causes the review's bar sends a finding to the build for (lenses.route)
+
+
 @dataclass
 class Review:
     """What a "You decide" step shows when it sets nothing (D-31): a starting set from the catalog, or views, and how
     much; an optional form (a template's name). `factory sdlc check` checks the names against the catalog. And how a
-    review runs: lenses at once, and how many times one finding goes back to the build unanswered (the bar)."""
+    review runs: lenses at once, and how many times the bar sends findings back to the build unanswered (`returns`)."""
 
     set: str = ""
     views: list[str] = field(default_factory=list)
     detail: str = ""
     form: str = ""
     lenses_at_once: int | None = None  # lenses a review runs at once (`factory lenses --changed`); none: every one chosen
-    finding_returns: int | None = None  # times one finding goes to the build unanswered before the person is asked
-    # (`factory step bar`); none: derived, lenses.returns
+    finding_returns: int | None = None  # times the bar sends findings to the build unanswered before the person is
+    # asked (`factory step bar`); none: derived, `returns`
+
+    def returns(self) -> int:
+        """How many times the review's bar sends findings to the build since the person last answered, and so how many
+        times one finding goes there unanswered, before the person is asked: `finding_returns`, else one for each cause
+        the bar sends a finding back for (BAR_SENDS_BACK: new, then not answered), as the engine runs work again once
+        for each distinct cause of a failure before it asks (flow._failed_again)."""
+        return self.finding_returns if self.finding_returns is not None else len(BAR_SENDS_BACK)
 
 
 # The efficiency scout's detector thresholds (docs/factory-toml.md → [efficiency]); a repo overrides any of them.
@@ -443,13 +453,6 @@ def declared() -> dict[str, str]:
     return {name: confighome.home(tuple(name.split("."))) or "" for name in names}
 
 
-def _finding_returns(c: "Config") -> int:
-    """`[review] finding_returns` in force: as set, else derived (lenses.returns)."""
-    from . import lenses  # lenses reads config: imported when asked
-
-    return lenses.returns(c)
-
-
 # Where a setting's value in force sits on Config, when it is neither `cfg.<section>.<key>` nor `cfg.<section>_<key>`.
 # A key a reader folds into another (`extra_allowed_tools` into `allowed_tools`) is in force as the file says it.
 IN_FORCE: dict[str, Callable[["Config", Any], Any]] = {
@@ -471,7 +474,7 @@ IN_FORCE: dict[str, Callable[["Config", Any], Any]] = {
     **{f"cost.{k}": (lambda key: lambda c, raw: getattr(c.cost.settings, key))(k) for k in costconfig.COST_KEYS},
     **{f"org.{k}": (lambda key: lambda c, raw: c.cost.org.get(key, {}))(k) for k in costconfig.REPO_ORG_KEYS},
     "budgets": lambda c, raw: c.cost.budgets,
-    "review.finding_returns": lambda c, raw: _finding_returns(c),
+    "review.finding_returns": lambda c, raw: c.review.returns(),
     "lens": lambda c, raw: c.lenses,
 }
 

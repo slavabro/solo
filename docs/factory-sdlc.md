@@ -122,11 +122,12 @@ place code cannot read counts as the change's, so nothing is left unread. The li
 reviewer counts lines in whatever it read, the diff's own text as often as the file. Each finding at the bar is routed by its key, from
 the run's record: one the build has not had goes back through the bar's `on_fail` as new, and the build fixes each or
 says why it stands, answering each by its key in `answers.json` in its folder for kept files (`fixed` or `stands`, and
-why); one with no answer goes back as not answered, up to `[review] finding_returns` times (default: one per cause the
-bar sends a finding back for, new and not answered). One the build answered that the next review still holds, or one
-at the bound, goes on to the merge question, shown first at the head of the `## Review gate` block with why: answered
+why); one with no answer goes back as not answered, while the bar has sent the build findings fewer than `[review]
+finding_returns` times (default: one per cause the bar sends a finding back for, new and not answered). The bound counts
+the bar's sends, whatever the keys, so a reviewer that words a finding afresh each round cannot keep the loop going. One
+the build answered that the next review still holds, or one at the bound, goes on to the merge question, shown first at the head of the `## Review gate` block with why: answered
 and still held (the build's answer beside it), at the bound, or new. A lens that reports an earlier finding again names
-its key (`again`), so the key holds from round to round however a reviewer rewords it; your `changes` or `revise`
+its key (`again`), so the key holds from round to round however it words it; your `changes` or `revise`
 starts each finding's count again. What is outside the change and below `fix` is filed as one task by the naming step. Every design is
 also read against the `principles` practice, the principal's standing principles, which the design answers. A process with `"parallel": true` may start while another
 run of it is open (several drafts waiting for you); a task still takes one run at a time. `limits.budget_usd` caps what a run may spend

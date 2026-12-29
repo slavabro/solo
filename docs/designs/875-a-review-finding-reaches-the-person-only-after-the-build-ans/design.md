@@ -776,10 +776,32 @@ explicit `id` on each finding, so a later review can hold the same key.
 - [ ] Should a check after the build refuse an `answers.json` off its shape, so the same session fixes it?
       Recommended: no. The bar already sends such a finding back as not answered and names the problem, and a check
       would be a second path to the same outcome. Add one only if runs show builds that keep writing a broken file.
-- [ ] A reviewer that raises a fresh finding on every round of new code keeps the loop going, because the bound is per
-      finding. Recommended: leave it. Each round changes the work (a fresh finding needs a re-run lens, and that needs
-      a move). The engine's no-progress rule (`flow._no_progress`) asks the person when a build comes back with nothing
-      changed, and the ruler shows the repeated time.
+- [x] A reviewer that raises a fresh finding on every round, or rewords an old one without `again` (so its key is a
+      new digest), keeps a per-finding bound from ever being reached. Decided at the review's bar (build 3): the bound
+      also counts the bar's own sends. A finding goes to the build only while the bar has sent the build findings fewer
+      than `[review] finding_returns` times since the person last answered (`lenses.sent_of` returns those rounds,
+      `lenses.route(..., rounds)`). After that, every finding not answered goes to the person, "at the bound" or "New:
+      the bar already sent the build findings n times". A finding never goes back more often than the bar does, so
+      the per-key count is now the reason shown, not a second bound. This replaces the Decisions row's "the worst case
+      is one more round with the build": the worst case is `finding_returns` rounds, whatever the lens names. Held by
+      `Bar.test_a_lens_that_rewords_its_finding_every_round_still_reaches_the_person`.
+- [x] Where the bound's default lives. Decided at the bar (build 3): `config` owns it. `config.BAR_SENDS_BACK` holds
+      the causes, and `config.Review.returns()` gives the bound in force. `IN_FORCE` calls it, and `lenses` takes its
+      `NEW`, `UNANSWERED` from that tuple. `lenses.returns`, `lenses.SENDS_BACK` and `config._finding_returns` are gone,
+      so config no longer imports lenses.
+- [x] Only code mode asks a lens for `again`. Decided at the bar (build 3): `lenses.answer_shape(mode)` adds the field
+      in code mode only. In code mode the re-review prompt puts the build's answers beside each finding and names
+      `build.md` only as the build's report of its round. Design mode still says "The author answered them in …".
+- [x] How `merged` treats keys. Decided at the bar (build 3): it groups by place and words as before, and a key only
+      joins findings. A finding without a key that matches one with a key takes that key. Two different keys stay
+      apart. In one answer, only the first finding that names an earlier key (`again`) takes it. A second one keeps
+      its own digest and words (`_keyed` now takes the lens's whole list of findings), so nothing is dropped.
+- [ ] The gate's prompt now holds the build's answers, read from the run's record, but `flow._reads` (the no-progress
+      rule) sees only declared inputs. A build that answers every finding `stands`, changes no code and writes the same
+      `build.md` makes the gate ask "nothing changed" before it runs again. Recommended: leave it for this task (it
+      would change engine code, which `principles.a-flow` keeps out of it). The run still reaches the person, one
+      question earlier. File a follow-up so that `_reads` counts the run's answers since the person last answered as
+      part of what a review step reads.
 - [ ] Split? Recommended: no. The task is one capability over 13 files, and its parts (key, answers, routing,
       setting) do not work apart.
 - [ ] The engine scenario `test_a_build_that_answers_a_finding_in_its_build_md_has_the_review_judge_the_answer`

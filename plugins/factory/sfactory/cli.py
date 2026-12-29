@@ -327,13 +327,14 @@ def review_bar(cfg: config_mod.Config, run: Any, given: Callable[[str], str]) ->
     finding in the change, and the bar's severities anywhere), each finding routed by its key (`lenses.route`) from
     the run's record since the person last answered (`lenses.answered_at`): the times the bar sent it to the build
     (`lenses.sent_of`, the SENT file each attempt keeps) and the build's answer to it since the last time
-    (`lenses.answers_of`). One the build has not answered goes back, new or not answered, until it went back
-    `lenses.returns(cfg)` times; one the build answered that the review still holds, or one at the bound, is the
-    person's. Any finding for the build fails the step, listed by key, so its `on_fail` sends them back; that
-    failure's facts are the keys and their counts, so no two sends are one cause and the engine's rule never asks for
-    one. With none for the build it passes, the person's findings open at the head of the `## Review gate` block
-    (review-gate.md), each with why. What is outside the change and below the bar is one task for later (tasks.json,
-    filed by the step that files what the run kept). The summary."""
+    (`lenses.answers_of`). One the build has not answered goes back, new or not answered, while the bar sent the build
+    findings fewer than `[review] finding_returns` times (`Review.returns`; its sends, whatever the keys, so a key a
+    lens words afresh each round cannot keep the loop going); one the build answered that the review still holds, or
+    one at the bound, is the person's. Any finding for the build fails the step, listed by key, so its `on_fail` sends
+    them back; that failure's facts are the keys and their counts, so no two sends are one cause and the engine's rule
+    never asks for one: the bound ends the loop. With none for the build it passes, the person's findings open at the
+    head of the `## Review gate` block (review-gate.md), each with why. What is outside the change and below the bar
+    is one task for later (tasks.json, filed by the step that files what the run kept). The summary."""
     import os
 
     from . import delivery, lenses
@@ -348,15 +349,15 @@ def review_bar(cfg: config_mod.Config, run: Any, given: Callable[[str], str]) ->
     bar = lenses.bar_of(given("fix"))
     step = os.environ.get("FACTORY_STEP", "")
     since = lenses.answered_at(run)
-    sent, last = lenses.sent_of(run, step, since)
+    sent, last, rounds = lenses.sent_of(run, step, since)
     found, problems = lenses.answers_of(run, since)
     answered = {k: a for k, (seq, a) in found.items() if seq > last.get(k, since)}  # given since it last went back
-    bound = lenses.returns(cfg)
-    routes = lenses.route(lenses.at_bar(report, bar), sent, answered, bound)
+    bound = cfg.review.returns()
+    routes = lenses.route(lenses.at_bar(report, bar), sent, answered, bound, rounds)
     back = [r for r in routes if r.to == lenses.BUILD]
     out = Path(os.environ.get("FACTORY_OUT") or Path.cwd())
     (out / lenses.SENT).write_text(json.dumps({"sent": [r.key for r in back]}) + "\n")
-    (out / "review-gate.md").write_text(lenses.render(report, bar, [] if back else lenses.routed(routes, bound),
+    (out / "review-gate.md").write_text(lenses.render(report, bar, [] if back else lenses.routed(routes, bound, rounds),
                                                       lenses.ran_at(_gate_reports(run, Path(given("review"))))))
     left = lenses.lines(lenses.below_bar(report, bar))
     (out / task_steps.KEPT_TASKS).write_text(json.dumps({"tasks": [{
@@ -367,7 +368,7 @@ def review_bar(cfg: config_mod.Config, run: Any, given: Callable[[str], str]) ->
             f"{len(back)} finding{'s' if len(back) != 1 else ''} at the review's bar for the build (in the change, or "
             f"{', '.join(bar)}). Fix each, or say why it stands: answer each by its key in {lenses.ANSWERS} in your "
             f"folder for kept files, as {lenses.ANSWERS_SHAPE}; one left without an answer comes back to you, and the "
-            "next review reads your answers:\n" + "\n".join(lenses.routed(back, bound))
+            "next review reads your answers:\n" + "\n".join(lenses.routed(back, bound, rounds))
             + "".join(f"\n{p}" for p in problems),
             cause="the review's findings at the bar",
             facts={"answer": str(since), "sent": " ".join(f"{r.key}:{r.sent + 1}" for r in back)})
