@@ -668,8 +668,8 @@ def waits_note(read: Reading[ops.Waits], now: dt.datetime | None = None) -> str:
     at = now.timestamp() if now else None
     if not (read.error or read.value is None or read.stale(at)):
         return ""
-    return (f'<p class="as-of">{ui.read_note(WAITS_READ, read.age(at), read.source, read.error, read.stale(at))}'
-            f'{try_again(read)}</p>')
+    said = ui.read_note(WAITS_READ, read.read_at, read.source, read.error, read.stale(at), read.wire)
+    return f'<p class="as-of">{said}{try_again(read)}</p>'
 
 
 def backlog_page(settings: EngineSettings, view: BoardView, project_id: str, args: Mapping[str, str], form: str,

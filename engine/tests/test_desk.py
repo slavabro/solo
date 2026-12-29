@@ -1957,7 +1957,7 @@ class WaitsReadOnceTest(unittest.TestCase):
         one = ops.Waits({"r-1": ""})
         with mock.patch.object(ops, "waits", return_value=one):
             self.assertIs(desk.waits_kept(settings), one)
-        read = desk.readings.of("run.waits").peek(settings.repos)
+        read = desk.readings.of("run.waits").peek(None)  # one read for the whole engine: a kind with no scope
         self.assertIs(read.value, one)
         self.assertEqual(read.source, READERS["inbox"].source)
         self.assertEqual(READERS["run.waits"].fresh, READERS["inbox"].fresh)
@@ -1986,7 +1986,8 @@ class WaitsReadOnceTest(unittest.TestCase):
         self.assertNotIn("Try again", stale)
         failed = note(Reading(ops.Waits(), at - 300, cause, reader=reader), now)
         self.assertEqual(failed.count("Who waits on what is not current"), 1)
-        self.assertIn("read 5 min ago", failed)  # aged at the page's moment, not the clock's
+        # when it was read, as a moment the page's script keeps true (never an age: no push would redraw it)
+        self.assertIn('read at <time datetime="2026-12-01T11:55:00+00:00" data-clock>', failed)
         self.assertEqual((failed.count(cause), failed.count("Try again")), (1, 1))
         unread = note(Reading(None, None, cause, reader=reader), now)
         self.assertEqual((unread.count("Who waits on what could not be read"), unread.count(cause)), (1, 1))
