@@ -24,6 +24,9 @@ folder, that nothing the test started still runs in it. When something does, the
 | 6 | `engine/tests/test_leftovers.py` | Create | Kit tests: a leftover daemon thread, another process in the folder, or a file this process still writes fails the cleanup and is named in the error. A clean folder is just removed. |
 | 7 | `engine/tests/test_desk.py` | Modify | `Isolated.isolate` makes its folder with `leftovers.Folder`. `Served.serve` stops what it starts: it joins its serving thread, and `server_close` joins every request thread. |
 | 8 | `engine/tests/repo_fixture.py` | Modify | `make_repo` makes its folder with `leftovers.Folder`. |
+| 9 | `engine/engine/desk/server.py` | Modify | Departure from the plan, found when the kit named live streams and an executor thread left open: `Desk.close` calls `hub.close()` first, and joins the loop's default executor threads. |
+| 10 | `runtime/factory_runtime/live/core/hub.py`, `live/bindings/threaded.py`, `live/testing/conformance.py`, `runtime/tests/test_live_stream.py` | Modify | Departure, same cause: `Hub.close()` makes every viewer leave and wakes it (`Subscription.left`); the threaded binding's frame loop ends once its view has left; a `HubContract` case and a stream test cover it. |
+| 11 | `engine/tests/test_live_desk.py` | Modify | Departure, same cause: the live-stream tests end their streams before `server_close` joins the request threads. |
 
 ## Technical Design
 
@@ -437,6 +440,14 @@ if __name__ == "__main__":
 Fixtures reused: `Isolated`, `Served` and `make_repo`, unchanged in their callers. The tests use a real child process
 that waits on its stdin and is ended by closing it.
 
+## Looks
+
+```toml
+[[look]]
+id = "design-draws"
+page = "/design"
+```
+
 ## Implementation Checklist
 
 1. [x] Change `tests/isolation.py` to write `[maintenance] auto = false` into the tests' global git config, with its comment.
@@ -448,9 +459,11 @@ that waits on its stdin and is ended by closing it.
 7. [x] Change `make_repo` in `engine/tests/repo_fixture.py` to make its folder with `leftovers.Folder`.
 8. [x] Create `engine/tests/test_leftovers.py`.
 9. [x] Run the tests named in Testing Approach and fix what they report. A leftover the kit names in an existing test is stopped at its owner.
+10. [x] (build) Stop what the kit named at its owner: the live streams and executor threads above, the `desk-refresh` readers and deploy reaping threads joined in `engine/tests/test_desk.py`, and `engine/tests/test_live_desk.py` adjusted. Product code: no factory code removes a git folder right after a git command there (places read in the build's findings), so the git runner needed no option.
 
 ## Acceptance Criteria
 
+- [ ] The Desk's design page still draws, with no console error, after `Desk.close` ends live streams and joins the executor (look:design-draws).
 - [ ] `tests/isolation.py` writes `maintenance.auto = false` into the tests' global git config, and a commit traced under it starts no `git maintenance run` (test 1).
 - [ ] `hostos.holders` names a process working in a folder, a file it writes there and a file this process reads there, on Linux from `/proc` and on macOS from `lsof`. `HOLDERS` covers every OS in `MANAGERS` (tests 2, 3).
 - [ ] `leftovers.Folder.cleanup` raises `AssertionError` naming each daemon thread started since the folder was made and still alive, each other process holding the folder, and each file under it this process still writes. It removes a folder nothing holds, without waiting or retrying (test 4; read the code: no sleep or loop around the removal).
