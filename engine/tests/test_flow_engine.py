@@ -278,6 +278,15 @@ class EngineCase(unittest.IsolatedAsyncioTestCase):
             await asyncio.sleep(0.1)
         self.fail(f"never: {what}")
 
+    async def at_its_wait(self, workflow_id: str, says: str) -> None:
+        """Wait until the run's workflow says it waits for its event (`says`: the step, and the wait's own words). A new
+        wait is read once more before the run waits (workflows/flow.py `_exec_until_done`), and the run log holds it
+        from the first read on: what a test changes before the second is done, that read finds, and the step goes on
+        with no event having woken it."""
+        async def waits() -> bool:
+            return bool((await self.client.get_workflow_handle(workflow_id).query("status"))["state"] == says)
+        await self.until(waits, f"the run waits ({says}), its new wait read once more")
+
 
 class FlowEngineTest(EngineCase):
     async def test_a_run_waits_for_a_person_then_goes_on_and_starts_the_flow_listening(self):
@@ -1226,6 +1235,7 @@ class FailureClassTest(EngineCase):
                 except Exception:  # noqa: BLE001 — not started yet
                     return False
             await self.until(serves, "the listener serves the pull request the step waits on")
+            await self.at_its_wait(started, "merged: waiting: #7 is open")
             (self.base / "merged").touch()
             happened = (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat(timespec="microseconds")
             await flow_acts.emit(self.client, self.settings, EmitInput(event="pr.merged", repo=str(self.repo),
@@ -1496,7 +1506,7 @@ class ConflictWaitTest(EngineCase):
         async with self.worker:
             await self.current()
             started = await ops.run_flow(self.client, self.settings, str(self.repo), "delivery")
-            await self.until(lambda: any(r.held == runlog.EVENT for r in runlog.open_runs()), "the step waits")
+            await self.at_its_wait(started, "checks: waiting: #7 waits")
             await self.wake({**self.EVENT, "branch": "factory/another"})  # another branch's conflict: no match, no wake
             (self.base / "conflict").touch()  # git now says it conflicts: what the step's next read finds
             await self.wake(self.EVENT)
