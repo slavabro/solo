@@ -26,7 +26,7 @@ import json
 import re
 import shlex
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -48,6 +48,8 @@ ACTION = "gh.run"  # the catalog action it starts
 BODY_FLAGS = {"-f", "-F", "--field", "--raw-field", "--input"}  # given with no method, `gh api` sends POST
 WRITE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 REPO = r"repos/[^/]+/[^/]+/"
+# why a `gh api` call with a repo flag is refused, `{}` the tracker's repo: the hook's deny and the step's refusal alike
+API_REPO_FLAG = f"gives `{CLIENT} api` a repo flag, which it does not take: name the repo in the path (repos/{{}}/…)"
 
 
 @dataclass(frozen=True)
@@ -61,7 +63,9 @@ class GhWrite(Write):
 
 @dataclass(frozen=True)
 class ApiFound(Found):
-    """A `gh api` REST write: gh api takes no `-R/--repo`, so its path alone names the repo (`repos/owner/name/…`)."""
+    """A `gh api` write (REST, or GraphQL: `opaque`): gh api takes no `-R/--repo`, so a REST path alone names the repo
+    (`repos/owner/name/…`)."""
+    flagged: bool = False  # the call carries a repo flag anyway: the step refuses it (`refuses`), so the hook does too
 
 
 WRITES: tuple[GhWrite, ...] = (
@@ -160,7 +164,7 @@ def attached(words: Sequence[str]) -> str:
 
 
 def _strip_repo(words: Sequence[str]) -> tuple[list[str], str]:
-    """The words without `-R/--repo` (anywhere among them), and the repo that flag names."""
+    """The words without `-R/--repo` (anywhere among them), and that flag's value as given ("" for none)."""
     kept, skip = [], False
     for w in words:
         if skip or w.startswith("--repo="):
@@ -169,7 +173,7 @@ def _strip_repo(words: Sequence[str]) -> tuple[list[str], str]:
         skip = w in ("-R", "--repo")
         if not skip:
             kept.append(w)
-    return kept, _repo(_flag(words, "-R", "--repo"))
+    return kept, _flag(words, "-R", "--repo")
 
 
 def calls(part: str) -> list[Call]:
@@ -367,7 +371,7 @@ def _graphql(words: Sequence[str], host: str) -> Found | None:
     rows = [next((w for w in WRITES if w.reason in ("", reason) and name in w.graphql), None) for name in names]
     if any(row is None for row in rows):
         return None
-    return Found(rows[0], "KEY", "", host, opaque=True)  # a mutation names nodes, not a repo: the step resolves them
+    return ApiFound(rows[0], "KEY", "", host, opaque=True)  # a mutation names nodes, not a repo: the step resolves them
 
 
 def _method(words: Sequence[str]) -> str:
@@ -396,15 +400,17 @@ def _api(words: Sequence[str]) -> Found | None:
 
 
 def found(words: Sequence[str], repo: str) -> Found | None:
-    """The tracker write one call makes (its words less the repo flag, the repo that flag names, which `gh api` does
-    not take), the task it names and the repo it targets; None when it makes none."""
+    """The tracker write one call makes (its words less the repo flag, and that flag's value as given; `gh api` takes
+    none, so on it the flag only marks the call `flagged`), the task it names and the repo it targets; None when it
+    makes none."""
     if len(words) >= 2:
         sub, reason = f"{words[0]} {words[1]}", _flag(words, "-r", "--reason").lower()
         row = next((w for w in WRITES if sub in w.gh and w.reason in ("", reason)), None)
         if row:
             key, at = _key(words[2:])
-            return Found(row, key, repo or at)
-    return _api(words) if words and words[0] == "api" else None
+            return Found(row, key, _repo(repo) or at)
+    hit = _api(words) if words and words[0] == "api" else None
+    return replace(hit, flagged=True) if hit and repo else hit
 
 
 def lands(hit: Found, mine: str) -> bool:
@@ -427,7 +433,10 @@ def ours(hit: Found, tracker: Mapping[str, Any], cwd: str) -> bool | str:
     URL) lands there. A GraphQL write names nodes, not a repo: only its nodes say where it lands, and
     the step holds each to the tracker's repo. A call that names none is never guessed (where gh would take it is gh's
     own rule, which this does not copy): the answer is the one line that refuses it, saying how the call's own kind
-    names the repo (`gh api` in its path, which is all it takes; any other with `-R`)."""
+    names the repo (`gh api` in its path, which is all it takes; any other with `-R`). A `gh api` write to the
+    tracker, or to no named repo, that carries a repo flag anyway is refused with the step's own line
+    (`API_REPO_FLAG`), so the hook never routes a call the step would refuse. Whether the project's id is a GitHub repo
+    is `identity.on_github`'s."""
     from ... import identity
 
     if hit.host and hit.host.lower() not in identity.GITHUB_HOSTS:
@@ -435,10 +444,14 @@ def ours(hit: Found, tracker: Mapping[str, Any], cwd: str) -> bool | str:
     mine = str(tracker.get("repo", "") or "")
     if not mine and Path(cwd).is_dir():
         mine = identity.of(Path(cwd))
-    if not mine or not identity.web(mine):  # the project keeps no tracker on GitHub: a local id, another forge's
+    if not mine or not identity.on_github(mine):  # the project keeps no tracker on GitHub: a local id, another forge's
         return False
+    if (hit.target or hit.opaque) and not lands(hit, mine):
+        return False
+    if isinstance(hit, ApiFound) and hit.flagged:  # the step refuses it whatever it names: so does the hook, alike
+        return f"it {API_REPO_FLAG.format(mine)}"
     if hit.target or hit.opaque:
-        return lands(hit, mine)
+        return True
     if isinstance(hit, ApiFound):
         return f"name the repo: write repos/{mine}/… in the path"
     return f"name the repo: add -R {mine}"
@@ -505,8 +518,7 @@ def refuses(argv: Sequence[str], mine: str, places: Places | None = None) -> str
                 f"give each flag's value as its own word")
     words, repo = _strip_repo(argv)
     if words[:1] == ["api"] and len(words) < len(argv):
-        return (f"`{line}` gives `{CLIENT} api` a repo flag, which it does not take: name the repo in the path "
-                f"(repos/{mine or 'OWNER/NAME'}/…)")
+        return f"`{line}` {API_REPO_FLAG.format(mine or 'OWNER/NAME')}"
     hit = found(words, repo)
     if hit is None:
         return (f"`{line}` is no write to the tracker's issues, comments, links, milestones or labels (a read, another "

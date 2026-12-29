@@ -74,7 +74,7 @@ class Call:
     at: int  # where the client's word starts in the simple command
     size: int  # its length (`gh`, or a path to it)
     words: tuple[str, ...]  # the arguments after it, less the repo flag and any word `attached` names
-    repo: str  # the repo the call's own flag names, "" for none
+    repo: str  # the value of the call's own repo flag as given, "" for none
     attached: str = ""  # its first flag with the value in the same word (`-Rx`): not read, so a call that names no repo
     # is refused saying so, and one that names the tracker's is left as typed
 

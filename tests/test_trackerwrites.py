@@ -21,7 +21,7 @@ import isolation  # noqa: F401,E402 — the user's state is never touched (tests
 sys.path.insert(0, str(ROOT / "plugins" / "factory"))
 sys.path.insert(0, str(ROOT / "tests"))
 
-from sfactory import agentresult, config, guard, projectfacts  # noqa: E402
+from sfactory import agentresult, config, guard, identity, projectfacts  # noqa: E402
 from sfactory.tasks import around, port  # noqa: E402
 from sfactory.tasks import cli as tasks_cli  # noqa: E402
 from sfactory.tasks import settings as task_settings  # noqa: E402
@@ -216,12 +216,18 @@ class Rewrite(unittest.TestCase):
 
     def test_a_call_that_names_no_repo_is_refused_naming_the_trackers_repo(self):
         path = "name the repo: write repos/o/r/… in the path"  # gh api takes no -R: its path names the repo
+        flag = f"it {gh_table.API_REPO_FLAG.format('o/r')}"  # the step's own line (`refuses`): it refuses a repo flag
         refused = {"gh issue close 5": "", "gh issue comment 5 -b x": "",
                    "gh api -X POST repos/{owner}/{repo}/issues/5/comments -f body=x": path,
-                   "gh api -X POST repos/{owner}/{repo}/issues/5/comments -f body=x -R o/r": path,  # -R names nothing here
+                   "gh api -X POST repos/{owner}/{repo}/issues/5/comments -f body=x -R o/r": flag,  # -R names nothing here
+                   "gh api repos/o/r/issues/5/comments -X POST -f body=x -R o/r": flag,  # its path is the tracker's
+                   "gh api repos/o/r/issues/5/comments -X POST -f body=x --repo=x": flag,  # whatever the flag says
+                   "gh -R o/r api repos/o/r/issues/5/comments -X POST -f body=x": flag,
+                   "gh api graphql -R o/r -f query='mutation { closeIssue(input: {issueId: \"I\"}) { x } }'": flag,
                    "gh label create x": "", "gh -R o/r issue close 1 && gh issue close 5": "",
                    "cd x && gh issue close 5": "", "GH_REPO=o/r gh issue close 5": "",
-                   'echo "$(gh issue close 1)"': "", "echo `gh issue close 1`": "", 'echo "`gh issue close 1`"': ""}
+                   'echo "$(gh issue close 1)"': "", "echo `gh issue close 1`": "", 'echo "`gh issue close 1`"': "",
+                   r'echo "a\\" && gh issue close 5': ""}  # an escaped backslash: the quote closes, so the call runs
         for command, said in refused.items():
             said = said or "name the repo: add -R o/r"
             with self.subTest(command):
@@ -259,6 +265,11 @@ class Rewrite(unittest.TestCase):
             with self.subTest(cwd):
                 for command in ("gh issue close 5", "gh api -X POST repos/{owner}/{repo}/issues/5/comments -f body=x"):
                     self.assertIsNone(around.route(command, "github", {}, cwd))  # no deny, no output
+        self.assertTrue(self.route("gh issue close 5").refused)
+        with mock.patch.object(identity, "on_github", return_value=False):  # the one owner of "a GitHub repo"
+            self.assertIsNone(self.route("gh issue close 5"))
+        with mock.patch.object(identity, "web", return_value=""):  # a page's URL decides nothing here
+            self.assertTrue(self.route("gh issue close 5").refused)
 
     def test_a_call_that_names_the_trackers_repo_is_routed_and_another_is_left_as_typed(self):
         routed = self.route("gh issue close 5 -R o/r")
@@ -306,7 +317,9 @@ class Rewrite(unittest.TestCase):
 
     def test_a_call_that_is_literal_text_in_a_quote_is_left_as_typed_with_the_context(self):
         for command in ('gh -R o/r issue create --title x --body "a\ngh issue close 2"', 'echo "x; gh issue close 1',
-                        "echo 'x\n$(gh issue close 1)'", 'echo "x\ngh issue close 1"'):
+                        "echo 'x\n$(gh issue close 1)'", 'echo "x\ngh issue close 1"',
+                        r'echo "a \"; gh issue close 1"',  # an escaped quote leaves the quote open
+                        r'echo "\`gh issue close 1\`"'):  # an escaped backtick in a double quote opens no substitution
             with self.subTest(command):
                 routed = self.route(command)
                 self.assertTrue(routed.left)
@@ -422,8 +435,10 @@ class Rewrite(unittest.TestCase):
         for argv in (["api", "-X", "POST", "repos/o/r/issues/5/comments", "-f", "body=x", "-R", "o/r"],
                      ["api", "-X", "POST", "repos/{owner}/{repo}/issues/5/comments", "-f", "body=x", "--repo=o/r"]):
             with self.subTest(argv):  # gh api takes no repo flag: gh would refuse it, so the step says what it takes
-                self.assertIn("a repo flag, which it does not take: name the repo in the path (repos/o/r/…)",
-                              gh_table.refuses(argv, MINE))
+                self.assertEqual(gh_table.refuses(argv, MINE),
+                                 f"`gh {shlex.join(argv)}` {gh_table.API_REPO_FLAG.format('o/r')}")
+        self.assertIn("a repo flag, which it does not take: name the repo in the path (repos/o/r/…)",
+                      gh_table.API_REPO_FLAG.format("o/r"))
 
     def test_the_step_refuses_a_flags_value_in_the_same_word(self):
         cwd = str(self.repo)
