@@ -35,12 +35,10 @@ order = ["staging", "production"]
 [deploy.environments.production]
 """
 EVENTS = {"rollout.failed", "task.created", "pr.merged"}
-RESTART = {"name": "Restart", "runs_in": ["engine"],
-           "triggers": [{"manual": True, "on": "environment", "environments": ["production"]},
+RESTART = {"name": "Restart", "triggers": [{"manual": True, "on": "environment", "environments": ["production"]},
                         {"event": "rollout.failed", "on": "environment", "environments": ["production"]}],
            "steps": [{"id": "approve", "block": "factory:approve"}]}
-TRIAGE = {"name": "Triage", "runs_in": ["engine"],
-          "triggers": [{"manual": True, "on": "task", "kinds": ["bug"]}, {"event": "task.created", "on": "task"}],
+TRIAGE = {"name": "Triage", "triggers": [{"manual": True, "on": "task", "kinds": ["bug"]}, {"event": "task.created", "on": "task"}],
           "steps": [{"id": "approve", "block": "factory:approve"}]}
 
 
@@ -287,16 +285,12 @@ class Busy(unittest.TestCase):
         self.assertIsNone(runlog.busy("o/r", "review", "task", "7", trigger="event"))
 
     def test_a_retry_of_the_same_workflow_execution_gets_its_own_run_back(self):
-        first = runlog.start("o/r", "", "review", target="task", subject="7", executor="engine", execution="exec-1")
-        again = runlog.start("o/r", "", "review", target="task", subject="7", executor="engine", execution="exec-1")
+        first = runlog.start("o/r", "", "review", target="task", subject="7", execution="exec-1")
+        again = runlog.start("o/r", "", "review", target="task", subject="7", execution="exec-1")
         self.assertEqual(again.id, first.id)  # the attempt that died had recorded it: never Busy on itself
         with self.assertRaises(runlog.Busy) as e:  # another execution on the same task waits
-            runlog.start("o/r", "", "review", target="task", subject="7", executor="engine", execution="exec-2")
+            runlog.start("o/r", "", "review", target="task", subject="7", execution="exec-2")
         self.assertEqual(e.exception.stop_command, f"factory engine flow stop {first.id}")
-        mine = runlog.start("o/r", "/x", "notes", target="task", subject="8", executor="session")
-        with self.assertRaises(runlog.Busy) as e:
-            runlog.start("o/r", "/x", "notes", target="task", subject="8", executor="session")
-        self.assertEqual(e.exception.stop_command, f"factory sdlc run stop {mine.id}")
 
     def test_a_run_keeps_what_started_it_and_who_and_a_refused_one_says_why(self):
         run = runlog.start("o/r", "/x", "qa", trigger="schedule", who="factory")
@@ -328,8 +322,7 @@ class RunLog(unittest.TestCase):
         self.addCleanup(patch.stop)
 
     def test_a_run_keeps_its_target_subject_who_workflow_and_hold(self):
-        run = runlog.start("o/r", "/x", "restart", target="environment", subject="production", who="token:ops",
-                           executor="engine", workflow="flow/o/r/restart/environment-production")
+        run = runlog.start("o/r", "/x", "restart", target="environment", subject="production", who="token:ops", workflow="flow/o/r/restart/environment-production")
         runlog.hold(run.id, "spend")
         got = runlog.get(run.id)
         self.assertEqual((got.target, got.subject, got.who, got.workflow, got.held, got.about, got.on("task")),

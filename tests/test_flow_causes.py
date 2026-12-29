@@ -18,7 +18,7 @@ import isolation  # noqa: F401,E402 — the user's state is never touched (tests
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from test_flow import FEATURE, SHOP, SLEPT, Base, make_project, told  # noqa: E402
+from test_flow import FEATURE, SHOP, SLEPT, Base, ending_for, make_project, told  # noqa: E402
 
 from sfactory import agentsession, causes, config, flow, gate, outputs, runlog, sdlc  # noqa: E402
 
@@ -433,7 +433,7 @@ class GateRuleTests(unittest.TestCase):
 
     def errors(self, steps) -> list[str]:
         (self.repo / ".factory" / "processes" / "p.json").write_text(json.dumps(
-            {"name": "P", "description": "d", "runs_in": ["engine"], "triggers": [{"manual": True, "on": "project"}],
+            {"name": "P", "description": "d", "triggers": [{"manual": True, "on": "project"}],
              "steps": steps}))
         return sdlc.check(config.load(self.repo)).errors
 
@@ -656,12 +656,12 @@ class GoneStepTests(Cases):
         nxt = flow.advance(p, runlog.get(run.id))
         self.assertEqual((nxt["state"], nxt["step"]["id"]), ("step", "approve"))  # design is done; approve follows it
 
-    def test_a_run_nobody_resumed_still_ends_failed_when_its_step_is_gone(self):
+    def test_a_run_whose_failed_step_is_gone_ends_failed_when_nobody_resumed_it(self):
         repo = self.project(process(), "true")
         run = runlog.start(SHOP, str(repo), "feature")
         with self.merged(repo) as p:
             runlog.begin(run.id, "a-step-since-removed")
-            runlog.end(run.id, "ok")
+            runlog.end(run.id, "failed", cause=runlog.CHANGE, ending=ending_for("failed"))  # an ok one goes on from the last
             end = flow.advance(p, runlog.get(run.id))
         self.assertEqual((end["state"], end["result"]), ("done", "failed"))
 
