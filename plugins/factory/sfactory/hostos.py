@@ -398,8 +398,8 @@ def spawn_detached(name: str, argv: list[str], cwd: Path, log: Path, env: dict[s
 
 def reaped() -> None:
     """Return once every process `spawn_detached` started in its own session from this process has ended and been
-    reaped, its thread joined, and any started meanwhile: what a test that starts one waits for before its folders go.
-    A unit is the service manager's to reap, never this process's."""
+    reaped, its thread joined, and any started meanwhile. A unit is the service manager's to reap, never this
+    process's: to wait for what was started either way, `spawned_ended`."""
     while True:
         with _REAPING:
             reapers, _REAPERS[:] = list(_REAPERS), []
@@ -423,6 +423,29 @@ def spawned_pid(spawned: Spawned, run: Runner = run_here) -> int:
     except PermissionError:
         pass  # it runs, as someone else
     return spawned.pid
+
+
+def spawned_exit(spawned: Spawned, run: Runner = run_here) -> Exit | None:
+    """The exit of what `spawn_detached` started, watched while it runs (its unit's main process, or its own); None
+    once it has ended. The watch counts only when the process still is it once registered (`watch_exit`)."""
+    while pid := spawned_pid(spawned, run):
+        watch = watch_exit(pid)
+        if watch is None:
+            return None  # gone before the watch: it has ended
+        if spawned_pid(spawned, run) == pid:  # registered while it ran: its exit
+            return watch
+        watch.close()  # it moved on (a unit's main process changed, or it ended): ask again
+    return None
+
+
+def spawned_ended(*spawned: Spawned, run: Runner = run_here) -> None:
+    """Return once everything in `spawned` has ended, by its process's exit, whether a unit of the service manager's
+    or a process in a session of its own (then reaped, its thread joined: `reaped`): what a test that starts one
+    waits for before its folders go."""
+    for one in spawned:
+        if (watch := spawned_exit(one, run)) is not None:
+            watch.wait()
+    reaped()
 
 
 def _darwin_boot() -> float:

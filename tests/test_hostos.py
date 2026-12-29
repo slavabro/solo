@@ -151,6 +151,58 @@ class EveryOsTest(unittest.TestCase):
             os.waitpid(spawned.pid, os.WNOHANG)
         hostos.reaped()
 
+    def test_spawned_ended_waits_for_a_unit_and_a_session_of_its_own_alike(self):
+        """What a test that starts something detached waits for before its folders go: each start's process has
+        exited, a unit's main process (the service manager's to reap) as much as one in a session of its own, whose
+        reaping thread is then joined. Nothing timed: it returns on the exits, and at once when nothing runs."""
+        unit_child = subprocess.Popen(["sh", "-c", "exec sleep 60"])
+        self.addCleanup(unit_child.wait)
+        self.addCleanup(unit_child.kill)
+        unit_manager = mock.Mock(main_pid=lambda unit, run: unit_child.pid if unit_child.poll() is None else 0)
+        others = set(threading.enumerate())
+        with mock.patch.object(hostos, "manager", lambda: None):  # a session of its own
+            own = hostos.spawn_detached("z", ["sh", "-c", "exec sleep 60"], self.tmp, self.tmp / "z.log", {})
+        reapers = set(threading.enumerate()) - others
+        unit = hostos.Spawned("systemd unit u", unit="u")
+        with mock.patch.object(hostos, "manager", lambda: unit_manager):
+            waiting = threading.Thread(target=hostos.spawned_ended, args=(unit, own))
+            waiting.start()
+            waiting.join(0.3)
+            self.assertTrue(waiting.is_alive())  # both run
+            unit_child.terminate()
+            waiting.join(0.3)
+            self.assertTrue(waiting.is_alive())  # the one in its own session still runs
+            os.kill(own.pid, signal.SIGTERM)
+            waiting.join(10)
+            self.assertFalse(waiting.is_alive())
+            self.assertFalse(any(t.is_alive() for t in reapers))  # reaped, its thread joined
+            self.assertEqual((hostos.spawned_pid(unit), hostos.spawned_pid(own)), (0, 0))
+            hostos.spawned_ended(unit, own, hostos.Spawned(""))  # nothing runs: at once
+
+    def test_the_exit_of_a_start_counts_only_while_the_process_is_still_it(self):
+        """`spawned_exit` asks again once the watch is registered: a unit whose main process moved on in between is
+        watched at the process it moved to, never at the one it left (whose pid another process may take)."""
+        first, then = (subprocess.Popen(["sh", "-c", "exec sleep 60"]) for _ in range(2))
+        for child in (first, then):
+            self.addCleanup(child.wait)
+            self.addCleanup(child.kill)
+        answers = iter([first.pid, then.pid, then.pid, then.pid])  # moved between the look and the watch
+        moving = mock.Mock(main_pid=lambda unit, run: next(answers, 0))
+        with mock.patch.object(hostos, "manager", lambda: moving):
+            watch = hostos.spawned_exit(hostos.Spawned("systemd unit u", unit="u"))
+        assert watch is not None
+        waiting = threading.Thread(target=watch.wait)
+        waiting.start()
+        first.kill()
+        first.wait()
+        waiting.join(0.3)
+        self.assertTrue(waiting.is_alive())  # the process it left ended: not this watch's exit
+        then.kill()
+        waiting.join(10)
+        self.assertFalse(waiting.is_alive())  # the one it moved to
+        with mock.patch.object(hostos, "manager", lambda: mock.Mock(main_pid=lambda unit, run: 0)):
+            self.assertIsNone(hostos.spawned_exit(hostos.Spawned("systemd unit u", unit="u")))  # ended: nothing
+
     def test_every_os_that_finds_tools_knows_where_a_browser_lives(self):
         for os_name in hostos.TOOL_DIRS:
             with self.subTest(os_name):

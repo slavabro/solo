@@ -964,8 +964,7 @@ class SafetyTest(unittest.TestCase, Isolated, Served):
         """A source checkout whose `home/bin/factory` is `script`, recorded as the one deploys come from, and a
         current build made from an older commit. `held`: its upgrade runs until the test ends, waiting for a line on a
         pipe the test holds open (nothing timed). Before the test's folders go, each held upgrade is let go and every
-        deploy the test started has ended, by its process's exit, whether it ran as a unit of the service manager's or
-        in a session of its own (reaped, its thread joined)."""
+        deploy the test started has ended (`hostos.spawned_ended`)."""
         hold: int | None = None
         if held:
             gate = self.base / "deploy-gate"
@@ -977,11 +976,8 @@ class SafetyTest(unittest.TestCase, Isolated, Served):
         def ended() -> None:
             if hold is not None:  # one line lets one upgrade go on; `read` takes one line
                 os.write(hold, b"\n" * len(enginedeploy.ids(self.state)))
-            for run in enginedeploy.newest(self.state):
-                pid = hostos.spawned_pid(hostos.Spawned.from_json(run.meta.get("spawned")))
-                if pid and (watch := hostos.watch_exit(pid)) is not None:
-                    watch.wait()
-            hostos.reaped()
+            hostos.spawned_ended(*(hostos.Spawned.from_json(run.meta.get("spawned"))
+                                   for run in enginedeploy.newest(self.state)))
 
         checkout = self.base / "factory"
         factory = checkout / "home" / "bin" / "factory"
