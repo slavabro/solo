@@ -187,7 +187,7 @@ def ci_project_page(settings: EngineSettings, name: str, read: Reading[Snapshot]
     note_line = alert("unknown", "Note", e(snap.error)) if snap.error else ""
     body = note + live_region("ci-now", [read], note_line + lede(finding(snap)) + as_of(read))
     if tests is not None:
-        body += tests_part(name, tests, form, settings.zone)
+        body += tests_part(name, tests, form, settings.zone, has_settings(snap))
     body += targets_section(snap, name, form, read)
     body += settings_section(snap, name, form)  # forms are never in a live region: nothing moves under a click
     if snap.stuck:
@@ -226,10 +226,11 @@ def _not_read(why: str) -> str:
     return mark("unknown", NOT_READ) + f' <span class="note">{e(why)}</span>'
 
 
-def tests_part(name: str, read: Reading[Tests], form: str, zone: Any = None) -> str:
+def tests_part(name: str, read: Reading[Tests], form: str, zone: Any = None, ci_form: bool = False) -> str:
     """The project's full tests (ci_fulltests.read): the week's headline first, then what they are, where they run,
     this week's figures and re-runs, and the settings that steer them, each in a group by its home; moments in `zone`
-    (the engine's; None: this machine's)."""
+    (the engine's; None: this machine's). `ci_form`: the page has CI's settings section, which the code's settings
+    link to."""
     t = read.value
     if t is None:
         return part("Tests", alert("unknown", NOT_READ, e(read.error or "the full tests have not been read yet"))
@@ -277,14 +278,14 @@ def tests_part(name: str, read: Reading[Tests], form: str, zone: Any = None) -> 
     body += (f"<h3>This week ({e(ci_measure.window_words(week, zone))})</h3>{measures}{places}"
              "<h3>Re-runs this week: flaky checks (failed, then passed on the same commit) and jobs the world "
              f"ended</h3>{again}")
-    body += f"<h3>Settings</h3>{tests_settings(name, t, form)}"
+    body += f"<h3>Settings</h3>{tests_settings(name, t, form, ci_form)}"
     return part("Tests", body, anchor="tests")
 
 
-def tests_settings(name: str, t: Tests, form: str) -> str:
+def tests_settings(name: str, t: Tests, form: str, ci_form: bool = False) -> str:
     """The full tests' settings in two groups by home: the live ones (`[landing]`) as one form posting to
-    `settings-set`, the code's (`[ci]`) as their values with a link to CI's own form below, and the re-run rule as a
-    fact with why it is fixed."""
+    `settings-set`, the code's (`[ci]`) as their values with a link to CI's own form below when the page has it
+    (`ci_form`; else where to add `[ci]`), and the re-run rule as a fact with why it is fixed."""
     live = [s for s in t.settings if s.action == "settings-set"]
     code = [s for s in t.settings if s.action == "ci-settings"]
     fixed = [s for s in t.settings if not s.action]
@@ -309,7 +310,9 @@ def tests_settings(name: str, t: Tests, form: str) -> str:
     else:
         live_html = facts_list(live) + empty("Sign in with the link <code>factory engine desk</code> prints to "
                                               "change them.")
-    code_html = facts_list(code) + f'<p>{link("#settings", "Change them in CI’s settings below")}</p>'
+    change = (link("#settings", "Change them in CI’s settings below") if ci_form else
+              "Add <code>[ci]</code> to the project&#39;s <code>.factory.toml</code> to change them (docs/factory-ci.md).")
+    code_html = facts_list(code) + f"<p>{change}</p>"
     fixed_html = "".join(f"<p><strong>{e(ci_fulltests.label(s.setting))}: {e(s.value)}.</strong> {e(s.setting.does)} "
                          f'<span class="note">Fixed: {e(s.setting.fixed)}</span></p>' for s in fixed)
     return (f"<h4>Live: read by the next run</h4>{live_html}<h4>In the code: a pull request</h4>{code_html}"

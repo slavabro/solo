@@ -189,8 +189,8 @@ class CiRenderTest(unittest.TestCase):
         self.assertNotIn("latest run", ci_pages.finding(snap(tip=TIP, tip_ci="passed")))  # no run of main stands for it
         self.assertNotIn("<script", ci_pages.finding(snap(tip=SCRIPT, tip_ci="passed")))  # escaped as it comes
 
-    def render_tests(self, t, form="x", zone=None) -> str:
-        return ci_pages.tests_part("demo", Reading(t, NOW), form, zone)
+    def render_tests(self, t, form="x", zone=None, ci_form=True) -> str:
+        return ci_pages.tests_part("demo", Reading(t, NOW), form, zone, ci_form)
 
     def test_the_weeks_start_reads_as_every_moment_in_the_engines_zone(self):
         from datetime import datetime, timezone
@@ -304,6 +304,9 @@ class CiRenderTest(unittest.TestCase):
         self.assertEqual({s.setting.name for s in t.settings if s.action == "ci-settings"},
                          {"ci.provider", "ci.order", "ci.gate"})
         self.assertIn('href="#settings"', code)
+        no_ci = self.render_tests(t, ci_form=False).split("<h4>In the code: a pull request</h4>", 1)[1]
+        self.assertNotIn('href="#settings"', no_ci)  # no [ci]: the page has no CI settings to link to
+        self.assertIn("Add <code>[ci]</code>", no_ci)
         asked = next(s for s in t.settings if s.setting.name == "landing.ask_after_failed_tests")
         for value, words in asked.setting.choices:  # the setting's own words, the same the API and the CLI carry
             self.assertIn(f'<option value="{value}"', live)

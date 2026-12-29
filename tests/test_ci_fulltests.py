@@ -300,7 +300,7 @@ class ReadTest(StateCase):
         self.assertNotIn("no flow lands", text)
 
 
-FAMILY_OFFICE = {
+OWN_RETRY_PROJECT = {
     ".github/workflows/test.yml": """name: Tests
 on:
   push:
@@ -348,7 +348,7 @@ class GitHubShaped(Stub):
         return github.GitHubActions.full_tests(self, files)  # type: ignore[arg-type]
 
 
-class FamilyOfficeShapeTest(StateCase):
+class ProjectWithItsOwnRetryShapeTest(StateCase):
     def test_its_tests_its_gate_its_pool_and_its_own_retry(self):
         s = settings(order=["pool", "hosted"], gate="CI OK")
         self.assertEqual(s.order, ("pool", "hosted"))
@@ -357,14 +357,14 @@ class FamilyOfficeShapeTest(StateCase):
         docs = run("d1", workflow="Skills docs", branch="docs-fix", event="pull_request", commit="f2",
                    jobs=[job("check")])
         retry = run("x1", workflow="CI retry", branch="main", event="workflow_run", commit="f3", jobs=[job("retry")])
-        p = GitHubShaped(s, {}, [tests, docs, retry], files=FAMILY_OFFICE, attempts={"t1": (
+        p = GitHubShaped(s, {}, [tests, docs, retry], files=OWN_RETRY_PROJECT, attempts={"t1": (
             Attempt(1, "failure", ("Tests / unit",), 7.0, "Tests / unit\tRun\tFAILED tests/test_cart.py::test_total"),)})
         p.started_as = github.GitHubActions.started_as.__get__(p)  # type: ignore[method-assign]
         unit = fulltests.of(p, p.ci_files(None), s.gate, NOW - 86400, TipForge(), "main")
         self.assertEqual(unit.workflows, (("Tests", ".github/workflows/test.yml"),))  # a lane push starts it alone
         self.assertIn("1 workflow (Tests)", unit.sentence())
         self.assertIn("the gate is 'CI OK' ([ci] gate)", unit.sentence())
-        week = measure.week("acme/FamilyOffice", "main", p, {n for n, _ in unit.workflows}, 1, NOW)
+        week = measure.week("acme/shop", "main", p, {n for n, _ in unit.workflows}, 1, NOW)
         self.assertEqual(week.tests, 1)  # the docs check and the retry workflow are never counted
         self.assertEqual(dict((w, (n, round(m, 2))) for w, n, m in week.places)["landing"], (1, 16.0))  # 9 + 7
         self.assertEqual([(r.check, r.test, r.world, r.times) for r in week.reruns],
