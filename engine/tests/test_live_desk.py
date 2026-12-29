@@ -722,7 +722,9 @@ class ClockTest(unittest.TestCase, Isolated, Served):
                 self.assertIsNotNone(part.value)
         self.assertEqual((instance.health.value.state, product.rollouts["production"].value.doing,
                           instance.running.pr), ("healthy", "soaking", 43))
-        self.assertTrue(product.next)  # delivery decided its next release from them, inside the same version
+        # delivery decided its next release from them, inside the same version: PR #44's rollout soaks in production
+        self.assertEqual([(n.environment, n.state, n.version, n.label) for n in product.next],
+                         [("production", "rolling", "4" * 40, "#44")])
 
     def test_a_declared_clock_field_is_left_out_of_the_version_and_nothing_else(self):
         """The declaration is what the change test reads: the open steps' times move between two reads of the run
