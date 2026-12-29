@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>MOCKUP · #891 · CI</title>
+<title>MOCKUP · #891 · CI · Tests</title>
 <style>
 /* tokens copied from plugins/factory/sfactory/ui/tokens.py */
 :root{--bg:#ffffff;--card:#fbfbfa;--fg:#1e1d1b;--muted:#544e4c;--border:#1e1d1b1f;--head:#f1f0ee;--stripe:#f7f7f5;
@@ -43,75 +43,159 @@ tr.total td{font-weight:600}
 ul.states{margin:0;padding-left:var(--space-m)}
 ul.states li{margin:var(--space-xs) 0}
 @media (max-width:600px){.desk-only{display:none}}
+
+.frame>.cap b{color:var(--fg)}
+.row{display:flex;gap:var(--space-xl);flex-wrap:wrap;align-items:flex-start;width:100%}
+.rowcap{width:100%;font-weight:600;margin:var(--space-m) 0 0}
+dl.facts{display:grid;grid-template-columns:max-content 1fr;gap:var(--space-xs) var(--space-m);margin:0}
+dl.facts dt{color:var(--muted);font-size:var(--size-label)}
+dl.facts dd{margin:0}
+.settings{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:var(--space-m)}
+.field label,.field .lbl{display:block;font-size:var(--size-label);color:var(--muted);margin-bottom:2px}
+.field select,.field input{font-size:var(--size-input);width:100%;box-sizing:border-box;padding:4px;background:var(--bg);color:var(--fg);border:1px solid var(--border);border-radius:var(--radius)}
+.field .help{font-size:var(--size-note);color:var(--muted);margin-top:2px}
+button{font:inherit;padding:6px 12px;border-radius:var(--radius);border:0;background:var(--accent);color:var(--on-accent)}
+details summary{cursor:pointer;color:var(--ink)}
+.info{color:var(--ink);font-size:var(--size-note)}
+a{color:var(--ink)}
 </style>
 </head>
 <body>
-<div class="banner">MOCKUP: not production code. Dashed outlines mark what #891 adds or changes: a project's CI page (/projects/acme/shop/ci, sample /sample/ci) and the every-project CI page (/ci, sample /sample/ci-every).</div>
-<div class="frames">
-  <div class="frame desk"><div class="cap">Project CI page · desk, 1000 px</div><main id="desk"></main></div>
-  <div class="frame phone"><div class="cap">Project CI page · phone, 390 px</div><main id="phone"></main></div>
-  <div class="frame desk"><div class="cap">Every-project CI page · desk, 1000 px</div><main id="every-desk"></main></div>
-  <div class="frame phone"><div class="cap">Every-project CI page · phone, 390 px (the new column is desk only)</div><main id="every-phone"></main></div>
-</div>
+<div class="banner">MOCKUP: not production code. The CI page's new "Tests" part (/projects/acme/shop/ci, sample /sample/ci) in its three states, each at desk (1000 px) and phone (390 px) width, and the line a flow's page gains. Dashed outlines mark what #891 adds; the solid parts are the page as it is.</div>
+<div class="frames" id="frames"></div>
 <script>
-// The samples the Desk's preview serves (engine/desk/samples.py after #891): Snapshot.tip, tip_ci, spent.
-const snap = {project: "acme/shop", default_branch: "main", tip: "5d1e0c2a21797c0ffee", tip_ci: "passed",
-  spent: {landed: 11, places: [["landing", 20, 1180], ["test step", 0, 0], ["pull request", 0, 0],
-                               ["default branch", 3, 177], ["elsewhere", 0, 0]]}};
-// Each tip_ci word: the sentence, then a mark that carries the word too (never colour alone).
-const tipSentence = {passed: "passed its tests", failed: "failed its tests", running: "is being tested",
-  none: "has no tests yet: the landing starts them"};
-const tipMark = {passed: '<span class="mark passed">✓ passed</span>', failed: '<span class="mark stuck">✕ failed</span>',
-  running: '<span class="mark current">◔ running</span>', none: '<span class="mark unknown">? no tests</span>',
-  "": '<span class="mark unknown">? not read</span>'};
-const fmt = n => n.toLocaleString("en-US");
-const where = p => p === "default branch" ? snap.default_branch : p;
-function tip(word) {
-  const sentence = word === "" ? `${snap.default_branch}'s newest commit's tests could not be read`
-    : `${snap.default_branch}'s newest commit (${snap.tip.slice(0, 7)}) ${tipSentence[word]}`;
-  return `${sentence}. ${tipMark[word]}`;
+// The data is the `tests` read's shape (fulltests.summary): unit, places, week (measure.summary), settings.
+const SETTINGS = [
+  {name: "landing.ask_after_failed_tests", label: "Ask again after a fix of failed landing tests", value: "false", home: "live (factory/config): read by the next run and the lane's next pass", change: "settings-set",
+   does: "off: your yes stands after the build fixed failed landing tests, whatever files the fix needed; on: you are asked again"},
+  {name: "landing.candidates", label: "Changes tested at once at landing", value: "1", home: "live (factory/config): read by the next run and the lane's next pass", change: "settings-set",
+   does: "more lands sooner when they pass, and spends CI on runs thrown away when one below fails"},
+  {name: "ci.provider", label: "CI system", value: "github-actions", home: "in the code (.factory.toml): a pull request", change: "ci-settings",
+   does: "the CI system that runs the full tests; changing it rewrites the router workflow"},
+  {name: "ci.order", label: "Where they run", value: "pool, hosted", home: "in the code (.factory.toml): a pull request", change: "ci-settings",
+   does: "the targets they run on, the first healthy one first; changing it rewrites the router workflow, and the CI page's live order overrides it for now"},
+  {name: "", label: "Re-runs before a red check counts", value: "once", home: "fixed", change: "",
+   does: "red checks run again once on the same commit; a job the world ended runs again once",
+   fixed: "the once-per-cause rule (landing.reruns was retired for it): a second re-run would hide a flaky test, which this week's re-runs name instead"},
+];
+const UNIT = {sentence: "The full tests are 1 workflow (Tests), 14 checks; the gate is 'CI OK' ([ci] gate). They always run whole: no step runs a part of them.",
+  workflows: [{name: "Tests", file: ".github/workflows/test.yml"}],
+  checks: ["Tests / runner", "Tests / lint", "Tests / unit (1)", "Tests / unit (2)", "Tests / integration", "Tests / CI OK"]};
+const PLACES = [
+  {flow: "landing", flow_name: "Landing", step: "land", step_name: "Land the changes", before: "", always: "every change lands through the lane, and its run on the change with main as it is is the one that proves what lands"},
+  {flow: "feature-delivery", flow_name: "Feature delivery", step: "checks", step_name: "Run the full tests", before: "approve-merge", always: ""},
+];
+const USUAL = {since: "22 Dec 14:00", landed: 11, tests: 23, per_landed: 2.1,
+  places: [["landing", 16, 944], ["test step", 4, 236], ["pull request", 0, 0], ["default branch", 3, 177], ["elsewhere", 0, 0]],
+  clock: {n: 23, median: 658, slowest: 842}, waited: {n: 23, median: 12, slowest: 220},
+  yes_to_landed: {n: 11, median: 2460, slowest: 11400}, tested_at_landing: 16, failed_at_landing: 2,
+  fix_rounds: 2, asked_again: 1, waiting: 2, longest_wait: 1500, per_hour: 5.5, landing_median: 655, candidates: 1,
+  reruns: [{check: "Tests / unit (2)", test: "tests.test_lane.LaneStartsTests.test_start_failures", world: false, times: 2, commits: 2},
+           {check: "Tests / integration", test: "", world: false, times: 1, commits: 1},
+           {check: "Tests / unit (1)", test: "", world: true, times: 1, commits: 1}], errors: []};
+const QUIET = {since: "22 Dec 14:00", landed: 0, tests: 3, per_landed: null,
+  places: [["landing", 0, 0], ["test step", 0, 0], ["pull request", 0, 0], ["default branch", 3, 177], ["elsewhere", 0, 0]],
+  clock: {n: 3, median: 640, slowest: 702}, waited: {n: 3, median: 9, slowest: 15},
+  yes_to_landed: {n: 0}, tested_at_landing: 0, failed_at_landing: 0, fix_rounds: 0, asked_again: 0,
+  waiting: 0, longest_wait: null, per_hour: null, landing_median: null, candidates: 1, reruns: [], errors: []};
+const WHY = "the CI system did not answer (gh: HTTP 502)";
+const UNREAD = {since: "22 Dec 14:00", landed: 11, tests: null, per_landed: null, places: null, clock: null, waited: null,
+  yes_to_landed: {n: 11, median: 2460, slowest: 11400}, tested_at_landing: null, failed_at_landing: null,
+  fix_rounds: 2, asked_again: 1, waiting: 2, longest_wait: 1500, per_hour: null, landing_median: null, candidates: 1,
+  reruns: null, errors: [["the CI system", WHY]]};
+
+const n = x => x.toLocaleString("en-US");
+function dur(s) { if (s < 60) return `${Math.round(s)} s`; if (s < 3600) { const m = Math.floor(s / 60), r = Math.round(s % 60);
+  return r ? `${m} min ${String(r).padStart(2, "0")} s` : `${m} min`; } const h = Math.floor(s / 3600), m = Math.round((s % 3600) / 60);
+  return `${h} h ${String(m).padStart(2, "0")} min`; }
+const notRead = w => `<span class="mark unknown">? Not read</span> <span class="note">${w.errors.length ? w.errors[0][1] : ""}</span>`;
+const fig = (f, unit) => f === null ? null : f.n ? `median ${dur(f.median)}, slowest ${dur(f.slowest)}${unit ? ` (${n(f.n)} ${unit})` : ""}` : "";
+function lines(w) {  // measure.lines: (what, words, source); null words = not read
+  const rows = [];
+  rows.push(["Test runs per landed change", w.tests === null ? null : w.landed ? `${w.per_landed.toFixed(1)} (${n(w.tests)} test runs, ${n(w.landed)} landed; the aim is 1, plus 1 for each fix round)` : `none landed (${n(w.tests)} test runs)`, "the CI system's runs; the lane's queue"]);
+  rows.push(["On the clock", w.clock === null ? null : fig(w.clock, "tests") || "no test finished", "the CI system's runs and jobs"]);
+  rows.push(["Waiting for a runner", w.waited === null ? null : fig(w.waited) || "no test finished", "the CI system's jobs"]);
+  rows.push(["From your yes to landed", w.yes_to_landed === null ? null : w.yes_to_landed.n ? fig(w.yes_to_landed, "changes") : "none landed", "the lane's queue and the run log"]);
+  rows.push(["Landings whose tests failed", w.tested_at_landing === null ? null : w.tested_at_landing ? `${w.failed_at_landing} of ${w.tested_at_landing} tested at landing (${Math.round(100 * w.failed_at_landing / w.tested_at_landing)}%)` : "none tested at landing", "the CI system's runs"]);
+  rows.push(["Fix rounds per landed change", w.fix_rounds === null ? null : w.landed ? `${(w.fix_rounds / w.landed).toFixed(1)} (${w.fix_rounds} rounds, ${w.landed} landed)` : "none landed", "the run log"]);
+  rows.push(['Runs that reached "go on or stop"', w.asked_again === null ? null : String(w.asked_again), "the run log and each step's kept causes"]);
+  rows.push(["Re-runs", w.reruns === null ? null : w.reruns.length ? `${w.reruns.reduce((a, r) => a + r.times, 0)}: ${w.reruns.filter(r => !r.world).reduce((a, r) => a + r.times, 0)} flaky, ${w.reruns.filter(r => r.world).reduce((a, r) => a + r.times, 0)} the world ended (listed below)` : "none", "the CI system's earlier attempts"]);
+  rows.push(["The lane now", w.waiting === null ? null : w.waiting ? `${w.waiting} waiting, the longest ${dur(w.longest_wait)}` : "none waiting", "the lane's queue"]);
+  rows.push(["Landings an hour it can do", w.landing_median === undefined || (w.clock === null) ? null : w.per_hour ? `at most ${w.per_hour.toFixed(1)} (${w.candidates} at a time, ${dur(w.landing_median)} a test at landing)` : "not known: no test finished at landing", "the lane's queue, the time at landing, [landing] candidates"]);
+  return rows;
 }
-function week(s, error) {
-  if (!s) return `<p class="lede">This week's test runs could not be read: ${error}</p>`;
-  const runs = s.places.reduce((a, p) => a + p[1], 0), mins = s.places.reduce((a, p) => a + p[2], 0);
-  const lede = s.landed ? `${(runs / s.landed).toFixed(1)} test runs per landed change this week; the aim is 1, plus 1 for each fix round.`
-                        : `No change landed this week: ${fmt(runs)} test runs, ${fmt(mins)} job-minutes.`;
-  const rows = s.places.map(p => `<tr><td>${where(p[0])}</td><td class="num">${fmt(p[1])}</td><td class="num">${fmt(p[2])}</td></tr>`).join("");
-  return `<p class="lede">${lede}</p>
-  <div class="scroll"><table><thead><tr><th>Where</th><th class="num">Runs</th><th class="num">Job-minutes</th></tr></thead>
-  <tbody>${rows}<tr class="total"><td>All</td><td class="num">${fmt(runs)}</td><td class="num">${fmt(mins)}</td></tr></tbody></table></div>`;
+function lede(w) {
+  if (w.tests === null) return `This week's test runs could not be read: ${WHY}.`;
+  return w.landed ? `${w.per_landed.toFixed(1)} test runs per landed change this week; the aim is 1, plus 1 for each fix round.`
+                  : `No change landed this week: ${n(w.tests)} test runs, ${n(w.places.reduce((a, p) => a + p[2], 0))} job-minutes.`;
 }
-function page() {
-  return `<h1>acme/shop · CI</h1>
-  <p class="lede"><span>CI runs on pool, which is healthy (3 runners online, 1 busy). 1 job is stuck.</span>
-  <span class="new">${tip(snap.tip_ci)}</span></p>
-  <p class="note">As of 14:02.</p>
-  <section class="new"><h2>Tests this week</h2>${week(snap.spent)}</section>
-  <section class="new"><h2>The same page in its other states</h2>
-  <h3>The finding's last sentence, for each state of main's newest commit</h3>
-  <ul class="states">${["failed", "running", "none", ""].map(w => `<li>${tip(w)}</li>`).join("")}</ul>
-  <h3>Tests this week, nothing landed</h3>
-  ${week({landed: 0, places: [["landing", 0, 0], ["test step", 0, 0], ["pull request", 0, 0], ["default branch", 3, 177], ["elsewhere", 0, 0]]})}
-  <h3>Tests this week, not read</h3>
-  ${week(null, "the CI system did not answer (gh: HTTP 502)")}
+function weekPart(w, phone) {
+  const rows = lines(w).map(([what, words, src]) => `<tr><td>${what}</td><td>${words === null ? notRead(w) : words}</td>${phone ? "" : `<td class="note">${src}</td>`}</tr>`).join("");
+  let html = `<p class="lede">${lede(w)}</p><p class="note">Since ${w.since}.</p>
+  <div class="scroll"><table><thead><tr><th>Measure</th><th>This week</th>${phone ? "" : "<th>From</th>"}</tr></thead><tbody>${rows}</tbody></table></div>`;
+  if (w.places) {
+    const t = w.places.reduce((a, p) => a + p[1], 0), m = w.places.reduce((a, p) => a + p[2], 0);
+    html += `<h3>Where they ran</h3><div class="scroll"><table><thead><tr><th>Where</th><th class="num">Tests</th><th class="num">Job-minutes</th></tr></thead><tbody>
+    ${w.places.map(p => `<tr><td>${p[0] === "default branch" ? "main" : p[0]}</td><td class="num">${n(p[1])}</td><td class="num">${n(p[2])}</td></tr>`).join("")}
+    <tr class="total"><td>All</td><td class="num">${n(t)}</td><td class="num">${n(m)}</td></tr></tbody></table></div>`;
+  } else {
+    html += `<h3>Where they ran</h3><p>${notRead(w)}</p>`;
+  }
+  html += `<h3>Re-runs: checks that failed and then passed on the same commit</h3>`;
+  if (w.reruns === null) html += `<p>${notRead(w)}</p>`;
+  else if (!w.reruns.length) html += `<p>No check was run again this week.</p>`;
+  else html += `<div class="scroll"><table><thead><tr><th>Check</th><th>Test</th><th>Kind</th><th class="num">Times</th>${phone ? "" : '<th class="num">Commits</th>'}</tr></thead><tbody>
+    ${w.reruns.map(r => `<tr><td>${r.check}</td><td>${r.test ? `<code>${r.test}</code>` : '<span class="note">no test named</span>'}</td><td>${r.world ? '<span class="mark unknown">◌ The world ended it</span>' : '<span class="mark stuck">✕ Flaky</span>'}</td><td class="num">${r.times}</td>${phone ? "" : `<td class="num">${r.commits}</td>`}</tr>`).join("")}</tbody></table></div>`;
+  return html;
+}
+function settingsPart() {
+  const live = SETTINGS.filter(s => s.change === "settings-set"), code = SETTINGS.filter(s => s.change === "ci-settings"), fixed = SETTINGS.filter(s => !s.change);
+  const ctl = s => s.name === "landing.ask_after_failed_tests"
+    ? `<select id="t-${s.name}"><option selected>Off: your yes stands</option><option>On: ask again</option></select>`
+    : `<input id="t-${s.name}" type="number" min="1" value="${s.value}">`;
+  return `<h3>Live: read by the next run (factory/config)</h3>
+  <div class="settings">${live.map(s => `<div class="field"><label for="t-${s.name}">${s.label} <span class="note">[${s.name.replace(".", "] ")}</span></label>${ctl(s)}<div class="help">${s.does}</div></div>`).join("")}</div>
+  <p><button>Review changes…</button> <span class="note">Nothing changes until you confirm on the next page.</span></p>
+  <h3>In the code: a pull request (.factory.toml)</h3>
+  <dl class="facts">${code.map(s => `<dt>${s.label} [${s.name.replace(".", "] ")}</dt><dd>${s.value} <span class="note">· ${s.does}</span></dd>`).join("")}</dl>
+  <p class="note"><a href="#settings">Change them in CI's settings below</a>.</p>
+  <h3>Fixed</h3>
+  <dl class="facts">${fixed.map(s => `<dt>${s.label}</dt><dd>${s.value}: ${s.does}. <span class="note">Why fixed: ${s.fixed}.</span></dd>`).join("")}</dl>`;
+}
+function testsPart(w, phone) {
+  const places = PLACES.map(p => `<tr><td>${p.flow_name}</td><td><a href="#">${p.step}</a> <span class="note">${p.step_name}</span></td>${phone ? "" : `<td>${p.before || "—"}</td>`}<td>${p.always ? `<span class="mark passed">● Always</span> <span class="note">${p.always}</span>` : "placed in the flow"}</td></tr>`).join("");
+  return `<section class="new"><h2>Tests</h2>
+  <h3>The full tests</h3><p class="lede">${UNIT.sentence}</p>
+  <div class="scroll"><table><thead><tr><th>Workflow</th>${phone ? "" : "<th>File</th>"}</tr></thead><tbody>${UNIT.workflows.map(x => `<tr><td>${x.name}</td>${phone ? "" : `<td><code>${x.file}</code></td>`}</tr>`).join("")}</tbody></table></div>
+  <details><summary>Its 14 checks</summary><p class="note">${UNIT.checks.join(" · ")} …</p></details>
+  <h3>Where they run</h3>
+  <div class="scroll"><table><thead><tr><th>Flow</th><th>Step</th>${phone ? "" : "<th>Before</th>"}<th>Why</th></tr></thead><tbody>${places}</tbody></table></div>
+  <p class="info">ⓘ To run them earlier, move them or take them out: on the flow's page, "Add a step" → "Run the full tests" after <code>open-pr</code>, or the step's "Place in the flow", then "Review and change it live…". The next run follows.</p>
+  <h3>This week</h3>${weekPart(w, phone)}
+  <h3>Settings</h3>${settingsPart()}
   </section>`;
 }
-const projects = [
-  {name: "acme/shop", state: "healthy", per: 2.1},
-  {name: "acme/blog", state: "healthy", per: null, landed: 0},
-  {name: "acme/infra", state: "could not be read", per: undefined},
-];
-function every(phone) {
-  const col = p => p.per === undefined ? "not read" : p.per === null ? "none landed" : p.per.toFixed(1);
-  const head = `<th>Project</th><th>CI</th>${phone ? "" : '<th class="num new">Runs per landed change</th>'}`;
-  const rows = projects.map(p => `<tr><td>${p.name}</td><td>${p.state}</td>${phone ? "" : `<td class="num">${col(p)}</td>`}</tr>`).join("");
-  return `<h1>CI</h1><p class="lede">3 projects: 2 healthy, 1 could not be read.</p>
-  <div class="scroll"><table><thead><tr>${head}</tr></thead><tbody>${rows}</tbody></table></div>`;
+function page(w, phone) {
+  return `<h1>acme/shop · CI</h1>
+  <p class="lede">CI runs on pool, which is healthy (3 runners online, 1 busy). Nothing is stuck. <span class="new">main's newest commit (5d1e0c2) passed its tests. <span class="mark passed">✓ passed</span></span></p>
+  <p class="note">As of 14:02.</p>
+  ${testsPart(w, phone)}
+  <h2>Where CI runs</h2><p class="note">(the page continues as it is: targets, settings, runs, runners)</p>`;
 }
-document.getElementById("desk").innerHTML = page();
-document.getElementById("phone").innerHTML = page();
-document.getElementById("every-desk").innerHTML = every(false);
-document.getElementById("every-phone").innerHTML = every(true);
+function flowPage() {
+  return `<h1>acme/shop · Feature delivery</h1>
+  <p class="lede new">The full tests run at landing on every change; this flow also runs them at <code>checks</code> (Run the full tests), before <code>approve-merge</code>.</p>
+  <p class="note">(the flow's picture and its steps follow, as they are)</p>`;
+}
+const frames = document.getElementById("frames");
+for (const [cap, w] of [["Usual week", USUAL], ["Nothing landed this week", QUIET], ["The CI system not read (the lane's queue and the run log read)", UNREAD]]) {
+  frames.insertAdjacentHTML("beforeend", `<p class="rowcap">${cap}</p><div class="row">
+   <div class="frame desk"><div class="cap">Project CI page · desk, 1000 px · <b>${cap}</b></div><main>${page(w, false)}</main></div>
+   <div class="frame phone"><div class="cap">Project CI page · phone, 390 px · <b>${cap}</b></div><main>${page(w, true)}</main></div></div>`);
+}
+frames.insertAdjacentHTML("beforeend", `<p class="rowcap">A flow's page: its first line</p><div class="row">
+  <div class="frame desk"><div class="cap">Flow page · desk</div><main>${flowPage()}</main></div>
+  <div class="frame phone"><div class="cap">Flow page · phone</div><main>${flowPage()}</main></div></div>`);
 </script>
 </body>
 </html>
