@@ -210,7 +210,7 @@ def read_answers(path: Path) -> tuple[dict[str, dict[str, str]], list[str]]:
     return answers, problems
 
 
-def sent_of(run: Any, step: str, since: int) -> tuple[dict[str, int], dict[str, int], int]:
+def sent_of(run: Any, step: str, since: int) -> tuple[dict[str, int], dict[str, int]]:
     """From the run's record after its place `since`: the times the bar `step` sent each finding to the build (the keys
     in each SENT file its attempts kept), and the place (a step row's `seq`) of the last time."""
     from . import outputs, runlog
@@ -541,11 +541,11 @@ def review_bar(cfg: config_mod.Config, run: Any, given: Callable[[str], str]) ->
     bar = lenses.bar_of(given("fix"))
     step = os.environ.get("FACTORY_STEP", "")
     since = lenses.answered_at(run)
-    sent, last, rounds = lenses.sent_of(run, step, since)  # rounds: the bar's own sends since the person last answered
+    sent, last = lenses.sent_of(run, step, since)
     found, problems = lenses.answers_of(run, since)
     answered = {k: a for k, (seq, a) in found.items() if seq > last.get(k, since)}  # given since it last went back
     bound = cfg.review.returns()
-    routes = lenses.route(lenses.at_bar(report, bar), sent, answered, bound, rounds)
+    routes = lenses.route(lenses.at_bar(report, bar), sent, answered, bound)
     back = [r for r in routes if r.to == lenses.BUILD]
     out = Path(os.environ.get("FACTORY_OUT") or Path.cwd())
     (out / lenses.SENT).write_text(json.dumps({"sent": [r.key for r in back]}) + "\n")
