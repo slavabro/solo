@@ -8,10 +8,8 @@ import unittest
 from factory_runtime.live.bindings import sse, threaded
 from factory_runtime.live.core.hub import Hub
 from factory_runtime.live.core.model import Answer, Beat, Push, ReadKey, Still, UnknownRead
-from factory_runtime.live.testing.conformance import TickerContract, spec_of
+from factory_runtime.live.testing.conformance import WAIT_LIMIT, TickerContract, spec_of
 from factory_runtime.live.testing.fakes import FakeClock, FakeProducer, FakeTicker
-
-LIMIT = 10.0  # the test's own bound on a wait: a hung thread fails the test, it never decides an outcome
 
 
 class FramingTest(unittest.TestCase):
@@ -53,7 +51,7 @@ class StreamTest(unittest.TestCase):
         reader = threading.Thread(target=lambda: got.append(next(chunks)))
         reader.start()
         self.hub.publish(ReadKey("plain"), Answer({"n": 1}))
-        reader.join(LIMIT)
+        reader.join(WAIT_LIMIT)
         self.assertEqual(len(got), 1)
         self.assertIn(b"event: read", got[0])
         chunks.close()
@@ -78,13 +76,13 @@ class ThreadTickerTest(TickerContract, unittest.TestCase):
 
     def run_until(self, ticker, calls, want):
         while calls[0] < want:
-            self.assertTrue(self.event.wait(LIMIT), "the ticker never called")
+            self.assertTrue(self.event.wait(WAIT_LIMIT), "the ticker never called")
             self.event.clear()
 
     def after_cancel(self, ticker, calls):
         # the proof: every ticker thread has ended, so nothing is left that could call again
         for thread in [t for t in threading.enumerate() if t.name == threaded.ThreadTicker.NAME]:
-            thread.join(LIMIT)
+            thread.join(WAIT_LIMIT)
             self.assertFalse(thread.is_alive())
 
 

@@ -27,6 +27,7 @@ from unittest import mock
 from factory_runtime.live import Beat, Push, ReadSpec, Scope, Still, UnknownRead
 from factory_runtime.live.core.hub import Hub, Measures
 from factory_runtime.live.testing.fakes import FakeClock, FakeProducer, FakeTicker
+from factory_runtime.live.testing.conformance import WAIT_LIMIT
 
 from engine import cli, live as live_mod, ops, readings as readings_mod, registry, schedules, settings as settings_mod, tokens
 from engine.desk import pages, repos
@@ -40,7 +41,6 @@ from tests.repo_fixture import git, make_repo
 from tests.test_desk_samples import desk_branches
 
 ACME = lambda scope: scope.startswith("acme/")  # noqa: E731 — the scopes the fakes' "g" has: acme's projects
-LIMIT = 10.0  # seconds a test waits on an event before it calls the wait failed: its own bound, never a sleep
 BOUND = 60.0  # the liveness bound the fake hub is given
 
 
@@ -216,7 +216,7 @@ class PersonsChangeTest(unittest.TestCase):
         go.set()
 
         def fetch(key: str | None) -> int:
-            self.assertTrue(go.wait(LIMIT), "the read was never let go")
+            self.assertTrue(go.wait(WAIT_LIMIT), "the read was never let go")
             return n["v"]
         w.readings.declare("t", fetch)
         self.assertEqual(w.readings.answering().read("t").value, 1)
@@ -228,7 +228,7 @@ class PersonsChangeTest(unittest.TestCase):
 
         def waiting(key: str | None, seconds: float | None) -> None:  # the next page waits: now the read may end
             go.set()
-            real(key, LIMIT)
+            real(key, WAIT_LIMIT)
         kept._wait = waiting  # type: ignore[method-assign]
         self.addCleanup(go.set)
         w.readings.changed()  # the action: expires the key, and the hub reads it again behind the page
@@ -770,11 +770,11 @@ class NoticesTest(unittest.TestCase):
         stop = live_mod.Notices(self.readings).listen(changed)
         self.addCleanup(stop)
         stores.announce("flow.runs", "p")
-        self.assertTrue(got.wait(LIMIT))
+        self.assertTrue(got.wait(WAIT_LIMIT))
         self.assertEqual(heard, [("flow.runs", "p")])
         got.clear()
         stores.announce()
-        self.assertTrue(got.wait(LIMIT))
+        self.assertTrue(got.wait(WAIT_LIMIT))
         self.assertEqual(sorted(heard[1:]), [("flow.runs", None), ("inbox", None)])  # GitHub is told by no notice
 
     def test_a_kind_that_fails_never_stops_the_listener(self):
@@ -791,7 +791,7 @@ class NoticesTest(unittest.TestCase):
         self.addCleanup(stop)
         stores.announce()  # every local kind: flow.runs fails, inbox is still told
         stores.announce("github.ci", "/x")  # and the next notice still arrives
-        self.assertTrue(got.wait(LIMIT))
+        self.assertTrue(got.wait(WAIT_LIMIT))
         self.assertEqual(heard, [("inbox", None), ("github.ci", "/x")])
 
     def test_the_workers_interceptor_announces_once_when_an_activity_ends_raising_or_not(self):
@@ -836,7 +836,7 @@ class Stream:
     """An open SSE response read frame by frame."""
 
     def __init__(self, port: int, target: str, headers: dict[str, str]) -> None:
-        self.conn = http.client.HTTPConnection("127.0.0.1", port, timeout=LIMIT)
+        self.conn = http.client.HTTPConnection("127.0.0.1", port, timeout=WAIT_LIMIT)
         self.conn.request("GET", target, headers={"Host": f"localhost:{port}", **headers})
         self.resp = self.conn.getresponse()
 
@@ -890,7 +890,7 @@ class RoutesTest(unittest.TestCase, Isolated, Served):
         self.addCleanup(go.set)
 
         def slow(settings: EngineSettings) -> list[Any]:
-            go.wait(LIMIT)
+            go.wait(WAIT_LIMIT)
             return []
         with mock.patch.object(ops, "fleet", slow):
             stream = Stream(self.port, "/live?read=fleet", {"Cookie": self.cookie})
@@ -929,10 +929,10 @@ class RoutesTest(unittest.TestCase, Isolated, Served):
         with mock.patch.object(cli, "print", shown, create=True):  # the CLI's own token: none given
             watching = threading.Thread(target=cli.cmd_watch, args=(settings, args))
             watching.start()
-            self.assertTrue(two.wait(LIMIT))  # the beat and the first answer
+            self.assertTrue(two.wait(WAIT_LIMIT))  # the beat and the first answer
             self.machines.append({"id": "m1"})
             self.desk.readings.changed()  # the registry changed: the hub reads it again
-            watching.join(LIMIT)
+            watching.join(WAIT_LIMIT)
         self.assertEqual([p["event"] for p in printed], ["beat", "read", "read"])
         self.assertNotEqual(printed[1]["version"], printed[2]["version"])
 
@@ -976,7 +976,7 @@ class RoutesTest(unittest.TestCase, Isolated, Served):
                 before.append(token)
                 if len(before) == 2:
                     both_read.set()
-            if not both_read.wait(LIMIT):
+            if not both_read.wait(WAIT_LIMIT):
                 raise AssertionError("the other CLI never reached its first read")
             return token
 
@@ -990,7 +990,7 @@ class RoutesTest(unittest.TestCase, Isolated, Served):
             for t in both:
                 t.start()
             for t in both:
-                t.join(LIMIT)
+                t.join(WAIT_LIMIT)
         self.assertEqual([t for t in both if t.is_alive()], [], "a CLI still runs after its join")
         self.assertEqual(failed, [])
         self.assertEqual(before, [None, None])  # both came to the lock with no token

@@ -14,6 +14,7 @@ from engine.desk import pages
 from engine import readings as readings_mod
 from engine.readings import READERS, Kept, Reader, Reading, Readings, Stamped, Unanswered, scope
 from factory_runtime.live import Scope, UnknownRead
+from factory_runtime.live.testing.conformance import WAIT_LIMIT
 from engine.factory import atonce, ui
 from engine.factory import ui_fmt as fmt
 
@@ -369,7 +370,6 @@ class ReadingsTest(unittest.TestCase):
 
 
 EVERY = lambda scope: True  # noqa: E731 — a test's scope rule: every scope exists
-LIMIT = 10.0  # a wait's own bound in a test: a hung read fails it, never decides it
 
 
 class DeclaredTest(unittest.TestCase):
@@ -450,18 +450,18 @@ class DeclaredTest(unittest.TestCase):
             calls[0] += 1
             started.set()
             if calls[0] == 1:
-                self.assertTrue(held.wait(LIMIT), "the first read was never let go")
+                self.assertTrue(held.wait(WAIT_LIMIT), "the first read was never let go")
             return n["v"]
         readings.declare("g", fetch, EVERY)
         kept = readings.of("g")
         self.addCleanup(held.set)
         kept.produce("acme/app")
-        self.assertTrue(started.wait(LIMIT))
+        self.assertTrue(started.wait(WAIT_LIMIT))
         n["v"] = 2  # changed while the first read runs: what it returns may be from before
         kept.produce("acme/app")
         kept.produce("acme/app")  # two calls meanwhile are one more read, not two
         held.set()
-        kept._wait("acme/app", LIMIT)
+        kept._wait("acme/app", WAIT_LIMIT)
         self.assertEqual((calls[0], kept.peek("acme/app").value), (2, 2))
 
     def test_a_reader_that_takes_a_scope_says_which_exist(self):

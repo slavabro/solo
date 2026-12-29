@@ -16,6 +16,13 @@ from ..core.hub import Hub, Subscription
 from ..core.model import Answer, Beat, Push, ReadKey, ReadSpec, Scope, Still, UnknownRead
 from .fakes import FakeClock, FakeProducer, FakeTicker
 
+# The one bound, in seconds, a test of the live module puts on a wait (an event, a join, a socket, node's run of the
+# client conformance). It never decides an outcome: the fakes drive every outcome by hand, so a healthy wait ends at
+# once and only a hung one meets this bound, which then fails the test instead of hanging the suite. A chosen value,
+# because no state or probe can say when a hung wait has hung: it sits far above the slowest healthy wait on a loaded
+# CI runner (node's whole run is under a second), so meeting it means a hang, never a slow machine.
+WAIT_LIMIT = 10.0
+
 SPECS = {
     "plain": ReadSpec("plain", 60.0, clock_fields=frozenset({"read_at", "at"})),
     "probed": ReadSpec("probed", 30.0),
