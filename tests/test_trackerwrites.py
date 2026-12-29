@@ -205,6 +205,9 @@ class Rewrite(unittest.TestCase):
                         "gh api graphql -f query='query { viewer { login } }'",
                         'git commit -m "fix: gh issue close 1"', 'echo "gh issue close 1"',
                         "gh -R other/repo issue close 1", "gh api -X POST repos/other/repo/issues/1/comments -f body=x",
+                        # another repo's: the tracker's line is not this call's, whatever flag it carries
+                        "gh api -X POST repos/other/repo/issues/1/comments -f body=x -R o/r",
+                        "gh api -X POST repos/other/repo/issues/1/comments -f body=x --repo=o/r",
                         "gh issue close https://github.com/other/repo/issues/1", "ls; git status"):
             with self.subTest(command):
                 self.assertIsNone(self.route(command))
@@ -222,6 +225,9 @@ class Rewrite(unittest.TestCase):
                    "gh api -X POST repos/{owner}/{repo}/issues/5/comments -f body=x -R o/r": flag,  # -R names nothing here
                    "gh api repos/o/r/issues/5/comments -X POST -f body=x -R o/r": flag,  # its path is the tracker's
                    "gh api repos/o/r/issues/5/comments -X POST -f body=x --repo=x": flag,  # whatever the flag says
+                   "gh api repos/o/r/issues/5/comments -X POST -f body=x --repo=": flag,  # or with no value at all
+                   'gh api repos/o/r/issues/5/comments -X POST -f body=x -R ""': flag,
+                   "gh api repos/o/r/issues/5/comments -X POST -f body=x -R": flag,
                    "gh -R o/r api repos/o/r/issues/5/comments -X POST -f body=x": flag,
                    "gh api graphql -R o/r -f query='mutation { closeIssue(input: {issueId: \"I\"}) { x } }'": flag,
                    "gh label create x": "", "gh -R o/r issue close 1 && gh issue close 5": "",
@@ -433,7 +439,10 @@ class Rewrite(unittest.TestCase):
         self.assertIn("is no write", gh_table.refuses(["pr", "create", "--fill"], MINE))
         self.assertIn("not the project's tracker", gh_table.refuses(["-R", "other/repo", "issue", "close", "1"], MINE))
         for argv in (["api", "-X", "POST", "repos/o/r/issues/5/comments", "-f", "body=x", "-R", "o/r"],
-                     ["api", "-X", "POST", "repos/{owner}/{repo}/issues/5/comments", "-f", "body=x", "--repo=o/r"]):
+                     ["api", "-X", "POST", "repos/{owner}/{repo}/issues/5/comments", "-f", "body=x", "--repo=o/r"],
+                     ["api", "-X", "POST", "repos/o/r/issues/5/comments", "-f", "body=x", "--repo="],
+                     ["api", "-X", "POST", "repos/o/r/issues/5/comments", "-f", "body=x", "-R", ""],
+                     ["api", "-X", "POST", "repos/o/r/issues/5/comments", "-f", "body=x", "-R"]):
             with self.subTest(argv):  # gh api takes no repo flag: gh would refuse it, so the step says what it takes
                 self.assertEqual(gh_table.refuses(argv, MINE),
                                  f"`gh {shlex.join(argv)}` {gh_table.API_REPO_FLAG.format('o/r')}")

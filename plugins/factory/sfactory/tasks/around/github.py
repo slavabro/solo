@@ -163,17 +163,20 @@ def attached(words: Sequence[str]) -> str:
     return next((words[i] for i in _attached_at(words)), "")
 
 
-def _strip_repo(words: Sequence[str]) -> tuple[list[str], str]:
-    """The words without `-R/--repo` (anywhere among them), and that flag's value as given ("" for none)."""
-    kept, skip = [], False
+def _strip_repo(words: Sequence[str]) -> tuple[list[str], str | None]:
+    """The words without `-R/--repo` (anywhere among them), and that flag's value as given: None when the call carries
+    no such flag, "" when it carries one with no value (`--repo=`, `-R ""`, a last `-R`). The one owner of whether a
+    call carries a repo flag: the hook and the step both read it here (`found`'s `flagged`)."""
+    kept, skip, given = [], False, False
     for w in words:
         if skip or w.startswith("--repo="):
-            skip = False
+            skip, given = False, True
             continue
         skip = w in ("-R", "--repo")
+        given = given or skip
         if not skip:
             kept.append(w)
-    return kept, _flag(words, "-R", "--repo")
+    return kept, _flag(words, "-R", "--repo") if given else None
 
 
 def calls(part: str) -> list[Call]:
@@ -399,18 +402,18 @@ def _api(words: Sequence[str]) -> Found | None:
     return ApiFound(row, number[1] if number else "KEY", _repo(target[1]) if target else "", host)
 
 
-def found(words: Sequence[str], repo: str) -> Found | None:
-    """The tracker write one call makes (its words less the repo flag, and that flag's value as given; `gh api` takes
-    none, so on it the flag only marks the call `flagged`), the task it names and the repo it targets; None when it
-    makes none."""
+def found(words: Sequence[str], repo: str | None) -> Found | None:
+    """The tracker write one call makes (its words less the repo flag, and that flag's value as given, None for no
+    flag: `_strip_repo`; `gh api` takes none, so on it the flag, whatever its value, only marks the call `flagged`),
+    the task it names and the repo it targets; None when it makes none."""
     if len(words) >= 2:
         sub, reason = f"{words[0]} {words[1]}", _flag(words, "-r", "--reason").lower()
         row = next((w for w in WRITES if sub in w.gh and w.reason in ("", reason)), None)
         if row:
             key, at = _key(words[2:])
-            return Found(row, key, _repo(repo) or at)
+            return Found(row, key, _repo(repo or "") or at)
     hit = _api(words) if words and words[0] == "api" else None
-    return replace(hit, flagged=True) if hit and repo else hit
+    return replace(hit, flagged=True) if hit and repo is not None else hit
 
 
 def lands(hit: Found, mine: str) -> bool:
@@ -517,12 +520,12 @@ def refuses(argv: Sequence[str], mine: str, places: Places | None = None) -> str
         return (f"`{line}` holds `{word}`, a flag with its value in the same word, which this does not read as gh does: "
                 f"give each flag's value as its own word")
     words, repo = _strip_repo(argv)
-    if words[:1] == ["api"] and len(words) < len(argv):
-        return f"`{line}` {API_REPO_FLAG.format(mine or 'OWNER/NAME')}"
     hit = found(words, repo)
     if hit is None:
         return (f"`{line}` is no write to the tracker's issues, comments, links, milestones or labels (a read, another "
                 f"subject, or a GraphQL document that holds more than those): run it with `{CLIENT}` itself")
+    if isinstance(hit, ApiFound) and hit.flagged:  # the hook's own question (`ours`), on the same `found`
+        return f"`{line}` {API_REPO_FLAG.format(mine or 'OWNER/NAME')}"
     if not mine:
         return f"`{line}` is refused: the project's tracker has no GitHub repo (`[tracker] repo`, else its origin)"
     if not lands(hit, mine):
