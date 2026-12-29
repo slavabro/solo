@@ -659,6 +659,9 @@ class ClockTest(unittest.TestCase, Isolated, Served):
         for patch in (mock.patch.object(self.desk, "_client", client),
                       mock.patch.object(ops, "fleet", lambda settings: machines),  # the machine registry, as kept
                       mock.patch.object(usage, "PROJECTS", transcripts),
+                      # and a scan store of its own: the process's holds what an earlier test's Desk scanned
+                      mock.patch.object(usage, "DB", self.base / "usage.db"),
+                      mock.patch.object(usage, "CACHE", self.base / "usage"),
                       mock.patch.dict(production.RECORDS, {"github-deployments": _Record(heard_at.isoformat())}),
                       mock.patch.dict(deploy_releases.SOURCES, {"merges": lambda root, branch, gate, running=(): merges}),
                       mock.patch.object(deploy_health, "probe", lambda probe: deploy_model.Health("healthy", "answered 200"))):
@@ -725,7 +728,7 @@ class ClockTest(unittest.TestCase, Isolated, Served):
         """The declaration is what the change test reads: the open steps' times move between two reads of the run
         log and the version holds; the same move in a field no reader declares is a new version."""
         reader = READERS["overview.runs"]
-        self.assertEqual(reader.clock, frozenset({"counted.open"}))
+        self.assertEqual(reader.clock, frozenset({"counted.open", "counted.at"}))
         self.assertEqual(live_mod.clock_fields(reader), readings_mod.READING_CLOCK | reader.clock)
         self.assertEqual(live_mod.Specs(self.desk.readings)("overview.runs").clock_fields,
                          live_mod.clock_fields(reader))

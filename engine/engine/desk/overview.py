@@ -69,14 +69,15 @@ class Counted:
     24 hours before, the open runs slow in the step they are in (past its usual: `step_usuals`), and how long each
     open step of an open run had run as of the read (`open`, keyed by `open_key`). Carried in the read's value as
     facts, so the re-read at the reader's fresh finds a run leaving the 24 hours or turning slow as a new version, and
-    the page is pushed it; a page never measures them to its own moment. `open` moves with the clock alone: it is the
-    read's moment, declared by its path on the `overview.runs` reader (`Reader.clock`), so its moving alone is no new
-    version and the page shows it as of the read."""
+    the page is pushed it; a page never measures them to its own moment. `open` and `at` move with the clock alone:
+    they are the read's moment, declared by their paths on the `overview.runs` reader (`Reader.clock`), so their
+    moving alone is no new version and the page shows them as of the read."""
 
     day: tuple[str, ...] = ()  # run ids
     day_before: tuple[str, ...] = ()
     slow: tuple[str, ...] = ()
     open: Mapping[str, float] = field(default_factory=dict)  # open_key(run, step) -> seconds it had run at the read
+    at: float = 0.0  # seconds since the epoch: the moment all of it is counted to, the read's
 
 
 def open_key(run_id: str, seq: int) -> str:
@@ -95,7 +96,7 @@ def counted(runs: list[Any], now: float) -> Counted:
     opened = {open_key(run.id, st.seq): max(0.0, now - b) for run in runs if not run.ended for st in run.steps
               if not st.ended and (b := _ts(st.begun)) is not None}
     return Counted(tuple(r.id for r in runs if _started(r) >= now - 86400),
-                   tuple(r.id for r in runs if now - 2 * 86400 <= _started(r) < now - 86400), tuple(slow), opened)
+                   tuple(r.id for r in runs if now - 2 * 86400 <= _started(r) < now - 86400), tuple(slow), opened, now)
 
 
 @dataclass(frozen=True)
@@ -1134,9 +1135,9 @@ def ci_trend(r: Reads) -> str:
 def steps_trend(r: Reads) -> str:
     """Where flow time went in the trend window: each (flow, step)'s share of the time runs spent in steps, an open
     step counted with its time as of the run log's read (`Counted.open`: a step waiting for a decision is time too),
-    and said with the moment it is counted to ("one still open, counted to 09:05"): that read's time, drawn with no
-    live key, so a re-read that found nothing new (a Still) moves neither it nor the shares, and a redraw or a fresh
-    load moves both."""
+    and said with the moment it is counted to ("one still open, counted to 09:05"): that read's moment (`Counted.at`),
+    never the page's, drawn with no live key, so a re-read that found nothing new (a Still) moves neither it nor the
+    shares, and a redraw or a fresh load moves both."""
     if (unknown := runlog_unread(r, "Time per step", "/runs")) is not None:
         return unknown
     spent: dict[tuple[str, str, str], list[float]] = {}
@@ -1152,8 +1153,7 @@ def steps_trend(r: Reads) -> str:
     if not whole:
         return tile("Time per step", "/runs", empty(f"No step ran in the last {r.days} days."))
     open_steps = {(x.project, x.process, x.open_step.step) for x in r.runs if not x.ended and x.open_step}
-    read = r.runs_read.read_at if r.runs_read is not None and r.runs_read.read_at is not None else r.now
-    still_open = f" · one still open, counted to {moment(read)}"  # the read's moment: the open time is counted to it
+    still_open = f" · one still open, counted to {moment(r.counts.at)}"  # the moment the open time is counted to
     rows = []
     for (project, process, step), took in spent.items():
         note = (e(f"{ui_fmt.share(sum(took), whole)} · {plural(len(took), 'time')}")

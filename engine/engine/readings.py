@@ -150,7 +150,8 @@ READERS: dict[str, Reader] = {r.kind: r for r in (
     Reader("answered", scope=Scope.OPTIONAL, source="the action log", local=True,  # decisions answered, by days back
            fresh=15),  # chosen: notices bring a read forward: how late a change none told may show is a person's
     Reader("overview.runs", "the run log", local=True,  # the Overview's run trend
-           clock=frozenset({"counted.open"}),  # each open step's time as of the read (overview.Counted.open)
+           clock=frozenset({"counted.open", "counted.at"}),  # each open step's time as of the read, and that moment
+           # (overview.Counted.open, .at)
            fresh=15),  # chosen: notices bring a read forward: how late a change none told may show is a person's
     Reader("fleet", "the machine registry", local=True,  # every machine and its roles
            fresh=15),  # chosen: notices bring a read forward: how late a change none told may show is a person's
