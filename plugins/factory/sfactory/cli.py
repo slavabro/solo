@@ -167,6 +167,7 @@ def show_brief(args: argparse.Namespace) -> int:
 
 def show_inbox(as_json: bool) -> int:
     from . import brief
+    from . import flow as flow_mod
 
     items = brief.waiting()
     if as_json:
@@ -181,11 +182,12 @@ def show_inbox(as_json: bool) -> int:
             print(f"  run {i['run']}")
             continue
         kind = i.get("kind", "person")
+        late = flow_mod.late_words(flow_mod.item_wait(i))  # from the item's facts, as it prints
         print(f"{i['step_name']} · {i['name']} · {i['project']}" + (f" · {i['subject']}" if i["subject"] else "")
-              + f" · {i.get('waits_for') or kind} since {i['since']}" + (f" ({i['late']})" if i.get("late") else ""))
-        if i.get("says") and kind not in ("person", "agent-question"):
+              + f" · {i.get('waits_for') or kind} since {i['since']}" + (f" ({late})" if late else ""))
+        if i.get("says") and kind not in flow_mod.ANSWER_KINDS:
             print(f"  {i['says']}")
-        if kind in ("person", "agent-question"):
+        if kind in flow_mod.ANSWER_KINDS:
             print(f"  factory brief {i['run']}")
         if command := i.get("command"):  # what the kind offers (brief.command_for); a hold offers nothing
             print(f"  {command.replace('OUTCOME', ' | '.join(i.get('outcomes') or ['OUTCOME']))}")

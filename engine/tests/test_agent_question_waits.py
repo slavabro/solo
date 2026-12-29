@@ -132,7 +132,8 @@ class AnAgentsQuestionWaitsOnEveryFace(unittest.TestCase, Isolated, Served):
         [item] = [i for i in ops.inbox(self.settings) if i["run"] == self.run_id]
         self.assertEqual((item["step"], item["question"], item["case"]["headline"]), ("plan", QUESTION, QUESTION))
         lines = self.engine_inbox().splitlines()
-        self.assertTrue(any(line.endswith(f"asks: {LINE}") for line in lines), lines)  # the question, on one line
+        # the question, on one line, then the moment the wait turns late (`flow.late_words`, from the item's facts)
+        self.assertTrue(any(re.search(f"asks: {re.escape(LINE)} \\(late from [^)]+\\)$", line) for line in lines), lines)
         self.assertIn(f"  factory brief {self.run_id}", lines)  # where to read it first
         self.assertIn(f"  factory engine flow answer {self.run_id} plan answered --note 'your answer'", lines)
         self.assertIn(asked, self.get("/inbox")[2])
@@ -153,7 +154,8 @@ class AnAgentsQuestionWaitsOnEveryFace(unittest.TestCase, Isolated, Served):
         bounded = {**item, "outcomes": [factory_flow.CONTINUE, factory_flow.STOP]}
         with mock.patch.object(ops, "inbox", return_value=[bounded]):
             lines = self.engine_inbox().splitlines()
-        self.assertTrue(any(line.endswith(f"asks: {LINE} — continue / stop") for line in lines), lines)
+        self.assertTrue(any(re.search(f"asks: {re.escape(LINE)} — continue / stop \\(late from [^)]+\\)$", line)
+                            for line in lines), lines)
         self.assertIn(f"  factory brief {self.run_id}", lines)
         self.assertIn(f"  factory engine flow answer {self.run_id} plan OUTCOME", lines)
 
@@ -260,7 +262,7 @@ class EngineInboxSaysEachKindsOffer(unittest.TestCase):
         return out.getvalue()
 
     def test_a_pause_prints_its_unpause_and_a_hold_nothing_to_run(self):
-        paused = {**self.BASE, "run": "r-1", "kind": "paused", "offers": "unpause", "late": "late: reminded 2 times",
+        paused = {**self.BASE, "run": "r-1", "kind": "paused", "offers": "unpause", "reminded": 2,
                   "says": "Paused from the Desk: “the sandbox is down”; its session stopped and its work is kept",
                   "command": "factory engine flow unpause r-1"}
         held = {**self.BASE, "run": "r-2", "kind": "spend", "offers": "", "command": "",

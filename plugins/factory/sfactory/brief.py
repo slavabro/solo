@@ -439,7 +439,9 @@ def command_for(wait: Any, run: runlog.Run) -> str:
     """What a wait of this kind offers, as the command that does it: the one table both inboxes (the CLI's and the
     Desk's) and a session's watch read. A decision or an agent's question: its answer; a pause: its unpause; a hold or a
     wait that could not be read: nothing (the run goes on by itself, or the reason names what to mend)."""
-    if wait.kind in ("person", "agent-question"):
+    from . import flow
+
+    if wait.kind in flow.ANSWER_KINDS:
         return answer_command(run, wait.step)
     if wait.kind == "paused":
         return unpause_command(run)
@@ -738,7 +740,7 @@ def _item(run: runlog.Run, resolve: Callable[[runlog.Run], Any] | None,
     item = dict(wait.item) if wait.item is not None else {k: v for k, v in unread_item(run, wait.step, "").items()
                                                           if k != "unread"}
     return {**item, "kind": wait.kind, "says": wait.says, "word": wait.word, "since": wait.since or item.get("since", ""),
-            "late": flow.late_words(wait), "waits_for": flow.wait_words(wait),
+            "gap": wait.gap, "reminded": wait.reminded, "waits_for": flow.wait_words(wait),
             "command": command_for(wait, run), "offers": OFFERS.get(wait.kind, "")}
 
 

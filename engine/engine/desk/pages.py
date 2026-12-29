@@ -1385,6 +1385,14 @@ def since_words(iso: str | None) -> str:
     return moment_of(iso) if iso else "—"
 
 
+def late_html(wait: factory_flow.WaitOf) -> str:
+    """How late a wait for a person is (`flow.late_of`), as HTML: "late: reminded 2 times", or "late from" the moment it
+    is or turns late (`ui.clock`, which the page's script keeps true), never a verdict worked out from the clock, so a
+    page left open stays true with nothing pushed; "" when it is not judged."""
+    words, at = factory_flow.late_of(wait)
+    return e(words) + (f" {ui.clock(at.timestamp())}" if at is not None else "")
+
+
 def took(seconds: float | None) -> str:
     """A duration as HTML (sfactory/ui/fmt.py owns how it reads)."""
     return e(ui_fmt.duration(seconds))
@@ -2194,8 +2202,8 @@ def run_page(settings: EngineSettings, view: ops.FlowView, run: dict[str, Any], 
     names it, so a wait begun or answered redraws it; one not read leaves the run's own state, and says why. `wait`:
     what it waits on as `flow.wait_of` says it (`run.wait`, a kept reading of facts: since when, the gap it is judged
     by, how often it was reminded), which the live part names too, so a pause or a reminder redraws it: a pause (as
-    `flow.pause_wait` words it) is said with Unpause, and the page says late from those facts as it draws
-    (`flow.late_words`). An open run whose step works (no wait, not a human step) offers Pause."""
+    `flow.pause_wait` words it) is said with Unpause, and the page says late from those facts as a moment (`late_html`: the
+    moment it is or turns late, true on a page left open with nothing pushed). An open run whose step works (no wait, not a human step) offers Pause."""
     told = told or {}
     waiting_on = wait.value if wait is not None else None
     known = waits.value
@@ -2246,8 +2254,8 @@ def run_page(settings: EngineSettings, view: ops.FlowView, run: dict[str, Any], 
         state = ui.pill(*RESULT_MARKS.get(run["result"], ("unknown", run["result"])))
     facts_ = [("Flow", e(view.name)), ("On", f"<strong>{e(on)}</strong>"),
               *([("Asks you", e(asked))] if asked else []),  # what its agent step waits on, whole on its own page
-              *([("Late", e(late))] if waiting_on is not None and (late := factory_flow.late_words(waiting_on))
-                and not run["ended"] else []),
+              *([("Late", late)] if waiting_on is not None and (late := late_html(waiting_on)) and not run["ended"]
+                else []),
               ("Started by", e(run.get("who") or "—")),
               ("Took", length), ("Cost", f'{usd(run["cost"])} <span class="note">({e(run["billing"])})</span>'),
               ("Tokens", count(run["tokens"]))]

@@ -33,7 +33,7 @@ from engine.desk import server as desk_server
 from engine.desk.repos import PR
 from engine.readings import Reading
 from engine.factory import flow as factory_flow
-from engine.factory import display, endings, endingsources, flowstats, goals, install, runlog, stores, tasks_model
+from engine.factory import display, endings, endingsources, flowstats, goals, install, runlog, stores, tasks_model, ui_fmt
 from engine.factory import tasks_store, ui
 from engine.factory import usage as usage_mod
 from engine.factory import sdlc as factory_sdlc
@@ -563,23 +563,32 @@ class FlowRenderTest(unittest.TestCase):
         ended = pages.run_page(settings, v, v.spend["runs"][0], [], **reads)
         self.assertEqual(sorted(named(ended)), ["flow.runs:demo@r1", "run.heard:feature-1@h1"])
 
-    def test_the_late_fact_is_said_from_the_kept_waits_facts_as_the_page_draws(self):
+    def test_the_late_fact_is_the_moment_it_turns_late_true_on_a_page_left_open(self):
         """The run's wait is a kept reading of facts (`run.wait`: since when, the gap it is judged by, how often it was
-        reminded) that the open run's live part names, so a pause or a reminder recorded pushes it; whether it is late
-        is said from those facts as the page draws, never kept."""
+        reminded) that the open run's live part names, so a pause or a reminder recorded pushes it. Late is drawn from
+        those facts as a moment, never a verdict worked out from the clock: with reminders off (the waiver's case, where
+        nothing is ever pushed as the gap passes) a page drawn before the wait is late already says when it turns late,
+        and drawn after, the same words, so a page left open is never untrue."""
         settings = settings_mod.EngineSettings(time_zone="UTC")
         v = view()
         going = {**v.spend["runs"][0], "ended": None, "result": None}
-        since = (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat()
-        wait = factory_flow.WaitOf("person", "approve", "Approve the design", since, gap=3600.0)
+        since = datetime.now(timezone.utc) - timedelta(hours=2)
+        wait = factory_flow.WaitOf("person", "approve", "Approve the design", since.isoformat(), gap=3 * 3600.0)
 
         def drawn(w: factory_flow.WaitOf) -> str:
             return pages.run_page(settings, v, going, [], known(ops.Waits()),
                                   wait=Reading(w, 1.0, wire="run.wait:feature-1", version="x1"))
-        page = drawn(wait)
-        self.assertIn("<dt>Late</dt><dd>late: no reminder sent</dd>", page)  # two hours in, judged by one
-        self.assertRegex(page, r'id="live-run" data-live data-reads="[^"]*run\.wait:feature-1@x1')
-        self.assertNotIn("<dt>Late</dt>", drawn(replace(wait, gap=3 * 3600.0)))  # its gap not yet past
+
+        def late_from(w: factory_flow.WaitOf) -> str:
+            at = (since + timedelta(seconds=w.gap)).timestamp()
+            return f'<dt>Late</dt><dd>late from <time datetime="{ui_fmt.iso(at)}" data-clock>'
+        before = drawn(wait)  # one hour before its moment, reminders off: nothing will push when it passes
+        self.assertFalse(wait.is_late())
+        self.assertIn(late_from(wait), before)
+        self.assertRegex(before, r'id="live-run" data-live data-reads="[^"]*run\.wait:feature-1@x1')
+        past = replace(wait, gap=3600.0)  # the same wait an hour past its moment
+        self.assertTrue(past.is_late())
+        self.assertIn(late_from(past), drawn(past))
         self.assertIn("<dt>Late</dt><dd>late: reminded 2 times</dd>", drawn(replace(wait, reminded=2)))
         self.assertNotIn("<dt>Late</dt>", drawn(replace(wait, gap=0.0)))  # not judged: nothing is claimed
 

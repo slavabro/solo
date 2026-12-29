@@ -33,6 +33,7 @@ from engine.workflows.flow import FlowWorkflow
 
 from temporalio.api.enums.v1 import EventType, PendingActivityState
 from temporalio.client import WorkflowExecutionStatus, WorkflowUpdateRPCTimeoutOrCancelledError
+from temporalio.service import RPCError, RPCStatusCode
 
 from engine import attributes, ops
 from engine.factory import flow as factory_flow
@@ -139,41 +140,130 @@ GATE = {"name": "Gate", "coalesce": True, "triggers": [{"manual": True}],
 
 
 class GoingBack(EngineCase):
-    """This change reverted: `release-waits`, run on this build before an older one is made Current, ends the workflow
-    of each run waiting for an answer and leaves its run log as it was, so the older build answers it its own way and
-    nothing is left pinned to this build."""
+    """This change reverted: `release-waits`, run on this build before an older one is made current, asks each workflow
+    that waits for an answer to let its wait go itself (the `release` Update, its own state deciding), leaves the run
+    log as it was, so the older build answers it its own way, and nothing is left pinned to this build; this build's
+    reconcile never opens a released wait again."""
 
-    async def test_release_ends_each_open_wait_and_leaves_the_run_log_as_it_was(self):
+    async def waiting(self) -> tuple[str, str]:
+        """Start the demo flow and return (workflow id, run id) once its run waits for a person, listed as waiting."""
+        first = await self.result(await ops.run_flow(self.client, self.settings, str(self.repo), "demo", "task", "T-1"))
+        run_id = first["run_id"]
+        wid = ops.run_workflow(self.settings, runlog.get(run_id))
+        await self.until(lambda: self.listed(run_id), "the open wait to be listed")
+        return wid, run_id
+
+    async def listed(self, run_id: str) -> bool:
+        return any(run_id in line for line in await ops.release_waits(self.client, self.settings, preview=True))
+
+    def logged(self) -> Any:  # noqa: ANN401
+        """`log_action` watched: what each release logged."""
+        watch = mock.patch.object(ops, "log_action", wraps=ops.log_action)
+        self.addCleanup(watch.stop)
+        return watch.start()
+
+    async def test_release_lets_each_open_wait_go_and_leaves_the_run_log_as_it_was(self):
         async with self.worker:
             await self.current()
-            first = await self.result(await ops.run_flow(self.client, self.settings, str(self.repo), "demo", "task",
-                                                         "T-1"))
-            run_id = first["run_id"]  # at a person's decision, waiting open in its workflow
+            wid, run_id = await self.waiting()
             before = runlog.get(run_id)
-            wid = ops.run_workflow(self.settings, before)
-
-            preview: list[str] = []
-
-            async def listed() -> bool:
-                preview[:] = await ops.release_waits(self.client, self.settings, preview=True)
-                return any(run_id in line for line in preview)
-            await self.until(listed, "the open wait to be listed")
-            self.assertEqual(preview, [f"would end {wid}: run {run_id} keeps its wait in the run log"])
+            self.assertEqual(await ops.release_waits(self.client, self.settings, preview=True),
+                             [f"would release {wid}: run {run_id} keeps its wait in the run log"])
             handle = self.client.get_workflow_handle(wid)
             self.assertEqual((await handle.describe()).status, WorkflowExecutionStatus.RUNNING)  # a preview ends nothing
+            logged = self.logged()
             said = await ops.release_waits(self.client, self.settings, who="cli")
             self.assertEqual(said, [f"released {wid}: run {run_id} keeps its wait in the run log"])
-            self.assertEqual((await handle.describe()).status, WorkflowExecutionStatus.TERMINATED)
+            self.assertEqual((await handle.result())["state"], "released")  # it ended itself, its handlers drained
+            self.assertEqual((await handle.describe()).status, WorkflowExecutionStatus.COMPLETED)
             after = runlog.get(run_id)
             self.assertEqual((after.ended, after.steps), (before.ended, before.steps))  # the run log, as it was
             self.assertEqual(factory_flow.wait_of(after).kind, "person")  # still the older build's to answer
+            self.assertEqual([c.args[2:4] for c in logged.call_args_list], [("release-waits", "workflows")])
+
+            # at once again, the listing still stale: nothing is released, nothing raised, nothing logged
+            again = await ops.release_waits(self.client, self.settings)
+            self.assertNotIn("released", " ".join(again))
+            self.assertEqual(len(logged.call_args_list), 1)
+
+            # this build's reconcile opens none again, and an answer here says where it goes
+            self.assertEqual(await ops.runs_without_workflow(self.client, self.settings), [])
+            self.assertEqual(await ops.keep_waits(self.client, self.settings), [])
+            await ops.reconcile(self.client, self.settings)
+            running = [w async for w in self.client.list_workflows(f"WorkflowId = '{wid}' AND ExecutionStatus = 'Running'")]
+            self.assertEqual(running, [])
+            self.assertEqual((await handle.describe()).status, WorkflowExecutionStatus.COMPLETED)
+            with self.assertRaisesRegex(ops.OpError, f"run {run_id} was released for an older build: answer it there"):
+                await ops.answer_flow(self.client, self.settings, run_id, "approve", "approved", ticked=True)
+            self.assertIsNone(runlog.get(run_id).steps[-1].result)
 
             async def gone() -> bool:
-                return not any(run_id in line for line in await ops.release_waits(self.client, self.settings,
-                                                                                  preview=True))
+                return not await self.listed(run_id)
             await self.until(gone, "the ended workflow to leave the listing")
             self.assertEqual(await ops.release_waits(self.client, self.settings),
                              ["no run waits for an answer in a workflow: nothing to release"])
+
+    async def test_a_listing_that_fails_releases_nothing_and_logs_nothing(self):
+        async with self.worker:
+            await self.current()
+            wid, _ = await self.waiting()
+            logged = self.logged()
+
+            def broken(query: str) -> Any:  # noqa: ANN401
+                raise RPCError("the frontend is down", RPCStatusCode.UNAVAILABLE, b"")
+            with mock.patch.object(self.client, "list_workflows", broken):
+                said = await ops.release_waits(self.client, self.settings)
+            self.assertEqual(said, ["could not read Temporal, so no wait was released: the frontend is down"])
+            self.assertEqual((await self.client.get_workflow_handle(wid).describe()).status,
+                             WorkflowExecutionStatus.RUNNING)
+            logged.assert_not_called()
+
+    async def test_an_answer_being_recorded_wins_over_a_release(self):
+        """The person's answer is in flight (its `flow_answer` has not returned) when the release comes: the release
+        waits for it under the workflow's lock, then is refused, since the wait is answered; the run goes on here."""
+        held = HeldAnswer()
+        self.build = f"{self.build}-held"  # a worker of its own build: the case's own one is never started
+        self.worker = make_worker(self.client, self.settings, build=self.build, interceptors=[self.ends, held])
+        async with self.worker:
+            await self.current()
+            wid, run_id = await self.waiting()
+            logged = self.logged()
+            answer = asyncio.create_task(ops.answer_flow(self.client, self.settings, run_id, "approve", "approved",
+                                                         ticked=True))
+            await held.started.wait()  # the answer is being recorded
+            release = asyncio.create_task(ops.release_waits(self.client, self.settings))
+
+            async def asked() -> bool:  # the release reached the workflow and waits for the answer's lock
+                history = await self.client.get_workflow_handle(wid).fetch_history()
+                return any(e.workflow_execution_update_accepted_event_attributes.accepted_request.input.name == "release"
+                           for e in history.events
+                           if e.event_type == EventType.EVENT_TYPE_WORKFLOW_EXECUTION_UPDATE_ACCEPTED)
+            await self.until(asked, "the release to be accepted")
+            held.go.set()
+            self.assertEqual(await answer, wid)
+            self.assertEqual(await release, [f"left {wid}: run {run_id} was answered by cli: it goes on on this build"])
+            self.assertEqual((await self.result(wid))["state"], "ok")  # the answer's run went on and ended here
+            self.assertNotIn("release-waits", [c.args[2] for c in logged.call_args_list])
+
+
+class HeldAnswer(Interceptor):
+    """`flow_answer` holds until `go` is set, once it has said it `started`: an answer in flight."""
+
+    def __init__(self) -> None:
+        self.started, self.go = asyncio.Event(), asyncio.Event()
+
+    def intercept_activity(self, next: ActivityInboundInterceptor) -> ActivityInboundInterceptor:
+        held = self
+
+        class Inbound(ActivityInboundInterceptor):
+            async def execute_activity(self, input: Any) -> Any:  # noqa: A002, ANN401
+                from temporalio import activity
+                if activity.info().activity_type == "flow_answer":
+                    held.started.set()
+                    await held.go.wait()
+                return await super().execute_activity(input)
+
+        return Inbound(next)
 
 
 class HandOff(EngineCase):
@@ -515,6 +605,16 @@ class Pauses(HeldStepCase):
             with self.assertRaisesRegex(ops.OpError, "not running a step"):
                 await ops.pause_run(self.client, self.settings, waiting, "cli")
             self.assertIsNone(runlog.paused(runlog.get(waiting)))
+            # a wait that could not be read, or an unreadable pause mark, is said as such and claims nothing more
+            unread = factory_flow.WaitOf(factory_flow.UNREAD, "approve", "its decision could not be read", "",
+                                         unread="FlowError: no such flow")
+            self.assertEqual(factory_flow.pause_refusal(waiting, unread),
+                             f"run {waiting} is not running a step: what it waits for could not be read (FlowError: no "
+                             "such flow), so there is nothing to pause")
+            mark = factory_flow.WaitOf("paused", "work", "The pause mark could not be read: bad JSON", "",
+                                       word="Pause unreadable", unread="bad JSON")
+            self.assertNotIn("paused already", factory_flow.pause_refusal(waiting, mark))
+            self.assertIn("could not be read (bad JSON)", factory_flow.pause_refusal(waiting, mark))
             wid, run_id = await self.working()
             self.release()
             await self.result(wid)
@@ -770,6 +870,96 @@ class LatenessHasOneOwner(unittest.TestCase):
         run = self.waiting()
         self.assertEqual(self.acts._gap(self.ref, run, "approve"), (0.0, "reminders off"))
         self.assertEqual(self.faces(run), (self.window, self.window))  # late after its window, read from state
+
+    def test_settings_that_cannot_be_read_are_judged_once_the_same_by_the_engine_and_every_face(self) -> None:
+        """`flow.wait_gap` decides it for both: the history window, and why. The engine reminds by it and a face says
+        late by it, so a face never calls unjudged a wait the engine reminds of."""
+        run = self.waiting()
+        from engine.factory import config as factory_config
+
+        def unreadable(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+            raise factory_config.ConfigError("unreadable")
+        with mock.patch.object(flow_acts, "merged", unreadable), \
+                mock.patch.object(factory_config, "load_committed", unreadable):
+            gap, why = self.acts._gap(self.ref, run, "approve")
+            face = factory_flow.wait_of(run).gap  # as `factory inbox` reads a run the engine started
+        self.assertEqual((gap, face), (self.window, self.window))
+        self.assertIn("could not be read (unreadable): judged over the history window", why)
+
+
+GATED = {"name": "Gated", "triggers": [{"manual": True}],
+         "steps": [{"id": "approve", "block": "factory:approve"}, {"id": "work", "block": "repo:hold"}]}
+WAITS = f"WorkflowType = 'FlowWorkflow' AND ExecutionStatus = 'Running' AND {attributes.WAIT.name} IS NOT NULL"
+
+
+class GoingBackAtWork(HeldStepCase):
+    """`release-waits` beside work: a paused step is named and left (its session's work is kept), and a workflow a
+    stale listing still shows waiting, whose wait was answered since and whose next step works, refuses the release
+    itself and goes on on this build."""
+
+    def make_repo(self):  # noqa: ANN201
+        repo = super().make_repo()
+        (repo / ".factory/processes/gated.json").write_text(json.dumps(GATED, indent=2))
+        git("add", "-A", cwd=repo)
+        git("commit", "-q", "-m", "a decision, then a step that holds", cwd=repo)
+        git("push", "-q", "origin", "main", cwd=repo)
+        return repo
+
+    def logged(self) -> Any:  # noqa: ANN401
+        watch = mock.patch.object(ops, "log_action", wraps=ops.log_action)
+        self.addCleanup(watch.stop)
+        return watch.start()
+
+    async def test_a_paused_step_is_named_and_left_running(self):
+        async with self.worker:
+            await self.current()
+            wid, run_id = await self.working()
+            await ops.pause_run(self.client, self.settings, run_id, "cli")
+            await self.heard(lambda: (p := runlog.paused(runlog.get(run_id))) and p.state == "paused" and p,
+                             "the session to stop for the pause")
+            left = f"left {wid}: run {run_id} is paused: unpause it before going back"
+
+            async def listed() -> bool:
+                return left in await ops.release_waits(self.client, self.settings, preview=True)
+            await self.until(listed, "the paused step to be listed")
+            logged = self.logged()
+            self.assertEqual(await ops.release_waits(self.client, self.settings), [left])
+            self.assertEqual((await self.client.get_workflow_handle(wid).describe()).status,
+                             WorkflowExecutionStatus.RUNNING)  # its session's work stays here
+            logged.assert_not_called()
+            self.release()
+            await ops.unpause_run(self.client, self.settings, run_id, "cli")
+            self.assertEqual((await self.result(wid))["state"], "ok")
+
+    async def test_a_stale_listing_of_a_wait_answered_since_releases_nothing(self):
+        async with self.worker:
+            await self.current()
+            wid = await ops.run_flow(self.client, self.settings, str(self.repo), "gated")
+            first = await self.result(wid)
+            run_id = first["run_id"]
+            self.assertEqual((first["state"], first["step"]), ("waiting", "approve"))
+            stale: list[Any] = []
+
+            async def listed() -> bool:
+                stale[:] = [wf async for wf in self.client.list_workflows(WAITS) if wf.id == wid]
+                return bool(stale)
+            await self.until(listed, "the wait to be listed")
+            await ops.answer_flow(self.client, self.settings, run_id, "approve", "approved", ticked=True)
+            await self.heard(lambda: self.prompts() or None, "the next step's session")  # it works on this build
+
+            async def as_listed(query: str) -> Any:  # noqa: ANN401 — the listing taken before the answer
+                for wf in stale:
+                    yield wf
+            logged = self.logged()
+            with mock.patch.object(self.client, "list_workflows", as_listed):
+                said = await ops.release_waits(self.client, self.settings)
+            self.assertEqual(said, [f"left {wid}: run {run_id} does not wait for an answer now: it goes on on this "
+                                    "build"])
+            self.assertEqual((await self.client.get_workflow_handle(wid).describe()).status,
+                             WorkflowExecutionStatus.RUNNING)
+            logged.assert_not_called()
+            self.release()
+            self.assertEqual((await self.result(wid))["state"], "ok")
 
 
 if __name__ == "__main__":

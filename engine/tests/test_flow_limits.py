@@ -437,7 +437,8 @@ class NoSilentFallback(EngineCase):
                 await self.until(told, "the workflow to say what it waits for")
                 says = said[0]
                 self.assertIn("the flow could not be read: flow.json: no such file", says)
-                self.assertIn("reminders read no settings (flow.json: no such file): one per history window", says)
+                self.assertIn("the project's [waits] could not be read (flow.json: no such file): judged over the "
+                              "history window", says)  # flow.wait_gap: the one decision, the faces' too
                 events = list((await handle.fetch_history()).events)
                 (timer,) = [e.timer_started_event_attributes for e in events
                             if e.event_type == EventType.EVENT_TYPE_TIMER_STARTED]

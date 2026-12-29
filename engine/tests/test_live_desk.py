@@ -742,6 +742,35 @@ class ClockTest(unittest.TestCase, Isolated, Served):
         self.assertEqual((first.value.reminded, again.value.reminded), (0, 1))
         self.assertTrue(READERS["run.wait"].local)
 
+    def test_a_wait_that_turns_late_with_no_new_fact_is_the_same_inbox_version_and_its_panel_says_when(self):
+        """786's rule for the inbox (`brief.waiting`'s items): an item keeps facts (since when, the gap it is judged
+        by, how often it was reminded), never late words worked out from the clock, so the open wait read again once
+        the clock has passed its gap is the same version (nothing new, nothing pushed), and the panel drawn from it
+        already says the moment it is late (`late from` a `ui.clock` moment), true before and after with no redraw."""
+        from engine.desk import inbox_pages
+        from engine.factory import flow as factory_flow
+
+        self.desk.readings.read("frame")
+        kept = self.desk.readings.of("inbox")
+        offset = [0.0]
+        with moved_clock(offset):
+            first = kept.reread(None, kept.fetch_of(None))
+            [item] = first.value[0]
+            at = factory_flow.item_wait(item).late_at()
+            self.assertIsNotNone(at)  # judged: its gap is one of the item's facts
+            offset[0] = (at - REAL_DATETIME.now(timezone.utc)).total_seconds() + self.MOVE  # the clock past its gap
+            again = kept.reread(None, kept.fetch_of(None))
+            [later] = again.value[0]
+            self.assertTrue(factory_flow.item_wait(later).is_late(REAL_DATETIME.now(timezone.utc)
+                                                                  + timedelta(seconds=offset[0])))
+        self.assertEqual(again.version, first.version)  # the same facts: a Still, never a push
+        self.assertNotIn("late", item)  # no verdict is kept
+        moment = f'late from <time datetime="{ui_fmt.iso(at.timestamp())}" data-clock>'
+        for read in (first, again):  # drawn before its moment or after it: the same true words
+            page = inbox_pages.inbox_page(EngineSettings(time_zone="UTC"), read.value[0], [],
+                                          open_=inbox_pages.key_of(read.value[0][0]))
+            self.assertIn(moment, page)
+
     def test_a_declared_clock_field_is_left_out_of_the_version_and_nothing_else(self):
         """The declaration is what the change test reads: the open steps' times move between two reads of the run
         log and the version holds; the same move in a field no reader declares is a new version."""

@@ -102,6 +102,9 @@ with workflow.unsafe.imports_passed_through():
 WORLD = "world"  # the failure class the workflow sets (sfactory/causes.py; a test keeps them equal); `budget` is a person's
 
 
+# the memo key a workflow released for an older build keeps the moment in (`release`): read with no worker (describe),
+# so this build's reconcile never opens that wait again (ops.runs_without_workflow)
+RELEASED_AT = "released_at"
 STEP_ACTIVITIES = ("run_agent_session", "flow_exec")  # a step's running work: the one list (ops and worker.py import it)
 # no count: the only retry is a person's pause (activities/agent.py, the guard): an attempt after the first runs only when
 # the previous attempt's last heartbeat says it stopped for a pause, else it is refused `Lost` before anything starts
@@ -205,6 +208,7 @@ class FlowWorkflow:
         self.lock = asyncio.Lock()  # one answer at a time (Temporal's advice for concurrent handlers)
         self.wait: WaitFacts | None = None  # set while the run waits for a person (a decision, an agent's question)
         self.answered: Answered | None = None
+        self.released = False  # a person released the wait for an older build (`release`): the workflow ends here
         self.moving = False  # go on as new at the next safe point: a newer build is current, or the history is long
         self.leaving = False  # this execution is handing the run to a new one: a refusal says `Moving`
         self.ending = ""  # why handlers can no longer be served; set before every drain, so a handler ends
@@ -331,6 +335,42 @@ class FlowWorkflow:
         # state only: a validator cannot be async or read the run log; a refusal here never reaches history
         if why := self._refusal(inp):
             raise self._refuse(why)
+
+    # ---- going back to an older build: the workflow lets its wait go itself (ops.release_waits) ---------------------
+
+    def _unreleasable(self) -> str:
+        """Why this workflow cannot let its wait go now, from its own state alone; "" when it can: only a run that waits
+        for an answer still unanswered, in an execution that is not leaving, is released."""
+        if self.released:
+            return f"run {self.run_id} was released already"
+        if self.ending:
+            return self.ending
+        if self.wait is None:
+            return f"run {self.run_id} does not wait for an answer now: it goes on on this build"
+        if self.answered is not None:
+            return f"run {self.run_id} was answered by {self.answered.who}: it goes on on this build"
+        return ""
+
+    @workflow.update(name="release")
+    async def release(self) -> str:
+        """Going back to a build older than this wait (ops.release_waits): the workflow lets its wait go and ends,
+        leaving the run log as it is (the one record of the wait, which the older build answers its own way). An answer
+        being recorded is let finish first (the lock) and wins: the wait is then answered and the run goes on here. Once
+        released, every answer is refused with why, and the moment is kept in the memo (RELEASED_AT), which
+        `ops.runs_without_workflow` reads so this build's reconcile never opens the wait again."""
+        async with self.lock:
+            if why := self._unreleasable():  # again, under the lock: an answer may have been recorded meanwhile
+                raise ApplicationError(why, type="Refused", non_retryable=True)
+            self.released = True
+            self.ending = f"run {self.run_id} was released for an older build: answer it once that build is current"
+            workflow.upsert_memo({RELEASED_AT: workflow.now().isoformat()})
+        return f"run {self.run_id} keeps its wait in the run log"
+
+    @release.validator
+    def _release_state(self) -> None:
+        # state only, as the answer's: a refusal here never reaches history
+        if why := self._unreleasable():
+            raise ApplicationError(why, type="Refused", non_retryable=True)
 
     # ---- a session's watch: a long-poll Update the workflow's own state answers ------------------------------------
 
@@ -463,16 +503,17 @@ class FlowWorkflow:
         info = workflow.info()
         return self.moving or info.is_target_worker_deployment_version_changed() or info.is_continue_as_new_suggested()
 
-    async def _wait_for_person(self, step_in: FlowStepInput, facts: WaitFacts, inp: FlowInput) -> None:
-        """The run waits here for its answer, in this workflow, with a durable timer for the reminder. Returns once
-        answered: the loop goes on and flow_next reads where the run is. Goes on as new when `moving`."""
+    async def _wait_for_person(self, step_in: FlowStepInput, facts: WaitFacts, inp: FlowInput) -> FlowResult | None:
+        """The run waits here for its answer, in this workflow, with a durable timer for the reminder. Returns None once
+        answered: the loop goes on and flow_next reads where the run is. Goes on as new when `moving`. Released for an
+        older build (`release`): its handlers drain and the workflow ends with the run log as it was."""
         self.wait, self.answered = facts, None
         reminded, gap = facts.reminded, facts.remind_after
         self._show_wait(facts)
         self.state = f"waiting for {facts.step}"
         while self.answered is None:
             try:
-                await workflow.wait_condition(lambda: self.answered is not None or self.moving,
+                await workflow.wait_condition(lambda: self.answered is not None or self.moving or self.released,
                                               timeout=timedelta(seconds=gap) if gap > 0 else None)
             except asyncio.TimeoutError:
                 reminded += 1
@@ -486,10 +527,18 @@ class FlowWorkflow:
                     self._show_wait(facts, trouble=f"a reminder could not be sent: {e.cause}")
                 self.moving = self.moving or workflow.info().is_continue_as_new_suggested()
                 continue
+            if self.released:
+                await workflow.wait_condition(workflow.all_handlers_finished)
+                self.wait = None
+                self._show_wait(None)
+                self.state = "released for an older build"
+                return FlowResult(state="released", run_id=self.run_id,
+                                  summary="released for an older build: the run log keeps its wait")
             if self.answered is None and self.moving:
                 await self._go_on_as_new(inp)
         self.wait = None
         self._show_wait(None)
+        return None
 
     @property
     def _ref(self) -> FlowRef:
@@ -713,8 +762,7 @@ class FlowWorkflow:
         assert isinstance(facts, WaitFacts)
         if not facts.ok:  # another workflow took the run over, or it was answered first: the next read says which
             return None
-        await self._wait_for_person(this, facts, inp)
-        return None
+        return await self._wait_for_person(this, facts, inp)
 
     async def _drive(self, inp: FlowInput, step_in: FlowStepInput) -> FlowResult:
         ref = inp.ref

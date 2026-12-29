@@ -914,18 +914,13 @@ class FlowActivities:
                          trouble=trouble, reminded=reminded, remind_after=remind_after)
 
     def _gap(self, ref: FlowRef, run: Any, step: str) -> tuple[float, str]:
-        """(seconds between reminders, what it is taken from when not the history): `flow.remind_gap`, over the
-        project's `[waits]` as `flow.run_waits` reads them for the engine's view of the run (`merged`, the run's pinned
-        pair: the read every engine face makes through `ops._resolver`) and the window history is kept for, so a
-        reminder comes when every face says late. Settings that cannot be read give the window itself, and why: the
-        engine judges a wait over it (no number is made up). 0 only when a person turned reminders off, the one wait
-        with no deadline, by their choice."""
-        try:
-            waits = factory_flow.run_waits(run, lambda r: merged(ref, r.id))
-        except Exception as e:  # noqa: BLE001 — the settings can't be read: the history window, and why
-            return (dt.timedelta(days=self.settings.retention_days).total_seconds(),
-                    f"reminders read no settings ({str(e)[:200]}): one per history window")
-        gap, why = factory_flow.remind_gap(run, step, waits, self.settings.retention_days)
+        """(seconds between reminders, what it is taken from when not the history): `flow.wait_gap` with `remind`, over
+        the project's `[waits]` as the engine's view of the run reads them (`merged`, the run's pinned pair: the read
+        every engine face makes through `ops._resolver`) and the window history is kept for, so a reminder comes when
+        every face says late, settings that cannot be read included. 0 only when a person turned reminders off, the one
+        wait with no deadline, by their choice."""
+        gap, why = factory_flow.wait_gap(run, step, lambda r: merged(ref, r.id), self.settings.retention_days,
+                                         remind=True)
         return float(gap), str(why)
 
     @activity.defn(name="flow_remind")

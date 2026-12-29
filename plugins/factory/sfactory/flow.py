@@ -4035,8 +4035,11 @@ class WaitOf:
 
 
 # a person's decision, an agent's question, what holds a run besides a step (`runlog.HOLDS`) and a person's pause
-WAIT_KINDS = ("person", "agent-question", *runlog.HOLDS, "paused")
-PERSON_KINDS = ("person", "agent-question", "paused")  # the kinds only a person moves: the run waits for you
+# the kinds a person answers (a decision, an agent's question): what a workflow holds open for an answer, so the one
+# set `keep_waits` opens a workflow for, `release_waits` lets go, and every face offers an answer to
+ANSWER_KINDS = ("person", "agent-question")
+WAIT_KINDS = (*ANSWER_KINDS, *runlog.HOLDS, "paused")
+PERSON_KINDS = (*ANSWER_KINDS, "paused")  # the kinds only a person moves: the run waits for you
 UNREAD = "unread"  # the reader's answer when it cannot tell: never a kind a workflow carries
 # who acted, by the principal's channel (ops.Who), in a person's words; a token is said by its name
 CHANNELS = {"desk": "from the Desk", "cli": "from the command line", "engine": "by the engine",
@@ -4055,12 +4058,33 @@ def who_words(who: str) -> str:
     return f"by {who}" if who else "by someone"
 
 
-def late_words(wait: WaitOf, now: dt.datetime | None = None) -> str:
-    """How late a wait for a person is, in words every face shows: "late: reminded n times"; "late: no reminder sent"
-    when it is past its time with none (reminders off, or before the engine's first); "" while it is not late."""
+LATE_FROM = "late from"  # the words before the moment a wait is, or turns, late (`late_of`)
+
+
+def late_of(wait: WaitOf) -> tuple[str, dt.datetime | None]:
+    """How late a wait for a person is, from its facts alone and never the clock, so what a face drew stays true while
+    it is left open and a kept reading of it never changes as time passes: once the engine reminded, ("late: reminded n
+    times", None); else the moment it is or turns late, (LATE_FROM, that moment), with reminders off or before the
+    engine's first; ("", None) when it is not judged. Each face says the moment its own way: `late_words` as every
+    stored moment reads, a page through `ui.clock`, which its script keeps true."""
     if wait.reminded:
-        return f"late: reminded {wait.reminded} time{'' if wait.reminded == 1 else 's'}"
-    return "late: no reminder sent" if wait.is_late(now) else ""
+        return f"late: reminded {wait.reminded} time{'' if wait.reminded == 1 else 's'}", None
+    at = wait.late_at()
+    return (LATE_FROM, at) if at is not None else ("", None)
+
+
+def late_words(wait: WaitOf, zone: dt.tzinfo | None = None) -> str:
+    """`late_of` in words a terminal or a reading prints: "late: reminded 2 times", "late from Tue 29 Dec 14:03" (in
+    `zone`, None: this machine's), or ""."""
+    words, at = late_of(wait)
+    return f"{words} {ui_fmt.moment(at, zone)}" if at is not None else words
+
+
+def item_wait(item: Mapping[str, Any]) -> WaitOf:
+    """The wait an inbox item was made from, rebuilt from the facts it keeps (`brief._item`: kind, step, says, since,
+    gap, reminded), so a face says late from them as it draws (`late_of`) and the kept item holds no verdict."""
+    return WaitOf(str(item.get("kind", "")), str(item.get("step", "")), str(item.get("says", "")),
+                  str(item.get("since", "")), reminded=int(item.get("reminded") or 0), gap=float(item.get("gap") or 0.0))
 
 
 def run_root(run: runlog.Run) -> Path:
@@ -4105,11 +4129,24 @@ def remind_gap(run: runlog.Run, step: str, waits: config_mod.Waits, window_days:
     return late_after(run, step, waits, window_days)
 
 
+def wait_gap(run: runlog.Run, step: str, resolve: Callable[[runlog.Run], Any] | None, window_days: int, *,
+             remind: bool = False) -> tuple[float, str]:
+    """The one judgement of a wait's gap, the engine's reminder (`remind`: `remind_gap`) and every face (`late_after`)
+    alike: over the project's `[waits]` as `run_waits` reads them. Settings that cannot be read are decided here once:
+    the history window, and why. A wait that long is late by any history the engine could hold, so no number is made
+    up, the engine reminds by it and every face says late by it, and neither leaves the wait silent."""
+    try:
+        waits = run_waits(run, resolve)
+    except Exception as e:  # noqa: BLE001 — the settings can't be read: the history window, and why
+        return (dt.timedelta(days=window_days).total_seconds(),
+                f"the project's [waits] could not be read ({str(e)[:200]}): judged over the history window")
+    return (remind_gap if remind else late_after)(run, step, waits, window_days)
+
+
 def _judged(run: runlog.Run, wait: WaitOf, resolve: Callable[[runlog.Run], Any] | None = None) -> WaitOf:
-    """The wait with the gap it is late after (`late_after`, with the project's `[waits]` and the history window): a
-    fact, so a kept reading of it is the same until the wait or its settings change; late itself is read against the
-    clock as it is drawn. A since, settings or engine.toml that cannot be read leave it unjudged, never late (nothing
-    is claimed)."""
+    """The wait with the gap it is late after (`wait_gap`, the engine's own judgement): a fact, so a kept reading of it
+    is the same until the wait or its settings change; late itself is said from it as a moment (`late_of`). A since or
+    an engine.toml that cannot be read leave it unjudged, never late (nothing is claimed)."""
     if not wait.step:
         return wait
     try:
@@ -4120,10 +4157,9 @@ def _judged(run: runlog.Run, wait: WaitOf, resolve: Callable[[runlog.Run], Any] 
         return wait
     try:
         window = engine_mod.shared().retention_days
-        waits = run_waits(run, resolve)
-    except Exception:  # noqa: BLE001 — engine.toml or the project's settings unreadable: lateness is not claimed
+    except Exception:  # noqa: BLE001 — engine.toml unreadable: the history window is unknown, lateness is not claimed
         return wait
-    gap, _ = late_after(run, wait.step, waits, window)
+    gap, _ = wait_gap(run, wait.step, resolve, window)
     return replace(wait, gap=gap)
 
 
@@ -4134,10 +4170,16 @@ def wait_words(wait: WaitOf) -> str:
 
 def pause_refusal(run_id: str, wait: WaitOf | None) -> str:
     """Why a pause of the run is refused, in a sentence with its subject, the one wording every face shows (the
-    preview's refusal and the /design sample): a run that waits, or one already paused, has no step at work."""
+    preview's refusal and the /design sample): a run that waits, or one already paused, has no step at work. Decided
+    from the wait's state, never its words: one that could not be read says so and claims nothing more."""
     if wait is None:
         return f"run {run_id} is not running a step, so there is nothing to pause"
-    said = "it is paused already" if wait.kind == "paused" else f"it {wait_words(wait)}"
+    if wait.unread:
+        said = f"what it waits for could not be read ({wait.unread})"
+    elif wait.kind == "paused":
+        said = "it is paused already"
+    else:
+        said = f"it {wait_words(wait)}"
     return f"run {run_id} is not running a step: {said}, so there is nothing to pause"
 
 

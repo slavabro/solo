@@ -661,13 +661,16 @@ class WaitOfTests(Base):
         run = self.at_approve()
         window = engine_mod.shared().retention_days
         self.assertEqual(flow.remind_gap(run, "approve", flow.run_waits(run), window), (0.0, "reminders off"))
-        self.assertEqual((flow.wait_of(run).late, flow.late_words(flow.wait_of(run))), (False, ""))  # just opened
+        opened = flow.wait_of(run)  # just opened: not late, and every face already says the moment it turns late
+        self.assertEqual((opened.late, flow.late_of(opened)), (False, (flow.LATE_FROM, opened.late_at())))
+        self.assertEqual(opened.late_at(), runlog.parse_ts(opened.since) + dt.timedelta(days=window))
         self.aged(run.id, window - 1)
         self.assertFalse(flow.wait_of(runlog.get(run.id)).late)  # inside its window
         self.aged(run.id, window + 1)
         wait = flow.wait_of(runlog.get(run.id))
         self.assertEqual((wait.kind, wait.late, wait.reminded), ("person", True, 0))
-        self.assertEqual(flow.late_words(wait), "late: no reminder sent")
+        self.assertEqual(flow.late_of(wait), (flow.LATE_FROM, wait.late_at()))  # past that moment: late, no reminder
+        self.assertLess(wait.late_at(), dt.datetime.now(dt.timezone.utc))
         self.assertEqual(runlog.reminders(run.id, run.open_step.seq), 0)  # reading it sent nothing
 
     def test_with_reminders_on_the_same_wait_says_how_often_it_was_reminded(self):
@@ -715,13 +718,15 @@ class WaitOfTests(Base):
         self.assertEqual(flow.remind_gap(run, "approve", flow.run_waits(run), window), (86400.0, ""))
         self.aged(run.id, 3 / 24)
         wait = flow.wait_of(runlog.get(run.id))
-        self.assertEqual((wait.gap, wait.late, flow.late_words(wait)), (86400.0, False, ""))
+        self.assertEqual((wait.gap, wait.late), (86400.0, False))
+        self.assertEqual(flow.late_of(wait), (flow.LATE_FROM, runlog.parse_ts(wait.since) + dt.timedelta(days=1)))
         self.aged(run.id, 1 + 1 / 24)
         self.assertTrue(flow.wait_of(runlog.get(run.id)).late)
 
-    def test_a_since_or_settings_that_cannot_be_read_leave_the_wait_not_late(self):
-        """Nothing is claimed from what could not be read: an unparseable since, an unreadable engine.toml, and
-        settings that cannot be read each leave the wait unjudged (gap 0), never late."""
+    def test_a_since_or_engine_toml_that_cannot_be_read_leave_the_wait_not_late_and_settings_judge_by_the_window(self):
+        """Nothing is claimed from what could not be read: an unparseable since and an unreadable engine.toml each
+        leave the wait unjudged (gap 0), never late. Settings that cannot be read are judged over the history window,
+        as the engine's reminder judges them (`flow.wait_gap`, one decision)."""
         run = self.at_approve()
         con = runlog.connect()
         try:
@@ -738,10 +743,11 @@ class WaitOfTests(Base):
         with mock.patch.object(flow, "engine_mod", unreadable):  # engine.toml as lateness reads it (the run log,
             wait = flow.wait_of(runlog.get(run.id))  # which reads it too, would refuse to open before)
         self.assertEqual((wait.gap, wait.late, flow.late_words(wait)), (0.0, False, ""))
-        with mock.patch.object(config, "load_committed", side_effect=config.ConfigError("unreadable")):
-            wait = flow.wait_of(runlog.get(run.id))
-        self.assertEqual((wait.gap, wait.late), (0.0, False))
         self.assertTrue(flow.wait_of(runlog.get(run.id)).late)  # read again, it is late: what was missing decided
+        with mock.patch.object(config, "load_committed", side_effect=config.ConfigError("unreadable")):
+            wait = flow.wait_of(runlog.get(run.id))  # settings unreadable: judged over the window, as the engine does
+        self.assertEqual((wait.gap, wait.late), (dt.timedelta(days=engine_mod.shared().retention_days).total_seconds(),
+                                                 True))
 
     def test_a_paused_step_is_a_wait_saying_who_and_since_and_reads_late_like_any_other(self):
         run = self.at_approve()
@@ -753,7 +759,7 @@ class WaitOfTests(Base):
         self.assertEqual(wait.since, runlog.paused(runlog.get(run.id)).at)  # since when
         self.aged(run.id, engine_mod.shared().retention_days + 1)
         wait = flow.wait_of(runlog.get(run.id))
-        self.assertEqual((wait.kind, wait.late, flow.late_words(wait)), ("paused", True, "late: no reminder sent"))
+        self.assertEqual((wait.kind, wait.late, flow.late_of(wait)), ("paused", True, (flow.LATE_FROM, wait.late_at())))
 
     def test_an_unreadable_pause_mark_is_decided_by_its_unread_fact_never_by_its_word(self):
         """A mark that cannot be read is said, never judged late (nothing is claimed of it): what decides is the mark's
@@ -769,9 +775,15 @@ class WaitOfTests(Base):
         wait = flow.wait_of(runlog.get(run.id))
         self.assertEqual((wait.kind, wait.word, wait.gap, wait.late), ("paused", "Pause unreadable", 0.0, False))
         self.assertIn("cannot be read", wait.unread)
-        reworded = dataclasses.replace(flow.pause_wait(runlog.get(run.id)), word="Unreadable")
+        # reworded, and given a since long past its window: a reader that decided by the word would judge this one and
+        # find it late (a gap, and past it); deciding by `unread`, it is still not judged
+        past = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=engine_mod.shared().retention_days + 1)).isoformat()
+        reworded = dataclasses.replace(flow.pause_wait(runlog.get(run.id)), word="Unreadable", since=past)
         with mock.patch.object(flow, "pause_wait", lambda run: reworded):
-            self.assertEqual(flow.wait_of(runlog.get(run.id)).gap, 0.0)  # the word moved; the decision did not
+            moved = flow.wait_of(runlog.get(run.id))
+        self.assertEqual((moved.gap, moved.late, flow.late_of(moved)), (0.0, False, ("", None)))  # the decision did not
+        judged = flow._judged(runlog.get(run.id), reworded)  # what a reader deciding by the word would have said
+        self.assertTrue(judged.gap and judged.late)
 
     def test_it_never_reads_the_runs_target_or_subject(self):
         run = self.at_approve()

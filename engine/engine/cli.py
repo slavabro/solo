@@ -490,7 +490,8 @@ async def cmd_inbox(client: Client, settings: EngineSettings, a: argparse.Namesp
                   f"you is unknown: {i['unread']}")
             continue
         head = f"{i['project']} · {i['name']} · {i['subject'] or i['run']}: {i['step_name']}"
-        late = f" ({i['late']})" if i.get("late") else ""
+        said = factory_flow.late_words(factory_flow.item_wait(i), settings.zone)  # from the item's facts, as it prints
+        late = f" ({said})" if said else ""
         if i.get("offers") == "unpause":  # a pause: what holds it, and the one command that lets it go on
             print(f"{head} — {i['says']}{late}\n  {i['command']}")
             continue

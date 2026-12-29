@@ -912,7 +912,7 @@ def inbox() -> str:
     pause = _pause("paused")  # the one reader's words for a pause (flow.pause_wait), and for a hold (runlog.holds_words)
     paused = {**base, "run": "feature-delivery-20261201-081000-3c4d", "subject": "8", "step": "build",
               "step_name": "build", "shows": "", "outcomes": [], "kind": "paused", "offers": "unpause",
-              "says": pause.says, "since": _at(-25), "late": "late: reminded 1 time",
+              "says": pause.says, "since": _at(-25), "reminded": 1,  # facts: the panel says late from them
               "command": "factory engine flow unpause feature-delivery-20261201-081000-3c4d"}
     spend = factory_flow.WaitOf("spend", "build", runlog.holds_words("spend").capitalize(), _at(-10))
     held = {**base, "run": "feature-delivery-20261201-083000-5e6f", "subject": "9", "step": "build",
