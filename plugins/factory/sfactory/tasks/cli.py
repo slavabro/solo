@@ -27,6 +27,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import shutil
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -76,16 +78,34 @@ def _when(iso: str) -> str:
     return iso[:10] if iso else ""
 
 
-def waits_words(m: board_mod.RunMark) -> str:
-    """A run that waits for you, in words on one line: the step, and the question when an agent step asks one."""
-    return f"waits for you at {m.step}" + (f": {' '.join(m.asks.split())}" if m.asks else "")
+def waits_words(m: board_mod.RunMark, room: int | None = None) -> str:
+    """A run that waits for you, in words on one line: the step, and the question when an agent step asks one, cut to
+    `room` columns (the terminal's width less the rest of the line; None: whole, as `task show` prints it)."""
+    said = f"waits for you at {m.step}"
+    if not m.asks:
+        return said
+    question = " ".join(m.asks.split())
+    left = None if room is None else room - len(said) - 2
+    if left is not None and len(question) > left:
+        question = question[:max(left - 1, 0)].rstrip() + "…"
+    return f"{said}: {question}"
+
+
+def _width() -> int | None:
+    """The width a board line must fit, when there is one: a terminal on stdout, or COLUMNS saying it (the probe
+    shutil.get_terminal_size answers). A pipe, a file or an agent's shell has none: None, and the line is whole."""
+    if "COLUMNS" not in os.environ and not sys.stdout.isatty():
+        return None
+    return shutil.get_terminal_size().columns
 
 
 def card_line(c: board_mod.Card, board: board_mod.Board) -> str:
+    """A card on one line: its key, title, what it is and its marks. A run that waits for you says its question in
+    what the terminal's width leaves after the rest of the line (`_width`); with no terminal to fit, whole."""
     t = c.task
     marks = []
-    if c.run:
-        marks.append(f"◆ {waits_words(c.run)}" if c.waits else f"▶ {c.run.flow_name}: {c.run.step}")
+    if c.run and not c.waits:
+        marks.append(f"▶ {c.run.flow_name}: {c.run.step}")
     if c.stopped:
         marks.append(f"■ stopped at {c.stopped.stage or c.stopped.step} ({c.stopped.result})")
     if c.blocked:
@@ -95,7 +115,12 @@ def card_line(c: board_mod.Card, board: board_mod.Board) -> str:
     if c.unmapped:
         marks.append("? " + "; ".join(c.unmapped))
     what = " · ".join(x for x in (c.kind_name, t.priority, t.size) if x)
-    return f"  {t.key:>6}  {t.title}" + (f"  [{what}]" if what else "") + ("  " + "  ".join(marks) if marks else "")
+    head = f"  {t.key:>6}  {t.title}" + (f"  [{what}]" if what else "")
+    if c.run and c.waits:  # first among the marks, in the width the rest leaves: "  ◆ " and the words
+        rest = head + ("  " + "  ".join(marks) if marks else "")
+        room = None if (columns := _width()) is None else columns - len(rest) - len("  ◆ ")
+        marks.insert(0, f"◆ {waits_words(c.run, room)}")
+    return head + ("  " + "  ".join(marks) if marks else "")
 
 
 def render_board(b: board_mod.Board) -> str:

@@ -51,6 +51,9 @@ class Reader:
 ENGINE = Reader("engine.state", "the engine",
                 fresh=60,  # chosen: the Desk hears its own writes, not a worker's: how old one may look is a person's
                 local=True)
+# what waits for you, and every project's support
+INBOX = Reader("inbox", "the run log, the repos and the case logs", local=True,
+               fresh=15)  # chosen: the Desk hears its own writes, not a worker's: how old one may look is a person's
 READERS: dict[str, Reader] = {r.kind: r for r in (
     replace(ENGINE, kind="flow.reads", local=False),  # a flow's reads at its trigger, counted: kept as the engine's state
     replace(ENGINE, kind="run.woke", local=False),  # the events that woke a run's waits, from its history: the same
@@ -98,9 +101,8 @@ READERS: dict[str, Reader] = {r.kind: r for r in (
            fresh=30),  # chosen: a health check sends no change: its calls against a value's age are a person's
     Reader("frame", "the repos and the run log", local=True,  # the sidebar and top bar
            fresh=15),  # chosen: the Desk hears its own writes, not a worker's: how old one may look is a person's
-    Reader("inbox", "the run log, the repos and the case logs",  # what waits for you, and every project's support
-           local=True,
-           fresh=15),  # chosen: the Desk hears its own writes, not a worker's: how old one may look is a person's
+    INBOX,
+    replace(INBOX, kind="run.waits"),  # who waits on what, for every face's mark of a run (ops.waits): the inbox's read
     Reader("answered", "the action log", local=True,  # decisions answered, by days back
            fresh=15),  # chosen: the Desk hears its own writes, not a worker's: how old one may look is a person's
     Reader("overview.runs", "the run log", local=True,  # the Overview's run trend

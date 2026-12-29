@@ -529,7 +529,7 @@ def _task(ctx: Ctx, p: dict[str, str]) -> Any:
     project, [key] = _project(ctx, p), _need(p, "key")
     every = factory_board.Filters(days=None)  # wherever the task sits; the runs read are its own and the open work's
     runs = factory_board.runs_of(project, factory_board.Filters().days, [key])
-    card = backlog.board(ctx.settings, project, every, runs, waits=ops.waits(ctx.settings)).board.card(key)
+    card = backlog.board(ctx.settings, project, every, runs).board.card(key)
     if card is None:
         raise Refused(f"no task {key} in {project}'s board", 404, "not-found")
     return factory_board.card_json(card)
@@ -1257,8 +1257,7 @@ READS: dict[str, Read] = {r.name: r for r in (
     Read("backlog", "/projects/{project}/backlog",
          "a project's backlog: every task where it sits (view, lane and the filters as parameters)",
          lambda ctx, p: factory_board.board_json(backlog.board(ctx.settings, _project(ctx, p),
-                                                               factory_board.Filters.parse(p),
-                                                               waits=ops.waits(ctx.settings)).board)),
+                                                               factory_board.Filters.parse(p)).board)),
     Read("task", "/projects/{project}/tasks/{key}", "one task: every field the tracker gave, its links and runs",
          _task),
     Read("settings", "/projects/{project}/settings", "every setting of the project as its default branch and its "
