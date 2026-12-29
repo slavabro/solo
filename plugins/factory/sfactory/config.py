@@ -159,21 +159,21 @@ BAR_SENDS_BACK = ("new", "not answered")  # the causes the review's bar sends a 
 class Review:
     """What a "You decide" step shows when it sets nothing (D-31): a starting set from the catalog, or views, and how
     much; an optional form (a template's name). `factory sdlc check` checks the names against the catalog. And how a
-    review runs: lenses at once, and how many times the bar sends findings back to the build unanswered (`returns`)."""
+    review runs: lenses at once, and how many times one finding goes back to the build unanswered (`returns`)."""
 
     set: str = ""
     views: list[str] = field(default_factory=list)
     detail: str = ""
     form: str = ""
     lenses_at_once: int | None = None  # lenses a review runs at once (`factory lenses --changed`); none: every one chosen
-    finding_returns: int | None = None  # times the bar sends findings to the build unanswered before the person is
-    # asked (`factory step bar`); none: derived, `returns`
+    finding_returns: int | None = None  # times one finding goes to the build unanswered before the person is asked
+    # (`factory step bar`); none: derived, `returns`
 
     def returns(self) -> int:
-        """How many times the review's bar sends findings to the build since the person last answered, and so how many
-        times one finding goes there unanswered, before the person is asked: `finding_returns`, else one for each cause
-        the bar sends a finding back for (BAR_SENDS_BACK: new, then not answered), as the engine runs work again once
-        for each distinct cause of a failure before it asks (flow._failed_again)."""
+        """How many times the review's bar sends one finding to the build unanswered since the person last answered,
+        whatever round it was first raised in, before that finding is the person's: `finding_returns`, else one for each
+        cause the bar sends a finding back for (BAR_SENDS_BACK: new, then not answered), as the engine runs work again
+        once for each distinct cause of a failure before it asks (flow._failed_again)."""
         return self.finding_returns if self.finding_returns is not None else len(BAR_SENDS_BACK)
 
 

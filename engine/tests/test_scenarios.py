@@ -143,6 +143,8 @@ if "skill" in does:
     Path("skills").mkdir(exist_ok=True)
     Path("skills", f"{task}.md").write_text(f"the skill {task} changes\n")
 (out / "build.md").write_text(f"Built {task}.\n")
+if not (out / "answers.json").exists():  # a build keeps its answers to the review's bar, none when it sent none
+    (out / "answers.json").write_text('{"answers": []}')
 done()
 '''
 def design(repo: Path) -> str:

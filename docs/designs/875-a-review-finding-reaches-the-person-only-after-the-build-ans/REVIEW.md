@@ -6,7 +6,7 @@
 
 Each review finding stays with the build until the build has answered it, so you stop sending the review's own findings back by hand.
 
-- Each finding keeps a key from one review to the next. When a reviewer raises the same finding again, it names the earlier key.
+- Each finding keeps a key from one review to the next. Code makes the key from what the finding is about (its reviewer, the rule it names and its file), never its words or line numbers, so the same finding reworded or moved keeps its key. A reviewer that raises a finding again may also name the earlier key.
 - The build answers each finding by its key in a small typed file (`answers.json`): "fixed" with what it changed, or "stands" with why.
 - The bar step routes each finding by its key:
   - A new finding goes to the build.
@@ -55,7 +55,7 @@ Totals: 0 new, 13 modified, 0 deleted
 ## Open Questions
 
 - Should a check right after the build refuse a broken `answers.json`? Recommended: no. The bar already sends those findings back as "not answered" and says what is wrong with the file.
-- A reviewer that finds something new on every round of new code keeps the loop going, because the bound counts per finding. Recommended: leave it. Each such round changes the code. The engine already asks you when a build comes back with nothing changed.
+- A reviewer that finds something new on every round of new code keeps the loop going, because the bound counts per finding. Decided: no cap on honest new findings. Each such round changes the code. The engine already asks you when a build comes back with nothing changed, and the review now reads the build's `answers.json` as an input, so a build that changes neither its code nor its answers counts as nothing changed. The run's budget is the other end.
 - Split the task? Recommended: no. Its parts (the key, the answers, the routing and the setting) only work together.
 
 ## Approval

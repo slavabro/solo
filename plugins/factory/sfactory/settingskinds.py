@@ -566,7 +566,7 @@ def _settings(cfg: Config, name: str, fields: dict[str, str]) -> Change:
 _limits = _section("limits", config_mod.Limits, "the stop rule's limits", "Dispatch and support")
 _landing = _section("landing", config_mod.Landing, "the lane onto the default branch", "The lane and the delivery flows")
 _review = _section("review", config_mod.Review, "what a review shows, how many lenses it runs at once, and how many "
-                   "times its bar sends findings back to the build unanswered", "Reviews")
+                   "times one finding goes back to the build unanswered", "Reviews")
 
 
 def _entry(cfg: Config, sha: str) -> configbranch.Entry:

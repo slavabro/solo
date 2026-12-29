@@ -202,7 +202,7 @@ views = []                    # or the views themselves (factory sdlc check name
 detail = ""                   # short or everything; empty: the set's
 form = ""                     # a template whose questions are answered for you and whose boxes you tick
 lenses_at_once = 3            # lenses a review (the gate, a design review) runs at once; default: every one it chose
-finding_returns = 2           # times the review's bar sends findings back to the build unanswered before you are asked; default: one per cause it sends one back for (new, not answered)
+finding_returns = 2           # times one finding goes back to the build unanswered before you are asked, whatever round it was first raised in; default: one per cause the bar sends it back for (new, not answered)
 
 [efficiency]                  # the efficiency scout (docs/tasks/F-32-efficiency-scout.md); when it runs is a flow
                               # (factory sdlc new efficiency --from efficiency); `factory efficiency scan` works either way

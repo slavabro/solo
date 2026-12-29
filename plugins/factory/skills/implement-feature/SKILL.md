@@ -131,8 +131,9 @@ Interactive runs may ask at each of these.
 
 Your prompt names a folder for kept files ("Save any file worth keeping ... in <folder>"). Write `build.md` there, a
 short report of what was built, which tests you ran by name and what they printed, ONLY when the design's checklist is
-done AND the named tests pass, or every failure of them is the box's doing (below). The flow needs that file: a step that ends without it fails and
-the run waits for a person. When you cannot proceed (no design, a blocker, a failing test), write nothing and say why in
+done AND the named tests pass, or every failure of them is the box's doing (below). Beside it keep `answers.json`: your
+answer to each finding the review's bar sent you, by its key, or `{"answers": []}` when it sent none; the review reads
+both. The flow needs these files: a step that ends without them fails and the run waits for a person. When you cannot proceed (no design, a blocker, a failing test), write nothing and say why in
 your answer.
 
 **Failures that are the box's, not the change's.** Your box refuses things a project's own tests may need (a port, a folder

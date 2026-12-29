@@ -39,7 +39,8 @@
       "description": "Build",
       "model": "sonnet",
       "makes": [
-        "build.md"
+        "build.md",
+        "answers.json"
       ],
       "after": [
         {
@@ -63,6 +64,10 @@
         "author": {
           "from": "build",
           "file": "build.md"
+        },
+        "answers": {
+          "from": "build",
+          "file": "answers.json"
         }
       }
     },

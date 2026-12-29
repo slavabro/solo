@@ -208,6 +208,9 @@ class DesignReview(Repo):
                      "section"):
             self.assertIn(part, prompt)
         self.assertNotIn("diff.patch", prompt)
+        self.assertIn(lenses.answer_shape("design"), prompt)  # a design review carries no key: no `rule`, no `again`
+        self.assertNotIn('"again"', prompt)
+        self.assertNotIn('"rule"', prompt)
 
     def test_the_orchestrator_edits_the_design_and_its_applied_marks_survive_the_report_by_id(self):
         plan = self.plan()
