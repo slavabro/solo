@@ -384,10 +384,11 @@ class FlowsPageTest(Fixture, unittest.TestCase):
                          "4 steps, 1 runs another flow")
 
 
-def figures_of(by_flow: dict[tuple[str, str], factory_flow.Figures], unread: tuple[str, ...] = ()
-               ) -> Reading[ops.FlowsFigures]:
-    """A reading of the Flows page's figures, read just now."""
-    return Reading(ops.FlowsFigures(datetime.now(timezone.utc) - timedelta(days=30), by_flow, unread), time.time())
+def figures_of(by_flow: dict[tuple[str, str], factory_flow.Figures], unread: tuple[str, ...] = (),
+               read_at: float | None = None) -> Reading[ops.FlowsFigures]:
+    """A reading of the Flows page's figures, read just now unless `read_at` says when."""
+    return Reading(ops.FlowsFigures(datetime.now(timezone.utc) - timedelta(days=30), by_flow, unread),
+                   time.time() if read_at is None else read_at)
 
 
 def card_names(page: str) -> list[str]:
@@ -482,17 +483,14 @@ class FlowsFiguresPageTest(Fixture, unittest.TestCase):
         zone = ZoneInfo("Asia/Tokyo")  # the engine's zone, far from UTC: a moment written in another reads wrong
         token = ui.ZONE.set(zone)
         self.addCleanup(ui.ZONE.reset, token)
-        read = figures_of({(WEB, "mine"): SEEN})
+        read = figures_of({(WEB, "mine"): SEEN}, read_at=1_795_000_000.0)  # Wed 18 Nov 2026 11:06:40 UTC
         body = self.page_of({}, read)
         self.assertIn('class="flow-card"', body)
         self.assertNotIn("<table", body)
         for dept in {x.department for x in self.view.entries}:
             self.assertIn(f'id="department-{dept or "none"}"', body)
         self.assertIn("2 runs · $0.20 · $0.10 a run · $0.04 billed", text(body))
-        assert read.read_at is not None
-        at, now = datetime.fromtimestamp(read.read_at, zone), datetime.now(zone)
-        said = at.strftime("%H:%M" if at.date() == now.date() else "%a %d %b %H:%M")  # a time of day, never an age
-        self.assertIn(f"Spend at list rates so far, read at {said}", text(body))
+        self.assertIn("Spend at list rates so far, read at Wed 18 Nov 20:06", text(body))  # the read's, in Tokyo
 
     def test_the_toggle_draws_a_table_or_the_cards(self):
         """Test 6."""

@@ -151,7 +151,10 @@ def api_get(settings: EngineSettings, path: str) -> http.client.HTTPResponse:
     """A GET of the Desk's API on this machine with the CLI's own read token (`tokens.cli_token`, made the first time
     it is needed): the API takes a bearer token, never the Desk's cookie. Waited on for the liveness bound, as anything
     the engine waits on; SystemExit with why when the Desk does not answer."""
-    token = tokens.cli_token(settings)
+    try:
+        token = tokens.cli_token(settings)
+    except tokens.TokenError as e:  # a token named cli made by hand before the name was reserved
+        raise SystemExit(f"factory engine: {e}") from None
     conn = http.client.HTTPConnection(desk.local_host(settings.listen_host), settings.listen_port,
                                       timeout=settings.heartbeat_timeout_seconds)
     try:

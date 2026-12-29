@@ -28,10 +28,10 @@ from factory_runtime.live import Beat, Push, ReadSpec, Scope, Still, UnknownRead
 from factory_runtime.live.core.hub import Hub, Measures
 from factory_runtime.live.testing.fakes import FakeClock, FakeProducer, FakeTicker
 
-from engine import cli, live as live_mod, ops, registry, settings as settings_mod, tokens
+from engine import cli, live as live_mod, ops, readings as readings_mod, registry, schedules, settings as settings_mod, tokens
 from engine.desk import pages, repos
 from engine.activities import feeds as feed_activities
-from engine.factory import install, stores, ui
+from engine.factory import install, stores, ui, ui_fmt
 from engine.readings import READERS, Reader, Reading, Readings
 from engine.settings import EngineSettings
 from tests import STATE
@@ -46,11 +46,12 @@ BOUND = 60.0  # the liveness bound the fake hub is given
 class Wired:
     """Readings and a hub on fakes, wired as the Desk wires them."""
 
-    def __init__(self, readers: dict[str, Reader], background: bool = False) -> None:
+    def __init__(self, readers: dict[str, Reader], background: bool = False, versioned: bool = False) -> None:
         self.ticker, self.clock = FakeTicker(), FakeClock()
         self.readings = Readings(background=background, readers=readers,
                                  kept=lambda kind, reading: self.producer.answer(kind, reading),
-                                 on_change=lambda kind, subject: self.hub.changed(kind, subject))
+                                 on_change=lambda kind, subject: self.hub.changed(kind, subject),
+                                 version=live_mod.version if versioned else lambda reading: "")
         self.hub, self.producer = live_mod.build(self.readings, lambda: BOUND, self.ticker, self.clock)
 
     def pushes(self, sub: Any) -> list[Push]:
@@ -109,11 +110,32 @@ class ProducerTest(unittest.TestCase):
         self.assertNotEqual(second.version, first.version)
 
     def test_a_re_read_that_found_nothing_new_moves_the_page_s_stale_at_without_a_redraw(self):
-        sub = self.w.hub.subscribe(["t"], {}, lambda: None)
-        [first] = self.w.pushes(sub)
-        self.w.ticker.advance(60)  # read again: the same value, a later read time
-        [still] = [f for f in sub.take() if isinstance(f, Still)]
-        self.assertEqual((still.version, still.stale_at > first.stale_at), (first.version, True))
+        now = [1_795_000_000.0]  # the read's own clock, moved by the test with the ticker: never the real one
+        with mock.patch.object(time, "time", lambda: now[0]):
+            sub = self.w.hub.subscribe(["t"], {}, lambda: None)
+            [first] = self.w.pushes(sub)
+            now[0] += 60
+            self.w.ticker.advance(60)  # read again: the same value, read 60 s later
+            [still] = [f for f in sub.take() if isinstance(f, Still)]
+        assert first.as_of is not None and first.stale_at is not None
+        self.assertEqual((still.version, still.as_of, still.stale_at),
+                         (first.version, first.as_of + 60, first.stale_at + 60))
+
+    def test_a_page_drawn_while_its_read_is_stale_is_owed_the_fresh_answer(self):
+        """A page that says "Stale" draws the stale answer's version, so the fresh read its stale value starts is a
+        push that redraws it, never only new times under a part that goes on saying Stale."""
+        now = [1_795_000_000.0]
+        w = Wired({"t": Reader("t", "the run log", fresh=60, bound=540, local=True)}, versioned=True)
+        w.readings.declare("t", lambda key: 1)
+        with mock.patch.object(time, "time", lambda: now[0]):
+            kept = w.readings.read("t")  # current: drawn with the version it was kept with
+            self.assertEqual(kept.version, w.readings.of("t").peek(None).version)
+            now[0] += 60 + 540 + 1  # past fresh and the bound, with no new answer (its refresh hangs)
+            drawn = w.readings.of("t").drawn(w.readings.of("t").peek(None))
+            self.assertTrue(drawn.stale())
+            self.assertNotEqual(drawn.version, kept.version)
+            sub = w.hub.subscribe(["t"], {"t": drawn.version}, lambda: None)  # the page, drawn stale
+            self.assertEqual([p.version for p in w.pushes(sub)], [kept.version])  # the fresh read: a redraw
 
     def test_two_ticks_of_a_probe_are_two_reads(self):
         calls = [0]
@@ -305,9 +327,31 @@ class ScopesTest(unittest.TestCase, Isolated, Served):
         self.assertEqual(self.ran, [])
         self.assertEqual(self.desk.readings.of("github.ci").keys(), [])  # nothing kept for a refused key
         self.assertEqual(self.desk.hub.measures().keys, 0)
+        costs: list[str | None] = []  # the costs fetch, faked as GitHub's is: no real session record is read
+        self.desk.readings.declare("costs", lambda key: costs.append(key) or "spend", readings_mod.is_days)
         sub = self.desk.hub.subscribe([f"github.ci:{self.checkout}", "costs:7"], {}, lambda: None)  # these exist
         self.addCleanup(sub.close)
-        self.assertEqual(self.ran, [self.checkout])
+        self.assertEqual((self.ran, costs), ([self.checkout], ["7"]))
+
+    def test_a_subscribe_reads_no_repo_to_tell_which_projects_exist(self):
+        """Which projects exist comes from the kept frame, which every page reads: a tab naming four reads per project
+        runs no git at all to subscribe, however many projects there are."""
+        frame = ops.FrameState(("acme/app", "acme/web", "acme/api"))
+        with mock.patch.object(ops, "frame_state", lambda settings: frame):
+            self.desk.readings.read("frame")  # what every page does
+        kinds = ("ci.snapshot", "backlog.counts", "flow.steps", "flow.runs")
+        for kind in kinds:
+            kept = self.desk.readings.of(kind)
+            kept.declare(lambda key: f"read {key}", kept._exists)  # the Desk's own rule of which exist, kept
+        keys = [f"{kind}:{project}" for kind in kinds for project in frame.projects]
+        refused = AssertionError("a repo was read during a subscribe")
+        with mock.patch.object(schedules, "read_committed", side_effect=refused), \
+                mock.patch.object(ops, "ci_projects", side_effect=refused):
+            sub = self.desk.hub.subscribe(keys, {}, lambda: None)
+            self.addCleanup(sub.close)
+            with self.assertRaises(UnknownRead):
+                self.desk.hub.subscribe(["flow.runs:acme/gone"], {}, lambda: None)
+        self.assertEqual(self.desk.hub.measures().keys, len(keys))
 
 
 class LiveMarkupTest(unittest.TestCase):
@@ -321,6 +365,11 @@ class LiveMarkupTest(unittest.TestCase):
                      ui.live_state(60, shown="stale", at=time.time()),  # the design page's samples: data-live-at
                      pages.live_region("now", [], "<p>drawn before its readings</p>")):  # plain: no stream
             self.assertFalse(ui.is_live(text), text)
+
+    def test_a_parts_read_time_names_its_key_so_a_re_read_that_found_nothing_new_moves_it_in_place(self):
+        read = Reading("x", 1_795_000_000.0, reader=READERS["fleet"], wire="fleet", version="v1")
+        for drawn in (pages.as_of(read), pages.shown(read, "x"), pages.read_note(read, "Machines")):
+            self.assertIn('data-clock data-read="fleet">', drawn)  # regions.js moves it on a `still` of `fleet`
 
     def test_the_page_state_is_drawn_hidden_so_a_page_without_its_script_says_none(self):
         drawn = ui.live_state(60)
@@ -606,6 +655,26 @@ class RoutesTest(unittest.TestCase, Isolated, Served):
         self.assertNotEqual(again, first)
         self.assertIsNotNone(tokens.check(settings, again))
 
+    def test_the_cli_tokens_name_is_reserved_and_it_never_revokes_a_persons_token(self):
+        settings = settings_mod.load()
+        with self.assertRaises(tokens.TokenError):
+            tokens.make(settings, tokens.CLI, "act", "person")  # a person's script can't take the CLI's name
+        theirs = tokens.make(settings, "my-script", "act", "script")
+        install.write_cli_token(theirs)  # the CLI's file holding someone else's token: not its own
+        mine = tokens.cli_token(settings)
+        self.assertNotEqual(mine, theirs)
+        self.assertEqual(tokens.check(settings, theirs).name, "my-script")  # never revoked
+        install.CLI_TOKEN.unlink()  # gone: two CLIs start at once and share the one the first made
+        got: list[str] = []
+        both = [threading.Thread(target=lambda: got.append(tokens.cli_token(settings))) for _ in range(2)]
+        for t in both:
+            t.start()
+        for t in both:
+            t.join(LIMIT)
+        self.assertEqual(len(set(got)), 1)
+        self.assertIsNotNone(tokens.check(settings, got[0]))  # the first CLI's token was not revoked under it
+        self.assertEqual(sorted(t.name for t in tokens.listed(settings)), ["cli", "my-script"])
+
     def test_the_hubs_measures_in_every_face(self):
         token = self.token()
         status, _, body = self.get("/api/v1/engine/live", cookie="", headers={"Authorization": f"Bearer {token}"})
@@ -635,7 +704,7 @@ class MeasuresTextTest(unittest.TestCase):
     zone."""
 
     SINCE = 1_795_000_000.0  # Wed 18 Nov 2026 11:06:40 UTC: the moment the counts start
-    M = Measures(viewers=3, keys=5, probed=2, changes=7, pushes=12_345, lag_last=0.44, lag_max=2.05, reconnects=1,
+    M = Measures(viewers=3, keys=5, changes=7, pushes=12_345, lag_last=0.44, lag_max=2.05, reconnects=1,
                  since=SINCE, polls=98_765)
 
     def test_the_lag_reads_to_a_tenth_of_a_second_last_then_worst_and_the_counts_with_their_window(self):
@@ -643,18 +712,26 @@ class MeasuresTextTest(unittest.TestCase):
         zone = settings_mod.EngineSettings(time_zone="Asia/Jerusalem").zone
         lines = cli.measures_lines(dataclasses.asdict(self.M), zone)
         self.assertEqual(lines, ["Counted since: Wed 18 Nov 13:06", "Streams open: 3", "Reads watched: 5",
-                                 "Reads checked on a timer: 2", "Changes heard: 7", "Pushes: 12,345",
-                                 "Page asks a timer would have made: 98,765",
-                                 "From change to page, last / worst: 0.4 s / 2.0 s", "Reconnects: 1"])
+                                 "Changes heard: 7", "Pushes: 12,345", "Page asks a timer would have made: 98,765",
+                                 "From change to page, last / worst: 0.4 s / 2.0 s", "Streams that came back: 1"])
         token = ui.ZONE.set(zone)
         self.addCleanup(ui.ZONE.reset, token)
         html = pages.measures_html(self.M)
         self.assertIn("3 streams watch 5 reads; the last push came 0.4 s after its change; 12,345 pushes where a "
-                      "timer would have asked 98,765 times. Counted since Wed 18 Nov 13:06.", html)
-        cells = re.findall(r"<td[^>]*>(.*?)</td>", html)
+                      "timer would have asked 98,765 times. Counted since <time", html)
+        self.assertIn('Counted since <time datetime="2026-11-18T11:06:40+00:00" data-clock>Wed 18 Nov 13:06</time>.',
+                      html)  # the one formatter of a moment, which the page's script writes again
+        cells = [re.sub(r"<[^>]+>", "", c) for c in re.findall(r"<td[^>]*>(.*?)</td>", html)]
         self.assertEqual(list(zip(cells[::2], cells[1::2])), [tuple(line.split(": ", 1)) for line in lines])
         one = pages.measures_html(dataclasses.replace(self.M, viewers=1, keys=1, lag_last=None, pushes=0, polls=1))
         self.assertIn("1 stream watches 1 read; no push yet; 0 pushes where a timer would have asked 1 time.", one)
+
+    def test_every_measure_the_hub_keeps_has_its_label_in_every_face(self):
+        """One owner of the figures: a field added to Measures and not labelled would go missing from the System
+        page, the API's words and `factory engine live` (CLAUDE.md rule 12)."""
+        said_otherwise = {"since", "lag_last", "lag_max"}  # the moment the counts start; the lag pair, said as `lag`
+        fields = {f.name for f in dataclasses.fields(Measures)} - said_otherwise
+        self.assertEqual(fields, set(ui_fmt.LIVE_MEASURES) - {"lag"})
 
 
 if __name__ == "__main__":

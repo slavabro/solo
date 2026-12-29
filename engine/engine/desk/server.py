@@ -354,7 +354,10 @@ class Desk:
         now, declare = self.load_settings, self.readings.declare
 
         def served(key: str) -> bool:
-            return key in {project for _, project in ops.ci_projects(now())}
+            """A project the engine serves, from the kept frame (`frame`, every page's, which reads each repo once per
+            its fresh): a stream's subscribe asks this once per key, and must never read every repo again for each."""
+            frame = self.readings.answering().read("frame").value
+            return frame is not None and key in frame.projects
 
         def usage(key: str) -> bool:
             project, days = parts(key, 2)
@@ -379,6 +382,8 @@ class Desk:
                 is_days)
         declare("frame", lambda key: ops.frame_state(now()))
         declare("frame.health", lambda key: self._frame_health(now()))
+        declare("run.heard", lambda key: self.on_engine(now(), lambda c: ops.run_heard(c, runlog.get(key or ""))),
+                lambda key: runlog.get(key) is not None)  # a run the run log holds
 
     def _usage_read(self, settings: EngineSettings, key: str | None) -> Any:
         """A project's spend over a window (`flow.usage`, keyed `project|days`)."""
@@ -435,19 +440,16 @@ class Desk:
             return await op(client)
         return self._on_loop(settings, run())
 
-    def _heard(self, settings: EngineSettings, run: Any) -> ops.Heard | None:
-        """What the run's running activity was last heard doing, kept behind the page (`run.heard`) as every engine
-        read is, its age counted on to now; None when the engine can't say (the page says the rest without it, and the
-        next look asks again)."""
+    def _heard(self, settings: EngineSettings, run: Any) -> Reading[ops.Heard | None] | None:
+        """What the run's running activity was last heard doing, kept behind the page (`run.heard`, read through its
+        declared fetch, so the run part names it and a new heard record is pushed), as every engine read is; None for
+        no run. A read that failed is forgotten: the page says the rest without it, and the next look asks again."""
         if run is None:
             return None
-        kept: Kept[ops.Heard | None] = self.readings.of("run.heard")
-        got = kept.get(run.id, lambda: self.on_engine(settings, lambda c: ops.run_heard(c, run)))
+        got: Reading[ops.Heard | None] = self.readings.read("run.heard", run.id)
         if got.error:
-            kept.forget(run.id)
-        if got.value is None or got.read_at is None:
-            return None
-        return replace(got.value, seconds=got.value.seconds + max(int(time.time() - got.read_at), 0))
+            self.readings.of("run.heard").forget(run.id)
+        return got
 
     async def _client(self, settings: EngineSettings) -> Client:
         """The engine's client, its server asked to answer: a refused connection fails at once, and a server gone
@@ -580,14 +582,13 @@ class Desk:
         got = self.readings.read("fleet")
         if got.value is None:
             raise ops.OpError(got.error or "the machines were not read")
-        return list(got.value)
+        return list(got.value.machines)
 
     @staticmethod
-    def _fleet_read(settings: EngineSettings) -> list[Any]:
-        """Every machine with its state as of this read (`read_state`): silence comes with time alone and writes
-        nothing, so the read carries it, and the hub's re-read at the reader's `fresh` finds it."""
-        at = time.time()
-        return [replace(m, read_state=pages.machine_state(m, at)[1]) for m in ops.fleet(settings)]
+    def _fleet_read(settings: EngineSettings) -> ops.FleetNow:
+        """Every machine, and which are silent as of this read (`ops.fleet_now`): silence comes with time alone and
+        writes nothing, so the read carries it as a fact, and the hub's re-read at the reader's `fresh` finds it."""
+        return ops.fleet_now(settings, time.time())
 
     def fleet_reading(self) -> Reading[Any]:
         """The machines' kept read itself, for the page part that names it."""
@@ -659,7 +660,7 @@ class Desk:
 
     def _runs_read(self, days: int) -> overview.Window:
         runs = list(runlog.started_since(overview.since_trend(days)))  # runlog is untyped here: its runs, as a list
-        return overview.Window(runs, runlog.endings_of(runs))
+        return overview.Window(runs, runlog.endings_of(runs), overview.counted(runs, time.time()))
 
     def answered(self, settings: EngineSettings, days: int | None) -> Reading[list[dict[str, Any]]]:
         """Decisions answered, every one or those in the last `days`, kept behind the pages (`answered`): with no value
@@ -681,6 +682,7 @@ class Desk:
             glance=settings.glance, days=settings.retention_days,
             runs_read=runs, machines_read=machines, plan_read=plan, answered=answered,
             answered_today=overview.answered_today(answered.value or [], settings),
+            counted=runs.value.counted if runs.value else None,
             runs=runs.value.runs if runs.value else [], endings=runs.value.endings if runs.value else None,
             running={name: self.readings.ask("flow.runs", name)
                      for name in projects},  # each project's open runs, named, as the production console reads them
@@ -692,7 +694,7 @@ class Desk:
             production=self.readings.ask("production"),
             backlog={name: self.readings.ask("backlog.counts", name)
                      for name in projects},
-            machines=machines.value or [], plan=plan.value, now=time.time())
+            machines=list(machines.value.machines) if machines.value else [], plan=plan.value, now=time.time())
 
     def inbox(self, settings: EngineSettings, args: dict[str, str], form: str) -> str:
         open_ = args.get("open", "")
@@ -852,7 +854,7 @@ class Desk:
             return self.post(parts.path, form, settings, came_from(req.referer, scheme, host), on_this_machine(
                 settings, host or "", port))
         if parts.path == "/live":  # one stream per tab, for every read its parts name: the person's cookie, as any page
-            return self.stream(settings, "desk", query)
+            return self.stream(settings, "desk", query, req.headers.get("last-event-id"))
         args = {k: v[-1] for k, v in query.items()}
         framed = self.framed(settings, form_token(token))
         try:
@@ -1118,7 +1120,7 @@ class Desk:
             return Response(200, pages.product_production_page(
                 settings, chosen, machines, control, form, pages.notice("done", "Done", said) if said else started,
                 fleet=fleet, spend=costs,
-                runs_now=self.readings.ask("flow.runs", chosen.project), read=read))
+                runs_now=self.readings.ask("flow.runs", chosen.project), read=read, fleet_read=self.fleet_reading()))
         if path == "/fleet":
             done = args.get("done", "")
             said = {"fleet-set": "The machine is changed.", "fleet-remove": "The machine left the fleet; its token "
@@ -1666,13 +1668,16 @@ class Desk:
             return "/fleet?" + urlencode({"done": action})
         return back
 
-    def stream(self, settings: EngineSettings, who: str, query: dict[str, list[str]]) -> Response:
-        """The live stream of the reads `query` names (`read=`, with the versions held as `seen=key@version`), through
+    def stream(self, settings: EngineSettings, who: str, query: dict[str, list[str]],
+               last_event_id: str | None = None) -> Response:
+        """The live stream of the reads `query` names (`read=`, with the versions held as `seen=key@version`, and
+        `resume=1` or a `Last-Event-ID` on a stream that comes back, `sse.resumed`), through
         the table's one stream entry (api.STREAMS): what the Desk's /live and the API's /api/v1/live both serve. An
         unknown read is refused (422) before any byte of the stream is sent."""
         ctx = api.Ctx(settings, who, lambda op: self.on_engine(settings, op), readings=self.readings, hub=self.hub)
         try:
-            chunks = api.STREAMS[0].open(ctx, query.get("read", []), sse.parse_seen(query.get("seen", [])))
+            chunks = api.STREAMS[0].open(ctx, query.get("read", []), sse.parse_seen(query.get("seen", [])),
+                                         sse.resumed(query, last_event_id))
         except UnknownRead as e:  # raised by the subscribe, before any header is sent
             return refused(422, f"Solo Desk: {e}\n")
         # skillcheck: ignore SC021 (the Desk's server serves the one live stream; it is not a page opening its own)
@@ -1731,7 +1736,8 @@ class Desk:
             if not api.allowed(who.scope, stream.scope):  # type: ignore[arg-type]
                 return refused_json(api.Refused(f"this token may {who.scope}; this needs {stream.scope}", 403,
                                                 "forbidden"))
-            streamed = self.stream(settings, f"token:{who.name}", parse_qs(parts.query, keep_blank_values=True))
+            streamed = self.stream(settings, f"token:{who.name}", parse_qs(parts.query, keep_blank_values=True),
+                                   req.headers.get("last-event-id"))
             if streamed.stream is None:
                 return refused_json(api.Refused(str(streamed.body).strip(), 422, "unknown-read"))
             return streamed

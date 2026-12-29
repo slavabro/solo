@@ -287,7 +287,7 @@ def panel(item: dict[str, Any], detail: dict[str, Any], items: list[dict[str, An
         on = subject_html(item["project"], item.get("target", ""), item["subject"], words) + " · "
     files = detail.get("files", [])
     drawn = _drawn(files)
-    body = move + f'<p class="note">{on}waiting {e(since_words(item.get("since")))}</p>'
+    body = move + f'<p class="note">{on}waiting since {since_words(item.get("since"))}</p>'
     if drawn:  # the ask in one sentence; the page says the rest, and nothing explains the answers
         body += _revised(case) + f'<p class="finding">{e(_ask(case, item["step_name"]))}</p>'
     else:
@@ -418,8 +418,8 @@ def inbox_page(settings: EngineSettings, items: list[dict[str, Any]],
     blind = len(items) - len(read)  # runs whose wait could not be read: listed, never counted as nothing
     finding = (f"What waits for you couldn’t be read: {e(unread)}." if unread and not items
                else "Nothing waits for you." if not items else "" if not read
-               else f"1 decision waits for you, asked {e(oldest)}." if len(read) == 1
-               else f"{len(read)} decisions wait for you; the oldest was asked {e(oldest)}.")
+               else f"1 decision waits for you, asked at {oldest}." if len(read) == 1
+               else f"{len(read)} decisions wait for you; the oldest was asked at {oldest}.")
     if blind:
         more = "" if not read else " more"
         finding = (finding + " " if finding else "") + (

@@ -12,6 +12,7 @@ the finding, the vitals strip, the rail, the split with its card, windows (`tile
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from collections.abc import Callable, Mapping
 from datetime import date, datetime, timedelta, timezone
@@ -63,12 +64,38 @@ class Tasks:
 
 
 @dataclass(frozen=True)
+class Counted:
+    """What of the run log turns with time alone, as of one read: the runs started in the last 24 hours and in the
+    24 hours before, and the open runs slow in the step they are in (past its usual: `step_usuals`). Carried in the
+    read's value as facts, so the re-read at the reader's fresh finds a run leaving the 24 hours or turning slow as a
+    new version, and the page is pushed it; a page never measures them to its own moment."""
+
+    day: tuple[str, ...] = ()  # run ids
+    day_before: tuple[str, ...] = ()
+    slow: tuple[str, ...] = ()
+
+
+def counted(runs: list[Any], now: float) -> Counted:
+    usual = step_usuals(runs)
+    slow = []
+    for run in runs:
+        step = run.open_step
+        begun = _ts(step.begun) if step is not None and not run.ended else None
+        if begun is not None and (u := usual.get((run.process, step.step))) is not None and u.outside(now - begun):
+            slow.append(run.id)
+    return Counted(tuple(r.id for r in runs if _started(r) >= now - 86400),
+                   tuple(r.id for r in runs if now - 2 * 86400 <= _started(r) < now - 86400), tuple(slow))
+
+
+@dataclass(frozen=True)
 class Window:
     """The overview.runs reading's value: the runs started in the trend's window and the endings kept with their
-    steps, read together behind the page, so a refresh reads neither (the problem rows and the endings line)."""
+    steps, read together behind the page, so a refresh reads neither (the problem rows and the endings line), and what
+    of them turns with time alone, as of the read (`counted`)."""
 
     runs: list[Any]  # runlog.Run, newest first
     endings: Mapping[tuple[str, int], Any]  # runlog.endings_of over those runs
+    counted: Counted = Counted()
 
 
 @dataclass(frozen=True)
@@ -102,15 +129,24 @@ class Reads:
     plan_read: Reading[Any] | None = None  # ops.DeployPlan or None (overview.plan)
     answered: Reading[Any] | None = None  # answered_today (answered)
     inbox: Reading[Any] | None = None  # waiting (inbox)
+    # what of the runs turns with time alone, as the run log's read found it (Window.counted); None: given as they
+    # are (tests), counted as of `now`
+    counted: Counted | None = None
+
+    @property
+    def counts(self) -> Counted:
+        return self.counted if self.counted is not None else counted(self.runs, self.now)
 
     @property
     def day(self) -> list[Any]:
-        """The runs that started in the last 24 hours."""
-        return [r for r in self.runs if _started(r) >= self.now - 86400]
+        """The runs that started in the last 24 hours, as of the read."""
+        ids = set(self.counts.day)
+        return [r for r in self.runs if r.id in ids]
 
     @property
     def day_before(self) -> list[Any]:
-        return [r for r in self.runs if self.now - 2 * 86400 <= _started(r) < self.now - 86400]
+        ids = set(self.counts.day_before)
+        return [r for r in self.runs if r.id in ids]
 
 
 def _started(run: Any) -> float:
@@ -128,6 +164,15 @@ def _ts(iso: str | None) -> float | None:
 
 def age(seconds: float | None) -> str:
     return str(ui_fmt.age(seconds))
+
+
+CLOCK = "\x00clock\x00"  # where a sentence written as text takes its moment, put in after the text is escaped
+
+
+def moment(at: float) -> str:
+    """A moment a live part shows, as HTML, through the one formatter (`ui.clock`): never an age to the page's moment,
+    which would go untrue on a page left open."""
+    return str(ui.clock(at))
 
 
 def snapshots(r: Reads) -> list[Any]:
@@ -409,7 +454,8 @@ def waits_sentence(r: Reads) -> str:
 
 
 def finding(r: Reads, settings: EngineSettings, broken: list[Problem]) -> str:
-    """The first sentence: what waits for the principal, what is broken, the runs, the spend, the switch."""
+    """The first sentence, as HTML: what waits for the principal, what is broken, the runs, the spend, the switch. A
+    wait is said from the moment it began (`ui.clock`), never measured to the page's own moment."""
     said = [waits_sentence(r)]
     failing = [p for p in broken if p.key != "paused"]
     paused = len(broken) - len(failing)
@@ -425,7 +471,7 @@ def finding(r: Reads, settings: EngineSettings, broken: list[Problem]) -> str:
     queue = ci_queue(r)
     if queue.waiting:
         said.append(f"CI: {plural(queue.waiting, 'job')} {'waits' if queue.waiting == 1 else 'wait'} for a runner, "
-                    f"the longest {age(queue.longest)}.")
+                    f"the longest since {CLOCK}.")
     if runs_reading(r):
         said.append("The runs are being read.")
     elif runs_unknown(r):
@@ -441,14 +487,15 @@ def finding(r: Reads, settings: EngineSettings, broken: list[Problem]) -> str:
         said.append(f"{usd(costs.today)} spent today" + (f"; a usual day is {usd(usual)}." if usual is not None
                                                           else "."))
     said.append("Unattended runs are on." if settings.unattended else "Unattended runs are off.")
-    return " ".join(said)
+    text = e(" ".join(said))
+    return text.replace(CLOCK, moment(r.now - queue.longest)) if queue.longest is not None else text
 
 
 def vitals(r: Reads, settings: EngineSettings, broken: list[Problem], form: str = "") -> str:
     """The headline figures, each against what it is compared to, each label opening its page."""
     oldest = pages.since_words(r.waiting[0].get("since")) if r.waiting else ""
     waiting = waits_unknown(r) or (
-        str(len(r.waiting)), f"asked {e(oldest)}" if r.waiting
+        str(len(r.waiting)), f"asked at {oldest}" if r.waiting
         else f"{plural(r.answered_today, 'answer')} today" if r.answered_today else answers_unknown(r)
         or "nothing to answer")
     failing = [p for p in broken if p.key != "paused"]
@@ -488,15 +535,15 @@ def vitals(r: Reads, settings: EngineSettings, broken: list[Problem], form: str 
 
 @dataclass(frozen=True)
 class Stop:
-    """One stage of the flow of work, as measured: what sits in it, its oldest item's wait (None: no age to tell, or
-    a stage that isn't a wait: only Waiting for you, CI's queue and PRs ready for review take part in the longest
-    wait), what won't move by itself (a mark), and whether it couldn't be read."""
+    """One stage of the flow of work, as measured: what sits in it, since when its oldest item waits (a moment; None: no
+    moment to tell, or a stage that isn't a wait: only Waiting for you, CI's queue and PRs ready for review take part in
+    the longest wait), what won't move by itself (a mark), and whether it couldn't be read. `note` is HTML."""
 
     name: str
     href: str
     figure: str
     note: str = ""
-    oldest: float | None = None
+    since: float | None = None
     stuck: str = ""
     failed: bool = False
 
@@ -562,23 +609,24 @@ def running_stop(r: Reads) -> Stop:
     flows = {x.process for x in going}
     rows = []
     for x in going:
-        since = _ts(x.since)
         step = x.step or "between steps"
         where = f"{step} in {x.flow}" if len(flows) > 1 else step
-        rows.append((where, (x.process, x.step_id), r.now - since if since is not None else None))
+        rows.append((where, (x.process, x.step_id), _ts(x.since), x.id))
     by: dict[str, int] = {}
-    for where, _, _ in rows:
+    for where, _, _, _ in rows:
         by[where] = by.get(where, 0) + 1
-    at = ", ".join(f"{n} at {where}" for where, n in sorted(by.items(), key=lambda i: -i[1]))
-    slow = [(where, key, t) for where, key, t in rows if (u := usual.get(key)) is not None and u.outside(t)]
+    at = e(", ".join(f"{n} at {where}" for where, n in sorted(by.items(), key=lambda i: -i[1])))
+    slow_ids = set(r.counts.slow)  # slow as of the run log's read: a re-read finds one turning slow
+    slow = [row for row in rows if row[3] in slow_ids and row[1] in usual]
     flag = mark("degraded", f"{len(slow)} slow") if slow else ""
     if slow:
-        where, key, t = max(slow, key=lambda x: x[2] or 0)
-        at += f"; {where} for {age(t)}, usually {age(usual[key].median)}"
+        where, key, since, _ = min(slow, key=lambda x: x[2] if x[2] is not None else math.inf)
+        began = f" since {moment(since)}" if since is not None else ""
+        at += f"; {e(where)}{began}, usually {e(age(usual[key].median))}"
     if runs_unknown(r):
-        at += "; no usual to compare: " + ("the runs are being read" if runs_reading(r)
-                                           else "the run log couldn’t be read")
-    return Stop("Running", "/runs", _unit(len(going), "run" if len(going) == 1 else "runs"), joined(e(at), partial),
+        at += e("; no usual to compare: " + ("the runs are being read" if runs_reading(r)
+                                             else "the run log couldn’t be read"))
+    return Stop("Running", "/runs", _unit(len(going), "run" if len(going) == 1 else "runs"), joined(at, partial),
                 stuck=flag)
 
 
@@ -589,12 +637,12 @@ def waiting_stop(r: Reads) -> Stop:
     if not n:
         return Stop("Waiting for you", pages.INBOX, "0", "nothing to answer")
     since = [t for t in [_ts(w.get("since")) for w in r.waiting] + [_ts(x.since) for x in held] if t is not None]
-    oldest = r.now - min(since) if since else None
+    oldest = min(since) if since else None
     holds = ", ".join(f"{plural(k, 'run')} {runlog.HOLDS.get(why, why)}" for why, k in
                       sorted({x.held: sum(1 for y in held if y.held == x.held) for x in held}.items()))
-    note = joined(holds, f"the oldest has waited {age(oldest)}" if oldest is not None else "")
+    note = joined(e(holds), f"the oldest waiting since {moment(oldest)}" if oldest is not None else "")
     unit = ("decision" if n == 1 else "decisions") if not held else "waiting"
-    return Stop("Waiting for you", pages.INBOX, _unit(n, unit), e(note), oldest)
+    return Stop("Waiting for you", pages.INBOX, _unit(n, unit), note, oldest)
 
 
 def prs_stop(r: Reads) -> Stop:
@@ -609,9 +657,9 @@ def prs_stop(r: Reads) -> Stop:
     if not prs:
         return Stop("Factory PRs", "/projects", "0", joined("none open", partial))
     opened = [t for pr in prs if not pr.draft and (t := _ts(pr.created)) is not None]
-    oldest = r.now - min(opened) if opened else None
+    oldest = min(opened) if opened else None
     drafts = sum(1 for pr in prs if pr.draft)
-    note = joined(f"the oldest ready for review open {age(oldest)}" if oldest is not None else "",
+    note = joined(f"the oldest ready for review open since {moment(oldest)}" if oldest is not None else "",
                   f"{drafts} draft, still being worked on" if drafts == 1 else f"{drafts} drafts, still being worked on"
                   if drafts else "", partial)
     return Stop("Factory PRs", "/projects", _unit(len(prs), "open"), note, oldest)
@@ -632,11 +680,13 @@ def ci_stop(r: Reads) -> Stop:
     if (waiting := unread_stop("CI", "/ci", reads)) is not None:
         return waiting
     q = ci_queue(r)
-    note = joined(f"{q.running} running" if q.running else "", f"the longest wait {age(q.longest)}" if q.waiting else "",
+    since = r.now - q.longest if q.waiting and q.longest is not None else None  # when the longest wait began
+    note = joined(f"{q.running} running" if q.running else "",
+                  f"the longest waiting since {moment(since)}" if since is not None else "",
                   f"{q.free} of {q.online} own runners free" if q.online else "")
     flag = mark("stuck", f"{q.stuck} stuck") if q.stuck else ""
     return Stop("CI", "/ci", _unit(q.waiting, "queued"), joined(note or "nothing waits for a runner", read_of(reads)),
-                q.longest, flag)
+                since, flag)
 
 
 def production_unread(r: Reads, name: str) -> Stop | None:
@@ -692,21 +742,22 @@ def stops(r: Reads) -> list[Stop]:
 def flow_html(r: Reads) -> str:
     """The flow of work: each stage's count, the waiting stage whose oldest item has waited longest marked."""
     found = stops(r)
-    aged = [s for s in found if s.oldest is not None and s.oldest > 0]
-    longest = max(aged, key=lambda s: s.oldest or 0.0) if aged else None
+    aged = [s for s in found if s.since is not None and s.since < r.now]
+    longest = min(aged, key=lambda s: s.since or 0.0) if aged else None  # the earliest began has waited longest
     rail = str(ui.rail([ui.Stage(s.name, s.href, s.figure, s.note, " ".join(
         x for x in (s.stuck, mark("bottleneck") if s is longest else "") if x)) for s in found],
         "Where work is now, from the backlog to production"))
     failed = [s.name for s in found if s.failed]
-    said = (f"Work has waited longest at {longest.name}: {age(longest.oldest)}." if longest
-            else "Nothing is waiting where it could be read." if failed else "Nothing is waiting anywhere.")
+    said = (f"Work has waited longest at {e(longest.name)}: since {moment(longest.since)}." if longest
+            and longest.since is not None
+            else e("Nothing is waiting where it could be read.") if failed else e("Nothing is waiting anywhere."))
     if failed:
-        said += f" Couldn’t read {', '.join(failed)}."
+        said += e(f" Couldn’t read {', '.join(failed)}.")
     why = info("Each stage counts what sits in it now. ▽ Longest wait marks, of the stages where work waits for "
                "someone (you, a CI runner, a review of a PR that isn’t a draft), the one whose oldest item has waited "
                "longest; ! marks what won’t move by itself. A run is slow in a step past twice that step’s usual (the "
                "median of the last 14 days).")
-    return (f'<section class="part" id="flow"><h2>Flow of work{why}</h2><p class="note">{e(said)}</p>{rail}'
+    return (f'<section class="part" id="flow"><h2>Flow of work{why}</h2><p class="note">{said}</p>{rail}'
             "</section>")
 
 
@@ -1004,7 +1055,7 @@ def runs_trend(r: Reads, settings: EngineSettings) -> str:
     latest = ui_detail.plain_list(f'{mark(*run_mark(x))} '
                                   f'{link(pages.run_url_of(x.project, x.process, x.id), subject_words(r, x))} '
                                   f'<span class="note">{e(flow_name(r, x.project, x.process))} · '
-                                  f'{e(pages.since_words(x.started))}</span>' for x in shown)
+                                  f'{pages.since_words(x.started)}</span>' for x in shown)
     if folded:
         latest += f'<p class="note">{link("/runs", plural(len(folded), "more run"))}</p>'
 
@@ -1070,15 +1121,16 @@ def ci_trend(r: Reads) -> str:
 
 
 def steps_trend(r: Reads) -> str:
-    """Where flow time went in the trend window: each (flow, step)'s share of the time runs spent in steps, open steps
-    counted to now (a step waiting for a decision is time too)."""
+    """Where flow time went in the trend window: each (flow, step)'s share of the time runs spent in steps that ended.
+    An open step is said ("one still open") and counted once it ends: its time so far grows with the clock alone, which
+    no read finds and a live part is never redrawn for."""
     if (unknown := runlog_unread(r, "Time per step", "/runs")) is not None:
         return unknown
     spent: dict[tuple[str, str, str], list[float]] = {}
     for x in r.runs:
         for st in x.steps:
             b = _ts(st.begun)
-            end = _ts(st.ended) if st.ended else (r.now if not x.ended else None)
+            end = _ts(st.ended)
             if b is not None and end is not None:
                 spent.setdefault((x.project, x.process, st.step), []).append(max(0.0, end - b))
     whole = sum(sum(v) for v in spent.values())
@@ -1088,7 +1140,7 @@ def steps_trend(r: Reads) -> str:
     rows = []
     for (project, process, step), took in spent.items():
         note = (f"{ui_fmt.share(sum(took), whole)} · {plural(len(took), 'time')}"
-                + (" · one still open" if (project, process, step) in open_steps else ""))
+                + (" · one still open, counted when it ends" if (project, process, step) in open_steps else ""))
         named = step_name(r, project, process, step)
         rows.append((f'{e(named or "—")} <span class="note">{e(flow_name(r, project, process))}</span>', sum(took),
                      e(note)))
@@ -1184,7 +1236,7 @@ def page(settings: EngineSettings, r: Reads, form: str = "", notice: str = "") -
     slow = [x for x in (r.costs, r.production, *r.ci.values(), *r.backlog.values(), *r.running.values(),
                         *r.steps.values(), r.runs_read, r.machines_read, r.plan_read, r.answered, r.inbox,
                         r.live.read) if x]
-    head = live_region("now", slow, lede(e(finding(r, settings, broken))) + vitals(r, settings, broken, form))
+    head = live_region("now", slow, lede(finding(r, settings, broken)) + vitals(r, settings, broken, form))
     flow = live_region("flow", slow, flow_html(r))
     main = waiting_part(r, settings, form) + needs_html(broken)
     side = quick_actions(r, settings, form) + coming_html(r, settings)

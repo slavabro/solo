@@ -54,8 +54,9 @@ class ReadSpec:
     - `scope`: a `Scope` value: whether the key takes a scope
     - `accepts(scope)`: whether a scope exists now (a served project, a configured repo, a number of days that
       parses); a read that takes a scope declares it, and the hub refuses any other before it subscribes
-    - `clock_fields`: names of the fields, at any depth of the value, stamped with a clock on every answer (a nested
-      reading's own `read_at`), left out of the change test
+    - `clock_fields`: the fields stamped with a clock on every answer, left out of the change test, each by where it
+      sits: a dotted path matched as a suffix at any depth (`reading.read_at` is a nested reading's own clock, never a
+      `read_at` of the value's own, as a feed's last read, which is what a person reads)
     - `send_value`: the push carries the value (a component binding draws it); off for a server-rendered page
     """
 
@@ -122,11 +123,23 @@ class Beat:
 
 
 def strip(value: Any, names: frozenset[str]) -> Any:
-    """`value` without the fields named `names`, at any depth; a list is walked item by item."""
+    """`value` without the fields `names` say, each a dotted path matched as a suffix of a field's path at any depth
+    (`at` is every field named `at`; `reading.read_at` only a `read_at` inside a `reading`); a list is walked item by
+    item and adds nothing to the path."""
+    paths = [tuple(name.split(".")) for name in names]
+    return _strip(value, paths, ())
+
+
+def _strip(value: Any, paths: list[tuple[str, ...]], at: tuple[str, ...]) -> Any:
     if isinstance(value, dict):
-        return {k: strip(v, names) for k, v in value.items() if k not in names}
+        out = {}
+        for k, v in value.items():
+            here = (*at, str(k))
+            if not any(here[-len(p):] == p for p in paths if len(p) <= len(here)):
+                out[k] = _strip(v, paths, here)
+        return out
     if isinstance(value, list):
-        return [strip(v, names) for v in value]
+        return [_strip(v, paths, at) for v in value]
     return value
 
 

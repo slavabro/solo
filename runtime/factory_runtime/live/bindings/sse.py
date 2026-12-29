@@ -9,6 +9,14 @@ from .. import events
 from ..core.model import Beat, Push, Still
 
 VERSION_MARK = "@"
+RESUME = "resume"  # the query parameter a client adds to a stream it opens again (a return to the tab, after a loss)
+
+
+def resumed(query: dict[str, list[str]], last_event_id: str | None = None) -> bool:
+    """Whether a stream comes back after one the client had: it says so (`resume=1`), or the browser's own retry
+    names the last push it heard (`Last-Event-ID`). A first stream, even one that names versions drawn into its page,
+    is not."""
+    return bool(last_event_id) or any(v not in ("", "0") for v in query.get(RESUME, []))
 
 
 def frame(item: Push | Still | Beat) -> bytes:

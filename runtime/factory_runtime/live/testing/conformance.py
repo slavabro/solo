@@ -9,6 +9,7 @@ supplies the factories and runs the cases on its own binding."""
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import replace
 from typing import Any
 
 from ..core.hub import Hub, Subscription
@@ -20,6 +21,8 @@ SPECS = {
     "probed": ReadSpec("probed", 30.0),
     "per": ReadSpec("per", 60.0, Scope.NEEDED, accepts=lambda scope: scope != "gone"),  # every scope but "gone"
     "both": ReadSpec("both", 60.0, Scope.OPTIONAL, accepts=str.isdigit),  # a number of days
+    # a value that nests a reading: its own clock sits at `reading.read_at`; a `read_at` of the value's own is data
+    "nested": ReadSpec("nested", 60.0, clock_fields=frozenset({"reading.read_at"})),
 }
 
 
@@ -52,8 +55,8 @@ class HubContract:
         self.hub = self.make_hub(self.producer, self.ticker, self.clock, lambda: self.bound[0])
         self.producer.hub = self.hub
 
-    def sub(self, *keys: str, seen: dict[str, str] | None = None) -> Subscription:
-        return self.hub.subscribe(list(keys), seen or {}, lambda: None)
+    def sub(self, *keys: str, seen: dict[str, str] | None = None, resumed: bool = False) -> Subscription:
+        return self.hub.subscribe(list(keys), seen or {}, lambda: None, resumed)
 
     def pushes(self, sub: Subscription) -> list[Push]:
         return [f for f in sub.take() if isinstance(f, Push)]
@@ -74,6 +77,19 @@ class HubContract:
         self.hub.changed("plain")  # a change brings a read forward; the period goes on
         self.ticker.advance(60.0)
         self.assertEqual(self.producer.again, [False, True, True])
+
+    def test_a_period_tuned_while_viewed_takes_effect_at_the_next_tick(self) -> None:
+        """The period is a live setting: a channel follows it as tuned now, not as it was when its first viewer came."""
+        self.sub("probed")
+        was = SPECS["probed"]
+        SPECS["probed"] = replace(was, reread_every=10.0)
+        try:
+            self.ticker.advance(30.0)  # the tick armed at 30 s comes, reads, and re-arms at 10 s
+            self.assertEqual([t.seconds for t in self.ticker.running], [10.0])
+            self.ticker.advance(10.0)
+            self.assertEqual(self.producer.again, [False, True, True])
+        finally:
+            SPECS["probed"] = was
 
     def test_a_read_without_a_period_or_a_scope_rule_is_refused_where_it_is_declared(self) -> None:
         cases: list[Callable[[], ReadSpec]] = [
@@ -112,6 +128,17 @@ class HubContract:
         for changed in (Answer({"n": 2}), Answer({"n": 2}, error="down"), Answer({"n": 2}, error="down", stale=True)):
             self.hub.publish(key, changed)
             self.assertEqual(len(self.pushes(sub)), 1)
+
+    def test_a_clock_field_is_matched_where_it_sits_never_by_its_name_alone(self) -> None:
+        sub = self.sub("nested")
+        sub.take()
+        key = ReadKey("nested")
+        self.hub.publish(key, Answer({"feed": {"read_at": 1}, "rows": [{"reading": {"read_at": 1}}]}))
+        self.assertEqual(len(self.pushes(sub)), 1)
+        self.hub.publish(key, Answer({"feed": {"read_at": 1}, "rows": [{"reading": {"read_at": 2}}]}))
+        self.assertEqual(self.pushes(sub), [])  # a nested reading's own clock moved: nothing a person reads
+        self.hub.publish(key, Answer({"feed": {"read_at": 2}, "rows": [{"reading": {"read_at": 2}}]}))
+        self.assertEqual(len(self.pushes(sub)), 1)  # the feed's last read moved: the page says it, so it is a change
 
     def test_a_same_version_answer_with_later_times_keeps_the_page_live(self) -> None:
         sub = self.sub("plain")
@@ -207,7 +234,8 @@ class HubContract:
         m = self.hub.measures()
         self.assertEqual((m.viewers, m.pushes, m.lag_last, m.lag_max), (0, 0, None, None))
         a = self.sub("probed", "plain")
-        self.sub("plain", seen={"plain": "v"})
+        self.sub("plain", seen={"plain": "v"})  # a page drawn from a version, on its first stream: no reconnect
+        self.sub("plain", seen={"plain": "v"}, resumed=True).close()  # a stream that came back: one
         a.take()
         self.hub.changed("plain")
         self.clock.advance(0.5)
@@ -221,7 +249,7 @@ class HubContract:
         self.clock.advance(0.25)
         a.take()  # taken 0.5 + 0.25 = 0.75 s after its change: the last, smaller than the worst
         m = self.hub.measures()
-        self.assertEqual((m.viewers, m.keys, m.probed, m.changes, m.pushes, m.reconnects), (2, 2, 2, 2, 2, 1))
+        self.assertEqual((m.viewers, m.keys, m.changes, m.pushes, m.reconnects), (2, 2, 2, 2, 1))
         self.assertEqual((m.lag_last, m.lag_max), (0.75, 2.0))
 
     def test_the_asks_a_timer_would_have_made_are_counted_beside_the_pushes(self) -> None:

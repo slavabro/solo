@@ -117,7 +117,7 @@ def empty(text: str, how: str = "") -> str:
 
 def shown(read: Reading[Any], value_html: str, quiet: bool = False) -> str:
     """A live value with how current it is (ui.reading)."""
-    return str(ui.reading(value_html, read.read_at, read.error, read.stale(), read.source, quiet))
+    return str(ui.reading(value_html, read.read_at, read.error, read.stale(), read.source, quiet, read.wire))
 
 
 READ_AGAIN = "read-again"  # the page's one form for Try again (layout writes it, with the form token)
@@ -138,14 +138,14 @@ def as_of(*reads: Reading[Any], now: float | None = None) -> str:
     if not reads:
         return ""
     worst = max(reads, key=lambda r: (r.read_at is None, bool(r.error), r.stale(now), r.age(now) or 0.0))
-    said = str(ui.as_of(worst.read_at, worst.source, worst.error, worst.stale(now)))
+    said = str(ui.as_of(worst.read_at, worst.source, worst.error, worst.stale(now), worst.wire))
     return said.replace("</p>", try_again(worst) + "</p>", 1) if worst.error else said
 
 
 def read_note(read: Reading[Any] | None, what: str) -> str:
     """How current one reading is, in a list's finding line (ui.read_note); None: not asked for yet."""
     read = read if read is not None else Reading()
-    return str(ui.read_note(what, read.read_at, read.source, read.error, read.stale()))
+    return str(ui.read_note(what, read.read_at, read.source, read.error, read.stale(), read.wire))
 
 
 def live_region(region: str, reads: Iterable[Reading[Any] | None], body: str, reload: bool = False) -> str:
@@ -164,11 +164,18 @@ def zone(settings: EngineSettings) -> ZoneInfo:
 
 
 def when(dt: datetime | None, settings: EngineSettings) -> str:
-    """A moment in the engine's time zone, e.g. `Mon 16 Nov 06:00`; `—` for none."""
+    """A moment in the engine's time zone through the one formatter of a moment (`ui.clock`: `06:00` today, else
+    `Mon 16 Nov 06:00`), which the page's script writes again; `—` for none. A naive one is UTC, as the stores keep."""
     if dt is None:
         return "—"
-    local = (dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)).astimezone(zone(settings))
-    return f'<time datetime="{e(local.isoformat())}">{e(ui_fmt.moment(local, local.tzinfo))}</time>'
+    return str(ui.clock((dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)).timestamp(), tz=zone(settings)))
+
+
+def moment_of(iso: str) -> str:
+    """A stored instant (ISO; a naive one is UTC, as the stores keep) as the one formatter of a moment a live part
+    shows (`ui.clock`), which the page's script writes again."""
+    at = datetime.fromisoformat(iso)
+    return str(ui.clock((at if at.tzinfo else at.replace(tzinfo=timezone.utc)).timestamp()))
 
 
 def ago(seconds: float | None) -> str:
@@ -403,10 +410,11 @@ def sections(shell: ops.FrameState) -> list[ui_frame.NavSection]:
 def measures_html(m: Any) -> str:
     """The live hub's own numbers (factory_runtime.live Measures): a finding first, then each figure with its unit,
     since the moment they are counted from; the lag "no push yet" before any push, never 0 (`fmt.live_measures`)."""
-    fields, since = dataclasses.asdict(m), ui_fmt.clock(m.since, tz=ui.ZONE.get())
-    rows = ui_fmt.live_measures(fields, since)
-    return (f"<p>{e(ui_fmt.live_finding(fields, since))}</p>"
-            + table([Col("Measure"), Col("Value", num=True)], [[e(a), e(b)] for a, b in rows]))
+    fields, since, slot = dataclasses.asdict(m), str(ui.clock(m.since)), "{since}"  # the one formatter of a moment
+    rows = ui_fmt.live_measures(fields, slot)
+    return (f"<p>{e(ui_fmt.live_finding(fields, slot)).replace(slot, since)}</p>"
+            + table([Col("Measure"), Col("Value", num=True)],
+                    [[e(a), since if b == slot else e(b)] for a, b in rows]))
 
 
 def system_tabs(here: str) -> str:
@@ -1346,10 +1354,7 @@ def result_mark(result: str | None, auto: bool = False) -> str:
 def since_words(iso: str | None) -> str:
     """Since when, as a moment (`ui.clock`): a part is redrawn only when what it shows changes, so an age would go
     untrue on a page left open."""
-    if not iso:
-        return "—"
-    moment = datetime.fromisoformat(iso)
-    return str(ui.clock((moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)).timestamp()))
+    return moment_of(iso) if iso else "—"
 
 
 def took(seconds: float | None) -> str:
@@ -2147,16 +2152,18 @@ def hook_line(a: dict[str, Any], settings: EngineSettings) -> str:
     """One row of what a step did around its work: a command and its exit, or the event its wait was for, when it
     happened and how long after the engine heard it (ops.run_woke)."""
     if a["phase"] == ops.WOKE:
-        return (f'<li>woke: <code>{e(a["name"])}</code> came {when(datetime.fromisoformat(a["ts"]), settings)} · '
+        return (f'<li>woke: <code>{e(a["name"])}</code> came at {moment_of(a["ts"])} · '
                 f'heard {took(a["seconds"])} later</li>')
     return f'<li>{e(a["phase"])}: {e(a["name"])} · exit {e(a["code"])} · {took(a["seconds"])}</li>'
 
 
 def run_page(settings: EngineSettings, view: ops.FlowView, run: dict[str, Any], actions_done: list[dict[str, Any]],
-             plan: ops.EntryPlan | None = None, slept: ops.Slept | None = None, heard: ops.Heard | None = None,
+             plan: ops.EntryPlan | None = None, slept: ops.Slept | None = None,
+             heard: Reading[ops.Heard | None] | None = None,
              runs_now: Reading[Any] | None = None, told: Mapping[int | None, Any] | None = None) -> str:
     """One run: its facts and its steps. `runs_now`: the project's open runs (`flow.runs`), which its live part names,
-    so a step begun or ended, or the run's end, redraws it. `told`: how each step attempt and the run ended
+    so a step begun or ended, or the run's end, redraws it; `heard`: what its running step was last heard doing
+    (`run.heard`), which the part names too, so a new heard record redraws it. `told`: how each step attempt and the run ended
     (ops.run_told, the one reader), drawn once each."""
     told = told or {}
     by_id = {x["id"]: x for x in view.plan}
@@ -2178,7 +2185,7 @@ def run_page(settings: EngineSettings, view: ops.FlowView, run: dict[str, Any], 
                   if run.get("resumable") and run.get("reruns") and s is run["steps"][-1] else "")
         rows.append([f'<a id="step-{e(s["seq"])}"></a>{e(s["seq"])}',
                      f'<strong>{e(entry["name"])}</strong>{attempt}{resume}{did_html}', face(entry),
-                     when(datetime.fromisoformat(s["begun"]), settings), took(s["seconds"]),
+                     moment_of(s["begun"]), took(s["seconds"]),
                      e(model_word(s["model"])) if s["model"] else "—", count(s["tokens"]), usd(s["cost"]),
                      ui_detail.ending_mark(ended) if bad else result_mark(s["result"], bool(s.get("auto")))])
         if ended is not None:  # why it ended badly, or the words kept with it (a person's note, a handover)
@@ -2204,10 +2211,12 @@ def run_page(settings: EngineSettings, view: ops.FlowView, run: dict[str, Any], 
         facts_.append(("Machine slept", f'{took(slept.slept)}{f" during {e(during)}" if during else ""} '
                                         f'<span class="note">(its work waited; awake {took(slept.awake)} of that '
                                         f'step{power})</span>'))
-    if heard is not None:  # a session at work: what its own record last said, and when; no bound of ours
+    said = heard.value if heard is not None else None
+    if said is not None:  # a session at work: what its own record last said, and when (a moment); no bound of ours
         overdue = (' <span class="note">(past the bound its own call declared: you are asked whether to stop it)'
-                   '</span>' if heard.overdue else "")
-        facts_.append(("Last heard", f'{took(heard.seconds)} ago: {e(heard.what)}{overdue}'))
+                   '</span>' if said.overdue else "")
+        facts_.append(("Last heard", f'at {ui.clock(datetime.fromisoformat(said.at).timestamp())}: {e(said.what)}'
+                                     f'{overdue}'))
     whole = told.get(None)  # the run's own record (a stop, its cost cap, what it could not file): no step row tells it
     why = ending_html(run, None, whole) if whole is not None else ""
     because = f'<p class="note">Why it started: {e(run["started_because"])}</p>' if run.get("started_because") else ""
@@ -2215,7 +2224,7 @@ def run_page(settings: EngineSettings, view: ops.FlowView, run: dict[str, Any], 
                    Col("Took", num=True), Col("Model"), Col("Tokens", num=True), Col("Cost", num=True),
                    Col("Result")], rows)
     lost = figures.lost_words(run.get("lost"))
-    body = live_region("run", [runs_now], (lede(e(lost)) if lost else "") + ui.facts(facts_, grid=True) + because + why
+    body = live_region("run", [runs_now, heard], (lede(e(lost)) if lost else "") + ui.facts(facts_, grid=True) + because + why
                        + part("Steps", (run_picture(plan, run["steps"]) if plan else "") + steps,
                               ui_detail.info(RUN_EXPLAINED.format(id=e(run["id"])))))
     menu_items = []
@@ -2705,7 +2714,7 @@ document.querySelectorAll("form[data-dirty]").forEach((f) => {
   show({state: "connecting", at: null});  // drawn hidden: a page read without this script claims no state
   const note = () => document.getElementById("live-updated").content.firstElementChild.cloneNode(true);
   const bound = Number(document.querySelector(".live-state")?.dataset.bound) || null;  // the page's, until a beat says it
-  liveRegions({url: "/live", keep, onState: show, note, bound,
+  liveRegions({url: "/live", keep, onState: show, note, bound, clock: clockText,
                views: "summary, input[data-band]", viewKey: (el) => el.dataset.band || el.textContent});
   document.addEventListener("factory:updated", clocks);
 })();
@@ -3003,11 +3012,7 @@ def deploy_page(settings: EngineSettings, run: ops.DeployRun) -> str:
 
 # ---- the fleet: the machines the factory runs on (docs/designs/fleet.md) ------------------------------------------
 
-def machine_report(m: Any, now: float) -> Reading[dict[str, Any]]:
-    """A machine's last report as a reading: its own time, stale past the reader's limit (silent)."""
-    at = datetime.fromisoformat(m.reported_at).timestamp() if m.reported_at else None
-    return Reading(m.report if at else None, at, "" if at else "it has never reported", now,
-                   readings.READERS["machine.report"])
+machine_report = ops.machine_report  # a machine's last report as a reading: the one rule of its silence
 
 
 def overloaded(report: dict[str, Any]) -> bool:
@@ -3017,17 +3022,24 @@ def overloaded(report: dict[str, Any]) -> bool:
     return isinstance(load, (int, float)) and isinstance(cores, (int, float)) and cores > 0 and load > cores
 
 
-def machine_state(m: Any, now: float) -> tuple[str, str, int]:
-    """A machine's state in one word, as Fleet and the Production page say it: (status key, word, how bad, 0 best):
-    Never reported, Silent since 09:12 (a moment in the engine's zone, never an age), Overloaded, or OK."""
+def machine_state(m: Any, now: float) -> tuple[str, str, int, float | None]:
+    """A machine's state in one word, as Fleet and the Production page say it: (status key, word, how bad, 0 best,
+    the moment it says: since when it is silent, else None): Never reported, Silent (since a moment, never an age),
+    Overloaded, or OK. `machine_mark` draws it."""
     r = machine_report(m, now)
     if r.read_at is None:
-        return "unknown", "Never reported", 3
+        return "unknown", "Never reported", 3, None
     if r.stale(now):
-        return "degraded", f"Silent since {ui_fmt.clock(r.read_at, now, ui.ZONE.get())}", 2
+        return "degraded", "Silent since", 2, r.read_at
     if overloaded(r.value or {}):
-        return "degraded", "Overloaded", 1
-    return "done", "OK", 0
+        return "degraded", "Overloaded", 1, None
+    return "done", "OK", 0, None
+
+
+def machine_mark(key: str, word: str, since: float | None) -> str:
+    """A machine's state (machine_state) as its shape and word, and the moment it says through the one formatter of a
+    moment (`ui.clock`), which the page's script writes again."""
+    return mark(key, word) + (f" {ui.clock(since)}" if since is not None else "")
 
 
 def machine_load(report: dict[str, Any]) -> str:
@@ -3069,8 +3081,8 @@ def fleet_page(settings: EngineSettings, machines: list[Any], form: str, now: fl
         roles = "".join(f'<div>{e(role.replace("-", " "))} <span class="note">{e(registry.ROLES[role])}</span></div>'
                         for role in m.roles) or '<span class="note">no role yet</span>'
         roles += change_machine(m, form) if form else ""
-        key, word, _ = machine_state(m, now)
-        reported = mark(key, word) if unheard else mark("done", ui_fmt.clock(r.read_at, now, ui.ZONE.get()))
+        key, word, _, since = machine_state(m, now)
+        reported = machine_mark(key, word, since) if unheard else machine_mark("done", "Reported at", r.read_at)
         remove = (confirm_button("fleet-remove", {"machine": m.id}, "Remove…", quiet=True)
                   if form and not m.control_plane else "")
         report = r.value or {}
@@ -3375,15 +3387,15 @@ def machine_cell(views: list[Any], fleet: Iterable[Any], now: float) -> tuple[st
     ids = list(dict.fromkeys(pl.machine for v in views for pl in v.instance.places if pl.kind == "machine"))
     if not ids:
         return None
-    states = {i: machine_state(by_id[i], now) if i in by_id else ("unknown", "Not in the fleet", 3) for i in ids}
+    states = {i: machine_state(by_id[i], now) if i in by_id else ("unknown", "Not in the fleet", 3, None) for i in ids}
     worst = max(ids, key=lambda i: states[i][2])
-    key, word, rank = states[worst]
+    key, word, rank, since = states[worst]
     note = " and ".join(link("/fleet", by_id[i].label if i in by_id else i) for i in ids)
     if word == "Overloaded":
         note += " · work waits there"
     if len(ids) > 1 and rank:
         note += f" · {e(by_id[worst].label if worst in by_id else worst)} is the one"
-    return mark(key, word), note
+    return machine_mark(key, word, since), note
 
 
 def spend_cell(project: str, spend: Reading[Any]) -> tuple[str, str]:
@@ -3535,13 +3547,13 @@ def flows_on_html(project: str, environment: str, flows: Reading[Any] | None, fo
             key, word = (("running", "Running") if not f.last_result
                          else RUN_RESULT_MARKS.get(f.last_result, ("unknown", f.last_result.capitalize())))
             when_ = ("since " if not f.last_result else "") + since_words(f.last_at) + (
-                f": {f.last_says}" if f.last_result == "skipped" and f.last_says else "")
+                f": {e(f.last_says)}" if f.last_result == "skipped" and f.last_says else "")
             last = (f'<a href="{e(run_url_of(project, f.flow, f.last_run))}">{mark(key, word)}</a>'
-                    f'<div class="note">{e(when_)}</div>')
+                    f'<div class="note">{when_}</div>')
         if f.running_run:  # one at a time: the run that keeps it back, linked, by its flow's name
             start = (f'{mark("running", "Running here")}<div class="note">'
                      f'{link(run_url_of(project, f.running_flow, f.running_run), f.running_name)} started '
-                     f'{e(since_words(f.running_since))}; it finishes first</div>')
+                     f'{since_words(f.running_since)}; it finishes first</div>')
         elif f.refused:
             start = f'{mark("stopped", "Can’t start")}<div class="note">{e(f.refused)}</div>'
         elif not form:
@@ -3639,12 +3651,15 @@ def replacements(rollouts: list[Any]) -> dict[int, str]:
 
 def product_production_page(settings: EngineSettings, p: Any, machines: dict[str, str], control_plane: str,
                             form: str, notice_html: str, fleet: Iterable[Any], spend: Reading[Any] | None,
-                            runs_now: Reading[Any] | None, now: float | None = None, read: Reading[Any] | None = None) -> str:
+                            runs_now: Reading[Any] | None, now: float | None = None, read: Reading[Any] | None = None,
+                            fleet_read: Reading[Any] | None = None) -> str:
     """One product's production as a console, an environment at a time: the finding; a strip of where it stands
     (serving, releases, running, machine, agent spend); its actions, one primary by its state; what runs now; the
     flows that run on it; its instances when it has several. Then the rollouts, how releases reach each environment,
     the findings, and the mechanics folded. `read`: every product's production (`production`), which its live parts
-    name: a change to any of its reads redraws them."""
+    name: a change to any of its reads redraws them. Each environment's part names every reading it draws: the
+    production, the open runs, the fleet (`fleet_read`: its machine's state, a machine falling silent) and, on the
+    first, the agent spend (`spend`)."""
     reads = [x for v in p.instances for x in ([v.rollouts] + ([v.health] if v.health else []))]
     if not p.instances:
         why = p.problem or (f"its instances can't be read from the record: {p.inventory.error}"
@@ -3679,7 +3694,8 @@ def product_production_page(settings: EngineSettings, p: Any, machines: dict[str
                             + actions(confirm_button("production-deploy", {"project": p.project,
                                                                            "environment": env.name},
                                                      "Review the release…", quiet=True, inputs=field_html)))
-        body += part(env.name.capitalize(), live_region(f"env-{env.name}", [read, runs_now], now_html) + other
+        drawn = [read, runs_now, fleet_read] + ([spend] if first else [])  # what its strip and running now show
+        body += part(env.name.capitalize(), live_region(f"env-{env.name}", drawn, now_html) + other
                      + flows_on_html(p.project, env.name, p.flows.get(env.name), form)
                      + (instances_html(p, views, machines, form, labels) if len(views) > 1 else "")
                      + silent_html(p, env.name, machines),

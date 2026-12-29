@@ -71,6 +71,7 @@ class El {
       "input": () => this.tag === "input", "textarea": () => this.tag === "textarea", "select": () => this.tag === "select",
       "button": () => this.tag === "button", "details > summary": () => this.tag === "summary" && this.parentElement?.tag === "details",
       "summary": () => this.tag === "summary", "input[data-band]": () => this.tag === "input" && "data-band" in this.attrs,
+      "time[data-read]": () => this.tag === "time" && "data-read" in this.attrs,
     }[s] || (() => { throw new Error("the stand-in does not answer " + s); }))());
   }
   querySelectorAll(sel) { return this.all().filter((k) => k.matches(sel)); }
@@ -89,6 +90,11 @@ const FRAGMENTS = {
   form: () => [new El("input", { value: "kept" })],
   folds: () => [new El("details", {}, [new El("summary", { text: "How" })]), new El("input", { type: "checkbox", "data-band": "ops" })],
   folds2: () => [new El("input", { type: "checkbox", "data-band": "ops" }), new El("details", {}, [new El("summary", { text: "How" })])],
+  // a part drawn while its read was stale, and the same part drawn from the fresh answer: each says when it was read
+  stale: () => [new El("p", { text: "Stale" }), new El("time", { "data-read": "a", datetime: "1970-01-01T00:15:00+00:00", text: "at 900" }),
+                new El("time", { "data-read": "b", datetime: "1970-01-01T00:15:00+00:00", text: "at 900" })],
+  fresh: () => [new El("time", { "data-read": "a", datetime: "1970-01-01T00:16:40+00:00", text: "at 1000" }),
+                new El("time", { "data-read": "b", datetime: "1970-01-01T00:15:00+00:00", text: "at 900" })],
 };
 const region = (id, reads, fragment = "plain") => { const r = new El("div", { id, "data-live": "", "data-reads": reads }); r.innerHTML = fragment; return r; };
 
@@ -199,7 +205,7 @@ it("closed while hidden, reopened with the versions seen", async () => {
   eq([open().length, timers.list.length], [0, 0], "hidden: no stream, no timer");
   setHidden(false);
   eq(open().length, 1, "shown again");
-  eq(open()[0].url, "/live?read=a&seen=a%40a-3", "resumes");
+  eq(open()[0].url, "/live?read=a&seen=a%40a-3&resume=1", "resumes, and says so");
 });
 
 it("a transient error keeps the word until the bound of silence, then lost", async () => {
@@ -306,6 +312,24 @@ if (which === "regions") {
     push("a", { v: 2 });
     await flush();
     eq([fetched.length, page.parts[0].innerHTML], [1, "v2"], "a newer one");
+  });
+
+  it("a part drawn stale is owed the fresh answer; a re-read unchanged then moves its moment, never Stale or the old one", async () => {
+    const { liveRegions } = await import(new URL("regions.js", web));
+    reset([region("live-0", "a@a-0 b@b-1", "stale")]);
+    liveRegions({ url: "/live", onState: () => {}, note, clock: (at) => "at " + at });
+    const part = document.getElementById("live-0");
+    const text = () => part.all().map((k) => k.textContent).join(" ");
+    beat(1000);
+    served = { "live-0": { fragment: "fresh", reads: "a@a-1 b@b-1" } };
+    push("a", { v: 1, as_of: 1000, stale_at: 1600 });  // the read the stale value started: a version the page lacks
+    await flush();
+    eq([fetched.length, text()], [1, "at 1000 at 900"], "redrawn from the fresh answer: Stale is gone");
+    still("a", { v: 1, as_of: 1200, stale_at: 1800 });  // read again, nothing new: no redraw, the moment moves on
+    await flush();
+    const times = part.querySelectorAll("time[data-read]");
+    eq([fetched.length, text(), times[0].attrs.datetime, times[1].attrs.datetime],
+       [1, "at 1200 at 900", "1970-01-01T00:20:00+00:00", "1970-01-01T00:15:00+00:00"], "only its own key's moment");
   });
 
   it("a push redraws the page once and swaps the part", async () => {

@@ -3,6 +3,7 @@ look step has something to open with no engine (desk/preview.py). No figure here
 
 from __future__ import annotations
 
+import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
@@ -272,7 +273,8 @@ def kept() -> str:
     drawn = ui.flowchart(flowgraph.nodes(PLAN, [("", [p["id"] for p in PLAN])], str), lambda n: ui.NodeFace(),
                          {"failure": "If it fails"})
     picks = [ui.Pick("acme/shop", "shop", on=True), ui.Pick("acme/site", "site", unset="Needs setup")]
-    waits = [ui.QueueRow("Approve the merge", "#sample", "2 h ago", "Ship it?", ("feature-delivery",))]
+    waits = [ui.QueueRow("Approve the merge", "#sample", str(ui.clock(time.time() - 7200)), "Ship it?",
+                         ("feature-delivery",))]
     side = ui.bars([3, 5, 2, 6], "Runs a day", "6 today")
     shares = ui.shares([("feature-delivery", 8.0, "80%"), ("upgrade", 2.0, "20%")], "Spend by flow")
     from engine.desk import samples  # the samples import the pages, which import this module when drawn

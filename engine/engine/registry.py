@@ -53,9 +53,6 @@ class Machine:
     joined_at: str
     reported_at: str | None = None
     report: dict[str, Any] = field(default_factory=dict)
-    # how a read found it (the Desk's `fleet` read: OK, Overloaded, Silent since …): derived at each read, never stored,
-    # so a machine falling silent, which writes nothing, is a change of the read its page is pushed
-    read_state: str = ""
 
     @property
     def control_plane(self) -> bool:

@@ -84,7 +84,7 @@ Pages that show data are drawn once and then go stale: the Desk reloads a region
  the Desk's own change ── Readings.changed / stale ─────────────────┐
  another process on this machine (an activity's end, a store's      │
    commit, a feed's stale pairs) ── stores.announce ─► live.sock ───┤ Desk's listener: hub.changed(kind, subject)
- a source that cannot tell: probe at the reader's fresh (viewed) ───┤
+ every viewed read: re-read at its reader's fresh (period) ─────────┤
                                                                      v
    Producer.produce(key) ──► kept and fresh? publish it : read again via the kind's declared fetch ──► hub.publish
                                                                      │ version = hash(value minus clock fields)
@@ -97,7 +97,7 @@ Pages that show data are drawn once and then go stale: the Desk reloads a region
 ```
 
 - **A read is the unit, declared once.** `ReadSpec(kind, scope, clock_fields, probe_every, send_value)`. The Desk's specs are derived from the `READERS` it already has: `kind`; `scope` from the reader's own declaration (`Reader.scope`: `none`, `needed` for a read per project or per run, `optional` for one read both ways, as `flows.figures` is, overall and by days); `reread_every` = the reader's declared (or `engine.toml`-tuned) `fresh`, for every reader, local ones too (departure: it was none for a local one); `accepts` = the kind's existence test for a scope; `clock_fields` = the reading's own clock (`read_at`, `tried_at`, which are not in the pushed value); `send_value=False` (the Desk redraws on the server). How a key is read is declared once too: each kind's fetch is registered with `Readings.declare(kind, fetch)`, taking the wire scope (a string, or none), and pages read with `readings.read(kind, scope)`; the producer calls the same fetch, so a key no page has drawn since the Desk started (a tab reconnecting after a restart, a CLI `watch`) is read like any other. A kind's keys are its wire scopes: a key that was a tuple is one string its fetch parses (`project|days`), and a key that was the Desk's `settings.repos` is no scope (the fetch reads the settings as loaded now). A page part names the reads it draws by the `Reading` objects it was given (`Reading.wire`): `live_region` derives `data-reads` from them, so no page writes code to be live.
-- **Change comes from events first.** Three sources tell the hub, and none is a timer. (1) The Desk's own change: `Readings.changed` and `Readings.stale` take an `on_change=` callable that calls `hub.changed(kind, subject)` after expiring. (2) A write in another process on this machine: every write to the factory's own record is a flow's (rule 9), so it happens in a worker's activity or a step's CLI, which the Desk process does not hear. Each announces itself with `stores.announce(kind, subject)`, a datagram to the Desk's notice socket (`live.sock`, a declared `Place` in the state folder): `open_db`'s connections announce on every commit that changed rows, the worker's activity interceptor announces every activity's end, and the feed activity announces each `(kind, subject)` its events said changed (what it already passes to its own `Readings.stale`). A notice with no kind means every local kind, as `Readings.stale()` with no kind does. The Desk's listener thread (`engine/engine/live.py`, the `ChangeSource` port) calls `hub.changed`; only viewed keys are read again, `Kept` makes calls during a read into one more read after it, and the change test drops a re-read that found nothing new. (3) A read whose source cannot tell (a reader that is not `local`: GitHub, CI, health checks) is probed by one ticker per viewed key at `probe_every`, started with the first viewer and cancelled with the last. No page has an interval. Departure (after "Approve the merge"): a local reader is read again too, at its period, since a notice only brings the read forward and a value that moves with time alone is found only by a re-read; a same-version answer with later times goes to the tab as a `Still` frame, with no redraw (see the Open Questions).
+- **Change comes from events first.** Three sources tell the hub, and none is a timer. (1) The Desk's own change: `Readings.changed` and `Readings.stale` take an `on_change=` callable that calls `hub.changed(kind, subject)` after expiring. (2) A write in another process on this machine: every write to the factory's own record is a flow's (rule 9), so it happens in a worker's activity or a step's CLI, which the Desk process does not hear. Each announces itself with `stores.announce(kind, subject)`, a datagram to the Desk's notice socket (`live.sock`, a declared `Place` in the state folder): `open_db`'s connections announce on every commit that changed rows, the worker's activity interceptor announces every activity's end, and the feed activity announces each `(kind, subject)` its events said changed (what it already passes to its own `Readings.stale`). A notice with no kind means every local kind, as `Readings.stale()` with no kind does. The Desk's listener thread (`engine/engine/live.py`, the `ChangeSource` port) calls `hub.changed`; only viewed keys are read again, `Kept` makes calls during a read into one more read after it, and the change test drops a re-read that found nothing new. (3) Every viewed read is re-read at its period (`reread_every`, the reader's `fresh` as tuned now, read again at each tick), by one ticker per viewed key started with the first viewer and cancelled with the last, local readers and those whose source cannot tell (GitHub, CI, health checks) alike; a notice only brings that read forward. No page has an interval. A same-version answer with later times goes to the tab as a `Still` frame, with no redraw (see the Open Questions).
 - **One stream per tab; latest only.** A subscription holds the latest `Push` per key, never a queue. A new viewer gets the key's latest at once if its version differs from the `seen` version it sends; a key with no value yet is produced: the producer publishes what `Kept` holds when it is fresh and reads again only when it is old, expired or announced changed, and a first read's end is the push that replaces `/settled`. A channel with no viewer is dropped with its ticker and its latest value (a stopped producer's value is history).
 - **Heartbeat from the liveness bound.** The hub is given `bound`, a callable that returns the engine's `heartbeat_timeout_seconds` as it is set now (`runner.liveness_bound`, read at each use), and beats every `bound / 2` while nothing changed: with one beat lost on the way the next still lands inside the bound, so a client calls the connection lost only after `bound` of silence. Every beat carries `bound`, `every` and the server's wall time `at`, so a client holds no number of its own and follows a retuned bound at the next beat.
 - **State is a word and a shape.** `connecting`: drawn by the server, until the first beat is heard. `live`: a beat was heard and every shown read is current. `stale`: a shown read is past its `stale_at` (its `read_at` plus the reader's `fresh` and `bound`), judged on every frame against the frame's server time, so a read whose refresh hangs turns stale without a new answer and with no timer of the client's own: "Stale · as of 14:03". `failed`: a shown read's last try failed: "Not current · as of 14:03", or "Not current" alone when it was never read. `lost`: nothing heard for `bound`, or the stream closed for good: "Connection lost, showing values from 14:03", the time of the last frame heard (every change until then was pushed); when the browser will not reconnect by itself (`readyState` closed, as after a 401), a "Reload" link follows. A transient error the browser is retrying keeps the word until `bound` of silence passes. `stale` and `failed` reuse the `degraded` and `unknown` statuses and words `ui.as_of` uses for one part; `connecting`, `live` and `lost` are new `status.py` entries with a shape (⧗ ● ▲) and a word. The frame draws the five entries, `connecting` shown, only on a page that has a live part; the client unhides one and fills the time inside the entry it shows.
@@ -311,13 +311,14 @@ class Measures:
     """What the hub shows about itself (the `live` read, in every face)."""
 
     viewers: int  # streams open: a tab, an API client or a CLI watch each
-    keys: int  # reads watched
-    probed: int  # reads checked on a timer: one ticker per viewed key whose source cannot tell
+    keys: int  # reads watched, each read again at its period while watched
     changes: int  # changes announced (`changed`)
     pushes: int
     lag_last: float | None  # seconds from a change to its push being taken by a viewer; None: no push yet
     lag_max: float | None
-    reconnects: int  # subscriptions that came with versions already seen
+    reconnects: int  # streams that came back: a subscription its client said resumes one (`resume=1`, Last-Event-ID)
+    since: float  # wall time the hub started: what the counts are counted since
+    polls: int  # what a timer per open page would have asked instead, beside `pushes`
 
 
 @dataclass(eq=False)
@@ -375,22 +376,22 @@ class Hub:
             raise UnknownRead(f"{key.kind} takes no scope")
         return key
 
-    def subscribe(self, keys: Iterable[str], seen: Mapping[str, str], wake: Callable[[], None]) -> Subscription:
+    def subscribe(self, keys: Iterable[str], seen: Mapping[str, str], wake: Callable[[], None],
+                  resumed: bool = False) -> Subscription:
         """A viewer of `keys`; `seen` maps a key to the version the viewer already holds, so only a different one is
         owed. UnknownRead for a key nobody declared, before anything starts."""
         parsed = list(dict.fromkeys(self.key(k) for k in keys))
         sub = Subscription(self, wake)
         begin: list[ReadKey] = []
         with self._lock:
-            if seen:
+            if resumed:  # the client says it comes back; a first open with drawn versions is not a reconnect
                 self._reconnects += 1
             for key in parsed:
                 channel = self._channels.get(key)
                 if channel is None:
                     spec = self._spec_of(key.kind)
                     channel = self._channels[key] = _Channel(key, spec)
-                    if spec.probe_every is not None:
-                        channel.cancel = self._ticker.every(spec.probe_every, lambda k=key: self._producer.produce(k))
+                    self._arm(channel, spec.reread_every)  # each tick reads the period as tuned now and re-arms
                     begin.append(key)
                 channel.viewers.add(sub)
                 sub.keys.add(key)
@@ -434,8 +435,8 @@ class Hub:
     def measures(self) -> Measures:
         with self._lock:
             return Measures(len({s for c in self._channels.values() for s in c.viewers}), len(self._channels),
-                            sum(1 for c in self._channels.values() if c.cancel is not None), self._changes,
-                            self._pushes, self._lag[0], self._lag[1], self._reconnects)
+                            self._changes, self._pushes, self._lag[0], self._lag[1], self._reconnects, self._since,
+                            self._polls)
 
     def _every(self) -> tuple[float, float]:
         bound = self._bound()
@@ -894,7 +895,7 @@ class DeskProducer:
 
 class Specs:
     """`spec_of(kind)` for the hub, from the readers as they are declared and tuned now: the scope is the reader's
-    own; a reader that is not local is probed at its own freshness; a local one is told by notices and never probed."""
+    own; every read is re-read at its reader's freshness as tuned now, and a notice only brings that read forward."""
 
     def __init__(self, readings: Readings) -> None:
         self.readings = readings
@@ -1203,7 +1204,7 @@ This repo's `[live]` lists the Desk's page modules by name (`engine/engine/desk/
 - principles.one-owner: Versions and change tests: the core's `version_of`. The wire names: `events.py`. A read's freshness, scope and locality: its `Reader` in `READERS`; how it is read: its one declared fetch. The liveness bound: `runner.liveness_bound`, read at each use. The notice: `stores.announce`. The page's state words: `status.py`. A time of day on a page: `fmt.clock` on the server, `clockText` in the browser, the same form. Where pages may not poll: `[live]`. The client: `client.js`, inlined by the Desk and imported by React from the pinned package, never copied.
 - principles.one-pattern: The state word, its shapes and the "Updated" note are added to the design system (`design-system.md`) with a sample on `/design`; no page draws its own.
 - principles.decision-first: The state word sits in the top bar of every page, first thing read, before the page's data; a held part says "Updated" where the person is looking.
-- principles.no-magic-values: No poll or interval is chosen here. Change: an event first (the Desk's own `Readings.changed` and `stale`; another process's write through its notice: a store's commit, an activity's end, a feed's stale pairs), and only a source that cannot tell (a reader that is not local) is probed, at its declared freshness while viewed. The beat is `bound / 2` (derived, and why: one lost beat still lands inside the bound). Lost: `bound` of silence, the server's own number carried by every beat; written reason for the one timer: a half-open connection sends no event. Stale: `read_at + fresh + bound`, the reader's own numbers, judged on each frame. The digest is whole. Tests drive a `FakeClock` and `FakeTicker`; none sleeps.
+- principles.no-magic-values: No poll or interval is chosen here. Change: an event first (the Desk's own `Readings.changed` and `stale`; another process's write through its notice: a store's commit, an activity's end, a feed's stale pairs), and every viewed read is re-read at its reader's declared freshness, which a notice only brings forward. The beat is `bound / 2` (derived, and why: one lost beat still lands inside the bound). Lost: `bound` of silence, the server's own number carried by every beat; written reason for the one timer: a half-open connection sends no event. Stale: `read_at + fresh + bound`, the reader's own numbers, judged on each frame. The digest is whole. Tests drive a `FakeClock` and `FakeTicker`; none sleeps.
 - principles.code-over-agent: No agent step; the module, the check and the wiring are code. The check is run by `factory live check` and a test, not by an agent's reading.
 
 ## Constraints & Verification
@@ -1227,7 +1228,7 @@ This repo's `[live]` lists the Desk's page modules by name (`engine/engine/desk/
 | 4 | Heartbeat from the bound, read at each use | same | unit | The first take is a beat carrying `bound`, `bound/2` and the fake clock's wall time; none is due before `every` on the fake clock, one is due at it; after the fake bound changes between two takes, the next beat carries the new bound and comes at its `every`. |
 | 5 | Resume by versions | same | unit | A subscription whose `seen` equals the latest version is owed nothing; a different one is owed that push; a fresh hub (an engine restart) given an old `seen` version pushes the current value once, and nothing when the version is equal. |
 | 6 | Scopes and unknown reads | same | unit | An undeclared kind, a scope on a `none` read and no scope on a `needed` read raise `UnknownRead` before anything starts; an `optional` read accepts `kind` and `kind:scope` as two keys. |
-| 7 | Measures and lag | same | unit | Viewers, keys, probed, changes, pushes, reconnects and lag (change announced → taken) on the fake clock; lag is None before any push. |
+| 7 | Measures and lag | same | unit | Viewers, keys, changes, pushes, reconnects (only a resumed subscribe) and lag (change announced → taken) on the fake clock; lag is None before any push. |
 | 8 | Nobody viewing | same | unit | `publish` to an unviewed key and `changed` on an unviewed kind leave `measures()` as they were (but `changes`) and owe no subscription anything. |
 | 9 | `TickerContract` on `FakeTicker` | same | unit | `fn` is called at each interval the test advances and never after its cancel. |
 | 10 | The core imports no framework | `runtime/tests/test_module_contract.py` (existing check, now covering `live/`) | unit | Run unchanged: `live/core`, `ports.py`, `events.py` stay clean. |
@@ -1235,7 +1236,7 @@ This repo's `[live]` lists the Desk's page modules by name (`engine/engine/desk/
 | 12 | `stream()` through a real hub | same | integration | A fake producer and fake ticker: an unknown read raises `UnknownRead` from `stream()` itself, before the first `next()`; a publish yields a frame; closing the iterator ends it and `measures().viewers` is 0. |
 | 13 | `TickerContract` on `ThreadTicker` | same | integration | `fn` sets a `threading.Event` the test waits on (with the test's own bound as its limit), twice; after the cancel the test joins the ticker's thread and sees no further call. No sleep. |
 | 14 | Client conformance | `runtime/tests/test_live_client.py` | integration | Node runs `client_conformance.js` on `regions.js` (over a stand-in document) and on `react.js` (with `react_stub.js` mapped in as `react`), all loaded from the installed package through `importlib.resources`, under `runtime/tests/node.py`'s guard (skipped without node, a failure in CI), with fake `EventSource`, timers and visibility: one stream per page; `connecting` until the first beat; closed while hidden and reopened with `seen`; a transient error keeps the word until `bound` of silence, then `lost`; a closed stream (`readyState` 2) is `lost` at once with `closed`; `stale` once a beat's `at` passes a read's `stale_at` with no new push; `failed` for a read with `error`; `at` worked out from the inputs (two behind reads with `as_of` 100 and 160 give 100; `lost` gives the last frame's time; a failed read never read gives null); `holds` true for focus, open popover and an edited field, false otherwise; a held region gets one note, two pushes while held then "Show" puts in the second, and focus moves to the region; the React hook holds a push while the part is held. |
-| 15 | The Desk's producer | `engine/tests/test_live_desk.py` | integration | Built with `FakeTicker` and `FakeClock`: a key changed by `Readings.changed` is read again through the kind's declared fetch and the hub pushes once; an unchanged re-read pushes nothing; subscribing to a fresh kept key publishes it with the fetch not called; a probed kind's `FakeTicker` interval is the reader's tuned `fresh`, and a local kind has no ticker; a fetch that raises gives one push whose `error` is the reason, keeps the last good value, and the subscription stays open. |
+| 15 | The Desk's producer | `engine/tests/test_live_desk.py` | integration | Built with `FakeTicker` and `FakeClock`: a key changed by `Readings.changed` is read again through the kind's declared fetch and the hub pushes once; an unchanged re-read pushes nothing; subscribing to a fresh kept key publishes it with the fetch not called; every kind's `FakeTicker` interval is the reader's tuned `fresh`, local kinds too, and a period tuned while viewed takes effect at the next tick; a fetch that raises gives one push whose `error` is the reason, keeps the last good value, and the subscription stays open. |
 | 16 | Declared scopes and fetches | same | integration | Every reader declares a scope from `Scope.ALL`; a `needed` kind with no kept key yet (a fresh Desk) accepts `kind:scope` and produces it; `flows.figures` is accepted with and without a scope; every read a live region names has a declared fetch; a kind with none is refused with 422. |
 | 17 | Notices reach the hub | same | integration | Over a socket in a temporary state folder: `stores.announce("flow.runs", "p")` makes the listener call `hub.changed("flow.runs", "p")`; a notice with no kind calls it for every local kind; the worker's interceptor announces once when an activity ends, raising or not; the feed activity announces each stale pair. The test waits on the fake hub's event, never a sleep. |
 | 18 | A store's commit announces | `tests/test_stores.py` | integration | A test binds the notice socket in a temporary state folder: a commit through `open_db` that changed rows sends one notice (explicit `commit()` and `with con:` alike); one that changed none sends none; with no socket bound, `announce` returns at once and prints nothing. |
@@ -1281,11 +1282,10 @@ A finding first, then the figures: "3 streams watch 7 reads; the last push came 
 |---|---|---|
 | Streams open | `viewers` (tabs, API clients, CLI watches) | whole |
 | Reads watched | `keys` | whole |
-| Reads checked on a timer | `probed` | whole |
 | Changes heard | `changes` | whole |
 | Pushes | `pushes` | whole |
 | From change to page, last / worst | `lag_last`, `lag_max` | seconds to 0.1 s; "no push yet" when None, never 0 or blank |
-| Reconnects | `reconnects` | whole |
+| Streams that came back | `reconnects` | whole |
 
 ## Implementation Checklist
 
@@ -1313,12 +1313,12 @@ A finding first, then the figures: "3 streams watch 7 reads; the last push came 
 
 - [x] `runtime/factory_runtime/live/` holds a core, ports, a threaded binding, a browser client, a regions binding and a React hook; `HubContract` and `TickerContract` pass on the fakes and the threaded binding, and the client conformance passes on both page bindings, in CI with node (tests 1 to 9, 12, 13, 14).
 - [x] The core imports only the standard library and itself, and `Readings` imports no hub (test 10; `engine/engine/readings.py`).
-- [x] A change made in the Desk, a commit to a store in another process, an activity's end and a feed's stale pair each reach a viewing tab as one push, and a re-read with an unchanged payload reaches none; no local reader is probed (tests 15, 17, 18).
+- [x] A change made in the Desk, a commit to a store in another process, an activity's end and a feed's stale pair each reach a viewing tab as one push, and a re-read with an unchanged payload reaches none; every read is re-read at its period, and a notice only brings it forward (tests 15, 17, 18; `HubContract.test_every_read_is_read_again_at_its_period_whatever_tells_it`, `test_a_period_tuned_while_viewed_takes_effect_at_the_next_tick`; `engine/tests/test_live_desk.py` `test_no_declared_reader_is_without_a_period_or_a_scope_rule`).
 - [x] A tab that reconnects after a Desk restart, and a `watch` of a read no page has drawn, are produced like any other key (tests 5, 16).
 - [x] No Desk page sets a timer to redraw or opens a stream of its own: `data-every`, `every()`, `Readings.settle` and `/settled` are gone, and the assembled script holds one `EventSource`, in the module's client (tests 24, 26).
 - [x] A held part (focus, open popover, an unsent edit) is not swapped and shows "Updated" with a way to show its newest version (tests 14, 24).
 - [ ] Every page with a live part shows connecting, live, stale, not current or connection lost in its top bar as a word and a shape with its time, never colour alone, and a read whose refresh hangs turns stale on its own, at phone and desk width and in both themes (tests 14, 24, 27; look:state, look:overview).
-- [ ] `/live`, `/api/v1/live` and `factory engine watch` carry the same stream through the table's one entry; the `live` read, `factory engine live` and the System page show streams, reads watched, reads checked on a timer, changes, pushes, lag and reconnects with their units (tests 19, 20, 21; look:measures).
+- [ ] `/live`, `/api/v1/live` and `factory engine watch` carry the same stream through the table's one entry; the `live` read, `factory engine live` and the System page show streams, reads watched, changes, pushes, page asks, lag and streams that came back with their units (tests 19, 20, 21; look:measures).
 - [x] `skillcheck --strict` finds a page's own timer or stream through two `[[banned]]` rules over the page globs, takes a line's `skillcheck: ignore SC021 (why)`, and is clean on this repo (tests 25, 26).
 - [x] `docs/designs/modules.md`, `docs/designs/desk.md` and `docs/designs/design-system.md` say what is true now.
 
@@ -1352,3 +1352,8 @@ A finding first, then the figures: "3 streams watch 7 reads; the last push came 
 - [ ] Build (after "Approve the merge"): the measured benefit is a hub measure (`Measures.polls`: the page asks a timer at each viewer's quickest read would have made, what each page did before the stream), shown beside the pushes on the System page's "Live pages" part, the API and `factory engine live`; a push costs at most one page ask, so the saving shown is a floor. Recommended: keep.
 - [ ] Build (after "Approve the merge"): the looks' 404s were the Overview sample's live parts opening `/live` on the preview (a part with no read is now `live-plain` and opens no stream) and the browser's own `/favicon.ico` (every Desk page names `/icon.svg`; the report page, whole in itself, names an empty `data:` icon). The Desk and its preview answer files from one table (`assets.FILES`); `test_everything_a_page_asks_the_server_for_is_answered_by_the_preview_and_the_desk` holds it. Recommended: keep.
 - [ ] Build (after "Approve the merge"): `live.sock`'s owner is `sfactory/stores.py` again, as the Files table says (the store test reads its own bare `place(...)` calls); `python -m factory_runtime.live.bindings.web` prints the bindings' folder for a product's bundler alias (`bindings/web/__main__.py`, beyond the Files table). This supersedes the `live.sock` owner question above. Recommended: keep.
+- [ ] Build (after the review's bar, attempt 7): the fleet read carries facts, never words: `ops.fleet_now` gives the machines and the ids that are silent by the reader's stale bound against `reported_at` (`ops.FleetNow`); the page says them through `pages.machine_state` with the moment drawn by `ui.clock`. `Machine.read_state` is gone. This supersedes the `Machine.read_state` clause above. Recommended: keep.
+- [ ] Build (after the review's bar, attempt 7): what turns with time alone is a moment or a fact of a read, never a duration measured to the page's render. The Overview says "in Build since 13:20, usually 12 min", "the oldest waiting since …", "open since …", and the slow mark and the day's counts are worked out by the run log's read (`overview.Counted`), so its re-read finds a run turning slow. The step trend counts ended steps only ("one still open, counted when it ends"), since an open step's time grows with the clock. The run page says "Last heard at 14:03: …" from the `run.heard` read (declared, keyed by run id, named by the run part). Recommended: keep.
+- [ ] Build (after the review's bar, attempt 7): `run.heard` is a new version when the heard record's `seconds` moves (it says how long the step had run when it was heard), so a running step's page may be pushed once a period while the session works; the part redraws to the same words except the moment. Recommended: keep; the alternative (leave `seconds` out of the change test as a clock field) would hide a new heard record of the same step.
+- [ ] Build (after the review's bar, attempt 7): which projects exist for a subscribe's scope check is read from the kept frame (`frame` read's projects), never by reading every served repo again per key; a project added a moment ago is accepted once the frame is read again (at most its period). `test_a_subscribe_reads_no_repo_to_tell_which_projects_exist` holds it. Recommended: keep.
+- [ ] Build (after the review's bar, attempt 7): a part names every reading it draws: the product page's environment parts name `production`, `flow.runs`, the fleet and, on the first, the costs reading; `product-now` names what it draws itself. A stream counts a reconnect only when its client says it resumes (`resume=1`, sent by `client.js` on a reopen, or a Last-Event-ID); `Measures.probed` is gone, since every viewed read has a ticker. A same-version re-read moves each part's `<time data-read>` moment too (`regions.js` `retime`), and a page drawn while its read was stale carries that reading's version as drawn (`Kept.drawn`), so it is owed the fresh answer. The CLI's token name `cli` is reserved (`tokens.make` refuses it) and made under the store's write lock, so CLIs that start at once share one and no person's token is revoked. Recommended: keep.

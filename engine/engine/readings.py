@@ -153,9 +153,10 @@ READERS: dict[str, Reader] = {r.kind: r for r in (
 )}
 
 
-READING_CLOCK = frozenset({"read_at", "age_seconds"})  # a reading's own clock, as a face writes it (`api.reading_meta`):
-# it moves at every read whatever the value, so the live hub's change test leaves it out (engine/live.py); its
-# staleness stays, since a page says "Stale" and turning so is a change a person sees
+READING_CLOCK = frozenset({"reading.read_at", "reading.age_seconds"})  # a nested reading's own clock where a face
+# writes it (`api.encode`: `{"value", "reading": reading_meta}`), matched by where it sits, never by the name alone (a
+# feed's own `read_at` is what a person reads): it moves at every read whatever the value, so the live hub's change test
+# leaves it out (engine/live.py); its staleness stays, since a page says "Stale" and turning so is a change a person sees
 
 
 @dataclass(frozen=True)
@@ -327,7 +328,17 @@ class Kept(Generic[T]):
         with self._settled:
             self._settled.wait_for(lambda: key not in self._refreshing, seconds)
 
+    def drawn(self, reading: Reading[T]) -> Reading[T]:
+        """`reading` as a page draws it now: kept while current, its version is the one stamped when kept; once stale
+        (a page says "Stale"), the version of the stale answer, so the page is owed the fresh answer its stale value
+        starts (a different version), never only its new times."""
+        return replace(reading, version=self._version(reading)) if reading.stale() else reading
+
     def get(self, key: Key, fetch: Callable[[], T | Stamped[T]], until_read: bool = False) -> Reading[T]:
+        """What is kept for `key`, as a page draws it (`drawn`): `_get`."""
+        return self.drawn(self._get(key, fetch, until_read))
+
+    def _get(self, key: Key, fetch: Callable[[], T | Stamped[T]], until_read: bool = False) -> Reading[T]:
         """What is kept for `key`. Current or merely old: at once (an old one starts a refresh behind the page). Nothing
         kept: the read is started behind the page, which gets what is kept (none: being read) and is pushed its end.
         Changed by a person since (`expire`): the page waits for the read to end, so they see what they did.
@@ -357,6 +368,10 @@ class Kept(Generic[T]):
         return replace(self.peek(key), rereading=True)
 
     def ask(self, key: Key, fetch: Callable[[], T | Stamped[T]]) -> Reading[T]:
+        """What is kept for `key`, at once, as a page draws it (`drawn`): `_ask`."""
+        return self.drawn(self._ask(key, fetch))
+
+    def _ask(self, key: Key, fetch: Callable[[], T | Stamped[T]]) -> Reading[T]:
         """What is kept for `key`, at once: an old value starts a refresh (as `get`), and a key with no value starts its
         read behind the page, which shows it as being read, or why the last try failed (a page of many slow reads, like
         the Overview, never waits for the slowest). Only a key expired by a change, whether its last try failed or not,

@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any
 from unittest import mock
 from urllib.parse import urlencode
+from zoneinfo import ZoneInfo
 
 from engine import ops, schedules
 from engine import settings as settings_mod
@@ -31,7 +32,7 @@ from engine.desk.repos import PR
 from engine.readings import Reading
 from engine.factory import flow as factory_flow
 from engine.factory import display, endings, endingsources, flowstats, goals, install, runlog, stores, tasks_model
-from engine.factory import tasks_store
+from engine.factory import tasks_store, ui
 from engine.factory import usage as usage_mod
 from engine.factory import sdlc as factory_sdlc
 from tests.repo_fixture import git, make_repo
@@ -138,14 +139,14 @@ def pinned_view() -> ops.FlowView:
 # sha256 of the project page's HTML for pinned_view(), captured before #367 moved a line of it: a change that alters
 # a project's panel or body re-pins here, in the same change, on purpose
 PINNED = {
-    "build/": "a4253fc9c496c402cb16575106018f515d58e7d8531f4a3f451bf63d50965759",  # #434: on the design system's components; #450: Time and rework; values F: the window is the person's; code hands an agent step on a task its task file
-    "build/tok": "aa09804ec1662c9fff4697d4647ff6c345f0694f464758f8210a053fdb4a0ba1",  # #434: on the design system's components; #450: Time and rework; values F: the window is the person's; code hands an agent step on a task its task file
+    "build/": "0757bca2f89afa1af909289515704fad4fb27384e8b2f35b1b58a3db00726591",  # #434: on the design system's components; #450: Time and rework; values F: the window is the person's; code hands an agent step on a task its task file; #786: a moment through the one formatter (ui.clock, data-clock)
+    "build/tok": "2b7a713135d3533c73be07c29583e6b0b7c3318ccde075368619444e1604f31a",  # #434: on the design system's components; #450: Time and rework; values F: the window is the person's; code hands an agent step on a task its task file; #786: a moment through the one formatter (ui.clock, data-clock)
     "approve/": "0b751d48588dce5479472107eb36224a8fc124ac27d2c46fdecf4d39f1111591",  # #434: on the design system's components; #456: the Revise section; #450: Time and rework; values F: the window is the person's
     "approve/tok": "5dc4a599f62b03e511109f8fbc65e9972260e0a9169decda60db5e4f4cac9ecd",  # #434: on the design system's components; #456; #450: Time and rework; values F: the window is the person's
     "check/": "d5c6043d8fbdb8be887714620894cee5896681e05e334c0282ed31be4f1efd29",  # #434: on the design system's components; values F: the window is the person's
     "check/tok": "5be4d1cd0e325db27cf4d29320d7d57f5890bd5378da89c642daba12fd018973",  # #434: on the design system's components; values F: the window is the person's
-    "body/": "0dafd90995fb61c303d4d5a4e46f9660bddc8f31f6115852fb2c66cfc51cf12c",  # #434: on the design system's components; #456; #450: Time and rework; values F: the window is the person's; code hands an agent step on a task its task file
-    "body/tok": "6a7ab5cddbb50b2e0c5db5a1ec947d42f0565c473a54ddab53220f6833929eb6",  # #434: on the design system's components; #456; #450: Time and rework; values F: the window is the person's; code hands an agent step on a task its task file
+    "body/": "3ed1b02084bf3ff0f92a04337fd230fd15574bb0b964f4bad8e804fcc552dbc6",  # #434: on the design system's components; #456; #450: Time and rework; values F: the window is the person's; code hands an agent step on a task its task file; #786: a run's start is a moment (ui.clock), never an age; #786: a moment through the one formatter (ui.clock, data-clock)
+    "body/tok": "dfeb6a4d29681fc4088874e61a9336b9a10ab6d1a12cf065f2fd12ecbb101d94",  # #434: on the design system's components; #456; #450: Time and rework; values F: the window is the person's; code hands an agent step on a task its task file; #786: a run's start is a moment (ui.clock), never an age; #786: a moment through the one formatter (ui.clock, data-clock)
 }
 
 
@@ -180,6 +181,8 @@ class OnePageTest(unittest.TestCase):
         """Test 9: the pinned HTML, and the promises it holds by name."""
         settings = settings_mod.EngineSettings(time_zone="UTC")
         self.enterContext(mock.patch.object(pages, "datetime", PinnedClock))
+        zone = ui.ZONE.set(ZoneInfo("UTC"))  # the engine's zone, as a Desk request sets it: never the host's
+        self.addCleanup(ui.ZONE.reset, zone)
         for form in ("", "tok"):
             for sid, html in self.panels(pinned_view(), form).items():
                 self.assertEqual(digest(html), PINNED[f"{sid}/{form}"], f"{sid} panel, form {form!r}")
@@ -428,10 +431,15 @@ class FlowRenderTest(unittest.TestCase):
         run = v.spend["runs"][0]
         self.assertNotIn("Last heard", pages.run_page(settings, v, run, []))
         heard = ops.Heard("build", "a Bash call in flight: make all", "2026-12-01T00:00:00+00:00", 2520)
-        self.assertIn("<dt>Last heard</dt><dd>42 min ago: a Bash call in flight: make all</dd>",
-                      pages.run_page(settings, v, run, [], heard=heard))
+        token = ui.ZONE.set(timezone.utc)  # the engine's zone, as the Desk sets it for each request
+        self.addCleanup(ui.ZONE.reset, token)
+        page = pages.run_page(settings, v, run, [], heard=Reading(heard, 1.0, wire="run.heard:r-1", version="h1"))
+        self.assertIn('<dt>Last heard</dt><dd>at <time datetime="2026-12-01T00:00:00+00:00" data-clock>Tue 01 Dec 00:00'
+                      '</time>: a Bash call in flight: make all</dd>', page)  # a moment, never an age to go untrue
+        self.assertRegex(page, r'id="live-run" data-live data-reads="[^"]*run\.heard:r-1@h1')  # pushed when it moves
         overdue = ops.Heard("build", "a Bash call in flight: make all", "2026-12-01T00:00:00+00:00", 2520, True)
-        self.assertIn("past the bound its own call declared", pages.run_page(settings, v, run, [], heard=overdue))
+        self.assertIn("past the bound its own call declared",
+                      pages.run_page(settings, v, run, [], heard=Reading(overdue, 1.0)))
 
     def test_a_run_sleep_held_up_says_so_beside_how_long_it_took(self):
         settings = settings_mod.EngineSettings(time_zone="UTC")

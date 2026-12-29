@@ -34,9 +34,10 @@ class ThreadTicker:
         return stop.set
 
 
-def stream(hub: Hub, keys: list[str], seen: Mapping[str, str]) -> "Frames":
+def stream(hub: Hub, keys: list[str], seen: Mapping[str, str], resumed: bool = False) -> "Frames":
     """Subscribe now, so an unknown read raises UnknownRead here, before a route has sent any header; then the SSE
-    bytes of one connection until the caller closes the iterator (the client went away: a write failed)."""
+    bytes of one connection until the caller closes the iterator (the client went away: a write failed). `resumed`:
+    the client says it comes back after a stream it had (`Hub.subscribe`)."""
     cond = threading.Condition()
     woke = [False]
 
@@ -45,7 +46,7 @@ def stream(hub: Hub, keys: list[str], seen: Mapping[str, str]) -> "Frames":
             woke[0] = True
             cond.notify_all()
 
-    sub = hub.subscribe(keys, seen, wake)  # not inside the generator: a generator's body runs at its first next()
+    sub = hub.subscribe(keys, seen, wake, resumed)  # not inside the generator: a generator's body runs at its first next()
     return Frames(sub, _frames(sub, cond, woke))
 
 

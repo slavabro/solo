@@ -1057,6 +1057,31 @@ def fleet(settings: EngineSettings) -> list[registry.Machine]:
     return registry.machines(settings)
 
 
+def machine_report(m: registry.Machine, now: float) -> Any:
+    """A machine's last report as a reading (engine.readings.Reading): its own time, stale past the `machine.report`
+    reader's limit (silent). The one rule of a machine's silence: the Desk's fleet read and every page use it."""
+    from engine.readings import READERS, Reading
+
+    at = datetime.fromisoformat(m.reported_at).timestamp() if m.reported_at else None
+    return Reading(m.report if at else None, at, "" if at else "it has never reported", now, READERS["machine.report"])
+
+
+@dataclass(frozen=True)
+class FleetNow:
+    """The fleet as one read found it (the Desk's `fleet` read): every machine, and the ids of those silent as of the
+    read (reported once, and not again within the reader's limit: `machine_report`). Silence comes with time alone and
+    writes nothing, so the read carries it as a fact, with no words and no zone: the re-read at the reader's fresh
+    finds a machine falling silent as a new version, and the page says it (pages.machine_state)."""
+
+    machines: tuple[registry.Machine, ...]
+    silent: tuple[str, ...]
+
+
+def fleet_now(settings: EngineSettings, now: float) -> FleetNow:
+    machines = tuple(fleet(settings))
+    return FleetNow(machines, tuple(m.id for m in machines if machine_report(m, now).stale(now)))
+
+
 def fleet_set(settings: EngineSettings, machine_id: str, label: str | None = None, roles: list[str] | None = None,
               who: Who = "cli") -> Change:
     """A machine's label or roles, the only facts about a machine that are chosen; logged like every change."""

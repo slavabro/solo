@@ -156,13 +156,13 @@ class Stream:
     path: str  # the whole path: the Desk's own route (/live) calls the same `open`
     says: str
     scope: Scope
-    open: Callable[[Ctx, list[str], dict[str, str]], Iterator[bytes]]
+    open: Callable[[Ctx, list[str], dict[str, str], bool], Iterator[bytes]]
 
 
-def _stream(ctx: Ctx, reads: list[str], seen: dict[str, str]) -> Iterator[bytes]:
+def _stream(ctx: Ctx, reads: list[str], seen: dict[str, str], resumed: bool = False) -> Iterator[bytes]:
     if ctx.hub is None:
         raise UnknownRead("no live hub here: the Desk serves the stream")
-    return threaded.stream(ctx.hub, reads, seen)
+    return threaded.stream(ctx.hub, reads, seen, resumed)
 
 
 def _live(ctx: Ctx, p: dict[str, str]) -> Any:
@@ -174,7 +174,7 @@ def _live(ctx: Ctx, p: dict[str, str]) -> Any:
 
 
 STREAMS = (Stream("live", "/api/v1/live", "the live stream of the reads named (read=kind or kind:scope, repeated; "
-                  "seen=key@version for what is held): a beat while nothing changes, a read's new version as it "
+                  "seen=key@version for what is held; resume=1 on a stream opened again): a beat while nothing changes, a read's new version as it "
                   "changes (Server-Sent Events)", "read", _stream),)
 
 
@@ -1336,9 +1336,11 @@ READS: dict[str, Read] = {r.name: r for r in (
     Read("user-settings", "/user/settings", "your own settings in ~/.config/solo/factory.toml: spend, budgets, "
          "the org and this machine's [machine], each with what the file says (null: the default holds) and a "
          "table's TOML; user-set changes them", lambda ctx, p: ops.user_settings(), settings=("factory.toml:*",)),
-    Read("live", "/engine/live", "the live hub's measures: streams open, reads watched, reads checked on a timer, "
-         "changes heard, pushes, the seconds from a change to its push (last and worst; null before any) and "
-         "reconnects", _live, desk=True),
+    Read("live", "/engine/live", "the live hub's measures (factory_runtime.live Measures): viewers (streams open), "
+         "keys (reads watched, each read again at its period), changes (changes heard), pushes, polls (the page asks "
+         "a timer at each viewer's quickest read would have made), lag_last and lag_max (the seconds from a change "
+         "to its push, last and worst; null before any), reconnects (streams that came back) and since (the time the "
+         "counts start, seconds since the epoch)", _live, desk=True),
     Read("routes", "/", "this table: every read and action", lambda ctx, p: describe()),
 )}
 

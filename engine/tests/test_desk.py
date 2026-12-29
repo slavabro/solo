@@ -1920,18 +1920,17 @@ class EngineReadsTest(unittest.TestCase):
         self.asked.append("heard")
         return ops.Heard("build", "running build's commands", "2026-12-01T00:00:00+00:00", 30)
 
-    def test_what_a_run_was_last_heard_doing_is_a_kept_reading_its_age_counted_to_now(self) -> None:
+    def test_what_a_run_was_last_heard_doing_is_a_kept_reading_named_by_its_live_key(self) -> None:
         from types import SimpleNamespace
 
         run = SimpleNamespace(id="r-1", ended=None, workflow="flow-r-1")
-        with mock.patch.object(self.desk, "on_engine", self.on_engine):
+        with mock.patch.object(self.desk, "on_engine", self.on_engine), mock.patch.object(runlog, "get", lambda i: run):
             first = self.desk._heard(EngineSettings(), run)
             again = self.desk._heard(EngineSettings(), run)
         self.assertEqual(self.asked, ["heard"])  # the second look, within its freshness, asks the engine nothing
-        self.assertIsNotNone(first)
-        self.assertEqual(self.desk.readings.of("run.heard").peek("r-1").value, first)
         assert again is not None and first is not None
-        self.assertGreaterEqual(again.seconds, first.seconds)  # kept: its age goes on from when it was read
+        self.assertEqual((first.value, first.wire), (self.on_engine(None, None), "run.heard:r-1"))  # its live key
+        self.assertEqual(again.value, first.value)  # kept: the page says when it was heard, a moment
         self.assertIsNone(self.desk._heard(EngineSettings(), None))
 
     def test_a_silent_connection_is_let_go_at_the_engines_liveness_bound(self) -> None:

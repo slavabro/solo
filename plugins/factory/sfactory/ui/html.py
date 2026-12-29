@@ -253,7 +253,7 @@ class QueueRow:
 
     title: str
     href: str
-    age: str = ""
+    age: str = ""  # since when it waits, as HTML: a moment (`clock`), which the page's script writes again
     lead: str = ""
     meta: Sequence[str] = ()
     current: bool = False
@@ -268,7 +268,7 @@ def queue(rows: Sequence[QueueRow], search: str = "", search_from: int = 8) -> s
     items = ""
     for r in rows:
         here = ' aria-current="true"' if r.current else ""
-        under = " · ".join(e(m) for m in [*r.meta, r.age] if m)
+        under = " · ".join([e(m) for m in r.meta if m] + ([r.age] if r.age else []))
         items += (f'<li{here}><a class="queue-row" href="{e(r.href)}"><span class="q-title">{e(r.title)}</span>'
                   f'<span class="q-lead" title="{e(r.lead)}">{e(r.lead)}</span><span class="q-meta">{under}</span></a>'
                   + (f'<div class="q-acts">{r.actions}</div>' if r.actions else "") + "</li>")
@@ -540,18 +540,18 @@ def empty(text: str, how: str = "") -> str:
 
 
 def reading(value_html: str, read_at: float | None, error: str = "", stale: bool = False, source: str = "",
-            quiet: bool = False) -> str:
+            quiet: bool = False, read: str = "") -> str:
     """A live value with how current it is, the one way (engine/readings.py): "read from GitHub at 14:03" in the note's
     ink; "! Stale" with that time when its reader says it is too old; "Not current" with the reason when the last try
     failed (the last good value still shown). Never read and failing: the reason alone; never read yet: "Reading…".
     `quiet`: a value in a table, whose section says once when it was read (as_of): only stale or failed values say
-    anything. A time of day (`clock`), never an age, as `as_of` says why."""
+    anything. A time of day (`clock`), never an age, as `as_of` says why; `read` its live key (`clock`)."""
     src = f" from {e(source)}" if source else ""
     if read_at is None and not error:  # its first read is under way: the page shows it once it is in
         return f'{mark("reading", "Reading…")} <span class="note">the first read{src} is under way</span>'
     if read_at is None:
         return f'{mark("unknown", "Couldn’t read")} <span class="note">{e(error)}</span>'
-    when = f"read{src} at {clock(read_at)}"
+    when = f"read{src} at {clock(read_at, read)}"
     if quiet and (error or stale):  # in a table: the shape and its word; the section's as_of says why, once
         return f'{value_html} <span class="reading">{mark("unknown", "Not current") if error else mark("degraded", "Stale")}</span>'
     if error:
@@ -573,22 +573,26 @@ def zone_name() -> str:
     return str(getattr(ZONE.get(), "key", "") or "")
 
 
-def clock(at: float) -> str:
-    """A moment on a page: a time of day today, else its day too (`fmt.clock`), in the page's zone (`ZONE`). The one
-    formatter of a moment a live part shows; the page's one script writes it again after a swap (`clockText`), in the
-    zone the page names, so "today" moves on without a redraw."""
-    return f'<time datetime="{e(fmt.iso(at))}" data-clock>{e(fmt.clock(at, tz=ZONE.get()))}</time>'
+def clock(at: float, read: str = "", tz: tzinfo | None = None) -> str:
+    """A moment on a page: a time of day today, else its day too (`fmt.clock`), in the page's zone (`ZONE`; `tz` when
+    the caller holds the engine's zone itself). The one formatter of a moment a page shows; the page's one script writes
+    it again after a swap (`clockText`), in the zone the page names, so "today" moves on without a redraw. `read`: the
+    live key whose read time this is (a part's "read at"): a re-read that found nothing new moves it in place (`still`,
+    regions.js), with no redraw."""
+    of = f' data-read="{e(read)}"' if read else ""
+    return f'<time datetime="{e(fmt.iso(at))}" data-clock{of}>{e(fmt.clock(at, tz=tz or ZONE.get()))}</time>'
 
 
-def as_of(read_at: float | None, source: str, error: str = "", stale: bool = False) -> str:
+def as_of(read_at: float | None, source: str, error: str = "", stale: bool = False, read: str = "") -> str:
     """When a section's live values were read, once, under its heading (the oldest of them), as a time of day: "Read
     from GitHub at 14:03." A failed or stale read says so in words and a shape. Never an age: an unchanged read again
-    pushes nothing, so an age would go untrue with no timer to redraw it."""
+    pushes nothing, so an age would go untrue with no timer to redraw it; the time moves in place on a re-read that
+    found nothing new (`read`: its live key, `clock`)."""
     if read_at is None and not error:
         return f'<p class="as-of">{mark("reading", "Reading…")} <span class="note">from {e(source)}</span></p>'
     if read_at is None:
         return f'<p class="as-of">{mark("unknown", "Couldn’t read")} <span class="note">{e(source)}: {e(error)}</span></p>'
-    at = clock(read_at)
+    at = clock(read_at, read)
     src = f"from {e(source)} " if source else ""
     if error:
         return (f'<p class="as-of">{mark("unknown", "Not current")} <span class="note">read {src}at {at}; '
@@ -598,14 +602,16 @@ def as_of(read_at: float | None, source: str, error: str = "", stale: bool = Fal
     return f'<p class="as-of note">Read {src}at {at}.</p>'
 
 
-def read_note(what: str, read_at: float | None, source: str, error: str = "", stale: bool = False) -> str:
+def read_note(what: str, read_at: float | None, source: str, error: str = "", stale: bool = False,
+              read: str = "") -> str:
     """`as_of` in a few words, for a `summary` line: `what` was read ("Spend over 30 days, read at 14:03"), its
-    source on hover. Anything but current is said in a shape and words too. A time of day, as `as_of`."""
+    source on hover. Anything but current is said in a shape and words too. A time of day, as `as_of`; `read` its live
+    key (`clock`)."""
     if read_at is None:
         said = mark("unknown", f"{what} could not be read") + f": {e(error)}" if error else \
             mark("reading", f"{what} is being read")
     else:
-        when = f"read at {clock(read_at)}"
+        when = f"read at {clock(read_at, read)}"
         if error:
             said = mark("unknown", f"{what} is not current") + f": {when}; the last try failed: {e(error)}"
         elif stale:

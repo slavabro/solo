@@ -143,12 +143,12 @@ def plural(n: int, word: str, many: str | None = None) -> str:
     return f"{n:,} {word if n == 1 else many or word + 's'}"
 
 
-# The live hub's measures as every face says them (the System page, `factory engine live`): each field and its label,
-# in the order shown; `lag` is the pair lag_last / lag_max, said by `live_lag`.
-LIVE_MEASURES = (("viewers", "Streams open"), ("keys", "Reads watched"), ("probed", "Reads checked on a timer"),
-                 ("changes", "Changes heard"), ("pushes", "Pushes"), ("polls", "Page asks a timer would have made"),
-                 ("lag", "From change to page, last / worst"),
-                 ("reconnects", "Reconnects"))
+# The live hub's measures as every face says them (the System page, `factory engine live`): each field's label, keyed
+# by the field's name (factory_runtime.live Measures; a test holds every field of it here, but `since`, said as the
+# moment the counts start, and the lag pair), in the order shown; `lag` is the pair lag_last / lag_max (`live_lag`).
+LIVE_MEASURES = {"viewers": "Streams open", "keys": "Reads watched", "changes": "Changes heard", "pushes": "Pushes",
+                 "polls": "Page asks a timer would have made", "lag": "From change to page, last / worst",
+                 "reconnects": "Streams that came back"}
 NO_PUSH = "no push yet"  # the lag before any push: never 0
 
 
@@ -167,7 +167,7 @@ def live_measures(m: Mapping[str, Any], since: str) -> list[tuple[str, str]]:
     """(label, value) for each of the live hub's measures (a Measures' fields), counts with thousands marks and the lag
     by `live_lag`, after the moment they are counted since (`since`, written by the face's one time formatter)."""
     return [("Counted since", since)] + [(label, live_lag(m) if key == "lag" else f"{m[key]:,}")
-                                         for key, label in LIVE_MEASURES]
+                                         for key, label in LIVE_MEASURES.items()]
 
 
 def live_finding(m: Mapping[str, Any], since: str) -> str:

@@ -42,27 +42,31 @@ function liveEdited(f) {
 }
 
 // Connect the page's reads. `env` carries what the page gives: timer(fn, ms) -> handle, clear(handle), onPush(push),
-// onState({state, at, closed}); `open(url)` only in a test (the client opens the one EventSource itself). `bound`: the
+// onState({state, at, closed}), and optionally onStill(still): a read answered again with the version held, whose
+// read time (`as_of`) a page that shows it moves in place; `open(url)` only in a test (the client opens the one EventSource itself). `bound`: the
 // liveness bound as the page was drawn with it, until a beat says it; each stream opened is lost after that much
 // silence. `seen`: the version of each read the page was drawn from, so the first stream owes nothing it already
-// shows. Returns {visible(bool), reads(list), close()}: `reads` reopens the stream for other reads, with the
-// versions held.
+// shows. A stream opened again on a return to the tab says it resumes (`resume=1`), so the hub counts it as one that
+// came back; the first does not, even with the versions drawn into its page, nor one reopened for other reads. Returns {visible(bool), reads(list), close()}: `reads`
+// reopens the stream for other reads, with the versions held.
 export function connect({ url, reads, env, visible = true, bound: drawn = null, seen: drawnFrom = {} }) {
   const open = env.open || ((u) => new EventSource(u));
   const seen = { ...drawnFrom };
   const meta = {};
   let source = null, silence = null, bound = drawn, heardAt = null, now = null;
-  let heard = false, lost = false, closed = false;
+  let heard = false, lost = false, closed = false, opened = false;
   const report = () => env.onState(stateOf({ heard, lost, closed, reads: meta, heardAt, now }));
   const arm = () => {
     if (silence !== null) env.clear(silence);
     silence = bound === null ? null : env.timer(() => { lost = true; report(); }, bound * 1000);
   };
   const frame = (at) => { heard = true; heardAt = now = at; lost = false; closed = false; arm(); report(); };
-  const start = () => {
+  const start = (resume) => {
     if (source !== null || !visible) return;
     const query = reads.map((r) => "read=" + encodeURIComponent(r))
-      .concat(Object.entries(seen).map(([k, v]) => "seen=" + encodeURIComponent(k + "@" + v)));
+      .concat(Object.entries(seen).map(([k, v]) => "seen=" + encodeURIComponent(k + "@" + v)))
+      .concat(resume && opened ? ["resume=1"] : []);
+    opened = true;
     source = open(url + "?" + query.join("&"));
     arm();  // silence past the bound from now says lost: a stream that never answers too, on a return or a first load
     source.addEventListener("beat", (e) => { const b = JSON.parse(e.data); bound = b.bound; frame(b.at); });
@@ -79,6 +83,7 @@ export function connect({ url, reads, env, visible = true, bound: drawn = null, 
       meta[still.key] = { ...(meta[still.key] || { key: still.key, version: still.version }),
                           as_of: still.as_of, stale_at: still.stale_at };
       frame(now);
+      if (env.onStill) env.onStill(still);
     });
     source.onerror = () => {
       // The browser retries by itself, and silence past `bound` says lost. It never retries a refused stream (a 401
@@ -90,10 +95,10 @@ export function connect({ url, reads, env, visible = true, bound: drawn = null, 
     if (source !== null) { source.close(); source = null; }
     if (silence !== null) { env.clear(silence); silence = null; }
   };
-  start();
+  start(false);
   return {
-    visible(shown) { visible = shown; if (shown) start(); else stop(); },
-    reads(next) { reads = next; if (source !== null) { stop(); start(); } },
+    visible(shown) { visible = shown; if (shown) start(true); else stop(); },
+    reads(next) { reads = next; if (source !== null) { stop(); start(false); } },
     close() { visible = false; stop(); },
   };
 }

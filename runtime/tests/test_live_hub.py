@@ -30,6 +30,11 @@ class ModelTest(unittest.TestCase):
         value = {"a": 1, "at": 2, "rows": [{"v": 1, "at": 3}, {"v": 2, "deep": {"at": 4}}]}
         self.assertEqual(strip(value, frozenset({"at"})), {"a": 1, "rows": [{"v": 1}, {"v": 2, "deep": {}}]})
 
+    def test_strip_matches_a_dotted_clock_field_by_where_it_sits(self):
+        value = {"read_at": 1, "feed": {"read_at": 2}, "rows": [{"reading": {"read_at": 3, "stale": False}}]}
+        self.assertEqual(strip(value, frozenset({"reading.read_at"})),
+                         {"read_at": 1, "feed": {"read_at": 2}, "rows": [{"reading": {"stale": False}}]})
+
     def test_the_version_ignores_clock_fields_and_key_order(self):
         clock = frozenset({"at"})
         self.assertEqual(version_of(Answer({"a": 1, "b": 2, "at": 1}), clock),

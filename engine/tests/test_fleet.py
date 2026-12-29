@@ -154,7 +154,9 @@ class FleetTest(unittest.TestCase, Isolated, Served):
         page = pages.fleet_page(self.settings, ops.fleet(self.settings), "tok", later)
         laptop = next(m for m in ops.fleet(self.settings) if m.id == "laptop")
         reported = datetime.fromisoformat(laptop.reported_at or "").astimezone(timezone.utc)
-        self.assertIn(f"Silent since {reported:%a %d %b %H:%M}", page)  # a moment, never an age: true while it stays
+        self.assertIn(f'Silent since</span></span> {ui.clock(reported.timestamp())}', page)  # a moment, never an age,
+        # through the one formatter of a moment (its day or its time today), which the page's script writes again
+        self.assertIn(f'datetime="{reported.isoformat(timespec="seconds")}" data-clock>', page)
         self.assertIn("silent: ", page)
         self.assertIn('data-state="degraded"', page)  # a shape with the word, never colour alone
 

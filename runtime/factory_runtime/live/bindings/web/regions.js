@@ -22,9 +22,12 @@ function liveNote() {
 // `[data-updated]` holding one button (by default the module's own). `views`: a selector for the controls that only
 // change what a part shows (a disclosure by default); focus on one is no use of the part, and the swap puts the focus
 // back on the same control, found by `viewKey`. `bound`: the liveness bound the page was drawn with (connect).
+// `clock(at)` writes a moment as the page does (seconds since the epoch): a re-read that found nothing new moves each
+// `time[data-read]` of its key to the new read time in place, never a redraw.
 // Returns the client's link, or null on a page with no live part.
 export function liveRegions({ url, keep = () => () => {}, onState, note = liveNote, views = "summary",
-                              viewKey = (el) => el.textContent, bound = null, env = {} }) {
+                              viewKey = (el) => el.textContent, bound = null, env = {},
+                              clock = (at) => new Date(at * 1000).toISOString() }) {
   const regions = () => [...document.querySelectorAll("[data-live]")];
   if (!regions().length) return null;
   const drawn = () => regions().flatMap((r) => (r.dataset.reads || "").split(" ").filter(Boolean)).map((entry) => {
@@ -93,10 +96,21 @@ export function liveRegions({ url, keep = () => () => {}, onState, note = liveNo
       } while (again);
     } finally { busy = false; }
   };
+  const retime = (still) => {  // read again, unchanged: the moment a part says it was read moves on, in place
+    if (still.as_of === null || still.as_of === undefined) return;
+    const iso = new Date(still.as_of * 1000).toISOString().replace(/\.\d{3}Z$/, "+00:00");
+    for (const region of regions()) {
+      for (const t of region.querySelectorAll("time[data-read]")) {
+        if (t.dataset.read !== still.key) continue;
+        t.setAttribute("datetime", iso);
+        t.textContent = clock(still.as_of);
+      }
+    }
+  };
   const link = connect({
     url, reads, bound, seen: versions(), visible: !document.hidden,
     env: {timer: (f, ms) => setTimeout(f, ms), clear: (h) => clearTimeout(h), onState, onPush: () => { redraw(); },
-          ...env},
+          onStill: retime, ...env},
   });
   document.addEventListener("visibilitychange", () => link.visible(!document.hidden));
   return link;

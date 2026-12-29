@@ -30,6 +30,11 @@ class FramingTest(unittest.TestCase):
         self.assertEqual(sse.parse_seen(["flow.usage:p|7@abc", "plain", "x@", "@v", "per:a@1@2"]),
                          {"flow.usage:p|7": "abc", "per:a@1": "2"})
 
+    def test_a_stream_resumes_when_its_client_says_so_or_names_the_last_push_never_by_its_versions(self):
+        drawn = {"read": ["plain"], "seen": ["plain@v1"]}
+        self.assertEqual([sse.resumed(drawn), sse.resumed({**drawn, "resume": ["1"]}), sse.resumed(drawn, "v1"),
+                          sse.resumed({**drawn, "resume": ["0"]})], [False, True, True, False])
+
 
 class StreamTest(unittest.TestCase):
     def setUp(self):
