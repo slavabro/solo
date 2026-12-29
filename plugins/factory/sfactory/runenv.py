@@ -25,9 +25,10 @@ import re
 import shlex
 import shutil
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from .config import Config
+if TYPE_CHECKING:
+    from .config import Config
 
 SCRUB = ("PYTHONPATH", "VIRTUAL_ENV", "PYTHONHOME", "CLAUDECODE")  # the caller's interpreter setup is not the run's
 RUN_DIR = ".factory-run"  # a run's own files in its worktree (report, agent pid and lock, settings); git-excluded

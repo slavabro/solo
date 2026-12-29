@@ -39,6 +39,8 @@ def settings(kind: str, **tracker: object) -> TaskSettings:
 class Contract:
     """What every adapter must do. A subclass gives `make()` and `setUp` state."""
 
+    missing = "424242"  # a key no task has
+
     def make(self) -> port.Tracker:
         raise NotImplementedError
 
@@ -176,6 +178,27 @@ class Contract:
         self.assertEqual([c["body"] for c in next(x for x in later if x.key == key).comments], said)
         self.assertEqual([c["body"] for c in next(x for x in t.tasks() if x.key == key).comments], said)
 
+    def test_a_note_reads_back_last_with_its_text_author_and_time(self):
+        t = self.make()
+        if "comment" not in t.can:
+            self.skipTest("comments not supported")
+        key = t.create(Draft(title="Notes", body="The ask.")).key
+        self.comment(key, "ana", "First.")
+        made = t.comment(key, "  Check the edge case.\nIt is part of the ask.  ")
+        for got in (made, t.get(key)):
+            self.assertEqual([c["body"] for c in got.comments], ["First.", "Check the edge case.\nIt is part of the ask."])
+            self.assertTrue(got.comments[-1]["author"] and got.comments[-1]["at"])
+            self.assertEqual(got.body, "The ask.")
+        with self.assertRaises(Refused):
+            t.comment(key, "  ")
+        self.assertEqual(len(t.get(key).comments), 2)
+        with self.assertRaises(NotFound):
+            t.comment(self.missing, "Anyone there?")
+
+    def test_it_runs_its_client_exactly_when_it_says_so(self):
+        t = self.make()
+        self.assertEqual("client" in t.can, isinstance(t, port.Client))
+
     def test_a_pr_names_the_task_by_its_key(self):
         t = self.make()
         key = t.create(Draft(title="x")).key
@@ -211,6 +234,16 @@ class GitHubIssues(Contract, unittest.TestCase):
         t.update(key, Change({"status": "dropped"}))
         self.assertEqual((issue["state"], issue["stateReason"], issue["labels"]), ("CLOSED", "NOT_PLANNED", ["kind:feature"]))
         self.assertEqual(t.reference(key, closing=True), f"Closes #{key}")
+
+    def test_it_says_which_repo_each_node_a_call_names_lives_in(self):
+        t = self.make()
+        self.fake.nodes = {"I_1": {"repository": {"nameWithOwner": "o/r"}},  # an issue, a comment, a label, a milestone
+                           "R_theirs": {"nameWithOwner": "other/repo"},  # a repository is its own place
+                           "U_1": {}}  # a user lives in no repository
+        self.assertEqual(t.place, "o/r")
+        self.assertEqual(t.places(["I_1", "R_theirs", "U_1", "I_gone", "I_1"]),
+                         {"I_1": "o/r", "R_theirs": "other/repo", "U_1": "", "I_gone": ""})
+        self.assertEqual(t.places([]), {})
 
     def test_approved_is_a_label_beside_the_others(self):
         t = self.make()
@@ -343,7 +376,7 @@ class Commands(Contract, unittest.TestCase):
         script.write_text(COMMANDS_SCRIPT)
         db = Path(self.tmp.name) / "db.json"
         self.commands = {op: f"{sys.executable} {script} {op} {db}"
-                         for op in ("tasks", "get", "create", "update", "changes", "buckets", "setup")}
+                         for op in ("tasks", "get", "create", "update", "comment", "changes", "buckets", "setup")}
 
     def make(self):
         return port.open_tracker(settings("commands", commands=self.commands, can=["parent", "blocked_by"]),

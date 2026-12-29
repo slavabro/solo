@@ -52,16 +52,16 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from . import enginesource, hostos, locks, pin, stores
+from . import enginehome, enginesource, hostos, locks, pin, stores
 
 if TYPE_CHECKING:  # a reader's pair; config is imported where it is read
     from . import config as config_mod
 
 FACTORY = Path(__file__).resolve().parents[3]  # the checkout this command runs from
 CONFIG_DIR = Path(os.environ.get("FACTORY_ENGINE_CONFIG_DIR", "~/.config/solo")).expanduser()
-SHARE = Path(os.environ.get("FACTORY_ENGINE_HOME", "~/.local/share/solo/engine")).expanduser()
+SHARE = enginehome.HOME
 BUILDS = SHARE / "builds"
-CURRENT = SHARE / "current"
+CURRENT = enginehome.CURRENT
 SOURCE = SHARE / "source"  # the checkout the current build was deployed from (`~/…`), the one the desk deploys
 DEPLOY_SOURCE = SHARE / "deploy-source.toml"  # where the engine's code comes from and what ships (enginesource.py)
 DEPLOY_CLONE = SHARE / "deploy-clone"  # the deploy-only clone of origin the default source deploys from
@@ -693,15 +693,13 @@ def engine_cli(python: Path, *args: str, capture: bool = False) -> subprocess.Co
     return _run([str(python), "-m", "engine.cli", *args], env=env, capture_output=capture)
 
 
-def _table(verb: str, target: str, values: dict[str, str]) -> tuple[dict | None, str]:
-    """One read (`get`, a path) or action (`do`, its name) of the engine's one table (engine/api.py) on the current
-    build, as the API answers it: ({"data": …} or {"error": {"code", "message"}}, ""), or (None, the last line it said)
-    when it gave no answer."""
+def _asked(*args: str) -> tuple[dict | None, str]:
+    """The engine CLI's JSON answer to `args` on the current build, captured from its child process: (the answer, ""),
+    or (None, the last line it said) when it gave no answer. A missing build stops the command."""
     build = current_build()
     if build is None:
         raise SystemExit("factory engine: not installed; run `factory engine install --repo PATH`")
-    proc = engine_cli(BUILDS / build / ".venv" / "bin" / "python", verb, target,
-                      *(f"{k}={v}" for k, v in values.items()), capture=True)
+    proc = engine_cli(BUILDS / build / ".venv" / "bin" / "python", *args, capture=True)
     try:
         answer = json.loads(proc.stdout)
     except json.JSONDecodeError:
@@ -710,6 +708,13 @@ def _table(verb: str, target: str, values: dict[str, str]) -> tuple[dict | None,
         return answer, ""
     said = (proc.stderr or proc.stdout or "").strip().splitlines()
     return None, said[-1] if said else "no answer"
+
+
+def _table(verb: str, target: str, values: dict[str, str]) -> tuple[dict | None, str]:
+    """One read (`get`, a path) or action (`do`, its name) of the engine's one table (engine/api.py) on the current
+    build, as the API answers it: ({"data": …} or {"error": {"code", "message"}}, ""), or (None, the last line it said)
+    when it gave no answer."""
+    return _asked(verb, target, *(f"{k}={v}" for k, v in values.items()))
 
 
 def do(action: str, values: dict[str, str]) -> dict:
@@ -726,6 +731,27 @@ def get(path: str, values: dict[str, str] | None = None) -> dict:
     answer, said = _table("get", path, values or {})
     if answer is None:
         raise SystemExit(f"factory engine: {path}: {said}")
+    return answer
+
+
+def act_args(project: str, action: str, inputs: dict[str, str], task: str = "", flow: str = "", preview: bool = False,
+             as_json: bool = False, wait: bool = False) -> list[str]:
+    """The engine CLI's `task act|plan …` arguments that start (or preview) a catalog action's flow on the project: the
+    one builder of them, for `factory task …` and `act` alike. An empty input is not sent."""
+    argv = ["plan" if preview else "act", "--project", project, "--action", action]
+    argv += ["--task", task] if task else []
+    argv += ["--flow", flow] if flow else []
+    argv += [w for k, v in inputs.items() if v for w in ("--input", f"{k}={v}")]
+    return argv + (["--json"] if as_json else []) + (["--wait"] if wait else [])
+
+
+def act(project: str, action: str, inputs: dict[str, str], wait: bool = False) -> dict:
+    """A catalog action's flow started on the project through the engine's `task act … --json` (the service checks,
+    previews and starts it); with `wait`, the run's end and what its steps left: {"ok", "run", "outputs"}, or the
+    refusal."""
+    answer, said = _asked("task", *act_args(project, action, inputs, as_json=True, wait=wait))
+    if answer is None:
+        raise SystemExit(f"factory engine: {action}: {said}")
     return answer
 
 

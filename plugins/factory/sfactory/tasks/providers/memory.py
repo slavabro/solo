@@ -36,7 +36,7 @@ def _now() -> str:
 
 class MemoryTracker:
     kind = "memory"
-    can = frozenset({"create", "update", "rank", "parent", "blocked_by", "changes", "closes_on_merge", "setup"})
+    can = frozenset({"create", "update", "comment", "rank", "parent", "blocked_by", "changes", "closes_on_merge", "setup"})
     pace = 0.0  # in this process: nothing to spare
 
     def __init__(self, settings: TaskSettings, root: Path) -> None:
@@ -110,6 +110,14 @@ class MemoryTracker:
             self.board.tasks[key] = task
             self.board.log.append(key)
             return task
+
+    def comment(self, key: str, body: str) -> Task:
+        if not body.strip():
+            raise Refused("a note needs words")
+        with self.board.lock:
+            if key not in self.board.tasks:
+                raise NotFound(f"no task {key}")
+        return self.outside_comment(key, "factory", body.strip())
 
     def changes(self, since: str) -> tuple[list[Task], str]:
         with self.board.lock:

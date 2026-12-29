@@ -1,0 +1,10 @@
+{
+  "name": "Run a gh write",
+  "description": "The factory's one way a `gh` write to the project's GitHub tracker is made around the typed task actions: one step that runs it and records it. The hook in every session routes such a write here.",
+  "department": "cos",
+  "parallel": true,
+  "triggers": [{"manual": true}],
+  "steps": [
+    {"id": "run", "block": "factory:gh-run", "stage": "Run", "description": "Run gh and record what it did"}
+  ]
+}

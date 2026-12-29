@@ -2,6 +2,7 @@
 
 [repo]
 default_branch = "main"
+config = "factory/config"
 
 [verify]                   # the quick self-checks run for every change; the tiers below are the tests that go with each path
 commands = [
@@ -40,51 +41,6 @@ path = [".venv/bin"]
 [look]                     # the Desk's pages at their own paths, with sample data and no engine (engine/desk/preview.py)
 serve = "cd engine && ../.venv/bin/python -m engine.desk.preview --port $PORT"
 
-[[lens]]                   # the Desk's pages are Python that writes HTML: the designer reviews them, and a design that
-name = "designer"          # changes one declares a look (the design step's scope check)
-when_also = ["engine/engine/desk/**", "plugins/factory/sfactory/ui/**"]
-
-[agent]                    # what an unattended run may also run: exactly this repo's own checks (its venv, its tests)
-extra_allowed_tools = [
-  "Bash(python3 -m unittest *)",
-  "Bash(PYTHONPATH=plugins/factory python3 -m *)",
-  "Bash(.venv/bin/python -m pip *)",
-  "Bash(.venv/bin/python -m unittest *)",
-  "Bash(.venv/bin/python -m mypy *)",
-  "Bash(cd runtime && ../.venv/bin/python -m *)",
-  "Bash(cd engine && ../.venv/bin/python -m *)",
-]
-
-[agent.sandbox]
-local_binding = true   # the gate's engine tests start a Temporal test server on a local port
-# the one folder outside the worktree the gate's tests write: a record per test server (pid and start time), so a sweep from
-# outside can stop one whose test run is gone; the principal chose this over per-run state (#306)
-write = ["~/.local/state/factory-runtime/test-servers"]
-# what the gate's tests need from the box: the process table (read through the OS: the box refuses `ps`) and the Temporal test
-# servers' executables, fetched once by the worktree setup (outside the box, which has no route to the download host)
-must_run = [
-  "python -c \"import os; from factory_runtime import host; assert host.process_start(os.getpid())\"",
-  "python -m factory_runtime.testing.binaries check",   # the Temporal test servers' executables are there and run from the box
-]
-
-[upgrade]                  # when it runs is the flow .factory/processes/upgrade.json
-risky = ["postgres", "temporalio/server", "temporalio/admin-tools"]   # data and workflow servers carry migrations
-install = [".venv/bin/python -m pip install -q -r engine/requirements.lock -e runtime -e engine"]
-deprecation_check = [      # the suites with deprecation warnings shown
-  "python3 -W default::DeprecationWarning -m unittest discover -s tests",
-  "cd runtime && ../.venv/bin/python -W default::DeprecationWarning -m unittest discover -s tests -t .",
-  "cd engine && ../.venv/bin/python -W default::DeprecationWarning -m unittest discover -s tests -t .",
-]
-
-[machine.dev]              # `factory machine setup slavabro/solo:dev`, as for any project
-checkout = "~/Dev/solo"
-requires = ["python3", "temporal"]
-pieces = ["own"]
-
-[machine.dev.own]
-kind = "commands"
-install = ["python3 -m venv .venv && .venv/bin/python -m pip install -q -r engine/requirements.lock -e runtime -e engine mypy==2.4.1"]
-
 [ci]                       # docs/factory-ci.md: GitHub's runners only (no pool serves this repo yet), so a broken
 order = ["hosted"]         # pool or engine can never hold up the factory's own fix (designs/ci.md)
 
@@ -114,11 +70,9 @@ max_shards = 6                 # the ceiling: each shard also pays its setup (~3
 # read from the engine's own builds; nothing else deploys it.
 [deploy]
 record = "factory-engine"
-order = ["production"]
 
 [deploy.environments.production]   # one instance: the engine, on the machine it is installed on (computed)
 health = { path = "/api/v1/health", parts = "services" }   # the engine's own vitals (engine/health.py), as any product's
-soak_minutes = 2                   # a rollout of the engine ends once its health has held this long: else it stops, the release is held
 
 # What differs between operating systems lives in one place (sfactory/hostos.py); `factory os check` fails CI on any
 # other file that names an OS, its service or package manager, or one of its desktop tools (docs/factory-toml.md#os).

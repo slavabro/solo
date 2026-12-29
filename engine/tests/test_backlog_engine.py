@@ -55,7 +55,25 @@ sys.path.insert(0, str(ROOT / "tests"))
 from tracker_standins import COMMANDS_SCRIPT  # noqa: E402
 
 PROJECT = "local/demo"
-OPS = ("tasks", "get", "create", "update", "changes", "buckets", "setup")
+OPS = ("tasks", "get", "create", "update", "comment", "changes", "buckets", "setup")
+NOT_PLANNED = ["issue", "close", "1", "--reason", "not planned"]  # what `factory gh issue close 1 --reason "not planned"`
+# hands the step: the words, as the shell gives them; naming no repo, the step runs it with GH_REPO set to the tracker's
+
+# the GitHub tracker's own client: records each call and answers as gh does (`fail` exits 3 with GitHub's words); a
+# read through `gh api` finds an empty tracker
+GH_STUB = """#!@PYTHON@
+import json, os, sys
+with open(@LOG@, "a") as f:
+    f.write(json.dumps({"argv": sys.argv[1:], "cwd": os.getcwd()}) + "\\n")
+if sys.argv[1:2] == ["api"]:
+    empty = {"data": {"repository": {"issues": {"pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": []}}}}
+    print(json.dumps(empty) if "graphql" in sys.argv else "[]")
+    sys.exit(0)
+if "fail" in sys.argv:
+    print("GitHub said no", file=sys.stderr)
+    sys.exit(3)
+print("Closed issue #1")
+"""
 
 
 # the drafting agent's stand-in: it keeps the prompt it was given and writes a draft, shorter when asked again
@@ -657,6 +675,123 @@ class BacklogEngineTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
             status, said = await call("task.approve")
             self.assertEqual((status, said["error"]["message"]), (409, f"{key} is in progress, not open"))
             self.assertEqual(len(runlog.runs(PROJECT)), before)
+
+    async def api_act(self, token: str, project: str, act: str, **fields: str) -> tuple[int, dict]:
+        status, _, text = await asyncio.to_thread(partial(
+            self.get, f"/api/v1/projects/{project}/act", method="POST", cookie="",
+            headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+            body=json.dumps({"act": act, **fields}).encode()))
+        return status, json.loads(text)
+
+    def commit_tasks(self, repo: Path, text: str) -> None:
+        (repo / ".factory/tasks.toml").write_text(text)
+        git("add", "-A", cwd=repo)
+        git("commit", "-qm", "tasks", cwd=repo)
+        git("push", "-q", "origin", "main", cwd=repo)
+
+    async def test_a_note_and_blocked_by_run_task_apply_and_change_the_tracker_on_every_face(self):
+        async with self.worker:
+            await self.current()
+            first = await self.a_task("Lay the base")
+            key = await self.a_task("Build on it")
+            self.serve(self, self.settings)
+            self.sign_in()
+            token = tokens.make(self.settings, "script", "act", "script")
+            for act, given in (("task.update", {"in.blocked_by": f"#{first}"}),
+                               ("task.note", {"in.body": "Check the empty board."})):
+                with self.subTest(act):
+                    status, said = await self.api_act(token, PROJECT, act, task=key, **given)
+                    self.assertEqual(status, 200, said)
+                    self.assertEqual((await self.result(said["data"]["workflow_id"]))["state"], "ok")
+                    [run] = [r for r in runlog.runs(PROJECT) if r.workflow == said["data"]["workflow_id"]][-1:]
+                    self.assertEqual((run.process, run.who), ("task-apply", "token:script"))
+            now = tasks_store.TaskStore().get(PROJECT, key)
+            self.assertEqual((now.blocked_by, now.comments[-1]["body"]), ((first,), "Check the empty board."))
+            for act in ("task.create", "task.update"):
+                form = self.get(f"/confirm?action=act&project={PROJECT}&act={act}&task={key}"
+                                if act == "task.update" else f"/confirm?action=act&project={PROJECT}&act={act}")[2]
+                self.assertIn("Blocked by", form)
+                self.assertIn('name="in.blocked_by"', form)
+            # a tracker that cannot comment, and one that runs no client of its own: not offered, each told why
+            self.assertIn("can't run the tracker's own command-line client",
+                          actions.plan(self.settings, PROJECT, "gh.run", given={"argv": '["issue", "list"]'}).refused)
+            text = (self.repo / ".factory/tasks.toml").read_text()
+            self.commit_tasks(self.repo, re.sub(r"\ncomment = [^\n]*", "", text))
+            self.assertIn("can't add a comment to a task",
+                          actions.plan(self.settings, PROJECT, "task.note", key, given={"body": "x"}).refused)
+            before = len(runlog.runs(PROJECT))
+            status, said = await self.api_act(token, PROJECT, "task.note", task=key, **{"in.body": "x"})
+            self.assertEqual(status, 409, said)
+            status, said = await self.api_act(token, PROJECT, "gh.run", **{"in.argv": json.dumps(NOT_PLANNED)})
+            self.assertEqual(status, 409, said)
+            self.assertEqual(len(runlog.runs(PROJECT)), before)  # nothing ran
+
+    async def github_project(self) -> tuple[str, Path, Path]:
+        """A second project whose tracker is GitHub, its `gh` the stub; the engine serves both. (its id, the folder a
+        session runs `factory gh` in, the stub's log)"""
+        origin, repo, here = self.base / "gh-origin.git", self.base / "ghshop", self.base / "caller"
+        log, stub = self.base / "gh.log", self.base / "gh"
+        stub.write_text(GH_STUB.replace("@PYTHON@", sys.executable).replace("@LOG@", repr(str(log))))
+        stub.chmod(0o755)
+        git("init", "-q", "--bare", "-b", "main", str(origin), cwd=self.base)
+        git("init", "-q", "-b", "main", str(repo), cwd=self.base)
+        for k, v in (("user.email", "t@example.com"), ("user.name", "t"), ("commit.gpgsign", "false")):
+            git("config", k, v, cwd=repo)
+        (repo / ".factory").mkdir()
+        (repo / ".factory.toml").write_text("")
+        (repo / ".factory/tasks.toml").write_text(f'[tracker]\nkind = "github"\nrepo = "o/r"\ngh = "{stub}"\n')
+        git("add", "-A", cwd=repo)
+        git("commit", "-qm", "init", cwd=repo)
+        git("remote", "add", "origin", str(origin), cwd=repo)
+        git("push", "-q", "origin", "main", cwd=repo)
+        git("init", "-q", str(here), cwd=self.base)
+        git("remote", "add", "origin", "https://github.com/o/r.git", cwd=here)
+        install.SETTINGS.write_text(f'repos = ["{self.repo}", "{repo}"]\ntime_zone = "UTC"\nunattended = true\n')
+        self.settings = dataclasses.replace(self.settings, repos=(str(self.repo), str(repo)))
+        return "local/ghshop", here.resolve(), log
+
+    async def test_a_routed_gh_write_is_one_gh_run_with_its_record_and_the_cli_waits_for_it(self):
+        project, here, log = await self.github_project()
+        async with self.worker:
+            await self.current()
+            plan = actions.plan(self.settings, project, "gh.run", given={"argv": json.dumps(NOT_PLANNED)})
+            self.assertEqual((plan.refused, plan.flow, plan.light, plan.spends), ("", "gh-run", True, False))
+            self.assertEqual([(i.name, i.required) for i in plan.inputs],
+                             [("argv", True), ("cwd", False), ("stdin", False)])
+            made = await actions.act(self.client, self.settings, project, "gh.run",
+                                     given={"argv": json.dumps(NOT_PLANNED), "cwd": str(here)})
+            self.assertEqual((await self.result(made.workflow_id))["state"], "ok")
+            [run] = [r for r in runlog.runs(project) if r.process == "gh-run"]
+            self.assertEqual((run.who, run.result), ("cli", "ok"))
+            self.assertTrue(run.started and run.ended)
+            [step] = [o for o in ops.run_outputs(self.settings, run.id) if o["step"] == "run"]
+            record = json.loads(step["summary"])
+            self.assertEqual(record, {"command": "gh issue close 1 --reason 'not planned'", "cwd": str(here), "exit": 0,
+                                      "stdout": "Closed issue #1\n", "stderr": ""})
+            ran = [json.loads(line) for line in log.read_text().splitlines()
+                   if json.loads(line)["argv"][:1] != ["api"]]  # the feed's reads aside
+            self.assertEqual([(c["argv"], Path(c["cwd"]).resolve()) for c in ran], [(NOT_PLANNED, here)])
+
+            async def wait(argv: list[str]) -> tuple[int, dict]:
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    code = await COMMANDS["task"](self.client, self.settings, parser().parse_args(
+                        ["task", "act", "--project", project, "--action", "gh.run", "--input", f"argv={json.dumps(argv)}",
+                         "--input", f"cwd={here}", "--wait", "--json"]))
+                return code, json.loads(out.getvalue())
+
+            code, said = await wait(NOT_PLANNED)
+            self.assertEqual((code, said["ok"]), (0, True))
+            self.assertEqual(json.loads(said["outputs"][-1]["summary"])["stdout"], "Closed issue #1\n")
+            code, said = await wait(["issue", "close", "1", "fail"])
+            self.assertEqual((code, said["ok"]), (1, False))
+            last = said["outputs"][-1]
+            self.assertEqual(json.loads(last["summary"])["exit"], 3)
+            self.assertIn("GitHub said no", last["why"]["text"])  # the step's own ending, as runlog.why reads it
+            code, said = await wait(["issue", "list"])  # refused before gh ran: the step's words, which `factory gh` prints
+            self.assertEqual((code, said["ok"]), (1, False))
+            [step] = [o for o in said["outputs"] if o["step"] == "run"]
+            self.assertIn("is no write", step["why"]["text"])
 
     async def test_a_flow_follows_an_approval_by_action_and_one_made_in_the_tracker(self):
         def followed() -> int:

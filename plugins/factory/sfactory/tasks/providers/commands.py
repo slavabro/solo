@@ -7,6 +7,7 @@ prints JSON on stdout: a task is the model's fields by name (task.to_dict), its 
     get      {"key": "12"}                       → task
     create   {"draft": {title, body, kind, …}}   → task
     update   {"key": "12", "change": {…}}        → task
+    comment  {"key": "12", "body": "…"}          → task
     changes  {"since": "<cursor>"}               → {"tasks": [task, …], "cursor": "…"}
     buckets  {}                                  → [{"name", "due", "state"}, …]
     setup    {"settings": {kinds, order, parked}} → ["what it made", …]
@@ -30,7 +31,7 @@ from ..model import Change, Draft, Task, change_problems, draft_problems
 from ..port import Adapter, Bucket, NotFound, Option, Refused, TrackerError, register
 from ..settings import TaskSettings
 
-OPERATIONS = ("tasks", "get", "create", "update", "changes", "buckets", "setup")
+OPERATIONS = ("tasks", "get", "create", "update", "comment", "changes", "buckets", "setup")
 LINKS = ("parent", "blocked_by", "closes_on_merge", "rank")
 # source: the commands protocol in this module's docstring: exit 4 means no such task
 NOT_FOUND = 4
@@ -47,7 +48,7 @@ class CommandsTracker:
         self.commands: dict[str, str] = dict(commands) if isinstance(commands, dict) else {}
         declared = settings.tracker.get("can", [])
         links = {c for c in declared if c in LINKS} if isinstance(declared, list) else set()
-        self.can = frozenset({op for op in ("create", "update", "changes", "setup") if op in self.commands} | links)
+        self.can = frozenset({op for op in ("create", "update", "comment", "changes", "setup") if op in self.commands} | links)
 
     def where(self) -> str:
         return str(self.settings.tracker.get("name", "") or "The project's commands")
@@ -113,6 +114,11 @@ class CommandsTracker:
             raise Refused("; ".join(problems))
         values = {k: list(v) if isinstance(v, tuple) else v for k, v in change.values.items()}
         return self._task(self._run("update", {"key": key, "change": values}))
+
+    def comment(self, key: str, body: str) -> Task:
+        if not body.strip():
+            raise Refused("a note needs words")
+        return self._task(self._run("comment", {"key": key, "body": body.strip()}))
 
     def changes(self, since: str) -> tuple[list[Task], str]:
         if "changes" not in self.commands:
