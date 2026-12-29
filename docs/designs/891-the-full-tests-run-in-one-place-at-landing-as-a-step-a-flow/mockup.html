@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MOCKUP · #891 · acme/shop · CI</title>
+<style>
+/* tokens copied from plugins/factory/sfactory/ui/tokens.py */
+:root{--bg:#ffffff;--card:#fbfbfa;--fg:#1e1d1b;--muted:#544e4c;--border:#1e1d1b1f;--head:#f1f0ee;--stripe:#f7f7f5;
+--ink:#3a5bc7;--done:#00705f;--warn:#8f5300;--danger:#c01048;--pill-done:#e0f5ef;--pill-attention:#fff1c2;
+--pill-negative:#ffe6ec;--pill-neutral:#efeeec;--accent:#3e63dd;--on-accent:#ffffff;
+--sans:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;--mono:ui-monospace,SFMono-Regular,Menlo,monospace;
+--size-title:24px;--size-finding:14px;--size-body:14px;--size-note:12px;--size-label:12px;--size-input:16px;
+--space-xs:4px;--space-s:8px;--space-m:14px;--space-l:22px;--space-xl:32px;--radius:4px;--prose-measure:62ch;color-scheme:light dark}
+@media (prefers-color-scheme:dark){:root{--bg:#111111;--card:#191919;--fg:#fbfbfa;--muted:#c3c2bb;--border:#fbfbfa24;
+--head:#222221;--stripe:#161616;--ink:#9eb1ff;--done:#0bd8b6;--warn:#ffca16;--danger:#ff92ad;--pill-done:#0d2d2a;
+--pill-attention:#302008;--pill-negative:#3a141e;--pill-neutral:#2a2a28}}
+body{margin:0;background:var(--bg);color:var(--fg);font:var(--size-body)/1.45 var(--sans)}
+.banner{background:var(--pill-attention);color:var(--warn);padding:var(--space-s) var(--space-m);font-weight:600}
+.frames{display:flex;gap:var(--space-xl);padding:var(--space-l);flex-wrap:wrap;align-items:flex-start}
+.frame{border:1px solid var(--border);border-radius:var(--radius);background:var(--bg);overflow:hidden}
+.frame>.cap{font-size:var(--size-note);color:var(--muted);padding:var(--space-xs) var(--space-s);background:var(--card);border-bottom:1px solid var(--border)}
+.desk{width:1000px}.phone{width:390px}
+main{padding:var(--space-l)}
+h1{font-size:var(--size-title);margin:0 0 var(--space-m)}
+h2{font-size:var(--size-body);margin:var(--space-l) 0 var(--space-s)}
+.lede{font-size:var(--size-finding);max-width:var(--prose-measure);margin:0 0 var(--space-s)}
+.note{color:var(--muted);font-size:var(--size-note)}
+.mark{display:inline-flex;gap:4px;align-items:center;border-radius:999px;padding:0 8px;font-size:var(--size-label)}
+.mark.passed{background:var(--pill-done);color:var(--done)}
+.mark.none{background:var(--pill-neutral);color:var(--muted)}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%}
+th,td{text-align:left;padding:var(--space-xs) var(--space-s);border-bottom:1px solid var(--border);white-space:nowrap}
+th{background:var(--head);font-size:var(--size-label);color:var(--muted)}
+tr:nth-child(even) td{background:var(--stripe)}
+td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}
+tr.total td{font-weight:600}
+label{display:block;font-size:var(--size-label);color:var(--muted);margin-bottom:var(--space-xs)}
+select{font-size:var(--size-input);padding:var(--space-xs);border:1px solid var(--border);border-radius:var(--radius);background:var(--bg);color:var(--fg);max-width:100%}
+.field{margin:var(--space-m) 0}
+.new{outline:2px dashed var(--ink);outline-offset:4px}
+</style>
+</head>
+<body>
+<div class="banner">MOCKUP: not production code. Dashed outlines mark what #891 adds or changes on a project's CI page (/projects/acme/shop/ci).</div>
+<div class="frames">
+  <div class="frame desk"><div class="cap">Desk, 1000 px</div><main id="desk"></main></div>
+  <div class="frame phone"><div class="cap">Phone, 390 px</div><main id="phone"></main></div>
+</div>
+<script>
+// The sample the Desk's preview serves (engine/desk/samples.py ci_snapshot after #891): Snapshot.tip, tip_ci, spent.
+const snap = {project: "acme/shop", default_branch: "main", tip: "5d1e0c2a21797c0ffee", tip_ci: "passed",
+  spent: {landed: 11, places: [["landing", 20, 1180], ["pull request", 0, 0], ["default branch", 3, 177], ["elsewhere", 0, 0]]}};
+const words = {passed: "passed its tests", failed: "failed its tests", running: "is being tested",
+  none: "has no tests yet: the landing starts them"};
+const marks = {passed: '<span class="mark passed">✓ Passed</span>', none: '<span class="mark none">○ No tests</span>'};
+const fmt = n => n.toLocaleString("en-US");
+function page() {
+  const s = snap.spent, runs = s.places.reduce((a, p) => a + p[1], 0), mins = s.places.reduce((a, p) => a + p[2], 0);
+  const per = s.landed ? (runs / s.landed).toFixed(1) : null;
+  const lede = per ? `${per} test runs a landed change this week; the aim is 1, and 1 more for each fix round.`
+                   : `No change landed this week: ${fmt(runs)} runs, ${fmt(mins)} job-minutes.`;
+  const rows = s.places.map(p => `<tr><td>${p[0]}</td><td class="num">${fmt(p[1])}</td><td class="num">${p[2] ? fmt(p[2]) : "0"}</td></tr>`).join("");
+  return `<h1>acme/shop · CI</h1>
+  <p class="lede"><span>CI runs on pool, which is healthy (3 runners online, 1 busy). 1 job is stuck.</span>
+  <span class="new">main's newest commit (${snap.tip.slice(0, 7)}) ${marks[snap.tip_ci] || ""} ${words[snap.tip_ci]}.</span></p>
+  <p class="note">As of 14:02.</p>
+  <section class="new"><h2>Tests this week</h2>
+  <p class="lede">${lede}</p>
+  <p class="note">${fmt(runs)} runs, ${fmt(mins)} job-minutes, ${s.landed} changes landed.</p>
+  <div class="scroll"><table><thead><tr><th>Where</th><th class="num">Runs</th><th class="num">Job-minutes</th></tr></thead>
+  <tbody>${rows}<tr class="total"><td>All</td><td class="num">${fmt(runs)}</td><td class="num">${fmt(mins)}</td></tr></tbody></table></div>
+  </section>
+  <h2>Settings</h2>
+  <div class="field new"><label for="pr">Full tests on pull requests</label>
+  <select id="pr"><option selected>No: only where a flow starts them</option><option>Yes: on every push to a pull request too</option></select>
+  <p class="note">yes only when pull requests come from outside this project's flows; changing it rewrites the test workflows' triggers</p></div>`;
+}
+document.getElementById("desk").innerHTML = page();
+document.getElementById("phone").innerHTML = page();
+</script>
+</body>
+</html>
