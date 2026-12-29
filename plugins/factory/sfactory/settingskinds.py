@@ -570,7 +570,7 @@ def _move(cfg: Config, name: str, fields: dict[str, str]) -> Change:
     def change(tree: Path) -> tuple[list[str], str, str]:
         path = tree / CONFIG_NAME
         before = path.read_text() if path.is_file() else ""
-        code, _, carried = split(before)
+        code, _, carried = configbranch.split(before)
         code = tomledit.set_key(code, confighome.MARK[:-1], confighome.MARK[-1], confighome.BRANCH,
                                 create=True)  # the code's own word that it has moved
         touched = [CONFIG_NAME] if code != before else []
@@ -593,53 +593,24 @@ def _move(cfg: Config, name: str, fields: dict[str, str]) -> Change:
     return change
 
 
-def split(text: str) -> tuple[str, str, tuple[str, ...]]:
-    """`.factory.toml`'s text as the two homes' files: (what stays with the code, `<dir>/settings.toml`'s text, the
-    settings carried across), each keeping what it says as written."""
-    raw = tomllib.loads(text or "")
-    carried = [p for p, _ in confighome.leaves(raw) if confighome.home(p) == confighome.FACTORY]
-    whole = [s for s in raw if confighome.home((s,)) == confighome.FACTORY
-             and not any(p[0] == s and confighome.home(p) == confighome.CODE for p, _ in confighome.leaves(raw))]
-    code, factory = text, {}
-    for section in whole:
-        code = tomledit.set_table(code, (section,), "")
-    for path in carried:
-        if path[0] in whole:
-            continue
-        value = config_mod.as_written(text, ".".join(path))
-        tables = isinstance(value, dict) or (isinstance(value, list) and value and all(isinstance(v, dict) for v in value))
-        code = tomledit.set_table(code, path, "") if tables else tomledit.set_key(code, path[:-1], path[-1], None)
-    for path in carried:
-        node = factory
-        for part in path[:-1]:
-            node = node.setdefault(part, {})
-        node[path[-1]] = config_mod.as_written(text, ".".join(path))
-    for env in (raw.get("deploy") or {}).get("environments") or {}:  # each environment named on the branch, even one
-        # whose keys all stay with the code (its health path) or are left at their defaults
-        factory.setdefault("deploy", {}).setdefault("environments", {}).setdefault(env, {})
-    settings = "\n".join(tomledit.table_text((section,), body).strip("\n") + "\n" for section, body in factory.items())
-    return code, settings, tuple(".".join(p) for p in carried)
-
-
 def _moving(cfg: Config, key: str, who: str, why: str, gh: str) -> dict[str, str]:
     """The move: the config branch made with its ruleset (one commit of kind `move` naming every setting it carried,
-    the branch's paths copied from the default branch), then the PR that takes them out of it. Each half is safe to
-    run again under the same key."""
+    the default branch's side laid as the branch holds it, configbranch.lay_branch: the shape a run pinned before the
+    move reads its own commit in), then the PR that takes them out of the default branch. Each half is safe to run
+    again under the same key."""
     config_mod.fetch(cfg.root, cfg.default_branch)
     ref = f"origin/{cfg.default_branch}"
     text = config_mod.text_at(cfg.root, ref) or ""
-    _, settings, carried = split(text)
+    carried = configbranch.split(text)[2]
     # the default branch reads: alone before the move; as the pair just fetched once its PR has merged (a step run
     # again after it), never the run's pin (the commit the run started at, before the move)
     rev = config_mod.merged_revision(cfg.root, cfg.default_branch) if config_mod.marked(text) else \
         config_mod.Revision(ref, "")
     with flow_mod.at_ref(cfg.root, rev):
         pass
-    files = {f"{cfg.sdlc.dir}/{confighome.SETTINGS_FILE}": settings}
     with tempfile.TemporaryDirectory(prefix="factory-move-") as tmp:
-        owned = [f"{cfg.sdlc.dir}/{p}" for p in confighome.FACTORY_PATHS if p != confighome.SETTINGS_FILE]
-        configbranch.lay(cfg.root, ref, owned, Path(tmp))
-        files |= {str(p.relative_to(tmp)): p.read_text() for p in sorted(Path(tmp).rglob("*")) if p.is_file()}
+        configbranch.lay_branch(cfg.root, cfg.sdlc.dir, Path(tmp), config=ref)
+        files = configbranch.files(Path(tmp), cfg.sdlc.dir)
     title = f"move: {len(carried)} settings and the flows to {confighome.BRANCH}"
     made = configbranch.ensure(cfg.root, files, code=ref, key=key, who=who, why=why, settings=carried, title=title,
                                body="The project's settings of how the factory works here, and its flows, carried "

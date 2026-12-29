@@ -12,6 +12,7 @@ import os
 import stat
 import sys
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -23,7 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factor
 from sfactory import bindings, cli, config, confighome, flow, projectfacts, sdlc  # noqa: E402
 from sfactory.tasks import cli as tasks_cli  # noqa: E402
 from sfactory.tasks import settings as tasks_settings  # noqa: E402
-from test_flow_pin import Remote, git  # noqa: E402
+from test_flow_pin import Remote, commit_all, git  # noqa: E402
 
 MOVED = f'[repo]\nconfig = "{confighome.BRANCH}"\n\n[verify]\ncommands = ["true"]\n'  # a moved project's code
 TASKS = '[tracker]\nkind = "github"\nrepo = "o/{repo}"\n\n[[kinds]]\nid = "feature"\ndepartment = "engineering"\n'
@@ -37,6 +38,23 @@ def branch_files(repo: str = "shop", model: str = "opus") -> dict[str, str]:
             ".factory/actions.toml": '[task.start]\ndecision = "design-to-main"\n',
             ".factory/processes/demo.json": json.dumps({**DEMO, "steps": [{**DEMO["steps"][0], "model": model}]}),
             ".factory/guidance/design-task.md": GUIDANCE}
+
+
+UNMOVED = '[verify]\ncommands = ["true"]\n\n[limits]\nwindow = {window}\n'  # a project's code before its move
+
+
+def move(remote: Remote, settings: str, flows: dict[str, str]) -> None:
+    """The project moves, as its move run leaves origin: the config branch's first commit holding `settings` and
+    `flows`, then main saying it has moved, with none of the branch's files."""
+    mover = remote.clone()
+    git("checkout", "-q", "--orphan", confighome.BRANCH, cwd=mover)
+    git("rm", "-rqf", ".", cwd=mover)
+    commit_all(mover, {f".factory/{confighome.SETTINGS_FILE}": settings, **flows}, "move")
+    git("push", "-q", "origin", confighome.BRANCH, cwd=mover)
+    git("checkout", "-q", "-f", "main", cwd=mover)
+    git("rm", "-rq", ".factory", cwd=mover)
+    commit_all(mover, {".factory.toml": MOVED}, "moved")
+    git("push", "-q", "origin", "main", cwd=mover)
 
 
 class Moved(unittest.TestCase):
@@ -135,6 +153,126 @@ class ItsOwnFolder(unittest.TestCase):
         cfg = config.load(repo, "o/shop")
         self.assertEqual((cfg.limits.window, tasks_settings.load(cfg).tracker["repo"]), (5, "o/written"))
         self.assertNotIn("demo", sdlc.load(cfg).processes)
+
+
+class OpenAtTheMove(unittest.TestCase):
+    """Runs pinned before their project moved (a code pin, no config pin), on two machines' clones, each at its own
+    commit of main; then the project moves, its branch holding other settings and flows than either run started on."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.remote = Remote(Path(tmp.name), {".factory.toml": UNMOVED.format(window=7), **branch_files()})
+        self.one = self.remote.clone()
+        self.start(self.one, "r1")
+        other = self.remote.clone()  # main moves on before the second machine's run starts
+        commit_all(other, {".factory.toml": UNMOVED.format(window=8), **branch_files(repo="two")}, "main moves on")
+        git("push", "-q", "origin", "main", cwd=other)
+        self.two = self.remote.clone()
+        self.start(self.two, "r2")
+        move(self.remote, "[limits]\nwindow = 30\n", branch_files(repo="moved", model="sonnet"))
+
+    def start(self, repo: Path, run: str) -> None:
+        """A run starts in `repo`, pinned to main as it is (before the move: its code commit alone), on its branch."""
+        self.assertEqual(flow.pin_run(repo, run, config.revision(repo, "main")).config, "")
+        git("checkout", "-q", "-b", f"work/{run}", cwd=repo)
+        commit_all(repo, {"work.txt": run}, "work")
+
+    def take_in_the_move(self, repo: Path) -> None:
+        """The run's branch merges main, which has moved: its checkout holds no `.factory/` any more."""
+        git("fetch", "-q", "origin", cwd=repo)
+        git("merge", "-q", "--no-edit", "origin/main", cwd=repo)
+        self.assertFalse((repo / ".factory").exists())
+
+    def answers(self, repo: Path, run: str) -> list[object]:
+        """What every reader of the checkout says inside `run`: the window, the tracker's repo (task settings, then
+        the gh hook's view), whether `factory task` is the tracker's, the bindings' decision, the flow's model, and
+        `factory sdlc show demo`'s exit and words."""
+        with mock.patch.dict(os.environ, {config.FLOW_RUN: run}):
+            cfg = config.load(repo, "o/shop")
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                shown = cli.main(["--repo", str(repo), "sdlc", "show", "demo"])
+            return [cfg.limits.window, tasks_settings.load(cfg).tracker["repo"],
+                    projectfacts.load(str(repo)).tracker.get("repo"), tasks_cli.uses_tracker(cfg),
+                    bindings.load(cfg).by_action["task.start"]["decision"],
+                    sdlc.load(cfg).processes["demo"]["steps"][0]["model"], shown, out.getvalue()]
+
+    def test_a_run_pinned_before_the_move_whose_branch_merged_main_answers_every_command_from_its_code_commit(self):
+        self.take_in_the_move(self.one)
+        *said, shown, words = self.answers(self.one, "r1")
+        self.assertEqual(said, [7, "o/shop", "o/shop", True, "design-to-main", "opus"])
+        self.assertEqual(shown, 0)
+        self.assertIn("model opus (step)", words)
+        self.assertEqual(config.load(self.one, "o/shop").limits.window, 30)  # outside the run: the branch as fetched
+        laid = self.one / ".git" / config.LAID / flow.pinned(self.one, "r1")
+        self.assertTrue(laid.is_dir())  # laying the fetched branch took nothing the run's pin reads
+
+    def test_the_same_on_a_second_clone_reads_that_runs_own_code_commit(self):
+        self.take_in_the_move(self.two)
+        *said, shown, words = self.answers(self.two, "r2")
+        self.assertEqual(said, [8, "o/two", "o/two", True, "design-to-main", "opus"])
+        self.assertEqual(shown, 0)
+        self.assertIn("model opus (step)", words)
+
+    def test_a_run_started_after_the_move_reads_its_config_pin_while_the_branch_moves_on(self):
+        self.take_in_the_move(self.one)
+        self.assertNotEqual(flow.pin_run(self.one, "r3", config.revision(self.one, "main")).config, "")
+        self.remote.push_config({f".factory/{confighome.SETTINGS_FILE}": "[limits]\nwindow = 40\n"})
+        git("fetch", "-q", "origin", cwd=self.one)
+        with mock.patch.dict(os.environ, {config.FLOW_RUN: "r3"}):
+            self.assertEqual((config.load(self.one, "o/shop").limits.window,
+                              projectfacts.load(str(self.one)).tracker["repo"]), (30, "o/moved"))
+        with mock.patch.dict(os.environ, {config.FLOW_RUN: "r1"}):
+            self.assertEqual(config.load(self.one, "o/shop").limits.window, 7)
+        self.assertEqual(config.load(self.one, "o/shop").limits.window, 40)
+
+    def test_a_run_pinned_before_the_move_that_never_merges_main_reads_its_checkout_as_before(self):
+        git("fetch", "-q", "origin", cwd=self.one)
+        with mock.patch.dict(os.environ, {config.FLOW_RUN: "r1"}):
+            cfg = config.load(self.one, "o/shop")
+            self.assertEqual(config.factory_folder(self.one, cfg.sdlc.dir), self.one / ".factory")
+            self.assertEqual((cfg.limits.window, tasks_settings.load(cfg).tracker["repo"]), (7, "o/shop"))
+        self.assertFalse((self.one / ".git" / config.LAID).exists())
+
+    def test_a_run_with_no_pin_that_finds_nothing_is_refused_naming_it(self):
+        self.take_in_the_move(self.one)
+        git("update-ref", "-d", projectfacts.FETCHED, cwd=self.one)
+        with mock.patch.dict(os.environ, {config.FLOW_RUN: "r9"}), self.assertRaises(config.ConfigError) as caught:
+            config.load(self.one, "o/shop")
+        self.assertEqual(str(caught.exception), f"run r9 has no pin in {self.one}, neither its code commit nor its "
+                                                f"config commit: {confighome.read_state(False, True).words}")
+
+    def refused(self, repo: Path, run: str) -> str:
+        """The words `config.load` refuses `repo` with inside `run`."""
+        with mock.patch.dict(os.environ, {config.FLOW_RUN: run}), self.assertRaises(config.ConfigError) as caught:
+            config.load(repo, "o/shop")
+        return str(caught.exception)
+
+    def test_a_run_with_no_pin_that_reads_the_fetched_branch_is_refused_in_the_settings_own_words(self):
+        self.take_in_the_move(self.one)
+        self.remote.push_config({f".factory/{confighome.SETTINGS_FILE}": '[limits]\nwindow = "soon"\n'})
+        git("fetch", "-q", "origin", cwd=self.one)
+        words = self.refused(self.one, "r9")
+        self.assertIn("window", words)
+        self.assertNotIn("has no pin", words)
+
+    def test_a_tree_that_is_no_checkout_is_refused_in_the_settings_own_words(self):
+        tree = Path(tempfile.mkdtemp(dir=self.one.parent))  # an extracted or overlaid tree: no git, so no pin
+        (tree / ".factory").mkdir()
+        (tree / config.CONFIG_NAME).write_text(MOVED)
+        (tree / ".factory" / confighome.SETTINGS_FILE).write_text('[limits]\nwindow = "soon"\n')
+        words = self.refused(tree, "r1")
+        self.assertIn("window", words)
+        self.assertNotIn("has no pin", words)
+
+    def test_a_pinned_run_whose_factory_toml_breaks_after_the_move_is_refused_in_the_parsers_words(self):
+        self.take_in_the_move(self.one)
+        (self.one / config.CONFIG_NAME).write_text("[repo\n")
+        with mock.patch.dict(os.environ, {config.FLOW_RUN: "r1"}), self.assertRaises(tomllib.TOMLDecodeError) as caught:
+            config.load(self.one, "o/shop")  # the parser's own error, as config.load gives every broken .factory.toml
+        self.assertIn("Expected ']'", str(caught.exception))
+        self.assertFalse((self.one / ".git" / config.LAID / flow.pinned(self.one, "r1")).exists())
 
 
 if __name__ == "__main__":

@@ -898,13 +898,24 @@ def sdlc_folder(code: str | None) -> str:
 def load(root: Path, project: str | None = None) -> Config:
     """The checkout's config. `project`: its repository's id when `root` is not a checkout of it (an extracted tree).
     The factory's settings: `<dir>/settings.toml` where the project's factory files are read (`factory_folder`: the
-    folder when it holds them, a run's pinned config commit, the config branch as last fetched), else `.factory.toml`
-    alone (not moved)."""
+    folder when it holds them, a run's pinned config commit, the config branch as last fetched, the code commit of a
+    run pinned before the move), else `.factory.toml` alone (not moved). A run refused because its reader found nothing
+    to read (`refuse_unread`) and that has no pin in `root` is named, so the words say which run it is; every other
+    refusal keeps its own words."""
     path = root.resolve() / CONFIG_NAME
     code = path.read_text() if path.is_file() else None
     folder = sdlc_folder(code)
-    own = factory_folder(root, folder) / confighome.SETTINGS_FILE  # a config commit's laid side always has one
-    return parse_pair(root, code, path, project, settings=own.read_text() if own.is_file() else None)
+    own = factory_folder(root, folder) / confighome.SETTINGS_FILE  # a laid commit's side always has one
+    settings = own.read_text() if own.is_file() else None
+    try:
+        refuse_unread(settings is not None, code)  # parse_pair's own check, asked here so its cause is known
+    except ConfigError as e:
+        run = os.environ.get(FLOW_RUN, "")
+        if run and not pinned(root, run):
+            raise ConfigError(f"run {run} has no pin in {root}, neither its code commit nor its config commit: "
+                              f"{e}") from None
+        raise
+    return parse(root, code, path, project, settings=settings)
 
 
 LAID = "factory/config"  # under the clone's git folder: each config commit's files, laid once by its sha, read-only
@@ -919,10 +930,12 @@ def factory_folder(root: Path, folder: str) -> Path:
 
 
 def laid(root: Path, commit: str, folder: str) -> Path:
-    """The config commit `commit`'s side laid out in the clone's git folder (`<git common dir>/factory/config/<sha>`),
-    once per commit and read-only: a file a reader is handed (a flow, an agent's guidance) is a real file, the same in
-    every worktree of the clone and for every reader of that commit. Laid beside, then put in place in one rename, so a
-    reader never sees half of it; the commits no ref reads any more (the fetched branch, a run's pin) are taken away."""
+    """The commit `commit`'s side laid out in the clone's git folder (`<git common dir>/factory/config/<sha>`), once
+    per commit and read-only: a file a reader is handed (a flow, an agent's guidance) is a real file, the same in
+    every worktree of the clone and for every reader of that commit. `commit` is a config commit, or the code commit of
+    a run pinned before its project moved (configbranch.lay_branch lays both the one way). Laid beside, then put in
+    place in one rename, so a reader never sees half of it; the commits no ref reads any more (the fetched branch, a
+    run's pins) are taken away."""
     from . import configbranch  # the one way a commit's files are laid (configbranch reads config, never the reverse)
 
     got = subprocess.run(["git", "rev-parse", "--git-common-dir", f"{commit}^{{commit}}"], cwd=root,
@@ -943,7 +956,7 @@ def laid(root: Path, commit: str, folder: str) -> Path:
         scratch.rename(there)
     except OSError:  # another reader laid it first: theirs is the same commit's
         shutil.rmtree(scratch, ignore_errors=True)
-    read = subprocess.run(["git", "for-each-ref", "--format=%(objectname)", projectfacts.FETCHED, PIN_CONFIG],
+    read = subprocess.run(["git", "for-each-ref", "--format=%(objectname)", projectfacts.FETCHED, PIN_CONFIG, PIN],
                           cwd=root, capture_output=True, text=True)
     kept = {sha, *read.stdout.split()}
     for old in home.iterdir():
