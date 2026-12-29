@@ -8,96 +8,118 @@ Today the full tests run three times for one change: on every push to its pull r
 three days), on the lane's candidate (16 runs, 937 job-minutes) and again on main after it lands (43 runs, 2,460
 job-minutes, every one a commit that had already passed). Only the lane's run proves what lands. After this change, the
 CI port has one way to start the full tests on a commit, used by the lane on its candidate and by the "Run the full
-tests" block wherever a flow places it. The triggers `factory ci init` writes start the tests only on that, and on
-pull requests only when the project says so. The shipped delivery flows ask the merge question without waiting for
+tests" block wherever a flow places it. The shipped delivery flows ask the merge question without waiting for
 tests. A change whose tests fail at landing goes back to the build with the log and lands its fix on the person's
-earlier yes. The CI page, the API and `factory ci status` show how many runs each landed change cost this week.
+earlier yes. The CI page, the API and `factory ci status` show how many runs each landed change cost this week, and
+where they ran.
+
+This change lands in two parts, so the engine that runs it never waits on tests nobody starts (see "Rollout"). This
+task (a) builds the CI port's start, the lane and the step that use it, the flows, the fix rule and the measure, and
+leaves every project's workflow triggers as they are. The follow-up task (b), blocked by this one, generates the
+triggers so the full tests start only where a flow starts them (`factory ci init`, `[ci] pull_requests`, this
+repository's `ci.yml`). Its decided shape is in "Left to the follow-up task: the generated triggers".
 
 ## Files to Create/Modify
 
 | # | File | Action | Description |
 |---|------|--------|-------------|
-| 1 | `plugins/factory/sfactory/ci/providers.py` | Modify | The CI port gains `start(commit, name)`: the one way the factory starts the full tests on a commit. It also gains `trigger_files` and `trigger_problems`, the triggers `[ci]` gives a project's test workflows |
-| 2 | `plugins/factory/sfactory/ci/github.py` | Modify | GitHub Actions starts the tests by pushing the commit to `lane/<name>`. Renders the test workflows' `on:` from `[ci]` and checks it. The shard plan reads the last successful run's timings from any branch |
-| 3 | `plugins/factory/sfactory/ci/settings.py` | Modify | `[ci] pull_requests` (default false): every push to a pull request starts the full tests too |
-| 4 | `plugins/factory/sfactory/ci/write.py` | Modify | CI's form reads and writes `pull_requests` |
-| 5 | `plugins/factory/sfactory/ci/model.py` | Modify | `Spent`: a week's runs and job-minutes by where they ran, and the changes landed. `Snapshot` gains `tip`, `tip_ci` and `spent` |
-| 6 | `plugins/factory/sfactory/ci/control.py` | Modify | `spend()` measures the week. The snapshot reads the default branch's newest commit and its tests. Usual times come from runs on any branch. A `[ci]` change also rewrites the test workflows' triggers. `summary()` carries the new fields |
-| 7 | `plugins/factory/sfactory/ci/cli.py` | Modify | `init` writes the triggers, `check` holds them, `status` prints the week's measure and the newest commit's tests |
-| 8 | `plugins/factory/sfactory/merge/model.py` | Modify | `BaseCi.untested`: the default branch's newest commit when it has no checks at all |
-| 9 | `plugins/factory/sfactory/merge/github.py` | Modify | `base_ci` says when the newest commit has no checks |
-| 10 | `plugins/factory/sfactory/merge/checks.py` | Modify | The checks step reads the head's checks from the commit (any branch). With none, it starts the full tests through the CI port, then waits on that commit |
-| 11 | `plugins/factory/sfactory/merge/lane.py` | Modify | The lane starts its candidate's tests through the CI port, even a head that is current with main. It starts the tests on a default-branch commit that reached main outside the lane. A failed-tests put-out gives the failed jobs' log as the step's cause |
-| 12 | `plugins/factory/sfactory/merge/unasked.py` | Modify | `fixed()`: the person's yes stands after the lane put the change out for failed tests and the build fixed it (`[landing] ask_after_failed_tests`) |
-| 13 | `plugins/factory/sfactory/merge/cli.py` | Modify | Wires the CI port's `start` into `pr checks` and `pr lane`. `pr checks` waits on the head's commit. `pr landed` writes the cause |
-| 14 | `plugins/factory/sfactory/events.py` | Modify | A pull request's events carry its head `commit`, so a step waiting on that commit hears the pull request's end too |
-| 15 | `plugins/factory/sfactory/config.py` | Modify | `[landing] ask_after_failed_tests` ("never" or "always", default "never"), its validation and its form label |
-| 16 | `plugins/factory/sfactory/settingskinds.py` | Modify | The landing kind's docstring names the new word setting |
-| 17 | `plugins/factory/sdlc/blocks/ci-checks.toml` | Modify | Renamed "Run the full tests". Says it starts the tests through the CI port on a head that has none, and waits on that commit |
-| 18 | `plugins/factory/sdlc/blocks/lane.toml` | Modify | Says the lane starts each candidate's full tests (the one place they run unless a flow places them earlier), including on a commit that reached main by hand |
-| 19 | `plugins/factory/sdlc/blocks/landed.toml` | Modify | Says a `checks` put-out goes to the build, which fixes the code and never the tests' strictness. The failed log is the step's cause |
-| 20 | `plugins/factory/sdlc/blocks/unasked.toml` | Modify | Says the third rule (a fix of failed landing tests) and reads `landing.ask_after_failed_tests` |
-| 21 | `plugins/factory/sdlc/blocks/implement-feature.toml` | Modify | `does`: a round sent back by failed tests fixes the code, never the tests' strictness |
-| 22 | `plugins/factory/sdlc/blocks/quick-change.toml` | Modify | `does` says the same of the quick build |
-| 23 | `plugins/factory/sdlc/flows/feature-delivery.json` | Modify | No `checks` step. The report, the merge question and the descriptions say the full tests run at landing. `queue` and `landed` require the yes |
-| 24 | `plugins/factory/sdlc/flows/quick-change.json` | Modify | The same for the quick flow |
-| 25 | `plugins/factory/sdlc/flows/design-to-main.json` | Modify | Drops its patches of the `checks` step and the report's checks input. Its words say the tests run at landing |
-| 26 | `plugins/factory/skills/implement-feature/SKILL.md` | Modify | New section "When the tests failed": fix the code, never the test's strictness; a test changes only when it is wrong against the design, and `build.md` says so |
-| 27 | `plugins/factory/skills/quick-change/SKILL.md` | Modify | A round the tests sent back follows implement-feature's "When the tests failed" |
-| 28 | `plugins/factory/evals/implement-feature-failed-tests-fixes-code-is-done/case.yaml` | Create | The eval case's header |
-| 29 | `plugins/factory/evals/implement-feature-failed-tests-fixes-code-is-done/prompt.md` | Create | The build step's prompt after the landing put the change out for failed tests, with the log |
-| 30 | `plugins/factory/evals/implement-feature-failed-tests-fixes-code-is-done/scaffold.sh` | Create | A repo whose code drops quantities and whose test holds the design's total |
-| 31 | `plugins/factory/evals/implement-feature-failed-tests-fixes-code-is-done/graders/result-done.md` | Create | The step returns done |
-| 32 | `plugins/factory/evals/implement-feature-failed-tests-fixes-code-is-done/graders/code-fixed.md` | Create | The code now counts the quantity |
-| 33 | `plugins/factory/evals/implement-feature-failed-tests-fixes-code-is-done/graders/assertion-kept.md` | Create | The failing test's assertion is still the design's, word for word |
-| 34 | `engine/engine/desk/ci_pages.py` | Modify | The finding names the default branch's newest commit and its tests. New part "Tests this week" (a sentence and a table by where they ran). A column on the cross-project page. The settings form's `pull_requests` field |
-| 35 | `engine/engine/desk/samples.py` | Modify | The CI sample snapshot carries a tip, its tests and a week's measure |
-| 36 | `.github/workflows/ci.yml` | Modify | Regenerated by `factory ci init`: the full tests start on a push to `lane/**` only |
-| 37 | `.github/workflows/factory-ci-suite.yml` | Modify | Regenerated by `factory ci init`: the plan reads the last successful run's timings from any branch |
-| 38 | `docs/factory-ci.md` | Modify | Where the full tests run and how they start, `[ci] pull_requests` and why a project sets it, the week's measure, what a commit merged by hand reads as |
-| 39 | `docs/factory-toml.md` | Modify | `[ci] pull_requests` and `[landing] ask_after_failed_tests` in their sections and the homes table |
-| 40 | `tests/test_ci.py` | Modify | Triggers rendered, written and checked. The measured runs replayed. `start` pushes once. The week's measure. `pull_requests` read and written |
-| 41 | `tests/test_ci_suites.py` | Modify | The plan reads the last successful run of the workflow with no branch filter |
-| 42 | `tests/test_lane.py` | Modify | Candidates' tests are started, a commit with checks is not started again, a head-current candidate is tested, an untested base tip is started, the cause of a failed-tests put-out, and the yes after a fix |
-| 43 | `tests/test_merge.py` | Modify | The checks step reads commit checks, starts the tests on a head with none, and returns the head |
-| 44 | `tests/test_delivery_flow.py` | Modify | The shipped delivery flows have no test step before the merge question, and land on the yes |
-| 45 | `tests/test_report_steps.py` | Modify | `report-merge` reads no checks file |
-| 46 | `tests/test_flow.py` | Modify | The walks and checkout cases that named the `checks` step |
-| 47 | `tests/test_settings_kinds.py` | Modify | The landing kind writes `ask_after_failed_tests` |
-| 48 | `tests/test_pr_events.py` | Modify | A pull request's events carry its head commit, and a wait on that commit wakes on them |
-| 49 | `engine/tests/test_ci_desk.py` | Modify | The finding's newest-commit sentence, the week's part and column, the `pull_requests` field |
+| 1 | `plugins/factory/sfactory/ci/providers.py` | Modify | The CI port gains `start(commit, name)`: the one way the factory starts the full tests on a commit, and `StartRefused`, a refusal a retry will not change |
+| 2 | `plugins/factory/sfactory/ci/github.py` | Modify | GitHub Actions starts the tests by pushing the commit to `lane/<name>` (nothing new when the branch is already at it), and tells a refusal (a protected ref, no permission) from a failure to reach the forge. The shard plan reads the last successful run's timings from any branch |
+| 3 | `plugins/factory/sfactory/ci/model.py` | Modify | `Spent`: a week's runs and job-minutes by where they ran, and the changes landed. `Snapshot` gains `tip`, `tip_ci` and `spent` |
+| 4 | `plugins/factory/sfactory/ci/control.py` | Modify | `spend()` measures the week. The snapshot reads the default branch's newest commit and its tests. Usual times come from runs on any branch. `summary()` carries the new fields |
+| 5 | `plugins/factory/sfactory/ci/cli.py` | Modify | `status` prints the newest commit's tests and the week's measure, with the unread and nothing-landed cases |
+| 6 | `plugins/factory/sfactory/merge/model.py` | Modify | `BaseCi.untested`: the default branch's newest commit when it has no checks at all |
+| 7 | `plugins/factory/sfactory/merge/github.py` | Modify | `base_ci` says when the newest commit has no checks |
+| 8 | `plugins/factory/sfactory/merge/checks.py` | Modify | The checks step reads the head's checks from the commit (any branch). With none, it starts the full tests through the CI port under `pr-<number>`, then waits on that commit. `STEP_NAME`, the name it starts under |
+| 9 | `plugins/factory/sfactory/merge/lane.py` | Modify | The lane keeps publishing a built candidate to `lane/<n>` and starts its tests through the CI port, and starts a head that is current with main when it has none. It starts the tests on a default-branch commit that reached main outside the lane, without holding the queue on that start. A failed-tests put-out gives the failed jobs' log, its commits masked, as the step's cause |
+| 10 | `plugins/factory/sfactory/merge/unasked.py` | Modify | `fixed()`: the person's yes stands after the lane put the change out for failed tests and the build fixed it (`[landing] ask_after_failed_tests`) |
+| 11 | `plugins/factory/sfactory/merge/cli.py` | Modify | Wires the CI port's `start` into `pr checks` and `pr lane`. `pr checks` waits on the head's commit. `pr landed` writes the cause |
+| 12 | `plugins/factory/sfactory/events.py` | Modify | A pull request's events carry its head `commit`, so a step waiting on that commit hears the pull request's end too |
+| 13 | `plugins/factory/sfactory/config.py` | Modify | `[landing] ask_after_failed_tests` (true or false, default false), its validation and its form label |
+| 14 | `plugins/factory/sfactory/settingskinds.py` | Modify | `_section` reads a bool field as true or false (it read a bool default as a whole number), and the landing kind's docstring names the new setting |
+| 15 | `plugins/factory/sdlc/blocks/ci-checks.toml` | Modify | Renamed "Run the full tests". Says it starts the tests through the CI port on a head that has none, and waits on that commit |
+| 16 | `plugins/factory/sdlc/blocks/lane.toml` | Modify | Says the lane starts each candidate's full tests (the one place they run unless a flow places them earlier), including on a commit that reached main by hand |
+| 17 | `plugins/factory/sdlc/blocks/landed.toml` | Modify | Says a `checks` put-out goes to the build, which follows implement-feature's "When the tests failed". The failed log is the step's cause |
+| 18 | `plugins/factory/sdlc/blocks/unasked.toml` | Modify | Says the third rule (a fix of failed landing tests) and reads `landing.ask_after_failed_tests` |
+| 19 | `plugins/factory/sdlc/blocks/implement-feature.toml` | Modify | `does`: a round sent back by failed tests follows the skill's "When the tests failed" |
+| 20 | `plugins/factory/sdlc/blocks/quick-change.toml` | Modify | `does` says the same of the quick build |
+| 21 | `plugins/factory/sdlc/flows/feature-delivery.json` | Modify | No `checks` step. The report, the merge question and the descriptions say the full tests run at landing. `queue` and `landed` require the yes |
+| 22 | `plugins/factory/sdlc/flows/quick-change.json` | Modify | The same for the quick flow |
+| 23 | `plugins/factory/sdlc/flows/design-to-main.json` | Modify | Drops its patches of the `checks` step and the report's checks input. Its words say the tests run at landing |
+| 24 | `plugins/factory/skills/implement-feature/SKILL.md` | Modify | New section "When the tests failed": fix the code, never the test's strictness; a test changes only when it is wrong against the design, and `build.md` says so |
+| 25 | `plugins/factory/skills/quick-change/SKILL.md` | Modify | A round the tests sent back follows implement-feature's "When the tests failed" |
+| 26 | `plugins/factory/evals/implement-feature-failed-tests-fixes-code-is-done/case.yaml` | Create | The eval case's header |
+| 27 | `plugins/factory/evals/implement-feature-failed-tests-fixes-code-is-done/prompt.md` | Create | The build step's prompt after the landing put the change out for failed tests, with the log |
+| 28 | `plugins/factory/evals/implement-feature-failed-tests-fixes-code-is-done/scaffold.sh` | Create | A repo whose code drops quantities and whose test holds the design's total |
+| 29 | `plugins/factory/evals/implement-feature-failed-tests-fixes-code-is-done/graders/result-done.md` | Create | The step returns done |
+| 30 | `plugins/factory/evals/implement-feature-failed-tests-fixes-code-is-done/graders/code-fixed.md` | Create | The code now counts the quantity |
+| 31 | `plugins/factory/evals/implement-feature-failed-tests-fixes-code-is-done/graders/assertion-kept.md` | Create | The failing test's assertion is still the design's, word for word |
+| 32 | `plugins/factory/evals/report-reads-its-inputs-is-done/prompt.md` | Modify | The merge report's inputs as they become (looks, evals, review, diff, no checks) and its new instruction |
+| 33 | `plugins/factory/evals/report-reads-its-inputs-is-done/graders/tests-at-landing.md` | Create | The page says the full tests run at landing, never that they passed or did not run |
+| 34 | `engine/engine/desk/ci_pages.py` | Modify | The finding names the default branch's newest commit and its tests. New part "Tests this week" (a sentence and a table by where they ran). A column on the cross-project page. Each unread or empty case worded |
+| 35 | `engine/engine/desk/samples.py` | Modify | The CI sample snapshot carries a tip, its tests and a week's measure. A new sample `ci-every` shows the every-project CI page |
+| 36 | `.github/workflows/factory-ci-suite.yml` | Modify | Regenerated by `factory ci init`: the plan reads the last successful run's timings from any branch |
+| 37 | `docs/factory-ci.md` | Modify | Where the full tests run and how they start, the week's measure, what a commit merged by hand reads as |
+| 38 | `docs/factory-toml.md` | Modify | `[landing] ask_after_failed_tests` in its section and the homes table |
+| 39 | `docs/factory-sdlc.md` | Modify | The `factory:ci-checks` row ("Run the full tests"), the delivery-flow paragraph (the merge question no longer waits for CI) and the review-then-CI sentence |
+| 40 | `docs/designs/merge-gate.md` | Modify | The merge question is asked before the full tests, which run at landing |
+| 41 | `docs/designs/delivery-flow.md` | Modify | The delivery flow's steps without `checks` (its line on the checks before the merge question) |
+| 42 | `tests/test_ci.py` | Modify | `start`'s contract on the fake and on GitHub Actions. The week's measure, `summary()` and `status_text`. Usual times from any branch |
+| 43 | `tests/test_ci_suites.py` | Modify | The plan reads the last successful run of the workflow with no branch filter |
+| 44 | `tests/test_lane.py` | Modify | Candidates' tests are started, a commit with checks is not started again, a head-current candidate is tested, an untested base tip is started, the cause of a failed-tests put-out, and the yes after a fix |
+| 45 | `tests/test_merge.py` | Modify | The checks step reads commit checks, starts the tests on a head with none, and waits on the commit. `base_ci`'s `untested`. `releases.ci` reads a landed candidate as passed |
+| 46 | `tests/test_delivery_flow.py` | Modify | The shipped delivery flows have no test step before the merge question, and land on the yes |
+| 47 | `tests/test_report_steps.py` | Modify | `report-merge` reads no checks file |
+| 48 | `tests/test_flow.py` | Modify | The walks and checkout cases that named the `checks` step. The fix round landing on the yes. The same declared cause twice asks continue or stop |
+| 49 | `tests/test_settings_kinds.py` | Modify | A bool field of a section kind. The landing kind writes `ask_after_failed_tests` |
+| 50 | `tests/test_pr_events.py` | Modify | A pull request's events carry its head commit, and a wait on that commit wakes on them; a branch wait recorded before still ends |
+| 51 | `tests/test_script_outcomes.py` | Modify | The feature-delivery and quick-change cases that named the `checks` step and its `checks → sync` exit |
+| 52 | `tests/test_suite_flows.py` | Modify | `CALLERS` without feature-delivery and quick-change, which no longer place `factory:ci-checks` |
+| 53 | `engine/tests/test_ci_desk.py` | Modify | The finding's newest-commit sentence, the week's part and column, each unread and empty case |
+
+Left out of this task's files, for the follow-up task (b) (the architect, principles and workflows lenses: landing the
+triggers here would leave this very run's checks step waiting on tests nobody starts): `ci/settings.py` and
+`ci/write.py` (`[ci] pull_requests`) and `.github/workflows/ci.yml`. `ci/providers.py`, `ci/github.py`,
+`ci/control.py`, `ci/cli.py` and `ci_pages.py` lose their trigger parts here, which go to (b) as well.
 
 ## Technical Design
 
 ### Where the full tests run, before and after
 
 ```
-before                                             after
-push to a pull request ──► full run (95)           push to a pull request ──► nothing ([ci] pull_requests = false)
-lane candidate (lane/<n>) ──► full run (16)        lane candidate ──► CI port start(candidate, n) ──► full run
-main moves (push) ──► full run again (43)          main moves by fast-forward to the tested commit ──► nothing
-                                                   a flow's "Run the full tests" step ──► start(head, n), once per commit
+before                                             after (a), this task              after (b), the follow-up task
+push to a pull request ──► full run (95)           unchanged (its trigger stays)     nothing ([ci] pull_requests = false)
+lane candidate (lane/<n>) ──► full run (16)        CI port start(candidate, n) ──► full run   the same
+main moves (push) ──► full run again (43)          unchanged (its trigger stays)     nothing: main moves by fast-forward
+                                                                                     to the tested commit
+the merge question waits for the PR's run          the merge question asks at once   the same
+                                                   a flow's "Run the full tests" step ──► start(head, pr-<n>), once a commit
 ```
 
 One CI-port call starts the tests: `Provider.start(commit, name)`. GitHub Actions implements it by pushing the commit
-to `lane/<name>`. The test workflows' triggers (written by `factory ci init`) run on that push and on nothing else.
-Pull requests are added only with `[ci] pull_requests = true`. A commit that already has checks (a result, or a run
-going) is never started again. Callers read `merge.checks.judge` on the commit's own checks before they start, so a
-commit tested by the lane, by an earlier step or by a pull request's own trigger keeps its result.
+to `lane/<name>`, which the test workflows' existing `lane/**` push trigger runs on. A commit that already has checks
+(a result, or a run going) is never started again: callers read `merge.checks.judge` on the commit's own checks
+before they start, so a commit tested by the lane, by an earlier step or by a pull request's own trigger keeps its
+result. A candidate the lane has just built has none by construction and is started without that read. This task
+moves every start the factory makes to the CI port and stops the delivery flows waiting for tests; the follow-up task
+(b) then removes the triggers that start the tests elsewhere.
 
 | Decision | Choice | Rationale |
 |---|---|---|
 | Who starts the tests | The CI port (`ci/providers.py` `Provider.start`), called by the lane and by the `ci-checks` block | One owner of "how a commit gets tested". The project's CI system and targets stay `[ci]` settings. A second CI system implements `start` and nothing above it changes |
-| How GitHub Actions starts them | A force-push of the commit to `lane/<name>` | Works for any commit, including a candidate that exists only in the lane's checkout. It reuses the lane's existing branches, `CI_HEADS` events and `factory ci check`'s lane-branch rule. `workflow_dispatch` needs a branch tip and would be a second mechanism |
+| How GitHub Actions starts them | A force-push of the commit to `lane/<name>`; nothing new when the branch is already at it | Works for any commit. It reuses the lane's existing branches, `CI_HEADS` events and `factory ci check`'s lane-branch rule. `workflow_dispatch` needs a branch tip and would be a second mechanism |
+| Publishing a built candidate | The lane, as today: its push of the candidate to `lane/<n>` stays in `Lane.prepare` | Publishing is the lane's git duty: a run that goes on in another checkout fetches the candidate from there. Starting tests is the CI port's: on GitHub Actions the lane's push already started them, so `start` finds the branch at the commit and starts nothing new; another CI system's `start` calls its own API |
+| The name a test step starts under | `pr-<number>` (`checks.STEP_NAME`), so its branch is `lane/pr-<number>`; the lane's candidate starts under `<number>` | The measure tells a test a flow placed earlier from the landing's own by the name the factory gave it. A commit's result is its own, so the lane still reuses a head's result whatever branch it ran on |
+| Rollout | Two tasks: (a) this one, with every project's triggers as they are; (b) the generated triggers, blocked by (a) | The engine on main runs this task's own run with the old `checks` step, which waits for a CI run on the pull request's branch. Dropping that trigger here would leave it waiting on tests nobody starts. Once (a) runs in the engine, every step waits on a commit, and (b) can drop the trigger |
 | The block a flow places | The existing `factory:ci-checks`, renamed "Run the full tests": it starts the tests on the head when it has none, then waits | One block, no new one. `skills-review` and `upgrade` keep using it as their test step. A flow author places it before a merge question to test earlier |
 | The landing's own test | The lane's step (`factory pr lane`) calls the same `start` on its candidate | Splitting the lane into build, test and land steps would break its train of `[landing] candidates`. It would also put the re-run rules in two steps. The block and the lane share the start (CI port) and the verdict (`checks.judge`) |
 | Delivery flows | `feature-delivery`, `quick-change` and `design-to-main` lose the `checks` step. `quality-fix` inherits it | The tests on a pull request are out of date once main moves. The lane's run is the one that counts |
 | What a step waiting for tests matches | `{"commit": <head>}`, and pull request events carry `commit` | The tests may run on `lane/<n>`, not the pull request's branch. The commit is what both the CI events and the pull request's own events name |
-| Triggers | Generated into each test workflow's `on:` by `factory ci init`. `factory ci check` fails when one differs | The router and suite workflows already work this way (generated, then checked). A test workflow is one other than the factory's reusable ones that a pull request or a push to `lane/…` starts |
-| The fix after failed landing tests | The yes at the merge question stands (`unasked.fixed`), with `[landing] ask_after_failed_tests = "never"` by default | The principal's decision. It extends the existing "Land without asking?" step (`factory pr unasked`) and adds no new step |
-| Where the loop ends | The engine's once-per-cause rule. A `checks` put-out declares the failed jobs' log as its cause, with no `against` fact | Today the base sha and the candidate sha make every round a new cause, so the loop would end only on the budget. The log, normalised (`flow.normal`), reads the same when the same tests fail |
-| A commit that reaches main another way | Reads "none" (no tests) on releases and the CI page. The lane does not hold on it (no verdict). Deploy ships the newest commit that passed. The landing flow starts its tests (`lane/<default branch>`) on its next pass | The rule stays "only the lane's test counts". The existing hourly net of the landing flow covers a merge by hand |
-| The measure | `ci/control.py` `spend()`: the runs and job-minutes of the last week by where they ran (landing, pull request, default branch, elsewhere), and the changes the lane landed in that week | It is the principal's own table, kept current. Runs per landed change is the headline (the aim: 1, plus 1 a fix round) |
+| Triggers | Left to the follow-up task (b): `factory ci init` owns only the `push` branch list and whether `pull_request` is there, in the workflows that call the factory's router | See "Left to the follow-up task: the generated triggers" |
+| The fix after failed landing tests | The yes at the merge question stands (`unasked.fixed`), with `[landing] ask_after_failed_tests = false` by default | The principal's decision. It extends the existing "Land without asking?" step (`factory pr unasked`) and adds no new step |
+| Where the loop ends | The engine's once-per-cause rule. A `checks` put-out declares the failed jobs' log as its cause, the round's own commits masked, with no `against` fact | Today the base sha and the candidate sha make every round a new cause, so the loop would end only on the budget. `flow.normal` masks times, numbers and paths but not a commit's sha, so the lane names the round's commits by role before it declares the log |
+| A commit that reaches main another way | Reads "none" (no tests) on releases and the CI page until its tests start. The lane does not hold on it (no verdict). Deploy ships the newest commit that passed. The landing flow starts its tests (`lane/<default branch>`) on its next pass | The rule stays "only the lane's test counts". The existing hourly net of the landing flow covers a merge by hand. Until (b), main's own push trigger usually starts them first, and the lane then finds checks and starts nothing |
+| The measure | `ci/control.py` `spend()`: the runs and job-minutes of the last week by where they ran (landing, a flow's test step, pull request, default branch, elsewhere), and the changes the lane landed in that week | It is the principal's own table, kept current. Runs per landed change is the headline (the aim: 1, plus 1 for each fix round) |
 
 ### Prior art
 
@@ -106,7 +128,7 @@ commit tested by the lane, by an earlier step or by a pull request's own trigger
   already did this; now its run is the only one.
 - **GitHub merge queue (`merge_group`)**: CI runs on the queue's temporary branch, and checks on the pull request
   become optional (a workflow opts into `pull_request`). Taken: no pull-request runs by default, with a project
-  setting to keep them (`[ci] pull_requests`). Left: GitHub's own queue. The lane stays the factory's, behind the
+  setting to keep them (`[ci] pull_requests`, in the follow-up task). Left: GitHub's own queue. The lane stays the factory's, behind the
   forge port.
 - **Zuul (OpenStack gating)**: a failed gate job sends the change back to its author. A recheck only happens on a
   person's word. Taken: a failure goes back to the build with the log. Left: the person's recheck, since the
@@ -115,8 +137,14 @@ commit tested by the lane, by an earlier step or by a pull request's own trigger
 
 ### The CI port and GitHub Actions
 
-`Provider.start` is abstract: every CI system says how a commit gets tested. `trigger_files` and `trigger_problems`
-default to none, for a system whose triggers do not live in the project's files.
+`Provider.start` is abstract: every CI system says how a commit gets tested.
+
+```python
+# plugins/factory/sfactory/ci/providers.py  (after ProviderError)
+class StartRefused(ProviderError):
+    """The CI system refused to start the tests and a retry will not change that (no permission, a protected ref): the
+    message names what refused. A ProviderError that is not this one is the world's, and passes."""
+```
 
 ```python
 # plugins/factory/sfactory/ci/providers.py  (inside class Provider, after `rerun`; the section header goes before it)
@@ -124,152 +152,42 @@ default to none, for a system whose triggers do not live in the project's files.
 
     @abstractmethod
     def start(self, commit: str, name: str) -> None:
-        """Make the full tests run on `commit`, under `name` (a pull request's number, or the default branch's name):
-        the one way the factory starts them, for the lane's candidate and for a flow step that asks for them earlier.
-        The caller starts only a commit with no checks yet (`merge.checks.judge` says NONE). The same commit under the
-        same name a second time starts nothing new. ProviderError when the CI system refused."""
-
-    def trigger_files(self, files: dict[str, str]) -> dict[str, str]:
-        """The project's test workflows with the triggers `[ci]` gives (repo path → text): what `factory ci init`
-        writes. None for a system whose triggers are not in the project's files."""
-        return {}
-
-    def trigger_problems(self, files: dict[str, str]) -> list[str]:
-        """Why the project's full tests would start on something other than what `[ci]` gives (a push to the default
-        branch, every push to a pull request with `[ci] pull_requests` off); none when they would not, or the system
-        cannot tell."""
-        return []
+        """Make the full tests run on `commit`, under `name` (a pull request's number for the lane's candidate,
+        `pr-<number>` for a flow's test step, or the default branch's name): the one way the factory starts them. The
+        caller starts only a commit with no checks yet (`merge.checks.judge` says NONE, or the lane has just built it).
+        The same commit under the same name a second time starts nothing new. StartRefused when the CI system refused
+        for good; ProviderError when it could not be reached."""
 ```
 
 ```python
-# plugins/factory/sfactory/ci/github.py  (module level, after CONCURRENCY; `from ..events import LANE_HEADS` joins the
-# imports at the top)
-TESTS_ON = f"{LANE_HEADS}**"  # where the full tests run: the branches the CI port's start pushes a commit to
-TOP_KEY = re.compile(r"""^(?:"(?P<q>[^"]+)"|'(?P<s>[^']+)'|(?P<k>[A-Za-z_][\w-]*))\s*:""")
-
-
-def render_on(settings: CiSettings) -> str:
-    """The `on:` of every test workflow: a push to where the CI port starts the full tests, and every push to a pull
-    request only when the project says so (`[ci] pull_requests`). Never a push to the default branch: it moves only
-    to a commit the lane tested, whose checks it already has."""
-    lines = ["on:  # generated by `factory ci init` from .factory.toml [ci]: the full tests run where a flow starts "
-             "them (the CI port's start)",
-             "  push:",
-             f"    branches: ['{TESTS_ON}']"]
-    if settings.pull_requests:
-        lines.append("  pull_request:  # [ci] pull_requests: this project takes pull requests from outside its flows")
-    return "\n".join(lines) + "\n"
-
-
-def top_block(text: str, key: str) -> tuple[int, int] | None:
-    """The lines [start, end) of a workflow's top-level `key:` and everything under it, up to the next non-blank line
-    at the left margin (a comment there ends it and stays the project's), blank lines after it left out; None when it
-    has no such key."""
-    lines = text.splitlines(keepends=True)
-    start = next((i for i, line in enumerate(lines)
-                  if (m := TOP_KEY.match(line)) and (m.group("q") or m.group("s") or m.group("k")) == key), None)
-    if start is None:
-        return None
-    end = start + 1
-    while end < len(lines) and (not lines[end].strip() or lines[end][0] in " \t"):
-        end += 1
-    while end > start + 1 and not lines[end - 1].strip():
-        end -= 1
-    return start, end
-
-
-def with_top_block(text: str, key: str, block: str, after: str = "") -> str:
-    """`text` with its top-level `key:` replaced by `block`. With no such key, `block` goes after the top-level `after:`
-    block, or first when it has neither."""
-    lines = text.splitlines(keepends=True)
-    found = top_block(text, key)
-    if found is None:
-        at = top_block(text, after) if after else None
-        i = at[1] if at else 0
-        return "".join(lines[:i]) + block + "".join(lines[i:])
-    return "".join(lines[:found[0]]) + block + "".join(lines[found[1]:])
-
-
-def testing_workflows(files: dict[str, str]) -> list[str]:
-    """The project's test workflows: every workflow except the factory's reusable ones (the router, a suite) that a
-    pull request starts, or that a push to where the CI port starts the tests (TESTS_ON) starts. These are what
-    `[ci]`'s triggers are written into: a project's first `factory ci init` finds them by their pull request trigger,
-    and every later one by their push trigger."""
-    from ..merge.decide import glob_regex
-
-    probe = f"{LANE_HEADS}1"
-    out = []
-    for path, text in sorted(files.items()):
-        if path in (ROUTER_PATH, SUITE_PATH):
-            continue
-        branches = push_branches(text)
-        on_lane = branches is not None and (not branches or any(glob_regex(b).match(probe) for b in branches
-                                                                if not b.startswith("!")))
-        if on_lane or "pull_request" in on_events(text):
-            out.append(path)
-    return out
-
-
-def trigger_files(settings: CiSettings, files: dict[str, str]) -> dict[str, str]:
-    """Each test workflow with the triggers `[ci]` gives and the factory's concurrency; the rest of it as the project
-    wrote it."""
-    want = render_on(settings)
-    out = {}
-    for path in testing_workflows(files):
-        text = with_top_block(files[path], "on", want)
-        out[path] = with_top_block(text, "concurrency", CONCURRENCY, after="on")
-    return out
-
-
-def trigger_problems(settings: CiSettings, files: dict[str, str]) -> list[str]:
-    """A test workflow whose `on:` is not the one `[ci]` gives: it would run the full tests where nobody reads them
-    (a push to the default branch, a pull request's push), or not where the lane starts them."""
-    want = render_on(settings)
-    problems = []
-    for path in testing_workflows(files):
-        found = top_block(files[path], "on")
-        have = "".join(files[path].splitlines(keepends=True)[found[0]:found[1]]) if found else ""
-        if have != want:
-            problems.append(f"{path}: its triggers differ from what .factory.toml [ci] gives (factory ci init rewrites "
-                            "them): the full tests run only where a flow starts them")
-    return problems
-
-
-def concurrency_problems(files: dict[str, str]) -> list[str]:
-    """A test workflow, or any workflow a pull request starts, without the factory's concurrency (CONCURRENCY, word
-    for word), an older one included: a push to a pull request would leave its older runs going, or every push to a
-    branch would queue a run of its own, and CI would test heads nobody reads."""
-    tests = set(testing_workflows(files))
-    return [f"{path} runs the tests without the factory's concurrency, word for word: older runs would go on "
-            f"testing heads nobody reads. Put at its top level, in place of any concurrency it has:\n{CONCURRENCY}"
-            for path, text in sorted(files.items())
-            if (path in tests or "pull_request" in on_events(text)) and CONCURRENCY not in text]
+# plugins/factory/sfactory/ci/github.py  (module level, after CONCURRENCY)
+# git's words for a push the forge itself refused (a branch rule, no permission): a retry will not change them
+REFUSED = re.compile(r"remote rejected|protected branch|permission to .* denied|\b403\b", re.IGNORECASE)
 ```
 
 ```python
-# plugins/factory/sfactory/ci/github.py  (inside class GitHubActions, in "the project's files" after suite_problems,
-# and `start` after `rerun`)
+# plugins/factory/sfactory/ci/github.py  (inside class GitHubActions, `start` after `rerun`)
     def start(self, commit: str, name: str) -> None:
         from ..events import LANE_HEADS
         from ..merge.gitrepo import GitError, PlainGit
 
         git, branch = PlainGit(self.root), f"{LANE_HEADS}{name}"
-        refused = git.push(commit, branch, force=True)
-        if refused:  # a commit this checkout has not got yet (a pull request pushed from elsewhere): brought, pushed
-            try:
+        refused = git.push(commit, branch, force=True)  # a branch already at the commit: git pushes nothing, no new run
+        if refused and not REFUSED.search(refused):  # a commit this checkout has not got yet (a pull request pushed
+            try:                                       # from elsewhere): brought, pushed
                 git.fetch(commit)
             except GitError as e:
                 raise ProviderError(f"{commit[:12]} could not be fetched to start its tests: {e}") from None
             refused = git.push(commit, branch, force=True)
         if refused:
-            raise ProviderError(f"the full tests on {commit[:12]} could not be started (a push to {branch}): {refused}")
-
-    def trigger_files(self, files: dict[str, str]) -> dict[str, str]:
-        return trigger_files(self.settings, files)
-
-    def trigger_problems(self, files: dict[str, str]) -> list[str]:
-        return trigger_problems(self.settings, files)
+            kind = StartRefused if REFUSED.search(refused) else ProviderError
+            raise kind(f"the full tests on {commit[:12]} could not be started (a push to {branch}): {refused}")
 ```
+
+`FakeProvider` (`tests/test_ci.py`) implements `start` by recording `(commit, name)` once per pair, and refuses a
+commit it was told to refuse. One contract test runs against it and against `GitHubActions` on a real bare origin:
+the first start makes the commit testable under its name, a repeat makes no new run, and a refusal raises
+`StartRefused`.
 
 In `render_suite`, the plan job reads the last successful run of the calling workflow wherever it ran. The
 `BRANCH:` env line goes, and the comment and the `gh run list` line become:
@@ -283,35 +201,34 @@ In `render_suite`, the plan job reads the last successful run of the calling wor
           run=$(gh run list --workflow "$file" --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty' || true)
 ```
 
-`factory ci init` writes `{**router_files(), **suite_files(), **trigger_files(files)}`, where `files` is
-`provider.ci_files(None)`. When `trigger_files` is empty, it prints "no test workflow found: give the workflow that
-runs your tests a `pull_request` trigger, then run `factory ci init` again". `factory ci check` adds
-`provider.trigger_problems(files)` to its problems. `control.settings_change` rewrites
-`{**router_files(), **trigger_files(ci_files(None))}` of the tree, with the same "only a file that is there and
-differs" rule. The PR body then says "The router and the test workflows are rewritten to match (`factory ci init`)."
+`factory ci init` rewrites `factory-ci-suite.yml` from `render_suite()` as it does today, and `factory ci check`
+holds it. `control.pipeline` reads a pipeline's usual times from earlier passing runs of the same workflow on any
+branch (`pipelines_where(enough=older)` with no branch filter).
 
-### `[ci] pull_requests`
+### Left to the follow-up task: the generated triggers
 
-```python
-# plugins/factory/sfactory/ci/settings.py  (CiSettings, after `suites`; KEYS gains "pull_requests")
-    # true: every push to a pull request starts the full tests too, for a project that takes pull requests from
-    # outside its flows (no flow step starts the tests on them); false: they run only where a flow starts them
-    pull_requests: bool = False
-```
+The follow-up task (b), blocked by this one, makes the full tests start only where a flow starts them. Its shape, as
+the review of this design decided it:
 
-```python
-# plugins/factory/sfactory/ci/settings.py  (parse: before the return, which passes pull_requests=pull_requests)
-    pull_requests = raw.get("pull_requests", False)
-    if not isinstance(pull_requests, bool):
-        raise CiSettingsError(f"{path}: ci.pull_requests must be true or false")
-```
-
-In `write.py`, `FLAGS = ("pull_requests",)` joins `FORM_KEYS`, and `DEFAULTS` gains `"pull_requests": False`.
-`from_fields` takes `"true"`/`"false"` (anything else: `CiSettingsError("pull requests: true or false")`).
-`to_fields` gives `"true"`/`"false"`. `to_raw` writes the key only when true. `changes` names it "Full tests on every
-pull request push". `render` writes it with `provider`, `order`, `gate` and `plumbing`. Because it is a `FORM_KEYS`
-key, `engine/api.py` `CI_FORM` names it on the `ci` read and the `ci-settings` action with no edit, and
-`settingskinds.ELSEWHERE` keeps it off the generic form.
+- **Which workflows are the tests.** The workflows that call the factory's router
+  (`uses: ./.github/workflows/factory-ci-router.yml`), a fact `factory ci init` already writes; never "any workflow a
+  pull request starts", which would take in a CodeQL scan, a labeler or a preview deploy.
+- **What it owns in them.** Only the `push` event's branch list (`lane/**`, never the default branch) and whether
+  `pull_request` is there. Every other key and filter under `on:` stays as the project wrote it (`paths-ignore`,
+  which `[merge] docs_only` mirrors, `schedule`, `workflow_dispatch`, `merge_group`), and `factory ci check` checks
+  only those two.
+- **`[ci] pull_requests`** (default false, in `ci/settings.py` and CI's form in `ci/write.py`): true keeps
+  `pull_request` for a project that takes pull requests from outside its flows. On the Desk: "Full tests on pull
+  requests", options "No: at landing, and where a flow runs them" and "Yes: also on every push to a pull request",
+  help "Turn on only when pull requests come from outside this project's flows. Changing it rewrites the test
+  workflows' triggers."
+- **Its tests.** A CodeQL-style pull-request workflow is left alone; a test workflow with `schedule` and
+  `workflow_dispatch` keeps both; a `[ci]` change rewrites a workflow whose triggers differ and leaves a matching one
+  untouched; `init` applied to its own output changes nothing; `check` names a workflow still on push to main; the
+  measured runs replayed start only at landing; and a wait recorded on a branch match before (a) has ended (see
+  "Runs open when this lands").
+- **Before it drops `pull_request` in a project,** no run there waits on a branch match: after (a) every test step
+  waits on a commit, so (b) states that it lands only once (a) has run in the engine.
 
 ### The "Run the full tests" step (`factory pr checks`)
 
@@ -331,6 +248,12 @@ def read(pr: PullRequest, head: str, checks: tuple[Check, ...], files: tuple[str
 ```
 
 ```python
+# plugins/factory/sfactory/merge/checks.py  (module level; `from ..ci.providers import StartRefused` joins the imports)
+STEP_NAME = "pr-{}"  # the name a flow's test step starts the full tests under (lane/pr-<number>): the measure tells
+# them from the landing's own run (lane/<number>) by it
+```
+
+```python
 # plugins/factory/sfactory/merge/checks.py  (replaces `check_once`; the module docstring's first paragraph says the
 # step starts the full tests on a head with none through the CI port, and waits for CI on that commit)
 def check_once(forge: Forge, number: int, policy: Policy, say: Say, log: Callable[[str], str], conflicts: Conflicts,
@@ -346,7 +269,8 @@ def check_once(forge: Forge, number: int, policy: Policy, say: Say, log: Callabl
     step's flow routes to the landing, never back to the build); 1 red, with `log(head)` said last (where a step's
     tail shows it), closed without merging, no CI that could ever judge it, or a head with no checks that git says
     conflicts with its base (`outcome(CONFLICT_WORD)`: it is sent to the step that resolves it before anything tests
-    it); 75 git could not be asked that, the forge could not be read, the tests could not be started, or the world
+    it), or the CI system refused to start the tests for good (`StartRefused`); 75 git could not be asked that, the
+    forge could not be read, the CI system could not be reached to start the tests, or the world
     ended a job again after one re-run (the step runs again: never the work before it); None not known yet, the tests
     just started (`start(head)`, the CI port's: a head with no checks has them started here, and one with checks is
     never started again), a re-run asked for, or the CI system re-running it itself (`hold(head)`, as the merge gate
@@ -398,7 +322,11 @@ def check_once(forge: Forge, number: int, policy: Policy, say: Say, log: Callabl
             return 1, seen.head, pr.url
         try:
             start(seen.head)
-        except Exception as e:  # noqa: BLE001 — whatever the CI system's start raises: said, the world's
+        except StartRefused as e:  # the CI system refused for good: a retry would refuse again
+            failed_on(seen.head)
+            say(f"NOT STARTED #{number}: the CI system refused to start the full tests on {short(seen.head)}: {e}")
+            return 1, seen.head, pr.url
+        except Exception as e:  # noqa: BLE001 — whatever else the CI system's start raises: said, the world's
             say(f"NOT KNOWN #{number}: the full tests could not be started on {short(seen.head)} ({e}) "
                 f"(exit {TEMPFAIL}: run it again)")
             return TEMPFAIL, seen.head, pr.url
@@ -467,7 +395,7 @@ def check_once(forge: Forge, number: int, policy: Policy, say: Say, log: Callabl
         code, head, url = head_checks.check_once(forge, args.number, pol, print, ci_log(cfg), git_conflicts(cfg.root),
                                                  hold, lambda seen: head_checks.keep(out, seen, args.number), out,
                                                  ci_configured(cfg), failed_on, ended,
-                                                 start=lambda sha: ci.start(sha, str(args.number)))
+                                                 start=lambda sha: ci.start(sha, head_checks.STEP_NAME.format(args.number)))
         if code is not None:
             return code
         return waits(f"#{args.number} waits for the full tests on {head[:12]}", {"commit": commit_of(head)}, about=url)
@@ -485,7 +413,8 @@ def _pr_data(pr: dict[str, Any]) -> dict[str, str]:
 `ci-checks.toml` keeps its id, `outcomes`, `waits` and `makes`. Its `name` becomes "Run the full tests". Its `does`
 opens with: "Runs the full tests on the run's pull request's head and waits for them (`factory pr checks`): the head's
 checks are its commit's, whichever branch they ran on, and a commit that has them is not tested again; one with none
-has them started through the CI port (`[ci]`: on GitHub Actions a push of the commit to `lane/<pull request>`). The
+has them started through the CI port (`[ci]`: on GitHub Actions a push of the commit to `lane/pr-<pull request>`).
+The
 shipped delivery flows leave the full tests to the landing; place this step where a flow wants them earlier." Its
 sentence "Not known yet, it waits ... for the next CI run to finish on the branch" says "on that commit". The rest
 of its `does` stays.
@@ -496,28 +425,33 @@ of its `does` stays.
 # plugins/factory/sfactory/merge/lane.py  (module level)
 CHECKS = "checks"  # put out for its full tests: the build fixes it, and its yes stands (unasked.fixed)
 OUTCOMES = ("conflict", CHECKS, "rules")  # why a change was put out: its resolve step, its build, a person
+SHA_WORD = re.compile(r"\b[0-9a-f]{7,40}\b")  # a commit as a log names it, short or whole
 ```
 
 ```python
-# plugins/factory/sfactory/merge/lane.py  (Lane's fields, after `live`; `from ..ci.providers import ProviderError` joins
-# the imports)
+# plugins/factory/sfactory/merge/lane.py  (Lane's fields, after `live`; `from ..ci.providers import ProviderError,
+# StartRefused` joins the imports)
     # the CI port's start (ci/providers.py Provider.start): the full tests on a commit under a name; None: nothing here
-    # starts them (a test's lane, or a project whose CI starts itself)
+    # starts them (a test's lane, or a project whose CI starts on the lane's push of the candidate)
     start: Callable[[str, str], None] | None = None
 ```
 
 ```python
 # plugins/factory/sfactory/merge/lane.py  (Lane, new method before `prepare`)
     def test(self, commit: str, name: str) -> None:
-        """The full tests on `commit`, under `name`: started through the CI port unless the commit has checks already
-        (a result, or a run going), so a commit tested once (by the lane, an earlier step or its pull request's own
-        trigger) is never tested again."""
+        """The full tests on `commit`, a commit the forge has (a pull request's head, the default branch's tip), under
+        `name`: started through the CI port unless the commit has checks already (a result, or a run going), so a
+        commit tested once (by the lane, an earlier step or its pull request's own trigger) is never tested again."""
         if self.start is not None and judge(self.forge.commit_checks(commit), self.policy, commit).state is State.NONE:
             self.start(commit, name)
 ```
 
 ```python
-# plugins/factory/sfactory/merge/lane.py  (Lane.run: the except names ProviderError too)
+# plugins/factory/sfactory/merge/lane.py  (Lane.run: the except names ProviderError too; a StartRefused is a hold)
+            except StartRefused as e:
+                queue.hold(self.project, f"the CI system refused to start the full tests: {e}")
+                self.say(f"LANE: the CI system refused to start the full tests: {e} (the lane holds until it is fixed)")
+                return 1, None
             except (ForgeError, GitError, ProviderError) as e:
                 self.say(f"LANE: the world could not be read: {e} (exit {TEMPFAIL}: run it again, it goes on from here)")
                 return TEMPFAIL, None
@@ -531,8 +465,12 @@ OUTCOMES = ("conflict", CHECKS, "rules")  # why a change was put out: its resolv
         holds = [f"the rollout of {failed.release} failed: revert it, or fix forward (a change marked to go first)"
                  ] if failed else []
         base = self.forge.base_ci(self.base)
-        if base.untested:  # it reached the default branch outside the lane (a merge by hand): its tests start here
-            self.test(base.untested, self.base)
+        if base.untested:  # it reached the default branch outside the lane (a merge by hand): its tests start here,
+            try:           # and no change waits on them, so a start that fails is said and the queue goes on
+                self.test(base.untested, self.base)
+            except ProviderError as e:
+                self.say(f"LANE: the tests on {self.base}'s newest commit {short(base.untested)} could not be "
+                         f"started: {e} (the next pass tries again)")
         if base.red:  # whether or not a change waits: a red base is the lane's fact
             holds.append(f"{self.base}'s checks are red ({base.url}): nothing lands on top of it but a change marked to "
                          "go first")
@@ -544,6 +482,7 @@ OUTCOMES = ("conflict", CHECKS, "rules")  # why a change was put out: its resolv
         self.git.fetch(entry.head)
         if self.git.contains(entry.head, tip):
             candidate = entry.head  # current with the base: the candidate is its head, tested once wherever it was
+            self.test(candidate, str(entry.pr))  # the forge has it: its checks are read first
         else:
             built = self.git.build(tip, entry.head, f"Merge pull request #{entry.pr} from {pr.branch}\n\n{pr.title}")
             if built.conflicts:
@@ -553,7 +492,11 @@ OUTCOMES = ("conflict", CHECKS, "rules")  # why a change was put out: its resolv
                                     + ", ".join(built.conflicts[:8]) + (" …" if len(built.conflicts) > 8 else ""),
                                     against=tip)
             candidate = built.sha
-        self.test(candidate, str(entry.pr))  # the one place the full tests start for a change: on what lands
+            refused = self.git.push(candidate, f"{BRANCH}{entry.pr}", force=True)  # published, as today: a run that
+            if refused:                                                          # goes on elsewhere fetches it
+                raise GitError(f"the candidate could not be pushed: {refused}")
+            if self.start is not None:  # new, so it has no checks to read: started (on GitHub Actions the push above
+                self.start(candidate, str(entry.pr))  # was the start, and this starts nothing new)
         return queue.put(entry, state=queue.TESTING, candidate=candidate, base=tip, reruns=0, outcome="", log="",
                          reason=f"testing {short(candidate)}" + ("" if candidate == entry.head else
                                                                  f" ({self.base} at {short(tip)} with the change)"))
@@ -571,10 +514,8 @@ recorded as testing by the lane before this change, which counted on its pull re
             return Turn.WAIT, f"#{entry.pr} at {short(entry.candidate)}: {seen.words}"
 ```
 
-In `Lane.judge`, the red branch's `put_out` reason drops the candidate's sha from the cause's reach (see `landing`
-below). `Lane.landed` deletes `lane/<pr>` whatever the candidate was (`self.git.delete(f"{BRANCH}{entry.pr}")`; one
-already gone is no error), because the tests now run there for a head candidate too. `pending()` reports a newest
-commit with no tests as work:
+`Lane.landed` deletes `lane/<pr>` whatever the candidate was, and `lane/pr-<pr>` (a flow's test step), each with
+`self.git.delete(...)`; one already gone is no error. `pending()` reports a newest commit with no tests as work:
 
 ```python
 # plugins/factory/sfactory/merge/lane.py  (pending, the base reading, replacing its `if (red := forge.base_ci(base)).red:`)
@@ -586,12 +527,23 @@ commit with no tests as work:
 ```
 
 ```python
+# plugins/factory/sfactory/merge/lane.py  (new, after `landing`'s helpers)
+def failure_cause(entry: queue.Entry) -> str:
+    """The failed jobs' log as the step's cause, with the commits of this round (its candidate, the base it was built
+    on, the pull request's head) named by role: the same tests failing again on a newer base and a new fix read as the
+    same failure. `flow.normal` masks times, numbers and paths, not a commit's sha."""
+    roles = (("<candidate>", entry.candidate), ("<base>", entry.base), ("<head>", entry.head))
+    return SHA_WORD.sub(lambda m: next((role for role, sha in roles if sha and sha.startswith(m.group(0))),
+                                       m.group(0)), entry.log)
+```
+
+```python
 # plugins/factory/sfactory/merge/lane.py  (landing, the put-out branch; `outcome` takes a fourth argument, the cause)
     if entry.state == queue.OUT:
         # the base it failed against tells two conflicts apart; for failed tests the log is the cause, so the same
         # tests failing again on a newer base read as the same failure (flow's one try per cause)
         facts = {"against": entry.base} if entry.base and entry.outcome != CHECKS else {}
-        outcome(entry.outcome, entry.reason, facts, entry.log if entry.outcome == CHECKS else "")
+        outcome(entry.outcome, entry.reason, facts, failure_cause(entry) if entry.outcome == CHECKS else "")
         if entry.log:
             say("The failed jobs' log:")
             say(entry.log)
@@ -602,8 +554,8 @@ commit with no tests as work:
 facts, cause: None`, and its rollout call passes `""` as the cause. In `merge/cli.py`, `landed`'s `outcome` writes
 `{"summary": summary, "outcome": word, "facts": facts, **({"cause": cause} if cause else {})}` to `FACTORY_RESULT`.
 `flow.failure_cause` reads that declared cause, so two rounds that failed on the same tests share one cause key
-(`flow.cause_key` normalises the log's times, numbers and paths). The `lane` command builds
-`Lane(..., start=providers.for_project(cfg.root, cfg.ci).start)`.
+(`flow.cause_key` normalises the log's times, numbers and paths; `failure_cause` has named the commits). The `lane`
+command builds `Lane(..., start=providers.for_project(cfg.root, cfg.ci).start)`.
 
 ```python
 # plugins/factory/sfactory/merge/model.py  (replaces BaseCi)
@@ -650,8 +602,8 @@ paragraph (`flow.feedback`). After the build come scope, docs, complete, gate an
 and the lane tests the new head on main as it is. What this design adds is the rule that keeps the yes:
 
 ```python
-# plugins/factory/sfactory/merge/unasked.py  (new function after `carried`; `from . import lane as lane_mod` joins the
-# imports, and the module docstring gains the third rule as its first bullet)
+# plugins/factory/sfactory/merge/unasked.py  (new function after `carried`; `from . import lane as lane_mod` and
+# `from ..ui import fmt` join the imports, and the module docstring gains the third rule as its first bullet)
 def fixed(run: runlog.Run | None, step: str) -> str:
     """Why the person's last yes at `step` stands for a change the lane put out for its full tests and the build
     fixed: since that yes the lane put it out only for its tests (`lane.CHECKS`), whatever files the fix needed; ""
@@ -663,8 +615,9 @@ def fixed(run: runlog.Run | None, step: str) -> str:
     outs = [s.cause for s in run.steps if s.seq > yes.seq and s.result == "failed" and s.cause in lane_mod.OUTCOMES]
     if not outs or any(c != lane_mod.CHECKS for c in outs):
         return ""
-    return (f"your yes stands: since it the full tests failed at landing {len(outs)} time(s), and the build fixed them "
-            "([landing] ask_after_failed_tests = \"never\")")
+    return (f"your yes stands: the full tests failed at landing {fmt.plural(len(outs), 'time')} since you said yes, "
+            "and the build changed the code to fix them; the landing tests the fix ([landing] ask_after_failed_tests "
+            "is off)")
 ```
 
 ```python
@@ -673,7 +626,7 @@ def decide(cfg: config_mod.Config, policy: Policy, forge: Forge, git: Git, numbe
            run_id: str, head: str) -> str:
     """The reason the approval at `step` need not ask, or "" when it asks."""
     run = runlog.get(run_id) if run_id else None
-    if cfg.landing.ask_after_failed_tests == "never" and (why := fixed(run, step)):
+    if not cfg.landing.ask_after_failed_tests and (why := fixed(run, step)):
         return why
     if cfg.landing.ask_after_repair == "beyond" and (why := carried(git, run, step, head)):
         return why
@@ -691,35 +644,40 @@ class Landing:
     # chosen: how much CI is worth a shorter wait is the person's to weigh, and nothing the factory holds says it
     candidates: int = 1
     ask_after_repair: str = "beyond"  # after a conflict is resolved, ask again: "beyond" the conflicting lines, or "always"
-    # after the lane put a change out for its full tests and the build fixed it, ask again: "never" (the person's yes
-    # stands, whatever files the fix needed: the principal's decision of 29 Dec) or "always"
-    ask_after_failed_tests: str = "never"
+    # after the lane put a change out for its full tests and the build fixed it, ask again: false, the person's yes
+    # stands whatever files the fix needed (the principal's decision of 29 Dec); true, ask
+    ask_after_failed_tests: bool = False
     unasked: list[str] = field(default_factory=list)  # flows whose changes land without asking (a clean review, green
     # checks, no protected file); none: every change asks
 ```
 
 ```python
-# plugins/factory/sfactory/config.py  (beside ASK_AFTER_REPAIR)
-ASK_AFTER_FAILED_TESTS = ("never", "always")  # never: a fix of the tests that failed at landing lands on the yes
-```
-
-```python
 # plugins/factory/sfactory/config.py  (in the validation, after the ask_after_repair check)
-    if cfg.landing.ask_after_failed_tests not in ASK_AFTER_FAILED_TESTS:
-        raise ConfigError(f"{path}: landing.ask_after_failed_tests is {' or '.join(ASK_AFTER_FAILED_TESTS)}")
+    if not isinstance(cfg.landing.ask_after_failed_tests, bool):
+        raise ConfigError(f"{path}: landing.ask_after_failed_tests is true or false")
 ```
 
 ```python
 # plugins/factory/sfactory/config.py  (WRITABLE_FACTS, after landing.ask_after_repair)
                   "landing.ask_after_failed_tests": WritableFact(("landing",), "ask_after_failed_tests", "After the "
                                                                  "full tests failed at landing and were fixed, ask "
-                                                                 "again: never, or always", "landing"),
+                                                                 "again: true or false", "landing"),
 ```
 
-The key is a word, not a bool, because `settingskinds._section` types a field from its default and reads a bool as a
-whole number (`isinstance(False, int)`). A word follows `ask_after_repair`'s pattern. The `[landing]` home is the
-config branch (`confighome.SECTION_HOMES`), and the generic `settings` read and `settings-set` action already name
-every `landing.*` key, so the Desk, the API and the CLI (`factory settings set landing.ask_after_failed_tests always`)
+```python
+# plugins/factory/sfactory/settingskinds.py  (_section: a bool field before the whole numbers, since a bool is an int)
+        flags = [key for key in fields if isinstance(getattr(defaults, key), bool)]
+        if bad := [key for key in flags if fields[key].strip() not in ("true", "false")]:
+            raise KindError(f"{section}: {bad[0]} is true or false")
+        numbers = [key for key in fields if key not in optional and key not in flags
+                   and (isinstance(getattr(defaults, key), int) or getattr(defaults, key) is None)]
+        # values: a flag is fields[key].strip() == "true"; the rest as before
+```
+
+The setting is a bool. `settingskinds._section` read a bool default as a whole number (`isinstance(False, int)`); it
+now reads a bool field as true or false, for every section kind, and its docstring says so. The `[landing]` home is
+the config branch (`confighome.SECTION_HOMES`), and the generic `settings` read and `settings-set` action already name
+every `landing.*` key, so the Desk, the API and the CLI (`factory settings set landing.ask_after_failed_tests true`)
 show and change it with no new face code. `unasked.toml`'s `reads` gains `"landing.ask_after_failed_tests"`.
 
 The engine's once-per-cause rule already ends the loop. The same failure again asks continue or stop (`flow.AGAIN`),
@@ -757,10 +715,11 @@ quotes and follow "When the tests failed" in `implement-feature`'s skill (`../im
 code, never the tests' strictness." Its following "Fix only that, and run the tests it names again, by name" stays.
 
 `implement-feature.toml` gains `does = "Builds an approved design by its checklist, testing as it goes. A round the
-full tests sent back (at landing, or a test step the flow placed) fixes the code, never the tests' strictness (its
-skill's \"When the tests failed\")."`. `quick-change.toml`'s `does` gains the same second sentence. Both blocks'
-comments ("not to a round of the checks on the PR, which run the tiers' tests") say "not to a round of the full
-tests at landing".
+full tests sent back (at landing, or a test step the flow placed) follows its skill's \"When the tests failed\"."`.
+`quick-change.toml`'s `does` gains the same second sentence, and `landed.toml`'s says a `checks` put-out goes to the
+build, which follows implement-feature's "When the tests failed". None of the three restates the rule: the skill owns
+it. Both build blocks' comments ("not to a round of the checks on the PR, which run the tiers' tests") say "not to a
+round of the full tests at landing".
 
 Judgment the agent keeps: reading the log, finding the code's fault, and deciding whether a test is wrong against
 the design. Code decides everything else: which round it is (`flow.feedback`'s paragraph), what failed (the lane's
@@ -788,7 +747,7 @@ once-per-cause rule).
       "id": "report-merge",
       "block": "factory:report",
       "description": "Show the merge",
-      "instructions": "The full tests have not run on this pull request: say that they run at landing, on the change with main as it is, and that a failure there goes back to the build, whose fix lands on the person's yes.",
+      "instructions": "The flow does not wait for the full tests before this question: say that they run at landing, on the change with main as it is, and that a failure there goes back to the build, whose fix lands on the person's yes unless [landing] ask_after_failed_tests says to ask again.",
       "inputs": {
         "looks": {
           "from": "look",
@@ -812,7 +771,7 @@ once-per-cause rule).
       "block": "factory:approve",
       "description": "Approve the merge",
       "asks": "always",
-      "shows": "its report, the change, its review and the looks at its pages; approving is for the work as it is now and puts it in the lane onto main, which runs the full tests on it with main as it is: a failure there goes back to the build, and its fix lands on this yes ([landing] ask_after_failed_tests)",
+      "shows": "its report, the change, its review and the looks at its pages; approving is for the work as it is now and puts it in the lane onto main, which runs the full tests on it with main as it is: a failure there goes back to the build, and its fix lands on this yes unless [landing] ask_after_failed_tests says to ask again",
       "review": {
         "set": "code",
         "files": [
@@ -854,7 +813,7 @@ once-per-cause rule).
     {
       "id": "landed",
       "block": "factory:landed",
-      "description": "Wait for the landing: the lane runs the full tests on it with main as it is and lands that, then its rollout; healthy, the task closes. Put out, it goes back: a conflict to the sync, failed tests to the build with the log, and the fix lands on your yes",
+      "description": "Wait for the landing: the lane runs the full tests on it with main as it is and lands that, then its rollout; healthy, the task closes. Put out, it goes back: a conflict to the sync, failed tests to the build with the log, and the fix lands on your yes unless [landing] ask_after_failed_tests says to ask again",
       "exits": {
         "conflict": "sync",
         "checks": "build",
@@ -872,7 +831,8 @@ once-per-cause rule).
 The flow's `description` becomes: "A task from design to main: in progress, design, review, your approval of the
 design, build, docs, complete, the review gate, the reviewed work pushed to its PR (opened held, naming the task), your
 yes to the merge and landing it. The lane runs the full tests on the change with main as it is, the one place they
-run: a failure goes back to the build with the failed jobs' log, and its fix lands on your yes."
+run: a failure goes back to the build with the failed jobs' log, and its fix lands on your yes unless `[landing]
+ask_after_failed_tests` says to ask again."
 
 `quick-change.json` makes the same changes: no `checks` step, the `open-pr` and `approve-merge` words, and the `queue`
 and `landed` `requires` of the yes alone. Its description becomes "... the PR (opened held), your yes, and landing it:
@@ -894,16 +854,41 @@ PR you approve; the full tests run at landing".
   say "main's newest commit (abc1234) has no tests yet: the landing starts them". The API's `ci` read carries `tip`
   and `tip_ci = "none"`. The landing flow's next pass sees `BaseCi.untested`, reports it as work (`pending`) and
   starts the tests under `lane/<default branch>`. That pass comes from the next change queued, a rollout ending or
-  its hourly net. Red, the lane then holds as it does today.
+  its hourly net. Red, the lane then holds as it does today. Until the follow-up task (b), main's own push trigger
+  usually starts them first, and the lane then finds checks and starts nothing. A start the CI system refuses for
+  the tip is said on that pass and never holds the queue: no change waits on it.
 - **The shard planner** reads the last successful run of its workflow on any branch.
 - **A pipeline's usual times** (`control.pipeline`) come from earlier passing runs of the same workflow on any branch
   (`pipelines_where(enough=older)` with no branch filter).
+
+### Runs open when this lands
+
+What a run already open reads when the engine moves to this change, step by step:
+
+- **A run held at a `factory:ci-checks` step** (feature-delivery, quick-change, quality-fix, upgrade, skills-review)
+  waits on `{"branch": <its pull request's branch>}`, recorded by the old code. This task keeps every trigger, so a
+  push to that branch still runs CI, whose end event names the branch and wakes the wait. The step then runs with the
+  new code: it reads the head's checks, and from then on waits on `{"commit": <head>}`. Nothing is stranded. The
+  follow-up task (b) drops the `pull_request` trigger only after (a) has run in the engine, when no test step waits
+  on a branch any more.
+- **A feature-delivery or quick-change run past its `checks` step** goes on: the step's absence changes only the
+  runs that reach that place after the deploy. The engine follows the flow's new shape at the next step boundary
+  (runs in flight follow at step boundaries).
+- **A lane candidate recorded as testing** whose tests came from its pull request's run keeps them: `Lane.judge`
+  reads the commit's checks, and starts the tests only on one that has none.
+- **This task's own run** reaches the old `checks` step on main's engine; its pull request's own trigger runs CI, as
+  today, so the step ends as it always has.
+
+A test (`tests/test_pr_events.py`) holds the first point: a wait recorded as `{"branch": ...}` wakes on a CI run's end
+event for that branch after this change, as before it.
 
 ### The measure
 
 ```python
 # plugins/factory/sfactory/ci/model.py  (new, before Snapshot)
-PLACES = ("landing", "pull request", "default branch", "elsewhere")  # where a run ran, as the week's measure counts
+# where a run ran, as the week's measure counts it: the lane's candidate, a test step a flow placed earlier, a pull
+# request's own trigger, the default branch (its push, or the lane's start of a commit merged by hand), anything else
+PLACES = ("landing", "test step", "pull request", "default branch", "elsewhere")
 
 
 @dataclass(frozen=True)
@@ -927,32 +912,35 @@ class Spent:
         return self.runs / self.landed if self.landed else None
 ```
 
-`Snapshot` gains three fields: `tip: str = ""` (the default branch's newest commit), `tip_ci: str = ""` (its tests'
-verdict word, `deploy.releases.ci`: passed, failed, running or none; "" when it could not be read) and
-`spent: Spent | None = None`.
+`Snapshot` gains three fields: `tip: str = ""` (the default branch's newest commit; "" when it could not be read),
+`tip_ci: str = ""` (its tests' verdict word, `deploy.releases.ci`: passed, failed, running or none; "" when it could
+not be read) and `spent: Spent | None = None` (None when the CI system could not be read).
 
 ```python
 # plugins/factory/sfactory/ci/control.py  (new, after held_jobs; imports: `from ..events import LANE_HEADS`,
-# `from ..merge import queue as lane_queue`, `from .model import PLACES, Spent`)
+# `from ..merge import queue as lane_queue`, `from ..merge.checks import STEP_NAME`, `from .model import PLACES, Spent`)
 WEEK = 7 * fmt.DAY  # "this week", the principal's measure period: a calendar fact, not a tuned value
 
 
 def place(p: Pipeline, default_branch: str) -> str:
-    """Where a run ran, as the measure counts it: a commit the CI port started the full tests on (the lane's, or a
-    flow step's), a pull request's push, the default branch, or anything else."""
+    """Where a run ran, as the measure counts it, from the name the factory started it under (Provider.start): the
+    lane's candidate (lane/<number>), a flow's test step (lane/pr-<number>), the default branch (its own push, or the
+    lane's start of a commit merged by hand, lane/<default branch>), a pull request's push, or anything else."""
+    if p.branch in (default_branch, f"{LANE_HEADS}{default_branch}"):
+        return "default branch"
+    if p.branch.startswith(LANE_HEADS + STEP_NAME.format("")):
+        return "test step"
     if p.branch.startswith(LANE_HEADS):
         return "landing"
     if p.event == "pull_request":
         return "pull request"
-    if p.branch == default_branch:
-        return "default branch"
     return "elsewhere"
 
 
 def spend(proj: Project, provider: Provider, now: float) -> Spent:
     """The week's runs and job-minutes by where they ran, beside the changes the lane landed in that week. A finished
     run's jobs are asked of the CI system once and held (held_jobs, in the record's window); a run still going counts
-    what its jobs have run so far."""
+    what its jobs have run so far, and a job not started yet counts nothing."""
     since = now - WEEK
     runs = provider.pipelines_where(since=since)
     window = min(since, now - install.shared().retention_days * fmt.DAY)
@@ -970,161 +958,192 @@ def spend(proj: Project, provider: Provider, now: float) -> Spent:
 ```
 
 `snapshot()` sets `spent=spend(proj, provider, now)` inside its existing `try`, so a `ProviderError` leaves the
-snapshot's `error`, as today. It reads `tip` with `merge.gitrepo.PlainGit(proj.root).tip(proj.default_branch)`, and
-`tip_ci` with `deploy.releases.ci(proj.root, tip, merge.settings.policy(config_mod.load_committed(proj.root)))`. A
-`GitError` or `GhError` leaves both "". `summary()` adds `"tip"`, `"tip_ci"` and `"spent": {"since", "landed",
-"runs", "minutes", "per_landed", "places": [{"where", "runs", "minutes"}]}` (null when not read). `status_text` prints
-two lines after the order:
+snapshot's `error` and `spent` None, as the rest of the snapshot does today. It reads `tip` with
+`merge.gitrepo.PlainGit(proj.root).tip(proj.default_branch)`, and `tip_ci` with `deploy.releases.ci(proj.root, tip,
+merge.settings.policy(config_mod.load_committed(proj.root)))`. A `GitError` or `GhError` leaves both "". `summary()`
+adds `"tip"`, `"tip_ci"` and `"spent": {"since", "landed", "runs", "minutes", "per_landed", "places": [{"where",
+"runs", "minutes"}]}` (`"spent": null` when not read, `"per_landed": null` with nothing landed). On every face the
+place "default branch" is shown as the project's default branch's name (`main`); `PLACES` stays the key.
+
+One set of sentences serves every face, each case worded so an unread figure never reads as zero or as passed:
+
+| Case | The sentence |
+|---|---|
+| The tip's tests (`tip_ci`) | "main's newest commit (5d1e0c2) passed its tests" / "failed its tests" / "is being tested" / "has no tests yet: the landing starts them" |
+| The tip not read (`tip_ci` "") | "main's newest commit's tests could not be read" |
+| The week, something landed | "2.1 test runs per landed change this week; the aim is 1, plus 1 for each fix round." |
+| The week, nothing landed | "No change landed this week: 3 test runs, 177 job-minutes." |
+| The week not read (`spent` None) | "This week's test runs could not be read: <the snapshot's error>" |
+
+`status_text` prints two lines after the order, then the places line, each place in the same shape:
 
 ```
-main's newest commit: 5d1e0c2, its tests passed
-tests this week: 23 runs for 11 changes landed (2.1 a change; the aim is 1, and 1 more for each fix round), 1,357 job-minutes
-    landing 20 runs, 1,180 min · pull request 0 · default branch 3 runs, 177 min · elsewhere 0
+main's newest commit (5d1e0c2) passed its tests
+2.1 test runs per landed change this week; the aim is 1, plus 1 for each fix round. 23 runs, 1,357 job-minutes, 11 landed
+    landing 20 runs, 1,180 job-min · test step 0 runs, 0 job-min · pull request 0 runs, 0 job-min · main 3 runs, 177 job-min · elsewhere 0 runs, 0 job-min
 ```
+
+With the tip or the week not read, or nothing landed, the line is that case's sentence above, and the places line is
+left out when the week was not read.
 
 The Desk (`ci_pages.py`):
 
-- `finding()` ends with the newest commit's tests in place of "The latest run on main": "main's newest commit
-  (5d1e0c2) passed its tests" / "failed its tests" / "is being tested" / "has no tests yet: the landing starts them".
-  Its word comes from `tip_ci`, with a `mark` so the state is never told by colour alone.
-- `ci_project_page` adds `part("Tests this week", ...)` after the targets section: a lede ("2.1 test runs a landed
-  change this week; the aim is 1, and 1 more for each fix round.") and a `table` with columns `Where`, `Runs` (num)
-  and `Job-minutes` (num), one row per place, in `PLACES` order, and a total row. With nothing landed, the lede says
-  "No change landed this week: 3 runs, 177 job-minutes." Unknown is not zero.
-- `ci_page` (every project) gains a column `Runs a landed change` (num, `phone=False`). It shows `per_landed()` to one
-  decimal, or "—" with nothing landed.
-- `settings_section` adds a `select` field "Full tests on pull requests" (`name="pull_requests"`, options "false": "No:
-  only where a flow starts them" and "true": "Yes: on every push to a pull request too"), with the help "yes only when
-  pull requests come from outside this project's flows; changing it rewrites the test workflows' triggers".
+- `finding()` ends with the tip's sentence in place of "The latest run on main", and after it a `mark` that carries
+  the state's word too, so the state is never told by colour alone: passed → `mark("passed")`, failed →
+  `mark("stuck")`, running → `mark("current")`, none and not read → `mark("unknown")`.
+- `ci_project_page` adds `part("Tests this week", ...)` after the targets section: the week's sentence as its
+  `lede`, then a `table` with columns `Where`, `Runs` (num) and `Job-minutes` (num), one row per place in `PLACES`
+  order, and a total row. Not read, the part holds its sentence and no table.
+- `ci_page` (every project) gains a column `Runs per landed change` (num, `phone=False`): `per_landed()` to one
+  decimal, "none landed" with nothing landed, "not read" when the week was not read.
+- `samples.py` gains the sample `ci-every` (`/sample/ci-every`, the every-project page `/ci`, whose entry in the
+  no-sample list goes): three projects, one with a ratio, one with nothing landed, one not read.
 
-Every part comes from the design system (`part`, `lede`, `table`, `Col`, `mark`, `ui_form.field`). No page-local
-style is added.
+Every part comes from the design system (`part`, `lede`, `table`, `Col`, `mark`). No page-local style is added.
 
 ### This repository's own workflows
 
-The build runs `PYTHONPATH=plugins/factory python3 -m sfactory ci init`, which rewrites `.github/workflows/ci.yml`'s
-`on:` to the generated one (push to `lane/**` only) and `.github/workflows/factory-ci-suite.yml`'s plan step. The
-hand comment above `concurrency:` in `ci.yml` ("a push to main or lane/** is never cancelled") then says "a push to
-lane/** is never cancelled". This repository's `.factory.toml` and the config branch get no new key (see Constraints).
+The build runs `PYTHONPATH=plugins/factory python3 -m sfactory ci init`, which rewrites
+`.github/workflows/factory-ci-suite.yml`'s plan step from `render_suite()`. `.github/workflows/ci.yml` is not touched:
+its triggers are the follow-up task's. This repository's `.factory.toml` and the config branch get no new key (see
+Constraints).
 
 ## Principles
 
-- principles.reuse: Reuses the lane's `lane/<n>` branches, `CI_HEADS` events, `factory ci check`'s generated-file
-  pattern (router, suite), the `ci-checks` block (renamed, not a new block), the `landed` → `build` route, the
+- principles.reuse: Reuses the lane's `lane/<n>` branches and its push of a built candidate, `CI_HEADS` events, the
+  generated suite workflow, the `ci-checks` block (renamed, not a new block), the `landed` → `build` route, the
   `unasked` step with its `yes.md` and `preapproved`, the engine's once-per-cause rule (`flow.cause_key`), the generic
-  `settings` read and action for `[landing]`, CI's form (`FORM_KEYS` → `CI_FORM`) for `[ci]`, and `held_jobs` for the
-  measure. New items: `Provider.start` (the CI port had no way to start tests; the lane pushed inline), `BaseCi.untested`
-  (nothing told an untested tip apart), `unasked.fixed` (`carried` judges merges by git and cannot judge a fix), and
-  `Spent` (no measure of job-minutes or runs per landing existed).
+  `settings` read and action for `[landing]`, and `held_jobs` for the measure. New items: `Provider.start` and
+  `StartRefused` (the CI port had no way to start tests; the lane pushed inline), `BaseCi.untested` (nothing told an
+  untested tip apart), `unasked.fixed` (`carried` judges merges by git and cannot judge a fix), `lane.failure_cause`
+  (`flow.normal` does not mask a commit's sha), and `Spent` (no measure of job-minutes or runs per landing existed).
 - principles.a-flow: Where the tests run is a step a flow places (`factory:ci-checks`, or the lane's step in the
   landing flow); the delivery flows drop theirs as data (flow JSON). Whether a fix asks again is a `[landing]`
   setting read by the `unasked` step. No engine code names a flow or a step: `fixed` reads the lane's outcome word
-  (`lane.CHECKS`), not a step id.
-- principles.generic: The CI port's `start` is per CI system (GitHub Actions: a branch push). The triggers are
-  generated for every project by `factory ci init`. `[ci] pull_requests` serves a project that takes outside pull
-  requests. Nothing names this repository; its own `ci.yml` is regenerated like any project's.
+  (`lane.CHECKS`), not a step id. No person changes state by hand: the rollout is two tasks, so this run's own
+  checks step ends as it always has.
+- principles.generic: The CI port's `start` is per CI system (GitHub Actions: a branch push; another system: its own
+  API), and publishing the lane's candidate stays the lane's. Nothing names this repository. The generated triggers
+  (b) pick a project's test workflows from the router they call and own only the `push` branches and `pull_request`,
+  so a project's other workflows and its other events stay its own.
 - principles.root-cause: The tests ran three times because three triggers each started them (pull request, lane,
-  main push). The fix gives the full tests one starter (the CI port's `start`, called where a flow places it) and
-  generates the triggers from it, so no workflow can start them elsewhere without `factory ci check` failing. The
-  endless fix loop's root cause is a cause key that changed every round (base and candidate shas). A `checks`
-  put-out now declares the log as its cause.
+  main push), and the factory's own start lived inline in the lane. This task gives the full tests one starter (the
+  CI port's `start`, called where a flow places it); the follow-up task generates the triggers from it, so no
+  workflow can start them elsewhere without `factory ci check` failing. The endless fix loop's root cause is a cause
+  key that changed every round (base and candidate shas). A `checks` put-out now declares the log, its commits named
+  by role, as its cause.
 - principles.simple: Each part traces to a numbered point of the ask. The design adds one block rename, not a new
   block, and keeps the lane as one step. Batching and per-file test keys are left out, the latter because the measure
   showed it saves nothing.
 - principles.prior-art: bors-ng and GitLab merge trains (test the staged merge, fast-forward, never retest main),
   GitHub merge queue (`merge_group`: pull-request runs optional) and Zuul (a gate failure goes back to its author).
   What was taken and left is in Technical Design, "Prior art".
-- principles.scales: The triggers are generated for any number of test workflows (`testing_workflows`). The measure's
-  places are a list (`PLACES`) and its table has one row per place, with any number of runs. `fixed` counts any
-  number of rounds. The per-project column holds for any number of projects.
-- principles.a-setting: `[landing] ask_after_failed_tests` (default "never", the principal's decision) and `[ci]
-  pull_requests` (default false). Each has its default in code, is shown and changed in every face, and has a test.
-  The week is a calendar fact the principal named ("this week"), not a setting.
-- principles.one-owner: How a commit gets tested is owned by `Provider.start`. The verdict on a commit is owned by
-  `merge.checks.judge` on `commit_checks`. The test workflows' triggers are owned by `render_on`, and every workflow
-  is checked against it by `factory ci check`. The landing's outcome word is owned by `lane.CHECKS`. The
-  fix-a-failed-test rule is owned by implement-feature's skill, and quick-change points to it.
-- principles.one-pattern: The new CI-page parts are `part`, `lede`, `table`/`Col`, `mark` and `ui_form.field` from the
-  design system. No page-local markup or style.
+- principles.scales: The measure's places are a list (`PLACES`) and its table has one row per place, with any number
+  of runs. `fixed` counts any number of rounds. The per-project column holds for any number of projects. The
+  follow-up's triggers hold for any number of test workflows.
+- principles.a-setting: `[landing] ask_after_failed_tests` (default false, the principal's decision) has its default
+  in code, is shown and changed in every face through the generic settings read and action, and has a test. `[ci]
+  pull_requests` is the follow-up task's. The week is a calendar fact the principal named ("this week"), not a
+  setting.
+- principles.one-owner: How a commit gets tested is owned by `Provider.start`; publishing a candidate by the lane. The
+  verdict on a commit is owned by `merge.checks.judge` on `commit_checks`. The landing's outcome word is owned by
+  `lane.CHECKS`. Whether a fix lands on the yes is owned by `[landing] ask_after_failed_tests`, which every flow text
+  that states it names. The fix-a-failed-test rule is owned by implement-feature's skill; quick-change's skill and
+  the three blocks point to it.
+- principles.one-pattern: The new CI-page parts are `part`, `lede`, `table`/`Col` and `mark` from the design system.
+  No page-local markup or style.
 - principles.decision-first: The CI part leads with the finding (runs per landed change against the aim), then the
-  table. The merge question's `shows` says first that the tests run at landing and a failure goes back to the build.
+  table, whose rows tell the landing's own runs from a test step placed earlier. The merge question's `shows` says
+  first that the tests run at landing and a failure goes back to the build.
 - principles.no-magic-values: When to test is the event that a flow reaches its test step or the lane builds a
-  candidate. Whether to start is a probe: the commit's own checks (none: start). A waiting step wakes on the CI run's
-  end event for that commit, with no timer. The loop ends on the engine's derived rule (one try per distinct cause)
-  or the run's budget, with no count. The one chosen span is the week, named by the principal; it is a calendar fact
-  and is declared once (`control.WEEK`).
+  candidate. Whether to start is a probe: the commit's own checks (none: start), or a candidate just built (none by
+  construction). A waiting step wakes on the CI run's end event for that commit, with no timer. The loop ends on the
+  engine's derived rule (one try per distinct cause) or the run's budget, with no count. The one chosen span is the
+  week, named by the principal; it is a calendar fact and is declared once (`control.WEEK`).
 - principles.code-over-agent: The only agent change is the build's judgment, in its skill: find the code's fault
   from the log, and decide whether a test is wrong against the design. Code does everything else: which round it is,
-  the log, the route, whether the yes stands, the loop's end, starting the tests and the triggers. No flow gains an
-  agent step.
+  the log, the route, whether the yes stands, the loop's end, and starting the tests. No flow gains an agent step.
 
 ## Constraints & Verification
 
 - **Hold while building.** The engine that runs this task is main's. Set no new key in this repository's
-  `.factory.toml` or on the config branch. Both new keys have their defaults in code (`[landing]
-  ask_after_failed_tests = "never"`, `[ci] pull_requests = false`), so main's engine reads every file this change
-  touches. Do not rename `factory:ci-checks`'s id or its `outcomes` (projects' flows and `upgrade`/`skills-review`
-  name them).
-- **Names.** `Provider.start`, `trigger_files`, `trigger_problems`; `github.render_on`, `top_block`, `with_top_block`,
-  `testing_workflows`, `TESTS_ON`; `lane.CHECKS`, `Lane.start`, `Lane.test`; `BaseCi.untested`; `unasked.fixed`;
-  `config.ASK_AFTER_FAILED_TESTS`; `model.Spent`, `model.PLACES`; `control.spend`, `control.place`, `control.WEEK`;
-  `Snapshot.tip`, `tip_ci`, `spent`.
-- **Imports.** `ci/github.py` imports `LANE_HEADS` from `..events` at module level and `merge.gitrepo` inside
-  `start`. `ci/control.py` imports `..merge.queue` at module level, and `merge.gitrepo`, `merge.settings` and
-  `deploy.releases` inside `snapshot` (as `ci/cli.py` imports `..merge.lane`). `merge/lane.py` imports `ProviderError`
-  from `..ci.providers`. `merge/unasked.py` imports `lane` (lane does not import unasked: no cycle).
+  `.factory.toml` or on the config branch. The new key has its default in code (`[landing] ask_after_failed_tests =
+  false`), so main's engine reads every file this change touches. Do not rename `factory:ci-checks`'s id or its
+  `outcomes` (projects' flows and `upgrade`/`skills-review` name them). Do not touch `.github/workflows/ci.yml`'s
+  triggers: they are the follow-up task's, and this run's own checks step waits on its pull request's run.
+- **Names.** `Provider.start`, `StartRefused`; `github.REFUSED`; `checks.STEP_NAME`; `lane.CHECKS`, `lane.SHA_WORD`,
+  `lane.failure_cause`, `Lane.start`, `Lane.test`; `BaseCi.untested`; `unasked.fixed`; `model.Spent`, `model.PLACES`;
+  `control.spend`, `control.place`, `control.WEEK`; `Snapshot.tip`, `tip_ci`, `spent`.
+- **Imports.** `ci/github.py` imports `merge.gitrepo` and `events.LANE_HEADS` inside `start`. `ci/control.py` imports
+  `..events.LANE_HEADS`, `..merge.queue` and `..merge.checks.STEP_NAME` at module level, and `merge.gitrepo`,
+  `merge.settings` and `deploy.releases` inside `snapshot` (as `ci/cli.py` imports `..merge.lane`). `merge/lane.py`
+  and `merge/checks.py` import `ProviderError`/`StartRefused` from `..ci.providers`. `merge/unasked.py` imports `lane`
+  (lane does not import unasked: no cycle).
 - **Errors.**
-  - A `start` the CI system refuses raises `ProviderError`. The checks step says it and exits 75 (run again). The
-    lane's pass says "the world could not be read" and exits 75.
-  - A test workflow whose `on:` differs fails `factory ci check`, naming the file and that `factory ci init` rewrites it.
-  - A project with no test workflow gets `init`'s message and `check`'s existing lane-branch problem.
-  - `ci.pull_requests` that is not a bool, and `landing.ask_after_failed_tests` not in the two words, fail
-    config validation with the key named.
-  - `spend` that cannot read the CI system leaves `Snapshot.error`, as the rest of the snapshot does.
-  - With nothing landed, the measure says "none landed", never a zero ratio.
+  - A `start` the CI system could not be reached for raises `ProviderError`: the checks step says it and exits 75
+    (run again); the lane's pass says "the world could not be read" and exits 75.
+  - A `start` the CI system refused for good (a protected ref, no permission) raises `StartRefused`: the checks step
+    exits 1 with it as the cause; the lane records a hold that names it.
+  - A start of the tip's tests that fails is said on the lane's pass, and the queue goes on.
+  - `landing.ask_after_failed_tests` that is not true or false fails config validation with the key named, and the
+    landing kind refuses it with "is true or false".
+  - `spend` that cannot read the CI system leaves `Snapshot.error` and `spent` None, said as "could not be read".
+  - With nothing landed, the measure says "No change landed this week: …", never a zero ratio.
 - **Do not:**
-  - start the tests anywhere but through `Provider.start`;
-  - keep a push-to-default-branch trigger in any generated file;
+  - start the tests anywhere but through `Provider.start` (the lane's publishing push of a built candidate is not a
+    start: `start` follows it);
+  - change any workflow's triggers (the follow-up task's);
   - give `fixed` a step id;
   - put `against` in a `checks` put-out's facts;
   - add a sleep or a timer to any wait;
-  - change `checks.md`'s text, which the report eval reads;
   - restate the "When the tests failed" rule anywhere but implement-feature's skill.
+- **Evals.** The new case `implement-feature-failed-tests-fixes-code-is-done` and the changed
+  `report-reads-its-inputs-is-done` run with a real agent in the flow's own `evals` step (the `evals` tier), whose
+  result `tiers.md` the merge report reads; the build checks their shape only (`tests/test_evals.py`).
 - **Tests run in this build:** only those named in Testing Approach, by name.
 
 ## Testing Approach
 
 | # | Test | File | Kind or tier | Description |
 |---|------|------|--------------|-------------|
-| 1 | `TriggersTest.test_the_measured_runs_start_only_at_landing` | `tests/test_ci.py` | unit | Replays the measured runs by class: the rendered `on:` starts on a push to `lane/16`, not on a push to `main` (`push_branches`) and not on `pull_request` (`on_events`). With `pull_requests=True`, `pull_request` is in `on_events` |
-| 2 | `TriggersTest.test_init_rewrites_a_testing_workflows_triggers_and_keeps_the_rest` | `tests/test_ci.py` | unit | A workflow with `pull_request` + push `[main, 'lane/**']`, comments and jobs: `trigger_files` gives the rendered `on:` and the concurrency, its jobs and margin comments byte-identical. A deploy workflow on push to main is not touched |
-| 3 | `TriggersTest.test_check_names_a_test_workflow_whose_triggers_differ` | `tests/test_ci.py` | unit | `trigger_problems` is empty for the generated file and names the path for one still on push to main |
-| 4 | `StartTest.test_start_pushes_the_commit_to_its_lane_branch_and_fetches_once_when_missing` | `tests/test_ci.py` | integration | A bare origin and a clone (real git): `start(sha, "12")` makes `lane/12` point at the sha. A commit only on origin's other branch is fetched, then pushed. A second start of the same commit pushes nothing new |
-| 5 | `SettingsTest.test_pull_requests_is_read_written_and_refused_when_not_a_bool` | `tests/test_ci.py` | unit | `parse` takes true/false and refuses `"yes"`. `write.apply` with `pull_requests=true` writes it, and `changes` names it |
-| 6 | `SpendTest.test_a_weeks_runs_by_place_with_job_minutes_and_runs_per_landed_change` | `tests/test_ci.py` | unit | A fake provider with runs on `lane/3`, a pull request, main and elsewhere, each with jobs of known start and finish. The queue has two landed in the week and one before it. Places' runs and minutes are worked out by hand in the test. `per_landed` is 2.0, and is None with none landed |
-| 7 | `SuiteRunTest.test_the_plan_reads_the_last_successful_run_wherever_it_ran` | `tests/test_ci_suites.py` | unit | `render_suite()` has `gh run list --workflow "$file" --status success` with no `--branch`, and no `BRANCH:` env |
-| 8 | `LaneStartsTests.test_a_built_candidate_has_its_tests_started_under_its_number` | `tests/test_lane.py` | unit | The forge stub has no checks on the candidate: `start` is called once with (candidate, "7"), and the entry is testing |
-| 9 | `LaneStartsTests.test_a_head_current_with_main_is_started_when_it_has_no_checks_and_not_when_it_has` | `tests/test_lane.py` | unit | Candidate == head: with no checks, start is called; with checks passed, it is not, and the change lands on them |
-| 10 | `LaneStartsTests.test_an_untested_newest_commit_on_main_is_started_and_does_not_hold` | `tests/test_lane.py` | unit | `base_ci` gives `untested`: start is called with (sha, "main"), the lane holds nothing, and `pending` names it as work |
-| 11 | `LaneStartsTests.test_failed_tests_give_the_log_as_cause_and_no_base` | `tests/test_lane.py` | unit | A `checks` put-out read by `landing` gives facts `{}` and the log as cause. A `conflict` gives `against` and no cause |
-| 12 | `TheYesAfterAFix.test_a_fix_of_failed_landing_tests_lands_on_the_earlier_yes` | `tests/test_lane.py` | unit | A run record: yes at approve-merge, then landed failed with cause `checks`, then build. `unasked.decide` returns the reason, whatever files changed |
-| 13 | `TheYesAfterAFix.test_with_always_the_person_is_asked` | `tests/test_lane.py` | unit | The same record with `ask_after_failed_tests="always"`: "" (asks) |
-| 14 | `TheYesAfterAFix.test_a_rules_put_out_or_a_later_answer_asks` | `tests/test_lane.py` | unit | A `rules` put-out after the yes, or a person's "changes" after it: `fixed` is "" |
-| 15 | `TheSameFailureAgain.test_two_landings_failing_on_the_same_tests_share_one_cause` | `tests/test_lane.py` | unit | Two put-outs with logs that differ only in run ids, times and candidate shas: `flow.cause_key("change", log)` is equal. Different failing tests: not equal. So the engine's rule asks continue or stop on the second, never an approval |
-| 16 | `ChecksStartTests.test_a_head_with_no_checks_has_the_tests_started_and_waits_on_its_commit` | `tests/test_merge.py` | unit | `check_once` with no checks, no conflict, CI configured: `start` is called with the head, it returns (None, head, url), and nothing is started for a head with checks |
-| 17 | `ChecksStartTests.test_a_refused_start_is_the_worlds` | `tests/test_merge.py` | unit | `start` raises: exit 75, said |
-| 18 | `ChecksStartTests.test_checks_are_the_commits_whichever_branch_they_ran_on` | `tests/test_merge.py` | unit | The forge's rollup is empty and `commit_checks` passed: the step passes |
-| 19 | `TheShippedFlow.test_no_test_step_before_the_merge_question_and_landing_on_the_yes` | `tests/test_delivery_flow.py` | unit | feature-delivery and quick-change have no step of role `ci`. `queue` and `landed` require `approve-merge: approved`. `landed` exits `checks` → `build`. `approve-merge`'s `shows` names the landing |
-| 20 | updated cases | `tests/test_report_steps.py`, `tests/test_flow.py` | unit | `report-merge` inputs without `checks`; the walk after revise and the checkout case without `checks` |
-| 21 | `KindTest` landing case | `tests/test_settings_kinds.py` | unit | The landing kind writes `ask_after_failed_tests = "always"` and refuses `"sometimes"` |
-| 22 | `test_a_pull_requests_events_carry_its_head_commit_and_wake_a_wait_on_it` | `tests/test_pr_events.py` | unit | `pr.conflicted` and `pr.merged` data have `commit` = `commit_of(headRefOid)`. A `Wait(waits, {"commit": ...})` wakes on its own pull request's event and not on another head's. The existing conflict test is rewritten with two distinct heads |
-| 23 | `CiRenderTest` new cases | `engine/tests/test_ci_desk.py` | unit | The finding says the tip's tests for each `tip_ci` word with a mark. The "Tests this week" part's lede and table, worked out by hand. "—" with none landed. The settings form has the `pull_requests` select |
-| 24 | `implement-feature-failed-tests-fixes-code-is-done` | `plugins/factory/evals/...` | evals | A real agent given the failing log fixes `shop/cart.py` (uses `qty`) and leaves `tests/test_cart.py`'s assertion word for word, then returns done |
+| 1 | `StartContract.test_start_on_the_fake_and_on_github_actions` | `tests/test_ci.py` | integration | One contract, run against `FakeProvider` and against `GitHubActions` on a bare origin and a clone (real git): the first `start(sha, "12")` makes the commit testable under `lane/12`, a repeat makes no new run (no new push), and a refusal raises `StartRefused` (a pre-receive hook on the bare origin that rejects `lane/locked`) |
+| 2 | `StartTest.test_a_missing_commit_is_fetched_then_pushed_and_a_failure_names_it` | `tests/test_ci.py` | integration | A commit only on origin's other branch is fetched, then pushed. A commit that cannot be fetched raises `ProviderError` naming the sha, not `StartRefused` |
+| 3 | `SpendTest.test_a_weeks_runs_by_place_with_job_minutes_and_runs_per_landed_change` | `tests/test_ci.py` | unit | A fake provider with runs on `lane/3`, `lane/pr-4`, `lane/main`, a pull request, main and elsewhere, each with jobs of known start and finish, one run still going with a job started 120 s before the injected `now` and one job with `started` None. The queue has two landed in the week and one before it. Each place's runs and minutes are worked out by hand in the test. `per_landed` is the hand ratio, and None with none landed |
+| 4 | `SummaryTest.test_summary_and_status_text_say_each_case` | `tests/test_ci.py` | unit | `summary()` and `status_text`: the worked sample (23 runs, 11 landed, "2.1", 1,357 job-minutes, every place in one shape, "main" for the default branch); nothing landed ("No change landed this week", no ratio, `"per_landed": null`); `spent` None ("could not be read", `"spent": null`, no places line); `tip_ci` "" ("could not be read", never "passed") |
+| 5 | `PipelineTest.test_usual_times_come_from_a_passing_run_on_any_branch` | `tests/test_ci.py` | unit | `control.pipeline`'s usual times come from a passing run of the same workflow on `lane/3`, with no run on main |
+| 6 | `SuiteRunTest.test_the_plan_reads_the_last_successful_run_wherever_it_ran` | `tests/test_ci_suites.py` | unit | `render_suite()` has `gh run list --workflow "$file" --status success` with no `--branch`, and no `BRANCH:` env |
+| 7 | `LaneStartsTests.test_a_built_candidate_is_published_and_started_without_reading_its_checks` | `tests/test_lane.py` | unit | The forge stub refuses `commit_checks` for a commit never pushed. A built candidate: the git fake records the push to `lane/7`, `start` is called once with (candidate, "7"), `commit_checks` is never asked of it, and the entry is testing |
+| 8 | `LaneStartsTests.test_a_head_current_with_main_is_started_when_it_has_no_checks_and_not_when_it_has` | `tests/test_lane.py` | unit | Candidate == head: with no checks, start is called and the lane pushes nothing itself; with checks passed, it is not, and the change lands on them |
+| 9 | `LaneStartsTests.test_an_untested_newest_commit_on_main_is_started_and_does_not_hold` | `tests/test_lane.py` | unit | `base_ci` gives `untested`: start is called with (sha, "main"), the lane holds nothing, and `pending` names it as work. A start that raises `ProviderError` there is said and the queue's first change still lands |
+| 10 | `LaneStartsTests.test_start_failures` | `tests/test_lane.py` | unit | A `start` that raises `ProviderError` on a candidate gives exit 75 and the message. One that raises `StartRefused` records a hold naming it and exits 1. A TESTING entry whose candidate has no checks has `start` called once and waits |
+| 11 | `LaneStartsTests.test_landed_deletes_its_lane_branches` | `tests/test_lane.py` | unit | A landed head candidate has `lane/<pr>` and `lane/pr-<pr>` deleted; one already gone is no error |
+| 12 | `LaneStartsTests.test_failed_tests_give_the_log_as_cause_and_no_base` | `tests/test_lane.py` | unit | A `checks` put-out read by `landing` gives facts `{}` and `failure_cause(entry)` as cause. A `conflict` gives `against` and no cause |
+| 13 | `TheYesAfterAFix.test_a_fix_of_failed_landing_tests_lands_on_the_earlier_yes` | `tests/test_lane.py` | unit | A run record: yes at approve-merge, then landed failed with cause `checks`, then build. `unasked.decide` returns the reason ("the full tests failed at landing 1 time since you said yes"), whatever files changed |
+| 14 | `TheYesAfterAFix.test_with_the_setting_on_the_person_is_asked` | `tests/test_lane.py` | unit | The same record with `ask_after_failed_tests=True`: "" (asks) |
+| 15 | `TheYesAfterAFix.test_a_rules_put_out_or_a_later_answer_asks` | `tests/test_lane.py` | unit | A `rules` put-out after the yes, or a person's "changes" after it: `fixed` is "" |
+| 16 | `TheSameFailureAgain.test_two_landings_failing_on_the_same_tests_share_one_cause` | `tests/test_lane.py` | unit | Two OUT entries with logs in the form `Provider.failed_logs` gives (workflow name, run URL, `--log-failed` timestamps), each naming its own candidate and base sha, short and whole: `flow.cause_key("change", failure_cause(e))` is equal, and the test shows the masked text both reduce to. Different failing tests: not equal |
+| 17 | `LandedCliTest.test_a_checks_put_out_writes_its_cause` | `tests/test_lane.py` | unit | `merge.cli` `landed` with `FACTORY_RESULT` set on an OUT entry with outcome `checks`: the result file holds `outcome: checks`, `facts: {}` and `cause` equal to `failure_cause(entry)` |
+| 18 | `ChecksStartTests.test_a_head_with_no_checks_has_the_tests_started_and_waits_on_its_commit` | `tests/test_merge.py` | unit | `check_once` with no checks, no conflict, CI configured: `start` is called with the head, it returns (None, head, url), and nothing is started for a head with checks |
+| 19 | `ChecksStartTests.test_a_refused_start` | `tests/test_merge.py` | unit | `start` raises `ProviderError`: exit 75, said. It raises `StartRefused`: exit 1, `failed_on(head)` told |
+| 20 | `ChecksStartTests.test_checks_are_the_commits_whichever_branch_they_ran_on` | `tests/test_merge.py` | unit | The forge's rollup is empty and `commit_checks` passed: the step passes |
+| 21 | `ChecksCliTest.test_the_step_starts_under_its_name_and_waits_on_the_commit` | `tests/test_merge.py` | unit | `merge.cli` `checks` with `FACTORY_RESULT` set and a fake forge whose head has no checks: `start` is called with `(head, "pr-<pr>")`, and the result's wait match is exactly `{"commit": commit_of(head)}` |
+| 22 | `BaseCiTest` new cases | `tests/test_merge.py` | unit | Beside the existing `GitHubForge.base_ci` cases (fake runner): newest with no checks and an older one passed gives `untested` = newest and red False; newest still running gives `untested` ""; newest with no checks and an older one red gives red True with `untested` set; newest passed gives `untested` "" |
+| 23 | `ReleasesCiTest.test_a_landed_candidate_reads_passed_with_no_run_on_main` | `tests/test_merge.py` | unit | `GitHubForge` with a fake runner that has check runs for the candidate sha that ran on `lane/7` and none on main: `releases.ci(root, sha, policy) == "passed"` |
+| 24 | `TheShippedFlow.test_no_test_step_before_the_merge_question_and_landing_on_the_yes` | `tests/test_delivery_flow.py` | unit | feature-delivery, quick-change and design-to-main (resolved with its `extends`) have no step whose block is `factory:ci-checks`. `queue` and `landed` require `approve-merge: approved`. `landed` exits `checks` → `build`. `approve-merge`'s `shows` names the landing and the setting |
+| 25 | `FixRoundWalk.test_a_failed_landing_fix_passes_the_merge_question_on_the_earlier_yes` | `tests/test_flow.py` | unit | Walks the shipped feature-delivery flow with step results faked (the `preapproved`/`if_kept` fixtures): yes at `approve-merge`, `landed` failed `checks`, a build round, `unasked` keeps `yes.md` on a new head. `approve-merge` passes with `auto` and no person asked, and `queue` runs |
+| 26 | `DeclaredCauseTest.test_the_same_declared_cause_twice_asks_continue_or_stop` | `tests/test_flow.py` | unit | A step fails twice with the same declared cause: the run asks continue or stop (`flow.AGAIN`), never an approval |
+| 27 | updated cases | `tests/test_report_steps.py`, `tests/test_flow.py`, `tests/test_script_outcomes.py`, `tests/test_suite_flows.py` | unit | `report-merge` inputs without `checks`; the walk after revise and the checkout case without `checks`; no `checks → sync` case for feature-delivery and quick-change; `CALLERS` without them |
+| 28 | `KindTest` bool and landing cases | `tests/test_settings_kinds.py` | unit | A section kind with a bool field takes "true"/"false" and refuses "1" and "yes". The landing kind writes `ask_after_failed_tests = true` |
+| 29 | `test_a_pull_requests_events_carry_its_head_commit_and_wake_a_wait_on_it` | `tests/test_pr_events.py` | unit | `pr.conflicted` and `pr.merged` data have `commit` = `commit_of(headRefOid)`. A `Wait(waits, {"commit": ...})` wakes on its own pull request's event and not on another head's. A wait recorded as `{"branch": ...}` still wakes on a CI run's end for that branch. The existing conflict test is rewritten with two distinct heads |
+| 30 | `CiRenderTest` new cases | `engine/tests/test_ci_desk.py` | unit | The finding says the tip's sentence and mark for each `tip_ci` word and for "" (not read). The "Tests this week" part's lede and table, worked out by hand, with "main" for the default branch. The nothing-landed and not-read sentences. The every-project column: a ratio, "none landed", "not read" |
+| 31 | `implement-feature-failed-tests-fixes-code-is-done` | `plugins/factory/evals/...` | evals | A real agent given the failing log fixes `shop/cart.py` (uses `qty`) and leaves `tests/test_cart.py`'s assertion word for word, then returns done |
+| 32 | `report-reads-its-inputs-is-done` | `plugins/factory/evals/...` | evals | The merge report, given looks, evals, review and diff (no checks), makes its page in its folder, and the page says the full tests run at landing (`tests-at-landing.md`) |
 
 Fixtures to reuse: `tests/test_lane.py`'s forge stub (its `base_ci` and `commit_checks`), its queue in a temporary
-`FACTORY_STATE`, and its run-log records (as in `TheYesAfterARepair`); `tests/test_merge.py`'s fake forge and `POLICY`;
-`tests/test_ci.py`'s `FakeGh` and fake runner; `engine/desk/samples.py`'s `ci_snapshot()` for the Desk cases. No test
-sleeps: the wait cases assert the returned match, never a time.
+`FACTORY_STATE`, and its run-log records (as in `TheYesAfterARepair`); `tests/test_merge.py`'s fake forge, `POLICY`
+and the `base_ci` fake runner; `tests/test_ci.py`'s `FakeProvider`, `FakeGh` and fake runner; `tests/test_flow.py`'s
+`preapproved`/`if_kept` fixtures; `engine/desk/samples.py`'s `ci_snapshot()` for the Desk cases. No test sleeps: the
+wait cases assert the returned match, never a time, and `spend` takes `now`.
 
 ## Looks
 
@@ -1136,87 +1155,89 @@ widths = [1280, 390]
 schemes = ["light", "dark"]
 ```
 
+The every-project page's new column has no look: its sample (`/sample/ci-every`) is made by this task, and a look
+names a page the look server serves already. Test 30 holds the column's three cases, and the mockup shows it at both
+widths.
+
 ## Implementation Checklist
 
-1. Modify `plugins/factory/sfactory/config.py`: add `Landing.ask_after_failed_tests`, `ASK_AFTER_FAILED_TESTS`, its validation and its `WRITABLE_FACTS` entry.
-2. Modify `plugins/factory/sfactory/settingskinds.py`: name `ask_after_failed_tests` as a word in the landing kind's docstring line.
-3. Modify `plugins/factory/sfactory/ci/settings.py`: add `pull_requests`, its key and its parse.
-4. Modify `plugins/factory/sfactory/ci/write.py`: add `FLAGS`, `pull_requests` in `FORM_KEYS`, `DEFAULTS`, `from_fields`, `to_fields`, `to_raw`, `changes` and `render`.
-5. Modify `plugins/factory/sfactory/ci/providers.py`: add `start`, `trigger_files` and `trigger_problems`.
-6. Modify `plugins/factory/sfactory/ci/github.py`: add `TESTS_ON`, `render_on`, `top_block`, `with_top_block`, `testing_workflows`, `trigger_files` and `trigger_problems`; the new `concurrency_problems`; `GitHubActions.start` and its trigger methods; the plan step that reads timings from any branch.
-7. Modify `plugins/factory/sfactory/ci/model.py`: add `PLACES`, `Spent` and the `Snapshot` fields `tip`, `tip_ci` and `spent`.
-8. Modify `plugins/factory/sfactory/ci/control.py`: add `WEEK`, `place` and `spend`; read the tip and its tests in `snapshot`; read usual times from any branch in `pipeline`; rewrite trigger files in `settings_change`; add the new fields to `summary`.
-9. Modify `plugins/factory/sfactory/ci/cli.py`: `init` writes the trigger files (and says when there is no test workflow), `check` adds `trigger_problems`, and `status_text` prints the tip's tests and the week.
-10. Modify `plugins/factory/sfactory/merge/model.py`: add `BaseCi.untested`.
-11. Modify `plugins/factory/sfactory/merge/github.py`: `base_ci` sets `untested`.
-12. Modify `plugins/factory/sfactory/events.py`: `_pr_data` carries `commit`, and `_pr_of` carries `headRefOid`; `LANE_HEADS`'s comment says the full tests start there.
-13. Modify `plugins/factory/sfactory/merge/checks.py`: the new `read` and `check_once`, and the module docstring.
-14. Modify `plugins/factory/sfactory/merge/lane.py`: add `CHECKS` and `OUTCOMES`, `Lane.start` and `Lane.test`; update `run`'s except, `turn`, `prepare`, the not-known branch of `judge`, `landed`'s branch delete, `pending` and `landing`'s cause; update the module docstring's checks lines.
-15. Modify `plugins/factory/sfactory/merge/unasked.py`: add `fixed` and the new `decide`, and the docstring's third rule.
-16. Modify `plugins/factory/sfactory/merge/cli.py`: `checks` gets `start` and waits on the commit; `landed` writes `cause`; `lane` gets `start`.
-17. Modify `plugins/factory/sdlc/blocks/ci-checks.toml`: the new `name` and `does`.
-18. Modify `plugins/factory/sdlc/blocks/lane.toml`: `does` says the lane starts the candidate's full tests through the CI port, and the tests on a commit that reached main by hand.
-19. Modify `plugins/factory/sdlc/blocks/landed.toml`: `does` says a `checks` put-out goes to the build, which fixes the code and never the tests' strictness, and that the log is the step's cause.
-20. Modify `plugins/factory/sdlc/blocks/unasked.toml`: add the third rule to `does` and `landing.ask_after_failed_tests` to `reads`.
-21. Modify `plugins/factory/sdlc/blocks/implement-feature.toml`: add `does` and update the comment.
-22. Modify `plugins/factory/sdlc/blocks/quick-change.toml`: extend `does` and update the comment.
-23. Modify `plugins/factory/sdlc/flows/feature-delivery.json`: delete `checks`; update `open-pr`, `report-merge`, `approve-merge`, `queue`, `landed` and the description as shown.
-24. Modify `plugins/factory/sdlc/flows/quick-change.json`: delete `checks`; update `open-pr`, `approve-merge`, `queue`, `landed` and the description.
-25. Modify `plugins/factory/sdlc/flows/design-to-main.json`: delete the `checks` patch and the report's `checks` input; update the words.
-26. Modify `plugins/factory/skills/implement-feature/SKILL.md`: the re-entry sentence and the new section "When the tests failed".
-27. Modify `plugins/factory/skills/quick-change/SKILL.md`: its failed-checks sentence points to implement-feature's section.
-28. Create `plugins/factory/evals/implement-feature-failed-tests-fixes-code-is-done/case.yaml`.
-29. Create `plugins/factory/evals/implement-feature-failed-tests-fixes-code-is-done/scaffold.sh`.
-30. Create `plugins/factory/evals/implement-feature-failed-tests-fixes-code-is-done/prompt.md`.
-31. Create `plugins/factory/evals/implement-feature-failed-tests-fixes-code-is-done/graders/result-done.md`.
-32. Create `plugins/factory/evals/implement-feature-failed-tests-fixes-code-is-done/graders/code-fixed.md`.
-33. Create `plugins/factory/evals/implement-feature-failed-tests-fixes-code-is-done/graders/assertion-kept.md`.
-34. Modify `engine/engine/desk/ci_pages.py`: `finding`'s tip sentence, the "Tests this week" part, the cross-project column and the `pull_requests` field.
-35. Modify `engine/engine/desk/samples.py`: `ci_snapshot()` gets `tip`, `tip_ci="passed"` and a `Spent` (landing 20 runs, 1,180 min; pull request 0; default branch 3 runs, 177 min; elsewhere 0; 11 landed).
-36. Modify `.github/workflows/ci.yml`: run `PYTHONPATH=plugins/factory python3 -m sfactory ci init`, which rewrites its `on:`, then fix its hand comment on concurrency.
-37. Modify `.github/workflows/factory-ci-suite.yml`: the same `factory ci init` rewrites it from `render_suite()`. Leave it as written (`factory ci check` passes).
-38. Modify `docs/factory-ci.md`: add a section "Where the full tests run": the CI port's start, the generated triggers, `[ci] pull_requests` and why a project sets it, what a commit merged by hand reads as and how its tests start, and the week's measure on each face.
-39. Modify `docs/factory-toml.md`: add `pull_requests` to the `[ci]` sample, `ask_after_failed_tests` to the `[landing]` section, and both to the homes table.
-40. Modify `tests/test_ci.py`: add tests 1–6.
-41. Modify `tests/test_ci_suites.py`: add test 7.
-42. Modify `tests/test_lane.py`: add tests 8–15, and give the forge stub's `base_ci` an `untested` field.
-43. Modify `tests/test_merge.py`: add tests 16–18, and update the `read` call at its old signature and the fakes' `commit_checks`.
-44. Modify `tests/test_delivery_flow.py`: add test 19, and remove the assertions that named `checks` (the ids lists, the `yes` requires, the review-then-CI order, the report's checks input, the quick-change plan slice).
-45. Modify `tests/test_report_steps.py`: the `report-merge` inputs lists without `checks`.
-46. Modify `tests/test_flow.py`: the revise walk and the `step_needs_checkout` case without `checks`.
-47. Modify `tests/test_settings_kinds.py`: add test 21.
-48. Modify `tests/test_pr_events.py`: add test 22, and rewrite the conflict test with distinct heads and a commit match.
-49. Modify `engine/tests/test_ci_desk.py`: add test 23.
-50. Run the tests named in Testing Approach (`python3 -m unittest tests.test_ci tests.test_ci_suites tests.test_lane tests.test_merge tests.test_delivery_flow tests.test_report_steps tests.test_flow tests.test_settings_kinds tests.test_pr_events tests.test_confighome tests.test_evals`, and `(cd engine && python -m unittest tests.test_ci_desk tests.test_every_face)` with `(cd engine && python -m mypy engine)`), then `factory ci check`, `factory sdlc check` and skillcheck, and fix what they report.
+1. Modify `plugins/factory/sfactory/settingskinds.py`: `_section` reads a bool field as true or false, before the whole numbers; name `ask_after_failed_tests` in the landing kind's docstring line.
+2. Modify `plugins/factory/sfactory/config.py`: add `Landing.ask_after_failed_tests` (bool, false), its validation and its `WRITABLE_FACTS` entry.
+3. Modify `plugins/factory/sfactory/ci/providers.py`: add `StartRefused` and the abstract `start`.
+4. Modify `plugins/factory/sfactory/ci/github.py`: add `REFUSED` and `GitHubActions.start`; the plan step that reads timings from any branch.
+5. Modify `plugins/factory/sfactory/ci/model.py`: add `PLACES`, `Spent` and the `Snapshot` fields `tip`, `tip_ci` and `spent`.
+6. Modify `plugins/factory/sfactory/merge/model.py`: add `BaseCi.untested`.
+7. Modify `plugins/factory/sfactory/merge/github.py`: `base_ci` sets `untested`.
+8. Modify `plugins/factory/sfactory/events.py`: `_pr_data` carries `commit`, and `_pr_of` carries `headRefOid`; `LANE_HEADS`'s comment says the full tests start there.
+9. Modify `plugins/factory/sfactory/merge/checks.py`: add `STEP_NAME`; the new `read` and `check_once`, and the module docstring.
+10. Modify `plugins/factory/sfactory/merge/lane.py`: add `CHECKS`, `OUTCOMES`, `SHA_WORD`, `failure_cause`, `Lane.start` and `Lane.test`; update `run`'s excepts, `turn`, `prepare`, the not-known branch of `judge`, `landed`'s branch deletes, `pending` and `landing`'s cause; update the module docstring's checks lines.
+11. Modify `plugins/factory/sfactory/merge/unasked.py`: add `fixed` and the new `decide`, and the docstring's third rule.
+12. Modify `plugins/factory/sfactory/merge/cli.py`: `checks` gets `start` under `STEP_NAME` and waits on the commit; `landed` writes `cause`; `lane` gets `start`.
+13. Modify `plugins/factory/sfactory/ci/control.py`: add `WEEK`, `place` and `spend`; read the tip and its tests in `snapshot`; read usual times from any branch in `pipeline`; add the new fields to `summary`.
+14. Modify `plugins/factory/sfactory/ci/cli.py`: `status_text` prints the tip's sentence and the week, each case as the table of sentences says.
+15. Modify `plugins/factory/sdlc/blocks/ci-checks.toml`: the new `name` and `does`.
+16. Modify `plugins/factory/sdlc/blocks/lane.toml`: `does` says the lane starts the candidate's full tests through the CI port, and the tests on a commit that reached main by hand.
+17. Modify `plugins/factory/sdlc/blocks/landed.toml`: `does` says a `checks` put-out goes to the build, which follows implement-feature's "When the tests failed", and that the log is the step's cause.
+18. Modify `plugins/factory/sdlc/blocks/unasked.toml`: add the third rule to `does` and `landing.ask_after_failed_tests` to `reads`.
+19. Modify `plugins/factory/sdlc/blocks/implement-feature.toml`: add `does` and update the comment.
+20. Modify `plugins/factory/sdlc/blocks/quick-change.toml`: extend `does` and update the comment.
+21. Modify `plugins/factory/sdlc/flows/feature-delivery.json`: delete `checks`; update `open-pr`, `report-merge`, `approve-merge`, `queue`, `landed` and the description as shown.
+22. Modify `plugins/factory/sdlc/flows/quick-change.json`: delete `checks`; update `open-pr`, `approve-merge`, `queue`, `landed` and the description.
+23. Modify `plugins/factory/sdlc/flows/design-to-main.json`: delete the `checks` patch and the report's `checks` input; update the words.
+24. Modify `plugins/factory/skills/implement-feature/SKILL.md`: the re-entry sentence and the new section "When the tests failed".
+25. Modify `plugins/factory/skills/quick-change/SKILL.md`: its failed-checks sentence points to implement-feature's section.
+26. Create `plugins/factory/evals/implement-feature-failed-tests-fixes-code-is-done/case.yaml`.
+27. Create `plugins/factory/evals/implement-feature-failed-tests-fixes-code-is-done/scaffold.sh`.
+28. Create `plugins/factory/evals/implement-feature-failed-tests-fixes-code-is-done/prompt.md`.
+29. Create `plugins/factory/evals/implement-feature-failed-tests-fixes-code-is-done/graders/result-done.md`.
+30. Create `plugins/factory/evals/implement-feature-failed-tests-fixes-code-is-done/graders/code-fixed.md`.
+31. Create `plugins/factory/evals/implement-feature-failed-tests-fixes-code-is-done/graders/assertion-kept.md`.
+32. Modify `plugins/factory/evals/report-reads-its-inputs-is-done/prompt.md`: the merge report's inputs as they become (looks, evals, review, diff) and its new instruction.
+33. Create `plugins/factory/evals/report-reads-its-inputs-is-done/graders/tests-at-landing.md`: the page says the full tests run at landing, never that they passed or did not run.
+34. Modify `engine/engine/desk/ci_pages.py`: `finding`'s tip sentence and mark, the "Tests this week" part, the cross-project column, each unread and empty case.
+35. Modify `engine/engine/desk/samples.py`: `ci_snapshot()` gets `tip`, `tip_ci="passed"` and a `Spent` (landing 20 runs, 1,180 min; test step 0; pull request 0; default branch 3 runs, 177 min; elsewhere 0; 11 landed); add the `ci-every` sample and drop `/ci` from the no-sample list.
+36. Modify `.github/workflows/factory-ci-suite.yml`: run `PYTHONPATH=plugins/factory python3 -m sfactory ci init`, which rewrites it from `render_suite()` and touches no workflow's triggers (`factory ci check` passes).
+37. Modify `docs/factory-ci.md`: add a section "Where the full tests run": the CI port's start, the lane's candidate and a flow's test step, what a commit merged by hand reads as and how its tests start, the week's measure on each face, and that the generated triggers are the follow-up task's.
+38. Modify `docs/factory-toml.md`: add `ask_after_failed_tests` to the `[landing]` section and the homes table.
+39. Modify `docs/factory-sdlc.md`: the `factory:ci-checks` row ("Run the full tests"), the delivery-flow paragraph (the merge question is asked before the full tests, which run at landing) and the review-then-CI sentence.
+40. Modify `docs/designs/merge-gate.md` and `docs/designs/delivery-flow.md`: the merge question no longer waits for the checks; the full tests run at landing.
+41. Modify `tests/test_ci.py`: add tests 1–5.
+42. Modify `tests/test_ci_suites.py`: add test 6.
+43. Modify `tests/test_lane.py`: add tests 7–17; give the forge stub's `base_ci` an `untested` field and make its `commit_checks` refuse a commit never pushed.
+44. Modify `tests/test_merge.py`: add tests 18–23, and update the `read` call at its old signature and the fakes' `commit_checks`.
+45. Modify `tests/test_delivery_flow.py`: add test 24, and remove the assertions that named `checks` (the ids lists, the `yes` requires, the review-then-CI order, the report's checks input, the quick-change plan slice).
+46. Modify `tests/test_flow.py`: add tests 25–26; the revise walk and the `step_needs_checkout` case without `checks`.
+47. Modify `tests/test_report_steps.py`, `tests/test_script_outcomes.py` and `tests/test_suite_flows.py`: the cases of test 27.
+48. Modify `tests/test_settings_kinds.py`: add test 28.
+49. Modify `tests/test_pr_events.py`: add test 29, and rewrite the conflict test with distinct heads and a commit match.
+50. Modify `engine/tests/test_ci_desk.py`: add test 30.
+51. Run the tests named in Testing Approach (`python3 -m unittest tests.test_ci tests.test_ci_suites tests.test_lane tests.test_merge tests.test_delivery_flow tests.test_report_steps tests.test_flow tests.test_script_outcomes tests.test_suite_flows tests.test_settings_kinds tests.test_pr_events tests.test_confighome tests.test_evals`, and `(cd engine && python -m unittest tests.test_ci_desk tests.test_every_face)` with `(cd engine && python -m mypy engine)`), then `factory ci check`, `factory sdlc check` and skillcheck, and fix what they report.
 
 ## Acceptance Criteria
 
-- [ ] `ci/providers.py` `Provider.start(commit, name)` is the only code that starts the full tests. The lane (`Lane.test`, `Lane.judge`) and `merge/checks.py` `check_once` call it, and neither pushes a `lane/` branch itself (grep: no `git.push(` to `BRANCH` in `merge/lane.py`).
-- [ ] A commit with checks is never started again: `Lane.test` and `check_once` call `start` only when `judge(...).state is State.NONE` (tests 9, 16).
-- [ ] `factory ci init` writes every test workflow's `on:` as `render_on([ci])`: a push to `lane/**` only, plus `pull_request` when `[ci] pull_requests = true`. `factory ci check` fails on a test workflow whose `on:` differs (tests 1–3).
-- [ ] This repository's `.github/workflows/ci.yml` has no push-to-`main` and no `pull_request` trigger, and `factory ci check` passes on it.
-- [ ] The shard plan in `factory-ci-suite.yml` reads the last successful run of the workflow with no branch filter (test 7).
-- [ ] `feature-delivery.json`, `quick-change.json` and `design-to-main.json` have no step of block `factory:ci-checks`. `queue` and `landed` require `approve-merge: approved`. `approve-merge`'s `shows` and the flow descriptions say the full tests run at landing (test 19).
-- [ ] `factory:ci-checks` is named "Run the full tests". On a head with no checks it starts them through the CI port and waits on `{"commit": <head>}` (tests 16–18).
-- [ ] A change put out for failed tests goes to the build with the log, and after the fix `factory pr unasked` keeps `yes.md`, so `approve-merge` passes on its own with no person asked. With `[landing] ask_after_failed_tests = "always"` the person is asked (tests 12–14).
-- [ ] The same tests failing again at landing share one cause key, so the engine asks continue or stop and never an approval (test 15).
-- [ ] `[landing] ask_after_failed_tests` is shown and changed by the Desk's settings form, `settings-set` (API) and `factory settings` (CLI), and `engine/tests/test_every_face.py` passes. `[ci] pull_requests` is on CI's form, the `ci-settings` action and `CI_FORM`.
-- [ ] `BaseCi.untested` names an untested newest default-branch commit. The lane starts its tests under the default branch's name and does not hold for it, and `pending` reports it as work (test 10).
-- [ ] The releases, the lane and the deploy read main's newest commit as passed after a landing with no run on main: `commit_checks(candidate)` is what `releases.ci` reads (test 9's landed commit, read through `releases.ci` with the stub's checks).
-- [ ] `implement-feature/SKILL.md` has "When the tests failed" with the rules of point 4, and `quick-change/SKILL.md` points to it. The eval case `implement-feature-failed-tests-fixes-code-is-done` passes `tests/test_evals.py`'s shape rules (test 24).
-- [ ] The CI page, `factory ci status` (text and `--json`) and the API's `ci` read show the week's runs per landed change, the runs and job-minutes by where they ran, and the default branch's newest commit's tests (tests 6, 23). The page reads at desk and phone width in both schemes (look:ci-tests-week).
+- [ ] `ci/providers.py` `Provider.start(commit, name)` is the only code that starts the full tests. The lane (`Lane.prepare`, `Lane.test`, `Lane.judge`) and `merge/checks.py` `check_once` call it; the lane's push of a built candidate stays as its publishing, and the lane pushes no head and no tip itself (tests 7, 8).
+- [ ] A commit with checks is never started again: `Lane.test` and `check_once` call `start` only when `judge(...).state is State.NONE`, and the lane starts a candidate it has just built without reading its checks (tests 7, 8, 18).
+- [ ] `start` keeps one contract on every CI system: a repeat starts nothing new, an unreachable system raises `ProviderError` (exit 75), a refusal for good raises `StartRefused` (the checks step exits 1, the lane holds and names it) (tests 1, 2, 10, 19).
+- [ ] The shard plan in `factory-ci-suite.yml` reads the last successful run of the workflow with no branch filter, and `control.pipeline`'s usual times come from any branch (tests 5, 6).
+- [ ] `feature-delivery.json`, `quick-change.json` and `design-to-main.json` have no step of block `factory:ci-checks`. `queue` and `landed` require `approve-merge: approved`. `approve-merge`'s `shows` and the flow descriptions say the full tests run at landing, and name `[landing] ask_after_failed_tests` wherever they say a fix lands on the yes (test 24).
+- [ ] `factory:ci-checks` is named "Run the full tests". On a head with no checks it starts them through the CI port under `pr-<number>` and waits on `{"commit": <head>}` (tests 18–21).
+- [ ] A change put out for failed tests goes to the build with the log, and after the fix `factory pr unasked` keeps `yes.md`, so `approve-merge` passes on its own with no person asked and `queue` runs. With `[landing] ask_after_failed_tests = true` the person is asked (tests 13–15, 25).
+- [ ] The same tests failing again at landing share one cause key, the round's commits masked, `landed` writes it as the step's declared cause, and the engine asks continue or stop and never an approval (tests 16, 17, 26).
+- [ ] `[landing] ask_after_failed_tests` is shown and changed by the Desk's settings form, `settings-set` (API) and `factory settings` (CLI), and `engine/tests/test_every_face.py` passes. A section kind reads every bool field as true or false (test 28).
+- [ ] `BaseCi.untested` names an untested newest default-branch commit. The lane starts its tests under the default branch's name and does not hold for it, even when that start fails, and `pending` reports it as work (tests 9, 22).
+- [ ] The releases, the lane and the deploy read main's newest commit as passed after a landing with no run on main: `releases.ci` reads the candidate's checks from `lane/<n>` as passed (test 23).
+- [ ] A run held at a `factory:ci-checks` step on a branch match when this lands still wakes (test 29).
+- [ ] `implement-feature/SKILL.md` has "When the tests failed" with the rules of point 4; `quick-change/SKILL.md` and the three blocks point to it. The eval cases `implement-feature-failed-tests-fixes-code-is-done` and `report-reads-its-inputs-is-done` pass `tests/test_evals.py`'s shape rules and run with a real agent in the flow's `evals` step (tests 31, 32).
+- [ ] The CI page, `factory ci status` (text and `--json`) and the API's `ci` read show the week's runs per landed change, the runs and job-minutes by where they ran (the landing's own apart from a test step placed earlier), and the default branch's newest commit's tests, with the unread and nothing-landed cases said in words (tests 3, 4, 30). The project page reads at desk and phone width in both schemes (look:ci-tests-week).
 
 ## Open Questions
 
-- [ ] This change removes the `pull_request` trigger from this repository's `ci.yml`, so its own pull request gets
-  no CI run. The engine on main still places the old `checks` step in this run, and that step will wait with no CI
-  coming. Recommended: land it as one change, and have the person start the head's tests once by hand for this run.
-  The commands are `git push origin <head>:refs/heads/lane/<pr>`, then `flow-pause` and `flow-unpause` on the run
-  (Desk or `factory engine`), so the step reads them. The reason: `factory ci check`, run in this change's own CI,
-  needs the generated triggers, and a new key in this repository's settings is ruled out ("Hold while building"). The
-  alternative needs no hand but costs a second approval: split the triggers (`ci/github.py` trigger functions,
-  `ci/cli.py` `init`/`check`, this repository's `ci.yml`) into a follow-up task, landed once this change runs in the
-  engine.
+- [ ] The rollout is now two tasks: (a) this one, with every project's triggers as they are, and (b) the generated
+  triggers, blocked by (a). Recommended: file (b) when this design is approved, with "Left to the follow-up task: the
+  generated triggers" as its ask, because three reviewers found the one-change route left this run's own checks step
+  waiting on tests nobody starts, with only a hand push to recover it. The saving the principal measured (the pull
+  request and main runs) arrives with (b); (a) alone moves every start to the CI port and stops the merge question
+  waiting for tests.
 - [ ] Should the landing flow's test be its own step (split the lane into build, test and land steps)?
   Recommended: no. The lane's step calls the same CI-port `start` the block runs, because splitting would break the
   train of `[landing] candidates` and put the re-run rules in two steps.
@@ -1233,11 +1254,8 @@ schemes = ["light", "dark"]
   change queued, a rollout's end, or the hourly net). The alternative is a new `pr.merged` trigger, which would start
   a landing run on every landing.
 - [ ] Where does a pull request's head get tested when a flow places the test step earlier? Recommended: under
-  `lane/<pr>`, the lane's own branch. That gives one prefix, one trigger and one event family, and the lane reuses
-  the result when the head is current with main.
-- [ ] The design touches about 49 files. Proposed split: (a) the CI port's start, the lane, the block, the flows, the
-  fix rule and the skill; (b) the generated triggers and this repository's workflows; (c) the measure.
-  Recommended: one task. The principal asked for "one place", (a) alone saves nothing, and (c) is small. The split
-  is the alternative of the first question.
+  `lane/pr-<pr>` (`checks.STEP_NAME`), beside the lane's `lane/<pr>`: one prefix, one trigger and one event family,
+  a name the measure tells apart, and the lane still reuses the result when the head is current with main, since a
+  commit's checks are its own.
 - [x] The measure's window is the last seven days, "this week" in the principal's words. It is a calendar fact, not
   a setting.

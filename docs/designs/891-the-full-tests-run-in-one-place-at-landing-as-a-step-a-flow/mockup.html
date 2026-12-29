@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>MOCKUP · #891 · acme/shop · CI</title>
+<title>MOCKUP · #891 · CI</title>
 <style>
 /* tokens copied from plugins/factory/sfactory/ui/tokens.py */
 :root{--bg:#ffffff;--card:#fbfbfa;--fg:#1e1d1b;--muted:#544e4c;--border:#1e1d1b1f;--head:#f1f0ee;--stripe:#f7f7f5;
@@ -24,11 +24,14 @@ body{margin:0;background:var(--bg);color:var(--fg);font:var(--size-body)/1.45 va
 main{padding:var(--space-l)}
 h1{font-size:var(--size-title);margin:0 0 var(--space-m)}
 h2{font-size:var(--size-body);margin:var(--space-l) 0 var(--space-s)}
+h3{font-size:var(--size-label);color:var(--muted);margin:var(--space-m) 0 var(--space-xs);font-weight:600}
 .lede{font-size:var(--size-finding);max-width:var(--prose-measure);margin:0 0 var(--space-s)}
 .note{color:var(--muted);font-size:var(--size-note)}
-.mark{display:inline-flex;gap:4px;align-items:center;border-radius:999px;padding:0 8px;font-size:var(--size-label)}
+.mark{display:inline-flex;gap:4px;align-items:center;border-radius:999px;padding:0 8px;font-size:var(--size-label);white-space:nowrap}
 .mark.passed{background:var(--pill-done);color:var(--done)}
-.mark.none{background:var(--pill-neutral);color:var(--muted)}
+.mark.stuck{background:var(--pill-negative);color:var(--danger)}
+.mark.current{background:var(--pill-neutral);color:var(--ink)}
+.mark.unknown{background:var(--pill-neutral);color:var(--muted)}
 .scroll{overflow-x:auto}
 table{border-collapse:collapse;width:100%}
 th,td{text-align:left;padding:var(--space-xs) var(--space-s);border-bottom:1px solid var(--border);white-space:nowrap}
@@ -36,49 +39,79 @@ th{background:var(--head);font-size:var(--size-label);color:var(--muted)}
 tr:nth-child(even) td{background:var(--stripe)}
 td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}
 tr.total td{font-weight:600}
-label{display:block;font-size:var(--size-label);color:var(--muted);margin-bottom:var(--space-xs)}
-select{font-size:var(--size-input);padding:var(--space-xs);border:1px solid var(--border);border-radius:var(--radius);background:var(--bg);color:var(--fg);max-width:100%}
-.field{margin:var(--space-m) 0}
 .new{outline:2px dashed var(--ink);outline-offset:4px}
+ul.states{margin:0;padding-left:var(--space-m)}
+ul.states li{margin:var(--space-xs) 0}
+@media (max-width:600px){.desk-only{display:none}}
 </style>
 </head>
 <body>
-<div class="banner">MOCKUP: not production code. Dashed outlines mark what #891 adds or changes on a project's CI page (/projects/acme/shop/ci).</div>
+<div class="banner">MOCKUP: not production code. Dashed outlines mark what #891 adds or changes: a project's CI page (/projects/acme/shop/ci, sample /sample/ci) and the every-project CI page (/ci, sample /sample/ci-every).</div>
 <div class="frames">
-  <div class="frame desk"><div class="cap">Desk, 1000 px</div><main id="desk"></main></div>
-  <div class="frame phone"><div class="cap">Phone, 390 px</div><main id="phone"></main></div>
+  <div class="frame desk"><div class="cap">Project CI page · desk, 1000 px</div><main id="desk"></main></div>
+  <div class="frame phone"><div class="cap">Project CI page · phone, 390 px</div><main id="phone"></main></div>
+  <div class="frame desk"><div class="cap">Every-project CI page · desk, 1000 px</div><main id="every-desk"></main></div>
+  <div class="frame phone"><div class="cap">Every-project CI page · phone, 390 px (the new column is desk only)</div><main id="every-phone"></main></div>
 </div>
 <script>
-// The sample the Desk's preview serves (engine/desk/samples.py ci_snapshot after #891): Snapshot.tip, tip_ci, spent.
+// The samples the Desk's preview serves (engine/desk/samples.py after #891): Snapshot.tip, tip_ci, spent.
 const snap = {project: "acme/shop", default_branch: "main", tip: "5d1e0c2a21797c0ffee", tip_ci: "passed",
-  spent: {landed: 11, places: [["landing", 20, 1180], ["pull request", 0, 0], ["default branch", 3, 177], ["elsewhere", 0, 0]]}};
-const words = {passed: "passed its tests", failed: "failed its tests", running: "is being tested",
+  spent: {landed: 11, places: [["landing", 20, 1180], ["test step", 0, 0], ["pull request", 0, 0],
+                               ["default branch", 3, 177], ["elsewhere", 0, 0]]}};
+// Each tip_ci word: the sentence, then a mark that carries the word too (never colour alone).
+const tipSentence = {passed: "passed its tests", failed: "failed its tests", running: "is being tested",
   none: "has no tests yet: the landing starts them"};
-const marks = {passed: '<span class="mark passed">✓ Passed</span>', none: '<span class="mark none">○ No tests</span>'};
+const tipMark = {passed: '<span class="mark passed">✓ passed</span>', failed: '<span class="mark stuck">✕ failed</span>',
+  running: '<span class="mark current">◔ running</span>', none: '<span class="mark unknown">? no tests</span>',
+  "": '<span class="mark unknown">? not read</span>'};
 const fmt = n => n.toLocaleString("en-US");
+const where = p => p === "default branch" ? snap.default_branch : p;
+function tip(word) {
+  const sentence = word === "" ? `${snap.default_branch}'s newest commit's tests could not be read`
+    : `${snap.default_branch}'s newest commit (${snap.tip.slice(0, 7)}) ${tipSentence[word]}`;
+  return `${sentence}. ${tipMark[word]}`;
+}
+function week(s, error) {
+  if (!s) return `<p class="lede">This week's test runs could not be read: ${error}</p>`;
+  const runs = s.places.reduce((a, p) => a + p[1], 0), mins = s.places.reduce((a, p) => a + p[2], 0);
+  const lede = s.landed ? `${(runs / s.landed).toFixed(1)} test runs per landed change this week; the aim is 1, plus 1 for each fix round.`
+                        : `No change landed this week: ${fmt(runs)} test runs, ${fmt(mins)} job-minutes.`;
+  const rows = s.places.map(p => `<tr><td>${where(p[0])}</td><td class="num">${fmt(p[1])}</td><td class="num">${fmt(p[2])}</td></tr>`).join("");
+  return `<p class="lede">${lede}</p>
+  <div class="scroll"><table><thead><tr><th>Where</th><th class="num">Runs</th><th class="num">Job-minutes</th></tr></thead>
+  <tbody>${rows}<tr class="total"><td>All</td><td class="num">${fmt(runs)}</td><td class="num">${fmt(mins)}</td></tr></tbody></table></div>`;
+}
 function page() {
-  const s = snap.spent, runs = s.places.reduce((a, p) => a + p[1], 0), mins = s.places.reduce((a, p) => a + p[2], 0);
-  const per = s.landed ? (runs / s.landed).toFixed(1) : null;
-  const lede = per ? `${per} test runs a landed change this week; the aim is 1, and 1 more for each fix round.`
-                   : `No change landed this week: ${fmt(runs)} runs, ${fmt(mins)} job-minutes.`;
-  const rows = s.places.map(p => `<tr><td>${p[0]}</td><td class="num">${fmt(p[1])}</td><td class="num">${p[2] ? fmt(p[2]) : "0"}</td></tr>`).join("");
   return `<h1>acme/shop · CI</h1>
   <p class="lede"><span>CI runs on pool, which is healthy (3 runners online, 1 busy). 1 job is stuck.</span>
-  <span class="new">main's newest commit (${snap.tip.slice(0, 7)}) ${marks[snap.tip_ci] || ""} ${words[snap.tip_ci]}.</span></p>
+  <span class="new">${tip(snap.tip_ci)}</span></p>
   <p class="note">As of 14:02.</p>
-  <section class="new"><h2>Tests this week</h2>
-  <p class="lede">${lede}</p>
-  <p class="note">${fmt(runs)} runs, ${fmt(mins)} job-minutes, ${s.landed} changes landed.</p>
-  <div class="scroll"><table><thead><tr><th>Where</th><th class="num">Runs</th><th class="num">Job-minutes</th></tr></thead>
-  <tbody>${rows}<tr class="total"><td>All</td><td class="num">${fmt(runs)}</td><td class="num">${fmt(mins)}</td></tr></tbody></table></div>
-  </section>
-  <h2>Settings</h2>
-  <div class="field new"><label for="pr">Full tests on pull requests</label>
-  <select id="pr"><option selected>No: only where a flow starts them</option><option>Yes: on every push to a pull request too</option></select>
-  <p class="note">yes only when pull requests come from outside this project's flows; changing it rewrites the test workflows' triggers</p></div>`;
+  <section class="new"><h2>Tests this week</h2>${week(snap.spent)}</section>
+  <section class="new"><h2>The same page in its other states</h2>
+  <h3>The finding's last sentence, for each state of main's newest commit</h3>
+  <ul class="states">${["failed", "running", "none", ""].map(w => `<li>${tip(w)}</li>`).join("")}</ul>
+  <h3>Tests this week, nothing landed</h3>
+  ${week({landed: 0, places: [["landing", 0, 0], ["test step", 0, 0], ["pull request", 0, 0], ["default branch", 3, 177], ["elsewhere", 0, 0]]})}
+  <h3>Tests this week, not read</h3>
+  ${week(null, "the CI system did not answer (gh: HTTP 502)")}
+  </section>`;
+}
+const projects = [
+  {name: "acme/shop", state: "healthy", per: 2.1},
+  {name: "acme/blog", state: "healthy", per: null, landed: 0},
+  {name: "acme/infra", state: "could not be read", per: undefined},
+];
+function every(phone) {
+  const col = p => p.per === undefined ? "not read" : p.per === null ? "none landed" : p.per.toFixed(1);
+  const head = `<th>Project</th><th>CI</th>${phone ? "" : '<th class="num new">Runs per landed change</th>'}`;
+  const rows = projects.map(p => `<tr><td>${p.name}</td><td>${p.state}</td>${phone ? "" : `<td class="num">${col(p)}</td>`}</tr>`).join("");
+  return `<h1>CI</h1><p class="lede">3 projects: 2 healthy, 1 could not be read.</p>
+  <div class="scroll"><table><thead><tr>${head}</tr></thead><tbody>${rows}</tbody></table></div>`;
 }
 document.getElementById("desk").innerHTML = page();
 document.getElementById("phone").innerHTML = page();
+document.getElementById("every-desk").innerHTML = every(false);
+document.getElementById("every-phone").innerHTML = every(true);
 </script>
 </body>
 </html>
