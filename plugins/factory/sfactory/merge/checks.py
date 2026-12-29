@@ -63,6 +63,10 @@ class Reading:
     state: State
     words: str
     head: str = ""
+    why: str = ""  # a commit with no checks: the reason `without_checks` read it by (DOCS_ONLY, NO_CI), which a face words
+
+
+DOCS_ONLY, NO_CI = "docs-only", "no-ci"  # why a commit with no checks needs no start: it changes only what CI skips; no CI
 
 
 def read(pr: PullRequest, head: str, checks: tuple[Check, ...], policy: Policy) -> Reading:
@@ -79,16 +83,17 @@ def without_checks(head: str, policy: Policy, files: tuple[str, ...], configured
     """How a commit with no checks at all reads: the one rule the "Run the full tests" step and the lane share.
     Docs-only (`[merge] docs_only`, the paths CI skips) passes. With no CI configured (`configured`, the CI system's
     own answer, or checks the forge shows on the default branch from a CI the factory has no port for) it passes,
-    unless `[ci] gate` names a check, which can then never pass: GONE, with the words. None: CI runs here, so the
-    commit's full tests are to be started."""
+    unless `[ci] gate` names a check, which can then never pass: GONE, with the words. Each reading names its reason
+    (`why`), which a face words (ci/control.py TIP_WORDS). None: CI runs here, so the commit's full tests are to be
+    started."""
     if policy.is_docs_only(files):
-        return Reading(State.PASSED, "docs-only, no checks", head)
+        return Reading(State.PASSED, "docs-only, no checks", head, DOCS_ONLY)
     if configured:
         return None
     if policy.gate_check:
         return Reading(State.GONE, f"no CI is configured here, so '{policy.gate_check}' ([ci] gate) can never pass",
-                       head)
-    return Reading(State.PASSED, "no CI configured", head)
+                       head, NO_CI)
+    return Reading(State.PASSED, "no CI configured", head, NO_CI)
 
 
 def judge(checks: tuple[Check, ...], policy: Policy, head: str = "") -> Reading:

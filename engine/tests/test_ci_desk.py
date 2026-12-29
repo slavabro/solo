@@ -165,17 +165,20 @@ class CiRenderTest(unittest.TestCase):
         self.assertIn("raise max_shards in [ci.suites.engine]", html)  # over budget with both shards the ceiling allows
 
     def test_the_finding_says_the_default_branchs_newest_commit_and_its_tests_with_the_mark_after(self):
-        for word, (said, key) in ci.TIP_WORDS.items():
+        for word, (said, key, own) in ci.TIP_WORDS.items():
             with self.subTest(word):
                 html = ci_pages.finding(snap(tip=TIP, tip_ci=word, tip_error="ignored when read"))
                 self.assertIn(f"main&#x27;s newest commit (5d1e0c2) {said}", html)
-                self.assertTrue(html.endswith(f"{said} {mark(key)}"), html)  # the state in words, its mark after
+                self.assertTrue(html.endswith(f"{said} {mark(key, own)}"), html)  # the state in words, its mark after
                 self.assertNotIn("ignored when read", html)
         self.assertIn('data-state="failed">', ci_pages.finding(snap(tip=TIP, tip_ci="failed")))  # ✕ Failed
         self.assertIn("<span>Failed</span></span>", ci_pages.finding(snap(tip=TIP, tip_ci="failed")))
         self.assertIn("<span>Running</span></span>", ci_pages.finding(snap(tip=TIP, tip_ci="running")))  # ▶ Running
         self.assertIn("main&#x27;s newest commit (5d1e0c2) has no tests yet: the landing starts them.",
                       ci_pages.finding(snap(tip=TIP, tip_ci="none")))
+        docs = ci_pages.finding(snap(tip=TIP, tip_ci=ci.DOCS_ONLY))  # no tests run: never marked passed
+        self.assertIn("<span>No tests needed</span></span>", docs)
+        self.assertNotIn('data-state="passed"', docs)
         unread = ci_pages.finding(snap(tip=TIP, tip_ci="", tip_error="gh: rate limited"))
         self.assertTrue(unread.endswith("main&#x27;s newest commit&#x27;s tests could not be read: gh: rate limited. "
                                         + mark("unknown")), unread)

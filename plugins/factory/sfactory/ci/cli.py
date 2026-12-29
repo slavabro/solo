@@ -64,8 +64,8 @@ def status_text(snap: Snapshot, now: float) -> str:
     lines = [f"project      {snap.project}   ({snap.provider or 'no CI system'})"]
     if snap.error:
         lines.append(f"note         {snap.error}")
-    said, mark = control.tip_words(snap)  # the one sentence for the default branch's newest commit, its mark after it
-    lines.append(f"newest       {said}  {words.text(mark)}")
+    said, mark, word = control.tip_words(snap)  # the one sentence for the default branch's newest commit, its mark after
+    lines.append(f"newest       {said}  {words.text(mark, word)}")
     if snap.order:
         lines.append(f"order        {' → '.join(snap.order)}   (from {'the Desk / factory ci use' if snap.order_source == 'live' else '.factory.toml'})")
     lines.append(f"runs on      {snap.current or 'not set yet (factory ci tick sets it)'}")

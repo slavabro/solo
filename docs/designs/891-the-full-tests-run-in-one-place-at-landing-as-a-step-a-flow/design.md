@@ -2609,3 +2609,10 @@ re-runs and both settings groups; the unread and nothing-landed cases are held b
   test by its whole id as Python 3.11+ prints it, measures "from your yes" only from the approval the change was
   queued on, and returns `Line` rows with their read state. (6) `fulltests.always(default_branch)` replaces `ALWAYS`,
   `Setting.choices` carries a setting's choice words, and `window_words` takes the zone. Recommended: keep all six.
+- [ ] The review's bar (build round 3) asked for three more: (1) `GitHubForge.commit_files` reads every page of a
+  commit's files (`--paginate --slurp`), as `files` reads a pull request's. (2) The one rule names its reason:
+  `checks.Reading` gains `why` (`checks.DOCS_ONLY`, `checks.NO_CI`, set by `without_checks`), `lane.untested_reading`
+  returns the step's reading of the base's untested newest commit (`untested` and `control.tip_of` both read it), and
+  `tip_of` no longer tests docs-only itself. (3) `control.tip_words` gives (the sentence, its mark key, the mark's word
+  or None) in place of (the sentence, its mark key): a docs-only newest commit is marked "» No tests needed", never
+  "✓ Passed", and its sentence no longer names `[merge] docs_only`. Recommended: keep all three.

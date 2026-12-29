@@ -94,8 +94,8 @@ def finding(snap: Snapshot) -> str:
     health = "" if h is None else (f", which is healthy ({e(h.why)})" if h.ok else f", which is down ({e(h.why)})")
     stuck = (f" {plural(len(snap.stuck), 'job')} {'is' if len(snap.stuck) == 1 else 'are'} stuck." if snap.stuck
              else " Nothing is stuck.")
-    said, key = ci.tip_words(snap)
-    return f"{where}{health}.{stuck} {e(said)} {mark(key)}"
+    said, key, word = ci.tip_words(snap)
+    return f"{where}{health}.{stuck} {e(said)} {mark(key, word)}"
 
 
 def shown(snap: Snapshot) -> list[Pipeline]:

@@ -117,10 +117,11 @@ class GitHubForge:
 
     def commit_files(self, sha: str) -> tuple[str, ...]:
         """The files a commit changes against the commit before it (its first parent), as `files` reads a pull
-        request's: a file moved counts under its old name too."""
-        found = self._api(f"{REPO}/commits/{quote(sha, safe='')}") or {}
-        return tuple(dict.fromkeys(n for f in found.get("files") or [] for n in (f.get("filename"),
-                                                                                 f.get("previous_filename")) if n))
+        request's: every page of them (GitHub gives at most 300 to a call), and a file moved counts under its old name
+        too."""
+        pages = self._api(f"{REPO}/commits/{quote(sha, safe='')}?per_page=100", "--paginate", "--slurp") or []
+        return tuple(dict.fromkeys(n for page in pages for f in (page or {}).get("files") or []
+                                   for n in (f.get("filename"), f.get("previous_filename")) if n))
 
     def pushed(self, branch: str) -> str | None:
         try:

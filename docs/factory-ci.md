@@ -206,8 +206,9 @@ Who calls it:
 
 A commit with no checks is read one way by both (`merge/checks.py` `without_checks`): docs-only (`[merge] docs_only`)
 passes, no CI configured passes unless `[ci] gate` names a check (which can then never pass), and otherwise its tests
-are started. The default branch's newest commit is read by it too (`merge/lane.py` `untested`, its files against the
-commit before it), so a docs-only commit or a project with no CI is no work for the lane.
+are started. Each reading names its reason (`why`: `docs-only`, `no-ci`). The default branch's newest commit is read by
+it too (`merge/lane.py` `untested_reading`, its files against the commit before it, every page of them), so a docs-only
+commit or a project with no CI is no work for the lane, and the CI page words the same reason.
 
 ### Where they run, and how to move them
 
@@ -289,8 +290,8 @@ deploy keeps the newest commit that passed); the lane does not hold on it (`base
 page and `factory ci status` say "main's newest commit (abc1234) has no tests yet: the landing starts them", and the
 API's `ci` read carries `tip` and `tip_ci = "none"`. The landing flow's next pass (a change queued, a rollout's end,
 or its hourly net) starts its tests under the default branch's name (`lane/<default branch>` on GitHub Actions). A
-commit the landing will not start says why instead: `docs-only` ("has no tests, and needs none") or `no-ci` ("no CI
-runs here, so nothing starts them"). A commit the lane landed carries its candidate's
+commit the landing will not start says why instead, by the rule's reason: `docs-only` ("has no tests, and needs
+none", marked "» No tests needed", never passed) or `no-ci` ("no CI runs here, so nothing starts them"). A commit the lane landed carries its candidate's
 result, because main moves by fast-forward to the commit the lane tested: main's newest commit reads passed with no
 run on main.
 

@@ -1219,14 +1219,14 @@ class HeldJobsTest(OwnState, unittest.TestCase):
 
 
 class TipTest(OwnState, unittest.TestCase):
-    CASES = {"passed": ("main's newest commit (5d1e0c2) passed its tests.", "passed"),
-             "failed": ("main's newest commit (5d1e0c2) failed its tests.", "failed"),
-             "running": ("main's newest commit (5d1e0c2) is being tested.", "running"),
-             "none": ("main's newest commit (5d1e0c2) has no tests yet: the landing starts them.", "unknown"),
+    CASES = {"passed": ("main's newest commit (5d1e0c2) passed its tests.", "passed", None),
+             "failed": ("main's newest commit (5d1e0c2) failed its tests.", "failed", None),
+             "running": ("main's newest commit (5d1e0c2) is being tested.", "running", None),
+             "none": ("main's newest commit (5d1e0c2) has no tests yet: the landing starts them.", "unknown", None),
              control.DOCS_ONLY: ("main's newest commit (5d1e0c2) has no tests, and needs none: it changes only paths "
-                                 "CI skips ([merge] docs_only).", "passed"),
+                                 "CI skips.", "skipped", "No tests needed"),
              control.NO_CI: ("main's newest commit (5d1e0c2) has no tests: no CI runs here, so nothing starts them.",
-                             "unknown")}
+                             "unknown", None)}
 
     def test_a_newest_commit_with_no_tests_is_read_as_the_lane_reads_it(self):
         """Only a commit the landing will start says it does: a docs-only one needs none, and where no CI runs
@@ -1253,14 +1253,32 @@ class TipTest(OwnState, unittest.TestCase):
             def configured(self):
                 return False
         docs = Policy(docs_only=(re_.compile(r"docs/.*"),))
-        for why, files, provider, word in (("docs-only", ("docs/a.md",), FakeProvider(settings(), {}), control.DOCS_ONLY),
-                                           ("no CI here", ("src/a.py",), Off(settings(), {}), control.NO_CI),
-                                           ("CI runs here", ("src/a.py",), FakeProvider(settings(), {}), "none")):
+        gated = Policy(docs_only=docs.docs_only, gate_check="CI OK")
+        for why, files, provider, pol, word in (
+                ("docs-only", ("docs/a.md",), FakeProvider(settings(), {}), docs, control.DOCS_ONLY),
+                ("no CI here", ("src/a.py",), Off(settings(), {}), docs, control.NO_CI),
+                ("no CI here, a gate named", ("src/a.py",), Off(settings(), {}), gated, control.NO_CI),
+                ("CI runs here", ("src/a.py",), FakeProvider(settings(), {}), docs, "none")):
             with self.subTest(why), mock.patch.object(forge_github, "GitHubForge", Forge), \
                     mock.patch.object(releases, "ci", lambda root, sha, policy: "none"), \
-                    mock.patch.object(merge_settings, "policy", lambda cfg: docs), \
+                    mock.patch.object(merge_settings, "policy", lambda cfg, pol=pol: pol), \
                     mock.patch.object(control.config_mod, "load_committed", lambda root: None):
                 self.assertEqual(control.tip_of(Path("."), "main", provider), ("5d1e0c2" + "0" * 33, word, ""))
+
+    def test_every_reason_the_one_rule_gives_has_its_sentence(self):
+        """The tip's words follow the rule the step and the lane share (merge/checks.py `without_checks`): each reason
+        it reads a commit with no checks by is a sentence here, so a reason added there cannot be worded as another."""
+        import re as re_
+        from sfactory.merge import checks
+        from sfactory.merge.decide import Policy
+
+        docs = re_.compile(r"docs/.*")
+        for pol, files, configured in ((Policy(docs_only=(docs,)), ("docs/a.md",), True),
+                                       (Policy(), ("src/a.py",), False),
+                                       (Policy(gate_check="CI OK"), ("src/a.py",), False)):
+            ruled = checks.without_checks("5d1e0c2", pol, files, configured)
+            with self.subTest(ruled.words):
+                self.assertIn(ruled.why, control.TIP_WORDS)
 
     def snap(self, tip):
         p = FakeProvider(settings(), {"pool": True, "hosted": True})
@@ -1281,7 +1299,7 @@ class TipTest(OwnState, unittest.TestCase):
                 self.assertEqual(control.tip_words(self.snap(("5d1e0c2" + "0" * 33, word, ""))), said)
         unread = control.tip_words(self.snap(("", "", "gh: could not resolve host")))
         self.assertEqual(unread, ("main's newest commit's tests could not be read: gh: could not resolve host.",
-                                  "unknown"))
+                                  "unknown", None))
 
     def test_the_summary_carries_the_tip_and_its_words(self):
         data = control.summary(self.snap(("5d1e0c2" + "0" * 33, "passed", "")), NOW)
@@ -1316,6 +1334,8 @@ class CiStatusCliTest(unittest.TestCase):
 
         text = status()
         self.assertIn("newest       main's newest commit (5d1e0c2) passed its tests.  ✓ Passed", text)
+        docs = cli.status_text(replace(snap, tip_ci=control.DOCS_ONLY), NOW)  # ran nothing: never "Passed"
+        self.assertIn("only paths CI skips.  » No tests needed", docs)
         self.assertTrue(text.rstrip("\n").endswith(fulltests.text(tests)))
         self.assertIn("\n\n" + measure.lede(week) + "\n", text)  # the tests read leads with the week's headline
         self.assertIn("This week's landings could not be read: the queue is locked", text)

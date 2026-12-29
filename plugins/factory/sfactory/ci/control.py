@@ -28,6 +28,7 @@ from pathlib import Path
 from .. import config as config_mod
 from .. import display, identity, locks, stores
 from .. import engine as install
+from ..merge.checks import DOCS_ONLY, NO_CI
 from ..ui import fmt
 from . import policy
 from . import view as view_mod
@@ -221,9 +222,8 @@ def tip_of(root: Path, branch: str, provider: Provider) -> tuple[str, str, str]:
     """(the default branch's newest commit, its tests as a release reads them: passed, failed, running or none, why
     either could not be read): the commit's own checks, whichever branch they ran on, judged by the one verdict
     (deploy/releases.py `ci`), so a commit the lane tested on its candidate branch reads passed with no run on main. A
-    commit with none is read as the lane reads it (merge/lane.py `untested`): `none` when the landing starts them,
-    DOCS_ONLY when it changes only what CI skips, NO_CI when no CI runs here, so no sentence promises a start that never
-    comes."""
+    commit with none is read as the lane reads it (merge/lane.py `untested_reading`): `none` when the landing starts
+    them, else the reason the one rule gives (DOCS_ONLY, NO_CI), so no sentence promises a start that never comes."""
     from ..deploy import releases
     from ..gh import GhError
     from ..merge import lane as lane_mod
@@ -243,32 +243,31 @@ def tip_of(root: Path, branch: str, provider: Provider) -> tuple[str, str, str]:
         if said != "none":
             return sha, said, ""
         base = BaseCi(False, untested=sha, untested_files=forge.commit_files(sha))
-        if policy.is_docs_only(base.untested_files):
-            return sha, DOCS_ONLY, ""
-        runs = lambda: fulltests.runs_here(provider, forge, branch)[0]  # noqa: E731 — asked only when not docs-only
-        return sha, "none" if lane_mod.untested(base, policy, runs) else NO_CI, ""
+        ruled = lane_mod.untested_reading(base, policy, lambda: fulltests.runs_here(provider, forge, branch)[0])
+        return sha, "none" if ruled is None else ruled.why, ""
     except (ForgeError, GhError, ProviderError, config_mod.ConfigError, OSError) as e:
         return "", "", str(e)
 
 
-DOCS_ONLY, NO_CI = "docs-only", "no-ci"  # a newest commit with no tests that the landing will not start (tip_of)
-# (the sentence, its mark key: sfactory/status.py) for the default branch's newest commit, by its tests
-TIP_WORDS = {"passed": ("passed its tests.", "passed"), "failed": ("failed its tests.", "failed"),
-             "running": ("is being tested.", "running"),
-             "none": ("has no tests yet: the landing starts them.", "unknown"),
-             DOCS_ONLY: ("has no tests, and needs none: it changes only paths CI skips ([merge] docs_only).", "passed"),
-             NO_CI: ("has no tests: no CI runs here, so nothing starts them.", "unknown")}
+# (the sentence, its mark's key: sfactory/status.py, the mark's word when the key's own would mislead) for the default
+# branch's newest commit, by its tests; a commit with no tests and no start, by the one rule's reason (checks.DOCS_ONLY,
+# checks.NO_CI)
+TIP_WORDS = {"passed": ("passed its tests.", "passed", None), "failed": ("failed its tests.", "failed", None),
+             "running": ("is being tested.", "running", None),
+             "none": ("has no tests yet: the landing starts them.", "unknown", None),
+             DOCS_ONLY: ("has no tests, and needs none: it changes only paths CI skips.", "skipped", "No tests needed"),
+             NO_CI: ("has no tests: no CI runs here, so nothing starts them.", "unknown", None)}
 
 
-def tip_words(snap: Snapshot) -> tuple[str, str]:
-    """The one sentence for the default branch's newest commit and its tests, and its mark's key, which the finding,
-    `factory ci status` and the API's `ci` read all take from here; the mark comes after the sentence, so the state is
-    never told by colour alone."""
+def tip_words(snap: Snapshot) -> tuple[str, str, str | None]:
+    """The one sentence for the default branch's newest commit and its tests, its mark's key and the mark's word (None:
+    the key's own), which the finding, `factory ci status` and the API's `ci` read all take from here; the mark comes
+    after the sentence, so the state is never told by colour alone."""
     branch = snap.default_branch or "the default branch"
     if snap.tip_ci in TIP_WORDS and snap.tip:
-        said, mark = TIP_WORDS[snap.tip_ci]
-        return f"{branch}'s newest commit ({snap.tip[:7]}) {said}", mark
-    return f"{branch}'s newest commit's tests could not be read: {snap.tip_error or 'not read'}.", "unknown"
+        said, mark, word = TIP_WORDS[snap.tip_ci]
+        return f"{branch}'s newest commit ({snap.tip[:7]}) {said}", mark, word
+    return f"{branch}'s newest commit's tests could not be read: {snap.tip_error or 'not read'}.", "unknown", None
 
 
 def will_rescue(found: list, pipelines: list[Pipeline]) -> list:

@@ -484,12 +484,17 @@ def names(pr: int) -> tuple[str, str]:
 
 
 def untested(base: BaseCi, policy: Policy, configured: Callable[[], bool]) -> str:
-    """The base's newest commit when it has no checks and is the lane's to test; "" when it has checks, or when it
-    reads as the "Run the full tests" step reads a commit with none (checks.without_checks: docs-only, or no CI here),
-    which is no work for the lane. Whether CI runs here is asked only of a commit that is not docs-only."""
-    if not base.untested or policy.is_docs_only(base.untested_files):
-        return ""
-    return base.untested if without_checks(base.untested, policy, base.untested_files, configured()) is None else ""
+    """The base's newest commit when it has no checks and is the lane's to test; "" when it has checks, or when the
+    step's rule reads it as needing no start (`untested_reading`), which is no work for the lane."""
+    return base.untested if base.untested and untested_reading(base, policy, configured) is None else ""
+
+
+def untested_reading(base: BaseCi, policy: Policy, configured: Callable[[], bool]) -> Reading | None:
+    """How the "Run the full tests" step reads the base's newest commit with no checks (`base.untested`), by the one
+    rule (checks.without_checks), its reason with it: None when CI runs here, so its tests are to be started. Whether
+    CI runs here is asked only of a commit that is not docs-only."""
+    files = base.untested_files
+    return without_checks(base.untested, policy, files, not policy.is_docs_only(files) and configured())
 
 
 def live_at(root: Path, rev: config_mod.Revision) -> list[str]:

@@ -5,6 +5,7 @@ gate script was held to before the factory owned them; the lane (tests/test_lane
 import contextlib
 import io
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -657,13 +658,16 @@ class ChecksCliTest(unittest.TestCase):
 class BaseCiTest(unittest.TestCase):
     """`base_ci` names the base's newest commit when it has no checks at all (it reached the base outside the lane)."""
 
-    def base(self, newest, older):
+    FILES = [{"files": [{"filename": "docs/a.md"}, {"filename": "b.py", "previous_filename": "a.py"}]}]
+
+    def base(self, newest, older, files=FILES):
         def api(root, *args, **kw):
             path = args[-1]
             if "/commits?sha=" in path:
                 return [{"sha": "c1"}, {"sha": "c2"}] if "page=1" in path else []
-            if path.endswith("/commits/c1"):  # the untested commit's own files, against the one before it
-                return {"files": [{"filename": "docs/a.md"}, {"filename": "b.py", "previous_filename": "a.py"}]}
+            if "/commits/c1?" in path:  # the untested commit's own files, against the one before it: every page
+                self.assertEqual(args[:-1], ("--paginate", "--slurp"))
+                return files
             return {"check_runs": (newest if "/commits/c1/" in path else older) if "page=1" in path else []}
         with mock.patch.object(gh, "api", api):
             return github.GitHubForge(Path("."), policy=d.Policy(gate_check="CI OK")).base_ci("main")
@@ -677,6 +681,15 @@ class BaseCiTest(unittest.TestCase):
         self.assertEqual(self.base(running, passed), BaseCi(False))
         self.assertEqual(self.base([], red), BaseCi(True, "u", untested="c1", untested_files=files))
         self.assertEqual(self.base(passed, red), BaseCi(False))
+
+    def test_a_commit_with_more_files_than_one_page_is_read_to_its_last(self):
+        """GitHub gives a commit's files 300 to a call: one whose first page is all docs and whose code comes on a later
+        page is not read as docs-only, so the lane still tests it."""
+        docs = [{"filename": f"docs/{n}.md"} for n in range(300)]
+        got = self.base([], [{"name": "CI OK", "status": "completed", "conclusion": "success"}],
+                        files=[{"files": docs}, {"files": [{"filename": "src/a.py"}]}])
+        self.assertEqual(got.untested_files[-1], "src/a.py")
+        self.assertFalse(d.Policy(docs_only=(re.compile(r"docs/.*"),)).is_docs_only(got.untested_files))
 
 
 class ReleasesCiTest(unittest.TestCase):
@@ -832,6 +845,8 @@ class OneVerdictTests(unittest.TestCase):
 
     def readers(self, runs):
         def api(root, *args, **kw):
+            if "/commits/c1?" in args[-1]:  # the commit's own files, every page of them
+                return [{"files": [{"filename": "src/a.py"}]}]
             return [{"sha": "c1"}] if "/commits?sha=" in args[-1] else {"check_runs": runs}
         with mock.patch.object(gh, "api", api):
             forge = github.GitHubForge(Path("."), policy=self.POL)
