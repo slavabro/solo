@@ -66,13 +66,22 @@ class Tasks:
 @dataclass(frozen=True)
 class Counted:
     """What of the run log turns with time alone, as of one read: the runs started in the last 24 hours and in the
-    24 hours before, and the open runs slow in the step they are in (past its usual: `step_usuals`). Carried in the
-    read's value as facts, so the re-read at the reader's fresh finds a run leaving the 24 hours or turning slow as a
-    new version, and the page is pushed it; a page never measures them to its own moment."""
+    24 hours before, the open runs slow in the step they are in (past its usual: `step_usuals`), and how long each
+    open step of an open run had run as of the read (`open`, keyed by `open_key`). Carried in the read's value as
+    facts, so the re-read at the reader's fresh finds a run leaving the 24 hours or turning slow as a new version, and
+    the page is pushed it; a page never measures them to its own moment. `open` moves with the clock alone: it is the
+    read's moment, declared by its path on the `overview.runs` reader (`Reader.clock`), so its moving alone is no new
+    version and the page shows it as of the read."""
 
     day: tuple[str, ...] = ()  # run ids
     day_before: tuple[str, ...] = ()
     slow: tuple[str, ...] = ()
+    open: Mapping[str, float] = field(default_factory=dict)  # open_key(run, step) -> seconds it had run at the read
+
+
+def open_key(run_id: str, seq: int) -> str:
+    """An open step's key in `Counted.open`: its run and its row's seq."""
+    return f"{run_id}:{seq}"
 
 
 def counted(runs: list[Any], now: float) -> Counted:
@@ -83,8 +92,10 @@ def counted(runs: list[Any], now: float) -> Counted:
         begun = _ts(step.begun) if step is not None and not run.ended else None
         if begun is not None and (u := usual.get((run.process, step.step))) is not None and u.outside(now - begun):
             slow.append(run.id)
+    opened = {open_key(run.id, st.seq): max(0.0, now - b) for run in runs if not run.ended for st in run.steps
+              if not st.ended and (b := _ts(st.begun)) is not None}
     return Counted(tuple(r.id for r in runs if _started(r) >= now - 86400),
-                   tuple(r.id for r in runs if now - 2 * 86400 <= _started(r) < now - 86400), tuple(slow))
+                   tuple(r.id for r in runs if now - 2 * 86400 <= _started(r) < now - 86400), tuple(slow), opened)
 
 
 @dataclass(frozen=True)
@@ -1121,18 +1132,20 @@ def ci_trend(r: Reads) -> str:
 
 
 def steps_trend(r: Reads) -> str:
-    """Where flow time went in the trend window: each (flow, step)'s share of the time runs spent in steps that ended.
-    An open step is said ("one still open") and counted once it ends: its time so far grows with the clock alone, which
-    no read finds and a live part is never redrawn for."""
+    """Where flow time went in the trend window: each (flow, step)'s share of the time runs spent in steps, an open
+    step counted with its time as of the run log's read (`Counted.open`: a step waiting for a decision is time too),
+    and said ("one still open")."""
     if (unknown := runlog_unread(r, "Time per step", "/runs")) is not None:
         return unknown
     spent: dict[tuple[str, str, str], list[float]] = {}
+    opened = r.counts.open
     for x in r.runs:
         for st in x.steps:
-            b = _ts(st.begun)
-            end = _ts(st.ended)
-            if b is not None and end is not None:
-                spent.setdefault((x.project, x.process, st.step), []).append(max(0.0, end - b))
+            b, end = _ts(st.begun), _ts(st.ended)
+            seconds = (max(0.0, end - b) if b is not None and end is not None else
+                       opened.get(open_key(x.id, st.seq)) if not st.ended and not x.ended else None)
+            if seconds is not None:
+                spent.setdefault((x.project, x.process, st.step), []).append(seconds)
     whole = sum(sum(v) for v in spent.values())
     if not whole:
         return tile("Time per step", "/runs", empty(f"No step ran in the last {r.days} days."))
@@ -1140,7 +1153,7 @@ def steps_trend(r: Reads) -> str:
     rows = []
     for (project, process, step), took in spent.items():
         note = (f"{ui_fmt.share(sum(took), whole)} · {plural(len(took), 'time')}"
-                + (" · one still open, counted when it ends" if (project, process, step) in open_steps else ""))
+                + (" · one still open" if (project, process, step) in open_steps else ""))
         named = step_name(r, project, process, step)
         rows.append((f'{e(named or "—")} <span class="note">{e(flow_name(r, project, process))}</span>', sum(took),
                      e(note)))

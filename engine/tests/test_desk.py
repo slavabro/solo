@@ -2017,7 +2017,7 @@ class EngineReadsTest(unittest.TestCase):
 
     def on_engine(self, settings: EngineSettings, op: Any, *_: Any) -> Any:
         self.asked.append("heard")
-        return ops.Heard("build", "running build's commands", "2026-12-01T00:00:00+00:00", 30)
+        return ops.Heard("build", "running build's commands", "2026-12-01T00:00:00+00:00")
 
     def test_what_a_run_was_last_heard_doing_is_a_kept_reading_named_by_its_live_key(self) -> None:
         from types import SimpleNamespace

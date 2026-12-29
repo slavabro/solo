@@ -2414,7 +2414,7 @@ class StartsAndWaits(unittest.TestCase):
         item = next(i for i in ops.inbox(self.settings) if i["run"] == run.id)
         self.assertEqual((item["working"], item["outcomes"]), (True, ["continue", "stop"]))
         self.assertNotIn(run.id, ops.waiting_ids(self.settings))
-        heard = ops.Heard("plan", "a Bash call in flight: make all", runlog.now(), 120, overdue=True)  # ops.run_heard's
+        heard = ops.Heard("plan", "a Bash call in flight: make all", runlog.now(), overdue=True)  # ops.run_heard's
         line = run_line(runlog.get(run.id), ops.waits(self.settings), heard)
         self.assertIn("Running", line)
         self.assertIn("ago: a Bash call in flight: make all (overdue: asked whether to stop it)", line)

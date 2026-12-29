@@ -72,10 +72,12 @@ def run_line(run: runlog.Run, waits: ops.Waits | None = None, heard: ops.Heard |
     return line
 
 
-def heard_words(heard: ops.Heard) -> str:
-    """"42 min ago: a Bash call in flight", and that it is overdue by the bound its own call declared."""
+def heard_words(heard: ops.Heard, now: float | None = None) -> str:
+    """"42 min ago: a Bash call in flight", the age worked out from when it was heard as the line is drawn (`now`, the
+    clock's by default), and that it is overdue by the bound its own call declared."""
     overdue = " (overdue: asked whether to stop it)" if heard.overdue else ""
-    return f"{ui_fmt.duration(heard.seconds)} ago: {heard.what}{overdue}"
+    ago = max((time.time() if now is None else now) - datetime.fromisoformat(heard.at).timestamp(), 0.0)
+    return f"{ui_fmt.duration(int(ago))} ago: {heard.what}{overdue}"
 
 
 def schedule_line(s: ops.ScheduleView) -> str:

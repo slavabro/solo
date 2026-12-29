@@ -637,7 +637,7 @@ class HeardTest(unittest.IsolatedAsyncioTestCase):
                     await asyncio.sleep(0.05)
                 assert got is not None
                 self.assertEqual((got.step, got.what, got.overdue), ("prepare", what, False))
-                self.assertGreaterEqual(got.seconds, 0)
+                self.assertIsNotNone(runlog.parse_ts(got.at))  # when it was heard, a fact: never an age
                 go.set()
                 await handle.result()
                 self.assertIsNone(await ops.run_heard(env.client, run))  # nothing runs: nothing heard

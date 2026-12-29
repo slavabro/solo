@@ -25,7 +25,7 @@ from factory_runtime.live.core.model import Answer, ReadKey, ReadSpec, Scope, Un
 from factory_runtime.live.ports import Clock, Ticker
 
 from engine.factory import stores
-from engine.readings import READING_CLOCK, Reading, Readings
+from engine.readings import READING_CLOCK, Reader, Reading, Readings
 
 
 def answer_of(reading: Reading[Any]) -> Answer:
@@ -42,7 +42,13 @@ def version(reading: Reading[Any]) -> str:
     to the read it shows, so its stream owes it nothing it already shows; "" for a read never answered."""
     if reading.under_way:
         return ""
-    return version_of(answer_of(reading), READING_CLOCK)
+    return version_of(answer_of(reading), clock_fields(reading.reader))
+
+
+def clock_fields(reader: Reader | None) -> frozenset[str]:
+    """What the change test leaves out of a reader's value: the clocks of the readings it nests, and the fields its
+    reader declares as the read's own moment (`Reader.clock`)."""
+    return READING_CLOCK | (reader.clock if reader is not None else frozenset())
 
 
 class DeskProducer:
@@ -66,7 +72,8 @@ class DeskProducer:
 class Specs:
     """`spec_of(kind)` for the hub, from the readers as they are declared and tuned now: every reader is read again
     while viewed at its own `fresh`, local or not (a notice only brings that read forward); its scope is the reader's
-    own, and which scopes exist is the rule declared with its fetch; a nested reading's clock is no change."""
+    own, and which scopes exist is the rule declared with its fetch; a nested reading's clock, and a field the reader
+    declares as the read's moment, are no change."""
 
     def __init__(self, readings: Readings) -> None:
         self.readings = readings
@@ -80,7 +87,7 @@ class Specs:
             raise UnknownRead(f"{kind} is not read by this Desk")
         scoped = kept.reader.scope != Scope.NONE
         return ReadSpec(kind, kept.fresh, scope=kept.reader.scope, accepts=kept.accepts if scoped else None,
-                        clock_fields=READING_CLOCK, send_value=False)
+                        clock_fields=clock_fields(kept.reader), send_value=False)
 
 
 class Notices:

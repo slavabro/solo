@@ -18,7 +18,7 @@ import tempfile
 import threading
 import time
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import quote, unquote
 from typing import Any
@@ -31,11 +31,12 @@ from factory_runtime.live.testing.fakes import FakeClock, FakeProducer, FakeTick
 from engine import cli, live as live_mod, ops, readings as readings_mod, registry, schedules, settings as settings_mod, tokens
 from engine.desk import pages, repos
 from engine.activities import feeds as feed_activities
-from engine.factory import install, stores, ui, ui_fmt
+from engine.factory import agentsession, install, runlog, stores, ui, ui_fmt, usage
 from engine.readings import READERS, Reader, Reading, Readings
 from engine.settings import EngineSettings
 from tests import STATE
 from tests.test_desk import Isolated, Served, behind_pages
+from tests.repo_fixture import git, make_repo
 from tests.test_desk_samples import desk_branches
 
 ACME = lambda scope: scope.startswith("acme/")  # noqa: E731 — the scopes the fakes' "g" has: acme's projects
@@ -452,6 +453,226 @@ class FleetSilenceTest(unittest.TestCase, Isolated, Served):
         self.assertNotIn("all reporting", page)
 
 
+REAL_DATETIME = datetime  # the clock's own, before a test moves it
+
+
+class _AnyDatetime(type):
+    """A moved datetime class that still takes every datetime as one of its own (`isinstance`), so a module that
+    checks a value made by the real class reads it as before."""
+
+    def __instancecheck__(cls, obj: object) -> bool:
+        return isinstance(obj, REAL_DATETIME)
+
+    def __subclasscheck__(cls, sub: type) -> bool:
+        return issubclass(sub, REAL_DATETIME)
+
+
+@contextlib.contextmanager
+def moved_clock(offset: list[float]) -> Any:
+    """The wall clock `offset[0]` seconds on from the real one, everywhere the factory reads it: `time.time`, and
+    `datetime.now` in every engine, factory and runtime module however it imported it (the class, or the module)."""
+    real_time = time.time
+
+    class Moved(REAL_DATETIME, metaclass=_AnyDatetime):
+        @classmethod
+        def now(cls, tz: Any = None) -> datetime:
+            return REAL_DATETIME.now(tz) + timedelta(seconds=offset[0])
+
+        @classmethod
+        def today(cls) -> datetime:
+            return cls.now()
+
+    import datetime as datetime_module
+    import sys
+    import types
+
+    proxy = types.ModuleType("datetime")
+    proxy.__dict__.update(vars(datetime_module))
+    proxy.datetime = Moved  # type: ignore[attr-defined]
+    with contextlib.ExitStack() as stack:
+        stack.enter_context(mock.patch.object(time, "time", lambda: real_time() + offset[0]))
+        for name, module in list(sys.modules.items()):
+            if module is None or not name.startswith(("engine", "sfactory", "factory_runtime")):
+                continue
+            for attr, value in list(vars(module).items()):
+                if value is REAL_DATETIME:
+                    stack.enter_context(mock.patch.object(module, attr, Moved))
+                elif value is datetime_module:
+                    stack.enter_context(mock.patch.object(module, attr, proxy))
+        yield
+
+
+class _Nothing:
+    """An empty listing of Temporal's (schedules, workflows)."""
+
+    def __aiter__(self) -> "_Nothing":
+        return self
+
+    async def __anext__(self) -> Any:
+        raise StopAsyncIteration
+
+
+class _Handle:
+    def __init__(self, engine: "_Engine", workflow: str) -> None:
+        self.engine, self.workflow = engine, workflow
+
+    async def describe(self) -> Any:
+        from temporalio.service import RPCError, RPCStatusCode
+
+        if self.workflow != self.engine.workflow:
+            raise RPCError("not found", RPCStatusCode.NOT_FOUND, b"")
+        return self.engine.described
+
+    async def query(self, name: str) -> dict[str, Any]:
+        return {}  # a feed that has said nothing yet
+
+
+class _Engine:
+    """Temporal as the Desk's client reaches it, with fixed facts: no schedule, feed or poller, and the open run's
+    workflow with one activity whose last heartbeat was at `beat`."""
+
+    def __init__(self, workflow: str, beat: datetime) -> None:
+        from temporalio.api.workflow.v1 import PendingActivityInfo
+        from temporalio.converter import DataConverter
+
+        self.workflow, self.data_converter = workflow, DataConverter.default
+        info = PendingActivityInfo(activity_id="1")
+        info.activity_type.name = "agent"
+        info.last_heartbeat_time.FromDatetime(beat)
+        self.described = argparse.Namespace(raw_description=argparse.Namespace(pending_activities=[info]))
+        self.service_client = argparse.Namespace(check_health=self._healthy)
+
+        async def no_pollers(request: Any) -> Any:
+            return argparse.Namespace(pollers=[])
+        self.workflow_service = argparse.Namespace(describe_task_queue=no_pollers)
+
+    async def _healthy(self) -> None:
+        return None
+
+    async def list_schedules(self) -> _Nothing:
+        return _Nothing()
+
+    def list_workflows(self, query: str = "", **kw: Any) -> _Nothing:
+        return _Nothing()
+
+    def get_workflow_handle(self, workflow: str) -> _Handle:
+        return _Handle(self, workflow)
+
+    async def count_workflows(self, query: str = "") -> Any:
+        return argparse.Namespace(count=0, groups=[])  # no run of any flow in Temporal's record
+
+
+class ClockTest(unittest.TestCase, Isolated, Served):
+    """A kept reading's value holds facts, never a measure to the read's moment (an age, "now", a countdown): a re-read
+    that found the same facts is the same version, a Still and never a push. Every reading kind the registry declares
+    is read here: each one this Desk's hub serves (a declared fetch) twice over the same facts, the clock moved
+    between, and its versions must be equal; the fields a reader declares as the read's moment (`Reader.clock`, by
+    their paths) are what the change test leaves out (`live.clock_fields`), and nothing else is. A kind the hub does
+    not serve is read only inside another's read (production's parts, a run page's), so its value reaches a page only
+    as part of a read held here, and the hub refuses it."""
+
+    MOVE = 61.0  # chosen: past a minute, so an age kept in seconds or minutes moves; well inside every bound a fixture
+    # fact sits near (the 24 h windows, a reader's stale, a step's usual)
+
+    def setUp(self) -> None:
+        self.base = self.isolate(self)
+        self.repo, state, tmp = make_repo(self, "true")
+        self.addCleanup(tmp.cleanup)
+        (self.repo / ".factory/tasks.toml").write_text('[tracker]\nkind = "memory"\n[buckets]\norder = ["M1"]\n')
+        for args in (("add", "-A"), ("commit", "-q", "-m", "a tracker"), ("push", "-q", "origin", "main")):
+            git(*args, cwd=self.repo)  # its board is read from its default branch
+        settings = EngineSettings(time_zone="UTC", server_port=1, repos=(str(self.repo),))
+        github = mock.patch.dict(repos.READS, {"ci": lambda root: repos.CI("passing", "abc", "https://ci/1"),
+                                               "prs": lambda root: ()})  # GitHub, as it answers: fixed
+        github.start()
+        self.addCleanup(github.stop)
+        self.serve(self, settings)
+        self.desk.github = repos.GitHub(self.desk.readings, background=False, roots=lambda: settings.repo_paths())
+        transcripts = self.base / "transcripts"  # no session recorded: spend is read, and is none
+        transcripts.mkdir()
+        heard_at = REAL_DATETIME.now(timezone.utc) - timedelta(seconds=30)
+        root = str(self.repo.resolve())
+        done = runlog.start("local/demo", root, "qa", executor="engine")
+        runlog.begin(done.id, "check")
+        runlog.end(done.id, "ok")
+        runlog.finish(done.id, "ok")
+        self.open = runlog.start("local/demo", root, "qa", executor="engine", workflow="flow-open", parallel=True)
+        runlog.begin(self.open.id, "check")  # at work since a moment ago: its time so far grows with the clock
+        agentsession.ask(self.open.id, "check", "Which branch?")  # and its session waits on a person since then
+        machines = [registry.Machine("lab", "Lab box", ("ci",), heard_at.isoformat(), heard_at.isoformat(),
+                                     {"cores": 4, "load": 0.5})]
+        engine = _Engine("flow-open", heard_at)
+
+        async def client(settings: EngineSettings) -> Any:
+            return engine
+        for patch in (mock.patch.object(self.desk, "_client", client),
+                      mock.patch.object(ops, "fleet", lambda settings: machines),  # the machine registry, as kept
+                      mock.patch.object(usage, "PROJECTS", transcripts)):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def scope_of(self, kind: str) -> str | None:
+        """A scope that exists for `kind` by its own declared rule: none for a kind read once, else the first of the
+        fixture's project, its window, its checkout, its open run and a number of days that the rule accepts."""
+        kept = self.desk.readings.of(kind)
+        if kept.reader.scope == Scope.NONE:
+            return None
+        candidates = ("local/demo", "local/demo|7", str(self.repo.resolve()), self.open.id, "7")
+        accepted = [c for c in candidates if kept.accepts(c)]
+        self.assertTrue(accepted, f"{kind}: no fixture scope exists by its rule")
+        return accepted[0]
+
+    def test_a_re_read_of_the_same_facts_with_the_clock_moved_is_the_same_version(self):
+        self.desk.readings.read("frame")  # which projects exist, as every page reads it
+        specs, offset = live_mod.Specs(self.desk.readings), [0.0]
+        served = {kind: self.scope_of(kind) for kind in READERS if self.desk.readings.of(kind).declared_fetch}
+        for kind in set(READERS) - set(served):
+            with self.subTest(kind), self.assertRaises(UnknownRead):  # never pushed: read inside another's read
+                specs(kind)
+        self.assertIn("run.heard", served)  # a walk over nothing proves nothing
+        self.assertIn("overview.runs", served)
+
+        def read_all() -> dict[str, Reading[Any]]:
+            out = {}
+            for kind, key in served.items():
+                kept = self.desk.readings.of(kind)
+                out[kind] = kept.reread(key, kept.fetch_of(key))
+            return out
+        with moved_clock(offset):
+            first = read_all()
+            offset[0] = self.MOVE
+            again = read_all()
+        for kind in served:
+            with self.subTest(kind):
+                got = first[kind]
+                self.assertEqual(got.error, "")  # the facts were read: a failed read would prove nothing
+                self.assertIsNotNone(got.value)
+                self.assertEqual(again[kind].version, got.version,
+                                 f"{kind}: the same facts read {self.MOVE:.0f} s later are a new version: a field "
+                                 "measures the read's moment (carry the fact, or declare the field in Reader.clock)")
+        self.assertIsNotNone(first["run.heard"].value)  # the open run's activity was heard: the instance is read
+        self.assertEqual([i["run"] for i in first["inbox"].value[0]], [self.open.id])  # a wait, since a moment
+        self.assertEqual(first["overview.runs"].value.counted.open.keys(), again["overview.runs"].value.counted.open.keys())
+
+    def test_a_declared_clock_field_is_left_out_of_the_version_and_nothing_else(self):
+        """The declaration is what the change test reads: the open steps' times move between two reads of the run
+        log and the version holds; the same move in a field no reader declares is a new version."""
+        reader = READERS["overview.runs"]
+        self.assertEqual(reader.clock, frozenset({"counted.open"}))
+        self.assertEqual(live_mod.clock_fields(reader), readings_mod.READING_CLOCK | reader.clock)
+        self.assertEqual(live_mod.Specs(self.desk.readings)("overview.runs").clock_fields,
+                         live_mod.clock_fields(reader))
+        from engine.desk import overview
+
+        def version(open_: dict[str, float], slow: tuple[str, ...], read: Reader) -> str:
+            value = overview.Window([], {}, overview.Counted(slow=slow, open=open_))
+            return live_mod.version(Reading(value, 1.0, reader=read))
+        self.assertEqual(version({"r:1": 30.0}, (), reader), version({"r:1": 91.0}, (), reader))
+        self.assertNotEqual(version({"r:1": 30.0}, (), reader), version({"r:1": 30.0}, ("r",), reader))  # a fact
+        undeclared = dataclasses.replace(reader, clock=frozenset())
+        self.assertNotEqual(version({"r:1": 30.0}, (), undeclared), version({"r:1": 91.0}, (), undeclared))
+
+
 class NoticesTest(unittest.TestCase):
     """Test 17."""
 
@@ -666,12 +887,43 @@ class RoutesTest(unittest.TestCase, Isolated, Served):
         self.assertEqual(tokens.check(settings, theirs).name, "my-script")  # never revoked
         install.CLI_TOKEN.unlink()  # gone: two CLIs start at once and share the one the first made
         got: list[str] = []
-        both = [threading.Thread(target=lambda: got.append(tokens.cli_token(settings))) for _ in range(2)]
-        for t in both:
-            t.start()
-        for t in both:
-            t.join(LIMIT)
-        self.assertEqual(len(set(got)), 1)
+        failed: list[BaseException] = []
+        before: list[object] = []  # what each CLI read before the lock
+        arrived, both_read = threading.Lock(), threading.Event()
+        read = install.read_cli_token
+        local = threading.local()
+
+        def overlapping() -> object:
+            """Each CLI's first read, the one before the lock, waits until both have read: both reach the locked part
+            with no token, the overlap the lock exists for, forced rather than hoped for."""
+            token = read()
+            if getattr(local, "read", False):
+                return token  # the read inside the lock
+            local.read = True
+            with arrived:
+                before.append(token)
+                if len(before) == 2:
+                    both_read.set()
+            if not both_read.wait(LIMIT):
+                raise AssertionError("the other CLI never reached its first read")
+            return token
+
+        def cli() -> None:
+            try:
+                got.append(tokens.cli_token(settings))
+            except BaseException as e:  # noqa: BLE001 — said by the test, never lost in the thread
+                failed.append(e)
+        both = [threading.Thread(target=cli) for _ in range(2)]
+        with mock.patch.object(install, "read_cli_token", overlapping):
+            for t in both:
+                t.start()
+            for t in both:
+                t.join(LIMIT)
+        self.assertEqual([t for t in both if t.is_alive()], [], "a CLI still runs after its join")
+        self.assertEqual(failed, [])
+        self.assertEqual(before, [None, None])  # both came to the lock with no token
+        self.assertEqual(len(got), 2)  # both returned
+        self.assertEqual(len(set(got)), 1)  # and share the one the first made
         self.assertIsNotNone(tokens.check(settings, got[0]))  # the first CLI's token was not revoked under it
         self.assertEqual(sorted(t.name for t in tokens.listed(settings)), ["cli", "my-script"])
 

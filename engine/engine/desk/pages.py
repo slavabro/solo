@@ -969,8 +969,7 @@ def runs_columns(settings: EngineSettings, step: str = "",
 
     cols = [ui.ListCol("On", on),
             ui.ListCol("Flow", lambda r: f"{e(r.project)} · {e(r.process)}"),
-            ui.ListCol("Started", lambda r: f'{when(datetime.fromisoformat(r.started), settings)} '
-                                            f'<span class="note">{since_words(r.started)}</span>', sort="started"),
+            ui.ListCol("Started", lambda r: when(datetime.fromisoformat(r.started), settings), sort="started"),
             ui.ListCol("Result", logged_run_state),
             ui.ListCol("Ran in", lambda r: e("engine" if r.executor == "engine" else "session")
                        + (f" · {e(r.event)}" if r.event else "")),
@@ -2104,7 +2103,7 @@ def runs_html(view: ops.FlowView, runs: list[dict[str, Any]], settings: EngineSe
                                   "records each step exactly: its time, model, tokens and cost."))
     total_steps = len(view.plan)
     rows = [[link(run_url(view, r["id"]), r["subject"] or r["id"]),
-             f'{when(datetime.fromisoformat(r["started"]), settings)} <span class="note">{since_words(r["started"])}</span>',
+             when(datetime.fromisoformat(r["started"]), settings),
              run_state(r, waits), f'{len({s["step"] for s in r["steps"]})} of {total_steps}',
              took((datetime.fromisoformat(r["ended"]) - datetime.fromisoformat(r["started"])).total_seconds())
              if r["ended"] else "—", count(r["tokens"]), usd(r["cost"])] for r in runs[:10]]

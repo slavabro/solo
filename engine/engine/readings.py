@@ -77,6 +77,11 @@ class Reader:
     heavy: bool = False  # parses every transcript: shares the machine's `at_once.local` slots with the others
     bound: float = install.Shared.heartbeat_timeout_seconds  # the liveness bound (`Readings.tune` gives engine.toml's)
     scope: str = Scope.NONE  # factory_runtime.live Scope: NEEDED for a read per project or per run, OPTIONAL for both
+    # the fields of its value that are the read's own moment (a time as of the read, which moves with the clock alone),
+    # each by its path as the live hub's change test matches it (`strip`): left out of the version, so a re-read that
+    # found the same facts is no push. Every other field holds facts, never a measure to the read's moment (an age, a
+    # countdown): `ClockTest` in engine/tests/test_live_desk.py reads every kind twice with the clock moved between
+    clock: frozenset[str] = frozenset()
 
     @property
     def stale(self) -> float:
@@ -107,6 +112,7 @@ READERS: dict[str, Reader] = {r.kind: r for r in (
     Reader("costs", scope=Scope.OPTIONAL, source="the session transcripts", heavy=True,  # the costs page
            fresh=120),  # chosen: no event says new spend, and a read parses every transcript: a person's
     Reader("flows.figures", scope=Scope.OPTIONAL, source="the session transcripts and the run log", heavy=True,  # every flow's runs and spend
+           clock=frozenset({"since"}),  # the window's start, the read's moment less its days (ops.FlowsFigures.since)
            fresh=120),  # chosen: no event says new spend, and a read parses every transcript: a person's
     Reader("flows.catalogue", "the repos' flows", local=True,  # every flow, at its merge
            fresh=30),  # chosen: notices bring a read forward: how late a change none told may show is a person's
@@ -144,6 +150,7 @@ READERS: dict[str, Reader] = {r.kind: r for r in (
     Reader("answered", scope=Scope.OPTIONAL, source="the action log", local=True,  # decisions answered, by days back
            fresh=15),  # chosen: notices bring a read forward: how late a change none told may show is a person's
     Reader("overview.runs", "the run log", local=True,  # the Overview's run trend
+           clock=frozenset({"counted.open"}),  # each open step's time as of the read (overview.Counted.open)
            fresh=15),  # chosen: notices bring a read forward: how late a change none told may show is a person's
     Reader("fleet", "the machine registry", local=True,  # every machine and its roles
            fresh=15),  # chosen: notices bring a read forward: how late a change none told may show is a person's

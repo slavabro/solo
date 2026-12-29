@@ -152,8 +152,8 @@ PINNED = {
     "approve/tok": "5dc4a599f62b03e511109f8fbc65e9972260e0a9169decda60db5e4f4cac9ecd",  # #434: on the design system's components; #456; #450: Time and rework; values F: the window is the person's
     "check/": "d5c6043d8fbdb8be887714620894cee5896681e05e334c0282ed31be4f1efd29",  # #434: on the design system's components; values F: the window is the person's
     "check/tok": "5be4d1cd0e325db27cf4d29320d7d57f5890bd5378da89c642daba12fd018973",  # #434: on the design system's components; values F: the window is the person's
-    "body/": "3ed1b02084bf3ff0f92a04337fd230fd15574bb0b964f4bad8e804fcc552dbc6",  # #434: on the design system's components; #456; #450: Time and rework; values F: the window is the person's; code hands an agent step on a task its task file; #786: a run's start is a moment (ui.clock), never an age; #786: a moment through the one formatter (ui.clock, data-clock)
-    "body/tok": "dfeb6a4d29681fc4088874e61a9336b9a10ab6d1a12cf065f2fd12ecbb101d94",  # #434: on the design system's components; #456; #450: Time and rework; values F: the window is the person's; code hands an agent step on a task its task file; #786: a run's start is a moment (ui.clock), never an age; #786: a moment through the one formatter (ui.clock, data-clock)
+    "body/": "110a5d8df396253935b16e42a9cfc5b27d161f75ede7887cc130507a8f664d51",  # #434: on the design system's components; #456; #450: Time and rework; values F: the window is the person's; code hands an agent step on a task its task file; #786: a run's start is a moment (ui.clock), never an age; #786: a moment through the one formatter (ui.clock, data-clock); #786: a run's start said once, its when (no second note)
+    "body/tok": "d4b1194c2cc49525ad4ff4c36c0e41629bdb09eb2f598d9a3b5ae59d2bf732bf",  # #434: on the design system's components; #456; #450: Time and rework; values F: the window is the person's; code hands an agent step on a task its task file; #786: a run's start is a moment (ui.clock), never an age; #786: a moment through the one formatter (ui.clock, data-clock); #786: a run's start said once, its when (no second note)
 }
 
 
@@ -517,7 +517,7 @@ class FlowRenderTest(unittest.TestCase):
         v = view()
         run = v.spend["runs"][0]
         self.assertNotIn("Last heard", pages.run_page(settings, v, run, [], known(ops.Waits())))
-        heard = ops.Heard("build", "a Bash call in flight: make all", "2026-12-01T00:00:00+00:00", 2520)
+        heard = ops.Heard("build", "a Bash call in flight: make all", "2026-12-01T00:00:00+00:00")
         token = ui.ZONE.set(timezone.utc)  # the engine's zone, as the Desk sets it for each request
         self.addCleanup(ui.ZONE.reset, token)
         page = pages.run_page(settings, v, run, [], known(ops.Waits()),
@@ -525,9 +525,26 @@ class FlowRenderTest(unittest.TestCase):
         self.assertIn('<dt>Last heard</dt><dd>at <time datetime="2026-12-01T00:00:00+00:00" data-clock>Tue 01 Dec 00:00'
                       '</time>: a Bash call in flight: make all</dd>', page)  # a moment, never an age to go untrue
         self.assertRegex(page, r'id="live-run" data-live data-reads="[^"]*run\.heard:r-1@h1')  # pushed when it moves
-        overdue = ops.Heard("build", "a Bash call in flight: make all", "2026-12-01T00:00:00+00:00", 2520, True)
+        overdue = ops.Heard("build", "a Bash call in flight: make all", "2026-12-01T00:00:00+00:00", True)
         self.assertIn("past the bound its own call declared",
                       pages.run_page(settings, v, run, [], known(ops.Waits()), heard=Reading(overdue, 1.0)))
+
+    def test_an_open_runs_live_part_names_who_waits_beside_its_runs_and_what_was_heard(self):
+        """The merge with main (#786): the run page's state comes from who waits on what, so an open run's live part
+        names `run.waits` beside `flow.runs` and `run.heard`, each with the version drawn, and a wait begun or answered
+        redraws it; an ended run's state is its own, so its part names no `run.waits`."""
+        settings = settings_mod.EngineSettings(time_zone="UTC")
+        v = view()
+        reads = dict(waits=Reading(ops.Waits({"feature-1": ""}), 1.0, wire="run.waits", version="w1"),
+                     runs_now=Reading([], 1.0, wire="flow.runs:demo", version="r1"),
+                     heard=Reading(ops.Heard("build", "a Bash call in flight: make all", "2026-12-01T00:00:00+00:00"),
+                                   1.0, wire="run.heard:feature-1", version="h1"))
+        named = lambda page: re.search(r'id="live-run" data-live data-reads="([^"]*)"', page)[1].split()  # noqa: E731
+        going = {**v.spend["runs"][0], "ended": None, "result": None}
+        self.assertEqual(sorted(named(pages.run_page(settings, v, going, [], **reads))),
+                         ["flow.runs:demo@r1", "run.heard:feature-1@h1", "run.waits@w1"])
+        ended = pages.run_page(settings, v, v.spend["runs"][0], [], **reads)
+        self.assertEqual(sorted(named(ended)), ["flow.runs:demo@r1", "run.heard:feature-1@h1"])
 
     def test_a_run_sleep_held_up_says_so_beside_how_long_it_took(self):
         settings = settings_mod.EngineSettings(time_zone="UTC")
@@ -1504,6 +1521,10 @@ class RunsPageTest(unittest.TestCase):
         self.assertIn("Waiting", html)  # an open run with no open step waits for a person
         self.assertIn("4 min", html)
         self.assertIn("No flow has run yet", pages.runs_page(settings, []))
+        started = '<td data-label="Started"><time datetime="2026-11-29T10:00:00+00:00" data-clock>Sun 29 Nov 10:00</time></td>'
+        self.assertIn(started, html)  # a start is said once: when, and no second note of it
+        flow_html = pages.flow_page(settings, view(), None, waits=known(ops.Waits()))  # the flow page's Runs table
+        self.assertIn(started, flow_html)
 
     def test_a_filter_narrows_the_runs_and_the_address_keeps_it(self):
         """#402: the list narrows by flow, project and state, and every choice's address carries the filter."""

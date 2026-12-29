@@ -116,7 +116,7 @@ def run() -> str:
 
 def run_going() -> str:
     """A run still going and resumable: the page shows Stop, Resume and the log behind "More actions"."""
-    heard = ops.Heard("build", "a Bash call in flight: make test", (NOW - timedelta(minutes=3)).isoformat(), 180)
+    heard = ops.Heard("build", "a Bash call in flight: make test", (NOW - timedelta(minutes=3)).isoformat())
     return pages.run_page(settings(), flow_view(), run_record(ended=False, resumable=True, executor="engine"), [],
                           Reading(ops.Waits(), _read_now()), None, heard=Reading(heard, _read_now()))
 

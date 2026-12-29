@@ -555,16 +555,23 @@ class TrendsTest(unittest.TestCase):
         self.assertIn('class="hollow"', html)
         self.assertIn("didn’t finish</span>", html)  # the legend names the shape
 
-    def test_time_per_step_says_which_took_the_most_and_counts_an_open_step_once_it_ends(self):
+    def test_time_per_step_says_which_took_the_most_and_counts_an_open_step_as_of_the_read(self):
         runs = [run("ok", 3, steps=[step("check", 3 * 3600, 60), step("review", 3 * 3600 - 60, 540)]),
                 run(None, 1, id="rv", steps=[step("review", 3600, None)])]
         names = {"local/demo": Reading({"qa": {"check": "Check the build", "review": "Review the code"}}, 1.0)}
         html = overview.steps_trend(reads(runs=runs, steps=names))
-        self.assertIn('Review the code <span class="note">took the most, 90%</span>', html)  # 540 of 600 s ended
+        self.assertIn('Review the code <span class="note">took the most, 99%</span>', html)  # 540 + 3600 of 4200 s
         self.assertIn('Check the build <span class="note">QA</span>', html)  # the step and the flow by name
         self.assertNotIn("review <", html)
-        self.assertIn("one still open, counted when it ends", html)  # its time so far grows with the clock alone
+        self.assertIn("one still open", html)
         self.assertIn("From 2 runs.", html)  # what the shares rest on, however few
+        read = overview.counted(runs, NOW.timestamp() - 1800)  # the run log's read, half an hour into the open step
+        self.assertEqual(read.open, {overview.open_key("rv", 1): 1800.0})  # its time as of that read, a fact of it
+        later = overview.steps_trend(reads(runs=runs, steps=names, counted=read))  # drawn later: the read's, not now's
+        self.assertIn("took the most, 98%", later)  # 540 + 1800 of 2400 s, not 99% as of now
+        only = overview.steps_trend(reads(runs=[runs[1]], steps=names))  # nothing ended yet: an open step is time too
+        self.assertNotIn("No step ran", only)
+        self.assertIn("one still open", only)
 
     def test_step_names_not_read_show_a_dash_and_why_never_an_id(self):
         runs = [run("ok", 3, steps=[step("review", 3 * 3600, 60)])]

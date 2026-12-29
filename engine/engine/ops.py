@@ -2423,14 +2423,14 @@ async def run_woke(client: Client, run_id: str) -> list[dict[str, Any]]:
 @dataclass(frozen=True)
 class Heard:
     """What an open step's running activity was last heard doing, as its own heartbeat says (the agent's session, a
-    repo's setup, a step's commands), and how long ago: no bound of ours. `at` is its last word (a session's record,
-    a command's log), else Temporal's own last heartbeat. `overdue`: the bound the session's state itself declared (a
-    call's own timeout) has passed with nothing heard since, and the person is asked once whether to stop the run or
-    keep waiting."""
+    repo's setup, a step's commands), and when: no bound of ours. `at` is its last word (a session's record, a
+    command's log), else Temporal's own last heartbeat. Facts only, never an age (a kept read's value holds no measure
+    to the read's moment): a face that says how long ago works it out from `at` as it draws. `overdue`: the bound the
+    session's state itself declared (a call's own timeout) has passed with nothing heard since, and the person is asked
+    once whether to stop the run or keep waiting."""
     step: str
     what: str
-    at: str
-    seconds: int  # since it was last heard
+    at: str  # ISO time it was last heard
     overdue: bool = False
 
 
@@ -2446,8 +2446,7 @@ async def run_heard(client: Client, run: Any) -> Heard | None:
         if e.status == RPCStatusCode.NOT_FOUND:
             return None
         raise
-    found: Heard | None = None
-    now = datetime.now(timezone.utc)
+    found: tuple[datetime, Heard] | None = None
     for pending in described.raw_description.pending_activities:
         said: dict[str, Any] = {}
         if pending.heartbeat_details.payloads:
@@ -2458,11 +2457,10 @@ async def run_heard(client: Client, run: Any) -> Heard | None:
         if at is None:
             continue
         heard = Heard(run.open_step.step, str(said.get("what") or pending.activity_type.name),
-                      at.isoformat(timespec="seconds"), max(int((now - at).total_seconds()), 0),
-                      bool(said.get("overdue")))
-        if found is None or heard.seconds < found.seconds:
-            found = heard
-    return found
+                      at.isoformat(timespec="seconds"), bool(said.get("overdue")))
+        if found is None or at > found[0]:  # the newest record, by when it was heard
+            found = (at, heard)
+    return found[1] if found is not None else None
 
 
 @dataclass(frozen=True)
