@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import io
 import os
+import queue
 import shutil
 import signal
 import subprocess
@@ -43,6 +44,44 @@ class Recorded:
             if tuple(argv[: len(prefix)]) == prefix:
                 return code, "said no"
         return 0, ""
+
+
+class Watches:
+    """`hostos.watch_exit` as it is, each step of each watch also put on `seen` as it happens: ("watches", pid) once
+    registered, ("waits", pid) as its wait starts, ("ended", pid, what it said) as the wait returns, ("closed", pid).
+    A test follows a wait by these events, never by giving it time; `made` holds each watch by its pid."""
+
+    def __init__(self) -> None:
+        self.seen: queue.Queue[tuple] = queue.Queue()
+        self.made: dict[int, hostos.Exit] = {}
+        self._real = hostos.watch_exit
+        self._patch = mock.patch.object(hostos, "watch_exit", self._watch)
+
+    def __enter__(self) -> Watches:
+        self._patch.start()
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self._patch.stop()
+
+    def _watch(self, pid: int) -> hostos.Exit | None:
+        real = self._real(pid)
+        if real is None:
+            return None
+
+        def wait(within: float | None) -> bool:
+            self.seen.put(("waits", pid))
+            ended = real._wait(within)
+            self.seen.put(("ended", pid, ended))
+            return ended
+
+        def close() -> None:
+            self.seen.put(("closed", pid))
+            real.close()
+
+        self.seen.put(("watches", pid))
+        self.made[pid] = hostos.Exit(wait, close)
+        return self.made[pid]
 
 
 class Until(unittest.TestCase):
@@ -164,20 +203,26 @@ class EveryOsTest(unittest.TestCase):
             own = hostos.spawn_detached("z", ["sh", "-c", "exec sleep 60"], self.tmp, self.tmp / "z.log", {})
         reapers = set(threading.enumerate()) - others
         unit = hostos.Spawned("systemd unit u", unit="u")
-        with mock.patch.object(hostos, "manager", lambda: unit_manager):
+        watches = Watches()
+
+        def next_seen(count: int) -> list[tuple]:
+            return [watches.seen.get(timeout=BOUND) for _ in range(count)]
+
+        with mock.patch.object(hostos, "manager", lambda: unit_manager), watches:
             waiting = threading.Thread(target=hostos.spawned_ended, args=(unit, own))
             waiting.start()
-            waiting.join(0.3)
-            self.assertTrue(waiting.is_alive())  # both run
+            self.assertEqual(next_seen(2), [("watches", unit_child.pid), ("waits", unit_child.pid)])  # the unit first
             unit_child.terminate()
-            waiting.join(0.3)
-            self.assertTrue(waiting.is_alive())  # the one in its own session still runs
+            self.assertEqual(next_seen(4), [("ended", unit_child.pid, True), ("closed", unit_child.pid),  # its exit,
+                                            ("watches", own.pid), ("waits", own.pid)])  # then the other, still running
             os.kill(own.pid, signal.SIGTERM)
-            waiting.join(10)
+            self.assertEqual(next_seen(2), [("ended", own.pid, True), ("closed", own.pid)])  # then the other's exit
+            waiting.join(BOUND)
             self.assertFalse(waiting.is_alive())
             self.assertFalse(any(t.is_alive() for t in reapers))  # reaped, its thread joined
             self.assertEqual((hostos.spawned_pid(unit), hostos.spawned_pid(own)), (0, 0))
             hostos.spawned_ended(unit, own, hostos.Spawned(""))  # nothing runs: at once
+            self.assertTrue(watches.seen.empty())  # and nothing was watched for it
 
     def test_the_exit_of_a_start_counts_only_while_the_process_is_still_it(self):
         """`spawned_exit` asks again once the watch is registered: a unit whose main process moved on in between is
@@ -188,18 +233,16 @@ class EveryOsTest(unittest.TestCase):
             self.addCleanup(child.kill)
         answers = iter([first.pid, then.pid, then.pid, then.pid])  # moved between the look and the watch
         moving = mock.Mock(main_pid=lambda unit, run: next(answers, 0))
-        with mock.patch.object(hostos, "manager", lambda: moving):
+        watches = Watches()
+        with mock.patch.object(hostos, "manager", lambda: moving), watches:
             watch = hostos.spawned_exit(hostos.Spawned("systemd unit u", unit="u"))
-        assert watch is not None
-        waiting = threading.Thread(target=watch.wait)
-        waiting.start()
-        first.kill()
-        first.wait()
-        waiting.join(0.3)
-        self.assertTrue(waiting.is_alive())  # the process it left ended: not this watch's exit
-        then.kill()
-        waiting.join(10)
-        self.assertFalse(waiting.is_alive())  # the one it moved to
+            self.assertEqual([watches.seen.get_nowait() for _ in range(3)],  # the one it left, let go
+                             [("watches", first.pid), ("closed", first.pid), ("watches", then.pid)])
+            self.assertTrue(watches.seen.empty())
+            self.assertIs(watch, watches.made[then.pid])  # watched at the process it moved to, not the one it left
+            then.kill()
+            assert watch is not None
+            self.assertTrue(watch.wait(BOUND))  # the exit of the one it moved to
         with mock.patch.object(hostos, "manager", lambda: mock.Mock(main_pid=lambda unit, run: 0)):
             self.assertIsNone(hostos.spawned_exit(hostos.Spawned("systemd unit u", unit="u")))  # ended: nothing
 
