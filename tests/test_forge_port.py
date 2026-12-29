@@ -67,6 +67,12 @@ class Contract:
         git(self.work, "checkout", "-q", "topic")
         return moved
 
+    def test_a_branch_reads_at_its_tip_and_one_the_forge_does_not_have_reads_none(self):
+        # None is only "no such branch": a forge that cannot be read raises ForgeError (each adapter's own tests)
+        forge = self.make()
+        self.assertEqual(forge.pushed("topic"), self.tip("topic"))
+        self.assertIsNone(forge.pushed("never-pushed"))
+
     def test_an_open_pull_requests_base_sha_is_where_its_base_branch_is(self):
         forge, number = self.make(), self.open_pr("topic")
         self.assertEqual(forge.pull_request(number).base_sha, self.tip("main"))

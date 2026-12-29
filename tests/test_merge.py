@@ -496,6 +496,18 @@ class ChecksTests(unittest.TestCase):
                 self.assertIn("NOT KNOWN #7: git could not be asked whether aaaaaaa conflicts with main", said)
                 self.assertIn(f"(exit {TEMPFAIL}: run it again)", said)
 
+    def test_a_base_branch_the_forge_cannot_read_is_the_forges_word_never_git_blamed(self):
+        # the base's tip read fails (a rate limit): the step says the forge could not be read, with its error, and
+        # git is never asked
+        def never(base, head):
+            raise AssertionError("git was asked with no base read")
+        forge = github.GitHubForge(Path("."), Runner({("gh", "pr", "view", "7"): (0, {**RAW_PR, "statusCheckRollup": []}),
+                                                      REF: (1, "gh: API rate limit exceeded (HTTP 403)")}), POLICY)
+        code, said = run_checks(forge, reads=1, conflicts=never)
+        self.assertEqual(code, TEMPFAIL)
+        self.assertIn("NOT KNOWN #7: the forge could not be read (GitHub said: gh: API rate limit exceeded", said)
+        self.assertNotIn("git could not be asked", said)
+
     def test_no_ci_configured_or_docs_only_passes_before_git_is_asked(self):
         def never(base, head):
             raise AssertionError("git was asked about a head CI never judges")
@@ -718,14 +730,18 @@ class GitHubTests(unittest.TestCase):
 
     def test_the_base_commit_is_the_base_branchs_tip_never_the_pull_requests_record_of_it(self):
         # the checks step and the event reader ask git against it: the record (baseRefOid) stays behind when main
-        # moves with no push to the head, so it is never asked for; a base that cannot be read is no base commit
-        # (that step then ends 75), and a pull request no longer open needs none
+        # moves with no push to the head, so it is never asked for; a base branch the forge does not have is no base
+        # commit (that step then ends 75), one the forge cannot be read for is a ForgeError, never taken for gone,
+        # and a pull request no longer open needs none
         forge, runner = self.forge({("gh", "pr", "view", "7"): (0, RAW_PR), REF: (0, {"object": {"sha": BASE}})})
         self.assertEqual(forge.pull_request(7).base_sha, BASE)
         fields = next(c for c in runner.calls if c[:3] == ["gh", "pr", "view"])
         self.assertNotIn("baseRefOid", fields[fields.index("--json") + 1].split(","))
-        unread, _ = self.forge({("gh", "pr", "view", "7"): (0, RAW_PR)})
-        self.assertEqual(unread.pull_request(7).base_sha, "")
+        gone, _ = self.forge({("gh", "pr", "view", "7"): (0, RAW_PR), REF: (1, "gh: Not Found (HTTP 404)")})
+        self.assertEqual(gone.pull_request(7).base_sha, "")
+        unread, _ = self.forge({("gh", "pr", "view", "7"): (0, RAW_PR), REF: (1, "gh: API rate limit exceeded (HTTP 403)")})
+        with self.assertRaisesRegex(ForgeError, "rate limit"):
+            unread.pull_request(7)
         merged, runner = self.forge({("gh", "pr", "view", "7"): (0, {**RAW_PR, "state": "MERGED"})})
         self.assertEqual(merged.pull_request(7).base_sha, "")
         self.assertFalse([c for c in runner.calls if c[:2] == ["gh", "api"]])

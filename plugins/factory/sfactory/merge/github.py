@@ -78,7 +78,8 @@ class GitHubForge:
             labels=tuple(label.get("name", "") for label in raw.get("labels") or []),
             cross_repo=bool(raw.get("isCrossRepository")), updated=_epoch(raw.get("updatedAt", "")),
             merge_commit=(raw.get("mergeCommit") or {}).get("oid", ""),
-            base_sha=(self.pushed(base) or "") if state == "OPEN" and base else "",  # read after the view: never older
+            # read after the view, so never older; a base the forge cannot read raises, as the view does
+            base_sha=(self.pushed(base) or "") if state == "OPEN" and base else "",
             checks=tuple(_check(c) for c in raw.get("statusCheckRollup") or [] if c.get("name")))
 
     def files(self, number: int) -> tuple[str, ...]:
@@ -108,9 +109,11 @@ class GitHubForge:
 
     def pushed(self, branch: str) -> str | None:
         try:
-            ref = self._api(f"{REPO}/git/ref/heads/{quote(branch, safe='/')}")
-        except ForgeError:
-            return None  # a fork's branch, or gone: nothing to compare with
+            ref = gh.api(self.root, f"{REPO}/git/ref/heads/{quote(branch, safe='/')}", run_=self.runner)
+        except gh.GhError as e:
+            if gh.missing(e):
+                return None  # a fork's branch, or gone: nothing to compare with
+            raise ForgeError(str(e)) from None  # not read (a limit, a token, the network): never taken for gone
         return (ref or {}).get("object", {}).get("sha") if isinstance(ref, dict) else None
 
     def comment(self, number: int, body: str) -> None:

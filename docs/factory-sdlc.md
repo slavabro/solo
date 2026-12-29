@@ -174,7 +174,8 @@ same way, for a flow that listens or for [support](#support). `pr.conflicted` fi
 checkout, conflicts merging the head into the base too, the base branch where it is now (the forge's ref, read once a
 read), never where the pull request last recorded it, which stays behind when the branch moves with no push to the
 head: the forge's flag can lag after a push, so one git merges clean is `pr.behind`, and one git cannot be asked about
-yet, or whose base cannot be read, fires nothing.
+yet, or whose base branch the forge does not have, fires nothing. A base ref the forge cannot be read for (a rate
+limit, a token without read) fails the read, as any other list's failure does, and the poll says so.
 
 **Events from production.** While some flow listens for `production.down`, `production.degraded`, `rollout.failed`
 or `release.paused`, the engine's delivery control (every minute, `engine/watch.py`) reads that project's

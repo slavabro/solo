@@ -1690,8 +1690,14 @@ FAKE_GH_ROUTED = """#!/usr/bin/env python3
 import json, os, sys
 routes = json.load(open(os.environ["FAKE_GH_ROUTES"]))
 said = " ".join(sys.argv[1:])
+with open(os.environ["FAKE_GH_ROUTES"] + ".calls", "a") as f:
+    f.write(said + "\\n")
 found = [k for k in routes if k in said]
-print(json.dumps(routes[max(found, key=len)] if found else []))
+answer = routes[max(found, key=len)] if found else []
+if isinstance(answer, dict) and set(answer) == {"fails"}:  # GitHub refusing: its words on stderr, gh exits 1
+    print(answer["fails"], file=sys.stderr)
+    sys.exit(1)
+print(json.dumps(answer))
 """
 
 
@@ -1832,27 +1838,46 @@ class EventTests(Base):
 
     def test_git_is_asked_against_the_base_branch_as_it_is_now_never_the_pull_requests_record(self):
         # task 808's case with main moved after the push: the pull request's record of its base (b1) is inside the
-        # branch and merges clean; main now (b2) conflicts. A base that cannot be read asks git nothing and fires
-        # nothing, as git not asked
+        # branch and merges clean; main now (b2) conflicts. Each pull request is asked against its own base branch,
+        # whose ref is read once a read however many pull requests stand on it
         from sfactory import events
         wanted = set(events.PR_STATES)
-        listed = {"number": 4, "headRefName": "factory/fix", "headRefOid": "h1", "baseRefName": "main", "url": "u",
-                  "mergeable": "CONFLICTING", "mergeStateStatus": "DIRTY", "baseRefOid": "b1"}
+
+        def listed(number, base="main", head="h1"):
+            return {"number": number, "headRefName": f"factory/fix-{number}", "headRefOid": head, "baseRefName": base,
+                    "url": "u", "mergeable": "CONFLICTING", "mergeStateStatus": "DIRTY", "baseRefOid": "b1"}
         asked = []
 
         def conflicts(base, head):
             asked.append((base, head))
-            return base == "b2"
-        got = events.read(self.base, "main", wanted, conflicts=conflicts,
-                          gh=self.gh({"pr list": [listed], "api -X": {"object": {"sha": "b2"}}}))
-        self.assertEqual([(e.name, e.id) for e in got], [("pr.conflicted", "pr.conflicted:#4:h1:b2")])
-        self.assertEqual(asked, [("b2", "h1")])
-        listing = next(c for c in self.calls() if c.startswith("pr list"))
-        self.assertNotIn("baseRefOid", listing)
-        asked.clear()
-        self.assertEqual(events.read(self.base, "main", wanted, conflicts=conflicts,
-                                     gh=self.gh({"pr list": [listed], "api -X": []})), [])
-        self.assertEqual(asked, [])
+            return base in ("b2", "r1")
+        got = events.read(self.base, "main", wanted, conflicts=conflicts, gh=self.routed_gh({
+            "pr list": [listed(4), listed(5, head="h2"), listed(6, "release", "h3")],
+            "git/ref/heads/main": {"object": {"sha": "b2"}}, "git/ref/heads/release": {"object": {"sha": "r1"}}}))
+        self.assertEqual([e.id for e in got], ["pr.conflicted:#4:h1:b2", "pr.conflicted:#5:h2:b2",
+                                               "pr.conflicted:#6:h3:r1"])
+        self.assertEqual(asked, [("b2", "h1"), ("b2", "h2"), ("r1", "h3")])
+        calls = self.routed_calls()
+        self.assertEqual([sum(c.endswith(f"git/ref/heads/{b}") for c in calls) for b in ("main", "release")], [1, 1])
+        self.assertNotIn("baseRefOid", next(c for c in calls if c.startswith("pr list")))
+
+    def test_a_base_branch_gone_fires_nothing_and_one_the_forge_cannot_read_is_a_read_error(self):
+        # gone (404): git is not asked and nothing fires, as git not asked; any other failure (a rate limit, a token
+        # without read) is an EventReadError, which the poll says, as for every other list: never a silent nothing
+        from sfactory import events
+        wanted = set(events.PR_STATES)
+        listed = {"number": 4, "headRefName": "factory/fix", "headRefOid": "h1", "baseRefName": "main", "url": "u",
+                  "mergeable": "CONFLICTING", "mergeStateStatus": "DIRTY"}
+
+        def never(base, head):
+            raise AssertionError("git was asked with no base read")
+        gone = {"fails": "gh: Not Found (HTTP 404)"}
+        self.assertEqual(events.read(self.base, "main", wanted, conflicts=never,
+                                     gh=self.routed_gh({"pr list": [listed], "git/ref/heads/main": gone})), [])
+        refused = {"fails": "gh: API rate limit exceeded (HTTP 403)"}
+        with self.assertRaisesRegex(events.EventReadError, r"git/ref/heads/main failed: .*rate limit"):
+            events.read(self.base, "main", wanted, conflicts=never,
+                        gh=self.routed_gh({"pr list": [listed], "git/ref/heads/main": refused}))
 
     def test_a_base_that_moves_is_news_only_when_the_stand_on_the_head_changes(self):
         # the id ends with the tip git was asked against, but news is judged on the name and the head alone: the same
@@ -1910,6 +1935,10 @@ class EventTests(Base):
         os.environ["FAKE_GH_ROUTES"] = str(path)
         self.addCleanup(os.environ.pop, "FAKE_GH_ROUTES", None)
         return str(gh)
+
+    def routed_calls(self):
+        """What the routed gh was asked, a call a line."""
+        return (self.base / "gh-routes.json.calls").read_text().splitlines()
 
     def test_a_pr_or_issue_listed_again_says_nothing_twice_and_what_is_kept_does_not_grow_with_history(self):
         from sfactory import events

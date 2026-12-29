@@ -234,8 +234,8 @@ def read(root: Path, default_branch: str, wanted: set[str], gh: str = "gh",
     """The GitHub events `wanted` names, as GitHub shows them now. A pull request the forge says conflicts is
     `pr.conflicted` only once git says so too (`conflicts`, default: git in `root`), asked against its base branch
     where it is now (the forge port's `pushed`, the fact `PullRequest.base_sha` holds; never the base the pull request
-    last recorded): one git merges clean is behind, and one git cannot be asked about yet (or whose base cannot be
-    read) fires nothing. `since` (since_of: where each list's last read reached) is where each list is read from, to
+    last recorded): one git merges clean is behind, and one git cannot be asked about yet (or whose base branch the
+    forge does not have) fires nothing; a base the forge cannot be read for is an EventReadError. `since` (since_of: where each list's last read reached) is where each list is read from, to
     its end, and is moved to where this read reached; none for a list: its newest page, as its first read takes
     stock. What stands now (the open pull requests) is read whole each time.
 
@@ -267,14 +267,19 @@ def read(root: Path, default_branch: str, wanted: set[str], gh: str = "gh",
         since["ci.branch"] = _runs_reached(runs, since.get("ci.branch", ""))
         since["ci.branch.ended"] = _ended_reached(runs, since.get("ci.branch.ended", ""))
     if wanted & set(PR_STATES):
-        from .merge.github import GitHubForge  # here, not at the top: merge.checks imports this module
+        from .merge.forge import ForgeError  # here, not at the top: merge.checks imports this module
+        from .merge.github import GitHubForge
 
         forge, tips = GitHubForge(root, _runner(gh)), {}
 
         def tip(base: str) -> str:
-            """Where the base branch is now, read once a read through the forge port; "" when it cannot be read."""
+            """Where the base branch is now, read once a read through the forge port; "" when the forge has no such
+            branch. A read that fails is an EventReadError, as every other list's here: never a silent nothing."""
             if base not in tips:
-                tips[base] = (forge.pushed(base) or "") if base else ""
+                try:
+                    tips[base] = (forge.pushed(base) or "") if base else ""
+                except ForgeError as e:
+                    raise EventReadError(f"gh api git/ref/heads/{base} failed: {e}") from None
             return tips[base]
 
         open_ = []
