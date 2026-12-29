@@ -464,13 +464,13 @@ page = "/design"
 ## Acceptance Criteria
 
 - [ ] The Desk's design page still draws, with no console error, after `Desk.close` ends live streams and joins the executor (look:design-draws).
-- [ ] `tests/isolation.py` writes `maintenance.auto = false` into the tests' global git config, and a commit traced under it starts no `git maintenance run` (test 1).
-- [ ] `hostos.holders` names a process working in a folder, a file it writes there and a file this process reads there, on Linux from `/proc` and on macOS from `lsof`. `HOLDERS` covers every OS in `MANAGERS` (tests 2, 3).
-- [ ] `leftovers.Folder.cleanup` raises `AssertionError` naming each daemon thread started since the folder was made and still alive, each other process holding the folder, and each file under it this process still writes. It removes a folder nothing holds, without waiting or retrying (test 4; read the code: no sleep or loop around the removal).
-- [ ] `Isolated.isolate` and `make_repo` make their folders with `leftovers.Folder`, and no caller of either changes (read the code).
-- [ ] `Served.serve` joins its serving thread and, through `server_close` with `daemon_threads = False`, every request thread before the folders are removed (read the code; tests 5, 6).
-- [ ] `ProductionTest` and the other `Served` and `make_repo` users named in Testing Approach pass under the stricter kits (tests 5, 6).
-- [ ] No `hostos` lookup (`/proc`, `lsof`) appears outside `plugins/factory/sfactory/hostos.py` (`factory os check`).
+- [x] `tests/isolation.py` writes `maintenance.auto = false` into the tests' global git config, and a commit traced under it starts no `git maintenance run` (test 1).
+- [x] `hostos.holders` names a process working in a folder, a file it writes there and a file this process reads there, on Linux from `/proc` and on macOS from `lsof`. `HOLDERS` covers every OS in `MANAGERS` (tests 2, 3).
+- [x] `leftovers.Folder.cleanup` raises `AssertionError` naming each daemon thread started since the folder was made and still alive, each other process holding the folder, and each file under it this process still writes. It removes a folder nothing holds, without waiting or retrying (test 4; read the code: no sleep or loop around the removal).
+- [x] `Isolated.isolate` and `make_repo` make their folders with `leftovers.Folder`, and no caller of either changes (read the code).
+- [x] `Served.serve` joins its serving thread and, through `server_close` with `daemon_threads = False`, every request thread before the folders are removed (read the code; tests 5, 6).
+- [x] `ProductionTest` and the other `Served` and `make_repo` users named in Testing Approach pass under the stricter kits (tests 5, 6).
+- [x] No `hostos` lookup (`/proc`, `lsof`) appears outside `plugins/factory/sfactory/hostos.py` (`factory os check`).
 
 ## Open Questions
 
