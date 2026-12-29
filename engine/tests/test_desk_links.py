@@ -209,8 +209,7 @@ class DeskLinksTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
                                    namespace=NAMESPACE, data_converter=data_converter())
         self.addAsyncCleanup(self.env.shutdown)
         self.isolate(self)
-        self.repo, self.state, tmp = make_repo(self, "true")
-        self.addCleanup(tmp.cleanup)
+        self.repo, self.state, _ = make_repo(self, "true")
         gate = {"name": "Gate", "triggers": [{"manual": True}],
                 "steps": [{"id": "approve", "block": "factory:approve"}]}  # a flow that waits for a person
         (self.repo / ".factory/processes/gate.json").write_text(json.dumps(gate))

@@ -3,7 +3,7 @@
 `HubContract`: one producer and one ticker per key whatever the viewers, stopped with the last; every read is read
 again at its period, a change only brings a read forward; no push without a change, and a same-version answer's new
 times reach the viewer without a redraw (`Still`); the latest wins; the heartbeat from the bound, read at each use; resume by versions; scopes; measures; nobody
-viewing; a hub that closes ends every view. `TickerContract`: a ticker calls again and again and never after its cancel. Each is a mixin: a TestCase
+viewing; a hub that closes ends every view, and one asked for after. `TickerContract`: a ticker calls again and again and never after its cancel. Each is a mixin: a TestCase
 supplies the factories and runs the cases on its own binding."""
 
 from __future__ import annotations
@@ -308,6 +308,23 @@ class HubContract:
         self.assertEqual(sorted(woken), ["a", "b"])
         self.assertTrue(a.left and b.left)
         self.assertEqual((len(self.ticker.running), self.hub.measures().viewers, self.hub.measures().keys), (0, 0, 0))
+
+    def test_closing_the_hub_ends_a_view_of_no_key_too(self) -> None:
+        """A stream opened with no read is in no channel: the hub's close ends it all the same."""
+        woken: list[str] = []
+        sub = self.hub.subscribe([], {}, lambda: woken.append("none"))
+        self.assertEqual(self.hub.measures().viewers, 1)
+        woken.clear()
+        self.hub.close()
+        self.assertEqual((sub.left, woken, self.hub.measures().viewers), (True, ["none"], 0))
+
+    def test_a_view_asked_for_after_the_close_has_left_at_once(self) -> None:
+        """A request that reaches the hub after it closed (accepted before its server stopped) gets a view that has
+        left already, so its stream ends at once; nothing is read, nothing ticks and nobody is counted."""
+        self.hub.close()
+        sub = self.hub.subscribe(["plain", "probed"], {}, lambda: None)
+        self.assertTrue(sub.left)
+        self.assertEqual((self.producer.asked, len(self.ticker.running), self.hub.measures().viewers), ([], 0, 0))
 
 
 class TickerContract:

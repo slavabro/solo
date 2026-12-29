@@ -43,8 +43,7 @@ order = ["production"]
 class ProductionTest(unittest.TestCase, Isolated, Served):
     def setUp(self):
         self.isolate(self)
-        self.repo, _, tmp = make_repo(self, "true", DEPLOY)
-        self.addCleanup(tmp.cleanup)
+        self.repo, _, _ = make_repo(self, "true", DEPLOY)
         install.SETTINGS.write_text(f'repos = ["{self.repo}"]\ntime_zone = "UTC"\nserver_port = 1\nmachine = "home-mbp"\n')
         self.settings = settings_mod.load()
         for build, commit in (("b-old", "1111111aaaaa"), ("b-new", "2222222bbbbb")):
@@ -224,8 +223,7 @@ class Record:
 class ProductionActionsTest(unittest.TestCase, Isolated, Served):
     def setUp(self):
         self.isolate(self)
-        self.repo, _, tmp = make_repo(self, "true", ASKED)
-        self.addCleanup(tmp.cleanup)
+        self.repo, _, _ = make_repo(self, "true", ASKED)
         install.SETTINGS.write_text(f'repos = ["{self.repo}"]\ntime_zone = "UTC"\nserver_port = 1\nmachine = "home-mbp"\n')
         self.settings = settings_mod.load()
         registry.machines(self.settings)
@@ -643,8 +641,7 @@ class ConsoleTest(unittest.TestCase, Isolated):
 
     def setUp(self):
         self.isolate(self)
-        self.repo, _, tmp = make_repo(self, "true", ASKED.replace('waves = [["internal"], ["eu"]]', 'waves = [["internal"]]'))
-        self.addCleanup(tmp.cleanup)
+        self.repo, _, _ = make_repo(self, "true", ASKED.replace('waves = [["internal"], ["eu"]]', 'waves = [["internal"]]'))
         install.SETTINGS.write_text(f'repos = ["{self.repo}"]\ntime_zone = "UTC"\nmachine = "home-mbp"\n')
         self.settings = settings_mod.load()
         self.record = Record()

@@ -18,15 +18,16 @@ folder, that nothing the test started still runs in it. When something does, the
 |---|------|--------|-------------|
 | 1 | `tests/isolation.py` | Modify | The tests' own global git config turns git's auto maintenance off (`maintenance.auto = false`). Then no git that a test or the code under test starts leaves a detached process writing in the test's repo. |
 | 2 | `tests/test_isolation.py` | Modify | Test: a commit made under the tests' environment starts no `git maintenance run`. |
-| 3 | `plugins/factory/sfactory/hostos.py` | Modify | Adds `holders(folders)`: every process that works in a folder or has a file open under it, read from `/proc` on Linux and from `lsof` on macOS (the `HOLDERS` table). |
-| 4 | `tests/test_hostos.py` | Modify | Contract test for `holders` on the host OS, and `HOLDERS` added to the every-OS table check. |
+| 3 | `plugins/factory/sfactory/hostos.py` | Modify | Adds `holders(folders, within)`: every process that works in a folder or has a file open under it, read from `/proc` on Linux and from `lsof` on macOS (the `HOLDERS` table), answered within the caller's bound. At the review: lsof's output is read by its own function (`_lsof_fields`), and `reaped()` returns once every process `spawn_detached` started in its own session has ended and been reaped. |
+| 4 | `tests/test_hostos.py` | Modify | Contract test for `holders` on the host OS, and `HOLDERS` added to the every-OS table check. At the review: lsof's fields read on every OS from sample output, and a test of `reaped`. |
 | 5 | `engine/tests/leftovers.py` | Create | `Folder`: a temporary directory whose cleanup first names what the test left running in it, then fails the test. |
 | 6 | `engine/tests/test_leftovers.py` | Create | Kit tests: a leftover daemon thread, another process in the folder, or a file this process still writes fails the cleanup and is named in the error. A clean folder is just removed. |
 | 7 | `engine/tests/test_desk.py` | Modify | `Isolated.isolate` makes its folder with `leftovers.Folder`. `Served.serve` stops what it starts: it joins its serving thread, and `server_close` joins every request thread. |
-| 8 | `engine/tests/repo_fixture.py` | Modify | `make_repo` makes its folder with `leftovers.Folder`. |
-| 9 | `engine/engine/desk/server.py` | Modify | Departure from the plan, found when the kit named live streams and an executor thread left open: `Desk.close` calls `hub.close()` first, and joins the loop's default executor threads. |
-| 10 | `runtime/factory_runtime/live/core/hub.py`, `live/bindings/threaded.py`, `live/testing/conformance.py`, `runtime/tests/test_live_stream.py` | Modify | Departure, same cause: `Hub.close()` makes every viewer leave and wakes it (`Subscription.left`); the threaded binding's frame loop ends once its view has left; a `HubContract` case and a stream test cover it. |
+| 8 | `engine/tests/repo_fixture.py` | Modify | `make_repo` makes its folder with `leftovers.Folder` and registers its cleanup as it makes it (at the review), so its callers in `engine/tests/` (`test_activities`, `test_ci_desk`, `test_desk`, `test_desk_design`, `test_desk_links`, `test_flow_desk`, `test_line_desk`, `test_live_desk`, `test_live_reads`, `test_ops`, `test_production`, `test_rescue`, `test_server`) drop their own `addCleanup(tmp.cleanup)`. |
+| 9 | `engine/engine/desk/server.py` | Modify | Departure from the plan, found when the kit named live streams and an executor thread left open: `Desk.close` calls `hub.close()` first, then waits for the reads behind the pages (`readings.close()`, at the review), and joins the loop's default executor threads. |
+| 10 | `runtime/factory_runtime/live/core/hub.py`, `live/bindings/threaded.py`, `live/testing/conformance.py`, `runtime/tests/test_live_stream.py` | Modify | Departure, same cause: `Hub.close()` makes every viewer leave and wakes it (`Subscription.left`); the threaded binding's frame loop ends once its view has left; a `HubContract` case and a stream test cover it. At the review: the hub keeps every open view (one of no key too) and a closed state, so a view asked for after the close has left at once. |
 | 11 | `engine/tests/test_live_desk.py` | Modify | Departure, same cause: the live-stream tests end their streams before `server_close` joins the request threads. |
+| 12 | `engine/engine/readings.py` | Modify | At the review: `Kept` keeps the reads it starts behind the pages and `close()` joins them; `Readings.close()` closes each. The Desk waits for them as it closes, so no test finds them by their thread's name. |
 
 ## Technical Design
 
@@ -54,7 +55,7 @@ Product code that runs git in a test's repo inherits it too, through the environ
 setUp:   Folder() ── snapshot threads ──► kits start things (Served: desk, server thread) ── registered later
 test body
 cleanups (last in, first out):
-         Served's stops (shutdown → join serving thread → server_close joins request threads → desk.close)
+         Served's stops (shutdown → join serving thread → desk.close ends live streams and reads → server_close joins request threads)
          Folder.cleanup ─► leftovers():
               daemon threads started since the snapshot, still alive
               hostos.holders([folder]): other processes working in it or holding a file under it;
@@ -151,9 +152,10 @@ def _proc_fd(base: str, fd: str, roots: tuple[str, ...]) -> tuple[str, bool] | N
     return target, flags & os.O_ACCMODE in (os.O_WRONLY, os.O_RDWR)
 
 
-def _proc_holders(roots: tuple[str, ...]) -> list[Holder]:
-    """Linux: each process's working folder and open files, from /proc. A process or file that ends meanwhile, or one
-    this user may not read, is skipped: it holds nothing of this user's folder."""
+def _proc_holders(roots: tuple[str, ...], within: float) -> list[Holder]:
+    """Linux: each process's working folder and open files, from /proc (files: nothing to wait on, so `within` is
+    not needed). A process or file that ends meanwhile, or one this user may not read, is skipped: it holds nothing of
+    this user's folder."""
     found: list[Holder] = []
     gone = (FileNotFoundError, ProcessLookupError, PermissionError, NotADirectoryError, StopIteration)
     for pid in (name for name in os.listdir("/proc") if name.isdigit()):
@@ -176,14 +178,19 @@ def _proc_holders(roots: tuple[str, ...]) -> list[Holder]:
     return found
 
 
-def _lsof_holders(roots: tuple[str, ...]) -> list[Holder]:
-    """macOS: lsof, one field per line (-F): p<pid> and c<command> per process, then f<fd>, a<access> and n<name> per
-    file; the fd `cwd` is its working folder. lsof exits 1 when nothing holds the folders: its output says, not its code."""
+def _lsof_holders(roots: tuple[str, ...], within: float) -> list[Holder]:
+    """macOS: lsof, answered within `within` seconds. It exits 1 when nothing holds the folders: its output says, not
+    its code."""
     argv = ["lsof", "-nPw", "-F", "pcfan", *(arg for root in roots for arg in ("+D", root))]
-    out = subprocess.run(argv, capture_output=True, text=True, timeout=_bound())
+    return _lsof_fields(subprocess.run(argv, capture_output=True, text=True, timeout=within).stdout, roots)
+
+
+def _lsof_fields(out: str, roots: tuple[str, ...]) -> list[Holder]:
+    """lsof's -F output, one field per line: p<pid> and c<command> per process, then f<fd>, a<access> and n<name> per
+    file; the fd `cwd` is its working folder, an access of w or u writes. Names outside `roots` are left out."""
     found: list[Holder] = []
     pid, command, fd, access = 0, "", "", ""
-    for line in out.stdout.splitlines():
+    for line in out.splitlines():
         tag, value = line[:1], line[1:]
         if tag == "p":
             pid, command = int(value), ""
@@ -199,13 +206,16 @@ def _lsof_holders(roots: tuple[str, ...]) -> list[Holder]:
     return found
 
 
-HOLDERS: dict[str, Callable[[tuple[str, ...]], list[Holder]]] = {"darwin": _lsof_holders, "linux": _proc_holders}
+HOLDERS: dict[str, Callable[[tuple[str, ...], float], list[Holder]]] = {"darwin": _lsof_holders,
+                                                                        "linux": _proc_holders}
 
 
-def holders(folders: Iterable[Path]) -> list[Holder]:
-    """Every process, this one included, that works in one of `folders` or has a file open under one, once per path."""
+def holders(folders: Iterable[Path | str], within: float) -> list[Holder]:
+    """Every process, this one included, that works in one of `folders` or has a file open under one, once per path.
+    `within`: how long the OS may take to answer, the caller's bound (a test kit's check reads no setting a test may
+    change); subprocess.TimeoutExpired past it."""
     roots = tuple(os.path.realpath(folder) for folder in folders)
-    return HOLDERS[PLATFORM](roots)
+    return HOLDERS[PLATFORM](roots, within)
 ```
 
 ```python
@@ -229,10 +239,10 @@ def holders(folders: Iterable[Path]) -> list[Holder]:
         self.addCleanup(child.stdin.close)
         self.assertEqual(child.stdout.readline().strip(), "open")  # its file is open: an event, never a wait
         with open(folder / "read.txt") as reading:
-            held = {(h.pid, h.how, Path(h.path).name) for h in hostos.holders([folder])}
+            held = {(h.pid, h.how, Path(h.path).name) for h in hostos.holders([folder], BOUND)}
         self.assertLessEqual({(child.pid, hostos.WORKS_IN, "held"), (child.pid, hostos.WRITES, "log.txt"),
                               (os.getpid(), hostos.READS, "read.txt")}, held)
-        self.assertEqual(hostos.holders([self.tmp / "nothing-here"]), [])
+        self.assertEqual(hostos.holders([self.tmp / "nothing-here"], BOUND), [])
 ```
 
 ```python
@@ -251,7 +261,11 @@ import os
 import tempfile
 import threading
 
-from engine.factory import hostos
+from engine.factory import hostos, install
+
+# How long the OS may take to say what holds a folder: the liveness bound as the factory ships it, never engine.toml,
+# which a test may change or break.
+BOUND = float(install.Shared().heartbeat_timeout_seconds)
 
 
 class Folder(tempfile.TemporaryDirectory):
@@ -268,7 +282,7 @@ class Folder(tempfile.TemporaryDirectory):
             return []
         threads = [t for t in threading.enumerate() if t.daemon and t.is_alive() and t not in self._before]
         me = os.getpid()
-        held = [h for h in hostos.holders([self.name]) if h.pid != me or h.how == hostos.WRITES]
+        held = [h for h in hostos.holders([self.name], BOUND) if h.pid != me or h.how == hostos.WRITES]
         return [*(f"daemon thread {t.name}" for t in threads), *(str(h) for h in held)]
 
     def cleanup(self) -> None:
@@ -294,8 +308,8 @@ class Folder(tempfile.TemporaryDirectory):
 # engine/tests/test_desk.py: Served.serve
     def serve(self, case: unittest.TestCase, settings: EngineSettings | None = None) -> None:
         """With `settings` fixed, else read from engine.toml at each request (as the desk does). What it starts it
-        stops, in this order: the server, its serving thread, every request's thread (joined by server_close: no
-        request is still running when the test's folders are removed), then the desk."""
+        stops, in this order: the server, its serving thread, the desk (which ends every open live stream), then every
+        request's thread (joined by server_close: no request is still running when the test's folders are removed)."""
         load = settings_mod.load if settings is None else (lambda: settings)
         self.desk = Desk(load_settings=load, github=repos.GitHub(background=False), background=False)
         self.server = make_server(self.desk, 0)
@@ -303,8 +317,8 @@ class Folder(tempfile.TemporaryDirectory):
         self.port = self.server.server_port
         thread = threading.Thread(target=self.server.serve_forever, name="served-desk", daemon=True)
         thread.start()
-        case.addCleanup(self.desk.close)
         case.addCleanup(self.server.server_close)
+        case.addCleanup(self.desk.close)
         case.addCleanup(thread.join)
         case.addCleanup(self.server.shutdown)
         self.cookie = ""
@@ -313,6 +327,7 @@ class Folder(tempfile.TemporaryDirectory):
 ```python
 # engine/tests/repo_fixture.py: make_repo's first lines (add `from tests import leftovers` to the imports)
     tmp = leftovers.Folder()
+    case.addCleanup(tmp.cleanup)
     base = Path(tmp.name)
 ```
 
@@ -406,7 +421,7 @@ if __name__ == "__main__":
 - principles.one-owner: The tests' git config stays owned by `tests/isolation.py`, the OS lookup by `hostos`, and the leftover rule by `engine/tests/leftovers.py`. The kits only use them.
 - principles.one-pattern: No page.
 - principles.decision-first: No page or report. The failure message leads with how many leftovers there are and names each one.
-- principles.no-magic-values: The check reads state: threads alive, and the OS's own table of open files and working folders. It does not wait, poll or retry. The only timeout is hostos's existing liveness bound for an OS query (`_bound`). Tests wait on a child's "open" line, an event.
+- principles.no-magic-values: The check reads state: threads alive, and the OS's own table of open files and working folders. It does not wait, poll or retry. The only timeout is the caller's bound on the OS query (`holders(folders, within)`): the kit passes the liveness bound as the factory ships it (`Shared().heartbeat_timeout_seconds`), never engine.toml, which a test may change. Tests wait on a child's "open" line, an event.
 - principles.code-over-agent: No agent step. All of it is test code.
 
 ## Constraints & Verification
@@ -416,7 +431,8 @@ if __name__ == "__main__":
 - Only hostos names an OS or `/proc` or `lsof`. `leftovers.py` stays OS-free.
 - `Folder.cleanup` never waits, never retries and never calls `time.sleep`. It removes the folder once. A removal error
   is dropped only when leftovers were already named; without leftovers it is raised as before.
-- Callers of `isolate` and `make_repo` do not change: `Folder` keeps `TemporaryDirectory`'s `name` and `cleanup`.
+- Callers of `isolate` do not change: `Folder` keeps `TemporaryDirectory`'s `name` and `cleanup`. `make_repo` registers
+  its folder's cleanup itself (at the review), so its callers drop their own.
 - Do not add an exception list of thread names or commands to the check. When the stricter kit names a leftover in
   another test, stop it at its owner, as Served now joins its threads. If a fix needs more than a few lines, see Open
   Questions.
@@ -433,7 +449,9 @@ if __name__ == "__main__":
 | 1 | `test_no_git_a_test_starts_leaves_its_maintenance_running` | `tests/test_isolation.py` | unit | A commit under the tests' environment, traced, starts no `git maintenance run`. Without the setting the trace shows it, so the test is red first. |
 | 2 | `test_what_holds_a_folder_is_asked_of_the_os` | `tests/test_hostos.py` | integration (the host OS) | A child working in a folder and writing a file there, and this process reading one, are each named. A folder nothing holds gives none. |
 | 3 | `test_every_os_is_in_every_table` | `tests/test_hostos.py` | unit | `HOLDERS` has every OS `MANAGERS` has. |
-| 4 | `FolderTest` (5 tests) | `engine/tests/test_leftovers.py` | unit | A clean folder is removed. A daemon thread left alive is named. A thread from before the folder is not. Another process writing in the folder is named with its pid. This process's writer is named and its reader is not. |
+| 4 | `FolderTest` (8 tests) | `engine/tests/test_leftovers.py` | unit | A clean folder is removed. A daemon thread left alive is named. A thread from before the folder is not. Another process writing in the folder is named with its pid. This process's writer is named and its reader is not. At the review: a removal that fails with nothing left raises its own error; one that fails with something left raises only the AssertionError naming it; a second cleanup says nothing. |
+| 4a | `test_lsof_fields_are_read_as_holders_on_every_os`, `test_reaped_returns_once_what_was_started_in_its_own_session_has_ended` | `tests/test_hostos.py` | unit | At the review: macOS's lsof fields read from sample output on any host; `reaped` joins what `spawn_detached` started. |
+| 4b | `test_closing_the_hub_ends_a_view_of_no_key_too`, `test_a_view_asked_for_after_the_close_has_left_at_once` (`HubContract`), `test_a_stream_opened_after_the_hub_closed_ends_at_once`, `test_close_returns_once_every_read_behind_the_pages_has_ended` | `runtime/factory_runtime/live/testing/conformance.py`, `runtime/tests/test_live_stream.py`, `engine/tests/test_desk.py` | unit | At the review: the hub's close ends every view and every later one; `Kept.close` joins its reads. |
 | 5 | `ProductionTest`, `ProductionActionsTest`, `ConsoleTest` | `engine/tests/test_production.py` | integration (existing) | Pass under the stricter kits. |
 | 6 | the `Served` users in `engine/tests/test_desk.py` and `engine/tests/test_live_desk.py` | existing | integration (existing) | Pass with request threads joined at `server_close` (proves no stream is left open past a test). |
 
@@ -467,7 +485,7 @@ page = "/design"
 - [x] `tests/isolation.py` writes `maintenance.auto = false` into the tests' global git config, and a commit traced under it starts no `git maintenance run` (test 1).
 - [x] `hostos.holders` names a process working in a folder, a file it writes there and a file this process reads there, on Linux from `/proc` and on macOS from `lsof`. `HOLDERS` covers every OS in `MANAGERS` (tests 2, 3).
 - [x] `leftovers.Folder.cleanup` raises `AssertionError` naming each daemon thread started since the folder was made and still alive, each other process holding the folder, and each file under it this process still writes. It removes a folder nothing holds, without waiting or retrying (test 4; read the code: no sleep or loop around the removal).
-- [x] `Isolated.isolate` and `make_repo` make their folders with `leftovers.Folder`, and no caller of either changes (read the code).
+- [x] `Isolated.isolate` and `make_repo` make their folders with `leftovers.Folder`, and no caller of `isolate` changes; `make_repo` registers its folder's cleanup as it makes it, so its callers drop their own (read the code; changed at the review, Open Questions).
 - [x] `Served.serve` joins its serving thread and, through `server_close` with `daemon_threads = False`, every request thread before the folders are removed (read the code; tests 5, 6).
 - [x] `ProductionTest` and the other `Served` and `make_repo` users named in Testing Approach pass under the stricter kits (tests 5, 6).
 - [x] No `hostos` lookup (`/proc`, `lsof`) appears outside `plugins/factory/sfactory/hostos.py` (`factory os check`).
@@ -481,4 +499,5 @@ page = "/design"
 - [ ] Who re-runs a red main on content already proven? Recommended: nobody new. CI control re-runs only a stuck or refused run, never a failed one. Task 891 (a check runs once per content) removes the case, and until then a person re-runs it.
 - [ ] `Desk.report_self` starts a `desk-report` thread that `Desk.close` signals but does not join. No test starts it. Recommended: leave it to its owner. It is only a leftover in production, where the process ends after the Desk closes.
 - [x] (build) Three `RoutesTest` tests in `engine/tests/test_live_desk.py` open a live stream (`/live`, `/api/v1/live`, the CLI's watch). With `daemon_threads = False`, `server_close` waits for each stream's request thread, and it hangs: the thread only notices that its client closed when it writes. The test's hub runs on a fake clock, so no beat is ever written. The test cannot stop the stream itself, because nothing in the Desk or the hub ends an open stream from the server side. Before this change those threads were daemons, left running after every one of these tests. Recommended: the Desk ends its streams when it closes. That means `Hub.close()` (every viewer leaves and is woken), a `left` mark on `Subscription` that ends the threaded binding's `_frames` loop, a `HubContract` case in `runtime/factory_runtime/live/testing/conformance.py`, `Desk.close` calling `hub.close()` first, and `Served` calling `desk.close` before `server_close`. That is about 15 lines of product code across runtime and engine, and four files beyond the Files table, so per the approved answer above it is a person's call. The alternative is a task of its own, with these three tests hanging until it lands. Decided (the person, at the build): build it here, no timeout and no daemon thread as a way out. Built in `runtime/factory_runtime/live/core/hub.py` (`Hub.close`, `Subscription.left`), `runtime/factory_runtime/live/bindings/threaded.py` (`_frames` ends once its view has left), `runtime/factory_runtime/live/testing/conformance.py` (`test_closing_the_hub_leaves_every_viewer_and_wakes_each`), `runtime/tests/test_live_stream.py` (`test_a_stream_waiting_for_its_next_frame_ends_when_the_hub_closes`), `engine/engine/desk/server.py` (`Desk.close` calls `hub.close()` first; it also joins its loop's executor threads, the `asyncio_0` leftover) and `Served` (the desk closes before `server_close`).
-- [x] (build) `hostos._lsof_holders` takes its timeout from the liveness bound, which is read from engine.toml; `_proc_holders` reads no setting. So on macOS a folder's check fails in a test that left engine.toml broken. One test does that on purpose (`test_a_broken_engine_toml_is_said_once_in_one_sentence_naming_it`). Done: that test restores engine.toml at its end.
+- [x] (build) `hostos._lsof_holders` takes its timeout from the liveness bound, which is read from engine.toml; `_proc_holders` reads no setting. So on macOS a folder's check fails in a test that left engine.toml broken. One test does that on purpose (`test_a_broken_engine_toml_is_said_once_in_one_sentence_naming_it`). Done: that test restores engine.toml at its end. Replaced at the review: `holders(folders, within)` takes its bound from the caller, the kit passes the shipped liveness bound, and the restore is gone.
+- [x] (review, build attempt 2) The review's findings, each answered in the build's `answers.json`. Built: the hub keeps every open view (a keyless one too) and a closed state, so a request that subscribes after `Desk.close` gets a view that has left and its stream ends at once; `Kept` keeps the reads it starts and `Desk.close` waits for them (`Readings.close`), replacing the test's join by thread name; hostos keeps its reaping threads (`reaped()`), replacing the test's rebuilt deploy thread name; `make_repo` registers its folder's cleanup itself; lsof's output is read by `_lsof_fields`, tested on every OS. One extra `self.addCleanup(self.desk.close)` stays in `test_add_a_repo_needs_its_factory_toml_and_remove_lists_what_goes`: that test makes its repo after the Desk started, so the folder's removal comes before Served's stops whatever `make_repo` registers; a second `Desk.close` does nothing. Production effect, recommended and taken: `factory desk` stopped by a person now waits for the reads under way behind its pages before it exits.

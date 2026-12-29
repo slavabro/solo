@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import shutil
 import subprocess
 import sys
 import threading
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from tests import leftovers
 
@@ -68,6 +70,39 @@ class FolderTest(unittest.TestCase):
             folder.cleanup()
         self.assertIn("log.txt", str(said.exception))
         self.assertNotIn("read.txt", str(said.exception))
+
+
+    def test_a_removal_that_fails_with_nothing_left_raises_its_own_error(self):
+        folder = leftovers.Folder()
+        self.addCleanup(shutil.rmtree, folder.name, True)
+        with mock.patch("shutil.rmtree", side_effect=OSError("Directory not empty")):
+            with self.assertRaisesRegex(OSError, "Directory not empty"):
+                folder.cleanup()
+
+    def test_a_removal_that_fails_with_something_left_says_what_was_left(self):
+        """What was left is why the removal failed: the test fails naming it, not with the removal's error."""
+        folder = leftovers.Folder()
+        self.addCleanup(shutil.rmtree, folder.name, True)
+        stop = threading.Event()
+        thread = threading.Thread(target=stop.wait, name="still-writing", daemon=True)
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(stop.set)
+        with mock.patch("shutil.rmtree", side_effect=OSError("Directory not empty")):
+            with self.assertRaises(AssertionError) as said:
+                folder.cleanup()
+        self.assertIn("daemon thread still-writing", str(said.exception))
+
+    def test_a_second_cleanup_says_nothing_and_removes_nothing(self):
+        folder = leftovers.Folder()
+        folder.cleanup()
+        stop = threading.Event()
+        thread = threading.Thread(target=stop.wait, daemon=True)  # started since: a gone folder holds nothing of it
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(stop.set)
+        folder.cleanup()
+        self.assertFalse(Path(folder.name).exists())
 
 
 if __name__ == "__main__":

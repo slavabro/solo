@@ -28,11 +28,13 @@ def git(*args: str, cwd: Path) -> None:
 
 def make_repo(case: unittest.TestCase, agent_script: str, extra_toml: str = "",
               agent_toml: str = "") -> tuple[Path, Path, tempfile.TemporaryDirectory]:
-    """(repo, state dir, the temp dir to clean). The agent runs `sh -c <agent_script>` in the worktree. `agent_toml`:
+    """(repo, state dir, the temp dir; removed when `case` ends, its cleanup registered as it is made, so every stop
+    the test registers later runs first: leftovers.py). The agent runs `sh -c <agent_script>` in the worktree. `agent_toml`:
     the whole body of `[agent]` instead (for a command whose text a Python repr cannot carry into TOML). The state dir is
     FACTORY_ENGINE_STATE until `case` ends, then the environment is as it was: a test never leaves the next one (or
     test_isolation, in the same shard) pointed at its deleted folder."""
     tmp = leftovers.Folder()
+    case.addCleanup(tmp.cleanup)
     base = Path(tmp.name)
     origin, repo, state = base / "origin.git", base / "demo", base / "state"
     git("init", "-q", "--bare", "-b", "main", str(origin), cwd=base)

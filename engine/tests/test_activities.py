@@ -65,8 +65,7 @@ def alive_group(pid: int) -> bool:
 
 class RepoActivitiesTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        self.repo, self.state, tmp = make_repo(self, 'echo "agent ran: $FACTORY_BRANCH" > .factory-run/report.md')
-        self.addCleanup(tmp.cleanup)
+        self.repo, self.state, _ = make_repo(self, 'echo "agent ran: $FACTORY_BRANCH" > .factory-run/report.md')
         self.env = ActivityEnvironment()
 
     async def test_a_whole_run_prepare_session_report_clean(self):
@@ -89,9 +88,8 @@ class RepoActivitiesTest(unittest.IsolatedAsyncioTestCase):
         and a stop takes its whole process group."""
         out = Path(tempfile.mkdtemp())
         self.addCleanup(lambda: __import__("shutil").rmtree(out, ignore_errors=True))
-        repo, _, tmp = make_repo(self, 'echo "agent ran" > .factory-run/report.md', extra_toml=(
+        repo, _, _ = make_repo(self, 'echo "agent ran" > .factory-run/report.md', extra_toml=(
             f'\n[report]\nwith = "cp {{file}} {out}/sent; echo $$ > {out}/pid; sleep 60 & wait"\n'))
-        self.addCleanup(tmp.cleanup)
         plan = Plan(repo, "qa-20261113-sent")
         step = StepInput(repo=str(repo), paths=plan.paths, prompt=plan.prompt)
         self.assertTrue((await self.env.run(repo_acts.prepare_worktree, step)).ok)
@@ -119,8 +117,7 @@ class PrepareTest(unittest.IsolatedAsyncioTestCase):
     async def test_cancel_kills_the_setup_even_if_it_ignores_term(self):
         marker = Path(tempfile.mkdtemp()) / "setup-pid"
         self.addCleanup(lambda: marker.parent.exists() and __import__("shutil").rmtree(marker.parent))
-        repo, _, tmp = make_repo(self, "true", extra_toml=f'\n[worktree]\nsetup = ["trap \\"\\" TERM; echo $$ > {marker}; sleep 60"]\n')
-        self.addCleanup(tmp.cleanup)
+        repo, _, _ = make_repo(self, "true", extra_toml=f'\n[worktree]\nsetup = ["trap \\"\\" TERM; echo $$ > {marker}; sleep 60"]\n')
         env = ActivityEnvironment()
         says: list[Callable[[], dict]] = []  # what it says it does, each beat's word (factory_runtime/temporal/liveness.py)
         plan = Plan(repo, "cafe1234")
@@ -143,8 +140,7 @@ class PrepareTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(says[-1]()["what"], "making the worktree and running the repo's setup")  # the faces read it
 
     async def test_a_failed_fetch_raises_to_be_retried_and_not_opted_in_does_not(self):
-        repo, _, tmp = make_repo(self, "true")
-        self.addCleanup(tmp.cleanup)
+        repo, _, _ = make_repo(self, "true")
         env = ActivityEnvironment()
         plan = Plan(repo, "beef5678")
         step = StepInput(repo=str(repo), paths=plan.paths, prompt=plan.prompt)
@@ -154,8 +150,7 @@ class PrepareTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((caught.exception.type, caught.exception.non_retryable), ("PrepareFailed", False))
 
     async def test_an_incomplete_worktree_is_replaced_not_reused(self):
-        repo, _, tmp = make_repo(self, "true")
-        self.addCleanup(tmp.cleanup)
+        repo, _, _ = make_repo(self, "true")
         env = ActivityEnvironment()
         plan = Plan(repo, "f00d9abc")
         Path(plan.paths.worktree).mkdir(parents=True)  # what a worktree add that died half way leaves
@@ -168,8 +163,7 @@ class PrepareTest(unittest.IsolatedAsyncioTestCase):
 
 class AgentSessionTest(unittest.IsolatedAsyncioTestCase):
     async def setup_repo(self, script: str, extra_toml: str = ""):
-        self.repo, self.state, tmp = make_repo(self, script, extra_toml)
-        self.addCleanup(tmp.cleanup)
+        self.repo, self.state, _ = make_repo(self, script, extra_toml)
         self.env = ActivityEnvironment()
         plan = Plan(self.repo, "qa-20261113-0123")
         self.step = StepInput(repo=str(self.repo), paths=plan.paths, prompt=plan.prompt)
@@ -229,8 +223,7 @@ result = "claude-stream"
 
     async def streaming(self, ending: str):
         """An agent that prints two stream events, then `ending`; the digest is read back from the run's log."""
-        self.repo, self.state, tmp = make_repo(self, "", agent_toml=self.STREAM.replace("{ending}", ending))
-        self.addCleanup(tmp.cleanup)
+        self.repo, self.state, _ = make_repo(self, "", agent_toml=self.STREAM.replace("{ending}", ending))
         self.env = ActivityEnvironment()
         plan = Plan(self.repo, "qa-20261113-stream")
         self.step = StepInput(repo=str(self.repo), paths=plan.paths, prompt=plan.prompt)
@@ -275,9 +268,8 @@ result = "claude-stream"
         reply = ('{"result": "I could not read the task.", "is_error": false, "permission_denials": ['
                  '{"tool_name": "Bash", "tool_input": {"command": "scripts/factory task show 221"}}, '
                  '{"tool_name": "Bash", "tool_input": {"command": "kubectl get pods -n prod"}}]}')
-        self.repo, self.state, tmp = make_repo(self, "", agent_toml=f'command = ["sh", "-c", """{work}echo \'{reply}\'"""]\n'
+        self.repo, self.state, _ = make_repo(self, "", agent_toml=f'command = ["sh", "-c", """{work}echo \'{reply}\'"""]\n'
                                                               f'result = "claude-json"\n{extra}')
-        self.addCleanup(tmp.cleanup)
         self.env = ActivityEnvironment()
         plan = Plan(self.repo, "qa-20261113-feed")
         self.step = StepInput(repo=str(self.repo), paths=plan.paths, prompt=plan.prompt)
@@ -357,8 +349,7 @@ result = "claude-stream"
         calls, go = aside / "calls.log", aside / "go"
         script = f'printf "%s\\n" "$0 $*" >> {calls}; GO={go}; {body}' + (f"; printf '%s\\n' '{result}'" if result else "")
         prompt = ', "{prompt}"' if prompted else ""
-        self.repo, self.state, tmp = make_repo(self, "", agent_toml=f"command = [\"sh\", \"-c\", '''{script}'''{prompt}]\n{keys}")
-        self.addCleanup(tmp.cleanup)
+        self.repo, self.state, _ = make_repo(self, "", agent_toml=f"command = [\"sh\", \"-c\", '''{script}'''{prompt}]\n{keys}")
         self.env = ActivityEnvironment()
         plan = Plan(self.repo, "qa-20261221-0456")
         step = StepInput(repo=str(self.repo), paths=plan.paths, prompt=plan.prompt, run_id="qa-20261221-0456",
@@ -522,8 +513,7 @@ class ReadOnlyThroughTheEngineTest(unittest.IsolatedAsyncioTestCase):
         from engine.models import FlowStepInput
         from tests.repo_fixture import PROJECT, git
 
-        repo, _, tmp = make_repo(self, "", agent_toml=f"command = [\"sh\", \"-c\", '''{script}''']\n")
-        self.addCleanup(tmp.cleanup)
+        repo, _, _ = make_repo(self, "", agent_toml=f"command = [\"sh\", \"-c\", '''{script}''']\n")
         for rel, text in {".factory/blocks/look.toml": LOOK_BLOCK, ".factory/processes/look.json": json.dumps(LOOK_FLOW),
                           ".claude/skills/look/SKILL.md": "---\nname: look\ndescription: x\n---\n"}.items():
             (repo / rel).parent.mkdir(parents=True, exist_ok=True)

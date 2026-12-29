@@ -74,6 +74,11 @@ class StreamTest(unittest.TestCase):
         self.assertFalse(reader.is_alive())
         self.assertEqual((got, self.hub.measures().viewers), ([], 0))
 
+    def test_a_stream_opened_after_the_hub_closed_ends_at_once(self):
+        """A request accepted before its server stopped that subscribes after the close: no frame, no wait."""
+        self.hub.close()
+        self.assertEqual((list(threaded.stream(self.hub, ["plain"], {})), self.hub.measures().viewers), ([], 0))
+
 
 class ThreadTickerTest(TickerContract, unittest.TestCase):
     interval = 0.01  # the shortest a test waits between calls: the contract counts calls, never times them

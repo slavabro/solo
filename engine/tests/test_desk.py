@@ -46,7 +46,7 @@ from engine.desk.server import Desk, EngineDown, make_server
 from engine.readings import READERS, Kept, Reader, Readings
 from engine import live as live_mod
 from factory_runtime.live.testing.fakes import FakeClock, FakeTicker
-from engine.factory import enginedeploy, install, runlog, runner, ui, ui_fmt
+from engine.factory import enginedeploy, hostos, install, runlog, runner, ui, ui_fmt
 from engine.settings import NAMESPACE, EngineSettings
 from engine.support import service
 from engine.worker import make_worker
@@ -265,14 +265,6 @@ def behind_pages(desk: Desk, background: bool = True) -> None:
     desk.declare_reads()
 
 
-def reads_ended() -> None:
-    """Every read behind the pages has ended: each `desk-refresh` thread readings.py starts is joined, and any a read
-    started meanwhile, until none runs."""
-    while running := [t for t in threading.enumerate() if t.name == "desk-refresh"]:
-        for thread in running:
-            thread.join()
-
-
 class KeptTest(unittest.TestCase):
     """A page waits only for a read it has never made; after that it gets the last answer at once."""
 
@@ -297,6 +289,27 @@ class KeptTest(unittest.TestCase):
                 break
             time.sleep(0.02)
         self.assertEqual((kept.peek("k").value, len(calls)), (2, 2))
+
+    def test_close_returns_once_every_read_behind_the_pages_has_ended(self):
+        """What the Desk waits for as it closes: each read it started behind the pages, joined by the one that started
+        it, never found by its thread's name."""
+        kept: Kept[int] = Kept(Reader("t", "a test", fresh=0, bound=60))
+        reading, go = threading.Event(), threading.Event()
+
+        def fetch() -> int:
+            reading.set()
+            go.wait()
+            return 1
+
+        others = set(threading.enumerate())
+        kept.refresh("k", fetch)
+        reading.wait()
+        started = set(threading.enumerate()) - others
+        go.set()
+        kept.close()
+        self.assertTrue(started and not any(t.is_alive() for t in started))
+        self.assertEqual(kept.peek("k").value, 1)
+        kept.close()  # nothing left to wait for: at once
 
     def test_a_failed_refresh_keeps_the_last_answer_with_why(self):
         kept: Kept[str] = Kept(Reader("t", "a test", fresh=0, bound=60), background=False)
@@ -664,8 +677,7 @@ class SafetyTest(unittest.TestCase, Isolated, Served):
 
     def setUp(self):
         self.base = self.isolate(self)
-        self.repo, self.state, tmp = make_repo(self, "true")
-        self.addCleanup(tmp.cleanup)
+        self.repo, self.state, _ = make_repo(self, "true")
         install.SETTINGS.write_text(f'repos = ["{self.repo}"]\ntime_zone = "UTC"\nserver_port = 1\n')  # nothing listens
         self.settings = settings_mod.load()
         self.serve(self)
@@ -718,7 +730,6 @@ class SafetyTest(unittest.TestCase, Isolated, Served):
     def test_a_broken_engine_toml_is_said_once_in_one_sentence_naming_it(self):
         """engine.toml is read once per request, for the body's limit and the answer; when it can't be read the answer
         is the one sentence that names it, the body never read."""
-        self.addCleanup(install.SETTINGS.write_text, install.SETTINGS.read_text())  # its folders' check reads it too
         install.SETTINGS.write_text("repos = [\n")  # not TOML
         for method, body in (("GET", b""), ("POST", b"x" * 10)):
             status, _, text = self.get("/", method=method, body=body)
@@ -935,16 +946,8 @@ class SafetyTest(unittest.TestCase, Isolated, Served):
         (install.BUILDS / "b1").mkdir(parents=True)
         (install.BUILDS / "b1" / install.COMMIT).write_text("0ld\n")
         install.CURRENT.write_text("b1")
-        self.addCleanup(self.deploys_ended)
+        self.addCleanup(hostos.reaped)  # every deploy the test starts has ended, reaped, before its folders go
         return checkout
-
-    def deploys_ended(self) -> None:
-        """Every deploy the test started has ended before its folders go: each one's reaping thread
-        (hostos.spawn_detached names it after the deploy) is joined, and it returns once the deploy's process has."""
-        reapers = {f"reap-factory-deploy-{deploy_id}" for deploy_id in enginedeploy.ids(self.settings.state)}
-        for thread in threading.enumerate():
-            if thread.name in reapers:
-                thread.join()
 
     def deploy_page(self, location: str, until: str) -> str:
         for _ in range(100):
@@ -1140,8 +1143,7 @@ class KeptReadsTest(unittest.TestCase, Isolated, Served):
 
     def setUp(self):
         self.base = self.isolate(self)
-        self.repo, self.state, tmp = make_repo(self, "true")
-        self.addCleanup(tmp.cleanup)
+        self.repo, self.state, _ = make_repo(self, "true")
         install.SETTINGS.write_text(f'repos = ["{self.repo}"]\ntime_zone = "UTC"\nserver_port = 1\n')  # nothing listens
         self.settings = settings_mod.load()
         offline = mock.patch.object(repos, "run_gh", side_effect=repos.GhError("offline"))
@@ -1240,10 +1242,9 @@ class KeptReadsTest(unittest.TestCase, Isolated, Served):
 
     def background(self) -> threading.Event:
         """The Desk reads behind its pages, as the running Desk does; returns the event that lets blocked reads end.
-        At the end the reads are let go and joined, so none still runs when the test's folders are removed."""
+        At the end the reads are let go, before the Desk closes (Served), which waits for them."""
         behind_pages(self.desk)
         go = threading.Event()
-        self.addCleanup(reads_ended)
         self.addCleanup(go.set)
         return go
 
@@ -1740,8 +1741,7 @@ class DeskServerTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
         self.addAsyncCleanup(self.env.shutdown)
         self.client: Client = self.env.client
         self.isolate(self)
-        self.repo, self.state, tmp = make_repo(self, "true")
-        self.addCleanup(tmp.cleanup)
+        self.repo, self.state, _ = make_repo(self, "true")
         host, port = self.client.service_client.config.target_host.rsplit(":", 1)
         install.SETTINGS.write_text(f'repos = ["{self.repo}"]\ntime_zone = "UTC"\nserver_host = "{host}"\n'
                                     f"server_port = {port}\n")
@@ -1838,9 +1838,10 @@ class DeskServerTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
 
     async def test_add_a_repo_needs_its_factory_toml_and_remove_lists_what_goes(self):
         await ops.reconcile(self.client, self.settings)
-        other, _, tmp = make_repo(self, "true")
-        self.addCleanup(tmp.cleanup)
-        self.addCleanup(self.desk.close)  # made after the Desk started: its lookups end before this folder goes
+        other, _, _ = make_repo(self, "true")
+        # This folder was made after the Desk started (Served), so its removal comes before Served's stops: the Desk
+        # closes here first (a second close does nothing), so its lookups end before the folder goes.
+        self.addCleanup(self.desk.close)
         os.environ["FACTORY_ENGINE_STATE"] = str(self.state)  # make_repo pointed it at its own
         (other / ".factory.toml").unlink()
         git("commit", "-qam", "opt out", cwd=other)

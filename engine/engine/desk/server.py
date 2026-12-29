@@ -408,11 +408,13 @@ class Desk:
                              "after the Desk's own next change or read\n")
 
     def close(self) -> None:
-        """End every open live stream (each one's thread returns once its view has left the hub), then stop the engine
-        loop and return once its thread has ended (the loop's own stop, waited for), and the threads of its default
-        executor too (a name lookup of a connect), as asyncio.run ends its own."""
+        """End every open live stream (each one's thread returns once its view has left the hub; one opened later ends
+        at once), wait for the reads behind the pages to end (the loop still runs for those that need it), then stop
+        the engine loop and return once its thread has ended (the loop's own stop, waited for), and the threads of its
+        default executor too (a name lookup of a connect), as asyncio.run ends its own."""
         self._closing.set()
         self.hub.close()
+        self.readings.close()
         if self._stop_notices is not None:
             self._stop_notices()
             self._stop_notices = None

@@ -12,7 +12,11 @@ import os
 import tempfile
 import threading
 
-from engine.factory import hostos
+from engine.factory import hostos, install
+
+# How long the OS may take to say what holds a folder: the liveness bound as the factory ships it, never engine.toml,
+# which a test may change or break.
+BOUND = float(install.Shared().heartbeat_timeout_seconds)
 
 
 class Folder(tempfile.TemporaryDirectory):
@@ -29,7 +33,7 @@ class Folder(tempfile.TemporaryDirectory):
             return []
         threads = [t for t in threading.enumerate() if t.daemon and t.is_alive() and t not in self._before]
         me = os.getpid()
-        held = [h for h in hostos.holders([self.name]) if h.pid != me or h.how == hostos.WRITES]
+        held = [h for h in hostos.holders([self.name], BOUND) if h.pid != me or h.how == hostos.WRITES]
         return [*(f"daemon thread {t.name}" for t in threads), *(str(h) for h in held)]
 
     def cleanup(self) -> None:

@@ -373,6 +373,10 @@ class Spawned:
         return cls(str(d.get("how") or ""), int(d.get("pid") or 0), str(d.get("unit") or ""), float(d.get("boot") or 0))
 
 
+_REAPERS: list[threading.Thread] = []  # what spawn_detached started in its own session, each reaped by its thread
+_REAPING = threading.Lock()
+
+
 def spawn_detached(name: str, argv: list[str], cwd: Path, log: Path, env: dict[str, str],
                    run: Runner = run_here) -> Spawned:
     """Run `argv` so that it outlives whoever started it, even a service being restarted, with stdin closed and its
@@ -385,8 +389,24 @@ def spawn_detached(name: str, argv: list[str], cwd: Path, log: Path, env: dict[s
         child = subprocess.Popen(argv, cwd=cwd, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
                                  start_new_session=True, close_fds=True, env={**os.environ, **env})
     # Reaped by a thread while this process lives; once it is gone (a restarted desk), init reaps it.
-    threading.Thread(target=child.wait, name=f"reap-{name}", daemon=True).start()
+    reaper = threading.Thread(target=child.wait, name=f"reap-{name}", daemon=True)
+    with _REAPING:
+        _REAPERS[:] = [*(t for t in _REAPERS if t.is_alive()), reaper]
+        reaper.start()
     return Spawned(f"its own session (pid {child.pid})", pid=child.pid, boot=boot_time())
+
+
+def reaped() -> None:
+    """Return once every process `spawn_detached` started in its own session from this process has ended and been
+    reaped, its thread joined, and any started meanwhile: what a test that starts one waits for before its folders go.
+    A unit is the service manager's to reap, never this process's."""
+    while True:
+        with _REAPING:
+            reapers, _REAPERS[:] = list(_REAPERS), []
+        if not reapers:
+            return
+        for reaper in reapers:
+            reaper.join()
 
 
 def spawned_pid(spawned: Spawned, run: Runner = run_here) -> int:
@@ -653,9 +673,10 @@ def _proc_fd(base: str, fd: str, roots: tuple[str, ...]) -> tuple[str, bool] | N
     return target, flags & os.O_ACCMODE in (os.O_WRONLY, os.O_RDWR)
 
 
-def _proc_holders(roots: tuple[str, ...]) -> list[Holder]:
-    """Linux: each process's working folder and open files, from /proc. A process or file that ends meanwhile, or one
-    this user may not read, is skipped: it holds nothing of this user's folder."""
+def _proc_holders(roots: tuple[str, ...], within: float) -> list[Holder]:
+    """Linux: each process's working folder and open files, from /proc (files: nothing to wait on, so `within` is
+    not needed). A process or file that ends meanwhile, or one this user may not read, is skipped: it holds nothing of
+    this user's folder."""
     found: list[Holder] = []
     gone = (FileNotFoundError, ProcessLookupError, PermissionError, NotADirectoryError, StopIteration)
     for pid in (name for name in os.listdir("/proc") if name.isdigit()):
@@ -678,14 +699,19 @@ def _proc_holders(roots: tuple[str, ...]) -> list[Holder]:
     return found
 
 
-def _lsof_holders(roots: tuple[str, ...]) -> list[Holder]:
-    """macOS: lsof, one field per line (-F): p<pid> and c<command> per process, then f<fd>, a<access> and n<name> per
-    file; the fd `cwd` is its working folder. lsof exits 1 when nothing holds the folders: its output says, not its code."""
+def _lsof_holders(roots: tuple[str, ...], within: float) -> list[Holder]:
+    """macOS: lsof, answered within `within` seconds. It exits 1 when nothing holds the folders: its output says, not
+    its code."""
     argv = ["lsof", "-nPw", "-F", "pcfan", *(arg for root in roots for arg in ("+D", root))]
-    out = subprocess.run(argv, capture_output=True, text=True, timeout=_bound())
+    return _lsof_fields(subprocess.run(argv, capture_output=True, text=True, timeout=within).stdout, roots)
+
+
+def _lsof_fields(out: str, roots: tuple[str, ...]) -> list[Holder]:
+    """lsof's -F output, one field per line: p<pid> and c<command> per process, then f<fd>, a<access> and n<name> per
+    file; the fd `cwd` is its working folder, an access of w or u writes. Names outside `roots` are left out."""
     found: list[Holder] = []
     pid, command, fd, access = 0, "", "", ""
-    for line in out.stdout.splitlines():
+    for line in out.splitlines():
         tag, value = line[:1], line[1:]
         if tag == "p":
             pid, command = int(value), ""
@@ -701,13 +727,16 @@ def _lsof_holders(roots: tuple[str, ...]) -> list[Holder]:
     return found
 
 
-HOLDERS: dict[str, Callable[[tuple[str, ...]], list[Holder]]] = {"darwin": _lsof_holders, "linux": _proc_holders}
+HOLDERS: dict[str, Callable[[tuple[str, ...], float], list[Holder]]] = {"darwin": _lsof_holders,
+                                                                        "linux": _proc_holders}
 
 
-def holders(folders: Iterable[Path | str]) -> list[Holder]:
-    """Every process, this one included, that works in one of `folders` or has a file open under one, once per path."""
+def holders(folders: Iterable[Path | str], within: float) -> list[Holder]:
+    """Every process, this one included, that works in one of `folders` or has a file open under one, once per path.
+    `within`: how long the OS may take to answer, the caller's bound (a test kit's check reads no setting a test may
+    change); subprocess.TimeoutExpired past it."""
     roots = tuple(os.path.realpath(folder) for folder in folders)
-    return HOLDERS[PLATFORM](roots)
+    return HOLDERS[PLATFORM](roots, within)
 
 
 def system() -> str:

@@ -22,6 +22,9 @@ import isolation  # noqa: F401,E402 — the user's state is never touched (tests
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
 
 from sfactory import hostos  # noqa: E402
+from sfactory import engine as install  # noqa: E402
+
+BOUND = float(install.Shared().heartbeat_timeout_seconds)  # how long the OS may take to answer: the shipped bound
 
 SVC = hostos.Service(
     label="com.example.job", description="an example job", argv=["/opt/my tools/run", "--x", "50%"],
@@ -85,10 +88,23 @@ class EveryOsTest(unittest.TestCase):
         self.addCleanup(child.stdin.close)
         self.assertEqual(child.stdout.readline().strip(), "open")  # its file is open: an event, never a wait
         with open(folder / "read.txt") as reading:
-            held = {(h.pid, h.how, Path(h.path).name) for h in hostos.holders([folder])}
+            held = {(h.pid, h.how, Path(h.path).name) for h in hostos.holders([folder], BOUND)}
         self.assertLessEqual({(child.pid, hostos.WORKS_IN, "held"), (child.pid, hostos.WRITES, "log.txt"),
                               (os.getpid(), hostos.READS, "read.txt")}, held)
-        self.assertEqual(hostos.holders([self.tmp / "nothing-here"]), [])
+        self.assertEqual(hostos.holders([self.tmp / "nothing-here"], BOUND), [])
+
+    def test_lsof_fields_are_read_as_holders_on_every_os(self):
+        """macOS's entry, fed lsof's -F output on any host: the working folder, w and u write, r reads, a name outside
+        the folders is left out, and each file is its own process's."""
+        out = "\n".join(["p101", "cgit", "fcwd", "a ", "n/work/repo", "f3", "aw", "n/work/repo/.git/objects/maintenance.lock",
+                         "f4", "ar", "n/etc/hosts", "p202", "cpython3", "f5", "au", "n/work/repo/log.txt", "f6", "ar",
+                         "n/work/repo/read.txt", "f7", "ar", "n/work/repository/other.txt"]) + "\n"
+        self.assertEqual(hostos._lsof_fields(out, ("/work/repo",)), [
+            hostos.Holder(101, "git", "/work/repo", hostos.WORKS_IN),
+            hostos.Holder(101, "git", "/work/repo/.git/objects/maintenance.lock", hostos.WRITES),
+            hostos.Holder(202, "python3", "/work/repo/log.txt", hostos.WRITES),
+            hostos.Holder(202, "python3", "/work/repo/read.txt", hostos.READS)])
+        self.assertEqual(hostos._lsof_fields("", ("/work/repo",)), [])
 
     def test_what_is_started_detached_is_asked_after_by_its_own_process_and_its_end_is_an_event(self):
         """No time says whether a detached start still runs: its process (with the machine's boot, so a pid a reboot
@@ -120,6 +136,20 @@ class EveryOsTest(unittest.TestCase):
             threading.Event().wait(0.05)
         self.assertEqual(hostos.spawned_pid(spawned), 0)
         self.assertIsNone(hostos.watch_exit(spawned.pid))  # gone: nothing to wait for
+
+    def test_reaped_returns_once_what_was_started_in_its_own_session_has_ended(self):
+        """A test that starts a detached process waits with `reaped` for it to end and be reaped, its reaping thread
+        joined by the one that started it; with nothing left it returns at once."""
+        others = set(threading.enumerate())
+        with mock.patch.object(hostos, "manager", lambda: None):  # a session of its own
+            spawned = hostos.spawn_detached("y", ["sh", "-c", "exec sleep 60"], self.tmp, self.tmp / "y.log", {})
+        reapers = set(threading.enumerate()) - others
+        os.kill(spawned.pid, signal.SIGTERM)
+        hostos.reaped()
+        self.assertTrue(reapers and not any(t.is_alive() for t in reapers))
+        with self.assertRaises(ChildProcessError):  # reaped: nothing of it is left to wait for
+            os.waitpid(spawned.pid, os.WNOHANG)
+        hostos.reaped()
 
     def test_every_os_that_finds_tools_knows_where_a_browser_lives(self):
         for os_name in hostos.TOOL_DIRS:

@@ -86,8 +86,7 @@ class DeskOf(unittest.TestCase, Isolated, Served):
         git("push", "-q", "origin", "main", cwd=shop)
         self.roots = {SHOP: shop}
         for project in (SITE, LAB):
-            repo, _, tmp = make_repo(self, "true")
-            self.addCleanup(tmp.cleanup)
+            repo, _, _ = make_repo(self, "true")
             (repo / ".factory/processes/gate.json").write_text(GATE)
             git("add", "-A", cwd=repo)
             git("commit", "-qm", "a gate", cwd=repo)
