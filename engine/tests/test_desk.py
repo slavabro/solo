@@ -343,6 +343,38 @@ class KeptTest(unittest.TestCase):
         Readings(readers={"t": Reader("t", "a test", fresh=0, bound=60)}).close(quiet.append)
         self.assertEqual(quiet, [])
 
+    def never(self) -> EngineSettings:
+        raise AssertionError("closing a Desk reads no settings")
+
+    def test_the_desk_says_how_many_page_reads_its_stop_waits_for_and_nothing_when_none(self):
+        """Through the Desk's own close: the line names the count of reads under way, and a stop with none is silent."""
+        desk = Desk(load_settings=self.never, github=repos.GitHub(background=False), background=False)
+        self.addCleanup(desk.close)
+        quiet = io.StringIO()
+        with contextlib.redirect_stderr(quiet):
+            Desk(load_settings=self.never, github=repos.GitHub(background=False), background=False).close()
+        self.assertEqual(quiet.getvalue(), "")
+        reading, go = threading.Event(), threading.Event()
+
+        class Told(io.StringIO):
+            def write(self, text: str) -> int:
+                go.set()  # the read ends once the stop has said it waits
+                return super().write(text)
+
+        def fetch() -> int:
+            reading.set()
+            go.wait()
+            return 1
+
+        reader = threading.Thread(target=desk.readings.of("engine.state").refresh, args=("k", fetch))  # the Desk reads inline
+        reader.start()
+        self.addCleanup(reader.join)
+        reading.wait()
+        told = Told()
+        with contextlib.redirect_stderr(told):
+            desk.close()
+        self.assertEqual(told.getvalue(), "factory desk: stopping; waiting for 1 page read still under way\n")
+
     def test_a_failed_refresh_keeps_the_last_answer_with_why(self):
         kept: Kept[str] = Kept(Reader("t", "a test", fresh=0, bound=60), background=False)
         self.assertEqual(kept.get("k", lambda: "good").value, "good")
