@@ -10,17 +10,19 @@ them on every push to a pull request and again on every push to the default bran
 measured on 26–29 Dec, about 8,000 job-minutes. This part makes `factory ci init` own two things in each workflow of
 the full tests: the `push` branch list (`lane/**` only) and whether `pull_request` is there (`[ci] pull_requests`,
 default false). `factory ci check` holds both, and a `[ci]` change rewrites them. A trigger change is refused while
-any run of the project still waits on a branch's CI.
+any run of the project still waits on a branch's CI. It also holds the one part of ask C that needs the live flow
+change to reach runs in flight (#695): a run in flight follows a moved "Run the full tests" at its next step
+boundary.
 
 ## Files to Create/Modify
 
 | # | File | Action | Description |
 |---|------|--------|-------------|
 | 1 | `plugins/factory/sfactory/ci/settings.py` | Modify | `[ci] pull_requests` (true or false, default false): the key, its field and its validation |
-| 2 | `plugins/factory/sfactory/ci/write.py` | Modify | `pull_requests` in `FORM_KEYS`, `from_fields`, `to_fields` and `changes`' words ("Full tests on pull requests") |
-| 3 | `plugins/factory/sfactory/ci/providers.py` | Modify | The port gains `trigger_files` and `trigger_problems`, and `TriggerError` |
-| 4 | `plugins/factory/sfactory/ci/github.py` | Modify | `triggers()`: a workflow's `on:` with the push to `lane/**` only and `pull_request` as the setting says, every other event and filter kept; `GitHubActions.trigger_files` and `trigger_problems` over the full tests' workflows |
-| 5 | `plugins/factory/sfactory/ci/control.py` | Modify | `branch_waits(project)`: the open runs that wait on a branch's CI. A `[ci]` change rewrites the test workflows' triggers, and is refused while such a run would be left waiting |
+| 2 | `plugins/factory/sfactory/ci/write.py` | Modify | `pull_requests` in `FORM_KEYS`, `from_fields`, `to_fields`, and its name in `WORDS` ("Full tests on pull requests") |
+| 3 | `plugins/factory/sfactory/ci/providers.py` | Modify | The port gains `trigger_files`, `trigger_problems` and `drops_starts`, and `TriggerError` |
+| 4 | `plugins/factory/sfactory/ci/github.py` | Modify | `triggers()`: a workflow's `on:` with the push to `lane/**` only and `pull_request` as the setting says, every other event and filter kept; `GitHubActions.trigger_files`, `trigger_problems` and `drops_starts` over the full tests' workflows |
+| 5 | `plugins/factory/sfactory/ci/control.py` | Modify | `branch_waits(project)`: the open runs that wait on a branch's CI. A `[ci]` change rewrites the test workflows' triggers, and is refused while such a run would be left waiting (`provider.drops_starts`) |
 | 6 | `plugins/factory/sfactory/ci/cli.py` | Modify | `init` writes the test workflows' triggers (refused with branch waits); `check` adds `trigger_problems` |
 | 7 | `plugins/factory/sfactory/ci/fulltests.py` | Modify | `FullTests` says what starts them and any workflow that still starts them elsewhere; `SETTINGS` gains `ci.pull_requests` |
 | 8 | `engine/engine/desk/ci_pages.py` | Modify | The Tests form's code group gains the "Full tests on pull requests" control, posting to `ci-settings` |
@@ -33,11 +35,12 @@ any run of the project still waits on a branch's CI.
 | 15 | `tests/test_ci.py` | Modify | `[ci] pull_requests` parsed, refused when not true or false, and written by the form |
 | 16 | `tests/test_ci_fulltests.py` | Modify | The unit's sentence says what starts them and names a workflow that still starts them elsewhere; the `ci.pull_requests` row |
 | 17 | `engine/tests/test_ci_desk.py` | Modify | The Tests form's `pull_requests` control and its words |
+| 18 | `engine/tests/test_config_live.py` | Modify | A run in flight follows a "Run the full tests" step placed, moved or taken out, at its next step boundary (#695's repin) |
 
 ## Scope
 
 ```toml
-blocked_by = ["891"]
+blocked_by = ["891", "695"]
 ```
 
 ## Technical Design
@@ -60,28 +63,44 @@ def branch_waits(name: str) -> list[str]:
     for run in runlog.find(name, open_only=True):
         wait = runlog.waiting(run)
         if wait is not None and "branch" in wait.match and any(e.startswith("ci.") for e in wait.events):
-            out.append(f"{run.id} ({wait.words})")
+            out.append(f"{run.id} ({wait.says})")
     return out
-
-
-def dropped(before: dict[str, str], after: dict[str, str], default_branch: str) -> bool:
-    """Whether rewriting `before` into `after` (workflow texts by path) stops a pull request's push or a push to the
-    default branch starting the full tests."""
-    from .github import on_events, push_branches
-
-    for path, text in after.items():
-        was = before.get(path, "")
-        if "pull_request" in on_events(was) and "pull_request" not in on_events(text):
-            return True
-        old = push_branches(was)
-        if old is not None and (old == [] or default_branch in old) and default_branch not in (push_branches(text) or []):
-            return True
-    return False
 ```
 
-The task's `blocked_by = ["891"]` makes its own run start only once Part 1 has landed; that run's delivery flow (Part
-1's) has no test step, so nothing in it waits on its pull request's tests. `branch_waits` is what makes it safe on
-every other project, whenever its triggers are next written.
+Whether a rewrite drops a start is a question of the CI system's files, so it is the port's, beside `trigger_files`:
+no generic module parses a CI system's files.
+
+```python
+# plugins/factory/sfactory/ci/providers.py  (inside class Provider, after `trigger_problems`)
+    @abstractmethod
+    def drops_starts(self, before: dict[str, str], after: dict[str, str], default_branch: str) -> bool:
+        """Whether rewriting the CI files `before` into `after` stops a pull request's push or a push to the
+        default branch starting the full tests: the change a branch wait would never wake from."""
+```
+
+```python
+# plugins/factory/sfactory/ci/github.py  (inside class GitHubActions, after `trigger_problems`)
+    def drops_starts(self, before: dict[str, str], after: dict[str, str], default_branch: str) -> bool:
+        for path, text in after.items():
+            was = before.get(path, "")
+            if "pull_request" in on_events(was) and "pull_request" not in on_events(text):
+                return True
+            old = push_branches(was)
+            if old is not None and (old == [] or default_branch in old) and default_branch not in (push_branches(text) or []):
+                return True
+        return False
+```
+
+The task's `blocked_by = ["891", "695"]` makes its own run start only once Part 1 has landed and the live flow change
+reaches runs in flight (#695). Its run's delivery flow (Part 1's) has no test step, so nothing in it waits on its pull
+request's tests. `branch_waits` is what makes it safe on every other project, whenever its triggers are next written.
+
+### A run in flight follows a moved test step
+
+Part 1 places, moves and takes out "Run the full tests" by the live flow change, and a run started after the change
+follows it. A run already in flight follows it at its next step boundary only once #695 repins open runs to the flow
+in force; that is why this part waits for #695. Nothing in this part changes the repin: it adds test 15, which proves
+the case on the config-branch fixture, and the acceptance criterion that holds it.
 
 ### The triggers the factory owns
 
@@ -99,7 +118,7 @@ workflow that is not one of the full tests (a CodeQL scan, a labeler, a docs che
 
 | Decision | Choice | Rationale |
 |---|---|---|
-| Which workflows | Those `Provider.full_tests` names (on GitHub Actions, the router's callers) | Part 1's one owner of the unit; a workflow that is not the full tests is the project's |
+| Which workflows | Those `Provider.full_tests` names (on GitHub Actions, the workflows a lane push starts) | Part 1's one owner of the unit; a workflow that is not the full tests is the project's, even when it calls the router. The rewrite always keeps the lane push that marks them, so the unit is the same after it |
 | What is owned | The push branch list and `pull_request`'s presence | The least that ends the extra starts; everything else stays the project's |
 | `[ci] pull_requests` | Default false, in code; true keeps `pull_request` | A project that takes pull requests from outside its flows (contributors, a bot) still sees tests on them before the person looks |
 | A dropped trigger defines an anchor another key uses | Refused, with what to move | Rewriting it would change what the project wrote elsewhere |
@@ -242,19 +261,20 @@ there or not), so `init` twice writes nothing the second time.
 
 `write.FORM_KEYS` gains `"pull_requests"`. `from_fields` reads it as "true" or "false" (anything else:
 `CiSettingsError("pull_requests: true or false")`) and drops the key when false, the default; `to_fields` gives
-"true" or "false"; `changes` names it "Full tests on pull requests". `engine/engine/api.py` needs no change: `CI_FORM`
+"true" or "false"; `WORDS` gains `"pull_requests": "Full tests on pull requests"`, which `changes` and the Tests form
+read. `engine/engine/api.py` needs no change: `CI_FORM`
 comes from `FORM_KEYS`, and `TESTS_FORM` from `fulltests.SETTINGS`.
 
 ```python
 # plugins/factory/sfactory/ci/fulltests.py  (SETTINGS, after ci.order)
-    Setting("ci.pull_requests", "Full tests on pull requests", "on: also on every push to a pull request, for pull "
-            "requests from outside this project's flows; changing it rewrites the test workflows' triggers"),
+    Setting("ci.pull_requests", "On: the full tests also run on every push to a pull request, for pull requests "
+            "from outside this project's flows. Changing it rewrites the test workflows' triggers."),
 ```
 
 ### Where the rewrite happens
 
 - **`factory ci init`** writes the router and the suite as today, then `provider.trigger_files(files,
-  cfg.ci.pull_requests, cfg.default_branch)`. When that drops a trigger (`control.dropped`) and `branch_waits` names
+  cfg.ci.pull_requests, cfg.default_branch)`. When that drops a start (`provider.drops_starts`) and `branch_waits` names
   any run, it writes no trigger, prints each run and "they end when CI runs on their branch; run `factory ci init`
   again then", and exits 1.
 - **A `[ci]` change** (`control.settings_change`, the `ci` settings kind behind `ci-settings`) rewrites the full
@@ -274,7 +294,7 @@ comes from `FORM_KEYS`, and `TESTS_FORM` from `fulltests.SETTINGS`.
                 touched.append(rel)
         files = provider.ci_files(None)
         rewritten = provider.trigger_files(files, after.pull_requests, cfg.default_branch)
-        if dropped(files, rewritten, cfg.default_branch) and (waiting := branch_waits(cfg.project)):
+        if provider.drops_starts(files, rewritten, cfg.default_branch) and (waiting := branch_waits(cfg.project)):
             raise CiSettingsError("the test workflows' triggers cannot change yet: these runs wait for CI on a branch "
                                   "and would wait for ever: " + "; ".join(waiting))
         for rel, body in rewritten.items():
@@ -297,7 +317,7 @@ triggers are rewritten to match (`factory ci init`)" when any workflow was writt
                 print(f"{'wrote' if changed else 'unchanged'} {path}")
             files = provider.ci_files(None)
             rewritten = provider.trigger_files(files, cfg.ci.pull_requests, cfg.default_branch)
-            if control.dropped(files, rewritten, cfg.default_branch) and (waiting := control.branch_waits(cfg.project)):
+            if provider.drops_starts(files, rewritten, cfg.default_branch) and (waiting := control.branch_waits(cfg.project)):
                 print("the test workflows' triggers are not written yet: these runs wait for CI on a branch, and they "
                       "end when CI runs there; run `factory ci init` again then:")
                 print("\n".join(f"    {w}" for w in waiting))
@@ -332,30 +352,33 @@ through `fulltests.SETTINGS`.
 - **This repository**: the build runs `PYTHONPATH=plugins/factory python3 -m sfactory ci init`, which rewrites
   `.github/workflows/ci.yml`'s `on:` to a push to `lane/**` only, with no `pull_request`; its `concurrency` and jobs
   stay. Its `.factory.toml` gets no key (the default is in code).
-- **FamilyOffice**: `test.yml` ("Tests") is its only workflow of the full tests. Its push becomes `lane/**` only and
-  keeps `paths-ignore: &docs-only` (the anchor is defined under `push`); its `pull_request`, which uses `*docs-only`,
-  goes; `workflow_dispatch` stays. `skills-docs.yml` (a docs check on `pull_request`) and `ci-retry.yml`
-  (`workflow_run`) call no router and are left alone. It changes on its next `factory ci init` or `[ci]` change, once
-  no run of it waits on a branch.
+- **FamilyOffice**: `test.yml` ("Tests") is its only workflow of the full tests: the only one a lane push starts. Its
+  push becomes `lane/**` only and keeps `paths-ignore: &docs-only` (the anchor is defined under `push`); its
+  `pull_request`, which uses `*docs-only`, goes; `workflow_dispatch` stays. `skills-docs.yml` (a docs check on
+  `pull_request`), `ci-retry.yml` (`workflow_run`) and `skills.yml` (`workflow_call`) all call the router, as
+  `router_problems` wants of every job, but no lane push starts them, so they are not the full tests and are left
+  alone. It changes on its next `factory ci init` or `[ci]` change, once no run of it waits on a branch.
 
 ## Principles
 
 - principles.reuse: Reuses Part 1's unit (`Provider.full_tests`), the existing trigger readers (`push_branches`,
   `on_events`), `factory ci init`/`check`, the `ci` settings kind and its PR, `ci-settings`, the run log's waits
-  (`runlog.waiting`); new: `triggers`, `trigger_files`, `trigger_problems`, `branch_waits`, `dropped` and the key.
+  (`runlog.waiting`), #695's repin for the in-flight case; new: `triggers`, `trigger_files`, `trigger_problems`,
+  `drops_starts`, `branch_waits` and the key.
 - principles.a-flow: A trigger change is a `[ci]` change, which is the settings-change flow's PR, or `init` by a
   person in a checkout; neither touches a run. The wait it guards is read from the runs' own records.
-- principles.generic: The port's two methods are per CI system; GitHub's rewrite owns two things and keeps every
+- principles.generic: The port's three methods are per CI system; GitHub's rewrite owns two things and keeps every
   other key; FamilyOffice's anchors, docs filters and dispatch survive.
 - principles.root-cause: The extra runs come from triggers no one owned; `init` now owns them and `check` holds them.
-- principles.simple: One key, two port methods, one rewrite; no workflow but the full tests' is touched.
+- principles.simple: One key, three port methods, one rewrite; no workflow but the full tests' is touched.
 - principles.prior-art: GitHub merge queue (`merge_group`): pull-request checks optional, a workflow opts in. Taken:
   off by default, a project's opt-in. Left: GitHub's queue.
 - principles.scales: Any number of test workflows and runs; `branch_waits` reads the project's open runs once.
 - principles.a-setting: `[ci] pull_requests`, default false in code, in the Tests form on every face with its home
   (the code: a PR) and what changing it does, held by `engine/tests/test_every_face.py`.
-- principles.one-owner: Which workflows: `Provider.full_tests`. What their triggers are: `triggers`. Who writes
-  them: `init` and the `[ci]` change.
+- principles.one-owner: Which workflows: `Provider.full_tests`. What their triggers are, and whether a rewrite drops
+  a start: the port (`triggers`, `drops_starts`). Who writes them: `init` and the `[ci]` change. The key's name:
+  `write.WORDS`.
 - principles.one-pattern: The Desk control is `ui_form.field` with a select, as the CI form's provider is.
 - principles.decision-first: The unit's sentence says first what starts the tests, then any workflow that still
   starts them elsewhere.
@@ -364,7 +387,7 @@ through `fulltests.SETTINGS`.
 
 ## Constraints & Verification
 
-- Build only once Part 1 has landed (`blocked_by`). Set no key in this repository's settings.
+- Build only once Part 1 and #695 have landed (`blocked_by`). Set no key in this repository's settings.
 - Rewrite only the push branch list (and its `branches-ignore`) and `pull_request`'s presence, only in workflows
   `full_tests` names. Never touch a workflow that is not the full tests.
 - Errors: a workflow with no `on:`, a one-line `push:`, or a dropped anchor another key uses raises `TriggerError`
@@ -379,18 +402,19 @@ through `fulltests.SETTINGS`.
 |---|------|------|--------------|-------------|
 | 1 | `TriggersTest.test_push_to_lane_only_and_no_pull_request` | `tests/test_ci_triggers.py` | unit | This repository's `ci.yml` shape: push `[main, 'lane/**']` and `pull_request` become push `['lane/**']` alone; `concurrency` and jobs unchanged |
 | 2 | `TriggersTest.test_every_other_event_and_filter_stays` | `tests/test_ci_triggers.py` | unit | `paths-ignore`, `schedule`, `workflow_dispatch`, `merge_group`, comments and a `branches-ignore` (dropped): the output differs from the input only in the owned lines |
-| 3 | `TriggersTest.test_short_forms_are_written_long` | `tests/test_ci_triggers.py` | unit | `on: push` and `on: [push, pull_request, workflow_dispatch]` |
+| 3 | `TriggersTest.test_short_forms_are_written_long` | `tests/test_ci_triggers.py` | unit | `on: push` and `on: [push, pull_request, workflow_dispatch]`, and a workflow whose key is the quoted `"on":` (rewritten, its quoting kept) |
 | 4 | `TriggersTest.test_pull_requests_on_keeps_or_adds_it` | `tests/test_ci_triggers.py` | unit | With the setting on: an existing `pull_request` stays as written; a missing one is added with the default branch |
 | 5 | `TriggersTest.test_familyoffice_anchor_and_a_refused_one` | `tests/test_ci_triggers.py` | unit | FamilyOffice's shape (anchor under `push`, alias under `pull_request`) rewrites keeping the anchor; an anchor defined under `pull_request` and used under `push` raises `TriggerError`; no `on:` and a one-line `push:` raise it too |
-| 6 | `TriggersTest.test_init_applied_to_its_own_output_changes_nothing` | `tests/test_ci_triggers.py` | unit | `triggers(triggers(t)) == triggers(t)` for every fixture, both settings |
-| 7 | `TriggerProblemsTest.test_a_workflow_still_starting_them_elsewhere_is_named` | `tests/test_ci_triggers.py` | unit | A router caller on push to main is named with its path; a CodeQL `pull_request` workflow is not; a rewritten one has none |
-| 8 | `BranchWaitsTest.test_only_open_runs_waiting_on_a_branchs_ci` | `tests/test_ci_triggers.py` | unit | A temporary run log: an open run waiting on `ci.branch_passed` with a branch match is listed; one with a commit match, one waiting on `pr.merged` with a branch match, and an ended one are not. `dropped` is true for a removed `pull_request` and a removed default-branch push, false otherwise |
+| 6 | `TriggersTest.test_init_applied_to_its_own_output_changes_nothing` | `tests/test_ci_triggers.py` | unit | `triggers(triggers(t)) == triggers(t)` for every fixture, the quoted `"on":` one too, both settings |
+| 7 | `TriggerProblemsTest.test_a_workflow_still_starting_them_elsewhere_is_named` | `tests/test_ci_triggers.py` | unit | A workflow on push `[main, 'lane/**']` is named with its path; a router-calling `pull_request` docs workflow and a CodeQL one are not; a rewritten one has none; a lane-pushed workflow whose `push:` is on one line (`push: {branches: [main, 'lane/**']}`) is named with the TriggerError's words ("the factory cannot write its triggers: …") |
+| 8 | `BranchWaitsTest.test_only_open_runs_waiting_on_a_branchs_ci` | `tests/test_ci_triggers.py` | unit | A temporary run log: an open run waiting on `ci.branch_passed` with a branch match is listed with its wait's words (`says`); one with a commit match, one waiting on `pr.merged` with a branch match, and an ended one are not. `GitHubActions.drops_starts` is true for a removed `pull_request` and a removed default-branch push, false otherwise |
 | 9 | `InitTest.test_init_writes_triggers_and_waits_for_branch_waits` | `tests/test_ci_triggers.py` | integration | `factory ci init` in a temporary repo writes the triggers and says so; with a branch wait open it writes none, names the run and exits 1; `check` names a workflow still on push to main and passes after `init` |
 | 10 | `SettingsChangeTest.test_a_ci_change_rewrites_differing_triggers_only` | `tests/test_ci_triggers.py` | unit | `settings_change` with `pull_requests` true on a tree: the full tests' workflow without `pull_request` is rewritten and listed in `touched`; a matching one and a non-test workflow are untouched; with a branch wait and a dropping change it raises `CiSettingsError` naming the run |
-| 11 | `ReplayTest.test_the_measured_runs_start_only_at_landing` | `tests/test_ci_triggers.py` | unit | Each run of `tests/fixtures/ci-runs-2026-12-26.json` matched against `ci.yml` as `init` writes it (push branch patterns by `fnmatch`, `pull_request` by presence): the 16 on `lane/<n>` start; the 43 pushes to main and the 95 pull request runs do not |
+| 11 | `ReplayTest.test_the_measured_runs_start_only_at_landing` | `tests/test_ci_triggers.py` | unit | Each run of `tests/fixtures/ci-runs-2026-12-26.json` matched against a fixture workflow written in the test (test 1's shape: push `[main, 'lane/**']` and `pull_request`) as `triggers` rewrites it (push branch patterns by `fnmatch`, `pull_request` by presence): the 16 on `lane/<n>` start; the 43 pushes to main and the 95 pull request runs do not. It reads no file of this repository's own (`tests/test_no_own_settings.py`) |
 | 12 | `CiSettingsTest.test_pull_requests_is_true_or_false_and_round_trips` | `tests/test_ci.py` | unit | Parsed default false; `"yes"` refused naming `ci.pull_requests`; the form's "true" writes `pull_requests = true`, "false" removes it; `changes` says "Full tests on pull requests" |
 | 13 | `UnitTest.test_what_starts_them_and_where_else` | `tests/test_ci_fulltests.py` | unit | The sentence for off, on, and a workflow still on push to main; the `ci.pull_requests` row has the code home and `ci-settings` |
 | 14 | `CiRenderTest.test_the_pull_requests_control` | `engine/tests/test_ci_desk.py` | unit | The Tests form's code group has the select with its two options and help, posting `pull_requests` to `/act/ci-settings` |
+| 15 | `test_a_run_in_flight_follows_a_moved_test_step_at_its_next_step` | `engine/tests/test_config_live.py` | integration | On the config-branch fixture, with #695's repin: a feature-delivery run open before `open-pr`; "Run the full tests" placed after `open-pr` and published: at its next step boundary the run is repinned and runs `checks` after `open-pr`. Moved and taken out again: an open run before it follows each at its next step; one already past it is not sent back |
 
 ## Looks
 
@@ -405,10 +429,10 @@ schemes = ["light", "dark"]
 ## Implementation Checklist
 
 1. Modify `plugins/factory/sfactory/ci/settings.py`: add `pull_requests` to `KEYS` and `CiSettings`, and its validation in `parse`.
-2. Modify `plugins/factory/sfactory/ci/write.py`: `pull_requests` in `FORM_KEYS`, `from_fields`, `to_fields` and `changes`.
-3. Modify `plugins/factory/sfactory/ci/providers.py`: add `TriggerError` and the abstract `trigger_files` and `trigger_problems`.
-4. Modify `plugins/factory/sfactory/ci/github.py`: add `LANE_PUSH`, `OWNED`, `ON`, `_end`, `triggers`, and `GitHubActions.trigger_files` and `trigger_problems`.
-5. Modify `plugins/factory/sfactory/ci/control.py`: add `branch_waits` and `dropped`; `settings_change` rewrites the test workflows' triggers and refuses with branch waits.
+2. Modify `plugins/factory/sfactory/ci/write.py`: `pull_requests` in `FORM_KEYS`, `from_fields`, `to_fields` and `WORDS`.
+3. Modify `plugins/factory/sfactory/ci/providers.py`: add `TriggerError` and the abstract `trigger_files`, `trigger_problems` and `drops_starts`.
+4. Modify `plugins/factory/sfactory/ci/github.py`: add `LANE_PUSH`, `OWNED`, `ON`, `_end`, `triggers`, and `GitHubActions.trigger_files`, `trigger_problems` and `drops_starts`.
+5. Modify `plugins/factory/sfactory/ci/control.py`: add `branch_waits`; `settings_change` rewrites the test workflows' triggers and refuses with branch waits when `provider.drops_starts`.
 6. Modify `plugins/factory/sfactory/ci/cli.py`: `init` writes the triggers (refused with branch waits); `check` adds `trigger_problems`.
 7. Modify `plugins/factory/sfactory/ci/fulltests.py`: `FullTests.pull_requests` and `problems`, set in `of`; the sentence; the `ci.pull_requests` row of `SETTINGS`.
 8. Modify `engine/engine/desk/ci_pages.py`: the Tests form's `pull_requests` control.
@@ -421,7 +445,8 @@ schemes = ["light", "dark"]
 15. Modify `tests/test_ci.py`: add test 12.
 16. Modify `tests/test_ci_fulltests.py`: add test 13.
 17. Modify `engine/tests/test_ci_desk.py`: add test 14.
-18. Run the tests named in Testing Approach (`python3 -m unittest tests.test_ci_triggers tests.test_ci tests.test_ci_fulltests`, and `(cd engine && python -m unittest tests.test_ci_desk tests.test_every_face)`), then `factory ci check`, and fix what they report.
+18. Modify `engine/tests/test_config_live.py`: add test 15.
+19. Run the tests named in Testing Approach (`python3 -m unittest tests.test_ci_triggers tests.test_ci tests.test_ci_fulltests`, and `(cd engine && python -m unittest tests.test_ci_desk tests.test_config_live tests.test_every_face)`), then `factory ci check`, and fix what they report.
 
 ## Acceptance Criteria
 
@@ -431,10 +456,11 @@ schemes = ["light", "dark"]
 - [ ] `[ci] pull_requests` defaults false in code, is true or false, and is shown with its home and effect in the Tests form on the Desk, `factory ci status` and the API's `tests` read; `engine/tests/test_every_face.py` passes (tests 12, 13, 14).
 - [ ] Replayed on the measured runs, `ci.yml` as `init` writes it starts the 16 landing runs and none of the 43 pushes to main or the 95 pull request runs (test 11).
 - [ ] The CI page's Tests form shows the `pull_requests` control at desk and phone width in both schemes (look:ci-tests-pull-requests).
+- [ ] A run in flight follows a "Run the full tests" step placed, moved or taken out at its next step boundary, and one already past it is not sent back (test 15).
 
 ## Open Questions
 
-- [ ] Filing: recommended as its own task blocked by 891, with this file moved to its design path, because an
+- [ ] Filing: recommended as its own task blocked by 891 and 695, with this file moved to its design path, because an
   unattended run files no task and 891's build must not build it.
 - [ ] Turning `pull_requests` on adds `pull_request` with the default branch only, not the push's `paths` filters.
   Recommended: accept, because copying filters the project wrote for another event is a guess; `docs/factory-ci.md`

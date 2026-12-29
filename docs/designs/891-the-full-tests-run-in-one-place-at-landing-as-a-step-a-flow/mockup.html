@@ -20,6 +20,7 @@ body{margin:0;background:var(--bg);color:var(--fg);font:var(--size-body)/1.45 va
 .frames{display:flex;gap:var(--space-xl);padding:var(--space-l);flex-wrap:wrap;align-items:flex-start}
 .frame{border:1px solid var(--border);border-radius:var(--radius);background:var(--bg);overflow:hidden}
 .frame>.cap{font-size:var(--size-note);color:var(--muted);padding:var(--space-xs) var(--space-s);background:var(--card);border-bottom:1px solid var(--border)}
+.frame>.cap b{color:var(--fg)}
 .desk{width:1000px}.phone{width:390px}
 main{padding:var(--space-l)}
 h1{font-size:var(--size-title);margin:0 0 var(--space-m)}
@@ -27,168 +28,204 @@ h2{font-size:var(--size-body);margin:var(--space-l) 0 var(--space-s)}
 h3{font-size:var(--size-label);color:var(--muted);margin:var(--space-m) 0 var(--space-xs);font-weight:600}
 .lede{font-size:var(--size-finding);max-width:var(--prose-measure);margin:0 0 var(--space-s)}
 .note{color:var(--muted);font-size:var(--size-note)}
+/* the marks of sfactory/status.py: each with its symbol and word, never colour alone */
 .mark{display:inline-flex;gap:4px;align-items:center;border-radius:999px;padding:0 8px;font-size:var(--size-label);white-space:nowrap}
 .mark.passed{background:var(--pill-done);color:var(--done)}
-.mark.stuck{background:var(--pill-negative);color:var(--danger)}
-.mark.current{background:var(--pill-neutral);color:var(--ink)}
-.mark.unknown{background:var(--pill-neutral);color:var(--muted)}
+.mark.failed{background:var(--pill-negative);color:var(--danger)}
+.mark.running{background:var(--pill-neutral);color:var(--ink)}
+.mark.cancelled,.mark.unknown{background:var(--pill-neutral);color:var(--muted)}
 .scroll{overflow-x:auto}
 table{border-collapse:collapse;width:100%}
-th,td{text-align:left;padding:var(--space-xs) var(--space-s);border-bottom:1px solid var(--border);white-space:nowrap}
-th{background:var(--head);font-size:var(--size-label);color:var(--muted)}
+th,td{text-align:left;padding:var(--space-xs) var(--space-s);border-bottom:1px solid var(--border);vertical-align:top}
+th{background:var(--head);font-size:var(--size-label);color:var(--muted);white-space:nowrap}
 tr:nth-child(even) td{background:var(--stripe)}
-td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}
+td.num,th.num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
 tr.total td{font-weight:600}
 .new{outline:2px dashed var(--ink);outline-offset:4px}
-ul.states{margin:0;padding-left:var(--space-m)}
-ul.states li{margin:var(--space-xs) 0}
-@media (max-width:600px){.desk-only{display:none}}
-
-.frame>.cap b{color:var(--fg)}
 .row{display:flex;gap:var(--space-xl);flex-wrap:wrap;align-items:flex-start;width:100%}
 .rowcap{width:100%;font-weight:600;margin:var(--space-m) 0 0}
 dl.facts{display:grid;grid-template-columns:max-content 1fr;gap:var(--space-xs) var(--space-m);margin:0}
 dl.facts dt{color:var(--muted);font-size:var(--size-label)}
 dl.facts dd{margin:0}
+.phone dl.facts{grid-template-columns:1fr}
 .settings{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:var(--space-m)}
-.field label,.field .lbl{display:block;font-size:var(--size-label);color:var(--muted);margin-bottom:2px}
+.field label{display:block;font-size:var(--size-label);color:var(--muted);margin-bottom:2px}
 .field select,.field input{font-size:var(--size-input);width:100%;box-sizing:border-box;padding:4px;background:var(--bg);color:var(--fg);border:1px solid var(--border);border-radius:var(--radius)}
 .field .help{font-size:var(--size-note);color:var(--muted);margin-top:2px}
 button{font:inherit;padding:6px 12px;border-radius:var(--radius);border:0;background:var(--accent);color:var(--on-accent)}
 details summary{cursor:pointer;color:var(--ink)}
-.info{color:var(--ink);font-size:var(--size-note)}
+.info{color:var(--ink);font-size:var(--size-note);max-width:var(--prose-measure)}
 a{color:var(--ink)}
+code{font-family:var(--mono);font-size:var(--size-note)}
 </style>
 </head>
 <body>
-<div class="banner">MOCKUP: not production code. The CI page's new "Tests" part (/projects/acme/shop/ci, sample /sample/ci) in its three states, each at desk (1000 px) and phone (390 px) width, and the line a flow's page gains. Dashed outlines mark what #891 adds; the solid parts are the page as it is.</div>
+<div class="banner">MOCKUP: not production code. The CI page's new "Tests" part (/projects/acme/shop/ci, sample /sample/ci) in four states, each at desk (1000 px) and phone (390 px) width, and the line a flow's page gains. Dashed outlines mark what #891 adds; the rest is the page as it is.</div>
 <div class="frames" id="frames"></div>
 <script>
-// The data is the `tests` read's shape (fulltests.summary): unit, places, week (measure.summary), settings.
-const SETTINGS = [
-  {name: "landing.ask_after_failed_tests", label: "Ask again after a fix of failed landing tests", value: "false", home: "live (factory/config): read by the next run and the lane's next pass", change: "settings-set",
-   does: "off: your yes stands after the build fixed failed landing tests, whatever files the fix needed; on: you are asked again"},
-  {name: "landing.candidates", label: "Changes tested at once at landing", value: "1", home: "live (factory/config): read by the next run and the lane's next pass", change: "settings-set",
-   does: "more lands sooner when they pass, and spends CI on runs thrown away when one below fails"},
-  {name: "ci.provider", label: "CI system", value: "github-actions", home: "in the code (.factory.toml): a pull request", change: "ci-settings",
-   does: "the CI system that runs the full tests; changing it rewrites the router workflow"},
-  {name: "ci.order", label: "Where they run", value: "pool, hosted", home: "in the code (.factory.toml): a pull request", change: "ci-settings",
-   does: "the targets they run on, the first healthy one first; changing it rewrites the router workflow, and the CI page's live order overrides it for now"},
-  {name: "", label: "Re-runs before a red check counts", value: "once", home: "fixed", change: "",
-   does: "red checks run again once on the same commit; a job the world ended runs again once",
-   fixed: "the once-per-cause rule (landing.reruns was retired for it): a second re-run would hide a flaky test, which this week's re-runs name instead"},
-];
+// The data has the `tests` read's shape (fulltests.summary): lede, unit, places, week (measure.summary), settings.
+// The usual week is the design's one sample week, the same as the CLI sample and samples.py.
+const WHY_CI = "the CI system did not answer (gh: HTTP 502)";
+const WHY_QUEUE = "the lane's queue could not be opened (database is locked)";
+const SETTINGS = {
+  live: [
+    {name: "landing.ask_after_failed_tests", label: "Ask again after a fix of failed landing tests", value: "false",
+     does: "Off: your yes stands after the build fixed failed landing tests, whatever files the fix needed. On: you are asked again."},
+    {name: "landing.candidates", label: "Changes the lane tests at once", value: "1",
+     does: "More changes land sooner when they pass, and CI is spent on runs thrown away when one below fails."},
+  ],
+  code: [
+    {name: "ci.provider", label: "Provider", value: "github-actions", does: "The CI system that runs the full tests. Changing it rewrites the router workflow."},
+    {name: "ci.order", label: "Order", value: "pool, hosted", does: "The targets they run on, the first healthy one first. Changing it rewrites the router workflow; the CI page's live order overrides it for now."},
+    {name: "ci.gate", label: "Gate", value: "CI OK", does: "The one check the verdict waits on; with none, every check decides. Changing it changes what passes a change at landing and at a test step."},
+  ],
+  fixed: {label: "Re-runs before a red check counts", value: "once",
+    does: "Red checks run again once on the same commit. A job the world ended runs again once.",
+    fixed: "The once-per-cause rule (landing.reruns was retired for it): a second re-run would hide a flaky test, which this week's re-runs name instead."},
+};
 const UNIT = {sentence: "The full tests are 1 workflow (Tests), 14 checks; the gate is 'CI OK' ([ci] gate). They always run whole: no step runs a part of them.",
   workflows: [{name: "Tests", file: ".github/workflows/test.yml"}],
   checks: ["Tests / runner", "Tests / lint", "Tests / unit (1)", "Tests / unit (2)", "Tests / integration", "Tests / CI OK"]};
+const ALWAYS = "every change lands through the lane, and only the lane's run, on the change on top of main as it is now, proves what lands; factory sdlc check refuses flows that queue changes with no lane";
 const PLACES = [
-  {flow: "landing", flow_name: "Landing", step: "land", step_name: "Land the changes", before: "", always: "every change lands through the lane, and its run on the change with main as it is is the one that proves what lands"},
-  {flow: "feature-delivery", flow_name: "Feature delivery", step: "checks", step_name: "Run the full tests", before: "approve-merge", always: ""},
+  {flow: "Landing", step: "Land the changes", before: "", always: ALWAYS},
+  {flow: "Feature delivery", step: "Run the full tests", before: "Approve the merge", always: ""},
 ];
-const USUAL = {since: "22 Dec 14:00", landed: 11, tests: 23, per_landed: 2.1,
-  places: [["landing", 16, 944], ["test step", 4, 236], ["pull request", 0, 0], ["default branch", 3, 177], ["elsewhere", 0, 0]],
-  clock: {n: 23, median: 658, slowest: 842}, waited: {n: 23, median: 12, slowest: 220},
-  yes_to_landed: {n: 11, median: 2460, slowest: 11400}, tested_at_landing: 16, failed_at_landing: 2,
-  fix_rounds: 2, asked_again: 1, waiting: 2, longest_wait: 1500, per_hour: 5.5, landing_median: 655, candidates: 1,
-  reruns: [{check: "Tests / unit (2)", test: "tests.test_lane.LaneStartsTests.test_start_failures", world: false, times: 2, commits: 2},
-           {check: "Tests / integration", test: "", world: false, times: 1, commits: 1},
-           {check: "Tests / unit (1)", test: "", world: true, times: 1, commits: 1}], errors: []};
-const QUIET = {since: "22 Dec 14:00", landed: 0, tests: 3, per_landed: null,
-  places: [["landing", 0, 0], ["test step", 0, 0], ["pull request", 0, 0], ["default branch", 3, 177], ["elsewhere", 0, 0]],
-  clock: {n: 3, median: 640, slowest: 702}, waited: {n: 3, median: 9, slowest: 15},
-  yes_to_landed: {n: 0}, tested_at_landing: 0, failed_at_landing: 0, fix_rounds: 0, asked_again: 0,
-  waiting: 0, longest_wait: null, per_hour: null, landing_median: null, candidates: 1, reruns: [], errors: []};
-const WHY = "the CI system did not answer (gh: HTTP 502)";
-const UNREAD = {since: "22 Dec 14:00", landed: 11, tests: null, per_landed: null, places: null, clock: null, waited: null,
-  yes_to_landed: {n: 11, median: 2460, slowest: 11400}, tested_at_landing: null, failed_at_landing: null,
-  fix_rounds: 2, asked_again: 1, waiting: 2, longest_wait: 1500, per_hour: null, landing_median: null, candidates: 1,
-  reruns: null, errors: [["the CI system", WHY]]};
-
+const TIPS = {
+  passed: ["main's newest commit (5d1e0c2) passed its tests.", "passed", "✓ Passed"],
+  none: ["main's newest commit (5d1e0c2) has no tests yet: the landing starts them.", "unknown", "? Unknown"],
+  unread: [`main's newest commit's tests could not be read: ${WHY_CI}.`, "unknown", "? Unknown"],
+  failed: ["main's newest commit (5d1e0c2) failed its tests.", "failed", "✕ Failed"],
+};
+const PLACE_ROWS = [["Landing", 16, 944], ["Test step", 4, 236], ["Pull request", 0, 0], ["main", 3, 177], ["Elsewhere", 0, 0]];
+const RERUNS = [
+  {check: "Tests / unit (2)", test: "tests.test_lane.LaneStartsTests.test_start_failures", world: false, times: 2, commits: 2},
+  {check: "Tests / integration", test: "", world: false, times: 1, commits: 1},
+  {check: "Tests / unit (1)", test: "", world: true, times: 1, commits: 1},
+];
+// measure.lines: [what, words, source]; words null = not read (the cell says so, never a number)
+const SRC = {runs: "the CI system's runs; the lane's queue", clock: "the CI system's runs and jobs", wait: "the CI system's jobs",
+  yes: "the lane's queue and the run log", failed: "the CI system's runs", rounds: "the run log", asked: "the run log and each step's kept causes",
+  reruns: "the CI system's earlier attempts", lane: "the lane's queue", hour: "the lane's queue, the time at landing, [landing] candidates"};
+const WEEKS = {
+  usual: {tip: "passed", lede: "2.1 test runs per landed change this week; the aim is 1, plus 1 for each fix round. 2 landings' tests failed; 2 checks were flaky.",
+    why: "", places: PLACE_ROWS, reruns: RERUNS, lines: [
+    ["Test runs per landed change", "2.1 (23 test runs, 11 landed; the aim is 1, plus 1 for each fix round)", SRC.runs],
+    ["On the clock", "median 10 min 58 s, slowest 14 min 02 s (23 test runs)", SRC.clock],
+    ["Waiting for a runner", "median 12 s, slowest 3 min 40 s (22 test runs whose jobs gave their times)", SRC.wait],
+    ["From your yes to landed", "median 41 min, slowest 3 h 10 min (11 changes)", SRC.yes],
+    ["Landings whose tests failed", "2 of 16 tested at landing (13%)", SRC.failed],
+    ["Fix rounds per landed change", "0.2 (2 rounds, 11 landed)", SRC.rounds],
+    ['Runs that reached "go on or stop"', "1", SRC.asked],
+    ["Re-runs", "4: 3 flaky (2 checks), 1 the world ended (listed below)", SRC.reruns],
+    ["The lane now", "2 waiting, the longest 25 min", SRC.lane],
+    ["Landings an hour it can do", "at most 5.5 (1 at a time, 10 min 55 s a test run at landing)", SRC.hour]]},
+  quiet: {tip: "none", lede: "No change landed this week: 3 test runs, 177 job-minutes.", why: "",
+    places: [["Landing", 0, 0], ["Test step", 0, 0], ["Pull request", 0, 0], ["main", 3, 177], ["Elsewhere", 0, 0]], reruns: [], lines: [
+    ["Test runs per landed change", "none landed (3 test runs)", SRC.runs],
+    ["On the clock", "median 10 min 40 s, slowest 11 min 42 s (3 test runs)", SRC.clock],
+    ["Waiting for a runner", "median 9 s, slowest 15 s (3 test runs whose jobs gave their times)", SRC.wait],
+    ["From your yes to landed", "none landed", SRC.yes],
+    ["Landings whose tests failed", "none tested at landing", SRC.failed],
+    ["Fix rounds per landed change", "none landed", SRC.rounds],
+    ['Runs that reached "go on or stop"', "0", SRC.asked],
+    ["Re-runs", "none", SRC.reruns],
+    ["The lane now", "none waiting", SRC.lane],
+    ["Landings an hour it can do", "not known: no test run finished at landing", SRC.hour]]},
+  ci_unread: {tip: "unread", lede: `This week's test runs could not be read: ${WHY_CI}.`, why: WHY_CI, places: null, reruns: null, lines: [
+    ["Test runs per landed change", null, SRC.runs],
+    ["On the clock", null, SRC.clock],
+    ["Waiting for a runner", null, SRC.wait],
+    ["From your yes to landed", "median 41 min, slowest 3 h 10 min (11 changes)", SRC.yes],
+    ["Landings whose tests failed", null, SRC.failed],
+    ["Fix rounds per landed change", "0.2 (2 rounds, 11 landed)", SRC.rounds],
+    ['Runs that reached "go on or stop"', "1", SRC.asked],
+    ["Re-runs", null, SRC.reruns],
+    ["The lane now", "2 waiting, the longest 25 min", SRC.lane],
+    ["Landings an hour it can do", null, SRC.hour]]},
+  queue_unread: {tip: "failed", lede: `This week's landings could not be read: ${WHY_QUEUE}; 23 test runs, 1,357 job-minutes.`, why: WHY_QUEUE,
+    places: PLACE_ROWS, reruns: RERUNS, lines: [
+    ["Test runs per landed change", null, SRC.runs],
+    ["On the clock", "median 10 min 58 s, slowest 14 min 02 s (23 test runs)", SRC.clock],
+    ["Waiting for a runner", "median 12 s, slowest 3 min 40 s (22 test runs whose jobs gave their times)", SRC.wait],
+    ["From your yes to landed", null, SRC.yes],
+    ["Landings whose tests failed", "2 of 16 tested at landing (13%)", SRC.failed],
+    ["Fix rounds per landed change", null, SRC.rounds],
+    ['Runs that reached "go on or stop"', null, SRC.asked],
+    ["Re-runs", "4: 3 flaky (2 checks), 1 the world ended (listed below)", SRC.reruns],
+    ["The lane now", null, SRC.lane],
+    ["Landings an hour it can do", "at most 5.5 (1 at a time, 10 min 55 s a test run at landing)", SRC.hour]]},
+};
 const n = x => x.toLocaleString("en-US");
-function dur(s) { if (s < 60) return `${Math.round(s)} s`; if (s < 3600) { const m = Math.floor(s / 60), r = Math.round(s % 60);
-  return r ? `${m} min ${String(r).padStart(2, "0")} s` : `${m} min`; } const h = Math.floor(s / 3600), m = Math.round((s % 3600) / 60);
-  return `${h} h ${String(m).padStart(2, "0")} min`; }
-const notRead = w => `<span class="mark unknown">? Not read</span> <span class="note">${w.errors.length ? w.errors[0][1] : ""}</span>`;
-const fig = (f, unit) => f === null ? null : f.n ? `median ${dur(f.median)}, slowest ${dur(f.slowest)}${unit ? ` (${n(f.n)} ${unit})` : ""}` : "";
-function lines(w) {  // measure.lines: (what, words, source); null words = not read
-  const rows = [];
-  rows.push(["Test runs per landed change", w.tests === null ? null : w.landed ? `${w.per_landed.toFixed(1)} (${n(w.tests)} test runs, ${n(w.landed)} landed; the aim is 1, plus 1 for each fix round)` : `none landed (${n(w.tests)} test runs)`, "the CI system's runs; the lane's queue"]);
-  rows.push(["On the clock", w.clock === null ? null : fig(w.clock, "tests") || "no test finished", "the CI system's runs and jobs"]);
-  rows.push(["Waiting for a runner", w.waited === null ? null : fig(w.waited) || "no test finished", "the CI system's jobs"]);
-  rows.push(["From your yes to landed", w.yes_to_landed === null ? null : w.yes_to_landed.n ? fig(w.yes_to_landed, "changes") : "none landed", "the lane's queue and the run log"]);
-  rows.push(["Landings whose tests failed", w.tested_at_landing === null ? null : w.tested_at_landing ? `${w.failed_at_landing} of ${w.tested_at_landing} tested at landing (${Math.round(100 * w.failed_at_landing / w.tested_at_landing)}%)` : "none tested at landing", "the CI system's runs"]);
-  rows.push(["Fix rounds per landed change", w.fix_rounds === null ? null : w.landed ? `${(w.fix_rounds / w.landed).toFixed(1)} (${w.fix_rounds} rounds, ${w.landed} landed)` : "none landed", "the run log"]);
-  rows.push(['Runs that reached "go on or stop"', w.asked_again === null ? null : String(w.asked_again), "the run log and each step's kept causes"]);
-  rows.push(["Re-runs", w.reruns === null ? null : w.reruns.length ? `${w.reruns.reduce((a, r) => a + r.times, 0)}: ${w.reruns.filter(r => !r.world).reduce((a, r) => a + r.times, 0)} flaky, ${w.reruns.filter(r => r.world).reduce((a, r) => a + r.times, 0)} the world ended (listed below)` : "none", "the CI system's earlier attempts"]);
-  rows.push(["The lane now", w.waiting === null ? null : w.waiting ? `${w.waiting} waiting, the longest ${dur(w.longest_wait)}` : "none waiting", "the lane's queue"]);
-  rows.push(["Landings an hour it can do", w.landing_median === undefined || (w.clock === null) ? null : w.per_hour ? `at most ${w.per_hour.toFixed(1)} (${w.candidates} at a time, ${dur(w.landing_median)} a test at landing)` : "not known: no test finished at landing", "the lane's queue, the time at landing, [landing] candidates"]);
-  return rows;
-}
-function lede(w) {
-  if (w.tests === null) return `This week's test runs could not be read: ${WHY}.`;
-  return w.landed ? `${w.per_landed.toFixed(1)} test runs per landed change this week; the aim is 1, plus 1 for each fix round.`
-                  : `No change landed this week: ${n(w.tests)} test runs, ${n(w.places.reduce((a, p) => a + p[2], 0))} job-minutes.`;
-}
+const mark = (key, word) => `<span class="mark ${key}">${word}</span>`;
+const notRead = why => `${mark("unknown", "? Not read")} <span class="note">${why}</span>`;
+
 function weekPart(w, phone) {
-  const rows = lines(w).map(([what, words, src]) => `<tr><td>${what}</td><td>${words === null ? notRead(w) : words}</td>${phone ? "" : `<td class="note">${src}</td>`}</tr>`).join("");
-  let html = `<p class="lede">${lede(w)}</p><p class="note">Since ${w.since}.</p>
+  const rows = w.lines.map(([what, words, src]) => `<tr><td>${what}</td><td>${words === null ? notRead(w.why) : words}</td>${phone ? "" : `<td class="note">${src}</td>`}</tr>`).join("");
+  let html = `<p class="note">Since 22 Dec 14:00.</p>
   <div class="scroll"><table><thead><tr><th>Measure</th><th>This week</th>${phone ? "" : "<th>From</th>"}</tr></thead><tbody>${rows}</tbody></table></div>`;
   if (w.places) {
     const t = w.places.reduce((a, p) => a + p[1], 0), m = w.places.reduce((a, p) => a + p[2], 0);
-    html += `<h3>Where they ran</h3><div class="scroll"><table><thead><tr><th>Where</th><th class="num">Tests</th><th class="num">Job-minutes</th></tr></thead><tbody>
-    ${w.places.map(p => `<tr><td>${p[0] === "default branch" ? "main" : p[0]}</td><td class="num">${n(p[1])}</td><td class="num">${n(p[2])}</td></tr>`).join("")}
+    html += `<div class="scroll"><table><thead><tr><th>Where</th><th class="num">Test runs</th><th class="num">Job-minutes</th></tr></thead><tbody>
+    ${w.places.map(p => `<tr><td>${p[0]}</td><td class="num">${n(p[1])}</td><td class="num">${n(p[2])}</td></tr>`).join("")}
     <tr class="total"><td>All</td><td class="num">${n(t)}</td><td class="num">${n(m)}</td></tr></tbody></table></div>`;
   } else {
-    html += `<h3>Where they ran</h3><p>${notRead(w)}</p>`;
+    html += `<p>Where they ran: ${notRead(w.why)}</p>`;
   }
-  html += `<h3>Re-runs: checks that failed and then passed on the same commit</h3>`;
-  if (w.reruns === null) html += `<p>${notRead(w)}</p>`;
+  html += `<h3>Re-runs this week: flaky checks (failed, then passed on the same commit) and jobs the world ended</h3>`;
+  if (w.reruns === null) html += `<p>${notRead(w.why)}</p>`;
   else if (!w.reruns.length) html += `<p>No check was run again this week.</p>`;
   else html += `<div class="scroll"><table><thead><tr><th>Check</th><th>Test</th><th>Kind</th><th class="num">Times</th>${phone ? "" : '<th class="num">Commits</th>'}</tr></thead><tbody>
-    ${w.reruns.map(r => `<tr><td>${r.check}</td><td>${r.test ? `<code>${r.test}</code>` : '<span class="note">no test named</span>'}</td><td>${r.world ? '<span class="mark unknown">◌ The world ended it</span>' : '<span class="mark stuck">✕ Flaky</span>'}</td><td class="num">${r.times}</td>${phone ? "" : `<td class="num">${r.commits}</td>`}</tr>`).join("")}</tbody></table></div>`;
+    ${w.reruns.map(r => `<tr><td>${r.check}</td><td>${r.test ? `<code>${r.test}</code>` : '<span class="note">no test named</span>'}</td><td>${r.world ? mark("cancelled", "■ The world ended it") : mark("failed", "✕ Flaky")}</td><td class="num">${r.times}</td>${phone ? "" : `<td class="num">${r.commits}</td>`}</tr>`).join("")}</tbody></table></div>`;
   return html;
 }
 function settingsPart() {
-  const live = SETTINGS.filter(s => s.change === "settings-set"), code = SETTINGS.filter(s => s.change === "ci-settings"), fixed = SETTINGS.filter(s => !s.change);
   const ctl = s => s.name === "landing.ask_after_failed_tests"
     ? `<select id="t-${s.name}"><option selected>Off: your yes stands</option><option>On: ask again</option></select>`
     : `<input id="t-${s.name}" type="number" min="1" value="${s.value}">`;
-  return `<h3>Live: read by the next run (factory/config)</h3>
-  <div class="settings">${live.map(s => `<div class="field"><label for="t-${s.name}">${s.label} <span class="note">[${s.name.replace(".", "] ")}</span></label>${ctl(s)}<div class="help">${s.does}</div></div>`).join("")}</div>
+  const key = name => `[${name.replace(".", "] ")}`;
+  const f = SETTINGS.fixed;
+  return `<h3>Live: read by the next run and the lane's next pass (factory/config)</h3>
+  <div class="settings">${SETTINGS.live.map(s => `<div class="field"><label for="t-${s.name}">${s.label} <span class="note">${key(s.name)}</span></label>${ctl(s)}<div class="help">${s.does}</div></div>`).join("")}</div>
   <p><button>Review changes…</button> <span class="note">Nothing changes until you confirm on the next page.</span></p>
-  <h3>In the code: a pull request (.factory.toml)</h3>
-  <dl class="facts">${code.map(s => `<dt>${s.label} [${s.name.replace(".", "] ")}</dt><dd>${s.value} <span class="note">· ${s.does}</span></dd>`).join("")}</dl>
+  <h3>In the code (.factory.toml): a pull request</h3>
+  <dl class="facts">${SETTINGS.code.map(s => `<dt>${s.label} ${key(s.name)}</dt><dd>${s.value} <span class="note">· ${s.does}</span></dd>`).join("")}</dl>
   <p class="note"><a href="#settings">Change them in CI's settings below</a>.</p>
   <h3>Fixed</h3>
-  <dl class="facts">${fixed.map(s => `<dt>${s.label}</dt><dd>${s.value}: ${s.does}. <span class="note">Why fixed: ${s.fixed}.</span></dd>`).join("")}</dl>`;
+  <dl class="facts"><dt>${f.label}</dt><dd>${f.value}. ${f.does} <span class="note">Why fixed: ${f.fixed}</span></dd></dl>`;
 }
 function testsPart(w, phone) {
-  const places = PLACES.map(p => `<tr><td>${p.flow_name}</td><td><a href="#">${p.step}</a> <span class="note">${p.step_name}</span></td>${phone ? "" : `<td>${p.before || "—"}</td>`}<td>${p.always ? `<span class="mark passed">● Always</span> <span class="note">${p.always}</span>` : "placed in the flow"}</td></tr>`).join("");
+  const places = PLACES.map(p => `<tr><td>${p.flow}</td><td>${p.always ? p.step : `<a href="#">${p.step}</a>`}</td>${phone ? "" : `<td>${p.before || "—"}</td>`}<td>${p.always ? `Always, because ${p.always}` : "placed in the flow"}</td></tr>`).join("");
   return `<section class="new"><h2>Tests</h2>
+  <p class="lede">${w.lede}</p>
   <h3>The full tests</h3><p class="lede">${UNIT.sentence}</p>
   <div class="scroll"><table><thead><tr><th>Workflow</th>${phone ? "" : "<th>File</th>"}</tr></thead><tbody>${UNIT.workflows.map(x => `<tr><td>${x.name}</td>${phone ? "" : `<td><code>${x.file}</code></td>`}</tr>`).join("")}</tbody></table></div>
   <details><summary>Its 14 checks</summary><p class="note">${UNIT.checks.join(" · ")} …</p></details>
   <h3>Where they run</h3>
   <div class="scroll"><table><thead><tr><th>Flow</th><th>Step</th>${phone ? "" : "<th>Before</th>"}<th>Why</th></tr></thead><tbody>${places}</tbody></table></div>
-  <p class="info">ⓘ To run them earlier, move them or take them out: on the flow's page, "Add a step" → "Run the full tests" after <code>open-pr</code>, or the step's "Place in the flow", then "Review and change it live…". The next run follows.</p>
+  <p class="info">ⓘ To run them earlier, on a flow's page: "Add a step" → "Run the full tests" → after "Open the pull request" → "Add to the draft". To move one: its panel's "Place in the flow". To take one out: its panel's "Remove Run the full tests from the flow". Each ends with "Review and change it live…"; the next run follows it.</p>
   <h3>This week</h3>${weekPart(w, phone)}
   <h3>Settings</h3>${settingsPart()}
   </section>`;
 }
 function page(w, phone) {
+  const [sentence, key, word] = TIPS[w.tip];
   return `<h1>acme/shop · CI</h1>
-  <p class="lede">CI runs on pool, which is healthy (3 runners online, 1 busy). Nothing is stuck. <span class="new">main's newest commit (5d1e0c2) passed its tests. <span class="mark passed">✓ passed</span></span></p>
+  <p class="lede">CI runs on pool, which is healthy (3 runners online, 1 busy). Nothing is stuck. <span class="new">${sentence} ${mark(key, word)}</span></p>
   <p class="note">As of 14:02.</p>
   ${testsPart(w, phone)}
-  <h2>Where CI runs</h2><p class="note">(the page continues as it is: targets, settings, runs, runners)</p>`;
+  <h2 id="settings">Where CI runs</h2><p class="note">(the page continues as it is: targets, CI's settings form, runs, runners)</p>`;
 }
 function flowPage() {
   return `<h1>acme/shop · Feature delivery</h1>
-  <p class="lede new">The full tests run at landing on every change; this flow also runs them at <code>checks</code> (Run the full tests), before <code>approve-merge</code>.</p>
+  <p class="lede new">The full tests run at landing on every change; this flow also runs them at "Run the full tests", before "Approve the merge".</p>
   <p class="note">(the flow's picture and its steps follow, as they are)</p>`;
 }
 const frames = document.getElementById("frames");
-for (const [cap, w] of [["Usual week", USUAL], ["Nothing landed this week", QUIET], ["The CI system not read (the lane's queue and the run log read)", UNREAD]]) {
+for (const [cap, w] of [["The sample week; main's newest commit passed", WEEKS.usual],
+                        ["Nothing landed this week; main's newest commit has no tests yet", WEEKS.quiet],
+                        ["The CI system not read (the lane's queue and the run log read)", WEEKS.ci_unread],
+                        ["The lane's queue not read; main's newest commit failed its tests", WEEKS.queue_unread]]) {
   frames.insertAdjacentHTML("beforeend", `<p class="rowcap">${cap}</p><div class="row">
    <div class="frame desk"><div class="cap">Project CI page · desk, 1000 px · <b>${cap}</b></div><main>${page(w, false)}</main></div>
    <div class="frame phone"><div class="cap">Project CI page · phone, 390 px · <b>${cap}</b></div><main>${page(w, true)}</main></div></div>`);
