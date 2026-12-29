@@ -1133,7 +1133,7 @@ page = "/engine"
 - [x] An open run that cannot move, and a pinned build with no worker, show in the engine's health on every face, named by run and cause, without holding a deploy (test 36); the SDK and server versions are pinned exactly (test 37).
 - [x] 781's budgets and reliability tests hold (781's tests 15 to 22, test 20 as amended); lateness is derived from past waits and reminds on a durable timer (781's tests 9, 17, 24, 25).
 - [ ] The run page, the inbox item of a paused run and the health part have no sideways scroll at phone width and read in both themes (look:run-paused, look:health-stuck-run).
-- [x] Every rules file changed is listed in the Files table; none grants a tool, permission or setting; no AI attribution anywhere.
+- [ ] The two approved waivers are in the design in full (the Standing waivers quote), and are set on `factory/config` by the person at the merge (practice-set); none is kept in the checkout. No rules file grants a tool, permission or setting; no AI attribution anywhere. Seen at the merge approval.
 
 ## Open Questions
 
