@@ -94,7 +94,7 @@ Also the new kind's case in `tests/test_endings_sources.py`.
 
 ## Acceptance Criteria
 
-- [x] `flow.carried` takes in the work of the step's latest attempts that recorded no commit, chaining across any number of them, and leaves out paths a commit or merge since brought in (tests 1–4).
+- [x] `flow.carried` takes in the work of the step's latest attempts cut off before they closed or whose commit failed, chaining across any number of them, and leaves out paths a commit or merge since brought in, and stops at an attempt that closed with nothing to commit (tests 1–4, 9).
 - [x] An attempt ending ok after a cut-off attempt leaves one commit holding the earlier attempt's edits, with or without its own edits (tests 1, 2).
 - [x] `_close_outputs` fails an ok step with `step.left_uncommitted` naming the paths when its commit leaves others uncommitted, for agent and script steps (tests 7, 8).
 - [x] No new setting or column; one ending kind.
