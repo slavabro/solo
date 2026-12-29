@@ -402,6 +402,9 @@ class Routing(Outcomes):
         self.assertEqual(flow.cause(entry, failed, "other"), runlog.WORLD)
         self.assertEqual(flow.cause({**entry, "exits": {}}, [{"code": 1, "blocking": True}], "conflict"), runlog.CHANGE)
         self.assertEqual(flow.cause({**entry, "outcomes": []}, [{"code": 1, "blocking": True}], "conflict"), runlog.CHANGE)
+        # a failure its close found after its commands passed takes the class of the close's record; a routed word wins
+        self.assertEqual(flow.cause(entry, [], closed=runlog.CONTRACT), runlog.CONTRACT)
+        self.assertEqual(flow.cause(entry, failed, "conflict", closed=runlog.CONTRACT), "conflict")
 
 
 class EngineVerbs(unittest.TestCase):

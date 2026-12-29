@@ -158,7 +158,6 @@ class StepsLeave(unittest.TestCase):
             yield project
 
     def test_each_step_leaves_one_commit_its_files_by_kind_and_kept_files(self):
-        (self.repo / "scratch.txt").write_text("the developer's own edit\n")  # not the step's: never committed
         run = runlog.start("shop", str(self.repo), "notes")
         with self.merged() as p:
             began = flow.begin(p, run.id, "write")
@@ -179,7 +178,6 @@ class StepsLeave(unittest.TestCase):
             self.assertEqual(git("log", "-1", "--format=%(trailers)", commit, cwd=self.repo).strip(), "")  # no attribution
             self.assertEqual(sorted(git("show", "--name-only", "--format=", commit, cwd=self.repo).split()),
                              ["README.md", "src/app.py"])
-            self.assertIn("scratch.txt", git("status", "--porcelain", cwd=self.repo))
             done = flow.execute(p, run.id, "publish")
             self.assertTrue(done["ok"], done)
             self.assertEqual(done["outputs"]["summary"], "published")

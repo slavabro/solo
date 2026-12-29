@@ -313,15 +313,16 @@ class StepFact:
 class StepSource:
     id = "step"
     HOWS = ("missing_file", "unprepared", "no_worktree", "not_ready", "not_caught_up", "moved_head", "changed_repo",
-            "not_committed", "not_done", "said_failed")
+            "not_committed", "left_uncommitted", "not_done", "said_failed")
     kinds = tuple(f"step.{how}" for how in HOWS)
     BY = {"not_ready": "engine", "moved_head": "engine", "changed_repo": "engine", "no_worktree": "engine",
+          "left_uncommitted": "engine",
           "said_failed": "agent", "missing_file": "engine"}  # whose
     # words; else a command's
 
     def ending(self, fact: StepFact) -> endings.Ending:
         said = endings.Quote.of(fact.said, self.BY.get(fact.how, "command"), shorten_to(fact.lines, fact.evidence), HOME)
-        names = {"step": fact.step, **({"files": fact.files} if fact.how == "missing_file" else {}),
+        names = {"step": fact.step, **({"files": fact.files} if fact.how in ("missing_file", "left_uncommitted") else {}),
                  **({"where": fact.where} if fact.how == "missing_file" and fact.where else {})}
         return endings.Ending(f"step.{fact.how}", fact.cls, names, said, _name(fact.evidence))
 

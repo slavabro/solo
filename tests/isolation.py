@@ -1,6 +1,6 @@
 """Every test runs on a state folder of its own, never the user's (`~/.local/state/solo`): the run log,
-the tasks projection, worktrees and outputs that a running engine, Desk or `factory` CLI on this machine uses.
-Imported first by every test module (tests/test_isolation.py checks it), before any `sfactory` module reads where
+the tasks projection, worktrees and outputs that a running engine, Desk or `factory` CLI on this machine uses; nor
+this machine's git config (GIT_CONFIG_GLOBAL, GIT_CONFIG_NOSYSTEM, below). Imported first by every test module (tests/test_isolation.py checks it), before any `sfactory` module reads where
 its state is. A test that wants a folder of its own still sets FACTORY_ENGINE_STATE (or FACTORY_RUNS_DB) itself."""
 
 from __future__ import annotations
@@ -29,6 +29,16 @@ for name in [*RUN_VARS, *(n for n in os.environ if n.startswith(("FACTORY_IN_", 
 STATE = tempfile.mkdtemp(prefix="factory-test-state-")
 TESTS_OWN = {"cache", "config", "share"}  # FACTORY_HOME and the engine's config and share folders, set below
 
+# No test reads or writes this machine's git config: the person's global and system settings (core.hooksPath, commit
+# signing, init.defaultBranch, autocrlf) would decide what a test's git does. Every test process and its children get
+# an empty global config of their own, outside the state folder (stores.py declares that folder's names), and none of
+# the system's; a repo's own config, which a test sets, still applies.
+GIT_HOME = tempfile.mkdtemp(prefix="factory-test-git-")
+GIT_CONFIG = os.path.join(GIT_HOME, "config")
+Path(GIT_CONFIG).touch()
+os.environ["GIT_CONFIG_GLOBAL"] = GIT_CONFIG
+os.environ["GIT_CONFIG_NOSYSTEM"] = "1"
+
 
 def _end() -> None:
     """Registered first, so it runs after every other exit handler: the state folder goes, and a name the run left at
@@ -38,6 +48,7 @@ def _end() -> None:
         left = [name for name in stores.undeclared(Path(STATE)) if name not in TESTS_OWN]
     finally:
         shutil.rmtree(STATE, True)
+        shutil.rmtree(GIT_HOME, True)
     if left:
         sys.stdout.flush()
         print(f"tests: the factory's state folder was left holding {', '.join(left)}, which no entry of "

@@ -345,26 +345,30 @@ class NoBudget(Base):
         loop = json.loads(json.dumps(FEATURE))
         loop["steps"].insert(3, {"id": "lint", "block": "factory:verify"})
         loop["steps"][4] = {"id": "verify", "block": "factory:verify", "on_fail": {"back_to": "lint"}}
-        # lint passes when the file says so; verify prints it and fails
+        # lint passes when the file says so; verify prints it and fails. The files sit outside the repo: an edit left
+        # uncommitted in it would fail the next step that ends ok (`step.left_uncommitted`)
+        said = self.base / "said"
+        said.mkdir()
+        why, ok = said / "why.txt", said / "lint.ok"
         repo = make_project(self.base, {"feature": loop},
-                            '[verify]\ncommands = ["test ! -f why.txt || cat why.txt; test -f lint.ok || exit 1"]\n')
+                            f'[verify]\ncommands = ["test ! -f {why} || cat {why}; test -f {ok} || exit 1"]\n')
         run = runlog.start(SHOP, str(repo), "feature")
         with flow.at_ref(repo, config.Revision("origin/main", "")) as p:
             flow.begin(p, run.id, "design")
             flow.end(p, run.id, "design", "ok")
             flow.answer(p, run.id, "approve", "approved")
             flow.begin(p, run.id, "build")
-            (Path(run.root) / "lint.ok").write_text("")
+            ok.write_text("")
             flow.end(p, run.id, "build", "ok")
             flow.execute(p, run.id, "lint")
-            (Path(run.root) / "lint.ok").unlink()
-            (Path(run.root) / "why.txt").write_text("test_alpha failed")
+            ok.unlink()
+            why.write_text("test_alpha failed")
             flow.execute(p, run.id, "verify")
             self.assertEqual(flow.advance(p, runlog.get(run.id))["step"]["id"], "lint")  # the first time round
-            (Path(run.root) / "lint.ok").write_text("")
+            ok.write_text("")
             flow.execute(p, run.id, "lint")
-            (Path(run.root) / "lint.ok").unlink()
-            (Path(run.root) / "why.txt").write_text("test_beta failed: another cause")
+            ok.unlink()
+            why.write_text("test_beta failed: another cause")
             flow.execute(p, run.id, "verify")
             nxt = flow.advance(p, runlog.get(run.id))
             self.assertEqual((nxt["step"]["id"], nxt["how"]), ("verify", "ask"))  # a new cause, and still asked

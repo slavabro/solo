@@ -598,6 +598,192 @@ class RunTests(Base):
         self.assertIn("before: task is ready", text)
 
 
+class CutOffWorkTests(Base):
+    """A step's work is what changed since the step last left the tree committed: an attempt cut off after editing
+    (its row ended by the engine, no close of its outputs) leaves its edits to the next attempt of the same step, which
+    commits them with its own (flow.carried, read at the close); each attempt's `base` stays the tree it began on; and
+    a step never ends ok on a worktree its commit leaves dirty (flow._close_outputs, `step.left_uncommitted`)."""
+
+    def setUp(self):
+        super().setUp()
+        self.repo = make_project(self.base)
+        self.run_ = runlog.start(SHOP, str(self.repo), "feature")
+        at = flow.at_ref(self.repo, config.Revision("origin/main", ""))
+        self.project = at.__enter__()
+        self.addCleanup(at.__exit__, None, None, None)
+        self.start = git("rev-parse", "HEAD", cwd=self.repo)
+
+    def cut_off(self, path: str) -> None:
+        """The design step's next attempt edits `path` and is cut off: its row ends with no close of its outputs."""
+        began = flow.begin(self.project, self.run_.id, "design")["attempt"]
+        (self.repo / path).write_text(f"attempt {began}\n")
+        runlog.end(self.run_.id, "interrupted", ending=SLEPT)
+        nxt = flow.advance(self.project, runlog.get(self.run_.id))
+        self.assertEqual((nxt["step"]["id"], nxt["attempt"]), ("design", began + 1))
+
+    def record(self, attempt: int = 0) -> dict:
+        """The outputs record of the design step's attempt (its last, by default)."""
+        run = runlog.get(self.run_.id)
+        rows = [s for s in run.steps if s.step == "design"]
+        row = next(s for s in rows if s.attempt == attempt) if attempt else rows[-1]
+        return next(o for o in runlog.outputs(run.id) if o["seq"] == row.seq)
+
+    def committed(self) -> list[str]:
+        """The paths of the one commit the run made since it started (asserted one)."""
+        self.assertEqual(git("rev-list", "--count", "--no-merges", f"{self.start}..HEAD", cwd=self.repo), "1")
+        return git("show", "--name-only", "--format=", "HEAD", cwd=self.repo).split()
+
+    def test_resumed_attempt_commits_the_cut_off_attempts_edits(self):
+        self.cut_off("a.txt")
+        flow.begin(self.project, self.run_.id, "design")
+        self.assertTrue(flow.end(self.project, self.run_.id, "design", "ok")["ok"])
+        self.assertEqual(runlog.get(self.run_.id).steps[-1].result, "ok")
+        self.assertEqual(self.committed(), ["a.txt"])  # one commit holds it
+        self.assertEqual(self.record()["commit_sha"], git("rev-parse", "HEAD", cwd=self.repo))
+        self.assertEqual(git("status", "--porcelain", cwd=self.repo), "")
+
+    def test_resumed_attempt_commits_both_attempts_files(self):
+        self.cut_off("a.txt")
+        flow.begin(self.project, self.run_.id, "design")
+        (self.repo / "b.txt").write_text("second attempt\n")
+        self.assertTrue(flow.end(self.project, self.run_.id, "design", "ok")["ok"])
+        self.assertEqual(self.committed(), ["a.txt", "b.txt"])
+        self.assertEqual([f["path"] for f in self.record()["files"]], ["a.txt", "b.txt"])
+        self.assertIn("a.txt, b.txt.", git("log", "-1", "--format=%B", cwd=self.repo))  # the message names both
+        self.assertEqual(git("status", "--porcelain", cwd=self.repo), "")
+
+    def test_carrying_chains_across_cut_offs(self):
+        self.cut_off("a.txt")
+        self.cut_off("b.txt")  # the second attempt is cut off too: the first's edits are still the step's
+        flow.begin(self.project, self.run_.id, "design")
+        self.assertTrue(flow.end(self.project, self.run_.id, "design", "ok")["ok"])
+        self.assertEqual(self.committed(), ["a.txt", "b.txt"])
+        self.assertEqual(git("status", "--porcelain", cwd=self.repo), "")
+
+    def test_a_commit_since_keeps_its_paths_and_the_rest_is_carried(self):
+        self.cut_off("a.txt")
+        (self.repo / "c.txt").write_text("a person's\n")
+        git("add", "c.txt", cwd=self.repo)
+        git("commit", "-qm", "a person commits their own", cwd=self.repo)  # HEAD moved under the cut-off work
+        self.start = git("rev-parse", "HEAD", cwd=self.repo)
+        flow.begin(self.project, self.run_.id, "design")
+        (self.repo / "b.txt").write_text("second attempt\n")
+        self.assertTrue(flow.end(self.project, self.run_.id, "design", "ok")["ok"])
+        self.assertEqual(self.committed(), ["a.txt", "b.txt"])  # never the commit's c.txt
+        self.assertEqual([f["path"] for f in self.record()["files"]], ["a.txt", "b.txt"])
+
+    def test_an_attempt_that_closed_with_nothing_to_commit_ends_the_carry(self):
+        flow.begin(self.project, self.run_.id, "design")
+        self.assertTrue(flow.end(self.project, self.run_.id, "design", "ok")["ok"])  # nothing to commit: none made
+        flow.answer(self.project, self.run_.id, "approve", "changes", who="p", person=True, note="again")
+        (self.repo / "x.txt").write_text("no attempt of the step made it\n")
+        flow.begin(self.project, self.run_.id, "design")
+        ended = flow.end(self.project, self.run_.id, "design", "ok")
+        row = runlog.get(self.run_.id).steps[-1]
+        self.assertEqual((ended["ok"], row.result, row.attempt), (False, "failed", 2))
+        self.assertEqual(ended["ending"]["kind"], "step.left_uncommitted")
+        self.assertIn("Design ended with x.txt uncommitted in the worktree", told(self.run_.id, "design"))
+        self.assertEqual(git("rev-parse", "HEAD", cwd=self.repo), self.start)  # never committed as the step's work
+        self.assertEqual(git("status", "--porcelain", cwd=self.repo), "?? x.txt")
+
+    def test_a_commit_that_fails_fails_the_step_and_the_next_attempt_commits_its_work(self):
+        hook = self.repo / ".git" / "hooks" / "pre-commit"
+        hook.parent.mkdir(exist_ok=True)
+        hook.write_text("#!/bin/sh\necho refused by the hook >&2\nexit 1\n")
+        hook.chmod(0o755)
+        flow.begin(self.project, self.run_.id, "design")
+        (self.repo / "a.txt").write_text("the step's\n")
+        ended = flow.end(self.project, self.run_.id, "design", "ok")
+        row = runlog.get(self.run_.id).steps[-1]
+        self.assertEqual((ended["ok"], row.result), (False, "failed"))
+        self.assertEqual(ended["ending"]["kind"], "step.not_committed")  # its own ending, not the leftover guard's
+        self.assertEqual(git("rev-parse", "HEAD", cwd=self.repo), self.start)
+        hook.unlink()
+        runlog.finish(self.run_.id, "failed")
+        runlog.reopen(self.run_.id)
+        flow.begin(self.project, self.run_.id, "design", attempt=2)  # with no edit of its own
+        self.assertTrue(flow.end(self.project, self.run_.id, "design", "ok", attempt=2)["ok"])
+        self.assertEqual(self.committed(), ["a.txt"])  # the failed commit's work, carried
+        self.assertEqual(git("status", "--porcelain", cwd=self.repo), "")
+
+    def test_a_worktree_that_cannot_be_read_after_the_commit_fails_the_step_as_not_committed(self):
+        flow.begin(self.project, self.run_.id, "design")
+        (self.repo / "a.txt").write_text("the step's\n")
+        real = outputs.leaves
+
+        def leaves(root, paths=None):  # the read after the commit attempt fails; the one before it does not
+            if paths is None:
+                raise OSError("git status could not run")
+            return real(root, paths)
+
+        with mock.patch.object(outputs, "leaves", leaves):
+            ended = flow.end(self.project, self.run_.id, "design", "ok")
+        row = runlog.get(self.run_.id).steps[-1]
+        self.assertEqual((ended["ok"], row.result, ended["ending"]["kind"]), (False, "failed", "step.not_committed"))
+        self.assertIn("repo changes not read: git status could not run", ended["outputs"]["problem"])
+
+    def test_each_attempt_keeps_its_own_base_and_a_resumed_one_is_told_the_cut_off_paths(self):
+        self.cut_off("a.txt")
+        now = outputs.snapshot(self.repo)  # the tree as the resumed attempt begins: a.txt is in it
+        flow.begin(self.project, self.run_.id, "design")
+        # its base is the tree it began on, as `_no_progress` and changes.md read it, never the cut-off attempt's
+        self.assertEqual(self.record(2)["base"], now)
+        self.assertNotEqual(self.record(2)["base"], self.record(1)["base"])
+        changes = (flow.inputs_folder(self.run_.id, "design", 2) / "reentry" / "changes.md").read_text()
+        self.assertIn("- a.txt: added", changes)
+
+    def test_a_persons_base_is_the_attempts_base_and_the_cut_off_work_goes_in_with_theirs(self):
+        self.cut_off("a.txt")
+        theirs = outputs.snapshot(self.repo)  # a person's session starts here and does the step's work
+        (self.repo / "b.txt").write_text("the person's\n")
+        flow.begin(self.project, self.run_.id, "design", base=theirs)
+        self.assertEqual(self.record()["base"], theirs)  # what the attempt's own work is measured from
+        self.assertTrue(flow.end(self.project, self.run_.id, "design", "ok")["ok"])
+        self.assertEqual(self.committed(), ["a.txt", "b.txt"])  # the cut-off work is the step's: never left behind
+
+    def test_ok_step_with_a_dirty_worktree_fails_with_the_paths(self):
+        (self.repo / "d.txt").write_text("left before the step\n")  # no attempt of the step made it: never carried
+        flow.begin(self.project, self.run_.id, "design")
+        (self.repo / "e.txt").write_text("the step's own\n")
+        ended = flow.end(self.project, self.run_.id, "design", "ok")
+        row = runlog.get(self.run_.id).steps[-1]
+        self.assertEqual((ended["ok"], row.result, row.cause), (False, "failed", runlog.CONTRACT))
+        self.assertEqual(ended["ending"]["kind"], "step.left_uncommitted")
+        # its own work is committed, saying it failed; the edit that was not its own is never swept into it
+        self.assertEqual(git("show", "--name-only", "--format=", ended["outputs"]["commit"], cwd=self.repo), "e.txt")
+        self.assertIn(": failed.", git("log", "-1", "--format=%B", cwd=self.repo))
+        self.assertEqual(git("status", "--porcelain", cwd=self.repo), "?? d.txt")
+        said = told(self.run_.id, "design")
+        self.assertIn("Design ended with d.txt uncommitted in the worktree", said)
+        self.assertNotIn("could not be saved as a commit", said)
+        self.assertEqual(flow.advance(self.project, runlog.get(self.run_.id))["result"], "failed")  # to a person
+        # the same step on a clean tree ends ok
+        (self.repo / "d.txt").unlink()
+        run = runlog.start(SHOP, str(self.repo), "feature")
+        flow.begin(self.project, run.id, "design")
+        self.assertTrue(flow.end(self.project, run.id, "design", "ok")["ok"])
+
+    def test_a_script_step_on_a_dirty_worktree_fails_with_the_paths_and_on_a_clean_one_ends_ok(self):
+        repo = make_project(self.base / "scripted", {"verify": {
+            "name": "Verify", "description": "Verify.", "runs_in": ["session"], "triggers": [{"manual": True}],
+            "steps": [{"id": "verify", "block": "factory:verify"}]}},
+            toml='[verify]\ncommands = ["touch built made.txt"]\n')  # `built` is ignored; made.txt is its own work
+        p = sdlc.load(config.load(repo))
+        (repo / "stray.txt").write_text("left before the step\n")
+        run = runlog.start(SHOP, str(repo), "verify")
+        done = flow.execute(p, run.id, "verify")
+        row = runlog.get(run.id).steps[-1]
+        self.assertEqual((done["ok"], row.result, row.cause), (False, "failed", runlog.CONTRACT))
+        self.assertIn("Verify ended with stray.txt uncommitted in the worktree", told(run.id, "verify"))
+        self.assertEqual(git("show", "--name-only", "--format=", "HEAD", cwd=repo), "made.txt")
+        self.assertEqual(flow.advance(p, runlog.get(run.id))["result"], "failed")
+        (repo / "stray.txt").unlink()
+        (repo / "made.txt").unlink()
+        run = runlog.start(SHOP, str(repo), "verify")
+        self.assertTrue(flow.execute(p, run.id, "verify")["ok"])
+        self.assertEqual(git("status", "--porcelain", cwd=repo), "")
+
+
 class SpendTests(Sandbox):
     def setUp(self):
         super().setUp()
@@ -1991,6 +2177,7 @@ class ReadOnlyKeepsItsWord(Base):
         run_id, _, head = self.look("T-own", {})
         (outputs.folder(run_id, "look", 1) / "brief.html").write_text("<p>the page</p>\n")
         self.assertTrue(flow.end(self.p, run_id, "look", "ok")["ok"])
+        (self.repo / "kept.py").unlink()  # a change no step made fails a writer that ends ok (step.left_uncommitted)
         self.assertTrue(flow.begin(self.p, run_id, "build")["ok"])
         (self.repo / "code.py").write_text("x = 1\n")
         done = flow.end(self.p, run_id, "build", "ok")
