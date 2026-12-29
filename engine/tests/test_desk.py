@@ -960,9 +960,29 @@ class SafetyTest(unittest.TestCase, Isolated, Served):
         self.assertEqual(status, 409)
         self.assertEqual(self.post("format-disk")[0], 404)
 
-    def source_checkout(self, script: str) -> Path:
+    def source_checkout(self, script: str = "", held: bool = False) -> Path:
         """A source checkout whose `home/bin/factory` is `script`, recorded as the one deploys come from, and a
-        current build made from an older commit."""
+        current build made from an older commit. `held`: its upgrade runs until the test ends, waiting for a line on a
+        pipe the test holds open (nothing timed). Before the test's folders go, each held upgrade is let go and every
+        deploy the test started has ended, by its process's exit, whether it ran as a unit of the service manager's or
+        in a session of its own (reaped, its thread joined)."""
+        hold: int | None = None
+        if held:
+            gate = self.base / "deploy-gate"
+            os.mkfifo(gate)
+            hold = os.open(gate, os.O_RDWR)  # a writer from now on: the upgrade's open never waits, its read does
+            self.addCleanup(os.close, hold)  # last: a line written before the upgrade opened the pipe stays until then
+            script = f'if [ "$2" = upgrade ]; then read _ < "{gate}"; fi\n' + script
+
+        def ended() -> None:
+            if hold is not None:  # one line lets one upgrade go on; `read` takes one line
+                os.write(hold, b"\n" * len(enginedeploy.ids(self.state)))
+            for run in enginedeploy.newest(self.state):
+                pid = hostos.spawned_pid(hostos.Spawned.from_json(run.meta.get("spawned")))
+                if pid and (watch := hostos.watch_exit(pid)) is not None:
+                    watch.wait()
+            hostos.reaped()
+
         checkout = self.base / "factory"
         factory = checkout / "home" / "bin" / "factory"
         factory.parent.mkdir(parents=True)
@@ -978,7 +998,7 @@ class SafetyTest(unittest.TestCase, Isolated, Served):
         (install.BUILDS / "b1").mkdir(parents=True)
         (install.BUILDS / "b1" / install.COMMIT).write_text("0ld\n")
         install.CURRENT.write_text("b1")
-        self.addCleanup(hostos.reaped)  # every deploy the test starts has ended, reaped, before its folders go
+        self.addCleanup(ended)
         return checkout
 
     def deploy_page(self, location: str, until: str) -> str:
@@ -1026,7 +1046,7 @@ class SafetyTest(unittest.TestCase, Isolated, Served):
     @unittest.skipIf(IN_A_RUN, "a flow step's box hides the process table: this test asks whether a deploy it started runs")
     def test_a_second_deploy_is_refused_while_one_runs(self):
         self.sign_in()
-        self.source_checkout('sleep 3\n')
+        self.source_checkout(held=True)
         with install.deploy_lock("upgrade"):
             status, _, body = self.post("deploy", confirmed="yes")
             self.assertEqual(status, 409)
@@ -1042,7 +1062,7 @@ class SafetyTest(unittest.TestCase, Isolated, Served):
 
     def test_two_deploys_at_once_start_one(self):
         self.sign_in()
-        self.source_checkout('sleep 3\n')
+        self.source_checkout(held=True)
         results: list[int] = []
         threads = [threading.Thread(target=lambda: results.append(self.post("deploy", confirmed="yes")[0]))
                    for _ in range(4)]
