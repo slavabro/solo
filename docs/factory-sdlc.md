@@ -127,12 +127,15 @@ finding_returns` times (default: one per cause the bar sends a finding back for,
 it was first raised in. One the build answered that the next review still holds, or one at its bound, goes on to the
 merge question, shown first at the head of the `## Review gate` block with why: answered and still held (the build's
 answer beside it), at the bound, or new. A finding's key is what it is about, made by code, never its words or lines:
-in a code review, a digest of its lens, the rule it names (`rule`) and its file, the way code-scanning tools track one
-issue across runs. A re-run lens names the key of a finding it reports again (`again`, a hint), and one it calls new
-that matches an earlier finding of that lens by rule and file is that finding, with its count, so rewording starts no
-count afresh. Honest new findings in new code are the build's work, with no cap; what ends that loop is the engine's
-own: the gate reads the build's `answers.json` as an input beside `build.md`, so a build that changes nothing, in the
-code or its answers, makes the gate ask you before it runs again, and the run's budget. Your `changes` or `revise`
+in a code review, a digest of its lens, the defect it names (`rule`, required: a practice's rule id, else a short name
+no other finding of that lens on that file has) and its file, the way code-scanning tools track one issue across runs.
+A re-run lens names the key of a finding it reports again (`again`), and only such a finding carries the build's
+answer to you. One it calls new that matches an earlier finding of that lens by rule and file takes that key's count,
+so rewording starts no count afresh, but not its answer: it goes back to the build while under its bound, with the
+earlier answer named beside it, so a finding the build never had never reaches you as answered. Honest new findings in
+new code are the build's work, with no cap; what ends that loop is the engine's own: the gate reads the build's
+`answers.json` as an input beside `build.md` (code keeps an empty one when the bar sent the build nothing), so a build
+that changes nothing, in the code or its answers, makes the gate ask you before it runs again, and the run's budget. Your `changes` or `revise`
 starts each finding's count again. What is outside the change and below `fix` is filed as one task by the naming step. Every design is
 also read against the `principles` practice, the principal's standing principles, which the design answers. A process with `"parallel": true` may start while another
 run of it is open (several drafts waiting for you); a task still takes one run at a time. `limits.budget_usd` caps what a run may spend

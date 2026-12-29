@@ -44,6 +44,10 @@
       ],
       "after": [
         {
+          "name": "the build's answers to the review's bar are kept",
+          "run": "factory lenses --answers \"$FACTORY_OUT\""
+        },
+        {
           "name": "skills check",
           "run": "factory skillcheck . --strict"
         },

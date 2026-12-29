@@ -17,12 +17,12 @@ person, and the reason is shown beside it.
 
 | # | File | Action | Description |
 |---|------|--------|-------------|
-| 1 | `plugins/factory/sfactory/lenses.py` | Modify | A code review's finding has a key code makes from what it is about (`about`, `fingerprint`: its lens, rule and file), and keeps an earlier key when a re-run lens names it `again` or reports one about the same rule and file. Adds the build's typed answers (`answers.json`), the bar's record of sends (`bar.json`) and the routing of each finding by key (`route`, `routed`). `render` shows each open finding with why it is open. A re-run lens sees its earlier findings with their keys and the build's answers. |
+| 1 | `plugins/factory/sfactory/lenses.py` | Modify | A code review's finding has a key code makes from what it is about (`about`, `fingerprint`: its lens, rule and file), and keeps an earlier key when a re-run lens names it `again` (marked `SAME`, so the build's answer goes with it) or reports one about the same rule and file (its count only). A code lens must name its `rule`. `keep_answers` (`factory lenses --answers`) keeps an empty `answers.json` when the build kept none. Adds the build's typed answers (`answers.json`), the bar's record of sends (`bar.json`) and the routing of each finding by key (`route`, `routed`). `render` shows each open finding with why it is open. A re-run lens sees its earlier findings with their keys and the build's answers. |
 | 2 | `plugins/factory/sfactory/cli.py` | Modify | `review_bar` routes each finding by key from the run's record and fails only for the findings the build has not yet had. `answered_at` moves to `lenses`, and `sent_back` is deleted. |
 | 3 | `plugins/factory/sfactory/config.py` | Modify | Adds `[review] finding_returns` (how many times one finding goes back to the build unanswered before the person is asked) with its check and its value in force (derived default). |
 | 4 | `plugins/factory/sfactory/settingskinds.py` | Modify | The `review` kind's words name the new key, which it already writes as a section field. |
 | 5 | `plugins/factory/sdlc/blocks/review-bar.toml` | Modify | The block's `does` says the bar routes by key, not once per answer from the person. This is a shipped block, not this repo's rules. |
-| 6 | `plugins/factory/skills/implement-feature/SKILL.md` | Modify | The build answers each finding by key in `answers.json`, not in prose in `build.md`. Factory skill. |
+| 6 | `plugins/factory/skills/implement-feature/SKILL.md` | Modify | The build answers each finding by key in `answers.json`, not in prose in `build.md`; when the bar sent nothing, the factory keeps the empty file. Factory skill. |
 | 7 | `plugins/factory/skills/quick-change/SKILL.md` | Modify | The same instruction for the quick flow's build. Factory skill. |
 | 8 | `plugins/factory/skills/review-code/SKILL.md` | Modify | One sentence: a re-run lens's prompt holds its earlier findings with their keys and the build's answers. Factory skill. |
 | 9 | `docs/factory-sdlc.md` | Modify | The bar paragraph and the delivery flow's one-line summary describe per-finding routing. |
@@ -31,9 +31,11 @@ person, and the reason is shown beside it.
 | 12 | `tests/test_gate_lenses.py` | Modify | `review.finding_returns` accepts 0 or more and refuses anything else. |
 | 13 | `tests/test_settings_kinds.py` | Modify | The `review` kind writes `finding_returns` (0, and empty for the default). |
 | 14 | `plugins/factory/sdlc/flows/feature-delivery.json` | Modify | The build `makes` `answers.json`, and the gate reads it as input `answers` beside `author`, so the engine's "nothing changed" sees the answers. A shipped flow, not this repo's rules. |
-| 15 | `plugins/factory/sdlc/flows/quick-change.json` | Modify | The same for the quick flow's build and gate. |
-| 16 | `engine/tests/test_scenarios.py` | Modify | The stand-in build answers by key in `answers.json`, and keeps `{"answers": []}` when the bar sent it nothing. |
+| 15 | `plugins/factory/sdlc/flows/quick-change.json` | Modify | The same for the quick flow's build and gate; its build's own `after` list starts with `factory lenses --answers "$FACTORY_OUT"`. |
+| 16 | `engine/tests/test_scenarios.py` | Modify | The stand-in build answers by key in `answers.json`; when the bar sent it nothing it keeps none, and the block's after action keeps the empty file. The stand-in code lens names its `rule`. |
 | 17 | `engine/tests/test_flows_desk.py` | Modify | The build's drawer says it must make `build.md` and `answers.json`. |
+| 18 | `plugins/factory/sdlc/blocks/implement-feature.toml` | Modify | Its default `after` keeps the build's answers by code (`factory lenses --answers "$FACTORY_OUT"`), after the design's check and before the project's gate. A shipped block, not this repo's rules. |
+| 19 | `plugins/factory/sdlc/blocks/quick-change.toml` | Modify | The same after action, first in its default `after`. |
 
 ## Technical Design
 
@@ -77,17 +79,21 @@ three it is".
   review, a digest of its lenses, the rule it names and its file (`about`: the rule, case and spacing aside, and the
   first path its place names, its lines left out; `fingerprint`). Code-scanning tools track one issue across runs the
   same way, by a fingerprint of rule and location, never by the reporter's wording or line number. A second finding of
-  the same kind in one report is told apart by its count, as theirs is. A code lens names the rule in a new field,
-  `rule` (code mode only, like `again`; a practice's rule id, else the kind of problem in a word or two). Design mode
-  keeps `finding_id` (a digest of the words), since its marks stand by id.
+  the same kind in one report is told apart by its count, as theirs is. A code lens names the defect in a new field,
+  `rule` (code mode only, like `again`, and required there: a practice's rule id, else a short name for this defect
+  that no other finding of that lens on that file has, now or earlier). A finding with no rule (the gate's own
+  SPECS_CHECK, one an older report carries) is no identity of a file: its `fingerprint` digests its words, and it is
+  never matched by `about`. Design mode keeps `finding_id` (a digest of the words), since its marks stand by id.
 - The review report gives each finding an `id`, and `key(f)` reads it.
 - In an incremental review, a re-run lens (code mode) is shown its earlier findings, each with its key and the build's
   answer to it (`_again`, fed by `_rereview` from `answers_of`). The lens is asked to report again any finding that
   neither the change nor the answer resolves, with `"again": "<key>"`.
 - `build_report` (`_keyed`) turns a valid `again` into the finding's `id`. It is valid only when it is one of that
-  lens's own earlier keys; any other `again` is dropped. `again` is a hint: a finding the re-run lens calls new that
-  matches one of that lens's earlier findings by rule and file (`about`) takes that earlier key, and so its count.
-  Each earlier key is taken once. A finding with no earlier key gets its own `fingerprint` after the merge. `merged` groups findings by
+  lens's own earlier keys; any other `again` is dropped. A finding named by `again` is marked `SAME` in the report,
+  and so is a carried finding: only a `SAME` finding carries the build's answer to its key to the person (`route`). A
+  finding the re-run lens calls new that matches one of that lens's earlier findings by rule and file (`about`) takes
+  that earlier key, and so its count, but not its answer, which was given to a finding the lens did not name: it goes
+  to the build while under the bound, with that answer named beside it. Each earlier key is taken once. A finding with no earlier key gets its own `fingerprint` after the merge. `merged` groups findings by
   `id` when one is set, and otherwise by place and words, as before. Carried lenses keep their earlier findings and ids,
   as they do today.
 - Design mode is unchanged. A design review's marks (`applied`, `why`) stand by id. If a design finding reported again
@@ -100,9 +106,12 @@ three it is".
 `{"answers": [{"key": "…", "answer": "fixed|stands", "why": "…"}]}` (`lenses.ANSWERS_SHAPE`, the one owner of the
 shape; the bar's failure message and the skills point to it). The bar reads the answers from the run's record
 (`answers_of`: every `answers.json` that any step kept after the person's last answer, so a revision's file counts the
-same as a build's), never from a step input. A `from` input must be in the source step's `makes`, and a build only
-writes this file when the bar sent it findings. An answer that does not fit the shape counts as no answer. The newest
-file's problems are named in the next send-back, so the build can fix them.
+same as a build's). The gate also declares the build's file as its input `answers`, only so that the engine's "nothing
+changed" sees it (next section); the bar does not read that input. The build agent writes the file when the bar sent
+it findings; otherwise code keeps an empty one (`{"answers": []}`, `keep_answers`, the build block's after action
+`factory lenses --answers "$FACTORY_OUT"`), so the build `makes` it in every round and no agent writes a constant
+file. An answer that does not fit the shape counts as no answer. The newest file's problems are named in the next
+send-back, so the build can fix them.
 
 `build.md` keeps everything it holds today except the `## Answers to the review` section. The gate's `author` input
 (`build.md`) is unchanged.
@@ -128,7 +137,7 @@ loop already exists: the engine asks the person when an agent step comes back wi
 (`flow._no_progress`, which compares the tree and the step's declared inputs, `flow._reads`), and the run's budget. For
 that rule to see this loop, the build's answers are part of what the gate reads: the shipped flows declare
 `answers: {"from": "build", "file": "answers.json"}` on the gate beside `author`, and the build `makes` `answers.json`
-(`{"answers": []}` when the bar sent it nothing), since a `from` input names a file its step makes. So "nothing changed"
+(code keeps `{"answers": []}` when the bar sent it nothing), since a `from` input names a file its step makes. So "nothing changed"
 is true only when the code, `build.md` and the answers all stayed the same. The bar still reads the answers from the
 run's record (`answers_of`), so a revision's answers count too.
 
@@ -137,9 +146,10 @@ run's record (`answers_of`), so a revision's answers count too.
 | Decision | Choice | Rationale |
 |---|---|---|
 | Unit of the loop | The finding's key, scoped to the time since the person's last answer | This is the fact the ask names. A person's `changes` or `revise` starts a new round for every finding, as it does today: they have seen the findings and their words go to the build. |
-| How the key crosses rounds | Code makes the key from what the finding is about (lens, rule, file); a re-run lens's `again` is a hint, and a finding it calls new that matches an earlier one of that lens by rule and file is that finding | A finding's words and lines change from one review to the next, so neither can be the key; code-scanning tools fingerprint rule and location for the same reason. A key the lens makes up is dropped. Rewording is stopped by identity, not by counting rounds, so the bound stays per finding and an honest new finding always goes to the build first. |
+| How the key crosses rounds | Code makes the key from what the finding is about (lens, rule, file); a re-run lens's `again` names the finding, and a finding it calls new that matches an earlier one of that lens by rule and file takes that key's count | A finding's words and lines change from one review to the next, so neither can be the key; code-scanning tools fingerprint rule and location for the same reason, so the rule names one defect and is required. A key the lens makes up is dropped. Rewording is stopped by identity, not by counting rounds, so the bound stays per finding and an honest new finding always goes to the build first. |
+| What a match by rule and file carries | The key's count, never its answer: only a finding the lens names `again` (or a carried one, `SAME`) goes to the person as answered | A match by rule and file can be another defect the lens gave the same name. Carrying the answer would hand the person a finding the build never had, beside an answer to another; carrying the count keeps a reworded finding from resetting its bound. A reworded finding the build already answered costs one more send, never an unseen finding. |
 | What ends a loop of new findings | The engine's own "nothing changed" rule and the run's budget, with `answers.json` a declared input of the gate | A cap on rounds would hand the person findings the build never saw, the outcome this task exists to stop. Declaring the answers makes "nothing changed" true only when the answers did not change either. |
-| Where the answers live | `answers.json` in the build's kept files, read from the run's record | It is typed, so code reads it (`principles.code-over-agent`). Reading the record works for `build`, `revise-merge` and the quick flow's build without a flow input, which `sdlc check` would refuse because the file is not in `makes`. |
+| Where the answers live | `answers.json` in the build's kept files, read by the bar from the run's record; the gate declares it as input `answers` only for "nothing changed" | It is typed, so code reads it (`principles.code-over-agent`). Reading the record makes `build`, `revise-merge` and the quick flow's build count alike. The build `makes` the file so the gate may declare it, and code keeps the empty one (an after action), so no agent is held to write a constant. |
 | Where sends are recorded | `bar.json` kept by each bar attempt | This is the run's own record, the same way `_gate_reports` reads `review.json`. Replaying the routing from older reports would re-derive state that was already decided. |
 | Answered and still held | Goes to the person straight away | This is what the ask says: the build answered it, so the person judges the answer, which is shown beside the finding. |
 | Shape problems in answers | Named in the next send-back, with no check added after the build | The bar already sends back "not answered", so a new check would be a second path for the same outcome. |
@@ -154,11 +164,29 @@ from dataclasses import dataclass
 ```
 
 ```python
-# plugins/factory/sfactory/lenses.py — the finding's shape a lens answers (replace ANSWER)
+# plugins/factory/sfactory/lenses.py — the finding's shape a lens answers (replace ANSWER; AGAIN is code mode's)
 ANSWER = ('{"findings": [{"severity": "blocking|major|minor", "place": "<path:line or section>", '
-          '"finding": "<what is wrong>", "fix": "<what to do>", "again": "<in a re-review, the key of your earlier '
-          'finding this one reports again; else leave it out>"}], "looked_at": "<what you read>", '
+          '"finding": "<what is wrong>", "fix": "<what to do>"%s}], "looked_at": "<what you read>", '
           '"summary": "<what the change does, in two or three sentences>"}')
+AGAIN = (', "rule": "<the one defect it is: a practice\'s rule id, else a short name for this defect that no other '
+         'finding of yours on that file has, now or in your earlier findings>", '
+         '"again": "<in a re-review, the key of your earlier finding this one reports again; else leave it out>"')
+
+
+def answer_shape(mode: str) -> str:
+    return ANSWER % (AGAIN if mode == "code" else "")
+# answer_problems(answer, code=False): in code mode a finding's `rule` is required text, as `place` and `finding` are
+```
+
+```python
+# plugins/factory/sfactory/lenses.py — the build's empty answers, kept by code (`factory lenses --answers FOLDER`)
+def keep_answers(out: Path) -> str:
+    path = out / ANSWERS
+    if path.is_file() and path.stat().st_size > 0:
+        return f"{ANSWERS}: the build's, kept"
+    out.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"answers": []}) + "\n")
+    return f"{ANSWERS}: no answer, kept"
 ```
 
 ```python
@@ -267,12 +295,12 @@ def route(at: list[dict[str, Any]], sent: Mapping[str, int], answered: Mapping[s
     for f in at:
         k = key(f)
         n = sent.get(k, 0)
-        if k in answered:
+        if k in answered and f.get(SAME):  # the lens named it `again` (or it stands carried): the answer is its own
             out.append(Route(f, k, PERSON, ANSWERED, n, dict(answered[k])))
-        elif n < bound:
-            out.append(Route(f, k, BUILD, UNANSWERED if n else NEW, n, {}))
+        elif n < bound:  # an answer to its key given to another finding goes along, for `routed` to name
+            out.append(Route(f, k, BUILD, UNANSWERED if n else NEW, n, dict(answered.get(k, {}))))
         else:
-            out.append(Route(f, k, PERSON, BOUND if n else NEW, n, {}))
+            out.append(Route(f, k, PERSON, BOUND if n else NEW, n, dict(answered.get(k, {}))))
     return out
 
 
@@ -411,12 +439,22 @@ def answer_problems(answer: object) -> list[str]:
 
 ```python
 # plugins/factory/sfactory/lenses.py — _keyed (new, before `merged`) and merged (replace the whole function)
-def _keyed(finding: dict[str, Any], name: str, earlier_keys: set[str]) -> dict[str, Any]:
-    """A lens's finding as the report holds it: its lens, and as its `id` the key of the earlier finding it reports
-    again (`again`) when that is one of the lens's own earlier keys; any other `again` is dropped: the finding is new."""
-    again = finding.get("again")
-    kept = {k: v for k, v in finding.items() if k != "again"}
-    return {**kept, "lenses": [name], **({"id": again} if again in earlier_keys else {})}
+SAME = "again"  # the report's mark on a finding that is its earlier one by the lens's word, or carried as it stood
+
+
+def _keyed(findings: list[dict[str, Any]], name: str, earlier: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    free = {key(f): about(f) for f in earlier}
+    out = [{**{k: v for k, v in f.items() if k != "again"}, "lenses": [name]} for f in findings]
+    for f, said in zip(out, findings):
+        if (again := said.get("again")) in free:  # named: that finding, its answer with it
+            del free[again]
+            f["id"], f[SAME] = again, True
+    for f in out:  # called new: the first free earlier key about the same rule and file, never an empty rule
+        what = about(f)
+        if "id" not in f and what[0] and (k := next((k for k, a in free.items() if a == what), None)) is not None:
+            del free[k]
+            f["id"] = k
+    return out
 
 
 def merged(findings: list[dict[str, Any]], order: list[str]) -> list[dict[str, Any]]:
@@ -644,15 +682,20 @@ The "where each setting lives" row becomes `` | `[review]` | `detail`, `finding_
 
 ## Principles
 
-- principles.reuse: This reuses the review report's `id` (`finding_id`) as the key, the bar step and its `on_fail`,
-  the run's kept-file record (`runlog.outputs`, the way `_gate_reports` reads `review.json`), the existing `[review]`
-  settings section with its `review` kind and `settings-set` action, and the engine's cause-and-facts rule
-  (`_failed_again`). Weighed and rejected: a step input for the answers (`sdlc check` refuses a `from` file that is
-  not in `makes`), a new check after the build (the bar already sends a finding back as not answered), and replaying
-  old reports instead of `bar.json` (it would re-derive what was already decided). New: two kept files, `answers.json`
-  and `bar.json`. No existing record holds the build's typed answers or the bar's sends per key.
-- principles.a-flow: No flow or engine code changes. The routing happens in the bar step's script, and the route back
-  is still the flow's `on_fail`. A project changes the bound through its settings, or `fix` through the step's input.
+- principles.reuse: This reuses the review report's `id` as the key, the bar step and its `on_fail`, the run's
+  kept-file record (`runlog.outputs`, the way `_gate_reports` reads `review.json`), the existing `[review]` settings
+  section with its `review` kind and `settings-set` action, the engine's cause-and-facts rule (`_failed_again`), a
+  declared gate input (`answers` from the build) so the engine's own "nothing changed" rule (`flow._no_progress`,
+  `flow._reads`) sees the answers, and a block's `after` actions for the empty file code keeps. Weighed and rejected: a
+  cap on rounds (it handed the person findings the build never had), a new check after the build that refuses a file
+  off its shape (the bar already sends such a finding back as not answered), and replaying old reports instead of
+  `bar.json` (it would re-derive what was already decided). New: two kept files, `answers.json` and `bar.json`. No
+  existing record holds the build's typed answers or the bar's sends per key.
+- principles.a-flow: No engine code changes. The routing happens in the bar step's script, and the route back is still
+  the flow's `on_fail`. The shipped flows' JSON changes only to declare the answers: the build `makes` `answers.json`,
+  the gate reads it as input `answers`, and the quick flow's build, which sets its own `after`, names the after action
+  that keeps the empty file (the feature flow's build takes it from its block). A project changes the bound through its
+  settings, or `fix` through the step's input.
 - principles.generic: Nothing here names a project or a flow. Any flow with a `bar` step and any build skill that
   writes `answers.json` works, and so do the shipped feature-delivery and quick-change flows, and every flow that
   extends them.
@@ -661,8 +704,8 @@ The "where each setting lives" row becomes `` | `[review]` | `detail`, `finding_
   a finding the build did not name and one first raised in a later review are both "not answered" or "new" by
   construction, whatever their wording.
 - principles.simple: There are two kept files, one setting and one routing function. The table of three outcomes is
-  the ask's own list. Shape problems in answers are only named in the next send-back, and no new check, page or flow
-  change is added.
+  the ask's own list. Shape problems in answers are only named in the next send-back, and no new check or page is
+  added. The flows' JSON gains one declared input and one made file, and the build blocks one after action.
 - principles.prior-art: Read: GitHub's "require conversation resolution before merging" and Gerrit's unresolved
   comments, where the unit is the comment and an unanswered one blocks. Taken from them: the unit is the finding, and
   an unanswered one blocks without a person repeating it. Left out: a person resolving each thread; here the build
@@ -680,15 +723,17 @@ The "where each setting lives" row becomes `` | `[review]` | `detail`, `finding_
 - principles.no-magic-values: Routing follows the run's record (sends, answers, the person's last answer). The bound's
   default is derived: one per distinct cause the bar sends a finding back for (`len(config.BAR_SENDS_BACK)`), the same "one retry
   per distinct cause" rule the engine applies (`flow._failed_again`). The tests write records and do not sleep.
-- principles.code-over-agent: Code decides where each finding goes, counts the sends, reads the answers and shows each
-  earlier finding with its answer in the lens's prompt. The build agent keeps only the judgment (fix it, or say why it
-  stands). The lens agent keeps only whether a finding still holds, and names the key it reports again.
+- principles.code-over-agent: Code decides where each finding goes, counts the sends, reads the answers, keeps the
+  empty answers file when the bar sent nothing, and shows each earlier finding with its rule and answer in the lens's
+  prompt. The build agent keeps only the judgment (fix it, or say why it stands). The lens agent keeps only whether a
+  finding still holds, names the defect, and names the key it reports again.
 
 ## Constraints & Verification
 
 - Names: `lenses.ANSWERS = "answers.json"`, `lenses.SENT = "bar.json"`, `lenses.Route`, `lenses.route`,
   `lenses.routed`, `lenses.counted`, `Review.returns`, `lenses.key`, `lenses.answered_at`, `lenses.sent_of`,
-  `lenses.answers_of`, `lenses.read_answers`, `lenses._keyed`; setting `[review] finding_returns`.
+  `lenses.answers_of`, `lenses.read_answers`, `lenses._keyed`, `lenses.SAME`, `lenses.keep_answers` (`factory lenses
+  --answers FOLDER`); setting `[review] finding_returns`.
 - `cli.answered_at` and `cli.sent_back` are deleted, not re-exported. `cli.review_bar` calls `lenses.answered_at`.
 - `lenses.render`'s third parameter becomes `open_lines: list[str] | None`, replacing `open_at_bar: bool`. Every caller
   is updated (`cli.review_bar`, `lenses.main --render`, the tests).
@@ -701,8 +746,9 @@ The "where each setting lives" row becomes `` | `[review]` | `detail`, `finding_
   - A `bar.json` that cannot be read counts as no sends for that attempt.
   - `finding_returns` below 0 or not an integer raises `ConfigError`, and the `review` kind and `settings-set` refuse
     it.
-- The flows' JSON changes only to add the gate's `answers` input and the build's `answers.json` in `makes`; the
-  gate's `author` input stays `build.md`.
+- The flows' JSON changes only to add the gate's `answers` input, the build's `answers.json` in `makes` and, in the
+  quick flow's own build `after`, the action that keeps the empty file; the gate's `author` input stays `build.md`.
+- Never carry an answer to a finding the lens did not name `again`: a match by rule and file carries the count only.
 - Do not carry keys in design mode: marks stand by id.
 - Do not read a finding's words to decide where it goes.
 
@@ -728,7 +774,11 @@ The "where each setting lives" row becomes `` | `[review]` | `detail`, `finding_
 | 16 | `Bar.test_a_finding_first_raised_in_a_later_round_has_its_own_sends` | `tests/test_gate_contract.py` | integration (flow, no agent) | A finding first raised in round 2 and left unanswered goes back as "not answered" in round 3; one first raised in round 3 goes to the build, not the person; in round 4 the person sees each only answered and held, or at its own bound. Replaces `test_a_lens_that_rewords_its_finding_every_round_still_reaches_the_person`. |
 | 17 | `Contract.test_a_findings_key_is_what_it_is_about_not_its_words_or_lines` | `tests/test_gate_contract.py` | unit | The same finding reworded, its lines moved and its rule respelled keeps its key; two rules in one file, another lens or another file are other keys; a second of one kind gets its own; `_keyed` takes `again` first, then rule and file, each earlier key once, never another lens's. |
 | 18 | `GateStep.test_a_finding_reworded_and_moved_with_no_again_keeps_its_key` | `tests/test_gate_contract.py` | integration (flow, no agent) | Through the real gate: two rules in one file are two keys; a re-run lens reports one reworded, its lines moved, with no `again`, and the report holds it under its earlier key. |
-| 19 | `GateStep.test_the_shipped_gate_reads_the_builds_answers_so_nothing_changed_counts_them` | `tests/test_gate_contract.py` | unit | In `shipped_project()`, feature-delivery's and quick-change's gate declare `answers` from the build's `answers.json`, which the build makes. |
+| 19 | `GateStep.test_the_shipped_gate_reads_the_builds_answers_so_nothing_changed_counts_them` | `tests/test_gate_contract.py` | unit | In `shipped_project()`, feature-delivery's and quick-change's gate declare `answers` from the build's `answers.json`, which the build makes, and the build's `after` runs `factory lenses --answers "$FACTORY_OUT"`. |
+| 21 | `GateStep.test_a_new_finding_of_a_rule_the_build_answered_on_that_file_goes_to_the_build_not_the_person` | `tests/test_gate_contract.py` | integration (flow, no agent) | Through the real gate and bar: round 1 raises A (rule `correctness`, `code.py`), the build answers it `fixed`; round 2's lens reports a new B with A's rule and file and no `again`. B takes A's key (its count) without `SAME`, and the bar sends it to the build, naming A's answer as not B's; nothing is "Still held". |
+| 22 | `Contract.test_an_answer_goes_to_the_person_only_with_the_finding_the_lens_named_again` | `tests/test_gate_contract.py` | unit | `route`: an answered key goes to the person only on a `SAME` finding; the same key matched by rule and file goes to the build (new, or not answered with its count), the answer named beside it, and to the person at the key's bound. |
+| 23 | `Contract.test_a_finding_with_no_rule_is_never_matched_by_its_file_and_a_code_lens_must_name_one` | `tests/test_gate_contract.py` | unit | Two ruleless findings on one file have two keys (their words), never matched by `about`; `answer_problems(..., code=True)` requires `rule`, design mode does not. |
+| 24 | `GateStep.test_code_keeps_an_empty_answers_file_when_the_build_kept_none_and_leaves_the_builds_own` | `tests/test_gate_contract.py` | unit | `factory lenses --answers` keeps `{"answers": []}` when there is no file or an empty one, and leaves the build's own as written. The engine scenario `test_a_clean_task_lands_through_the_lane` shows it through the engine: the stand-in build keeps no answers file and the run lands. |
 | 20 | planned prompts (extended) | `tests/test_gate_contract.py`, `tests/test_gate_lenses.py` | integration | The planned code lens prompt holds the code shape with `"again"`; a planned design lens prompt holds the design shape, with no `"again"` and no `"rule"`. |
 
 Rows 1 and 2 are the bug's own tests (testing.red-first). Write them first and see them fail on today's bar, which
@@ -775,6 +825,16 @@ explicit `id` on each finding, so a later review can hold the same key.
     `plugins/factory/sdlc/flows/feature-delivery.json` and `plugins/factory/sdlc/flows/quick-change.json`; the build
     skills keep it every round; the engine stand-ins keep it.
 20. [x] Add test rows 16–20, and run them with the suites that read the shipped flows.
+21. [x] Carry an earlier key's answer only with a finding its lens names `again` or a carried one (`SAME` in
+    `_keyed`, `merged`, `build_report`; `route`, `routed`), and keep only the count on a match by rule and file, in
+    `plugins/factory/sfactory/lenses.py`.
+22. [x] Require `rule` in code mode, ask for it as the one defect, and never match or fingerprint an empty rule by its
+    file (`AGAIN`, `answer_problems`, `check_lenses`, `_answered_before`, `fingerprint`, `_keyed`, `_again`).
+23. [x] Keep the empty answers file by code: `keep_answers` and `factory lenses --answers`, the after action in
+    `plugins/factory/sdlc/blocks/implement-feature.toml`, `plugins/factory/sdlc/blocks/quick-change.toml` and the quick
+    flow's build; drop the constant-file duty from both build skills and the engine stand-in.
+24. [x] Add test rows 21–24, update the docs (`docs/factory-sdlc.md`, `plugins/factory/sdlc/blocks/review-bar.toml`), and run the suites that read
+    the shipped flows and blocks.
 
 ## Acceptance Criteria
 
@@ -791,7 +851,9 @@ explicit `id` on each finding, so a later review can hold the same key.
       or new (`lenses.routed`; test rows 1, 2 and 5).
 - [x] A finding a lens reports `again` keeps its earlier key in `review.json`; an `again` that is not the lens's own
       earlier key is dropped (test row 9). A finding reworded, its lines moved, with no `again`, keeps its key by its
-      rule and file; two rules in one file are two keys (test rows 17, 18).
+      rule and file; two rules in one file are two keys (test rows 17, 18). Such a match carries the key's count, never
+      its answer: a new finding of a rule the build answered on that file goes to the build, not the person (rows 21,
+      22).
 - [x] `cli.sent_back` and `cli.answered_at` no longer exist; `lenses.render` has no `open_at_bar` parameter.
 
 ## Open Questions
@@ -828,14 +890,21 @@ explicit `id` on each finding, so a later review can hold the same key.
       its own digest and words (`_keyed` now takes the lens's whole list of findings), so nothing is dropped.
 - [x] The gate's prompt holds the build's answers, read from the run's record, but `flow._reads` (the no-progress
       rule) sees only declared inputs. Decided by the person (build 6): declare `answers.json` as the gate's `answers`
-      input, and the build `makes` it (`{"answers": []}` when nothing came back), so "nothing changed" is true only
-      when the answers did not change either. No engine code changes: the flows' JSON declares it.
-- [ ] The `rule` a code lens names is optional text in the answer's check, not required. Recommended: keep it optional.
-      A finding without one is keyed by its lens and file, which still survives rewording and moved lines, and a second
-      finding on that file gets its own key by count; requiring it would refuse every answer written before this
-      change. Make it required only if runs show lenses that leave it out and so merge two problems' counts.
-- [ ] Split? Recommended: no. The task is one capability over 13 files, and its parts (key, answers, routing,
-      setting) do not work apart.
+      input, and the build `makes` it (code keeps `{"answers": []}` when nothing came back), so "nothing changed" is
+      true only when the answers did not change either. No engine code changes: the flows' JSON declares it.
+- [x] Is `rule` required? Decided at the bar (build 7), replacing build 6's "optional": yes, in code mode, as the one
+      defect (a practice's rule id, else a short name no other finding of that lens on that file has). An empty rule
+      left only the file as identity, so two problems on one file shared a key. A finding with no rule (SPECS_CHECK, an
+      older report's) is keyed by its words and never matched by file.
+- [x] What a match by rule and file carries. Decided at the bar (build 7): the count, not the answer. Only a finding the
+      lens names `again`, or a carried one, goes to the person as answered. A new finding that takes an answered key
+      goes to the build as "not answered" (its count) with the earlier answer named as not its own, rather than as
+      "New." with a fresh key: a fresh key would let a lens that rewords an answered finding without `again` restart
+      its count every round.
+- [x] Who writes `{"answers": []}` when the bar sent nothing. Decided at the bar (build 7): code, the build block's
+      after action (`factory lenses --answers`), not the agent; the skills no longer ask for it.
+- [ ] Split? Recommended: no. The task is one capability over the files in the table, and its parts (key, answers,
+      routing, setting) do not work apart.
 - [ ] The engine scenario `test_a_build_that_answers_a_finding_in_its_build_md_has_the_review_judge_the_answer`
       (`engine/tests/test_scenarios.py`, not in the Files table) had its stand-in build answer in `build.md` prose
       only, the contract this design retires, so its bar now sent the finding back as not answered and the run never

@@ -13,6 +13,8 @@ run, and a skill reads the answer instead of re-judging a table in prose:
     factory lenses --check-lens FOLDER         every lens the plan runs left a valid answer: exit 1 names each that did not
     factory lenses --report FOLDER             a review's report (review.json) from the answers, built by code
     factory lenses --render FILE [--fix BAR]   the `## Review gate` block of a report, for a PR's body
+    factory lenses --answers FOLDER            a build's answers to the review's bar (answers.json in FOLDER): an empty
+                                               list when it kept none, as a build the bar sent nothing to (its `after`)
 
 **Unknown means all**: when the diff cannot be computed, or a design names no paths, a lens that needs that knowledge runs,
 and the answer says `complete: false` and why. A reviewer is never skipped for want of information.
@@ -475,10 +477,24 @@ def answers_of(run: Any, since: int) -> tuple[dict[str, tuple[int, dict[str, str
     return found, problems
 
 
+def keep_answers(out: Path) -> str:
+    """A build's ANSWERS in its folder `out`, kept by code when the build kept none (or an empty file): no answer, as
+    a build the bar sent nothing to has; the flow's build `makes` it, so the gate reads it (input `answers`) and the
+    engine's "nothing changed" sees it. A file the build wrote stays as it is: the bar reads it and names what is off
+    its shape. What it did, in words."""
+    path = out / ANSWERS
+    if path.is_file() and path.stat().st_size > 0:
+        return f"{ANSWERS}: the build's, kept"
+    out.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"answers": []}) + "\n")
+    return f"{ANSWERS}: no answer, kept"
+
+
 @dataclass(frozen=True)
 class Route:
     """Where one finding at the bar goes (`route`): to the build or the person, why, the times it went to the build
-    before, and the build's answer when it gave one ({} when not)."""
+    before, and the build's answer to its key since the last time, when it gave one ({} when not): the finding's own
+    when it goes to the person as ANSWERED, else one to an earlier finding the lens did not name again."""
 
     finding: dict[str, Any]
     key: str
@@ -491,20 +507,22 @@ class Route:
 def route(at: list[dict[str, Any]], sent: Mapping[str, int], answered: Mapping[str, dict[str, str]],
           bound: int) -> list[Route]:
     """Each finding at the bar, routed by its key: one the build answered since it last went there (`answered`) goes to
-    the person, the answer beside it; one it has not answered goes to the build, new or not answered, while it went
-    there fewer than `bound` times (`Review.returns`), whatever round it was first raised in, and to the person once it
-    reached the bound. A finding a lens words afresh keeps its key (`build_report`: `again`, else what it is about), so
-    rewording does not reset its count. Nothing is judged from a finding's words."""
+    the person, the answer beside it, when the finding is the one answered: the lens named it `again`, or it stands
+    carried (SAME); one it has not answered goes to the build, new or not answered, while it went there fewer than
+    `bound` times (`Review.returns`), whatever round it was first raised in, and to the person once it reached the
+    bound. A finding a lens words afresh with no `again` keeps its key by what it is about (`_keyed`), so rewording does
+    not reset its count, but an answer to that key was to a finding the lens did not name: it goes with the route, for
+    the build and the person to read, and routes it as not answered. Nothing is judged from a finding's words."""
     out: list[Route] = []
     for f in at:
         k = key(f)
         n = sent.get(k, 0)
-        if k in answered:
+        if k in answered and f.get(SAME):
             out.append(Route(f, k, PERSON, ANSWERED, n, dict(answered[k])))
         elif n < bound:
-            out.append(Route(f, k, BUILD, UNANSWERED if n else NEW, n, {}))
+            out.append(Route(f, k, BUILD, UNANSWERED if n else NEW, n, dict(answered.get(k, {}))))
         else:
-            out.append(Route(f, k, PERSON, BOUND if n else NEW, n, {}))
+            out.append(Route(f, k, PERSON, BOUND if n else NEW, n, dict(answered.get(k, {}))))
     return out
 
 
@@ -517,6 +535,7 @@ def routed(routes: list[Route], bound: int) -> list[str]:
     out: list[str] = []
     setting = f"`[review] finding_returns` = {bound}"
     for r, line in zip(routes, lines([r.finding for r in routes])):
+        said = f"{r.answer['answer']}: {r.answer['why'].rstrip('.')}" if r.answer else ""
         if r.why == ANSWERED:
             why = f"Still held after the build answered it ({r.answer['answer']}): {r.answer['why'].rstrip('.')}."
         elif r.why == BOUND:
@@ -527,6 +546,9 @@ def routed(routes: list[Route], bound: int) -> list[str]:
             why = "New."
         else:
             why = f"New: the bound ({setting}) sends nothing to the build."
+        if said and r.why != ANSWERED:  # an answer to its key, given to a finding the review did not name again
+            why += (f" The build answered an earlier finding about the same rule and file ({said}); the review did not "
+                    "name it again, so that answer is not this finding's.")
         out.append(f"- `{r.key}` {line[2:]} {why}")
     return out
 
@@ -626,14 +648,15 @@ SPECS_CHECK = "specs check"  # the gate's own check, not a lens (a space: no len
 ANSWER = ('{"findings": [{"severity": "blocking|major|minor", "place": "<path:line or section>", '
           '"finding": "<what is wrong>", "fix": "<what to do>"%s}], "looked_at": "<what you read>", '
           '"summary": "<what the change does, in two or three sentences>"}')
-AGAIN = (', "rule": "<the rule it breaks: a practice\'s rule id, else the kind of problem in a word or two>", '
+AGAIN = (', "rule": "<the one defect it is: a practice\'s rule id, else a short name for this defect that no other '
+         'finding of yours on that file has, now or in your earlier findings>", '
          '"again": "<in a re-review, the key of your earlier finding this one reports again; else leave it out>"'
          )  # a finding's fields in code mode only, what its key is made of (`build_report`): a design review has none
 
 
 def answer_shape(mode: str) -> str:
-    """The one JSON object a lens of a review in `mode` answers in (ANSWER; in code mode a finding names its `rule`, and
-    may name `again`)."""
+    """The one JSON object a lens of a review in `mode` answers in (ANSWER; in code mode a finding names its `rule`
+    (`answer_problems` requires it), and may name `again`)."""
     return ANSWER % (AGAIN if mode == "code" else "")
 
 
@@ -729,7 +752,8 @@ def _again(name: str, rereview: dict[str, Any], earlier: dict[str, Any] | None) 
             "Your earlier findings: " + ("\n" + "\n".join(listed) + "\n" if mine else "none. ") + said
             + f"Say for each whether the change resolves it or the {'build' if code else 'author'}'s reason holds; "
             "report again, at its severity, each that neither does"
-            + (", with `again`: its key, and its rule as before" if code else "")
+            + (", with `again`: its key, and its rule as before (only a finding you name by `again` is the one the "
+               "build answered; give a different defect a rule of its own)" if code else "")
             + ". Then review what moved, and report on an untouched part only what the move breaks.")
 
 
@@ -865,7 +889,7 @@ def _answered_before(before: list[Path] | tuple[Path, ...], name: str, head: str
             answer = json.loads(Path(entry["answer"]).read_text())
         except (OSError, ValueError):
             continue
-        if not answer_problems(answer):
+        if not answer_problems(answer, plan.get("mode", "code") == "code"):
             return Path(entry["answer"])
     return None
 
@@ -875,8 +899,9 @@ def read_plan(out: Path) -> tuple[dict[str, Any] | None, str]:
     return (plan, "") if plan is not None else (None, f"{why}: run `factory lenses --plan {out}` first")
 
 
-def answer_problems(answer: object) -> list[str]:
-    """Why a lens's answer is off its shape (ANSWER), [] when it keeps it."""
+def answer_problems(answer: object, code: bool = False) -> list[str]:
+    """Why a lens's answer is off its shape (ANSWER; `code`: a code review's, `answer_shape("code")`, where each finding
+    names its `rule`, what its key is made of), [] when it keeps it."""
     if not isinstance(answer, dict):
         return ["the answer is not a JSON object"]
     found = []
@@ -886,7 +911,7 @@ def answer_problems(answer: object) -> list[str]:
     for n, item in enumerate(findings, 1):
         if item.get("severity") not in SEVERITIES:
             found.append(f"finding {n}: `severity` is one of {', '.join(SEVERITIES)}")
-        for key_ in ("place", "finding"):
+        for key_ in ("place", "finding", *(["rule"] if code else [])):
             if not (isinstance(item.get(key_), str) and item[key_].strip()):
                 found.append(f"finding {n}: `{key_}` says it")
         for key_ in ("fix", "rule", "again"):
@@ -923,7 +948,7 @@ def check_lenses(out: Path) -> list[str]:
         except ValueError as e:
             found.append(f"{entry['name']}: {path.name} is not JSON ({e})")
             continue
-        found += [f"{entry['name']}: {problem}" for problem in answer_problems(answer)]
+        found += [f"{entry['name']}: {problem}" for problem in answer_problems(answer, plan.get("mode", "code") == "code")]
     return found + (as_reviewed(Path(plan["root"]), plan) if plan.get("mode", "code") == "code" else [])
 
 
@@ -959,9 +984,12 @@ def about(finding: dict[str, Any]) -> tuple[str, str]:
 
 def fingerprint(finding: dict[str, Any], taken: set[str]) -> str:
     """A code review's key for a finding no earlier one is (`_keyed`): a digest of its lenses and what it is about
-    (`about`), the way a code-scanning tool tracks one issue across runs; the second of a kind in one report is told
-    apart by its count, as theirs is, so no two findings share a key (`taken`: the keys already given)."""
-    said = "\n".join([",".join(finding["lenses"]), *about(finding)])
+    (`about`), the way a code-scanning tool tracks one issue across runs by its rule id and location; the second of a
+    kind in one report is told apart by its count, as theirs is, so no two findings share a key (`taken`: the keys
+    already given). One with no rule (the gate's own SPECS_CHECK, a finding an older report carries) is no identity of
+    a file: its words are (`_same`)."""
+    what = about(finding)
+    said = "\n".join([",".join(finding["lenses"]), *(what if what[0] else _same(finding))])
     n, found = 1, hashlib.sha256(said.encode()).hexdigest()[:12]
     while found in taken:
         n += 1
@@ -969,19 +997,26 @@ def fingerprint(finding: dict[str, Any], taken: set[str]) -> str:
     return found
 
 
+SAME = "again"  # what the report marks a finding that is its earlier one by the lens's word, or carried as it stood:
+# only such a finding carries the build's answer to its key to the person (`route`)
+
+
 def _keyed(findings: list[dict[str, Any]], name: str, earlier: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """A lens's findings as the report holds them: each with its lens, and as its `id` the key of one of the lens's own
-    earlier findings (`earlier`) it is again, each earlier key taken once: first the one it names (`again`, the lens's
-    hint), then, for one it calls new, the first earlier finding about the same rule and file (`about`). Any other
-    `again` is dropped; a finding with no earlier key gets its own after the merge (`fingerprint`)."""
+    earlier findings (`earlier`) it is again, each earlier key taken once: first the one it names (`again`; marked SAME,
+    so the build's answer to that key goes with it), then, for one it calls new, the first earlier finding about the
+    same rule and file (`about`, never an empty rule): it keeps that key's count, so rewording does not reset it, but
+    not its answer, which was to a finding the lens did not name. Any other `again` is dropped; a finding with no
+    earlier key gets its own after the merge (`fingerprint`)."""
     free = {key(f): about(f) for f in earlier}
     out = [{**{k: v for k, v in f.items() if k != "again"}, "lenses": [name]} for f in findings]
     for f, said in zip(out, findings):
         if (again := said.get("again")) in free:
             del free[again]
-            f["id"] = again
+            f["id"], f[SAME] = again, True
     for f in out:
-        if "id" not in f and (k := next((k for k, a in free.items() if a == about(f)), None)) is not None:
+        what = about(f)
+        if "id" not in f and what[0] and (k := next((k for k, a in free.items() if a == what), None)) is not None:
             del free[k]
             f["id"] = k
     return out
@@ -1005,6 +1040,8 @@ def merged(findings: list[dict[str, Any]], order: list[str]) -> list[dict[str, A
         if fid:
             kept["id"] = fid
             by[fid] = kept
+            if f.get(SAME):  # the lens named it as its earlier finding: the one it joins is that finding too
+                kept[SAME] = True
         by.setdefault(same, kept)
         kept["lenses"] = [n for n in order if n in {*kept["lenses"], *f["lenses"]}]
         kept["severity"] = min(kept["severity"], f["severity"], key=SEVERITIES.index)
@@ -1070,8 +1107,9 @@ def build_report(cfg: config_mod.Config, out: Path, save: bool = True) -> dict[s
         before = next((x for x in (earlier or {}).get("lenses", []) if x.get("name") == e["name"]), {})
         entries.append({"name": e["name"], "reported": True, "carried": True, "why": e["rerun_why"],
                         **({"looked_at": before["looked_at"]} if before.get("looked_at") else {})})
-        findings += [{**f, "lenses": [e["name"]]} for f in (earlier or {}).get("findings", [])
-                     if e["name"] in f.get("lenses", [])]
+        # a carried finding stands as the earlier report has it, its key with it (SAME in code mode: it is that finding)
+        findings += [{**f, "lenses": [e["name"]], **({SAME: True} if code and f.get("id") else {})}
+                     for f in (earlier or {}).get("findings", []) if e["name"] in f.get("lenses", [])]
     root = Path(plan["root"])
     if code and (root / cfg.specs.dir).is_dir():
         entries.append({"name": SPECS_CHECK, "reported": True,
@@ -1118,13 +1156,19 @@ def main(argv: list[str], cfg: config_mod.Config, out: Callable[[str], None] = p
     what.add_argument("--check-lens", type=Path, metavar="FOLDER", help="every lens the plan runs left a valid answer")
     what.add_argument("--report", type=Path, metavar="FOLDER", help=f"the review's {REPORT} from the plan and the answers")
     what.add_argument("--render", type=Path, metavar="FILE", help=f"print the `## Review gate` block of a {REPORT}")
+    what.add_argument("--answers", type=Path, metavar="FOLDER",
+                      help=f"keep an empty {ANSWERS} in FOLDER when the build kept none (the build's `after`)")
     ap.add_argument("--fix", default="", help="with --render: the severities at the bar besides blocking, e.g. major")
     ap.add_argument("--base", default=cfg.default_branch, help="the branch the diff is against (default: the default branch)")
     ap.add_argument("--json", action="store_true")
     args = ap.parse_args(argv)
-    chose = [args.changed, args.plan is not None, args.check_lens, args.report, args.render]
+    chose = [args.changed, args.plan is not None, args.check_lens, args.report, args.render, args.answers]
     if sum(map(bool, chose)) + bool(args.design and args.plan is None) != 1:
-        ap.error("give one of --changed, --design, --plan, --check-lens, --report, --render (--design may go with --plan)")
+        ap.error("give one of --changed, --design, --plan, --check-lens, --report, --render, --answers (--design may go "
+                 "with --plan)")
+    if args.answers:
+        out(keep_answers(args.answers))
+        return 0
     if args.plan is not None:
         return _plan(cfg, args.plan, out, args.design)
     if args.check_lens:

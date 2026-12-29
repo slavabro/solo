@@ -94,8 +94,8 @@ if skill == "design-task":  # the quick flow's short design: the one the test ma
     Path(where.stdout.strip()).write_text((base / "design.md").read_text().replace("{task}", task))
     done()
 if skill == "review-code":  # the lenses the factory planned each answer in their file, as their prompts say
-    found = [{"severity": "major", "place": "work/x.txt", "finding": "the work is unnamed",
-              "fix": "name it"}] if "review" in does and once("review") else []
+    found = [{"severity": "major", "place": "work/x.txt", "finding": "the work is unnamed", "fix": "name it",
+              "rule": "unnamed-work"}] if "review" in does and once("review") else []  # a code lens names its defect
     for lens in json.loads((out / "lens-plan.json").read_text())["lenses"]:
         if lens["rerun"]:
             Path(lens["answer"]).write_text(json.dumps({"findings": found if lens["name"] == "code" else [],
@@ -143,8 +143,6 @@ if "skill" in does:
     Path("skills").mkdir(exist_ok=True)
     Path("skills", f"{task}.md").write_text(f"the skill {task} changes\n")
 (out / "build.md").write_text(f"Built {task}.\n")
-if not (out / "answers.json").exists():  # a build keeps its answers to the review's bar, none when it sent none
-    (out / "answers.json").write_text('{"answers": []}')
 done()
 '''
 def design(repo: Path) -> str:

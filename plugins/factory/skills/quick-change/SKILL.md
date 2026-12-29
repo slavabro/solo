@@ -24,9 +24,9 @@ Follow it and the repo's CLAUDE.md files for every folder you touch.
    after you, the step runs the project's gate (`[verify] commands`, no tier's tests), and a
    failure comes back to you here. The full suite is CI's, never yours, here or in a subagent.
 4. Fix the docs and CLAUDE.md lines the change made false, with minimal edits, and nothing else.
-5. List in `build.md` the acceptance criteria you proved and any you could not. Beside it keep `answers.json`: your
-   answer to each finding the review's bar sent you, by its key, or `{"answers": []}` when it sent none; the review
-   reads both. The factory commits what you leave.
+5. List in `build.md` the acceptance criteria you proved and any you could not. When the review's bar sent you
+   findings, beside it keep `answers.json`, your answer to each by its key (when it sent none, the factory keeps an
+   empty one); the review reads both. The factory commits what you leave.
 
 Leave the task's status, labels and milestone alone: a flow moves a task, and closes it once its change
 lands and its rollout is healthy. Never edit the project's rules (its skills folders, `.factory.toml`, the SDLC folder).

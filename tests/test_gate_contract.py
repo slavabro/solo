@@ -29,7 +29,7 @@ from shipped import shipped_project  # noqa: E402
 from test_reentry import Session  # noqa: E402
 
 FINDING = {"lenses": ["code"], "severity": "major", "place": "engine/flows.py", "finding": "a hang could end interrupted",
-           "fix": "count only a sleep after the last beat"}
+           "fix": "count only a sleep after the last beat", "rule": "hang-ends-interrupted"}
 MINOR = {**FINDING, "lenses": ["testing"], "severity": "minor", "place": "tests/x.py", "finding": "a nit", "fix": ""}
 REPORTED = {
     "head": "abc1234", "base": "def5678", "review": "full", "why": "this is the first review",
@@ -39,7 +39,8 @@ REPORTED = {
     "findings": [FINDING, MINOR],
 }
 CLEAN = {**REPORTED, "findings": [MINOR]}
-KEPT = {**FINDING, "id": "K"}  # a finding at the bar with its key, held from one review to the next
+KEPT = {**FINDING, "id": "K", lenses.SAME: True}  # a finding at the bar with its key, held from one review to the next
+# (SAME: the lens names it `again`, so the build's answer to K is this finding's)
 NEW = {**FINDING, "id": "N", "place": "engine/other.py", "finding": "new"}  # one a later review raises first
 
 
@@ -160,7 +161,7 @@ class Contract(unittest.TestCase):
         self.assertNotIn("### At the bar", block)
 
     def test_each_finding_is_routed_by_its_key(self):
-        a, b, c = ({**FINDING, "id": k} for k in ("a", "b", "c"))
+        a, b, c = ({**FINDING, "id": k, lenses.SAME: True} for k in ("a", "b", "c"))
         stands = {"answer": "stands", "why": "the hang is bounded by the beat."}
 
         def table(bound: int, sent: dict) -> list[tuple[str, str, str, int]]:
@@ -201,6 +202,24 @@ class Contract(unittest.TestCase):
         self.assertEqual(lenses.key(FINDING), lenses.finding_id(FINDING))  # no id: its digest
         self.assertEqual(lenses.key(a), "a")
 
+    def test_an_answer_goes_to_the_person_only_with_the_finding_the_lens_named_again(self):
+        # a finding keyed by what it is about, with no `again`, keeps the key's count but not its answer: the build
+        # answered another finding, so this one goes to the build while under the bound, the answer named beside it
+        fixed = {"answer": "fixed", "why": "guarded in a.py:3."}
+        named, about = {**FINDING, "id": "a", lenses.SAME: True}, {**FINDING, "id": "a"}
+        self.assertEqual([(r.to, r.why) for r in lenses.route([named], {"a": 1}, {"a": fixed}, 2)],
+                         [(lenses.PERSON, lenses.ANSWERED)])
+        routes = lenses.route([about], {"a": 1}, {"a": fixed}, 2)
+        self.assertEqual([(r.to, r.why, r.sent, r.answer) for r in routes], [(lenses.BUILD, lenses.UNANSWERED, 1, fixed)])
+        self.assertTrue(lenses.routed(routes, 2)[0].endswith(
+            "Not answered: it went to the build 1 time before. The build answered an earlier finding about the same rule "
+            "and file (fixed: guarded in a.py:3); the review did not name it again, so that answer is not this "
+            "finding's."))
+        self.assertEqual([(r.to, r.why) for r in lenses.route([about], {}, {"a": fixed}, 2)],
+                         [(lenses.BUILD, lenses.NEW)])
+        self.assertEqual([(r.to, r.why) for r in lenses.route([about], {"a": 2}, {"a": fixed}, 2)],
+                         [(lenses.PERSON, lenses.BOUND)])  # its bound is the key's: rewording does not reset it
+
     def test_a_findings_key_is_what_it_is_about_not_its_words_or_lines(self):
         first = {**FINDING, "place": "engine/flows.py:40-42", "rule": "Correctness"}
         key = lenses.fingerprint(first, set())
@@ -214,7 +233,8 @@ class Contract(unittest.TestCase):
         self.assertNotEqual(lenses.fingerprint({**first, "place": "engine/other.py:40"}, set()), key)  # another file
         second = lenses.fingerprint(moved, {key})  # a second of one kind in one report: its own key
         self.assertNotIn(second, (key, lenses.fingerprint(moved, {key, second})))
-        self.assertEqual(lenses.about({**FINDING, "place": "the whole change"}), ("", "the whole change"))
+        self.assertEqual(lenses.about({**FINDING, "place": "the whole change"}),
+                         ("hang-ends-interrupted", "the whole change"))
         # a re-run lens: `again` first (a hint), then what it calls new is an earlier finding about the same rule and
         # file; each earlier key once, another lens's never, and a made-up `again` is dropped
         earlier = [{**first, "id": "K"}, {**other_rule, "id": "T"}, {**first, "lenses": ["architect"], "id": "A"}]
@@ -225,7 +245,22 @@ class Contract(unittest.TestCase):
                 {**first, "place": "engine/flows.py:1", "rule": "security", "again": "A"}]
         got = lenses._keyed(said, "code", mine)
         self.assertEqual([f.get("id") for f in got], ["K", "T", None, None])
-        self.assertTrue(all("again" not in f and f["lenses"] == ["code"] for f in got))
+        self.assertEqual([f.get(lenses.SAME) for f in got], [None, True, None, None])  # only `again` makes it SAME
+        self.assertTrue(all(f["lenses"] == ["code"] for f in got))
+
+    def test_a_finding_with_no_rule_is_never_matched_by_its_file_and_a_code_lens_must_name_one(self):
+        # two problems on one file with no rule: neither is the other, in one report or across rounds
+        bare = {**FINDING, "rule": "", "place": "engine/flows.py:3"}
+        other = {**bare, "place": "engine/flows.py:9", "finding": "another problem"}
+        self.assertNotEqual(lenses.fingerprint(bare, set()), lenses.fingerprint(other, set()))  # its words, not its file
+        self.assertEqual(lenses.fingerprint(bare, set()), lenses.fingerprint(dict(bare), set()))  # the same each time
+        self.assertEqual([f.get("id") for f in lenses._keyed([other], "code", [{**bare, "id": "B"}])], [None])
+        # a code lens's finding names its defect; a design lens's has none to name
+        said = {"findings": [{k: v for k, v in FINDING.items() if k not in ("rule", "lenses")}], "looked_at": "the diff"}
+        self.assertEqual(lenses.answer_problems(said, code=True), ["finding 1: `rule` says it"])
+        self.assertEqual(lenses.answer_problems(said), [])
+        self.assertEqual(lenses.answer_problems({**said, "findings": [{**said["findings"][0], "rule": " "}]}, code=True),
+                         ["finding 1: `rule` says it"])
 
     def test_the_bound_is_the_setting_else_one_per_cause(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -291,11 +326,12 @@ class Contract(unittest.TestCase):
                     "answers": {"k1": {"answer": "stands", "why": "bounded by the beat."}}}
         told = lenses._again("code", rereview, earlier)
         self.assertIn("- `k1` [code, major] `engine/flows.py`: a hang could end interrupted. Fix: count only a sleep "
-                      "after the last beat. The build: stands, bounded by the beat.", told)
+                      "after the last beat. Rule: hang-ends-interrupted. The build: stands, bounded by the beat.", told)
         self.assertIn("- `k2` [code, major] `engine/flows.py`: another. Fix: count only a sleep after the last beat. "
                       "Rule: tests. The build gave no answer to it.", told)
         self.assertNotIn("a nit", told)  # another lens's finding
-        self.assertIn("with `again`: its key, and its rule as before", told)
+        self.assertIn("with `again`: its key, and its rule as before (only a finding you name by `again` is the one "
+                      "the build answered", told)
         self.assertIn("The build's report of its round is `build.md`.", told)
         self.assertNotIn("answered them in", told)  # the answers are beside each finding, not in build.md
         design = lenses._again("code", {**rereview, "mode": "design"}, earlier)
@@ -349,6 +385,23 @@ class GateStep(WithFactory):
                 steps = {e["id"]: e for e in flow.plan(project, process)}
                 self.assertEqual(steps["gate"]["inputs"]["answers"], {"from": "build", "file": lenses.ANSWERS})
                 self.assertIn(lenses.ANSWERS, steps["build"]["makes"])
+                # code keeps it when the agent kept none (the bar sent nothing): one of the build's after actions
+                self.assertIn('factory lenses --answers "$FACTORY_OUT"', [a["run"] for a in steps["build"]["after"]])
+
+    def test_code_keeps_an_empty_answers_file_when_the_build_kept_none_and_leaves_the_builds_own(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            said: list[str] = []
+            self.assertEqual(lenses.main(["--answers", str(out)], config.load(self.repo), said.append), 0)
+            self.assertEqual(json.loads((out / lenses.ANSWERS).read_text()), {"answers": []})
+            self.assertEqual(lenses.read_answers(out / lenses.ANSWERS), ({}, []))  # no answer, and on its shape
+            own = json.dumps({"answers": [{"key": "K", "answer": "fixed", "why": "guarded"}]})
+            (out / lenses.ANSWERS).write_text(own)
+            self.assertEqual(lenses.main(["--answers", str(out)], config.load(self.repo), said.append), 0)
+            self.assertEqual((out / lenses.ANSWERS).read_text(), own)  # the build's, as it wrote it
+            (out / lenses.ANSWERS).write_text("")  # an empty file is not made (flow: `makes`)
+            lenses.keep_answers(out)
+            self.assertEqual(json.loads((out / lenses.ANSWERS).read_text()), {"answers": []})
 
     def test_a_gate_whose_lenses_did_not_answer_goes_back_to_its_session_naming_them(self):
         _, plan, checked = self.gate(False)  # the prose says all is well; no lens answered
@@ -418,7 +471,8 @@ class GateStep(WithFactory):
         # the build's answer reaches the lens that raised it, beside the finding and its key, from the run's record
         prompt = Path(code["prompt"]).read_text()
         self.assertIn(f"- `{key}` [code, major] `engine/flows.py`: a hang could end interrupted. Fix: count only a "
-                      "sleep after the last beat. The build: stands, the beat bounds it.", prompt)
+                      "sleep after the last beat. Rule: hang-ends-interrupted. The build: stands, the beat bounds it.",
+                      prompt)
         self.assertIn(lenses.answer_shape("code"), prompt)  # the planned code lens is asked for `rule` and `again`
         self.assertIn('"again"', prompt)
         reworded = {**FINDING, "finding": "an interrupted end can follow a hang", "again": key}
@@ -440,7 +494,9 @@ class GateStep(WithFactory):
             with self.subTest(own=own):
                 self.assertNotIn(by[own]["id"], (key, their_key))
         self.assertEqual(len({by[own]["id"] for own in owns}), len(owns))  # each its own key
-        self.assertTrue(all("again" not in f for f in report["findings"]), report["findings"])
+        self.assertEqual([f["finding"] for f in report["findings"] if f.get(lenses.SAME)],
+                         ["an interrupted end can follow a hang"])  # only the one named `again` carries its answer
+        self.assertTrue(all(f.get(lenses.SAME) in (None, True) for f in report["findings"]), report["findings"])
 
     def test_a_finding_reworded_and_moved_with_no_again_keeps_its_key(self):
         run_id = self.start("gate")
@@ -470,8 +526,48 @@ class GateStep(WithFactory):
                                                          "looked_at": "the diff"}))
         self.assertTrue(flow.check(self.p, run_id, "gate")["ok"])
         found = json.loads((out / lenses.REPORT).read_text())["findings"]
-        self.assertEqual([(f["finding"], f["id"]) for f in found if f["lenses"] == ["code"]],
-                         [("an interrupted end can follow a hang", first["correctness"])])
+        self.assertEqual([(f["finding"], f["id"], f.get(lenses.SAME)) for f in found if f["lenses"] == ["code"]],
+                         [("an interrupted end can follow a hang", first["correctness"], None)])  # its count, no answer
+
+    def test_a_new_finding_of_a_rule_the_build_answered_on_that_file_goes_to_the_build_not_the_person(self):
+        # round 1 raises A and the build answers it fixed; round 2's lens finds B, a new problem it gives A's rule on
+        # that file, and no `again`: B goes to the build (the build never had it), not to the person with A's answer
+        run_id = self.start("gate")
+        self.agent(run_id, "build", **{"code.py": "x = 1\n"})
+        began = flow.begin(self.p, run_id, "gate")
+        out = Path(began["out"])
+        (out / "review-gate.md").write_text("## Review gate\n")
+        a = {**FINDING, "place": "code.py:1", "rule": "correctness"}
+        for e in json.loads((out / lenses.PLAN).read_text())["lenses"]:
+            Path(e["answer"]).write_text(json.dumps({"findings": [a] if e["name"] == "code" else [],
+                                                     "looked_at": "the diff"}))
+        self.assertTrue(flow.check(self.p, run_id, "gate")["ok"])
+        self.assertTrue(flow.end(self.p, run_id, "gate", "ok", checked=True)["ok"])
+        key = json.loads((out / lenses.REPORT).read_text())["findings"][0]["id"]
+        self.assertFalse(flow.execute(self.p, run_id, "bar")["ok"])  # A: new, to the build
+        began = flow.begin(self.p, run_id, "build")
+        (self.repo / "code.py").write_text("x = 2\n")
+        (Path(began["out"]) / lenses.ANSWERS).write_text(json.dumps({"answers": [
+            {"key": key, "answer": "fixed", "why": "x is guarded now"}]}))
+        self.assertTrue(flow.end(self.p, run_id, "build", "ok")["ok"])
+        began = flow.begin(self.p, run_id, "gate")
+        out = Path(began["out"])
+        (out / "review-gate.md").write_text("## Review gate\n")
+        b = {**a, "place": "code.py:1", "finding": "x is read before it is set"}  # new: no `again`
+        for e in json.loads((out / lenses.PLAN).read_text())["lenses"]:
+            if e["rerun"]:
+                Path(e["answer"]).write_text(json.dumps({"findings": [b] if e["name"] == "code" else [],
+                                                         "looked_at": "the diff"}))
+        self.assertTrue(flow.check(self.p, run_id, "gate")["ok"])
+        self.assertTrue(flow.end(self.p, run_id, "gate", "ok", checked=True)["ok"])
+        done = flow.execute(self.p, run_id, "bar")
+        self.assertFalse(done["ok"])  # B is the build's
+        said = done["hooks"][-1]["excerpt"]
+        self.assertIn(f"- `{key}` [code, major] `code.py:1`: x is read before it is set.", said)
+        self.assertIn("The build answered an earlier finding about the same rule and file (fixed: x is guarded now); "
+                      "the review did not name it again, so that answer is not this finding's.", said)
+        self.assertNotIn("Still held", said)
+        self.assertEqual(flow.advance(self.p, runlog.get(run_id))["step"]["id"], "build")
 
 
 class Bar(WithFactory):
@@ -600,7 +696,7 @@ class Bar(WithFactory):
         self.assertNotIn("`K`", said)
         self.assertEqual(flow.advance(self.p, runlog.get(run_id))["step"]["id"], "build")
         self.answered(run_id, {"code.py": "x = 4\n"}, [{"key": "L", "answer": "stands", "why": "late is never read"}])
-        done = self.reviewed(run_id, {**REPORTED, "findings": [KEPT, NEW, late]})  # round 4
+        done = self.reviewed(run_id, {**REPORTED, "findings": [KEPT, NEW, {**late, lenses.SAME: True}]})  # round 4
         self.assertTrue(done["ok"], done)  # the person sees each only answered and held, or at its own bound
         self.assertIn("2 answered and still held, 1 at the bound", done["outputs"]["summary"])
         block = self.kept(run_id, "review-gate.md")

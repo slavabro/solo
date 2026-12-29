@@ -22,7 +22,8 @@ from test_flow import git, make_project  # noqa: E402
 
 SKILL = ROOT / "plugins/factory/skills/review-code/SKILL.md"
 DESIGN_SKILL = ROOT / "plugins/factory/skills/review-design/SKILL.md"
-CODE = {"severity": "major", "place": "a.py:1", "finding": "It hides the failure.", "fix": "Raise it."}
+CODE = {"severity": "major", "place": "a.py:1", "finding": "It hides the failure.", "fix": "Raise it.",
+        "rule": "hidden-failure"}  # a code review's finding names its defect (`answer_problems`)
 
 
 class Repo(unittest.TestCase):

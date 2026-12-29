@@ -8,7 +8,9 @@ runs_in = ["session", "engine"]
 [defaults]
 model = "sonnet"
 # before its PR, the project's gate with no tier ([verify] commands, factory verify --no-tiers): what it catches goes
-# back to this session, not to a round of the checks on the PR, which run the tiers' tests
+# back to this session, not to a round of the checks on the PR, which run the tiers' tests. First, code keeps the
+# build's answers to the review's bar (answers.json, an empty list when the agent kept none)
 after = [
+  { name = "the build's answers to the review's bar are kept", run = "factory lenses --answers \"$FACTORY_OUT\"" },
   { name = "the project's gate passes", run = "factory verify --no-tiers" },
 ]
