@@ -579,7 +579,7 @@ A project adds a check or removes one in a flow of its own (`factory sdlc new do
 a script block for "the database answers", or one of the factory's checks no shipped flow runs: `factory:skillcheck`
 (`factory skillcheck . --strict`), `factory:specs` (`factory spec check`) and `factory:tasks` (`factory task check`)), and runs it on a schedule by a trigger of its own. `factory doctor` runs the
 flow the project's `project.doctor` action runs (its binding in `actions.toml`, else the catalog's `doctor`) in a scratch worktree prepared as a run is (`--ref` checks a branch before it merges,
-`--no-agent` leaves the sandbox probe out): the same steps the engine runs, one at a time, with a table in words at the end.
+`--no-agent` leaves the sandbox probe out): the same steps the engine runs, one at a time, with a table in words at the end. It is the one run no workflow holds: it is logged with the executor `doctor` (`runlog.DOCTOR_EXECUTOR`), which the engine's readers leave alone.
 
 **A person's decision is the run's record.** When a human step is answered, the engine writes the outcome, who gave it
 and when into the run log, where nothing in the worktree (a file, a checkbox, an agent) can change it. A later agent

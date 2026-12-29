@@ -43,7 +43,8 @@ engine/                        its own pyproject + lockfile: factory-runtime (..
 ├── engine/workflows/flow.py   FlowWorkflow: one run of a flow
 ├── engine/workflows/events.py EventPoll: GitHub's events for the flows listening
 ├── engine/activities/         flows.py (start, next, begin, end, exec, wait, answer, emit, close, events),
-│                              repo.py (prepare, deliver, clean), agent.py (the session)
+│                              repo.py (prepare, deliver, clean), agent.py (the session),
+│                              steppause.py (the pause guard and paused exit both step activities share)
 ├── engine/schedules.py        each flow's `schedule:` triggers → Temporal Schedules: create / update / delete
 ├── engine/ops.py              the engine's reads and actions (snapshot, pause, run a flow, answer, emit, deploy, …),
 │                              shared with the desk
