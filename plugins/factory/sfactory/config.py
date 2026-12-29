@@ -885,20 +885,23 @@ def load(root: Path, project: str | None = None) -> Config:
     """The checkout's config. `project`: its repository's id when `root` is not a checkout of it (an extracted tree).
     The factory's settings: `<dir>/settings.toml` where the project's factory files are read (`factory_folder`: the
     folder when it holds them, a run's pinned config commit, the config branch as last fetched, the code commit of a
-    run pinned before the move), else `.factory.toml` alone (not moved). A run refused here that has no pin in `root`
-    is named, so the words say which run it is."""
+    run pinned before the move), else `.factory.toml` alone (not moved). A run refused because its reader found nothing
+    to read (`refuse_unread`) and that has no pin in `root` is named, so the words say which run it is; every other
+    refusal keeps its own words."""
     path = root.resolve() / CONFIG_NAME
     code = path.read_text() if path.is_file() else None
     folder = sdlc_folder(code)
     own = factory_folder(root, folder) / confighome.SETTINGS_FILE  # a laid commit's side always has one
+    settings = own.read_text() if own.is_file() else None
     try:
-        return parse_pair(root, code, path, project, settings=own.read_text() if own.is_file() else None)
+        refuse_unread(settings is not None, code)  # parse_pair's own check, asked here so its cause is known
     except ConfigError as e:
         run = os.environ.get(FLOW_RUN, "")
         if run and not pinned(root, run):
             raise ConfigError(f"run {run} has no pin in {root}, neither its code commit nor its config commit: "
                               f"{e}") from None
         raise
+    return parse(root, code, path, project, settings=settings)
 
 
 LAID = "factory/config"  # under the clone's git folder: each config commit's files, laid once by its sha, read-only

@@ -12,6 +12,7 @@ import os
 import stat
 import sys
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -239,7 +240,39 @@ class OpenAtTheMove(unittest.TestCase):
         git("update-ref", "-d", projectfacts.FETCHED, cwd=self.one)
         with mock.patch.dict(os.environ, {config.FLOW_RUN: "r9"}), self.assertRaises(config.ConfigError) as caught:
             config.load(self.one, "o/shop")
-        self.assertIn("run r9 has no pin", str(caught.exception))
+        self.assertEqual(str(caught.exception), f"run r9 has no pin in {self.one}, neither its code commit nor its "
+                                                f"config commit: {confighome.read_state(False, True).words}")
+
+    def refused(self, repo: Path, run: str) -> str:
+        """The words `config.load` refuses `repo` with inside `run`."""
+        with mock.patch.dict(os.environ, {config.FLOW_RUN: run}), self.assertRaises(config.ConfigError) as caught:
+            config.load(repo, "o/shop")
+        return str(caught.exception)
+
+    def test_a_run_with_no_pin_that_reads_the_fetched_branch_is_refused_in_the_settings_own_words(self):
+        self.take_in_the_move(self.one)
+        self.remote.push_config({f".factory/{confighome.SETTINGS_FILE}": '[limits]\nwindow = "soon"\n'})
+        git("fetch", "-q", "origin", cwd=self.one)
+        words = self.refused(self.one, "r9")
+        self.assertIn("window", words)
+        self.assertNotIn("has no pin", words)
+
+    def test_a_tree_that_is_no_checkout_is_refused_in_the_settings_own_words(self):
+        tree = Path(tempfile.mkdtemp(dir=self.one.parent))  # an extracted or overlaid tree: no git, so no pin
+        (tree / ".factory").mkdir()
+        (tree / config.CONFIG_NAME).write_text(MOVED)
+        (tree / ".factory" / confighome.SETTINGS_FILE).write_text('[limits]\nwindow = "soon"\n')
+        words = self.refused(tree, "r1")
+        self.assertIn("window", words)
+        self.assertNotIn("has no pin", words)
+
+    def test_a_pinned_run_whose_factory_toml_breaks_after_the_move_is_refused_in_the_parsers_words(self):
+        self.take_in_the_move(self.one)
+        (self.one / config.CONFIG_NAME).write_text("[repo\n")
+        with mock.patch.dict(os.environ, {config.FLOW_RUN: "r1"}), self.assertRaises(tomllib.TOMLDecodeError) as caught:
+            config.load(self.one, "o/shop")  # the parser's own error, as config.load gives every broken .factory.toml
+        self.assertIn("Expected ']'", str(caught.exception))
+        self.assertFalse((self.one / ".git" / config.LAID / flow.pinned(self.one, "r1")).exists())
 
 
 if __name__ == "__main__":
