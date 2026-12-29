@@ -36,7 +36,7 @@ from typing import Any
 
 from .. import board as board_mod
 from .. import sdlc
-from ..config import Config
+from ..config import Config, factory_folder
 from . import migrate, settings as settings_mod, steps
 from .model import STATUS_WORDS
 from .port import TrackerError, open_tracker
@@ -413,8 +413,9 @@ def main(argv: list[str], cfg: Config) -> int:
 
 
 def uses_tracker(cfg: Config) -> bool:
-    """Whether `factory task` is this module for the repo: it has tasks.toml (else its own task files)."""
-    return (cfg.root / cfg.sdlc.dir / settings_mod.FILE).is_file()
+    """Whether `factory task` is this module for the repo: it has tasks.toml where its factory files are read
+    (config.factory_folder), else its own task files."""
+    return (factory_folder(cfg.root, cfg.sdlc.dir) / settings_mod.FILE).is_file()
 
 
 __all__: list[Any] = ["main", "uses_tracker"]

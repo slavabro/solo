@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from . import targets
-from .config import Config
+from .config import Config, factory_folder
 
 if TYPE_CHECKING:
     from .sdlc import Project
@@ -117,13 +117,15 @@ def parse(text: str, where: str) -> Bindings:
 
 
 def load(cfg: Config, ref: str = "") -> Bindings:
-    """The project's bindings, from the checkout or as committed at `ref` (none when it has no file)."""
+    """The project's bindings (none when it has no file): where its factory files are read
+    (config.factory_folder: the checkout's folder, or once moved the config commit), or as committed at `ref`."""
     rel = f"{cfg.sdlc.dir}/{FILE}"
     if ref:
         got = subprocess.run(["git", "show", f"{ref}:{rel}"], cwd=cfg.root, capture_output=True, text=True)
         text = got.stdout if got.returncode == 0 else None
     else:
-        text = (cfg.root / rel).read_text() if (cfg.root / rel).is_file() else None
+        own = factory_folder(cfg.root, cfg.sdlc.dir) / FILE
+        text = own.read_text() if own.is_file() else None
     return with_departments(cfg, Bindings(path=rel) if text is None else parse(text, rel), ref)
 
 

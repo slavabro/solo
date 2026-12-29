@@ -244,10 +244,17 @@ class Project:
     factory_flows: frozenset[str] = frozenset()  # the factory's action flows the project hasn't replaced
     patched: dict[str, str] = field(default_factory=dict)  # a flow that extends another (a patch) -> its base
     replaced: dict[str, str] = field(default_factory=dict)  # `[sdlc] replace`: a factory block -> the repo's block that runs in its place
+    side: Path | None = None  # where its factory files were read (config.factory_folder); None: its own folder
 
     @property
     def dir(self) -> Path:
+        """The tree's own SDLC folder: its blocks and templates (code), and where a writer handed a tree writes."""
         return self.cfg.root / self.cfg.sdlc.dir
+
+    @property
+    def factory_dir(self) -> Path:
+        """Where its factory files (flows, guidance) were read: the folder, or once moved the config commit's side."""
+        return self.side or self.dir
 
 
 # ---------------------------------------------------------------------------------------------------------- loading
@@ -578,15 +585,18 @@ def shipped_skill_words(skill: object) -> dict[str, str] | None:
     return {"name": skill.replace("-", " ").capitalize(), "does": skill_summary(skill, md.read_text())}
 
 
-GUIDANCE_DIR = "guidance"  # <sdlc dir>/guidance/<skill>.md: what a project adds to a stage, read from the default branch
+GUIDANCE_DIR = "guidance"  # <sdlc dir>/guidance/<skill>.md: what a project adds to a stage, read with its flows (factory_dir)
 
 
 def guidance_path(project: "Project", block: Block) -> str:
-    """The repo-relative guidance file a stage's agent is also given, or "" when the project has none for its skill."""
+    """The guidance file a stage's agent is also given, or "" when the project has none for its skill: repo-relative
+    when it is in the tree, else the config commit's own file (absolute, read-only)."""
     if block.kind != "agent" or not block.skill:
         return ""
-    rel = f"{project.cfg.sdlc.dir}/{GUIDANCE_DIR}/{block.skill}.md"
-    return rel if (project.cfg.root / rel).is_file() else ""
+    found = project.factory_dir / GUIDANCE_DIR / f"{block.skill}.md"
+    if not found.is_file():
+        return ""
+    return str(found.relative_to(project.cfg.root)) if found.is_relative_to(project.cfg.root) else str(found)
 
 
 def with_guidance(project: "Project", block: Block, instructions: str) -> str:
@@ -595,7 +605,7 @@ def with_guidance(project: "Project", block: Block, instructions: str) -> str:
     rel = guidance_path(project, block)
     if not rel:
         return instructions
-    text = (project.cfg.root / rel).read_text().strip()
+    text = (project.cfg.root / rel).read_text().strip()  # an absolute `rel` (the config commit's side) stays itself
     head = f"{instructions}\n\n" if instructions else ""
     return head + f"The project's guidance for this stage ({rel}):\n\n{text}"
 
@@ -1059,8 +1069,9 @@ def load(cfg: Config) -> Project:
             blocks[old] = dataclasses.replace(stands, changes_code=stands.changes_code or blocks[old].changes_code,
                                               role=stands.role or blocks[old].role)
             replaced[old] = new
+    side = config_mod.factory_folder(cfg.root, cfg.sdlc.dir)
     processes, paths = {}, {}
-    for path in sorted((folder / "processes").glob("*.json")) if (folder / "processes").is_dir() else []:
+    for path in sorted((side / "processes").glob("*.json")) if (side / "processes").is_dir() else []:
         if not ID.fullmatch(path.stem):
             report.errors.append(f"{path}: a process's file name is its id: lowercase letters, digits and dashes")
             continue
@@ -1078,7 +1089,8 @@ def load(cfg: Config) -> Project:
     # after the factory's flows are in: a factory patch follows the project's flow of its base's id
     patched = resolve_patch_flows(processes, paths, report, frozenset(processes) - own_ids)
     return Project(cfg=cfg, catalog=catalog, blocks=blocks, processes=processes, paths=paths, report=report,
-                   factory_flows=frozenset(set(processes) - own_ids), replaced=replaced, patched=patched)
+                   factory_flows=frozenset(set(processes) - own_ids), replaced=replaced, patched=patched,
+                   side=None if side == folder else side)
 
 
 # ------------------------------------------------------------------------------------------------------- validation
@@ -2762,7 +2774,7 @@ def main(argv: list[str], cfg: Config) -> int:
     if args.action == "show":
         proc = project.processes.get(args.process)
         if proc is None:
-            print(f"no process `{args.process}` in {project.dir / 'processes'}", file=sys.stderr)
+            print(f"no process `{args.process}` in {project.factory_dir / 'processes'}", file=sys.stderr)
             return 1
         steps = step_rows(project, proc, args.process)
         if args.json:
@@ -3072,6 +3084,8 @@ def _flow_main(args: argparse.Namespace, cfg: Config, project: Project) -> int:
             if args.pr and flow.moved(cfg):  # live: a run of the action, whose script step is the one writer
                 return _started("flow.change", {"project": cfg.project, "act": "flow.change", "in.process": args.process,
                                                 "in.ops": json.dumps([flow.op_to_dict(change)])})
+            if flow.moved(cfg):  # a file written here would be a copy nothing reads (strays)
+                raise flow.FlowError(f"{cfg.project}'s flows are on {confighome.BRANCH}: change one live with --pr")
             if args.pr:
                 made = flow.publish(cfg, args.process, [change])
                 print(f"opened {made['url']} ({made['title']})")

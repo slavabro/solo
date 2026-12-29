@@ -159,7 +159,7 @@ def plan(project: sdlc.Project, pid: str) -> list[dict[str, Any]]:
     """The steps in the order they run: calls expanded (callflow), a parallel step's steps one after another."""
     proc = project.processes.get(pid)
     if proc is None:
-        raise FlowError(f"no process `{pid}` in {project.dir / 'processes'}")
+        raise FlowError(f"no process `{pid}` in {project.factory_dir / 'processes'}")
     made = callflow.expand(project, pid, proc)
     if made.problems:
         raise FlowError("; ".join(made.problems))
@@ -3675,7 +3675,7 @@ def init_flow(root: Path, pid: str, name: str, steps: list[tuple[str, str]]) -> 
     cfg = config_mod.load(root)
     project = sdlc.load(cfg)
     if pid in project.processes and pid not in project.factory_flows:  # one the factory ships may be written over by the project's own
-        raise FlowError(f"a flow `{pid}` already exists in {project.dir / 'processes'}")
+        raise FlowError(f"a flow `{pid}` already exists in {project.factory_dir / 'processes'}")
     process = build_process(pid, name, steps, skills_in(root, cfg.sdlc.skills_dirs), project.catalog.models,
                             script_blocks(project))
     written = []
