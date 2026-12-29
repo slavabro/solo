@@ -291,9 +291,9 @@ page and `factory ci status` say "main's newest commit (abc1234) has no tests ye
 API's `ci` read carries `tip` and `tip_ci = "none"`. The landing flow's next pass (a change queued, a rollout's end,
 or its hourly net) starts its tests under the default branch's name (`lane/<default branch>` on GitHub Actions). A
 commit the landing will not start says why instead, by the rule's reason: `docs-only` ("has no tests, and needs
-none", marked "» No tests needed", never passed) or `no-ci` ("no CI runs here, so nothing starts them"). A commit the lane landed carries its candidate's
-result, because main moves by fast-forward to the commit the lane tested: main's newest commit reads passed with no
-run on main.
+none", marked "» No tests needed", never passed) or `no-ci` ("no CI runs here, so nothing starts them"). A commit
+the lane landed carries its candidate's result, because main moves by fast-forward to the commit the lane tested:
+main's newest commit reads passed with no run on main.
 
 ### Proven: the conformance suite
 

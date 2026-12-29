@@ -1999,7 +1999,7 @@ TESTS_FORM = tuple(setting(s.name) for s in factory_ci_fulltests.SETTINGS)  # th
 both in `__all__`.
 
 **The default branch's newest commit.** One sentence says it on every face: `control.tip_words(snap)` gives (the
-sentence, its mark key), and `finding()`, `status_text` and the API's `ci` read (`tip`, `tip_ci`, `tip_words`) all
+sentence, its mark key, the mark's word or None), and `finding()`, `status_text` and the API's `ci` read (`tip`, `tip_ci`, `tip_words`) all
 take it from there:
 
 | `tip_ci` | The sentence | Mark (`sfactory/status.py`) |
