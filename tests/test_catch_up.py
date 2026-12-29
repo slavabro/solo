@@ -105,11 +105,11 @@ class SentBack(Base):
         flow.begin(self.project, self.run_.id, "design", attempt=2)
         (self.tree / "note").write_text("both\n")
         (self.tree / "a.txt").write_text("the step's\n")
-        hook = self.tree / git("rev-parse", "--git-path", "hooks/pre-commit", cwd=self.tree).strip()
-        hook.parent.mkdir(parents=True, exist_ok=True)
+        hook = self.base / "hooks" / "pre-commit"  # the fixture's own hooks folder, pinned in the repo's config
+        hook.parent.mkdir()
         hook.write_text("#!/bin/sh\necho refused by the hook >&2\nexit 1\n")
         hook.chmod(0o755)
-        self.addCleanup(hook.unlink, missing_ok=True)
+        git("config", "core.hooksPath", str(hook.parent), cwd=self.tree)
         ended = flow.end(self.project, self.run_.id, "design", "ok", attempt=2)
         self.assertEqual((ended["result"], ended["ending"]["kind"]), ("failed", "step.not_committed"))
         self.assertTrue(outputs.merging(self.tree))  # the merge stays open with all of it staged

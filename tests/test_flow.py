@@ -706,6 +706,22 @@ class CutOffWorkTests(Base):
         self.assertEqual(self.committed(), ["a.txt"])  # the failed commit's work, carried
         self.assertEqual(git("status", "--porcelain", cwd=self.repo), "")
 
+    def test_a_worktree_that_cannot_be_read_after_the_commit_fails_the_step_as_not_committed(self):
+        flow.begin(self.project, self.run_.id, "design")
+        (self.repo / "a.txt").write_text("the step's\n")
+        real = outputs.leaves
+
+        def leaves(root, paths=None):  # the read after the commit attempt fails; the one before it does not
+            if paths is None:
+                raise OSError("git status could not run")
+            return real(root, paths)
+
+        with mock.patch.object(outputs, "leaves", leaves):
+            ended = flow.end(self.project, self.run_.id, "design", "ok")
+        row = runlog.get(self.run_.id).steps[-1]
+        self.assertEqual((ended["ok"], row.result, ended["ending"]["kind"]), (False, "failed", "step.not_committed"))
+        self.assertIn("repo changes not read: git status could not run", ended["outputs"]["problem"])
+
     def test_each_attempt_keeps_its_own_base_and_a_resumed_one_is_told_the_cut_off_paths(self):
         self.cut_off("a.txt")
         now = outputs.snapshot(self.repo)  # the tree as the resumed attempt begins: a.txt is in it

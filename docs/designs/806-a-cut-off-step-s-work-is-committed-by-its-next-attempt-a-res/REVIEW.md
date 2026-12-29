@@ -1,6 +1,6 @@
 # Review #806: a cut-off step's work is committed by its next attempt
 
-**Verdict:** a small fix in how a step's commit is made (`flow.py`, with what a commit takes and leaves owned by `outputs.py`), with one new way a step can end, proved by twelve tests.
+**Verdict:** a small fix in how a step's commit is made (`flow.py`, with what a commit takes and leaves owned by `outputs.py`), with one new way a step can end, proved by fourteen tests.
 
 **What is wrong.** A step commits what changed during its own attempt. If an attempt is cut off after editing, the next attempt starts with those edits already in place, counts them as not its own, and ends ok with nothing committed. Task 780 hit this: 13 files stayed uncommitted and the review gate had nothing to review.
 
@@ -19,7 +19,11 @@
 - a dirty tree fails an agent step, and a script step, with the paths; a clean tree ends ok;
 - a stray file after an attempt that had nothing to commit fails the next attempt, and is not committed;
 - a commit a hook rejects fails the step, and the next attempt commits the work;
-- a catch-up merge where main changes a file beside the conflicted one ends ok as one merge commit, and a cut-off attempt's work carried across it names none of main's files.
+- a catch-up merge where main changes a file beside the conflicted one ends ok as one merge commit, and a cut-off attempt's work carried across it names none of main's files;
+- a merge commit a hook rejects fails the step, and leaves the merge open with all of it, none committed;
+- when what the commit left cannot be read, the step fails as not committed, its note "repo changes not read".
+
+No test reads this machine's git config: every test gets an empty global git config and no system one, so a person's own settings (a hooks folder, signing, the default branch) never change what a test's git does.
 
 **Decision for you.** None blocking. The design's Open Questions record what the review changed: where the carry is held, the new ending, script steps, and a person's base.
 
@@ -36,7 +40,15 @@
 - `tests/test_flow.py`
   `CutOffWorkTests`: the tests above
 - `tests/test_catch_up.py`
-  `SentBack`: the two merge cases
+  `SentBack`: the three merge cases, the rejecting hook in the fixture's own hooks folder
+- `tests/test_script_outcomes.py`
+  A failed script step's class is read from the close's record
+- `tests/test_retry_rule.py`
+  `NoBudget`: the test's own control files sit outside the repo
+- `tests/isolation.py`
+  Every test gets an empty global git config and no system one
+- `tests/test_isolation.py`
+  A stand-in global and system git setting never reach a test's git
 - `tests/test_endings_sources.py`
   The new kind's contract case
 - `tests/test_outputs.py`
@@ -44,4 +56,4 @@
 - `docs/factory-sdlc.md`
   "Repo changes": the carry and the guard
 
-Totals: 0 new, 9 modified, 0 deleted
+Totals: 0 new, 13 modified, 0 deleted
