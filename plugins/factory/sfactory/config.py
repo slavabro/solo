@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import subprocess
+import tempfile
 import tomllib
 from dataclasses import asdict, dataclass, field, fields, is_dataclass
 from collections.abc import Callable, Mapping
@@ -880,18 +882,59 @@ def sdlc_folder(code: str | None) -> str:
 
 def load(root: Path, project: str | None = None) -> Config:
     """The checkout's config. `project`: its repository's id when `root` is not a checkout of it (an extracted tree).
-    The factory's settings: `<dir>/settings.toml` in the folder when it is there (an overlaid tree, the writer's tree),
-    else the config branch as last fetched (a person's session), else `.factory.toml` alone (not moved)."""
+    The factory's settings: `<dir>/settings.toml` where the project's factory files are read (`factory_folder`: the
+    folder when it holds them, a run's pinned config commit, the config branch as last fetched), else `.factory.toml`
+    alone (not moved)."""
     path = root.resolve() / CONFIG_NAME
     code = path.read_text() if path.is_file() else None
     folder = sdlc_folder(code)
-    here = root.resolve() / folder / confighome.SETTINGS_FILE
-    if here.is_file():
-        settings: str | None = here.read_text()
-    else:
-        settings = settings_text_at(root, f"origin/{confighome.BRANCH}" if _has_commit(
-            root, f"origin/{confighome.BRANCH}") else "", folder)
-    return parse_pair(root, code, path, project, settings=settings)
+    own = factory_folder(root, folder) / confighome.SETTINGS_FILE  # a config commit's laid side always has one
+    return parse_pair(root, code, path, project, settings=own.read_text() if own.is_file() else None)
+
+
+LAID = "factory/config"  # under the clone's git folder: each config commit's files, laid once by its sha, read-only
+
+
+def factory_folder(root: Path, folder: str) -> Path:
+    """The folder a project's factory files (confighome.FACTORY_PATHS: its flows, settings.toml, tasks.toml,
+    actions.toml, guidance and practices) are read from in `root`, the one answer for every reader
+    (projectfacts.side): `<root>/<folder>` itself, or the config commit's own, laid once (`laid`)."""
+    commit = projectfacts.side(root, folder)
+    return laid(root, commit, folder) / folder if commit else root / folder
+
+
+def laid(root: Path, commit: str, folder: str) -> Path:
+    """The config commit `commit`'s side laid out in the clone's git folder (`<git common dir>/factory/config/<sha>`),
+    once per commit and read-only: a file a reader is handed (a flow, an agent's guidance) is a real file, the same in
+    every worktree of the clone and for every reader of that commit. Laid beside, then put in place in one rename, so a
+    reader never sees half of it; the commits no ref reads any more (the fetched branch, a run's pin) are taken away."""
+    from . import configbranch  # the one way a commit's files are laid (configbranch reads config, never the reverse)
+
+    got = subprocess.run(["git", "rev-parse", "--git-common-dir", f"{commit}^{{commit}}"], cwd=root,
+                         capture_output=True, text=True)
+    if got.returncode or len(got.stdout.split()) != 2:
+        raise ConfigError(f"{commit}: not a commit in {root}: {got.stderr.strip()}")
+    common, sha = got.stdout.split()
+    home = (root / common).resolve() / LAID
+    there = home / sha
+    if (there / folder / confighome.SETTINGS_FILE).is_file():
+        return there
+    home.mkdir(parents=True, exist_ok=True)
+    scratch = Path(tempfile.mkdtemp(prefix=f".{sha}-", dir=home))
+    configbranch.lay_branch(root, folder, scratch, config=sha)
+    for laid_file in (p for p in scratch.rglob("*") if p.is_file()):
+        laid_file.chmod(0o444)  # a reader's copy: changes go through a settings or flow change run
+    try:
+        scratch.rename(there)
+    except OSError:  # another reader laid it first: theirs is the same commit's
+        shutil.rmtree(scratch, ignore_errors=True)
+    read = subprocess.run(["git", "for-each-ref", "--format=%(objectname)", projectfacts.FETCHED, PIN_CONFIG],
+                          cwd=root, capture_output=True, text=True)
+    kept = {sha, *read.stdout.split()}
+    for old in home.iterdir():
+        if not old.name.startswith(".") and old.name not in kept:
+            shutil.rmtree(old, ignore_errors=True)
+    return there
 
 
 def marked(code: str | None) -> bool:
@@ -981,11 +1024,7 @@ def lost(root: Path, branch: str = "") -> confighome.BranchState | None:
 def pinned_revision(root: Path, run_id: str) -> Revision | None:
     """The pair a run is pinned to in the repo at `root`; None when the run has no pin there."""
     code = pinned(root, run_id)
-    if not code:
-        return None
-    found = subprocess.run(["git", "rev-parse", "--verify", "--quiet", f"{PIN_CONFIG}/{run_id}^{{commit}}"], cwd=root,
-                           capture_output=True, text=True)
-    return Revision(code, found.stdout.strip() if found.returncode == 0 else "")
+    return Revision(code, projectfacts.config_commit(root, run_id)) if code else None
 
 
 def revision(root: Path, branch: str = "", run: str = "") -> Revision:
@@ -1002,10 +1041,9 @@ def merged_revision(root: Path, branch: str = "") -> Revision:
     default branch says the project has moved, confighome.MARK, and this clone has no config branch). The branch with
     a default branch that does not say so is still read (the move's window until its pull request merges), and `lost`
     names it."""
-    code, ref = f"origin/{branch or default_branch(root.resolve())}", f"origin/{confighome.BRANCH}"
-    here = _has_commit(root, ref)
-    refuse_unread(here, text_at(root, code))
-    return Revision(code, ref if here else "")
+    code, ref = f"origin/{branch or default_branch(root.resolve())}", projectfacts.config_commit(root, "")
+    refuse_unread(bool(ref), text_at(root, code))
+    return Revision(code, ref)
 
 
 def settings_text_at(root: Path, ref: str, folder: str) -> str | None:
@@ -1046,10 +1084,10 @@ def default_branch(root: Path) -> str:
     return head.stdout.strip().removeprefix("origin/") if head.returncode == 0 and head.stdout.strip() else "main"
 
 
-PIN = "refs/factory/flows"  # one ref per open flow run: the commit its flow, settings and skills were read at
-PIN_CONFIG = "refs/factory/config-pins"  # one ref per open flow run: the config commit its settings and flows were read at
+PIN = projectfacts.PIN  # one ref per open flow run: the commit its flow, settings and skills were read at
+PIN_CONFIG = projectfacts.PIN_CONFIG  # one ref per open flow run: the config commit its settings and flows were read at
 LOST = "refs/factory/config-lost"  # set by `fetch` while origin has no config branch that this clone still reads
-FLOW_RUN = "FACTORY_FLOW_RUN"  # set in every flow step's environment: the run's id
+FLOW_RUN = projectfacts.FLOW_RUN  # set in every flow step's environment: the run's id
 
 
 def pinned(root: Path, run_id: str) -> str:

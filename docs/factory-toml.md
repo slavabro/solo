@@ -335,6 +335,13 @@ and file, then opens the PR that takes them out of the default branch and writes
 the code's own word that the project has moved (no form sets it: the move's PR alone). After it, a live key still in
 `.factory.toml` (or a flow still in the code's folder) is ignored and named by `factory sdlc check`.
 
+**Every reader reads the same place** (`config.factory_folder`, whose rule is `projectfacts.side`): the folder itself
+when it holds the branch's side (a tree laid with it always has `settings.toml`: the engine's, the writer's), else the
+config commit: a run's own pin, else `factory/config` as last fetched. That commit's files are laid once, read-only, in
+the clone's git folder (`.git/factory/config/<sha>/`), so the engine, a run's steps and agents, the task CLI, the gh
+hook, `factory sdlc` and a stage's guidance read the same files in every worktree; a commit no ref reads any more is
+taken away. `factory sdlc set` without `--pr` is refused once moved: it would write a copy nothing reads.
+
 **A branch origin has lost** is never read as "not moved": a clone that still has it reads the commit it last saw, and
 the `config-history` read (the Settings tab, the API, `factory config history`) shows the problem with the push that
 restores it; a clone with none (a fresh one) refuses every read of a default branch that says `[repo] config`, naming
