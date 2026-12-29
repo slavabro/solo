@@ -606,13 +606,16 @@ def _go(by: dict[str, dict[str, Any]], order: list[str], step: str, target: str,
     return (_following(by, order, step) or ("end", "ok")) if target == "next" else target
 
 
-def cause(entry: dict[str, Any], results: list[dict[str, Any]], word: str = "") -> str:
+def cause(entry: dict[str, Any], results: list[dict[str, Any]], word: str = "", closed: str = "") -> str:
     """Why a script step failed: the word its command reported, when its block declares it and the step's `exits` route
-    it; else `world` when it ended with one of `transient_exits` or a signal from outside stopped it (the world failed:
-    a shutdown, a restart, a stop); else `change` (`on_fail` routes it). The one place that names a failed script
-    row's cause."""
+    it; else the class of the record its close made (`closed`: a failure found after its commands passed, a file it
+    must make or paths it left, `_close_outputs`); else `world` when it ended with one of `transient_exits` or a signal
+    from outside stopped it (the world failed: a shutdown, a restart, a stop); else `change` (`on_fail` routes it). The
+    one place that names a failed script row's cause."""
     if word and word in entry.get("outcomes", ()) and word in (entry.get("exits") or {}):
         return word
+    if closed:
+        return closed
     failed = next((r for r in reversed(results) if r["code"] != 0 and r["blocking"]), None)
     world = failed and (failed["code"] in entry.get("transient_exits", ()) or causes.stopped(failed["code"]))
     return runlog.WORLD if world else runlog.CHANGE
@@ -1645,9 +1648,9 @@ def _close_outputs(project: sdlc.Project, run: runlog.Run, row: runlog.StepRow, 
         unsaved = endingsources.StepSource().ending(endingsources.StepFact(name, "not_committed", runlog.CHANGE, lines,
                                                                            said=str(e)))
     guarded = ok and not entry.get("read_only")
-    if guarded:  # what the commit left, whether it raised or not: no later step starts on top of it
+    if guarded:  # what the commit left, whether it raised or not (`outputs.leaves`, no paths): the step's verdict
         try:
-            left = outputs.leaves(root, [])
+            left = outputs.leaves(root)
         except OSError as e:
             notes.append(f"repo changes not read: {e}")
             unsaved = unsaved or endingsources.StepSource().ending(endingsources.StepFact(
@@ -1667,13 +1670,14 @@ def _close_outputs(project: sdlc.Project, run: runlog.Run, row: runlog.StepRow, 
         parts.append(endingsources.StepSource().ending(endingsources.StepFact(
             name, "missing_file", runlog.CHANGE, lines, files=", ".join(from_repo.get(m, m) for m in missing))))
     parts.append(unsaved)
-    if guarded and unsaved is not None:  # its commit failed: its work is left, and its next attempt carries it
-        ok = False
-    elif left:  # no later step or review starts on top of paths no step committed: a person commits or removes them
+    if left:  # no later step or review starts on top of paths no step committed
         ok = False
         notes.append("left uncommitted: " + ", ".join(left))
-        parts.append(endingsources.StepSource().ending(endingsources.StepFact(
-            name, "left_uncommitted", runlog.CONTRACT, lines, files=", ".join(left))))
+        if unsaved is None:  # a person commits or removes them (a commit that raised has `step.not_committed`, in git's
+            parts.append(endingsources.StepSource().ending(endingsources.StepFact(  # words, and its next attempt carries it)
+                name, "left_uncommitted", runlog.CONTRACT, lines, files=", ".join(left))))
+    elif guarded and unsaved is not None:  # git failed with nothing left to read, or what is left could not be read
+        ok = False
     how = agentsession.how(run.id, row.step)
     session = ""
     with contextlib.suppress(OSError):
@@ -2199,9 +2203,9 @@ def _close_script(project: sdlc.Project, run: runlog.Run, row: runlog.StepRow, e
     ok, found, ending = _close_outputs(project, run, row, entry, ok, problem or ("" if ok else _why(results)), failure)
     if ok:
         why = word if word in entry.get("outcomes", ()) and word in (entry.get("exits") or {}) else ""
-    elif not why:  # its commands passed and it failed after them (a file it must make, paths it left): its record's class
-        why = runlog.WORLD if lost_try else ending.cls if ending is not None and ending.cls else \
-            cause(entry, results, "" if commands_ok else word)
+    elif not why:  # its commands passed and it failed after them (a file it must make, paths it left)
+        why = runlog.WORLD if lost_try else cause(entry, results, "" if commands_ok else word,
+                                                  closed=ending.cls if ending is not None else "")
     window = None if ok else _window(slept, row.begun)
     result = "ok" if ok else "interrupted" if window else "failed"
     if window:  # no verdict: the machine slept through it

@@ -99,6 +99,23 @@ class SentBack(Base):
         flow.begin(self.project, self.run_.id, "design", attempt=3)
         self.assertTrue(outputs.merging(self.tree))
 
+    def test_a_merge_commit_a_hook_rejects_fails_the_step_and_leaves_names_all_of_it(self):
+        self.sent_back()
+        self.main_moves(note="main's\n", other="main's other\n")
+        flow.begin(self.project, self.run_.id, "design", attempt=2)
+        (self.tree / "note").write_text("both\n")
+        (self.tree / "a.txt").write_text("the step's\n")
+        hook = self.tree / git("rev-parse", "--git-path", "hooks/pre-commit", cwd=self.tree).strip()
+        hook.parent.mkdir(parents=True, exist_ok=True)
+        hook.write_text("#!/bin/sh\necho refused by the hook >&2\nexit 1\n")
+        hook.chmod(0o755)
+        self.addCleanup(hook.unlink, missing_ok=True)
+        ended = flow.end(self.project, self.run_.id, "design", "ok", attempt=2)
+        self.assertEqual((ended["result"], ended["ending"]["kind"]), ("failed", "step.not_committed"))
+        self.assertTrue(outputs.merging(self.tree))  # the merge stays open with all of it staged
+        self.assertEqual(outputs.leaves(self.tree, ["note", "a.txt"]), [])  # the commit it would make takes it all
+        self.assertEqual(sorted(outputs.leaves(self.tree)), ["a.txt", "note", "other"])  # and none of it was committed
+
     def test_a_first_attempt_starts_from_the_branch_as_it_is(self):
         self.main_moves(note="main's\n")
         flow.begin(self.project, self.run_.id, "design", attempt=1)

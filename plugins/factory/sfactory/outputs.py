@@ -5,7 +5,7 @@
     snapshot(root) -> str                   the working tree as a git tree id, committed or not (nothing is staged)
     changes(root, before, after, rules)     each changed path with its kind and its added and removed lines
     commit(root, paths, message) -> str     commit what a step left uncommitted, only its own paths
-    leaves(root, paths) / merge_brings(root) what that commit would leave out; what an open merge brings in
+    leaves(root, paths) / merge_brings(root) what it would leave out (no paths: what it left); what a merge brings in
     kept(folder) -> list                    the files a step kept: name, bytes, sha256
     sort_rules(cfg) / kind_of(path, rules)  code, tests, docs, config or schema: the project's globs, then the defaults
 
@@ -323,12 +323,15 @@ def merge_brings(root: Path) -> list[str]:
     return touched(root, meets, "MERGE_HEAD") if meets else []
 
 
-def leaves(root: Path, paths: list[str]) -> list[str]:
-    """The paths the worktree holds uncommitted (ignored ones aside) that a `commit` of `paths` leaves out, by the
-    rule it commits by (`_merge_takes`). Read after a commit, of [], it is what that commit left. [] outside a repo."""
+def leaves(root: Path, paths: list[str] | None = None) -> list[str]:
+    """The paths the worktree holds uncommitted (ignored ones aside) that a `commit` of `paths` would leave out, by the
+    rule it commits by (`_merge_takes`): read before that commit. Without `paths` no commit is to come, and it is every
+    path the worktree holds uncommitted, a merge open or not: read after a commit, what that commit left, whether it
+    succeeded or raised (a merge-mode commit a hook rejects leaves the merge open with all of it staged, and all of it
+    is left). [] outside a repo."""
     if not is_repo(root):
         return []
-    taken = {*paths, *_merge_takes(root)}
+    taken = set() if paths is None else {*paths, *_merge_takes(root)}
     return list(dict.fromkeys(p for _, p in statuses(root, ["."]) if p not in taken))
 
 
