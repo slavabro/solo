@@ -34,8 +34,7 @@ class ServerTest(unittest.IsolatedAsyncioTestCase):
             namespace=NAMESPACE, data_converter=data_converter())
         self.addAsyncCleanup(self.env.shutdown)
         self.client: Client = self.env.client
-        self.repo, _, tmp = make_repo(self, "true")
-        self.addCleanup(tmp.cleanup)
+        self.repo, _, _ = make_repo(self, "true")
         self.settings = EngineSettings(repos=(str(self.repo),), time_zone="UTC")
         tmp_toml = tempfile.TemporaryDirectory()  # the spend switch as this test sets it, never the machine's
         self.addCleanup(tmp_toml.cleanup)

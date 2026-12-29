@@ -7,9 +7,10 @@ OS, its tools or its paths. `factory os check` fails CI when one does (sfactory/
 - Running a command detached, so it outlives whoever started it (a service restarting itself).
 - Keeping the machine awake while a process runs (from a dark wake too), and saying when it can't; this machine's own
   record of its last sleep; this machine's system and memory; a desktop notification;
-  opening a file or a link; running a command in a new terminal window; finding a tool an app installed where the shell's PATH does not look.
+  opening a file or a link; running a command in a new terminal window; finding a tool an app installed where the shell's PATH does not look;
+  which processes hold a folder (work in it or have a file open under it).
 
-A new OS is one more entry in each table here (`MANAGERS`, `BOOT_TIMES`, `EXIT_WATCHES`, `KEEP_AWAKE`, `WAKE_UP`, `SLEEPS_ANYWAY`, `SLEEP_RECORD`, `AWAKE_WRAPPERS`, `NOTIFIERS`, `MEMORY`, `OPENERS`, `TERMINALS`, `TOOL_DIRS`, `BROWSERS`), with its contract
+A new OS is one more entry in each table here (`MANAGERS`, `BOOT_TIMES`, `EXIT_WATCHES`, `KEEP_AWAKE`, `WAKE_UP`, `SLEEPS_ANYWAY`, `SLEEP_RECORD`, `AWAKE_WRAPPERS`, `NOTIFIERS`, `MEMORY`, `OPENERS`, `TERMINALS`, `TOOL_DIRS`, `BROWSERS`, `HOLDERS`), with its contract
 test in tests/test_hostos.py; nothing else changes.
 """
 
@@ -28,7 +29,7 @@ import time
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
-from typing import Callable, Protocol
+from typing import Callable, Iterable, Protocol
 
 PLATFORM = sys.platform  # the one read of it
 
@@ -372,6 +373,10 @@ class Spawned:
         return cls(str(d.get("how") or ""), int(d.get("pid") or 0), str(d.get("unit") or ""), float(d.get("boot") or 0))
 
 
+_REAPERS: list[threading.Thread] = []  # what spawn_detached started in its own session, each reaped by its thread
+_REAPING = threading.Lock()
+
+
 def spawn_detached(name: str, argv: list[str], cwd: Path, log: Path, env: dict[str, str],
                    run: Runner = run_here) -> Spawned:
     """Run `argv` so that it outlives whoever started it, even a service being restarted, with stdin closed and its
@@ -384,8 +389,24 @@ def spawn_detached(name: str, argv: list[str], cwd: Path, log: Path, env: dict[s
         child = subprocess.Popen(argv, cwd=cwd, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
                                  start_new_session=True, close_fds=True, env={**os.environ, **env})
     # Reaped by a thread while this process lives; once it is gone (a restarted desk), init reaps it.
-    threading.Thread(target=child.wait, name=f"reap-{name}", daemon=True).start()
+    reaper = threading.Thread(target=child.wait, name=f"reap-{name}", daemon=True)
+    with _REAPING:
+        _REAPERS[:] = [*(t for t in _REAPERS if t.is_alive()), reaper]
+        reaper.start()
     return Spawned(f"its own session (pid {child.pid})", pid=child.pid, boot=boot_time())
+
+
+def reaped() -> None:
+    """Return once every process `spawn_detached` started in its own session from this process has ended and been
+    reaped, its thread joined, and any started meanwhile. A unit is the service manager's to reap, never this
+    process's: to wait for what was started either way, `spawned_ended`."""
+    while True:
+        with _REAPING:
+            reapers, _REAPERS[:] = list(_REAPERS), []
+        if not reapers:
+            return
+        for reaper in reapers:
+            reaper.join()
 
 
 def spawned_pid(spawned: Spawned, run: Runner = run_here) -> int:
@@ -402,6 +423,29 @@ def spawned_pid(spawned: Spawned, run: Runner = run_here) -> int:
     except PermissionError:
         pass  # it runs, as someone else
     return spawned.pid
+
+
+def spawned_exit(spawned: Spawned, run: Runner = run_here) -> Exit | None:
+    """The exit of what `spawn_detached` started, watched while it runs (its unit's main process, or its own); None
+    once it has ended. The watch counts only when the process still is it once registered (`watch_exit`)."""
+    while pid := spawned_pid(spawned, run):
+        watch = watch_exit(pid)
+        if watch is None:
+            return None  # gone before the watch: it has ended
+        if spawned_pid(spawned, run) == pid:  # registered while it ran: its exit
+            return watch
+        watch.close()  # it moved on (a unit's main process changed, or it ended): ask again
+    return None
+
+
+def spawned_ended(*spawned: Spawned, run: Runner = run_here) -> None:
+    """Return once everything in `spawned` has ended, by its process's exit, whether a unit of the service manager's
+    or a process in a session of its own (then reaped, its thread joined: `reaped`): what a test that starts one
+    waits for before its folders go."""
+    for one in spawned:
+        if (watch := spawned_exit(one, run)) is not None:
+            watch.wait()
+    reaped()
 
 
 def _darwin_boot() -> float:
@@ -621,6 +665,101 @@ def memory_bytes() -> int | None:
         return read() if read else None
     except (OSError, ValueError, subprocess.SubprocessError):
         return None
+
+
+WORKS_IN, WRITES, READS = "works in", "writes", "reads"
+
+
+@dataclass(frozen=True)
+class Holder:
+    """A process that holds a path under a folder: its working folder (WORKS_IN), or a file it has open (WRITES, READS)."""
+    pid: int
+    command: str
+    path: str
+    how: str
+
+    def __str__(self) -> str:
+        return f"{self.command} (pid {self.pid}) {self.how} {self.path}"
+
+
+def _under(path: str, roots: tuple[str, ...]) -> bool:
+    return any(path == root or path.startswith(root + os.sep) for root in roots)
+
+
+def _proc_fd(base: str, fd: str, roots: tuple[str, ...]) -> tuple[str, bool] | None:
+    """One open file of a process: its path and whether it is open for writing, or None when it is not under `roots`."""
+    target = os.readlink(f"{base}/fd/{fd}")
+    if not _under(target, roots):
+        return None
+    flags = next(int(line.split()[1], 8) for line in Path(base, "fdinfo", fd).read_text().splitlines()
+                 if line.startswith("flags:"))
+    return target, flags & os.O_ACCMODE in (os.O_WRONLY, os.O_RDWR)
+
+
+def _proc_holders(roots: tuple[str, ...], within: float) -> list[Holder]:
+    """Linux: each process's working folder and open files, from /proc (files: nothing to wait on, so `within` is
+    not needed). A process or file that ends meanwhile, or one this user may not read, is skipped: it holds nothing of
+    this user's folder."""
+    found: list[Holder] = []
+    gone = (FileNotFoundError, ProcessLookupError, PermissionError, NotADirectoryError, StopIteration)
+    for pid in (name for name in os.listdir("/proc") if name.isdigit()):
+        base = f"/proc/{pid}"
+        try:
+            command = Path(base, "comm").read_text().strip()
+            cwd = os.readlink(f"{base}/cwd")
+            fds = os.listdir(f"{base}/fd")
+        except gone:
+            continue
+        if _under(cwd, roots):
+            found.append(Holder(int(pid), command, cwd, WORKS_IN))
+        for fd in fds:
+            try:
+                held = _proc_fd(base, fd, roots)
+            except gone:
+                continue
+            if held:
+                found.append(Holder(int(pid), command, held[0], WRITES if held[1] else READS))
+    return found
+
+
+def _lsof_holders(roots: tuple[str, ...], within: float) -> list[Holder]:
+    """macOS: lsof, answered within `within` seconds. It exits 1 when nothing holds the folders: its output says, not
+    its code."""
+    argv = ["lsof", "-nPw", "-F", "pcfan", *(arg for root in roots for arg in ("+D", root))]
+    return _lsof_fields(subprocess.run(argv, capture_output=True, text=True, timeout=within).stdout, roots)
+
+
+def _lsof_fields(out: str, roots: tuple[str, ...]) -> list[Holder]:
+    """lsof's -F output, one field per line: p<pid> and c<command> per process, then f<fd>, a<access> and n<name> per
+    file; the fd `cwd` is its working folder, an access of w or u writes. Names outside `roots` are left out."""
+    found: list[Holder] = []
+    pid, command, fd, access = 0, "", "", ""
+    for line in out.splitlines():
+        tag, value = line[:1], line[1:]
+        if tag == "p":
+            pid, command = int(value), ""
+        elif tag == "c":
+            command = value
+        elif tag == "f":
+            fd, access = value, ""
+        elif tag == "a":
+            access = value
+        elif tag == "n" and _under(value, roots):
+            how = WORKS_IN if fd == "cwd" else WRITES if access in ("w", "u") else READS
+            found.append(Holder(pid, command, value, how))
+    return found
+
+
+HOLDERS: dict[str, Callable[[tuple[str, ...], float], list[Holder]]] = {"darwin": _lsof_holders,
+                                                                        "linux": _proc_holders}
+
+
+def holders(folders: Iterable[Path | str], within: float) -> list[Holder]:
+    """Every process, this one included, that works in one of `folders` or has a file open under one, once per path.
+    `within`: how long the OS may take to answer, the caller's bound (a test kit's check reads no setting a test may
+    change); subprocess.TimeoutExpired past it."""
+    roots = tuple(os.path.realpath(folder) for folder in folders)
+    return HOLDERS[PLATFORM](roots, within)
 
 
 def system() -> str:

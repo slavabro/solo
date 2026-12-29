@@ -24,8 +24,7 @@ def figure(key: str, value: float | None, limit: int, backing: int = 5, least: i
 class LineServedTest(unittest.TestCase, Isolated, Served):
     def setUp(self):
         self.base = self.isolate(self)
-        self.repo, _, tmp = make_repo(self, "true")
-        self.addCleanup(tmp.cleanup)
+        self.repo, _, _ = make_repo(self, "true")
         self.settings = EngineSettings(repos=(str(self.repo),), time_zone="UTC", server_port=1)
         self.serve(self, self.settings)
         self.sign_in()

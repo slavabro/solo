@@ -361,8 +361,7 @@ class KeptWithTheReadTest(unittest.TestCase):
     source commit."""
 
     def test_a_refused_repo_carries_the_sources_ci_and_is_read_once_per_commit(self):
-        repo, _, tmp = make_repo(self, "true")
-        self.addCleanup(tmp.cleanup)
+        repo, _, _ = make_repo(self, "true")
         toml = repo / ".factory.toml"
         toml.write_text(toml.read_text() + '\n[land]\nwith = "skill:land"\n')  # refused by this build
         git("commit", "-qam", "a key this build predates", cwd=repo)

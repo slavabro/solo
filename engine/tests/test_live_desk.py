@@ -619,8 +619,7 @@ class ClockTest(unittest.TestCase, Isolated, Served):
 
     def setUp(self) -> None:
         self.base = self.isolate(self)
-        self.repo, state, tmp = make_repo(self, "true", PRODUCT)
-        self.addCleanup(tmp.cleanup)
+        self.repo, state, _ = make_repo(self, "true", PRODUCT)
         (self.repo / ".factory/tasks.toml").write_text('[tracker]\nkind = "memory"\n[buckets]\norder = ["M1"]\n')
         for args in (("add", "-A"), ("commit", "-q", "-m", "a tracker"), ("push", "-q", "origin", "main")):
             git(*args, cwd=self.repo)  # its board is read from its default branch
@@ -941,7 +940,7 @@ class RoutesTest(unittest.TestCase, Isolated, Served):
     def test_a_first_read_under_way_ends_as_a_push(self):
         behind_pages(self.desk)  # read behind the pages, as the running Desk reads
         go = threading.Event()
-        self.addCleanup(go.set)
+        self.addCleanup(go.set)  # before the Desk closes (Served), which waits for its reads
 
         def slow(settings: EngineSettings) -> list[Any]:
             go.wait(WAIT_LIMIT)

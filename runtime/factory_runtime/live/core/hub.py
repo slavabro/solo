@@ -59,6 +59,7 @@ class Subscription:
         self.sent: float | None = None
         self.opened = 0.0  # when it subscribed (the hub's clock)
         self.period: float | None = None  # its quickest read's period: how often a timer would have asked instead
+        self.left = False  # it left the hub (its own close, or the hub's): its binding ends the stream
 
     def take(self) -> list[Frame]:
         """The frames owed now: a beat first when nothing was ever sent (it carries the bound), the pending pushes and
@@ -82,6 +83,8 @@ class Hub:
         self._bound = bound
         self._lock = threading.RLock()
         self._channels: dict[ReadKey, _Channel] = {}
+        self._viewers: set[Subscription] = set()  # every open view, one of no key too: what `close` ends
+        self._closed = False  # closed (`close`): a view asked for after it has left at once
         self._changes = 0
         self._pushes = 0
         self._reconnects = 0
@@ -101,16 +104,32 @@ class Hub:
             raise UnknownRead(f"{key.kind} has no {key.scope!r}")
         return key
 
+    def close(self) -> None:
+        """Every viewer leaves and is woken, so each open stream ends, and one asked for after has left at once
+        (`subscribe`): what a server that closes calls before it waits for its connections, never left to a write that
+        fails."""
+        with self._lock:
+            self._closed = True
+            viewers = list(self._viewers)
+        for sub in viewers:
+            sub.close()
+            sub.wake()
+
     def subscribe(self, keys: Iterable[str], seen: Mapping[str, str], wake: Callable[[], None],
                   resumed: bool = False) -> Subscription:
         """A viewer of `keys`; `seen` maps a key to the version the viewer already holds, so only a different one is
         owed (a page drawn from those versions sends them on its first stream too). `resumed`: the client says this
         stream comes back after one it had (a return to the tab, after a loss): what `Measures.reconnects` counts.
-        UnknownRead for a key nobody declared, before anything starts."""
+        UnknownRead for a key nobody declared, before anything starts. On a closed hub (`close`) the view has left
+        already, so its binding ends the stream at once, and nothing starts."""
         parsed = list(dict.fromkeys(self.key(k) for k in keys))
         sub = Subscription(self, wake)
         begin: list[ReadKey] = []
         with self._lock:
+            if self._closed:
+                sub.left = True
+                return sub
+            self._viewers.add(sub)
             sub.opened = self._clock.now()
             sub.period = min((self._spec_of(key.kind).reread_every for key in parsed), default=None)
             if resumed:
@@ -200,7 +219,7 @@ class Hub:
 
     def measures(self) -> Measures:
         with self._lock:
-            viewers = {s for c in self._channels.values() for s in c.viewers}
+            viewers = self._viewers
             now = self._clock.now()
             return Measures(len(viewers), len(self._channels), self._changes,
                             self._pushes, self._lag[0], self._lag[1], self._reconnects, self._since,
@@ -250,7 +269,8 @@ class Hub:
     def _leave(self, sub: Subscription) -> None:
         cancels: list[Callable[[], None]] = []
         with self._lock:
-            if sub.keys:  # left once: a second close counts nothing
+            if sub in self._viewers:  # left once: a second close counts nothing
+                self._viewers.discard(sub)
                 self._polls_left += self._polls(sub, self._clock.now())
             for key in sub.keys:
                 channel = self._channels.get(key)
@@ -262,5 +282,6 @@ class Hub:
                     if channel.cancel is not None:
                         cancels.append(channel.cancel)
             sub.keys.clear()
+            sub.left = True
         for cancel in cancels:
             cancel()

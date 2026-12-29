@@ -175,13 +175,8 @@ def _end_of_running(state: Path) -> hostos.Exit | None:
     """The exit of what keeps a deploy running now, watched: the newest deploy's own process (until its upgrade ends),
     else the deploy lock's holder (a person's own upgrade); None when none runs."""
     for run in itertools.islice(newest(state), 1):
-        spawned = hostos.Spawned.from_json(run.meta.get("spawned"))
-        if run.exit_code is None and (pid := hostos.spawned_pid(spawned)):
-            watch = hostos.watch_exit(pid)
-            if watch is not None:
-                if hostos.spawned_pid(spawned) == pid:  # registered while it ran: its exit
-                    return watch
-                watch.close()
+        if run.exit_code is None and (watch := hostos.spawned_exit(hostos.Spawned.from_json(run.meta.get("spawned")))):
+            return watch
     return install.holder_exit()
 
 

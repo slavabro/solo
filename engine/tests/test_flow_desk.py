@@ -1712,8 +1712,7 @@ class ProjectsListTest(unittest.TestCase):
 class FlowDeskTest(unittest.TestCase, Isolated, Served):
     def setUp(self):
         self.base = self.isolate(self)
-        self.repo, self.state, tmp = make_repo(self, "true")
-        self.addCleanup(tmp.cleanup)
+        self.repo, self.state, _ = make_repo(self, "true")
         add_sdlc(self.repo)
         bin_dir = self.base / "bin"
         bin_dir.mkdir()

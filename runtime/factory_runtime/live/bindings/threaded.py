@@ -66,9 +66,10 @@ class Frames(Iterator[bytes]):
 
 
 def _frames(sub: Subscription, cond: threading.Condition, woke: list[bool]) -> Generator[bytes, None, None]:
-    """It waits at most until the next beat is due, which the hub derives from the liveness bound."""
+    """It waits at most until the next beat is due, which the hub derives from the liveness bound, and ends once its
+    view has left the hub (`Hub.close`)."""
     try:
-        while True:
+        while not sub.left:
             for item in sub.take():
                 yield sse.frame(item)
             with cond:

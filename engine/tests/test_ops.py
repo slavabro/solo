@@ -64,8 +64,7 @@ class OpsServerTest(unittest.IsolatedAsyncioTestCase, Isolated):
         self.addAsyncCleanup(self.env.shutdown)
         self.client: Client = self.env.client
         self.base = self.isolate(self)
-        self.repo, self.state, tmp = make_repo(self, "true")
-        self.addCleanup(tmp.cleanup)
+        self.repo, self.state, _ = make_repo(self, "true")
         install.SETTINGS.write_text(f'repos = ["{self.repo}"]\ntime_zone = "UTC"\n')
         self.settings = settings_mod.load()
 
@@ -246,8 +245,7 @@ class OpsServerTest(unittest.IsolatedAsyncioTestCase, Isolated):
         self.assertEqual(len(self.actions()), len(log))  # nothing changed, nothing logged
 
     async def test_a_repo_without_a_factory_toml_on_its_default_branch_is_not_added(self):
-        other, _, tmp = make_repo(self, "true")
-        self.addCleanup(tmp.cleanup)
+        other, _, _ = make_repo(self, "true")
         (other / ".factory.toml").unlink()
         git("commit", "-qam", "opt out", cwd=other)
         git("push", "-q", "origin", "main", cwd=other)
@@ -478,8 +476,7 @@ class CommittedReadTest(unittest.TestCase, Isolated):
         """A commit never changes, and only a checkout's latest is read again: one kept read per checkout, however
         many commits it has merged."""
         self.isolate(self)
-        repo, _, tmp = make_repo(self, "true")
-        self.addCleanup(tmp.cleanup)
+        repo, _, _ = make_repo(self, "true")
         first = schedules.read_committed(repo)
         self.assertIs(schedules.read_committed(repo), first)  # the same commit: read once
         for n in range(3):

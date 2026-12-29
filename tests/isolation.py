@@ -31,11 +31,13 @@ TESTS_OWN = {"cache", "config", "share"}  # FACTORY_HOME and the engine's config
 
 # No test reads or writes this machine's git config: the person's global and system settings (core.hooksPath, commit
 # signing, init.defaultBranch, autocrlf) would decide what a test's git does. Every test process and its children get
-# an empty global config of their own, outside the state folder (stores.py declares that folder's names), and none of
-# the system's; a repo's own config, which a test sets, still applies.
+# a global config of their own, outside the state folder (stores.py declares that folder's names), and none of the
+# system's; a repo's own config, which a test sets, still applies. Its one setting: git's auto maintenance is off. From
+# git 2.47 a commit, a fetch or a push ends by starting it detached, and it writes in the repo after the command has
+# returned, so a test's folder removed meanwhile fails. With it off, every git a test starts is over when it returns.
 GIT_HOME = tempfile.mkdtemp(prefix="factory-test-git-")
 GIT_CONFIG = os.path.join(GIT_HOME, "config")
-Path(GIT_CONFIG).touch()
+Path(GIT_CONFIG).write_text("[maintenance]\n\tauto = false\n")
 os.environ["GIT_CONFIG_GLOBAL"] = GIT_CONFIG
 os.environ["GIT_CONFIG_NOSYSTEM"] = "1"
 
