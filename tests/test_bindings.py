@@ -9,6 +9,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "plugins" / "factory"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 import isolation  # noqa: F401,E402 — the user's state is never touched (tests/isolation.py)
 
 from sfactory import bindings, config, org, sdlc  # noqa: E402
@@ -94,14 +95,6 @@ class Flows(unittest.TestCase):
                 # and the pull request, which names the task from the run's record (delivery.pr_body), is open first
                 blocks = [s["block"] for s in process["steps"]]
                 self.assertLess(blocks.index("factory:open-pr"), blocks.index("factory:queue"))
-
-    def test_this_repos_bindings_hold_and_a_decision_is_written_up(self):
-        from sfactory import config
-
-        cfg = config.load(Path(__file__).resolve().parent.parent)
-        project = sdlc.load(cfg)
-        self.assertEqual(bindings.problems(cfg, project), [])
-        self.assertEqual(bindings.load(cfg).flow("task.start", "decision", MAIN), "design-to-main")
 
 
 if __name__ == "__main__":

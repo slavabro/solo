@@ -532,7 +532,7 @@ def _task(ctx: Ctx, p: dict[str, str]) -> Any:
     project, [key] = _project(ctx, p), _need(p, "key")
     every = factory_board.Filters(days=None)  # wherever the task sits; the runs read are its own and the open work's
     runs = factory_board.runs_of(project, factory_board.Filters().days, [key])
-    card = backlog.board(ctx.settings, project, every, runs, waits=ops.waits(ctx.settings)).board.card(key)
+    card = backlog.board(ctx.settings, project, every, runs).board.card(key)
     if card is None:
         raise Refused(f"no task {key} in {project}'s board", 404, "not-found")
     return factory_board.card_json(card)
@@ -1170,6 +1170,12 @@ def _deploy(ctx: Ctx, p: dict[str, str]) -> Any:
     return found
 
 
+async def _stuck_runs(client: Any, settings: Any) -> dict[str, Any]:
+    from engine import health
+
+    return health.stuck_view(await health.read(client, settings))
+
+
 def _projects(ctx: Ctx, p: dict[str, str]) -> Any:
     snap = ctx.on_engine(lambda c: ops.snapshot(c, ctx.settings))
     return [{"id": r.project, "name": r.label, "checkout": r.entry, "problem": r.problem, "flows": r.processes,
@@ -1179,6 +1185,10 @@ def _projects(ctx: Ctx, p: dict[str, str]) -> Any:
 READS: dict[str, Read] = {r.name: r for r in (
     Read("engine", "/engine", "the engine: builds, workers, schedules, settings",
          lambda ctx, p: ctx.on_engine(lambda c: ops.snapshot(c, ctx.settings)), settings=("engine.toml:*",)),
+    Read("stuck-runs", "/engine/stuck-runs", "the open runs that cannot move (a workflow task that keeps failing, or a "
+         "run pinned to a build no worker polls): each run, its flow and why; `error` says why it could not be read "
+         "(unknown, never none), `says` the health's sentence for them",
+         lambda ctx, p: ctx.on_engine(lambda c: _stuck_runs(c, ctx.settings))),
     Read("deploy-source", "/engine/deploy-source", "where the engine's code comes from (deploy-source.toml): each "
          "setting's value, and the whole in words", lambda ctx, p: _deploy_source(), settings=("deploy-source.toml:*",)),
     Read("machines", "/machines", "the fleet: every machine and its roles", lambda ctx, p: ops.fleet(ctx.settings)),
@@ -1261,9 +1271,9 @@ READS: dict[str, Read] = {r.name: r for r in (
          "effect, whether it was set, and the default it is derived from", lambda ctx, p: ops.at_once(ctx.settings),
          settings=("engine.toml:max_parallel", "engine.toml:at_once")),
     Read("decisions", "/decisions", "every decision a run waits for", lambda ctx, p: ops.inbox(ctx.settings)),
-    Read("flow-watch", "/runs/watch", "wait until a run needs a person, ends or fails, then say which, what it asks and "
+    Read("flow-watch", "/runs/{id}/watch", "wait until a run needs a person, ends or fails, then say which, what it asks and "
          "the command that answers it (state: waits, ended, failed; still when the face's bound passed: ask again)",
-         lambda ctx, p: ctx.on_engine(lambda c: ops.watch_run(c, ctx.settings, _need(p, "run")[0])),
+         lambda ctx, p: ctx.on_engine(lambda c: ops.watch_run(c, ctx.settings, _need(p, "id")[0])),
          still={"state": "still"}),
     Read("waits", "/projects/{project}/waits", "how long runs wait for a person and whether reminders help, by flow and "
          "step, over the run log's window: waits, median, longest, reminders, helped; and the [waits] settings",
@@ -1278,8 +1288,7 @@ READS: dict[str, Read] = {r.name: r for r in (
     Read("backlog", "/projects/{project}/backlog",
          "a project's backlog: every task where it sits (view, lane and the filters as parameters)",
          lambda ctx, p: factory_board.board_json(backlog.board(ctx.settings, _project(ctx, p),
-                                                               factory_board.Filters.parse(p),
-                                                               waits=ops.waits(ctx.settings)).board)),
+                                                               factory_board.Filters.parse(p)).board)),
     Read("task", "/projects/{project}/tasks/{key}", "one task: every field the tracker gave, its links and runs",
          _task),
     Read("settings", "/projects/{project}/settings", "every setting of the project as its default branch and its "

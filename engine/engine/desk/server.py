@@ -32,6 +32,7 @@ import json
 import hmac
 import http.client
 import re
+import sqlite3
 import sys
 import threading
 import time
@@ -50,7 +51,7 @@ from temporalio.client import Client
 from temporalio.service import RPCError
 
 from factory_runtime.temporal import get_client
-from engine import actions, api, backlog, hooks, ops, production, registry, reports, schedules, tokens
+from engine import actions, api, attachments, backlog, hooks, ops, production, registry, reports, schedules, tokens
 from engine import health as engine_health
 from engine import settings as settings_mod
 from engine.activities import flows as flow_acts
@@ -72,9 +73,10 @@ from engine.support import service as support_service
 
 T = TypeVar("T")
 
-# The most a request's body may hold: the largest a provider's webhook sends, the one body that comes before anything
-# says who sent it (a Desk form or the API's JSON is far smaller).
-BODY_LIMIT = max(p.payload_bytes for p in hooks.PROVIDERS.values())
+# The most a request's body may hold before it has shown who sent it: the largest a provider's webhook sends, the one
+# body that comes before anything says who sent it. An act that has shown it may carry images (`Desk.body_limit`).
+WEBHOOK_BYTES = max(p.payload_bytes for p in hooks.PROVIDERS.values())
+
 # Kept files served as they are (in a sandbox); every other kept file shows as text.
 KEPT_TYPES = {**dict.fromkeys(keptpage.PAGES, "text/html; charset=utf-8"), **keptpage.PICTURES, ".pdf": "application/pdf"}
 # The sign-in holds while desk.token stays the same (a changed token refuses it): kept as long as a browser keeps any.
@@ -156,6 +158,17 @@ def form_token(token: str) -> str:
     return hmac.new(token.encode(), b"desk-form|" + cookie_value(token).encode(), hashlib.sha256).hexdigest()
 
 
+def cookie_name(port: int) -> str:
+    """The sign-in cookie's name: one per desk port (a browser sends every localhost port's cookies to each)."""
+    return f"factory_desk_{port}"
+
+
+def signed_in(cookie: str | None, port: int, token: str) -> bool:
+    """The request carries this desk's sign-in cookie for `token`."""
+    sent = cookie_named(cookie, cookie_name(port))
+    return sent is not None and hmac.compare_digest(sent.encode(), cookie_value(token).encode())
+
+
 def cookie_named(header: str | None, name: str) -> str | None:
     """The cookie `name` from a Cookie header, parsed by hand: other localhost apps' cookies (JSON values, spaces,
     stray quotes) must not hide the desk's, as they would from http.cookies."""
@@ -219,12 +232,12 @@ def came_from(referer: str | None, scheme: str, host: str | None) -> str:
     return parts.path + (f"?{parts.query}" if parts.query else "")
 
 
-def counted(settings: EngineSettings, project_id: str) -> overview.Tasks | None:
+def counted(settings: EngineSettings, project_id: str, waits: Callable[[], ops.Waits]) -> overview.Tasks | None:
     """A project's board counts (sfactory/board.py) and its tasks' titles, or None when it keeps no tasks in a
-    tracker."""
+    tracker. `waits`: the one kept read of who waits on what, shared by every project's count."""
     if not backlog.has_tracker(settings, project_id):
         return None
-    board = backlog.board(settings, project_id, factory_board.Filters(), waits=ops.waits(settings)).board
+    board = backlog.board(settings, project_id, factory_board.Filters(), waits=waits()).board
     return overview.Tasks(dict(board.counts), {c.task.key: c.task.title for c in board.cards})
 
 
@@ -266,6 +279,17 @@ def refused(status: int, text: str) -> Response:
 def _short(error: BaseException) -> str:
     text = str(error).strip() or type(error).__name__
     return text.splitlines()[0][:300]
+
+
+def unreadable(error: BaseException) -> Response:
+    """The one answer when engine.toml can't be read, wherever it is read: said, never a dead server."""
+    return refused(500, f"Solo Desk: engine.toml could not be read: {_short(error)}\n")
+
+
+def bearer(settings: EngineSettings, authorization: str | None) -> tokens.Token | None:
+    """The API token an Authorization header names, when it is one (tokens.check); None otherwise."""
+    auth = (authorization or "").strip()
+    return tokens.check(settings, auth[7:].strip()) if auth.lower().startswith("bearer ") else None
 
 
 def changed_only(fields: dict[str, str]) -> dict[str, str]:
@@ -338,10 +362,10 @@ class Desk:
         return self._on_loop(settings, run())
 
     @staticmethod
-    def _pause(run_id: str) -> runlog.Pause | None:
-        """The pause mark of the run's open step, as the run log projects Temporal's pause (`pages.pause_of`)."""
+    def _wait(run_id: str) -> factory_flow.WaitOf | None:
+        """What the run waits on, as the one reader says it (`flow.wait_of`): its pause and how late it is."""
         run = runlog.get(run_id)
-        return pages.pause_of(run) if run is not None else None
+        return factory_flow.wait_of(run) if run is not None else None
 
     def _heard(self, settings: EngineSettings, run: Any) -> ops.Heard | None:
         """What the run's running activity was last heard doing, kept behind the page (`run.heard`) as every engine
@@ -369,21 +393,7 @@ class Desk:
             client = await self._client(settings)
         except Exception as e:  # noqa: BLE001 — down, refusing, or not there yet: the page says so
             return pages.Live(None, _short(e), reachable=False)
-        try:
-            snap = await ops.snapshot(client, settings)
-        except Exception as e:  # noqa: BLE001 — the page says why there are no schedules
-            return pages.Live(None, _short(e))
-        # The rest is secondary: each read that fails shows as unknown with its reason, the snapshot stays.
-        try:
-            pollers: dict[str, Any] | None = await ops.pollers(client)
-            pollers_error = ""
-        except Exception as e:  # noqa: BLE001
-            pollers, pollers_error = None, _short(e)
-        try:  # the open runs that cannot move: a failed read is "unknown" on the page, never "none"
-            stuck, stuck_error = await ops.stuck_runs(client, settings), ""
-        except Exception as e:  # noqa: BLE001
-            stuck, stuck_error = [], _short(e)
-        return pages.Live(snap, pollers=pollers, pollers_error=pollers_error, stuck=stuck, stuck_error=stuck_error)
+        return await engine_health.read(client, settings)  # each read that fails is said, the snapshot stays
 
     def _live_read(self, settings: EngineSettings) -> Stamped[pages.Live]:
         try:
@@ -403,6 +413,23 @@ class Desk:
         if got.value is None and not got.error:
             return pages.Live(None, reading=True, read=got)
         return replace(got.value or pages.Live(None, got.error), read=got)  # the pages say how old it is (pages.as_of)
+
+    def waits_read(self, settings: EngineSettings) -> Reading[ops.Waits]:
+        """Who waits on what (ops.waits), read once and kept behind the pages (`run.waits`: the inbox's source and
+        freshness), whichever of the projects' counts, the Backlog pages, the run page or the flow page asks first. The
+        reading carries its age and why its last try failed: the run, flow and Backlog pages say them once
+        (pages.as_of) and draw what is kept; with no answer at all, each run in its own state."""
+        kept: Kept[ops.Waits] = self.readings.of("run.waits")
+        return kept.get(settings.repos, partial(ops.waits, settings), until_read=True)
+
+    def waits_kept(self, settings: EngineSettings) -> ops.Waits:
+        """Who waits on what, as `waits_read` keeps it, for a count that shows no reading's age (`counted`, which is a
+        reading of its own with its age): the last answer, even when its refresh failed since. Raised only when there
+        is no answer at all: that count's reading keeps the cause."""
+        read = self.waits_read(settings)
+        if read.value is None:
+            raise ops.OpError(f"Couldn’t read who waits on what: {read.error or 'it is being read'}")
+        return read.value
 
     def catalogue(self, settings: EngineSettings) -> tuple[ops.FlowsView, Reading[ops.FlowsView]]:
         """Every flow, read from each repo at its merged commit, kept behind the pages (`flows.catalogue`): local, so an
@@ -539,7 +566,8 @@ class Desk:
         self.readings.of("costs").refresh(settings.retention_days, lambda: ops.costs_view(settings, days=settings.retention_days, kept=self.usage_kept("costs", settings.retention_days)))
         for _, name in ops.ci_projects(settings):
             self.readings.of("ci.snapshot").refresh(name, partial(ops.ci_snapshot, settings, name))
-            self.readings.of("backlog.counts").refresh(name, partial(counted, settings, name))
+            self.readings.of("backlog.counts").refresh(name, partial(counted, settings, name,
+                                                                     partial(self.waits_kept, settings)))
             self.readings.of("flow.steps").refresh(name, partial(ops.flow_step_names, settings, name))
         self.readings.of("production").refresh("all", partial(self.production_read, settings))
         self.readings.of("engine.state").refresh(settings.repos, partial(self._live_read, settings))
@@ -605,7 +633,8 @@ class Desk:
                 for name in projects},  # the engine's projects (ops.ci_projects, without reading each repo again)
             costs=self.readings.ask("costs", settings.retention_days, lambda: ops.costs_view(settings, days=settings.retention_days, kept=self.usage_kept("costs", settings.retention_days))),
             production=self.readings.ask("production", "all", partial(self.production_read, settings)),
-            backlog={name: self.readings.ask("backlog.counts", name, partial(counted, settings, name))
+            backlog={name: self.readings.ask("backlog.counts", name, partial(counted, settings, name,
+                                                                              partial(self.waits_kept, settings)))
                      for name in projects},
             machines=machines.value or [], plan=plan.value, now=time.time())
 
@@ -635,7 +664,8 @@ class Desk:
                 notice += pages.notice("unknown", "Couldn’t read", f"the run’s files: {_short(e)}")
         titles: dict[tuple[str, str], str] = {}
         for name in {i["project"] for i in items if not i.get("title")}:
-            read = self.readings.ask("backlog.counts", name, partial(counted, settings, name))
+            read = self.readings.ask("backlog.counts", name, partial(counted, settings, name,
+                                                                     partial(self.waits_kept, settings)))
             if isinstance(read.value, overview.Tasks):
                 titles |= {(name, k): t for k, t in read.value.titles.items()}
         days = ui_list.window(args.get("days"))  # what was answered: every one until the person picks a window
@@ -691,12 +721,37 @@ class Desk:
 
     # ---- the request path ---------------------------------------------------------------------------------------
 
-    def handle(self, req: Request) -> Response:
+    def body_limit(self, head: Request, settings: EngineSettings) -> int:
+        """The most this request's body may hold, told from its head before the body is read: the largest webhook
+        (`WEBHOOK_BYTES`), or, for an act that has shown who sent it (a change POSTed to `/act/` on a served host with
+        this desk's cookie, or the API's `act` with a token that may make it), the most an act may carry
+        (attachments.body_bytes of engine.toml's `image_bytes`: the images and words as a form encodes them)."""
+        return max(WEBHOOK_BYTES, attachments.body_bytes(settings.image_bytes)) if self._acts(head, settings) \
+            else WEBHOOK_BYTES
+
+    def _acts(self, head: Request, settings: EngineSettings) -> bool:
+        """The request is an act that may carry images, from someone `handle` would let make it."""
+        if head.method != "POST" or served_hosts(settings, head.port).get(head.host or "") is None:
+            return False
+        path = urlsplit(head.target).path
+        if path.startswith("/act/"):
+            token = install.read_desk_token()
+            return token is not None and signed_in(head.cookie, head.port, token)
+        found = api.match("POST", unquote(path[len(API_ROOT):]) or "/") if path.startswith(API_ROOT + "/") else None
+        if found is None or found[0] is not api.ACTIONS["act"]:
+            return False
+        who, needs = bearer(settings, head.authorization), "read" if found[2] else found[0].scope
+        return who is not None and api.allowed(who.scope, needs)  # type: ignore[arg-type]
+
+    def handle(self, req: Request, settings: EngineSettings | None = None) -> Response:
+        """The answer to a request; `settings`: engine.toml as the server read it for this request (read here when
+        not given)."""
         method, target, host, cookie, port = req.method, req.target, req.host, req.cookie, req.port
-        try:
-            settings = self.load_settings()
-        except Exception as e:  # noqa: BLE001 — a broken engine.toml: say so, don't crash
-            return refused(500, f"Solo Desk: engine.toml could not be read: {_short(e)}\n")
+        if settings is None:
+            try:
+                settings = self.load_settings()
+            except Exception as e:  # noqa: BLE001 — a broken engine.toml: say so, don't crash
+                return unreadable(e)
         # how fresh each reading is kept (engine.toml's, else its own), stale the liveness bound after
         self.readings.tune(settings.readings, settings.heartbeat_timeout_seconds)
         scheme = served_hosts(settings, port).get(host or "")
@@ -710,7 +765,7 @@ class Desk:
             return refused(403, "Solo Desk: there is no desk token yet; `factory engine desk` makes one.\n")
         parts = urlsplit(target)
         query = parse_qs(parts.query, keep_blank_values=True)
-        name = f"factory_desk_{port}"
+        name = cookie_name(port)
         if "token" in query:
             if not hmac.compare_digest(query["token"][-1].encode(), token.encode()):
                 return refused(403, "Solo Desk: that link's token is not this desk's (desk.token has changed). "
@@ -722,8 +777,7 @@ class Desk:
                 "Set-Cookie": f"{name}={cookie_value(token)}; HttpOnly; SameSite=Strict; Path=/; "
                               f"Max-Age={COOKIE_MAX_AGE}" + ("; Secure" if scheme == "https" else ""),
             })
-        sent = cookie_named(cookie, name)
-        if sent is None or not hmac.compare_digest(sent.encode(), cookie_value(token).encode()):
+        if not signed_in(cookie, port, token):
             return refused(403, REFUSED)
         if method not in ("GET", "POST"):
             return Response(405, "", "text/plain; charset=utf-8", {"Allow": "GET, POST"})
@@ -825,8 +879,14 @@ class Desk:
                 history = ops.config_history(settings, project)  # paged on the page, by the list's own paging
             except ops.OpError as e:
                 error = error or str(e)
+            report: dict[str, Any] | None = None
+            try:  # the `waits` read, as the API gives it: how long runs wait for a person, and whether reminders help
+                report, waits_error = ops.wait_report(settings, project), ""
+            except (ops.OpError, OSError, sqlite3.Error) as e:
+                waits_error = str(e)[:300]
             return Response(200, settings_pages.settings_page(settings, project, project_read, error, form, done,
-                                                              args.get("workflow", ""), history, args))
+                                                              args.get("workflow", ""), history, args, report,
+                                                              waits_error))
         if path == settings_pages.ENDINGS:
             project = args.get("project", "")
             if project not in {n for _, n in ops.ci_projects(settings)}:
@@ -935,6 +995,7 @@ class Desk:
                 view = self.flow(settings, args.get("project", ""), args.get("process", ""))
             except ops.OpError as e:
                 return Response(404, pages.error_page(settings, "Run", str(e), "/projects"))
+            waits = self.waits_read(settings)  # who waits on what: the run's state and open step; a failure is said
             run = next((r for r in view.spend.get("runs", []) if r["id"] == args.get("id")), None)
             if run is None:
                 return Response(404, pages.error_page(settings, "Run", "no such run of this flow",
@@ -946,15 +1007,16 @@ class Desk:
             if woke.error:
                 kept.forget(run_id)
             return Response(200, pages.run_page(settings, view, run, ops.run_actions(run["id"], woke.value or []),
-                                                ops.run_plan(settings, runlog.get(run["id"])),
+                                                waits, ops.run_plan(settings, runlog.get(run["id"])),
                                                 ops.run_slept(settings, run["id"]),
                                                 self._heard(settings, runlog.get(run["id"])),
-                                                ops.run_told(settings, run_id), self._pause(run_id)))
+                                                ops.run_told(settings, run_id), self._wait(run_id)))
         if path == "/flow":
             try:
                 view = self.flow(settings, args.get("project", ""), args.get("process", ""), ui_list.window(args.get("days")))
             except ops.OpError as e:
                 return Response(404, pages.error_page(settings, "Flow", str(e), "/projects"))
+            waits = self.waits_read(settings)  # who waits on what: its runs table says it; a failure is said there
             prs = self.github.repo(Path(view.root)).prs
             notice = (pages.flow_notice(args.get("workflow", ""), args.get("step", ""))
                       if done == "flow-change" else pages.untrust_notice(args.get("step", "")) if done == "trust-stop"
@@ -977,7 +1039,7 @@ class Desk:
             read = self.readings.of("flow.usage").peek((view.project_id, view.days))
             return Response(200, pages.flow_page(settings, view, prs, form, notice, scheduled, just_added,
                                                  (args.get("step", ""), refused) if refused else None, read,
-                                                 ops.flow_goals(settings, view)))
+                                                 ops.flow_goals(settings, view), waits=waits))
         if path in ("/production", "/production/project"):
             read = self.readings.get("production", "all", partial(self.production_read, settings))
             if read.value is None:
@@ -1079,11 +1141,13 @@ class Desk:
         except Exception as err:  # noqa: BLE001 — one project that can't be read shows why; the others still show
             return backlog_pages.ProjectBacklog(project_id, None, str(err) or type(err).__name__)
 
-    def backlogs(self, settings: EngineSettings, names: list[str]) -> list[backlog_pages.ProjectBacklog]:
+    def backlogs(self, settings: EngineSettings, names: list[str],
+                 waits: Reading[ops.Waits]) -> list[backlog_pages.ProjectBacklog]:
         """Every project's backlog at once, so the page waits for the slowest project, not the sum; who waits on what
-        read once for them all."""
-        waits = ops.waits(settings)
-        found: list[backlog_pages.ProjectBacklog] = atonce.run(lambda n: self.project_backlog(settings, n, waits),
+        read once for them all (`waits`): what it keeps, or, with no answer at all, each run in its own state (the
+        page says how current it is, once)."""
+        kept = waits.value or ops.Waits()
+        found: list[backlog_pages.ProjectBacklog] = atonce.run(lambda n: self.project_backlog(settings, n, kept),
                                                                names, settings.at_once.remote)
         return found
 
@@ -1093,7 +1157,8 @@ class Desk:
         project_id = args.get("project", "")
         known = [name for _, name in flow_acts.repo_refs(settings)]
         if path == "/backlog" and not project_id:
-            return Response(200, backlog_pages.backlog_index(settings, self.backlogs(settings, known)))
+            every = self.waits_read(settings)  # who waits on what, once for every project; how current, said once
+            return Response(200, backlog_pages.backlog_index(settings, self.backlogs(settings, known, every), every))
         if project_id not in known:
             return Response(404, pages.message_page(settings, "Not found", "That is not one of the engine's repos."))
         if path == "/backlog" and not backlog.has_tracker(settings, project_id):
@@ -1102,8 +1167,9 @@ class Desk:
             if path == "/backlog/settings":
                 view = backlog.settings_view(settings, project_id)
                 board = None
-                if view.settings is not None and not view.problems:
-                    board = backlog.board(settings, project_id, factory_board.Filters(), waits=ops.waits(settings))
+                if view.settings is not None and not view.problems:  # its actions and bindings: no run is drawn,
+                    board = backlog.board(settings, project_id, factory_board.Filters(),  # so who waits is not read
+                                          waits=ops.Waits())
                 return Response(200, backlog_pages.settings_page(settings, view, board, form, args,
                                                                  ops.moved(settings, project_id)))
             if path == "/backlog/new":
@@ -1116,7 +1182,8 @@ class Desk:
                 runs = factory_board.runs_of(project_id, filters.days, [args["task"]] if args.get("task") else [])
                 # read once for the page's three builds: the whole board places a task closed before the window by
                 # its open runs, and the card a link opens (`task`) is whole wherever it sits
-                waits = ops.waits(settings)  # who waits on what, read once for both builds
+                read = self.waits_read(settings)  # who waits on what, read once for both builds; how current, said
+                waits = read.value or ops.Waits()  # once: with no answer at all, each run in its own state
                 shown = backlog.board(settings, project_id, filters, runs, waits=waits)
                 whole = backlog.board(settings, project_id, backlog_pages.whole_filters(filters), runs,  # counts
                                       waits=waits).board
@@ -1128,7 +1195,7 @@ class Desk:
                 strip_html = backlog_pages.dispatch_strip(backlog.dispatch_queue(settings, project_id, runs), over, schedule,
                                                           snap is not None, settings.unattended, form)
                 return Response(200, backlog_pages.backlog_page(settings, shown, project_id, args, form, strip_html,
-                                                                whole))
+                                                                whole, waits=read))
         except ops.OpError as e:
             return Response(409, pages.error_page(settings, "Backlog", str(e), backlog_pages.settings_url(project_id)))
         return Response(404, pages.message_page(settings, "Not found", "The desk has no such page."))
@@ -1203,7 +1270,7 @@ class Desk:
             if run is None or run.ended:
                 return Response(409, pages.error_page(settings, "Unpause", f"run {args.get('run', '')} is not paused",
                                                       "/runs"))
-            return Response(200, pages.confirm_unpause_run(settings, run.id, runlog.paused(run), form, pages.run_url_of(
+            return Response(200, pages.confirm_unpause_run(settings, run.id, factory_flow.pause_wait(run), form, pages.run_url_of(
                 run.project, run.process, run.id)))
         if action == "flow-resume":
             try:
@@ -1618,7 +1685,7 @@ class Desk:
             return answer(405, api.error_json(api.Refused("only GET (a read) and POST (an action)", 405,
                                                           "method-not-allowed")), {"Allow": "GET, POST"})
         auth = (req.authorization or "").strip()
-        who = tokens.check(settings, auth[7:].strip()) if auth.lower().startswith("bearer ") else None
+        who = bearer(settings, auth)
         if who is None and auth:
             return answer(401, api.error_json(api.Refused("this token is not taken: revoked, or not this control "
                                                           "plane's (factory engine token list)", 401, "unauthorized")),
@@ -1751,19 +1818,23 @@ class Handler(BaseHTTPRequestHandler):
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
             length = -1
-        if not 0 <= length <= BODY_LIMIT:
-            resp = refused(413, "Solo Desk: that request's body is not a form the desk takes.\n")
-            self.close_connection = True
+        head = Request(self.command, self.path, self.headers.get("Host"), self.headers.get("Cookie"), port,
+                       self.headers.get("Origin"), b"", self.headers.get("Authorization"),
+                       self.headers.get("Idempotency-Key"), self.headers.get("Referer"),
+                       {k.lower(): v for k, v in self.headers.items()})
+        try:
+            settings = self.desk.load_settings()  # once per request, for its body's limit and its answer
+        except Exception as e:  # noqa: BLE001 — a broken engine.toml: say so, don't crash
+            resp, self.close_connection = unreadable(e), True  # its body is never read
         else:
-            body = self.rfile.read(length) if length else b""
-            req = Request(self.command, self.path, self.headers.get("Host"), self.headers.get("Cookie"), port,
-                          self.headers.get("Origin"), body, self.headers.get("Authorization"),
-                          self.headers.get("Idempotency-Key"), self.headers.get("Referer"),
-                          {k.lower(): v for k, v in self.headers.items()})
-            try:
-                resp = self.desk.handle(req)
-            except Exception as e:  # noqa: BLE001 — a bug in a page: a short error, never a dead server
-                resp = refused(500, f"Solo Desk: this page failed: {_short(e)}\n")
+            if not 0 <= length <= self.desk.body_limit(head, settings):  # read per request: image_bytes is live
+                resp = refused(413, "Solo Desk: that request's body is not a form the desk takes.\n")
+                self.close_connection = True
+            else:
+                try:
+                    resp = self.desk.handle(replace(head, body=self.rfile.read(length) if length else b""), settings)
+                except Exception as e:  # noqa: BLE001 — a bug in a page: a short error, never a dead server
+                    resp = refused(500, f"Solo Desk: this page failed: {_short(e)}\n")
         body = resp.body if isinstance(resp.body, bytes) else resp.body.encode()
         if self.command == "GET" and resp.status == HTTPStatus.OK and resp.content_type.startswith("text/html"):
             tag = '"' + hashlib.sha256(body).hexdigest()[:20] + '"'  # a live region asks again: unchanged costs nothing

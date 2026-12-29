@@ -68,7 +68,8 @@ from temporalio.service import RPCError, RPCStatusCode
 from engine import attachments, attributes, discuss, factory
 from engine import prlisten, process, sleeps
 from factory_runtime.temporal import liveness
-from engine.activities.agent import after_pause, paused, stop_for_pause
+from engine.activities import upkeep
+from engine.activities.steppause import after_pause, paused, stop_for_pause
 from engine.activities.repo import gone_on
 from factory_runtime.temporal.liveness import heard
 from engine import settings as settings_mod
@@ -292,19 +293,30 @@ class FlowActivities:
                 # work on a task that needs the code takes a run place, however it started (flow_place); a light run
                 # (an approval, an edit) does not
                 holds = inp.target == targets.TASK.key and not light
+                # every image `act` staged is still there (or, on a retry, already in the run's folder): a start that
+                # lost one records no run, and says which
+                before = runlog.started_by(activity.info().workflow_run_id) if inp.images else None
+                if lost := attachments.unkept(before.id if before else "", inp.upload, inp.images):
+                    return FlowStart(ok=False, reason=lost)
+                # the run's record of them, from the start's references: what its steps read (outputs.restore_images)
+                record = ({factory_outputs.GIVEN_KEY: json.dumps([i.model_dump() for i in inp.images])}
+                          if inp.images else {})
                 try:  # one open run per subject (runlog.busy, checked with the insert): a person's or a schedule's
                     run = factory_starts.begin(
                         project, ref.process, target=inp.target, subject=inp.subject, kinds=kinds, root="",
                         who=inp.who, session="", billing="plan", event=inp.event,
-                        data={**inp.data, **({runlog.SLOT: runlog.TAKES} if holds else {})}, depth=inp.depth,
+                        data={**inp.data, **record, **({runlog.SLOT: runlog.TAKES} if holds else {})},
+                        depth=inp.depth,
                         workflow=activity.info().workflow_id,
                         trigger=inp.trigger, person=inp.person,
                         execution=activity.info().workflow_run_id)
                 except (runlog.Busy, factory_starts.StartRefused) as e:
                     return FlowStart(ok=False, reason=str(e))
-            # the start's images into the run's own folder, once (a retry finds the same run and writes the same files);
-            # an OSError here fails the start like any other error of this activity
-            attachments.keep(run.id, inp.images)
+            # the start's images, staged by `act`, move into the run's own folder, once: a retry finds them there
+            # and moves nothing. A start recorded before references (task 754) still carries its bytes: they are
+            # written as they were then
+            attachments.promote(run.id, inp.upload, inp.images)
+            attachments.keep_old(run.id, inp.old_images)
             paths = flow_paths(self.settings, ref, run.id)  # the worktree is named after the run
             Path(paths.log).parent.mkdir(parents=True, exist_ok=True)
             Path(paths.worktree).mkdir(parents=True, exist_ok=True)  # where steps before the checkout run
@@ -374,10 +386,10 @@ class FlowActivities:
                     else:  # a person answered the step's question: their words go back to its own session
                         prompt, fallback = answered, f"{prompt}\n\n{answered}"
                 elif after_world:  # the world failed its last try, not the work: its own session goes on from there
-                    prompt, fallback = factory_flow.WORLD_GO_ON, prompt
+                    prompt, fallback = factory_flow.go_on_after_world(project, entry, run, int(nxt["attempt"])), prompt
                 elif after_sleep:  # the machine slept through its last try: its own session goes on, at once
-                    prompt, fallback = factory_flow.SLEPT_GO_ON, prompt
-                elif not nxt["open"] and (going_on := factory_flow.goes_on(project, run, entry)):
+                    prompt, fallback = factory_flow.go_on_after_sleep(project, entry, run, int(nxt["attempt"])), prompt
+                elif not nxt["open"] and (going_on := factory_flow.goes_on(project, run, entry, int(nxt["attempt"]))):
                     # back with nothing sent back (a wider scope a person approved): its session does what is left
                     prompt, fallback = going_on, prompt
             return FlowNext(state="step", step=entry["id"], kind=entry["kind"], how=nxt["how"], prompt=prompt,
@@ -714,7 +726,7 @@ class FlowActivities:
                         config.fetch(Path(inp.ref.repo))
                         factory_flow.pin_run(Path(inp.ref.repo), inp.run_id, config.revision(Path(inp.ref.repo)))
                     runlog.reopen(inp.run_id)
-                    if run is not None and run.executor != runlog.ENGINE_EXECUTOR:
+                    if run is not None and run.executor == runlog.SESSION_EXECUTOR:
                         runlog.to_engine(inp.run_id)  # a session's run, open at the ship: the engine drives it now
             except runlog.RunLogError as e:
                 raise _flow_error(e, inp) from None
@@ -725,9 +737,9 @@ class FlowActivities:
 
     @activity.defn(name="flow_exec")
     async def flow_exec(self, inp: FlowStepInput) -> FlowStepResult:
-        """A script step's commands. The guard is first (agent.after_pause: the only retry is a pause's). A person's
+        """A script step's commands. The guard is first (steppause.after_pause: the only retry is a pause's). A person's
         pause lets the commands end on their own, their result recorded (a command is not stopped half way: a retry
-        reads what it recorded, `flow.execute`), then the attempt stops as paused (agent.stop_for_pause) and the run
+        reads what it recorded, `flow.execute`), then the attempt stops as paused (steppause.stop_for_pause) and the run
         goes on at the unpause."""
         await after_pause(inp.run_id, inp.step)
         loop = asyncio.get_running_loop()
@@ -897,33 +909,37 @@ class FlowActivities:
             # timer takes), so a wait that moved to a new execution goes on where it was
             remind_after = max(due - dt.datetime.now(dt.timezone.utc).timestamp(), dt.timedelta.resolution.total_seconds())
         trouble = "; ".join(t for t in (unread, why) if t)
-        return WaitFacts(kind=wait.kind, step=step, attempt=attempt, says=wait.asks or wait.says, since=wait.since,
+        return WaitFacts(kind=wait.kind, step=step, attempt=attempt, ask=factory_flow.ask_seq(run.id, step),
+                         says=wait.asks or wait.says, since=wait.since,
                          trouble=trouble, reminded=reminded, remind_after=remind_after)
 
     def _gap(self, ref: FlowRef, run: Any, step: str) -> tuple[float, str]:
-        """(seconds between reminders, why there are none): a person's `[waits]` choice, else the gap past waits give
-        (runlog.gap) over the window history is kept for. 0 with its reason when there is no reminder: reminders are off,
-        or no wait was ever answered in the project (no number is made up)."""
+        """(seconds between reminders, what it is taken from when not the history): a person's `[waits]` choice, else
+        the gap past waits give (runlog.gap) over the window history is kept for. With no answered wait in that window,
+        or settings that cannot be read, the window itself is the gap: the engine judges a wait over it, and a wait as
+        long as it is late by any history it could hold (no number is made up). 0 only when a person turned reminders
+        off, the one wait with no deadline, by their choice."""
+        window = dt.timedelta(days=self.settings.retention_days)
         try:
             with merged(ref, run.id) as project:
                 waits = project.cfg.waits
-        except Exception as e:  # noqa: BLE001 — the settings can't be read: the wait opens with no timer, and says why
-            return 0.0, f"reminders unavailable: {str(e)[:200]}"
+        except Exception as e:  # noqa: BLE001 — the settings can't be read: the history window, and why
+            return window.total_seconds(), f"reminders read no settings ({str(e)[:200]}): one per history window"
         if not waits.remind:
             return 0.0, "reminders off"
         if waits.remind_after_seconds:
             return float(waits.remind_after_seconds), ""
-        since = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=self.settings.retention_days)
-        found = runlog.gap(run.project, run.process, step, since)
-        return (found, "") if found else (0.0, "no history to judge lateness by yet")
+        found = runlog.gap(run.project, run.process, step, dt.datetime.now(dt.timezone.utc) - window)
+        return (found, "") if found else (window.total_seconds(),
+                                          "no history to judge lateness by yet: reminded once per history window")
 
     @activity.defn(name="flow_remind")
     async def flow_remind(self, inp: FlowStepInput) -> float:
         """A reminder of the run's open wait for a person (or of a standing pause): with `reminded` n, the nth reminder,
         kept in the run log once (a retry finds it counted) and told as `run.late` for every run, whatever its subject;
         with none, only the gap is read. Returns the seconds to the next one, read again from `[waits]` and the history,
-        so a change of either reaches a waiting run at its next reminder; 0 when there is none (no open step, reminders
-        off, no history)."""
+        so a change of either reaches a waiting run at its next reminder; 0 when there is none (no open step, or a
+        person turned reminders off)."""
         def go() -> tuple[float, int, Any]:
             run = runlog.get(inp.run_id)
             row = run.open_step if run is not None and not run.ended else None
@@ -1047,11 +1063,18 @@ class FlowActivities:
     @activity.defn(name="send_missed")
     async def send_missed(self) -> list[str]:
         """The upkeep pass's net for what could not be sent when it happened: the news owed (`send_owed`), then the
-        signals a waiting run missed (ops.tell_waiters). The runs told."""
+        signals a waiting run missed (ops.tell_waiters); after them, as it holds the client the probe needs, the staged
+        image folders no start owns (upkeep.sweep_uploads), whose failure is logged and never holds back the signals.
+        The runs told."""
         from engine import ops  # it imports this module
 
         await send_owed(self.client, self.settings)
-        return await ops.tell_waiters(self.client, self.settings)
+        told = await ops.tell_waiters(self.client, self.settings)
+        try:
+            await upkeep.sweep_uploads(self.client)
+        except Exception as e:  # noqa: BLE001 — a cancellation is no Exception and still ends the activity
+            log.warning("the staged image folders were not swept: %s", str(e)[:200])
+        return told
 
     @activity.defn(name="poll_events")
     async def poll_events(self) -> EmitResult:

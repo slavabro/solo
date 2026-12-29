@@ -103,8 +103,12 @@ class Check(SourceContract, unittest.TestCase):
 class Step(SourceContract, unittest.TestCase):
     core, source, catalogue = endings, es.StepSource(), CAT
     cases = (
-        Case("missing file", es.StepFact("Design", "missing_file", causes.CHANGE, LINES, files="design.md"),
-             "step.missing_file", causes.CHANGE, {"step": "Design", "files": "design.md"}, "", reword("said")),
+        Case("missing file", es.StepFact("Design", "missing_file", causes.CHANGE, LINES, files="design.md",
+                                         where="design.md in its folder",
+                                         said="Looked for design.md in /outputs/run/design-2."),
+             "step.missing_file", causes.CHANGE,
+             {"step": "Design", "files": "design.md", "where": "design.md in its folder"},
+             "Looked for design.md in /outputs/run/design-2.", reword("said")),
         Case("unprepared", es.StepFact("Build", "unprepared", causes.WORLD, LINES, said="npm ci failed"),
              "step.unprepared", causes.WORLD, {"step": "Build"}, "npm ci failed", reword("said"), placed,
              "$ npm ci\nnpm ci failed\n"),
@@ -116,6 +120,8 @@ class Step(SourceContract, unittest.TestCase):
              "step.not_caught_up", causes.CHANGE, {"step": "Build"}, "CONFLICT in a.md", reword("said")),
         Case("moved head", es.StepFact("Build", "moved_head", causes.CONTRACT, LINES, said="HEAD moved"),
              "step.moved_head", causes.CONTRACT, {"step": "Build"}, "HEAD moved", reword("said")),
+        Case("changed the repo", es.StepFact("Report", "changed_repo", causes.CONTRACT, LINES, said="put back: a.md"),
+             "step.changed_repo", causes.CONTRACT, {"step": "Report"}, "put back: a.md", reword("said")),
         Case("not committed", es.StepFact("Docs", "not_committed", causes.CHANGE, LINES, said="cannot lock ref"),
              "step.not_committed", causes.CHANGE, {"step": "Docs"}, "cannot lock ref", reword("said")),
         Case("not done", es.StepFact("Deploy", "not_done", causes.WORLD, LINES, said="Not done: held"),
@@ -128,6 +134,16 @@ class Step(SourceContract, unittest.TestCase):
         """A place that ends a step badly names its own kind first: never the fallback by a `how` no kind has."""
         with self.assertRaisesRegex(ValueError, "no step kind `step.unrecorded`"):
             es.StepFact("Build", "unrecorded", causes.CHANGE, LINES)
+
+    def test_a_missing_file_says_where_it_looked_and_one_recorded_before_reads_as_it_did(self):
+        e = es.StepSource().ending(es.StepFact("Build", "missing_file", causes.CHANGE, LINES,
+                                               files="build.md, docs/a.md",
+                                               where="build.md in its folder and docs/a.md in the repo"))
+        self.assertEqual(CAT.sentence(e)[0], "Build did not leave build.md in its folder and docs/a.md in "
+                                             "the repo, which it must make.")
+        old = es.StepSource().ending(es.StepFact("Build", "missing_file", causes.CHANGE, LINES, files="build.md"))
+        self.assertEqual((CAT.sentence(old)[0], "where" in old.names),
+                         ("Build did not leave build.md, which it must make.", False))
 
 
 class Human(SourceContract, unittest.TestCase):

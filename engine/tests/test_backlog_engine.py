@@ -63,7 +63,7 @@ DRAFTER = """
 import json, re, sys
 from pathlib import Path
 prompt = sys.argv[1]
-out = Path(re.search(r"for the person who decides\) in (.+?); repo", prompt).group(1))
+out = Path(re.search(r"for the person who decides\) in (.+?); ", prompt).group(1))  # what follows says how it saves
 (out / "prompt.txt").write_text(prompt)
 title = "Filter, smaller" if "make it smaller" in prompt else "Filter the backlog"
 (out / "draft.json").write_text(json.dumps({"title": title, "body": "**Problem.** No filter.", "kind": "feature",
@@ -314,7 +314,7 @@ class BacklogEngineTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
             # the run left its report as it went (engine/activities/flows.py report_current), and every face reads that one file
             stored = report_model.read(report_model.path_of(PROJECT, "task", task.key))
             self.assertEqual([x["word"] for x in stored["states"]], ["waiting"])
-            self.assertEqual(stored["states"][0]["text"], "Needs you: You decide")
+            self.assertEqual(stored["states"][0]["text"], "Waits for you at You decide")  # the one reader's words (#820)
             self.assertEqual((stored["subject"]["title"], stored["stages"]["at"], stored["stages"]["failed"]), ("Feeds push and pull", 1, False))
             self.assertEqual(len(stored["runs"]), 2)  # the run that made the task, then this one: newest first, in the order the events came
             self.assertEqual([r["step"] for r in stored["timeline"]["rows"]], ["Put the task in progress", "You decide"])
@@ -408,13 +408,14 @@ class BacklogEngineTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
             self.assertGreater(words.image_room, 0)
             draft = re.search(r'<form class="settings-form" method="post" action="/act/act">.*?</form>', page, re.S).group()
             self.assertIn("task.capture", draft)
-            for part in ('data-images', f'data-room="{words.image_room}"', 'aria-label="Add an image"',
+            for part in ('data-images', f'data-room="{words.image_room}"', f'data-most="{words.image_most}"',
+                         'aria-label="Add an image"',
                          'name="in.images"', 'role="status"', '<template>', "Images (optional)",
                          html.escape(images.help), "Add one with +, or drop or paste it on the box."):
                 self.assertIn(part, draft)
             # without the control, the form is today's: the words box, the note and the buttons as they were
             token = dict(re.findall(r'<input type="hidden" name="([^"]+)" value="([^"]*)">', draft))["form"]
-            control = act_pages.input_html(images, "", words.image_room, box=True)
+            control = act_pages.input_html(images, "", words.image_room, box=True, most=words.image_most)
             self.assertEqual(draft.count(control), 1)
             today = backlog_pages.words_form(dataclasses.replace(words, inputs=tuple(
                 i for i in words.inputs if i.type != "images")), html.unescape(token), backlog_pages.backlog_url(PROJECT))
@@ -424,7 +425,8 @@ class BacklogEngineTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
             value = json.dumps([{"name": "Screenshot 09.14.png", "data": base64.b64encode(shot).decode()}])
             await self.posted(**sent, **{"in.ask": "make it look like this", "in.images": value})
             [run] = [r for r in runlog.runs(PROJECT) if r.process == "task-intake"]
-            self.assertEqual(json.loads(runlog.get(run.id).data["images"]),
+            recorded = json.loads(runlog.get(run.id).data[factory_outputs.GIVEN_KEY])  # the references, once
+            self.assertEqual([{k: r[k] for k in ("name", "type", "size")} for r in recorded],
                              [{"name": "Screenshot 09.14.png", "type": "image/png", "size": len(shot)}])
             given = factory_outputs.given_images(run.id)
             self.assertEqual([(f.name, f.read_bytes()) for f in given.iterdir()], [("Screenshot 09.14.png", shot)])
@@ -432,15 +434,15 @@ class BacklogEngineTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
             self.assertEqual([(f.name, f.read_bytes()) for f in inputs.iterdir()], [("Screenshot 09.14.png", shot)])
             await self.posted(**sent, **{"in.ask": "words only", "in.images": ""})  # a second draft may wait beside it
             [plain] = [r for r in runlog.runs(PROJECT) if r.process == "task-intake" and r.id != run.id]
-            self.assertNotIn("images", runlog.get(plain.id).data)
+            self.assertEqual({"images", factory_outputs.GIVEN_KEY} & set(runlog.get(plain.id).data), set())
             self.assertFalse(factory_outputs.given(plain.id).exists())
             self.assertEqual(list((factory_flow.inputs_folder(plain.id, "draft", 1) / "images").iterdir()), [])
 
     async def test_the_cli_reads_image_files_into_the_start_and_refuses_what_it_cannot_send(self):
         """The CLI's face of an `images` input (#754): `factory task new --ask … --image PATH` hands the engine's CLI
-        the path; the engine reads the file into task.capture's start (FlowInput.images), the run records its name,
-        type and size, and the plan names it and the room, never its bytes. `--image` on an action that takes none, or
-        a path it can't read, is refused in words."""
+        the path; the engine reads the file and stages it for task.capture's start (FlowInput.images holds its
+        reference), the run records its name, type and size, and the plan names it and the room, never its bytes.
+        `--image` on an action that takes none, or a path it can't read, is refused in words."""
         from engine import attachments
         from engine.factory import outputs as factory_outputs, ui_fmt
         from engine.models import FlowInput
@@ -480,11 +482,15 @@ class BacklogEngineTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
             history = await self.client.get_workflow_handle(started["workflow"]).fetch_history()
             [inp] = await self.client.data_converter.decode(
                 history.events[0].workflow_execution_started_event_attributes.input.payloads, [FlowInput])
-            self.assertEqual([(i.name, i.type, base64.b64decode(i.data)) for i in inp.images],
-                             [("Screenshot 09.14.png", "image/png", raw)])
+            self.assertEqual([(i.name, i.type, i.size) for i in inp.images],  # references: the bytes are on disk
+                             [("Screenshot 09.14.png", "image/png", len(raw))])
+            self.assertNotIn(encoded.encode(), b"".join(p.data for p in
+                                                       history.events[0].workflow_execution_started_event_attributes
+                                                       .input.payloads))
             said = [{"name": "Screenshot 09.14.png", "type": "image/png", "size": len(raw)}]
-            self.assertEqual(json.loads(inp.data["images"]), said)
-            self.assertEqual(json.loads(runlog.get(started["run"]).data["images"]), said)
+            self.assertNotIn("images", inp.data)  # the start holds them once, as references
+            recorded = json.loads(runlog.get(started["run"]).data[factory_outputs.GIVEN_KEY])  # the run's record
+            self.assertEqual([{k: r[k] for k in ("name", "type", "size")} for r in recorded], said)
             self.assertEqual([(f.name, f.read_bytes()) for f in factory_outputs.given_images(started["run"]).iterdir()],
                              [("Screenshot 09.14.png", raw)])
             # an action that takes no images, and a file that can't be read: refused in words, nothing started

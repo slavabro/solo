@@ -559,6 +559,26 @@ class ScriptOutcomes(Project):
         self.assertProblem("exits: `conflict` is not `ok` or a word block `repo:mygate` (in place of "
                            "`factory:landed`) reports (none)")
 
+    def test_a_shipped_flow_drops_a_route_its_replaced_block_cannot_take_and_says_so(self):
+        """A flow the factory ships, which the project neither wrote nor patched, loses a route the replacing block
+        cannot take whatever its target (here `design-to-main`'s `checks` and `landed` routes of `conflict` to
+        `design`, a step of its normal pass), with a note: the project cannot fix the factory's route, and its own
+        flow is still refused (above)."""
+        self.write(".factory.toml", "[verify]\ncommands = ['true']\n[sdlc]\nreplace = { \"factory:ci-checks\" = "
+                                    "\"repo:mychecks\", \"factory:landed\" = \"repo:mygate\" }\n")
+        self.write(".factory/blocks/mychecks.toml", 'kind = "script"\nname = "C"\ndoes = "c"\nrun = ["true"]\n'
+                                                    'outcomes = ["merged"]\nruns_in = ["engine", "session"]\n'
+                                                    '[defaults]\nmakes = ["checks.md"]\n')  # what a report reads
+        self.write(".factory/blocks/mygate.toml", 'kind = "script"\nname = "G"\ndoes = "g"\nrun = ["true"]\n'
+                                                  'outcomes = ["checks", "rollout"]\nruns_in = ["engine", "session"]\n')
+        report = sdlc.check(config.load(self.root))
+        self.assertEqual(report.errors, [])
+        for step, block in (("checks", "repo:mychecks"), ("landed", "repo:mygate")):
+            self.assertTrue(any(f"step `{step}` runs `{block}`" in w and "its route to `design` is left out" in w
+                                for w in report.warnings), report.warnings)
+        plan = {e["id"]: e for e in flow.plan(sdlc.load(config.load(self.root)), "design-to-main")}
+        self.assertEqual((plan["checks"]["exits"], plan["landed"]["exits"]), ({"merged": "queue"}, {"rollout": "end"}))
+
 
 class HandsOver(Project):
     """A script block names the catalog's actions its step may start (`hands_over`)."""
@@ -1136,14 +1156,20 @@ class ShowSays(Project):
 
 class RunsInGone(Project):
     """Every run executes in the engine (docs/factory-sdlc.md, "Where a run executes: the engine"): a flow or a block
-    that still names `runs_in` is refused with the reason, and the commands that drove a session's run say what runs
-    instead."""
+    that still names `runs_in` loads with a warning to delete it, and the commands that drove a session's run say what
+    runs instead."""
 
-    def test_a_flow_with_runs_in_is_refused_with_the_reason(self):
+    def warnings(self):
+        return sdlc.check(config.load(self.root)).warnings
+
+    def test_a_flow_with_runs_in_loads_and_check_warns_to_delete_it(self):
+        """A retired key, as RETIRED_SETTINGS: one stale `runs_in` never stops a project (its live changes included)."""
         self.proc("sample", process(runs_in=["engine"]))
-        self.assertProblem(f"sample.json: {sdlc.RUNS_IN_GONE}")
-        self.proc("sample", process())
         self.assertEqual(self.errors(), [])
+        self.assertIn(f"{sdlc.RUNS_IN_GONE}: delete it", "\n".join(self.warnings()))
+        self.assertIn("sample", sdlc.load(config.load(self.root)).processes)
+        self.proc("sample", process())
+        self.assertFalse([w for w in self.warnings() if "runs_in" in w])
 
     def test_a_flow_that_reads_the_run_news_task_key_is_refused_naming_target_and_subject(self):
         """`run.waiting`, `run.ended` and `run.late` carry `target` and `subject` for a run on any subject, no `task`."""
@@ -1159,15 +1185,18 @@ class RunsInGone(Project):
         self.proc("sample", process(triggers=[{"event": "task.approved"}], steps=[reads]))
         self.assertFalse([e for e in self.errors() if "carries no `task`" in e])
 
-    def test_a_block_with_runs_in_is_refused_with_the_reason(self):
+    def test_a_block_with_runs_in_loads_and_check_warns_to_delete_it(self):
         self.write(".factory/blocks/here.toml", 'kind = "script"\nname = "Here"\ndoes = "Runs here."\nrun = ["true"]\n'
                                                 'runs_in = ["session"]\n')
         self.proc("sample", process(steps=[{"id": "here", "block": "repo:here"}]))
-        self.assertProblem(sdlc.RUNS_IN_GONE)
+        self.assertEqual(self.errors(), [])
+        self.assertTrue(any(w.endswith(f"here.toml: {sdlc.RUNS_IN_GONE}: delete it") for w in self.warnings()),
+                        self.warnings())
 
-    def test_a_flow_that_extends_another_with_runs_in_is_refused_with_the_reason(self):
+    def test_a_flow_that_extends_another_with_runs_in_loads_and_check_warns(self):
         self.proc("mine", {"extends": "factory:doctor", "runs_in": ["session"]})
-        self.assertProblem(f"mine.json: {sdlc.RUNS_IN_GONE}")
+        self.assertEqual(self.errors(), [])
+        self.assertTrue(any(f"mine.json: {sdlc.RUNS_IN_GONE}" in w for w in self.warnings()), self.warnings())
 
     def test_the_projects_sdlc_runs_in_is_no_longer_read_and_check_says_so(self):
         self.write(".factory.toml", "[verify]\ncommands = ['true']\n[sdlc]\nruns_in = ['session']\n")
@@ -1193,17 +1222,30 @@ class RunsInGone(Project):
         self.assertIn("Sample (sample)\n", self.run_cli("show", "sample")[1])
 
 
-class SupportResolve(unittest.TestCase):
-    def test_the_resolver_leaves_the_tests_to_the_verify_step_after_it(self):
-        """Engineering rules §7: the flow's next step runs the project's checks on the merge and sends a failure back,
-        so the agent is not told to run tests itself."""
+class ResolveMerge(Project):
+    """`factory:resolve-merge`, every flow's merge-and-resolve step: the project's gate runs on the merge after it."""
+
+    def test_the_resolver_leaves_the_tests_to_the_gate_after_it(self):
+        """Engineering rules §7: the project's gate runs on the merge and sends a failure back, so the agent is not told
+        to run tests itself. The block runs it after the step (one owner); `support-sync`, whose own `verify` step after
+        the resolver is the gate (a clean merge goes there too), drops it so the merge is not checked twice."""
+        block = sdlc.load(config.load(self.root)).blocks["factory:resolve-merge"]
+        self.assertEqual([a["run"] for a in block.defaults["after"]], ["factory verify --no-tiers"])
         steps = sdlc.shipped("support-sync")["steps"]
         ids = [s["id"] for s in steps]
-        verify = steps[ids.index("resolve") + 1]
+        resolve, verify = steps[ids.index("resolve")], steps[ids.index("resolve") + 1]
+        self.assertEqual(resolve["after"], [])
         self.assertEqual((verify["block"], verify["on_fail"]), ("factory:verify", {"back_to": "resolve"}))
-        text = (Path(__file__).resolve().parents[1] / "plugins/factory/skills/support-resolve/SKILL.md").read_text()
+        text = (Path(__file__).resolve().parents[1] / "plugins/factory/skills/resolve-merge/SKILL.md").read_text()
         self.assertNotRegex(text, r"(?i)\brun the tests\b")
-        self.assertIn("the next step runs the project's checks", text)
+        self.assertIn("the project's gate runs on the merge after you", text)
+
+    def test_a_flow_that_names_the_old_block_is_told_by_check(self):
+        """The block was `factory:support-resolve`; no alias keeps that name (`sdlc.BLOCK_ALIASES`), so a project's
+        flow that still names it is refused, by name."""
+        self.assertNotIn("factory:support-resolve", sdlc.BLOCK_ALIASES)
+        self.proc("own", process(steps=[{"id": "resolve", "block": "factory:support-resolve"}]))
+        self.assertProblem("block `factory:support-resolve` not found")
 
 
 class CheckThePair(unittest.TestCase):

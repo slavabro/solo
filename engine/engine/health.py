@@ -20,12 +20,64 @@ unfinished until it holds for the environment's soak, and a change to it is sent
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from datetime import datetime
+from typing import Any
+
+from temporalio.client import Client
 
 from engine import ops
+from engine.readings import Reading
+from engine.settings import EngineSettings
 
-if TYPE_CHECKING:
-    from engine.desk.pages import Live
+@dataclass(frozen=True)
+class Live:
+    """What the engine's Temporal said for one read, or why it could not be read: the one value every face's health
+    is made from (`read`)."""
+
+    snap: ops.EngineSnapshot | None
+    error: str = ""  # why there is no snapshot
+    reachable: bool = True  # False: the server did not answer at all
+    reading: bool = False  # True: its first read is under way, so nothing is known yet: neither up nor down
+    # build → when its worker last polled; None when that read failed (pollers_error says why)
+    pollers: dict[str, datetime] | None = field(default_factory=dict)
+    pollers_error: str = ""
+    # the open runs that cannot move (ops.stuck_runs, from Temporal's visibility); stuck_error: why that read failed
+    stuck: list[ops.Stuck] = field(default_factory=list)
+    stuck_error: str = ""
+    read: Reading[Any] | None = field(default=None, compare=False)  # the kept read it came from: its age on the page
+
+
+def _short(e: BaseException) -> str:
+    return (str(e) or type(e).__name__)[:200]
+
+
+async def read(client: Client, settings: EngineSettings, snap: ops.EngineSnapshot | None = None) -> Live:
+    """The engine's health reads, made once for every face (the Desk's kept read, `factory engine status`, the API's
+    `stuck-runs`): the snapshot (unless the caller has it), then each secondary read; one that fails is said ("unknown"
+    with its reason), never "none"."""
+    if snap is None:
+        try:
+            snap = await ops.snapshot(client, settings)
+        except Exception as e:  # noqa: BLE001 — the faces say why there are no schedules
+            return Live(None, _short(e))
+    try:
+        pollers: dict[str, Any] | None = await ops.pollers(client)
+        pollers_error = ""
+    except Exception as e:  # noqa: BLE001
+        pollers, pollers_error = None, _short(e)
+    try:  # the open runs that cannot move: a failed read is "unknown" on every face, never "none"
+        stuck, stuck_error = await ops.stuck_runs(client, settings), ""
+    except Exception as e:  # noqa: BLE001
+        stuck, stuck_error = [], _short(e)
+    return Live(snap, pollers=pollers, pollers_error=pollers_error, stuck=stuck, stuck_error=stuck_error)
+
+
+def stuck_view(live: Live) -> dict[str, Any]:
+    """The open runs that cannot move, as the API's `stuck-runs` read gives them: each run and why, the read's error
+    ("" when it was read), and the health's sentence for them."""
+    return {"runs": [{"workflow": s.workflow, "run": s.run, "flow": s.flow, "why": s.why} for s in live.stuck],
+            "error": live.stuck_error, "says": vitals(live).runs_why}
+
 
 STATUS = {"running": "healthy", "degraded": "degraded", "stopped": "down", "unknown": "unknown",
           "reading": "unknown"}  # the vitals' word → the probe's

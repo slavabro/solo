@@ -12,16 +12,18 @@ from datetime import timedelta
 import unittest
 import uuid
 
-from temporalio import activity
-from temporalio.exceptions import ApplicationError
+from temporalio import activity, workflow
+from temporalio.common import RetryPolicy
+from temporalio.exceptions import ActivityError, ApplicationError
 from temporalio.worker import Worker
 
 from factory_runtime.testing import time_skipping_env
 from engine import attributes
 from engine.models import (AnswerInput, Answered, FlowAnswerInput, FlowCheck, FlowHold, FlowInput, FlowNext, FlowRef,
-                           FlowStart, FlowStepInput, FlowStepResult, RunPaths, StepInput, StepResult, WaitFacts,
-                           build_wait_id)
-from engine.workflows.flow import FlowWorkflow
+                           FlowStart, FlowStepInput, FlowStepResult, PauseNote, RunPaths, StepInput, StepResult,
+                           WaitFacts, build_wait_id)
+from engine.worker import StepErrors
+from engine.workflows.flow import PAUSABLE, STEP_ACTIVITIES, FlowWorkflow, is_lost
 from factory_runtime.temporal.liveness import Liveness
 from engine.settings import EngineSettings
 
@@ -53,6 +55,8 @@ class World:
         self.cleaned: list[tuple[str, str]] = []  # each clean-up of the worktree and report, and the run it names
         self.gate: asyncio.Event | None = None  # set: flow_start, or the agent session, waits for it
         self.gated = "flow_start"  # which of the two waits for the gate
+        self.reminded: list[int] = []  # the count each flow_remind was told (0: the read of the gap, no reminder yet)
+        self.gap = 3600.0  # what flow_remind answers: the gap to the next reminder
 
     def activities(self) -> list:
         @activity.defn(name="flow_start")
@@ -151,8 +155,13 @@ class World:
             self.calls.append(inp.step)
             return FlowStepResult(ok=True)
 
+        @activity.defn(name="flow_remind")
+        async def remind(inp: FlowStepInput) -> float:
+            self.reminded.append(inp.reminded)
+            return self.gap
+
         return [start, nxt, hold, place, agent, ok("flow_begin"), check, end, close, prepare,
-                wait, answer, step_ok("deliver_report"), step_ok("remove_worktree"), execute]
+                wait, answer, step_ok("deliver_report"), step_ok("remove_worktree"), execute, remind]
 
 
 class FlowHoldTest(unittest.IsolatedAsyncioTestCase):
@@ -366,6 +375,8 @@ class FlowHoldTest(unittest.IsolatedAsyncioTestCase):
             if (await waiter.query(FlowWorkflow.status))["state"] == "waiting: the engine is catching up with this repo":
                 break
             await self.env.sleep(1)
+        else:
+            self.fail("the waiter never waited for a build that reads the repo")
         history = await waiter.fetch_history()  # no time ends the wait, nor reads again: the waiter set no timer
         self.assertEqual([e for e in history.events if e.HasField("timer_started_event_attributes")], [])
         self.assertEqual(world.starts, 2)
@@ -374,6 +385,8 @@ class FlowHoldTest(unittest.IsolatedAsyncioTestCase):
             if world.starts == 3:
                 break
             await self.env.sleep(1)
+        else:
+            self.fail(f"the woken waiter never started the run under the start's id ({world.starts} starts)")
         got = await self.env.client.get_workflow_handle_for(FlowWorkflow.run, handle.id).result()  # its id, run again
         self.assertEqual((got.state, world.starts, world.agents), ("ok", 3, ["/write-plan T-1"]))
 
@@ -412,6 +425,134 @@ class FlowHoldTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(world.agents, [])
         world.gate.set()
         self.assertEqual((await handle.result()).state, "ok")
+
+    # ---- reminders of a wait for a person: durable timers, run on a time-skipping server ---------------------------
+
+    async def until(self, true, what: str) -> None:  # noqa: ANN001
+        """Until `true()` holds, a second of the server's time at a time (the worker's activities run between)."""
+        for _ in range(100):
+            if true():
+                return
+            await self.env.sleep(1)
+        self.fail(f"never: {what}")
+
+    def person(self, **facts: object) -> WaitFacts:
+        return WaitFacts(kind="person", step="approve", attempt=0, says="Approve the plan", since="2026-12-01",
+                         **facts)  # type: ignore[arg-type]
+
+    async def test_a_wait_for_a_person_is_reminded_once_each_time_its_gap_passes(self):
+        world = World(on=True)
+        world.plan = self.steps(("approve", "ask", False))
+        world.waits = [self.person(remind_after=world.gap)]
+        handle = await self.start(world)
+        await self.waits_at(handle, "approve")
+        self.assertEqual(world.reminded, [])  # no reminder before the gap
+        await self.env.sleep(world.gap)
+        await self.until(lambda: world.reminded == [1], "the first reminder")
+        await self.env.sleep(world.gap / 2)
+        self.assertEqual(world.reminded, [1])  # counted once: the next comes a whole gap later
+        await self.answer(handle, "approve")
+        self.assertEqual((await handle.result()).state, "ok")
+        self.assertEqual(world.reminded, [1])
+
+    async def test_a_reminder_count_goes_on_in_the_new_execution_a_move_makes(self):
+        """The count is the run log's (WaitFacts.reminded): the execution a move starts reads it and goes on counting,
+        with the gap the facts give, so no reminder is sent twice and none is lost to the move."""
+        world = World(on=True)
+        world.plan = [*self.steps(("approve", "ask", False))[:1], *self.steps(("approve", "ask", False))]
+        world.waits = [self.person(remind_after=world.gap), self.person(reminded=1, remind_after=world.gap / 2)]
+        handle = await self.start(world)
+        await self.waits_at(handle, "approve")
+        await self.env.sleep(world.gap)
+        await self.until(lambda: world.reminded == [1], "the first reminder")
+        await handle.signal(FlowWorkflow.a_new_build_is_current)  # a deploy: the waiting run goes on as new
+        await self.until(lambda: world.waited == ["approve", "approve"], "the new execution to open the wait again")
+        await self.env.sleep(world.gap / 2)
+        await self.until(lambda: world.reminded == [1, 2], "the second reminder, in the new execution")
+        await self.answer(handle, "approve")
+        self.assertEqual((await handle.result()).state, "ok")  # the result follows the run into its new execution
+        self.assertEqual(world.reminded, [1, 2])
+
+    async def test_a_pauses_reminder_runs_while_it_stands_and_stops_at_the_unpause(self):
+        world = World(on=False)  # held at the spend switch: no step at work, only the pause's timer runs
+        handle = await self.start(world)
+        await self.held(handle, world)
+        await handle.signal(FlowWorkflow.step_paused, PauseNote(step="plan", says="Paused from the Desk"))
+        await self.until(lambda: world.reminded == [0], "the read of the pause's gap")
+        await self.env.sleep(world.gap)
+        await self.until(lambda: world.reminded == [0, 1], "the pause's first reminder")
+        await handle.signal(FlowWorkflow.step_unpaused, PauseNote(step="plan"))
+        await self.env.sleep(world.gap * 3)
+        self.assertEqual(world.reminded, [0, 1])  # cancelled at the unpause: no reminder after it
+        history = await handle.fetch_history()
+        self.assertTrue([e for e in history.events if e.HasField("timer_canceled_event_attributes")])
+        world.on = True
+        await handle.signal(FlowWorkflow.spend_switch_on)
+        self.assertEqual((await handle.result()).state, "ok")
+
+
+@workflow.defn(name="StepErrorsProbe", sandboxed=False)
+class StepErrorsProbe:
+    """One activity by name, under the retry policy the flow gives it: a step's PAUSABLE, else a retry of its own."""
+
+    @workflow.run
+    async def run(self, name: str) -> dict:
+        policy = PAUSABLE if name in STEP_ACTIVITIES else RetryPolicy(maximum_attempts=3,
+                                                                      initial_interval=timedelta(seconds=1))
+        try:
+            await workflow.execute_activity(name, name, start_to_close_timeout=timedelta(minutes=1),
+                                            retry_policy=policy)
+        except ActivityError as e:
+            cause = e.cause
+            assert isinstance(cause, ApplicationError)
+            return {"type": cause.type, "message": cause.message, "lost": is_lost(e)}
+        return {"type": "", "message": "", "lost": False}
+
+
+class StepErrorsTest(unittest.IsolatedAsyncioTestCase):
+    """The worker's StepErrors: a step activity's failure ends the step once, with its own type and message, never
+    retried into a false `Lost`; an activity that is not a step keeps the retry its caller gave it."""
+
+    async def test_a_step_that_raises_is_tried_once_with_its_cause_and_another_activity_keeps_its_retry(self):
+        env = await time_skipping_env(search_attributes=attributes.KEYS)
+        self.addAsyncCleanup(env.shutdown)
+        calls: list[str] = []
+
+        @activity.defn(name="run_agent_session")
+        async def session(name: str) -> None:
+            calls.append(name)
+            raise RuntimeError("the agent's client broke")
+
+        @activity.defn(name="flow_exec")
+        async def execute(name: str) -> None:
+            calls.append(name)
+            raise ApplicationError("the commands could not start", type="Spawn")  # retryable as raised
+
+        @activity.defn(name="flow_check")
+        async def check(name: str) -> None:
+            calls.append(name)
+            if calls.count(name) < 3:
+                raise RuntimeError("not yet")
+
+        queue = f"steps-{uuid.uuid4().hex[:6]}"
+        async with Worker(env.client, task_queue=queue, workflows=[StepErrorsProbe],
+                          activities=[session, execute, check],
+                          interceptors=[Liveness.of(EngineSettings()), StepErrors()]):  # as engine/worker.py
+            got = {}
+            for name in ("run_agent_session", "flow_exec", "flow_check"):
+                handle = await env.client.start_workflow(StepErrorsProbe.run, name, id=f"probe-{name}-{queue}",
+                                                         task_queue=queue)
+                got[name] = await handle.result()
+                history = await handle.fetch_history()
+                started = [e.activity_task_started_event_attributes.attempt for e in history.events
+                           if e.HasField("activity_task_started_event_attributes")]
+                self.assertEqual(started, [calls.count(name)], name)  # the attempt the server ended it on
+        self.assertEqual(got["run_agent_session"],
+                         {"type": "RuntimeError", "message": "the agent's client broke", "lost": False})
+        self.assertEqual(got["flow_exec"],
+                         {"type": "Spawn", "message": "the commands could not start", "lost": False})
+        self.assertEqual(got["flow_check"], {"type": "", "message": "", "lost": False})
+        self.assertEqual([calls.count(n) for n in ("run_agent_session", "flow_exec", "flow_check")], [1, 1, 3])
 
 
 if __name__ == "__main__":

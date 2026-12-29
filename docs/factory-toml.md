@@ -649,8 +649,9 @@ mechanism"). Reminders never decide: a run waits until it is answered.
 
 How long before a reminder is derived, never guessed: the longest past answer time of the same step, else of its flow's
 other steps, else of the project's, over the window history is kept for (the engine's `retention_days`). Each next
-reminder comes after the same gap again. With no answered wait anywhere in the project there is no timer, and every
-face says "no history to judge lateness by yet".
+reminder comes after the same gap again. With no answered wait anywhere in the project the gap is that window itself
+(a wait that long is late by any history the engine could hold), and Temporal's view of the run says "no history to
+judge lateness by yet". Only `remind = false` leaves a wait with no timer.
 
 ```toml
 [waits]

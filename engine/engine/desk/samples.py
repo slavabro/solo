@@ -4,6 +4,7 @@ reads a field a type no longer has fails here, not on a screen."""
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
@@ -110,27 +111,39 @@ def run_told() -> dict[int | None, Any]:
 
 def run() -> str:
     """The run page for one finished run: four steps, the last that failed with a reason."""
-    return pages.run_page(settings(), flow_view(), run_record(), [], None, told=run_told())
+    return pages.run_page(settings(), flow_view(), run_record(), [], Reading(ops.Waits(), _read_now()), None,
+                          told=run_told())
 
 
 def run_going() -> str:
     """A run still going and resumable: the page shows Pause, Stop, Resume and the log behind "More actions"."""
-    return pages.run_page(settings(), flow_view(), run_record(ended=False, resumable=True), [], None)
+    return pages.run_page(settings(), flow_view(), run_record(ended=False, resumable=True, executor="engine"), [],
+                          Reading(ops.Waits(), _read_now()), None)
 
 
-def _pause(state: str) -> runlog.Pause:
-    """A person's pause of the sample run's Build, asked a few minutes ago (`pausing`: the step still stops)."""
-    return runlog.Pause("build", "7", state, "desk", "the payment sandbox is down until noon", _at(-4))
+def _pause(state: str) -> factory_flow.WaitOf:
+    """A person's pause of the sample run's Build, asked from the Desk a few minutes ago (`pausing`: the step still
+    stops), as the one reader words it (`flow.pause_wait`) from the run log's mark."""
+    mark = {"step": "build", "activity": "7", "state": state, "who": "desk",
+            "why": "the payment sandbox is down until noon", "at": _at(-4)}
+    run = runlog.Run("r-sample", PROJECT, "", "feature-delivery", "task", "42", "desk", "", "engine", "plan",
+                     _at(-30), data={runlog.PAUSE: json.dumps(mark)},
+                     steps=[runlog.StepRow(1, "build", 1, _at(-20))])
+    found = factory_flow.pause_wait(run)
+    assert found is not None
+    return found
 
 
 def run_paused() -> str:
     """A run whose Build a person paused: the paused word on its pill, who, why and since when, and Unpause."""
-    return pages.run_page(settings(), flow_view(), run_record(ended=False), [], None, pause=_pause("paused"))
+    return pages.run_page(settings(), flow_view(), run_record(ended=False), [], Reading(ops.Waits(), _read_now()),
+                          None, wait=_pause("paused"))
 
 
 def run_pausing() -> str:
     """A run whose pause was asked and whose step still stops at its next check: the pausing word, and Unpause."""
-    return pages.run_page(settings(), flow_view(), run_record(ended=False), [], None, pause=_pause("pausing"))
+    return pages.run_page(settings(), flow_view(), run_record(ended=False), [], Reading(ops.Waits(), _read_now()),
+                          None, wait=_pause("pausing"))
 
 
 def confirm_pause() -> str:
@@ -143,10 +156,10 @@ def confirm_pause() -> str:
 
 
 def pause_refused() -> str:
-    """Pause asked of a run that runs no step (it waits for a decision): the refusal, in the preview's words."""
+    """Pause asked of a run that waits for a decision: the refusal, in the preview's words."""
     run = run_record(ended=False)
-    return pages.error_page(settings(), "Pause", f"run {run['id']} is not running a step: there is nothing to pause",
-                            "/runs")
+    return pages.error_page(settings(), "Pause", f"run {run['id']} is not running a step: it waits for your decision, "
+                            "and a wait has nothing to pause", "/runs")
 
 
 # ---- the flow designer and the pages under it -------------------------------------------------------------------
@@ -167,7 +180,8 @@ def flow() -> str:
     weekly = ops.FlowSchedule(PROJECT, "feature-delivery", 0, ops.ScheduleView(
         "schedule/acme-shop/flow-feature-delivery-0", PROJECT, "flow-feature-delivery-0", False, "",
         NOW + timedelta(days=6)))
-    return pages.flow_page(settings(), view, None, form=TOKEN, scheduled=[weekly], just_added="build")
+    return pages.flow_page(settings(), view, None, form=TOKEN, scheduled=[weekly], just_added="build",
+                           waits=Reading(ops.Waits(), _read_now()))
 
 
 def add_step() -> str:
@@ -373,7 +387,7 @@ def report_record() -> dict[str, Any]:
     return {"schema": 2, "updated": _at(-2), "subject": {"kind": "task", "key": "7",
                                                           "title": "Checkout total: one owner of rounding"},
             "states": [{"word": "failed", "text": "Failed at Build"},
-                       {"word": "waiting", "text": "Needs you: decide what to do with the build"}],
+                       {"word": "waiting", "text": "Waits for you at Decide what to do with the build"}],
             "stages": {"items": ["Idea", "Design", "Build", "Review", "Merge", "Live"], "at": 2, "failed": True,
                        "note": "step Build"},
             "timeline": {"claim": "Build took 20 minutes against a usual 9: two tries that failed the same test.",
@@ -601,9 +615,9 @@ def new_task() -> str:
         Input("title", "Title", "text", True, ""), Input("kind", "Kind", "choice", False, "",
                                                          (("feature", "Feature"), ("bug", "Bug"))),
         Input("body", "What it asks", "long", False, "")))
-    words = actions.room_of(design_page.CAPTURE, design_page.SAMPLE_REF, settings().temporal)
-    # two images added (one with a screenshot's long name) and a file dragged over the box: what the script draws
-    shown = ui_form.ImagesState(added=design_page.ADDED, dropping=True)
+    words = actions.room_of(design_page.CAPTURE, design_page.CAPTURE_REF, settings())
+    # two images added (one with a screenshot's long name) and a third refused, over the room: what the script draws
+    shown = ui_form.ImagesState(added=design_page.ADDED, refused=design_page.REFUSED)
     return backlog_pages.new_task_page(settings(), made, TOKEN, words, shown)
 
 
@@ -616,7 +630,7 @@ def tasks_view() -> SettingsView:
                               bucket="Now", priority="P1"),
              tasks_model.Task("8", "Refund rounding", kind="bug", bucket="Now", priority="P0"),
              tasks_model.Task("9", "Export orders as CSV", kind="chore", bucket="Next"))
-    read = (datetime.now(timezone.utc) - timedelta(minutes=2)).isoformat()
+    read = _at(-2)
     return SettingsView(PROJECT, ".factory/tasks.toml", True, tuple(tasks_port.kinds()), ts, "GitHub Issues · acme/shop",
                         "https://github.example/acme/shop/issues", frozenset({"create", "update"}), (),
                         tasks_store.Feed(PROJECT, "GitHub Issues · acme/shop", read_at=read), 60, 900, tasks,
@@ -647,7 +661,7 @@ def backlog_view() -> BoardView:
     runs = [asked, ran("feature-delivery-20261201-091000-3c4d", "8", "review", -20)]
     waits = {asked.id: "Round each line, or only the total? The design says both, and the refunds page needs one."}
     bindings = factory_bindings.Bindings()
-    read = (datetime.now(timezone.utc) - timedelta(minutes=2)).isoformat()
+    read = _at(-2)
     board = factory_board.build(PROJECT, ts, tasks, [tasks_port.Bucket("Now", "2026-12-15"), tasks_port.Bucket("Next")],
                                 tasks_store.Feed(PROJECT, "GitHub Issues · acme/shop", read_at=read), runs,
                                 {flow.id: flow}, bindings, flow.id, factory_board.Filters(), {"build": "Build"},
@@ -659,19 +673,21 @@ def backlog_view() -> BoardView:
 def backlog_board() -> str:
     """One project's Backlog board: a card whose run waits on its agent's question says so in words, with the question."""
     view = backlog_view()
-    return backlog_pages.backlog_page(settings(), view, PROJECT, {}, TOKEN, whole=view.board)
+    return backlog_pages.backlog_page(settings(), view, PROJECT, {}, TOKEN, whole=view.board, now=NOW,
+                                      waits=Reading(ops.Waits(), NOW.timestamp()))
 
 
 def backlog_task() -> str:
     """The same board with task 7's details open (`?task=7`): its run note and runs table say the run waits for you,
     with the question its build agent asks."""
     view = backlog_view()
-    return backlog_pages.backlog_page(settings(), view, PROJECT, {"task": "7"}, TOKEN, whole=view.board)
+    return backlog_pages.backlog_page(settings(), view, PROJECT, {"task": "7"}, TOKEN, whole=view.board, now=NOW,
+                                      waits=Reading(ops.Waits(), NOW.timestamp()))
 
 
 def tasks_settings_page() -> str:
     """The Tasks settings: the source as a choice, the fields beside what the tasks hold, kinds, the plan."""
-    return backlog_pages.settings_page(settings(), tasks_view(), None, TOKEN, {})
+    return backlog_pages.settings_page(settings(), tasks_view(), None, TOKEN, {}, now=NOW)
 
 
 def confirm_settings() -> str:
@@ -887,13 +903,15 @@ def inbox() -> str:
                 "author": "Design",
                 "command": "factory engine flow answer feature-delivery-20261201-085000-1a2b approve OUTCOME",
                 "case": {"headline": "Approve the checkout total's design: one owner of rounding."}}
+    pause = _pause("paused")  # the one reader's words for a pause (flow.pause_wait), and for a hold (runlog.holds_words)
     paused = {**base, "run": "feature-delivery-20261201-081000-3c4d", "subject": "8", "step": "build",
               "step_name": "build", "shows": "", "outcomes": [], "kind": "paused", "offers": "unpause",
-              "says": "paused by desk: the payment sandbox is down until noon", "since": _at(-25),
+              "says": pause.says, "since": _at(-25), "late": "late: reminded 1 time",
               "command": "factory engine flow unpause feature-delivery-20261201-081000-3c4d"}
+    spend = factory_flow.WaitOf("spend", "build", runlog.holds_words("spend").capitalize(), _at(-10))
     held = {**base, "run": "feature-delivery-20261201-083000-5e6f", "subject": "9", "step": "build",
             "step_name": "build", "shows": "", "outcomes": [], "kind": "spend", "offers": "", "command": "",
-            "says": "the spend switch", "since": _at(-10)}
+            "says": spend.says, "waits_for": factory_flow.wait_words(spend), "since": _at(-10)}
     return inbox_pages.inbox_page(settings(), [decision, paused, held], [], TOKEN)
 
 

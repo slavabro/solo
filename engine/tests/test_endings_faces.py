@@ -88,7 +88,7 @@ class EveryFace(test_actions.Base, Served):
         self.assertEqual([html.unescape(str(p)).count(sentence) for p in listed], [1])
         self.assertIn(sentence, flow.outputs_text(run))
         blocks = report_fill.engine_blocks(run, lambda step: None, None, {"look": "Look"}, [], None,
-                                            dt.datetime.now(dt.UTC))
+                                            dt.datetime.now(dt.UTC), None)
         self.assertEqual(blocks["states"][0]["text"], sentence)
 
 

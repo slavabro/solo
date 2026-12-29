@@ -72,6 +72,8 @@ says = "Tried again at {at} and it passed."
 says = "Tried again at {at} and it ended badly again."
 [next.held_person]
 says = "The run waits for you: {what}."
+[next.held_paused]
+says = "The run is paused: {what}."
 [next.held_by_system]
 says = "The run is held: {what}."
 [next.resumable]
@@ -87,6 +89,8 @@ says = "Resume the run"
 says = "Answer"
 [do.flow-run]
 says = "Start a new run"
+[do.flow-unpause]
+says = "Unpause"
 
 [[kind]]
 id = "agent.exited"
@@ -159,12 +163,15 @@ sample = { step = "Build", client = "codex" }
 
 [[kind]]
 id = "step.missing_file"
-source = "command"
+source = "engine"
 classes = ["change"]
 names = ["step", "files"]
+optional = ["where"]  # each file with the kind of place it was looked for in; a record kept before it said none
 tone = "failed"
-says = "{step} did not leave {files}, which it must make."
-sample = { step = "Build", files = "build.md" }
+says = "{step} did not leave {where}, which it must make."
+says_without = "{step} did not leave {files}, which it must make."
+sample = { step = "Build", files = "build.md", where = "build.md in its folder" }
+sample_said = "Looked for build.md in ~/.local/state/solo/outputs/feature-delivery-1/build-3."
 
 [[kind]]
 id = "step.no_worktree"
@@ -218,6 +225,17 @@ quotes = true
 says = "{step} moved the branch itself, which only the factory may do."
 sample = { step = "Build" }
 sample_said = "HEAD moved from 89789e1 to eee8cc9 during the step"
+
+[[kind]]
+id = "step.changed_repo"
+source = "engine"
+classes = ["contract"]
+names = ["step"]
+tone = "failed"
+quotes = true
+says = "{step} only looks and reports, but it changed the repo; nothing of that was committed."
+sample = { step = "Write the report" }
+sample_said = "put back: notes.md"
 
 [[kind]]
 id = "step.not_committed"
@@ -442,6 +460,14 @@ times = ["from", "to"]
 tone = "cut"
 says = "The machine slept from {from} to {to} while {step} ran, so it was cut short."
 sample = { step = "Build", from = "2026-12-27T00:10:00Z", to = "2026-12-27T05:40:00Z" }
+
+[[kind]]
+id = "engine.paused"
+source = "engine"
+names = ["step"]
+tone = "note"
+says = "{step} was paused by a person: its session stopped and its work is kept until it is unpaused."
+sample = { step = "Build" }
 
 [[kind]]
 id = "engine.between_steps"

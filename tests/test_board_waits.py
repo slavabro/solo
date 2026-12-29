@@ -83,7 +83,8 @@ class TheBoardMarksWaitsByTheReader(unittest.TestCase):
         shown = tasks_cli.render_task(b.card("1"), b, [])
         self.assertIn(f"Deliver · Build · waits for you at build: {one_line} · ", shown)
         self.assertIn("◆ waits for you at approve", tasks_cli.card_line(b.card("3"), b))
-        self.assertIn(f"◆ waits for you at build: {one_line}", tasks_cli.card_line(b.card("1"), b))
+        with mock.patch.dict(os.environ, {"COLUMNS": "200"}):  # room enough: the question whole (#820 cuts it to fit)
+            self.assertIn(f"◆ waits for you at build: {one_line}", tasks_cli.card_line(b.card("1"), b))
         self.assertNotIn("\n", tasks_cli.card_line(b.card("1"), b))
 
 

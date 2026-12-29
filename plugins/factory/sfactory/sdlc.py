@@ -45,7 +45,10 @@ from .ui import fmt as ui_fmt
 from .config import CONFIG_NAME, Config
 
 FACTORY_DIR = Path(__file__).resolve().parents[1] / "sdlc"
-RUNS_IN_GONE = "`runs_in` is gone: every run executes in the engine"  # why a flow, a block or a start naming one is refused
+RUNS_IN_GONE = "`runs_in` is gone: every run executes in the engine"  # why a flow or a block naming it is warned
+# keys a flow, a patch flow or a block once had and no longer reads: accepted, ignored, and `check` warns to delete them
+# (as RETIRED_SETTINGS), so one stale key never stops a project
+RETIRED_KEYS = {"runs_in": RUNS_IN_GONE}
 # the run news that once carried a `task` key: a run on any subject carries `target` and `subject` instead
 RUN_NEWS = ("run.waiting", "run.ended", "run.late")
 TASK_KEY_GONE = ("the run news ({}) carries no `task`: a run on any subject says it with `target` (task, project, …) and `subject` (its key)")
@@ -385,7 +388,7 @@ def load_block(path: Path, ref: str, catalog: Catalog) -> tuple[Block | None, li
         raw = _toml(path)
     except SdlcError as e:
         return None, [str(e)]
-    problems = [RUNS_IN_GONE if k == "runs_in" else f"unknown key `{k}`" for k in sorted(set(raw) - BLOCK_KEYS)]
+    problems = [f"unknown key `{k}`" for k in sorted(set(raw) - BLOCK_KEYS - set(RETIRED_KEYS))]
     kind = raw.get("kind")
     if kind not in KINDS:
         return None, [f"{path}: `kind` must be one of {', '.join(KINDS)}"]
@@ -982,9 +985,8 @@ def resolve_patch_flows(processes: dict[str, Any], paths: dict[str, Path], repor
         if pid in stack:
             report.errors.append(f"{label}: extends itself ({' -> '.join((*stack, pid))})")
             return None
-        if bad := sorted(set(data) - PATCH_FLOW_KEYS):
-            report.errors.append(f"{label}: {RUNS_IN_GONE}" if bad == ["runs_in"] else
-                                 f"{label}: a flow that extends another has only {', '.join(sorted(PATCH_FLOW_KEYS))}; "
+        if bad := sorted(set(data) - PATCH_FLOW_KEYS - set(RETIRED_KEYS)):
+            report.errors.append(f"{label}: a flow that extends another has only {', '.join(sorted(PATCH_FLOW_KEYS))}; "
                                  f"unknown {', '.join(bad)}")
             return None
         ref = data["extends"]
@@ -992,6 +994,7 @@ def resolve_patch_flows(processes: dict[str, Any], paths: dict[str, Path], repor
         if not isinstance(base, dict):
             report.errors.append(f"{label}: extends `{ref}`, which is not a flow (factory:<id> or a flow of this project)")
             return None
+        report.warnings += [f"{label}: {RETIRED_KEYS[k]}: delete it" for k in RETIRED_KEYS if k in data]
         notes: list[str] = []
         merged, problems = apply_patch(base, data, label, gone_ok=pid in factory, notes=notes)
         report.warnings += [f"{label}: {n}" for n in notes]
@@ -1502,15 +1505,21 @@ def process_steps(project: "Project", pid: str, process: dict[str, Any]) -> dict
 def images_refusal(project: "Project", pid: str) -> str:
     """Why the flow can't be started with images (an action's `images` input), or "": no step of it, its calls
     expanded, takes them (`{"images": true}`), so nobody would read them; or it runs one at a time (`coalesce`), where a
-    start that joins its open run is dropped and a run goes on as new with its first start's input."""
+    start that joins its open run is dropped and a run goes on as new with its first start's input. A call that can't
+    be resolved proves nothing either way: unknown stays unknown, and `check` says what is wrong with the call."""
+    from . import callflow
+
     process = project.processes.get(pid)
     if not isinstance(process, dict):
         return ""
     if process.get("coalesce"):
         return f"flow `{pid}` runs one at a time (coalesce), so a start's images could be dropped"
+    expanded = callflow.expand(project, pid, process)
+    if expanded.problems:
+        return ""
     if not any(isinstance(step.get("inputs"), dict) and any(
             isinstance(item, dict) and item.get("images") is True for item in step["inputs"].values())
-            for step in _all_steps(process_steps(project, pid, process))):
+            for step in _all_steps({**process, "steps": expanded.steps})):
         return f"flow `{pid}` has no step that reads images ({{\"images\": true}})"
     return ""
 
@@ -1584,8 +1593,8 @@ def process_problems(process: Any, project: Project, known_events: set[str], pid
     if not isinstance(process, dict):
         return ["must be an object"]
     problems: list[str] = []
-    problems += [RUNS_IN_GONE if k == "runs_in" else f"unknown key `{k}` (known: {', '.join(sorted(PROCESS_KEYS))})"
-                 for k in sorted(set(process) - PROCESS_KEYS)]
+    problems += [f"unknown key `{k}` (known: {', '.join(sorted(PROCESS_KEYS))})"
+                 for k in sorted(set(process) - PROCESS_KEYS - set(RETIRED_KEYS))]
     problems += [f"unknown key `{k}`: a step's stage is its own `stage`, and its kind is its block's"
                  for k in ("stages",) if k in process]
     if not isinstance(process.get("name"), str) or not process["name"].strip():
@@ -1801,7 +1810,7 @@ def _pass_target(step: Mapping[str, Any], project: Project) -> Any:
     return exits.get({"script": "ok", "agent": "ok", "human": "approved"}[block.kind], "next") if isinstance(exits, dict) else "next"
 
 
-def side_pruned(project: Project, steps: list[Any]) -> tuple[list[Any], list[str], list[Any]]:
+def side_pruned(project: Project, steps: list[Any], shipped: bool = False) -> tuple[list[Any], list[str], list[Any]]:
     """(the steps that run, a note for each side path left out that a step that runs routes to, the steps left out).
     A side path is a run of side steps in a row (`"side": true`; never a parallel group), left out whole for the first
     of: a step on it needs a project setting that is unset; one resumes, or routes to, a step the flow does not have, or routes
@@ -1809,8 +1818,10 @@ def side_pruned(project: Project, steps: list[Any]) -> tuple[list[Any], list[str
     run onto the normal pass, a merge never pushed, or off the end of the flow, a failure ending the run ok); nothing
     on the normal pass routes to it (said by no note: a patch dropped what routed there). A route to a path left out is
     dropped (a word routed there is a plain failure again, which `on_fail` takes); so is a route a replacing block
-    (`[sdlc] replace`) cannot take, because it does not report the word. A route from the normal pass to a step the
-    flow never had stays, for `check` to refuse. Pure."""
+    (`[sdlc] replace`) cannot take, because it does not report the word: a route to a side step in any flow, and in a
+    flow the factory ships (`shipped`: the project neither wrote nor patched it) a route to any step, with the same
+    note; a project's own flow keeps such a route to a step of its normal pass, for `check` to refuse. A route from the
+    normal pass to a step the flow never had stays, for `check` to refuse. Pure."""
     tops = [s for s in steps if isinstance(s, dict)]
     paths: list[list[dict[str, Any]]] = []
     for i, step in enumerate(tops):
@@ -1819,8 +1830,6 @@ def side_pruned(project: Project, steps: list[Any]) -> tuple[list[Any], list[str
                 paths[-1].append(step)
             else:
                 paths.append([step])
-    if not paths:
-        return steps, [], []
     every = [x for s in tops for x in (s, *[i for i in s.get("steps") or [] if isinstance(i, dict)])]
     known, ids, side = {s.get("id") for s in every}, [s.get("id") for s in tops], {s["id"] for p in paths for s in p}
     notes: list[str] = []
@@ -1831,15 +1840,19 @@ def side_pruned(project: Project, steps: list[Any]) -> tuple[list[Any], list[str
         for word, target in (exits.items() if isinstance(exits, dict) else ()):
             if not isinstance(target, str):  # a malformed route: `check` says so
                 continue
-            if target in side and block is not None and block.kind == "script" and word != "ok" \
-                    and word not in block.outcomes and step.get("block") in project.replaced:
+            cannot = block is not None and block.kind == "script" and word != "ok" and word not in block.outcomes \
+                and step.get("block") in project.replaced
+            if cannot and (target in side or shipped):
                 dropped.add((step.get("id"), word))
                 notes.append(f"step `{step.get('id')}` runs `{block.ref}` in place of `{step.get('block')}`, which "
-                             f"does not report `{word}`: its route to side step `{target}` is left out")
+                             f"does not report `{word}`: its route to {'side step ' if target in side else ''}"
+                             f"`{target}` is left out")
             elif target in side:
                 into.setdefault(target, []).append(f"`{step.get('id')}` exits.{word} → `{target}`")
         if (back := next(iter(_routes({"on_fail": step.get("on_fail")})), None)) in side:
             into.setdefault(back, [])  # reached by a failure's way back, with no route to drop
+    if not paths and not dropped:
+        return steps, [], []
 
     def why(path: list[dict[str, Any]]) -> str:
         mine = [s.get("id") for s in path]
@@ -2176,12 +2189,16 @@ def retired_settings(project: Project) -> list[str]:
     for pid, proc in project.processes.items():
         if not isinstance(proc, dict):
             continue
+        found += [f"{project.paths[pid]}: {RETIRED_KEYS[k]}: delete it" for k in RETIRED_KEYS if k in proc]
         found += [f"{project.paths[pid]}: {said(k)}" for k in RETIRED_SETTINGS if k.startswith("limits.") and holds(proc, k)]
         for step in _all_steps(proc):
             found += [f"{project.paths[pid]}: step `{step.get('id')}`: {said(k)}" for k in RETIRED_SETTINGS
                       if not k.startswith("limits.") and holds(step, k)]
     for block in project.blocks.values():
         found += [f"{block.path}: {said(k)}" for k in RETIRED_SETTINGS if holds(block.defaults, k)]
+        if block.ref.startswith("repo:"):  # a project's own block file: the keys it still carries (read again here)
+            with contextlib.suppress(SdlcError, OSError):
+                found += [f"{block.path}: {RETIRED_KEYS[k]}: delete it" for k in RETIRED_KEYS if k in _toml(block.path)]
     return found
 
 
@@ -2456,9 +2473,11 @@ REVIEW, CI = "review", "ci"  # the roles (catalog [roles]) of the judgments a he
 def unchecked_heads(entries: list[dict[str, Any]]) -> list[str]:
     """The routes `writer → asker` along which a step that asks a person about the head (`binds: head`) is reached from
     a step that may change the work without the flow's review and then its CI after it (each when the flow has one). A writer is every agent step but the review
-    itself: the factory commits whatever an agent step leaves, whatever its block is for. Every route is followed: the
+    itself and a step whose block is `read_only` (its session writes only its output folder and a change to the repo
+    fails it at its close, nothing committed): the factory commits whatever any other agent step leaves, whatever its block is for.
+    Every route is followed: the
     normal pass, each `exits` target and each `on_fail.back_to`; a route back through the review and CI is fine.
-    `entries` are the flow's steps in order, each with its block's `kind`."""
+    `entries` are the flow's steps in order, each with its block's `kind` (and `read_only`)."""
     by = {e["id"]: e for e in entries}
     order = [e["id"] for e in entries]
     reviewed = any(e.get("role") == REVIEW for e in entries)
@@ -2479,7 +2498,7 @@ def unchecked_heads(entries: list[dict[str, Any]]) -> list[str]:
                 out.append(nxt)
         return out
 
-    writers = [e["id"] for e in entries if e.get("kind") == "agent" and e.get("role") != REVIEW]
+    writers = [e["id"] for e in entries if e.get("kind") == "agent" and e.get("role") != REVIEW and not e.get("read_only")]
     found: list[str] = []
     for writer in writers:
         seen: set[tuple[str, int]] = set()
@@ -2506,7 +2525,7 @@ def unchecked_heads(entries: list[dict[str, Any]]) -> list[str]:
 
 def head_problems(project: "Project", process: dict[str, Any]) -> list[str]:
     """`unchecked_heads` on a flow as it runs (its calls expanded), in `check`'s words."""
-    entries = [{**s, "kind": block.kind, "role": block.role} for s in _all_steps(process)
+    entries = [{**s, "kind": block.kind, "role": block.role, "read_only": block.read_only} for s in _all_steps(process)
                if isinstance(s.get("block"), str) and (block := project.blocks.get(s["block"])) is not None]
     return [f"step `{route.split(' → ')[1]}` asks about a head that step `{route.split(' → ')[0]}` may have changed with "
             "no review and CI after it: an agent step's work is committed, so put it before the review or make it a "

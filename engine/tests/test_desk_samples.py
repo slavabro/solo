@@ -54,9 +54,9 @@ class EverySamplePageTest(unittest.TestCase):
         from engine import attachments
         from engine.factory import ui_form
         row = re.search(r"<template>(.*?)</template>", ui_form.images_field(
-            "in.x", "X", "", 1000, ["image/png"], attachments.words(1000)), re.S).group(1)
+            "in.x", "X", "", 1000, ["image/png"], attachments.words(1000, 2)), re.S).group(1)
         empty_row = re.sub(r'(src|class)="[^"]*"', "", row)
-        for address, dropping in (("/sample/new-task", 1), ("/design?part=images", 1)):
+        for address, dropping in (("/sample/new-task", 0), ("/design?part=images", 1)):
             with self.subTest(address):
                 page = preview.answer(address)[0]
                 drawn = re.sub(r"<template>.*?</template>", "", page, flags=re.S)
@@ -66,7 +66,39 @@ class EverySamplePageTest(unittest.TestCase):
                     self.assertEqual(re.sub(r'(src|class)="[^"]*"', "", re.sub(r'(<span[^>]*>)[^<]*', r"\1", r)),
                                      empty_row)
                 self.assertEqual(drawn.count('class="images-field dropping"'), dropping)
-                self.assertIn("Drop the image here to add it.", drawn)
+                self.assertEqual("Drop the image here to add it." in drawn, bool(dropping))
+
+    def test_a_refusal_is_drawn_as_the_script_draws_one(self):
+        """`ImagesState.refused`: the status line the script marks `refused` (FORM_CSS: the warning sign, the attention
+        tint) with the refusal's words, on `/design` and on the new-task sample; the script marks the same class. How
+        it looks is the `design-images` look's and the real browser's (test_images_browser)."""
+        import html
+        from engine.desk import design_page
+        from engine.factory import ui, ui_form
+        said = html.escape(design_page.REFUSED, quote=False)
+        self.assertRegex(ui_form.FORM_CSS, r"\.note\.refused[^{]*\{")  # the part's CSS has a rule for it
+        self.assertRegex(ui.JS, r"classList\.toggle\(\s*[\"']refused[\"']")  # and its script sets that class
+        for address in ("/design?part=images", "/sample/new-task"):
+            with self.subTest(address):
+                page = re.sub(r"<template>.*?</template>", "", preview.answer(address)[0], flags=re.S)
+                [note] = re.findall(r'<span class="note refused" role="status"[^>]*data-images-say>([^<]*)</span>', page)
+                self.assertEqual(note, said)
+                self.assertIn("does not fit", note)
+        self.assertIn("A file refused", preview.answer("/design?part=images")[0])
+
+    def test_the_part_is_given_how_many_images_a_start_takes_with_the_words_its_script_says(self):
+        """The count `act` checks (attachments.count_room) is the part's too (data-most), with its refusal in the
+        screen's words, so the script refuses one more before the form is sent."""
+        import html
+        from engine import attachments
+        from engine.desk import design_page
+        self.assertGreater(design_page.MOST, 0)
+        many = html.escape(attachments.TOO_MANY.format(name="{name}", most=design_page.MOST))
+        for address in ("/design?part=images", "/sample/new-task"):
+            with self.subTest(address):
+                page = preview.answer(address)[0]
+                self.assertIn(f'data-most="{design_page.MOST}" data-says-many="{many}"', page)
+                self.assertNotIn(" start", html.unescape(many))  # the screen's words, not the engine's
 
     def test_every_picture_a_sample_draws_is_served_and_allowed_by_the_policy_it_is_sent_with(self):
         addresses = [f"/sample/{k}" for k in samples.PAGES] + ["/design", "/design?part=images"]

@@ -583,22 +583,28 @@ def busy(project: str, process: str, target: str, subject: str, trigger: str = "
 
 
 ENGINE_EXECUTOR = "engine"  # where every run executes; a closed run of the old session executor keeps "session"
+SESSION_EXECUTOR = "session"  # the old session executor: a run of it open at the change is taken over by the engine
+DOCTOR_EXECUTOR = "doctor"  # `factory doctor`'s scratch run, driven in its own process: no workflow holds it, and the
+# engine's readers leave it alone
+EXECUTORS = (ENGINE_EXECUTOR, DOCTOR_EXECUTOR)  # what a new run may record
 
 
 def start(project: str, root: str, process: str, *, target: str = "project", subject: str = "", who: str = "",
           session: str = "", billing: str = "plan", event: str = "",
           data: dict[str, str] | None = None, depth: int = 0, workflow: str = "", trigger: str = "manual",
-          person: bool = False, execution: str = "", parallel: bool = False) -> Run:
+          person: bool = False, execution: str = "", parallel: bool = False, executor: str = ENGINE_EXECUTOR) -> Run:
     """A new run, in one transaction with the one-at-a-time rule (`busy`): Busy when an open run keeps it back. Every
-    run executes in the engine. A start names its workflow `execution`: started again by a retry of the same execution
+    run executes in the engine, but `factory doctor`'s, which says so (DOCTOR_EXECUTOR). A start names its workflow `execution`: started again by a retry of the same execution
     (an attempt that died after it recorded the run), it gets that run back, never Busy on itself. A run that takes a
     run place takes it later, before its first step that works (`take`)."""
     if billing not in BILLING:
         raise RunLogError(f"billing is one of {', '.join(BILLING)}")
     if trigger not in TRIGGERS:
         raise RunLogError(f"trigger is one of {', '.join(TRIGGERS)}")
+    if executor not in EXECUTORS:
+        raise RunLogError(f"executor is one of {', '.join(EXECUTORS)}")
     run = _new(project, root, process, target=target, subject=subject, who=who, session=session,
-               executor=ENGINE_EXECUTOR, billing=billing, event=event, data=data, depth=depth, workflow=workflow,
+               executor=executor, billing=billing, event=event, data=data, depth=depth, workflow=workflow,
                trigger=trigger, person=person, execution=execution)
     con = connect()
     try:
@@ -845,14 +851,6 @@ def answer_of(run: Run, update_id: str, step: str, attempt: int) -> dict[str, st
     return None
 
 
-def mark_pause(run_id: str, step: str, activity: str, who: str, why: str) -> bool:
-    """`reconcile`'s repair: a paused activity Temporal holds with no mark gets one (`paused`, who and why from the pause
-    info). False when a mark already stands."""
-    def change(data: dict[str, str]) -> dict[str, str] | None:
-        return None if PAUSE in data else {**data, PAUSE: _mark(step, activity, "paused", who, why)}
-    return _change(run_id, change, refuse_ended=True)
-
-
 def begin(run_id: str, step: str, model: str = "") -> StepRow:
     run = _need(run_id)
     if run.ended:
@@ -1017,20 +1015,6 @@ def remind(run_id: str, seq: int, step: str, gap_seconds: float) -> int:
     Returns how many there are now."""
     hook(run_id, seq, REMINDED, step, "reminder", 0, gap_seconds)
     return reminders(run_id, seq)
-
-
-def late(run: Run, after: float | None = None, since: dt.datetime | None = None, at: str = "") -> bool:
-    """Whether the run's open wait for a person is longer than the gap its past waits give (`gap`), or than `after` (a
-    person's [waits] remind_after_seconds) when given. False with no open step or no history: lateness is read, never
-    guessed. `at`: when the wait began, when it is not the open step's start (an agent's question)."""
-    row = run.open_step
-    if run.ended or row is None:
-        return False
-    limit = after if after else gap(run.project, run.process, row.step, since)
-    begun = parse_ts(at or row.begun)
-    if not limit or begun is None:
-        return False
-    return (dt.datetime.now(dt.timezone.utc) - begun).total_seconds() > limit
 
 
 def wait_report(project: str, since: dt.datetime | None = None) -> dict[str, Any]:
@@ -1281,13 +1265,13 @@ def run_ending(run: Run) -> endings.Ending | None:
     return _run_ending(run, endings_of([run]))
 
 
-def _waits(run: Run) -> bool:
-    """Whether the open run waits for a person (a decision, an agent's question, a pause): the one reader of waits every
-    face uses (flow.wait_of), asked here so no face tells it on its own."""
+def _waits(run: Run) -> Any:
+    """What the open run waits for when it is a person (a decision, an agent's question, a pause), else None: the one
+    reader of waits every face uses (flow.wait_of), asked here so no face tells it on its own."""
     from . import flow
 
     wait = flow.wait_of(run)
-    return wait is not None and wait.kind in flow.PERSON_KINDS
+    return wait if wait is not None and wait.kind in flow.PERSON_KINDS else None
 
 
 def _next(run: Run, row: StepRow | None) -> endings.Next:
@@ -1299,7 +1283,9 @@ def _next(run: Run, row: StepRow | None) -> endings.Next:
                  else "again_failed")
         return endings.Next(state, at=later.begun)
     if not run.ended:
-        if _waits(run):
+        if (wait := _waits(run)) is not None:
+            if wait.kind == "paused":  # only an unpause moves it: its words are the one reader's (flow.pause_wait)
+                return endings.Next("held_paused", what=f"step {wait.step}, {wait.says[:1].lower()}{wait.says[1:]}")
             step = run.open_step
             return endings.Next("held_person", what=f"an answer at {step.step}" if step else "an answer")
         return endings.Next("held_by_system", what=holds_words(run.held, run.data)) if run.held else endings.Next("")
@@ -1313,6 +1299,8 @@ def _can_do(run: Run, row: StepRow | None, nxt: endings.Next) -> tuple[endings.D
     if nxt.state == "held_person":
         step = run.open_step
         return (endings.Do("answer", "answer", {"run": run.id, **({"step": step.step} if step else {})}),)
+    if nxt.state == "held_paused":
+        return (endings.Do("flow-unpause", "flow-unpause", {"run": run.id}),)
     if run.executor != ENGINE_EXECUTOR:  # a closed run of the old session executor: its history only
         return ()
     stopped = _failed_step(run)

@@ -1,6 +1,0 @@
-kind = "agent"
-skill = "support-resolve"
-merges_main = true
-
-[defaults]
-model = "sonnet"

@@ -17,7 +17,7 @@ sys.path.insert(0, str(ROOT / "plugins" / "factory"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from sfactory import agentsession, brief, config, flow, runlog, sdlc  # noqa: E402
-from test_flow import FEATURE, SHOP, Base, ending_for, make_project  # noqa: E402
+from test_flow import FEATURE, SHOP, Base, ending_for, git, make_project  # noqa: E402
 
 # verify prints what build left in why.txt and fails: each build says how the next check fails
 LOOP = json.loads(json.dumps(FEATURE))
@@ -382,6 +382,47 @@ class NoBudget(Base):
             (Path(run.root) / "why.txt").write_text("a CI job was cancelled by its runner")
             flow.execute(p, run.id, "verify")
             self.assertEqual(flow.advance(p, runlog.get(run.id))["how"], "ask")
+
+
+CONFLICTS = ('kind = "script"\nname = "Checks"\ndoes = "Says the head conflicts with its base."\n'
+             'run = [' + json.dumps('echo \'{"summary": "#7 conflicts", "outcome": "conflict"}\' > "$FACTORY_RESULT"; exit 1')
+             + ']\noutcomes = ["conflict"]\nruns_in = ["session", "engine"]\n')
+
+
+class ConflictReturn(Base):
+    """A checks step that fails with `conflict` routed back to an agent step (as `upgrade` and `skills-review` route it to
+    their work step) is bounded by the guard every return has, with no limit of its own: the first return runs, and the
+    same word a second time asks a person."""
+
+    def test_a_conflict_sent_back_to_the_work_with_nothing_changed_asks_a_person_and_runs_no_third_time(self):
+        flows = {"feature": {**FEATURE, "steps": [*FEATURE["steps"][:3],
+                                                  {"id": "checks", "block": "repo:checks", "exits": {"conflict": "build"}}]}}
+        repo = make_project(self.base, flows, '[verify]\ncommands = ["true"]\n')
+        (repo / ".factory/blocks/checks.toml").write_text(CONFLICTS)
+        git("add", "-A", cwd=repo)
+        git("commit", "-qm", "checks", cwd=repo)
+        git("push", "-q", "origin", "main", cwd=repo)
+        run = runlog.start(SHOP, str(repo), "feature")
+        with flow.at_ref(repo, config.Revision("origin/main", "")) as p:
+            flow.begin(p, run.id, "design")
+            flow.end(p, run.id, "design", "ok")
+            flow.answer(p, run.id, "approve", "approved")
+            self.assertTrue(flow.begin(p, run.id, "build")["ok"])  # the first time round: the word routes it back
+            flow.end(p, run.id, "build", "ok")
+            flow.execute(p, run.id, "checks")
+            last = runlog.get(run.id).steps[-1]
+            self.assertEqual((last.step, last.result, last.cause), ("checks", "failed", "conflict"))
+            self.assertEqual(flow.advance(p, runlog.get(run.id))["step"]["id"], "build")  # its route, not `on_fail`
+            back = flow.begin(p, run.id, "build")  # its first return runs, told why: what the engine merges main before
+            self.assertTrue(back["ok"])
+            self.assertIn("- Checks failed: Checks reported “conflict”", back["context"])
+            flow.end(p, run.id, "build", "ok")
+            got = flow.execute(p, run.id, "checks")  # the same word again: the step's guard asks, no third round runs
+            self.assertEqual(got["result"], "asks")
+            self.assertIn("`checks` failed the same way again", got["asks"])
+            nxt = flow.advance(p, runlog.get(run.id))
+            self.assertEqual((nxt["step"]["id"], nxt["how"]), ("checks", "ask"))
+        self.assertEqual(brief.waiting_runs(), {run.id})
 
 
 class Sleep(Base):

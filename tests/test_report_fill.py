@@ -48,15 +48,35 @@ def run(steps, ended=None, result="", rid="r1", process="build", project="o/p"):
 NOW = T0 + dt.timedelta(minutes=50)
 
 
-def blocks(r, usual=lambda step: None, hooks=(), task=None):
-    return fill.engine_blocks(r, usual, INFO, NAMES, list(hooks), task, NOW)
+def blocks(r, usual=lambda step: None, hooks=(), task=None, wait=None):
+    return fill.engine_blocks(r, usual, INFO, NAMES, list(hooks), task, NOW, wait)
+
+
+def waits_at(step_id, question="", handled=""):
+    """The one reader's item (flow.waiting, kept by brief.person_wait) for a run that waits at `step_id`."""
+    return {"run": "r1", "step": step_id, "step_name": step_id, "question": question, "handled": handled}
 
 
 class Blocks(unittest.TestCase):
-    def test_a_run_at_an_agent_step_is_running_and_at_a_human_step_waits_for_you(self):
-        self.assertEqual(blocks(run([step(1, "start", 0, 1, "ok"), step(2, "plan", 1)]))["states"], [{"word": "running", "text": "Running: Plan the fix"}])
-        waits = blocks(run([step(1, "start", 0, 1, "ok"), step(2, "approve", 1, person=True)]))
-        self.assertEqual(waits["states"], [{"word": "waiting", "text": "Needs you: You decide"}])
+    def test_a_run_the_reader_says_waits_waits_for_you_whatever_its_steps_kind(self):
+        at_human = run([step(1, "start", 0, 1, "ok"), step(2, "approve", 1)])
+        self.assertEqual(blocks(at_human, wait=waits_at("approve"))["states"],
+                         [{"word": "waiting", "text": "Waits for you at You decide"}])
+        at_agent = run([step(1, "start", 0, 1, "ok"), step(2, "plan", 1)])
+        asked = blocks(at_agent, wait=waits_at("plan", "Which  table\nholds it?"))
+        self.assertEqual(asked["states"], [{"word": "waiting", "text": "Waits for you at Plan the fix: Which table holds it?"}])
+
+    def test_a_wait_support_handles_reads_as_with_support(self):
+        r = run([step(1, "start", 0, 1, "ok"), step(2, "plan", 1)])
+        self.assertEqual(blocks(r, wait=waits_at("plan", "Again?", handled="support"))["states"],
+                         [{"word": "waiting", "text": "With support at Plan the fix"}])  # the question is the case's
+
+    def test_a_run_the_reader_does_not_hold_waiting_is_running_even_at_a_human_step(self):
+        """The reader drops a wait whose session works on (brief.person_wait gives None): the step's kind decides nothing."""
+        self.assertEqual(blocks(run([step(1, "start", 0, 1, "ok"), step(2, "approve", 1)]))["states"],
+                         [{"word": "running", "text": "Running: You decide"}])
+        self.assertEqual(blocks(run([step(1, "start", 0, 1, "ok"), step(2, "plan", 1)]))["states"],
+                         [{"word": "running", "text": "Running: Plan the fix"}])
 
     def test_an_ended_run_says_how_it_ended_and_a_failed_one_says_where(self):
         self.assertEqual(blocks(run([step(1, "start", 0, 1, "ok")], ended=2, result="ok"))["states"][0], {"word": "done", "text": "Done"})
@@ -111,7 +131,7 @@ class Blocks(unittest.TestCase):
         b = blocks(run([]))
         self.assertEqual((b["timeline"], b["proof"]), (None, None))
         self.assertEqual([d["k"] for d in b["details"]], ["Flow", "Run", "Started", "Started by"])
-        self.assertIsNone(fill.engine_blocks(run([]), lambda s: None, None, {}, [], None, NOW)["stages"])
+        self.assertIsNone(fill.engine_blocks(run([]), lambda s: None, None, {}, [], None, NOW, None)["stages"])
 
     def test_the_same_run_always_makes_the_same_blocks(self):
         r = run([step(1, "start", 0, 1, "ok"), step(2, "plan", 1, 4, "ok")], ended=4, result="ok")
@@ -119,7 +139,8 @@ class Blocks(unittest.TestCase):
 
     def test_every_block_it_makes_holds_the_contract(self):
         r = run([step(1, "start", 0, 1, "ok"), step(2, "approve", 1, person=True)])
-        report = {"schema": model.SCHEMA, "subject": {"kind": "task", "key": "300", "title": "x"}, **{k: v for k, v in blocks(r).items() if v is not None}}
+        report = {"schema": model.SCHEMA, "subject": {"kind": "task", "key": "300", "title": "x"},
+                  **{k: v for k, v in blocks(r, wait=waits_at("approve")).items() if v is not None}}
         self.assertEqual(model.check(report), [])
 
 

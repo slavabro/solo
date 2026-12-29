@@ -203,6 +203,18 @@ class RenderTest(unittest.TestCase):
         self.assertIn('data-state="failed"><svg', pages.deploy_page(self.settings, deploy))
         self.assertIn("<span>Failed (exit 2)</span>", pages.deploy_page(self.settings, deploy))
 
+    def test_the_system_pages_finding_says_runs_that_cannot_move_beside_a_healthy_engine(self):
+        stuck = ops.Stuck(workflow="flow/local/demo/qa/r1", run="", flow="qa", why="no worker polls build b6")
+        plan = ops.DeployPlan("~/src", "a" * 40, "main", "b1", "a" * 40, None)
+        live = pages.Live(snapshot((schedule(True),)), pollers={"b1": NOW}, stuck=[stuck])
+        html = pages.engine_page(self.settings, live, plan, [], "f")
+        finding = html.split('class="finding"', 1)[1].split("</p>", 1)[0] if 'class="finding"' in html else html
+        self.assertIn("nothing new to deploy", finding)
+        self.assertRegex(finding, r"1 run cannot move[^<]*: <a href=\"#stuck\">see below</a>")
+        healthy = pages.engine_page(self.settings, pages.Live(snapshot((schedule(True),)), pollers={"b1": NOW}),
+                                    plan, [], "f")
+        self.assertNotIn('<a href="#stuck">see below</a>', healthy)
+
     def test_deploys_show_what_needs_you_then_a_glance_and_fold_the_rest(self):
         """The newest deploy, failed, always shows; a deploy still running too; then a glance of the rest, newest
         first, and every other one under "N more"."""
@@ -637,6 +649,50 @@ class SafetyTest(unittest.TestCase, Isolated, Served):
                                    headers={"Referer": f"{here}/projects"})
         self.assertEqual(status, 503)  # the engine is down here; a refusal (409) goes back the same way
         self.assertIn('<a href="/projects">Back</a>', page)
+
+    def test_the_body_limit_follows_what_an_act_may_carry_only_for_an_act_that_says_who_sent_it(self):
+        """Every body may be as big as the largest webhook; only an act that has shown who sent it (a change POSTed to
+        `/act/` with this desk's cookie, the API's `act` with a token that may make it) may carry `image_bytes` of
+        images and words as a form encodes them (attachments.body_bytes), checked from the head before the body is
+        read. A change to engine.toml is live. The webhook's size is made small here, so the bodies are."""
+        from engine import attachments, tokens
+        small = mock.patch.object(desk_server, "WEBHOOK_BYTES", 100)
+        small.start()
+        self.addCleanup(small.stop)
+        install.desk_token()
+        here = f"http://localhost:{self.port}"
+        written = install.SETTINGS.read_text()
+        api_token = tokens.make(self.settings, "laptop", "act", "person")
+
+        def sent(size: int, target: str = "/act/spend", **headers: str) -> int:
+            return self.get(target, method="POST", origin=here, body=b"x" * size, headers=headers)[0]
+
+        install.SETTINGS.write_text(written + "image_bytes = 30\n")  # base64 40, three times when a form posts it: 120
+        self.assertEqual(attachments.body_bytes(30), 120)
+        self.assertEqual(sent(101), 413)  # no cookie yet: a webhook's size, however it is sent
+        self.sign_in()
+        self.assertNotEqual(sent(120), 413)  # signed in, an act at the largest image size is read (and judged)
+        self.assertEqual(sent(121), 413)
+        self.assertEqual(sent(101, "/projects"), 413)  # signed in, but no act: a webhook's size
+        self.assertEqual(self.get("/act/spend", host="evil.example", method="POST", origin=here, body=b"x" * 101)[0],
+                         413)  # a host not served: before anything else
+        act = "/api/v1/projects/local/demo/act"
+        self.assertNotEqual(sent(120, act, Authorization=f"Bearer {api_token}"), 413)  # the API's act, its token good
+        self.assertEqual(sent(101, act, Authorization="Bearer solo_not-a-token"), 413)
+        self.assertEqual(sent(101, act), 413)  # no token
+        self.assertEqual(sent(101, "/api/v1/engine/reconcile", Authorization=f"Bearer {api_token}"), 413)  # no act
+        install.SETTINGS.write_text(written + "image_bytes = 1\n")  # lowered: the webhook's size bounds it, at once
+        self.assertEqual(sent(101), 413)
+        self.assertNotEqual(sent(100), 413)
+
+    def test_a_broken_engine_toml_is_said_once_in_one_sentence_naming_it(self):
+        """engine.toml is read once per request, for the body's limit and the answer; when it can't be read the answer
+        is the one sentence that names it, the body never read."""
+        install.SETTINGS.write_text("repos = [\n")  # not TOML
+        for method, body in (("GET", b""), ("POST", b"x" * 10)):
+            status, _, text = self.get("/", method=method, body=body)
+            self.assertEqual(status, 500)
+            self.assertTrue(text.startswith("Solo Desk: engine.toml could not be read: "), text)
 
     def test_a_request_never_makes_the_token(self):
         status, _, body = self.get("/?token=anything")
@@ -1870,6 +1926,104 @@ class DeskRestartTest(unittest.TestCase, Served):
                 return body
             time.sleep(0.1)
         self.fail(f"the deploy page never said {until}")
+
+
+class WaitsReadOnceTest(unittest.TestCase):
+    """#820: who waits on what is read once (Desk.waits_kept) and shared by every project's board counts; the backlog
+    samples are drawn on the sample clock."""
+
+    def test_every_projects_count_shares_one_read_of_who_waits(self) -> None:
+        from types import SimpleNamespace
+
+        from engine import backlog
+
+        desk = Desk(load_settings=lambda: EngineSettings(), github=repos.GitHub(background=False), background=False)
+        self.addCleanup(desk.close)
+        settings = EngineSettings()
+        read: list[str] = []
+        given: list[tuple[str, Any]] = []
+        one = ops.Waits({"r-1": ""})
+
+        def waits(s: EngineSettings) -> ops.Waits:
+            read.append("waits")
+            return one
+
+        def board(settings: EngineSettings, project_id: str, filters: Any, runs: Any = None, *,
+                  waits: ops.Waits | None = None) -> Any:
+            given.append((project_id, waits))
+            return SimpleNamespace(board=SimpleNamespace(counts={"open": 1}, cards=[]))
+        names = ("o/one", "o/two", "o/three")
+        with mock.patch.object(ops, "waits", waits), mock.patch.object(backlog, "has_tracker", return_value=True), \
+                mock.patch.object(backlog, "board", board):
+            counts = [desk_server.counted(settings, n, partial(desk.waits_kept, settings)) for n in names]
+        self.assertEqual(read, ["waits"])  # three projects, one read
+        self.assertEqual([p for p, _ in given], list(names))
+        self.assertTrue(all(w is one for _, w in given))
+        self.assertEqual([c.counts for c in counts if c is not None], [{"open": 1}] * 3)
+
+    def test_a_failed_read_of_who_waits_is_said_never_taken_for_nothing_waits(self) -> None:
+        desk = Desk(load_settings=lambda: EngineSettings(), github=repos.GitHub(background=False), background=False)
+        self.addCleanup(desk.close)
+        with mock.patch.object(ops, "waits", side_effect=OSError("the run log is locked")):
+            with self.assertRaisesRegex(ops.OpError, "Couldn’t read who waits on what: .*the run log is locked"):
+                desk.waits_kept(EngineSettings())
+            self.assertIn("the run log is locked", desk.waits_read(EngineSettings()).error)
+
+    def test_who_waits_is_a_reading_of_its_own_and_an_old_answer_after_a_failed_refresh_is_kept_with_why(self) -> None:
+        """Kept under `run.waits` (the inbox's source and freshness), not inside the engine's state; a refresh that
+        failed keeps the last answer with why: the pages say it once as not current (pages.as_of) and the counts go
+        on with it, as before the read moved here. Only no answer at all is raised."""
+        desk = Desk(load_settings=lambda: EngineSettings(), github=repos.GitHub(background=False), background=False)
+        self.addCleanup(desk.close)
+        settings = EngineSettings()
+        one = ops.Waits({"r-1": ""})
+        with mock.patch.object(ops, "waits", return_value=one):
+            self.assertIs(desk.waits_kept(settings), one)
+        read = desk.readings.of("run.waits").peek(settings.repos)
+        self.assertIs(read.value, one)
+        self.assertEqual(read.source, READERS["inbox"].source)
+        self.assertEqual(READERS["run.waits"].fresh, READERS["inbox"].fresh)
+        self.assertIsNone(desk.readings.of("engine.state").peek("waits").value)  # no second fact in the engine's state
+        desk.readings.tune({"run.waits": {"fresh_seconds": 0}})  # its freshness over: the next look reads again
+        with mock.patch.object(ops, "waits", side_effect=OSError("the case log is locked")):
+            kept = desk.waits_read(settings)
+            self.assertIs(kept.value, one)  # the last good answer, with why the refresh failed
+            self.assertIn("the case log is locked", kept.error)
+            self.assertIs(desk.waits_kept(settings), one)
+
+    def test_the_board_pages_say_how_current_who_waits_is_by_name_only_when_it_is_not(self) -> None:
+        """backlog_pages.waits_note, at the page's moment: a current reading says nothing; a stale one, a failed one
+        with an answer held and one with no answer each say once, naming who waits on what (not the board's own age),
+        the cause once and Try again when the last try failed."""
+        from engine.desk import backlog_pages
+        from engine.readings import Reading
+
+        reader, cause = READERS["run.waits"], "the case log is locked"
+        now = datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)
+        at = now.timestamp()
+        note = backlog_pages.waits_note
+        self.assertEqual(note(Reading(ops.Waits(), at - 1, reader=reader), now), "")  # current: no line
+        stale = note(Reading(ops.Waits(), at - reader.stale - 60, reader=reader), now)
+        self.assertEqual(stale.count("Who waits on what is stale"), 1)
+        self.assertNotIn("Try again", stale)
+        failed = note(Reading(ops.Waits(), at - 300, cause, reader=reader), now)
+        self.assertEqual(failed.count("Who waits on what is not current"), 1)
+        self.assertIn("read 5 min ago", failed)  # aged at the page's moment, not the clock's
+        self.assertEqual((failed.count(cause), failed.count("Try again")), (1, 1))
+        unread = note(Reading(None, None, cause, reader=reader), now)
+        self.assertEqual((unread.count("Who waits on what could not be read"), unread.count(cause)), (1, 1))
+        later = now + timedelta(seconds=reader.stale + 60)  # the same reading, a page drawn later: stale by then
+        self.assertIn("Who waits on what is stale", note(Reading(ops.Waits(), at, reader=reader), later))
+
+    def test_the_backlog_samples_are_read_on_the_sample_clock(self) -> None:
+        """The feed was read two minutes before the samples' moment, and the pages age it at that moment."""
+        from engine.desk import samples
+
+        read_at = samples.backlog_view().board.feed.read_at
+        self.assertEqual(datetime.fromisoformat(read_at), samples.NOW - timedelta(minutes=2))
+        self.assertEqual(samples.tasks_view().feed.read_at, read_at)
+        for page in (samples.backlog_board(), samples.backlog_task(), samples.tasks_settings_page()):
+            self.assertIn("read 2 min ago", page)
 
 
 class EngineReadsTest(unittest.TestCase):

@@ -46,6 +46,29 @@ class IsolationTest(unittest.TestCase):
         self.assertTrue(all(p.startswith("/") for p in box["filesystem"]["denyRead"]))  # `~` expanded
         self.assertEqual(doc["permissions"]["defaultMode"], "dontAsk")
 
+    def test_a_read_only_session_writes_only_its_folders_and_its_box_is_proved(self):
+        """`read_only` (a block that only looks and reports): the box writes only the run's folders, the whole checkout
+        is denied to a shell command and to the Edit tool, and git's folders are not writable; the format's own verifier
+        accepts it against the read-only boundary and refuses each way of weakening it. A normal box is unchanged."""
+        cfg = self.load('[agent.sandbox]\nwrite = ["/x/cache"]\n')
+        here = str(self.root.resolve())
+        doc = agentsandbox.build(cfg, self.root, ["/run/folder"], read_only=True)
+        files = doc["sandbox"]["filesystem"]
+        self.assertEqual(files["allowWrite"], ["/run/folder"])  # not git's folders, not the config's extra writes
+        self.assertIn(here, files["denyWrite"])
+        self.assertLessEqual({f"Edit(/{here})", f"Edit(/{here}/**)"}, set(doc["permissions"]["deny"]))
+        fmt = agentsandbox.FORMATS["claude"]
+        bound = agentprobe.boundary(cfg, self.root, ["/run/folder"], read_only=True)
+        self.assertEqual(bound.writable, ("/run/folder",))
+        self.assertEqual(fmt.verify(doc, bound), [])
+        for kind in agentsandbox.WEAKENINGS:
+            with self.subTest(weakened=kind):
+                self.assertTrue(fmt.verify(fmt.weaken(doc, kind), bound), kind)
+        normal = agentsandbox.build(cfg, self.root, ["/run/folder"])
+        self.assertNotIn(here, normal["sandbox"]["filesystem"]["denyWrite"])
+        self.assertIn(str((self.root / ".git").resolve()), normal["sandbox"]["filesystem"]["allowWrite"])
+        self.assertTrue(fmt.verify(normal, bound))  # a normal box is not a read-only one
+
     def test_a_flow_steps_session_runs_its_subagents_in_the_foreground(self):
         # A subagent started in the background lets the step's turn end while it runs, and with a result asked for the
         # client returns that result then: the review gate said done before any lens reported (quality-fix, 24 Dec).

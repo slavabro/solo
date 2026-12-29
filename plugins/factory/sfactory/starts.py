@@ -8,8 +8,6 @@ from typing import Any
 
 from . import runlog, sdlc, targets
 
-GONE = sdlc.RUNS_IN_GONE  # why a flow, a block or a start that names one is refused (sdlc owns it: it refuses them)
-
 
 class StartRefused(ValueError):
     """A run that may not start, in words: what is wrong and what to run instead."""

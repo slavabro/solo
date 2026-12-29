@@ -222,6 +222,17 @@ class NeedsYouTest(unittest.TestCase):
         self.assertIn("flow-run", html)  # Run once now…, through its confirm page
         self.assertIn("Nothing needs you", overview.needs_html(overview.problems(reads(), SETTINGS)))
 
+    def test_a_run_that_cannot_move_needs_you_with_why_and_the_engine_page(self):
+        from engine import ops
+        stuck = ops.Stuck(workflow="flow/local/demo/qa/r1", run="", flow="qa",
+                          why="pinned to build b6, which no worker polls: deploy it again or reset the run")
+        r = reads(live=pages.Live(snap(), pollers={"b1": NOW}, stuck=[stuck]))
+        html = overview.needs_html(overview.problems(r, SETTINGS))
+        self.assertIn("<span>Run cannot move</span>", html)
+        self.assertIn("flow/local/demo/qa/r1", html)
+        self.assertIn("no worker polls: deploy it again or reset the run", html)
+        self.assertIn('href="/engine#stuck"', html)
+
 
 class PlaceholderTest(unittest.TestCase):
     def test_what_isnt_built_says_so_names_its_owner_and_shows_no_figure(self):

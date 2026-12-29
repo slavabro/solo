@@ -17,6 +17,7 @@ from datetime import datetime, timezone
 from factory_runtime.support.core import model
 
 from engine.factory import keptpage, ui, ui_detail, ui_form, ui_list
+from engine.factory import flow as factory_flow
 from engine.readings import Reading, every
 from engine.settings import EngineSettings
 from engine.support import service
@@ -45,15 +46,18 @@ def is_decision(item: dict[str, Any]) -> bool:
 
 
 def _not_a_decision(item: dict[str, Any], form: str) -> str:
-    """What a wait that asks no answer says, and the one thing it offers: a pause who, why and since when, and Unpause
-    (its confirm page); a hold what it waits for, and nothing: the run goes on by itself."""
-    since = e(since_words(item.get("since")))
+    """The foot of a wait that asks no answer, under its finding (the reader's sentence, said once): for a pause what
+    Unpause does, and its button (its confirm page); for a hold that nothing is asked: the run goes on by itself."""
     if item.get("offers") == "unpause":
         act = confirm_button("flow-unpause", {"run": item["run"]}, "Unpause…") if form else ""
-        return (f'<p>{e(str(item.get("says", ""))[:1].upper() + str(item.get("says", ""))[1:])}, since {since}. '
-                "Unpause it and the step goes on in its own session, with the work it kept.</p>" + act)
-    return (f'<p>It waits for {e(item.get("says", "") or item.get("kind", ""))}, since {since}. Nothing is asked of '
-            "you: the run goes on by itself.</p>")
+        return "<p>Unpause it and the step goes on in its own session, with the work it kept.</p>" + act
+    return "<p>Nothing is asked of you: the run goes on by itself.</p>"
+
+
+def is_person(item: dict[str, Any]) -> bool:
+    """Whether only a person moves the wait (a decision, an agent's question, a pause: flow.PERSON_KINDS); a hold goes
+    on by itself."""
+    return str(item.get("kind", "person")) in factory_flow.PERSON_KINDS
 
 
 def inbox_url(chosen: dict[str, str], open_: str = "") -> str:
@@ -310,8 +314,11 @@ def panel(item: dict[str, Any], detail: dict[str, Any], items: list[dict[str, An
         on = subject_html(item["project"], item.get("target", ""), item["subject"], words) + " · "
     files = detail.get("files", [])
     drawn = _drawn(files)
-    body = move + f'<p class="note">{on}waiting {e(since_words(item.get("since")))}</p>'
-    if not is_decision(item):  # a pause or a hold asks no answer: what it waits for is the finding
+    paused = item.get("offers") == "unpause"
+    late = f' · {e(item["late"])}' if item.get("late") else ""
+    body = move + (f'<p class="note">{on}{"paused" if paused else "waiting"} {e(since_words(item.get("since")))}'
+                   f'{late}</p>')
+    if not is_decision(item):  # a pause or a hold asks no answer: what it waits for is the finding, said once
         body += f'<p class="finding">{e(item.get("says", ""))}</p>'
     elif drawn:  # the ask in one sentence; the page says the rest, and nothing explains the answers
         body += _revised(case) + f'<p class="finding">{e(_ask(case, item["step_name"]))}</p>'
@@ -422,6 +429,32 @@ def answered_part(got: Reading[list[dict[str, Any]]], settings: EngineSettings, 
     return live_region("answered", every(got), fold)
 
 
+def waits_finding(read: list[dict[str, Any]], oldest: bool = True) -> str:
+    """The Inbox's finding over what could be read: the decisions (with the oldest's age) and the paused runs that
+    wait for the person, counted apart, then the runs a hold keeps, which wait for no one. `oldest`: say the oldest
+    decision's age (a page whose figures say it already leaves it out)."""
+    def plural(n: int, one: str, many: str) -> str:
+        return f"{n} {one if n == 1 else many}"
+
+    decisions = [i for i in read if is_decision(i)]
+    paused = [i for i in read if i.get("offers") == "unpause"]
+    held = [i for i in read if not is_person(i)]
+    parts = [plural(len(decisions), "decision", "decisions")] if decisions else []
+    parts += [plural(len(paused), "paused run", "paused runs")] if paused else []
+    said = ""
+    if parts:
+        verb = "waits" if len(decisions) + len(paused) == 1 else "wait"
+        asked = f"; the oldest was asked {e(since_words(decisions[0].get('since')))}" if decisions and oldest else ""
+        said = f"{' and '.join(parts)} {verb} for you{asked}."
+    if held:
+        one = len({i.get("kind") for i in held}) == 1
+        what = (held[0].get("waits_for") or "what holds it") if one else "what holds it"
+        said += (" " if said else "") + (f"{plural(len(held), 'run', 'runs')} {'waits' if len(held) == 1 else 'wait'}"
+                                         f" for {e(str(what).removeprefix('waits for '))}: "
+                                         f"{'it goes on by itself' if len(held) == 1 else 'they go on by themselves'}.")
+    return said
+
+
 def inbox_page(settings: EngineSettings, items: list[dict[str, Any]],
                answered: list[dict[str, Any]] | Reading[list[dict[str, Any]]], form: str = "",
                notice_html: str = "", chosen: dict[str, str] | None = None, open_: str = "",
@@ -439,19 +472,18 @@ def inbox_page(settings: EngineSettings, items: list[dict[str, Any]],
         chosen, shown = {}, items
         state = ui_list.State.read(inbox_list(items, chosen), chosen)
     read = [i for i in items if not i.get("unread")]
-    oldest = since_words(read[0].get("since")) if read else ""
     blind = len(items) - len(read)  # runs whose wait could not be read: listed, never counted as nothing
     finding = (f"What waits for you couldn’t be read: {e(unread)}." if unread and not items
-               else "Nothing waits for you." if not items else "" if not read
-               else f"1 decision waits for you, asked {e(oldest)}." if len(read) == 1
-               else f"{len(read)} decisions wait for you; the oldest was asked {e(oldest)}.")
+               else "Nothing waits for you." if not items else waits_finding(read))
     if blind:
         more = "" if not read else " more"
         finding = (finding + " " if finding else "") + (
             f"Whether 1{more} run waits for you couldn’t be read." if blind == 1
             else f"Whether {blind}{more} runs wait for you couldn’t be read.")
-    explain = info("A flow run that reaches a “You decide” step saves its place and waits here. Answer from its row, or "
-                   "open it to read first; answered from its panel, the next one opens. Keys: j and k move, Esc closes.")
+    explain = info("A flow run that reaches a “You decide” step, or whose agent asks you a question, saves its place and "
+                   "waits here; so does a run whose step a person paused (unpausing it lets it go on), and a run held by "
+                   "the spend switch, a run place or an event, which goes on by itself. Answer from its row, or open "
+                   "it to read first; answered from its panel, the next one opens. Keys: j and k move, Esc closes.")
     tools = str(ui.toolbar(state, items, "decision")) if state.spec.facets else ""
     body = (notice_html + lede(f"{finding} {explain}") + tools
             + inbox_html(shown, linked=False, titles=titles, chosen=chosen, current=open_, form=form)

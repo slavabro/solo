@@ -108,7 +108,7 @@ calls = json.loads(log.read_text()) if log.exists() else []
 log.write_text(json.dumps([*calls, {"skill": skill, "argv": argv}]))
 answers = json.loads((base / "answers.json").read_text())[skill]
 answer = answers[min(sum(c["skill"] == skill for c in calls), len(answers) - 1)]
-out = Path(re.search(r"for the person who decides\) in (.+?); repo", argv[0]).group(1))
+out = Path(re.search(r"for the person who decides\) in (.+?); ", argv[0]).group(1))  # what follows says how it saves
 for name, value in answer.get("files", {}).items():
     (out / name).write_text(value if isinstance(value, str) else json.dumps(value))
 for name, text in answer.get("repo", {}).items():
@@ -473,7 +473,7 @@ class SyncABranch(Department):
 
     async def asyncSetUp(self) -> None:
         await super().asyncSetUp()
-        self.answers({"support-resolve": [{"repo": {"text": self.MAIN + self.MINE}}]})
+        self.answers({"resolve-merge": [{"repo": {"text": self.MAIN + self.MINE}}]})
         self.merge({"text": "line\n"})
 
     def publish(self, branch: str, ref: str = "HEAD", cwd: Path | None = None) -> None:
@@ -522,7 +522,7 @@ class SyncABranch(Department):
             await self.current()
             run = await self.sync(branch)
         self.assertEqual([s.step for s in run.steps], ["merge", "resolve", "verify", "push"], told(run))
-        self.assertEqual((self.files(branch), self.sessions()), ({"text": self.MAIN + self.MINE}, ["support-resolve"]))
+        self.assertEqual((self.files(branch), self.sessions()), ({"text": self.MAIN + self.MINE}, ["resolve-merge"]))
         self.assertEqual(self.origin("merge-base", "main", branch), self.origin("rev-parse", "main"))
 
     async def test_nothing_is_pushed_when_the_conflict_or_the_gate_is_not_settled(self) -> None:
@@ -533,7 +533,7 @@ class SyncABranch(Department):
         git("commit", "-q", "-m", "broken", cwd=self.repo)
         self.publish(failing)
         git("checkout", "-q", "main", cwd=self.repo)
-        self.answers({"support-resolve": [{"exit": 1}]})
+        self.answers({"resolve-merge": [{"exit": 1}]})
         heads = {b: self.origin("rev-parse", b) for b in (conflicting, failing)}
         async with self.worker:
             await self.current()

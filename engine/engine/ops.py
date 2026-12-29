@@ -49,7 +49,7 @@ from temporalio.api.workflowservice.v1 import (
     SetWorkerDeploymentCurrentVersionRequest,
     UnpauseActivityRequest,
 )
-from temporalio.client import Client, WorkflowUpdateFailedError
+from temporalio.client import Client, WorkflowQueryFailedError, WorkflowUpdateFailedError
 from temporalio.common import WorkerDeploymentVersion, WorkflowIDConflictPolicy, WorkflowIDReusePolicy
 from temporalio.exceptions import ApplicationError
 from temporalio.service import RPCError, RPCStatusCode
@@ -2464,7 +2464,7 @@ def run_slept(settings: EngineSettings, run_id: str) -> Slept | None:
     """Whether sleep held up an engine run, and where: the machine's record against the run's steps (any kind). A run
     from before the record keeps what its agent step wrote next to its log. None when it did not sleep."""
     run = factory_runlog.get(run_id)
-    if run is None or run.executor != factory_runlog.ENGINE_EXECUTOR:  # an old session run kept no machine's record
+    if run is None or run.executor != factory_runlog.ENGINE_EXECUTOR:  # only an engine run has the machine's record
         return None
     record, now = sleeps.Record(settings.state, settings.retention_days), time.time()
     per: dict[str, tuple[float, float]] = {}  # step -> (asleep, awake)
@@ -2701,8 +2701,12 @@ class Waits:
     def mark(self, run_id: str) -> str:
         """What the run waits on, in a mark's words; "" when it does not wait."""
         if run_id in self.support:
-            return f"Support case {self.support[run_id]}" if self.support[run_id] else "With support"
-        return "Waits for you" if run_id in self.asks else ""
+            return str(factory_brief.support_words(self.support[run_id]))
+        return str(factory_brief.WAITS_FOR_YOU) if run_id in self.asks else ""
+
+    def asks_of(self, run_id: str) -> str:
+        """What the run's agent step asks the person, "" at a human step or when the run does not wait on them."""
+        return self.asks.get(run_id, "") if self.for_you(run_id) else ""
 
 
 def waits(settings: EngineSettings) -> Waits:
@@ -3047,16 +3051,16 @@ async def answer_flow(client: Client, settings: EngineSettings, run_id: str, ste
         discuss.pending(run_id).unlink(missing_ok=True)  # it changed nothing: nothing to credit
     attempt = run.open_step.attempt if run.open_step else 1
     workflow_id = run_workflow(settings, run)
+    ask = factory_flow.ask_seq(run_id, step)
     given = AnswerInput(run_id=run_id, step=step, attempt=attempt, outcome=outcome, note=note, who=str(who),
-                        person=person, ticked_all=ticked is True,
-                        ticked=sorted(ticked) if isinstance(ticked, set) else [], discussed=discussed)
-    update_id = answer_update_id(run_id, step, attempt)
+                        person=person, ask=ask)
+    update_id = answer_update_id(run_id, step, attempt, ask)
     handle = client.get_workflow_handle(workflow_id)
     described = await _described(handle)
     if described is None and workflow_id != run.workflow and run.workflow:
         # a coalesced flow's pass hands the run to its own workflow: until that pass is over the hand-off may not exist
         # yet, so the pass is let finish (its `settled` returns when it ends) and the run's workflow read again
-        await _settled(client.get_workflow_handle(run.workflow), run_id, f"settled/hand-off/{run_id}/{step}/{attempt}")
+        await _settled(client.get_workflow_handle(run.workflow), run_id, f"settled/hand-off/{update_id}")
         described = await _described(handle)
     if described is None:
         raise OpError(f"run {run_id} waits but its workflow is not open: `factory engine reconcile` opens it")
@@ -3068,7 +3072,7 @@ async def answer_flow(client: Client, settings: EngineSettings, run_id: str, ste
     # the run log shows a wait one activity before the workflow waits on it (the step that asks, then `flow_wait`):
     # the answer goes once the workflow's own state does (read your writes, as recorded.confirmed), so it is never
     # refused for coming early. `settled` returns at once when the workflow waits, and when it moves or ends
-    settling = await _settled(handle, run_id, f"settled/{described.run_id}/answer/{run_id}/{step}/{attempt}")
+    settling = await _settled(handle, run_id, f"settled/{described.run_id}/{update_id}")
     if settling is not None and settling.state == "ended":
         raise OpError(_what_the_run_log_shows(run_id, step))
     got: Answered | None = None
@@ -3148,10 +3152,11 @@ async def _send_answer(handle: Any, given: AnswerInput, update_id: str, run_id: 
     return got
 
 
-def answer_update_id(run_id: str, step: str, attempt: int) -> str:
-    """The `answer` Update's id: the wait's own (run, step, attempt), so every send of an answer to one wait (a double
-    click, a client's retry after a timeout) is one Update to the server."""
-    return f"answer/{run_id}/{step}/{attempt}"
+def answer_update_id(run_id: str, step: str, attempt: int, ask: int = 0) -> str:
+    """The `answer` Update's id: the wait's own (run, step, attempt, and `/q<n>` for an agent's nth question in that
+    attempt: flow.ask_seq), so every send of an answer to one wait (a double click, a client's retry after a timeout)
+    is one Update to the server, and the next question of the same attempt is another."""
+    return f"answer/{run_id}/{step}/{attempt}" + (f"/q{ask}" if ask else "")
 
 
 def run_workflow(settings: EngineSettings, run: Any) -> str:
@@ -3180,10 +3185,14 @@ def _step_activities() -> tuple[str, ...]:
 
 
 def pause_preview(settings: EngineSettings, run_id: str) -> dict[str, Any]:
-    """What a pause would do, from the run log alone: the step, and that its session keeps its work."""
+    """What a pause would do, from the run log alone: the step, and that its session keeps its work. A run that waits
+    (for a person, or held: flow.wait_of says) has no step at work: refused with what it waits for."""
     run = factory_runlog.get(run_id)
     if run is None or run.ended or run.open_step is None:
         raise OpError(f"run {run_id} is not running a step: there is nothing to pause")
+    if (wait := factory_flow.wait_of(run)) is not None:
+        said = "it is already paused" if wait.kind == "paused" else factory_flow.wait_words(wait)
+        raise OpError(f"run {run_id} is not running a step: {said}, and a wait has nothing to pause")
     return {"pauses": f"step {run.open_step.step} of run {run_id}",
             "effect": "its session stops at its next check, its work is kept, and unpause continues it in the same session"}
 
@@ -3197,8 +3206,8 @@ def unpause_preview(settings: EngineSettings, run_id: str) -> dict[str, Any]:
     mark = factory_runlog.paused(run)
     step = mark.step if mark is not None else run.open_step.step if run.open_step else ""
     return {"unpauses": f"step {step} of run {run_id}",
-            "effect": "its held attempt runs and the step goes on in its own session; a mark with no pause in Temporal "
-                      "behind it is cleared"}
+            "effect": "its held attempt runs and the step goes on in its own session; if the step was not really "
+                      "paused, the paused label is removed and nothing else changes"}
 
 
 async def _step_activity(client: Client, settings: EngineSettings, run: Any) -> tuple[str, Any | None]:
@@ -3271,7 +3280,7 @@ async def unpause_run(client: Client, settings: EngineSettings, run_id: str, who
     log_action(settings, who, "flow-unpause", f"{run.project}/{run.process}/{run_id}", None, "unpaused")
     step = run.open_step.step if run.open_step else ""
     return ({"unpauses": f"step {step} of run {run_id}"} if held else
-            {"cleared": f"run {run_id} was not paused in Temporal: its mark is cleared"})
+            {"cleared": f"run {run_id} was not really paused: the paused label is removed and nothing else changes"})
 
 
 async def _paused_in_temporal(client: Client) -> set[str]:
@@ -3328,8 +3337,8 @@ async def keep_pauses(client: Client, settings: EngineSettings) -> list[str]:
 async def watch_run(client: Client, settings: EngineSettings, run_id: str) -> dict[str, Any]:
     """Return when the run needs a person, ends or fails, with what it asks and the command that answers it: the run log
     says which (`flow.wait_of`). No poll and no timer: the workflow's own state decides; the face's bound answers `still`.
-    The Update's id is drawn from the run's state as the run log has it, so a watch repeated or abandoned attaches to the
-    one in flight."""
+    The Update's id is drawn from the workflow's own count of its waits' turns, so a watch repeated or abandoned attaches
+    to the one in flight."""
     run = factory_runlog.get(run_id)
     if run is None:
         raise OpError(f"no run {run_id}")
@@ -3344,12 +3353,14 @@ async def watch_run(client: Client, settings: EngineSettings, run_id: str) -> di
         info = described.raw_description.workflow_execution_info
         if info.status != WorkflowExecutionStatus.WORKFLOW_EXECUTION_STATUS_RUNNING:
             break
-        # the run's state as the run log has it: a watch repeated in it is the same Update, and any move (a step's
-        # result, a new wait of any kind) is a new one, never answered by an earlier watch's result
-        wait = factory_flow.wait_of(run)
-        last = run.steps[-1] if run.steps else None
-        update_id = (f"settled/{described.run_id}/{run_id}/{len(run.steps)}/{last.result if last else ''}/"
-                     f"{wait.kind if wait else ''}/{wait.step if wait else ''}")
+        # the wait's turn as the workflow counts it (`status`: each wait opened, answered or closed, each pause): a
+        # watch repeated or abandoned within one turn is the same Update, so at most one is in flight per turn, and
+        # an earlier turn's result never answers a later watch
+        try:
+            turns = str((await handle.query("status")).get("turns", ""))
+        except (RPCError, WorkflowQueryFailedError) as e:
+            raise OpError(f"run {run_id}'s workflow cannot say where it is now ({e}): watch again") from e
+        update_id = f"settled/{described.run_id}/{run_id}/{turns}"
         try:
             settling = await handle.execute_update("settled", SettledInput(run_id=run_id), id=update_id,
                                                    result_type=Settling)
@@ -3371,8 +3382,9 @@ async def watch_run(client: Client, settings: EngineSettings, run_id: str) -> di
     wait = factory_flow.wait_of(fresh)
     if wait is None or wait.kind not in factory_flow.PERSON_KINDS:  # it goes on by itself (a hold, or between steps)
         return {"run": run_id, "state": "still"}
-    return {"run": run_id, "state": "waits", "kind": wait.kind, "step": wait.step, "says": wait.says, "asks": wait.asks,
-            "since": wait.since, "command": factory_brief.command_for(wait, fresh)}
+    return {"run": run_id, "state": "waits", "kind": wait.kind, "waits_for": factory_flow.wait_words(wait),
+            "step": wait.step, "says": wait.says, "asks": wait.asks, "since": wait.since,
+            "late": factory_flow.late_words(wait), "command": factory_brief.command_for(wait, fresh)}
 
 
 # ---- runs that wait with no workflow open: reconcile opens one, previewed first ------------------------------------
@@ -3386,7 +3398,9 @@ async def runs_without_workflow(client: Client, settings: EngineSettings) -> lis
         "WorkflowType = 'FlowWorkflow' AND ExecutionStatus = 'Running'")}
     found = []
     for run in await asyncio.to_thread(factory_runlog.open_runs):
-        old = run.executor != factory_runlog.ENGINE_EXECUTOR
+        if run.executor == factory_runlog.DOCTOR_EXECUTOR:  # factory doctor drives its own run: no workflow is its
+            continue
+        old = run.executor == factory_runlog.SESSION_EXECUTOR
         if not old:
             wait = factory_flow.wait_of(run)
             if wait is None or wait.kind not in ("person", "agent-question"):
@@ -3435,7 +3449,7 @@ def without_workflow_lines(found: Sequence[tuple[Any, str]]) -> list[str]:
         since = _ts(wait.since if wait else run.started)
         waited = f", waiting {ui_fmt.ago(now - since)}" if since else ""
         step = f" at {wait.step}" if wait and wait.step else ""
-        old = " (taken over from a session)" if run.executor != factory_runlog.ENGINE_EXECUTOR else ""
+        old = " (taken over from a session)" if run.executor == factory_runlog.SESSION_EXECUTOR else ""
         lines.append(f"would open {workflow_id} for run {run.id} ({run.process}{step}{waited}){old}")
     lines.append(f"{ui_fmt.plural(len(found), 'run')}, none started yet")
     return lines

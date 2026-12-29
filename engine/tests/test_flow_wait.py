@@ -7,25 +7,29 @@ activities, and a stand-in agent: what each test waits for is an event (an activ
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
+import threading
 import unittest
+from unittest import mock
 from pathlib import Path
 from typing import Any, get_args
 
 from google.protobuf import json_format
 from temporalio.api.common.v1 import Payloads
 from temporalio.client import WorkflowHistory
-from temporalio.worker import Replayer
+from temporalio.worker import (ActivityInboundInterceptor, ActivityOutboundInterceptor, Interceptor,
+                               Replayer)
 
 from factory_runtime.temporal import build_workflow_runner, data_converter
 from factory_runtime.temporal.liveness import Liveness
 from engine.models import FlowInput
 from engine.settings import EngineSettings
-from engine.worker import PASSTHROUGH
+from engine.worker import PASSTHROUGH, make_worker
 from engine.workflows.flow import FlowWorkflow
 
 from temporalio.api.enums.v1 import EventType, PendingActivityState
-from temporalio.client import WorkflowExecutionStatus
+from temporalio.client import WorkflowExecutionStatus, WorkflowUpdateRPCTimeoutOrCancelledError
 
 from engine import attributes, ops
 from engine.factory import flow as factory_flow
@@ -158,10 +162,112 @@ class HandOff(EngineCase):
             self.assertEqual((await self.client.get_workflow_handle(child).result())["state"], "ok")
             self.assertEqual([w.id async for w in self.client.list_workflows(f"WorkflowId = '{child}'")], [child])
 
+    async def test_an_agents_question_in_a_coalesced_flow_waits_in_the_child_and_its_session_runs_once(self):
+        """The pass hands the question over with the run (Carried.asks): the child opens the wait with it, and the
+        session that asked is not run again to ask it once more."""
+        self.commit({".factory/processes/gate-ask.json": json.dumps(GATE_ASK)})
+        async with self.worker:
+            await self.current()
+            one = await ops.run_flow(self.client, self.settings, str(self.repo), "gate-ask")
+            passed = await self.client.get_workflow_handle(one).result()
+            run_id = passed["run_id"]
+            child = f"flow/local/demo/gate-ask/{run_id}"
+            self.assertEqual((passed["state"], passed["summary"]), ("waiting", f"the run waits in {child}"))
+            watched = await ops.watch_run(self.client, self.settings, run_id)
+            self.assertEqual((watched["state"], watched["kind"], watched["step"], watched["asks"]),
+                             ("waits", "agent-question", "ask", "Which table is the source?"))
+            self.assertEqual(len(self.prompts()), 1)  # the question was carried, not asked again
+            await ops.answer_flow(self.client, self.settings, run_id, "ask", "answered", note="The orders table")
+            self.assertEqual((await self.client.get_workflow_handle(child).result())["state"], "ok")
+            asked, answered = self.prompts()
+            self.assertEqual(self.session(answered), ("resume", self.session(asked)[1]))
+            self.assertIn("The orders table", answered)
 
-class Pauses(EngineCase):
-    """Temporal's Activity pause, from a face, on a step whose stand-in session works until released. Its beat comes
-    every 0.8 of the heartbeat bound (liveness.every): a short bound here, so a pause lands at the next beat soon."""
+
+# an agent that asks twice in one attempt: a first question, then, answered, a second, then it is done
+ASK_TWICE = ("case \"$*\" in "
+             "*'You stopped to ask: Second?'*) printf '%s\\036' \"$*\" >> \"$REPO/../agent-calls.log\"; "
+             "echo '{\"status\": \"done\"}'; exit 0 ;; "
+             "*'You stopped to ask: First?'*) printf '%s\\036' \"$*\" >> \"$REPO/../agent-calls.log\"; "
+             "echo '{\"status\": \"blocked\", \"question\": \"Second?\"}'; exit 0 ;; "
+             "*ask-twice*) printf '%s\\036' \"$*\" >> \"$REPO/../agent-calls.log\"; "
+             "echo '{\"status\": \"blocked\", \"question\": \"First?\"}'; exit 0 ;; esac; ")
+TWICE = {"name": "Twice", "triggers": [{"manual": True}], "steps": [{"id": "ask", "block": "repo:twice"}]}
+GATE_ASK = {"name": "Gate ask", "coalesce": True, "triggers": [{"manual": True}],
+            "steps": [{"id": "ask", "block": "repo:ask"}]}
+
+
+class TwoQuestionsInOneAttempt(EngineCase):
+    """One step attempt can wait for a person more than once: each question is its own wait, so its answer is its own
+    Update (`/q<n>`), and a watch after the first answer waits for the second question, not the first's turn."""
+
+    def make_repo(self):  # noqa: ANN201
+        repo = make_flow_repo(self.base)
+        toml = repo / ".factory.toml"
+        toml.write_text(toml.read_text().replace(json.dumps(AGENT), json.dumps(ASK_TWICE + AGENT)))
+        (repo / ".claude/skills/ask-twice").mkdir(parents=True)
+        (repo / ".claude/skills/ask-twice/SKILL.md").write_text("---\nname: ask-twice\ndescription: x\n---\n")
+        (repo / ".factory/blocks/twice.toml").write_text('kind = "agent"\nname = "Twice"\ndoes = "Asks twice."\n'
+                                                         'skill = "ask-twice"\n')
+        (repo / ".factory/processes/twice.json").write_text(json.dumps(TWICE, indent=2))
+        git("add", "-A", cwd=repo)
+        git("commit", "-q", "-m", "a step that asks twice", cwd=repo)
+        git("push", "-q", "origin", "main", cwd=repo)
+        return repo
+
+    async def test_two_questions_in_one_attempt_are_two_update_ids_and_both_answers_are_recorded(self):
+        async with self.worker:
+            await self.current()
+            wid = await ops.run_flow(self.client, self.settings, str(self.repo), "twice")
+            first = await self.result(wid)  # it waits open: the result is the wait's
+            run_id = first["run_id"]
+            self.assertEqual((first["state"], first["step"]), ("waiting", "ask"))
+            self.assertEqual(factory_flow.wait_of(runlog.get(run_id)).asks, "First?")
+            attempt = runlog.get(run_id).open_step.attempt
+            await ops.answer_flow(self.client, self.settings, run_id, "ask", "answered", note="answer one")
+            # the watch after the answer waits for the next turn (the second question), not the first's result
+            second = await ops.watch_run(self.client, self.settings, run_id)
+            self.assertEqual((second["state"], second["kind"], second["asks"]), ("waits", "agent-question", "Second?"))
+            self.assertEqual(runlog.get(run_id).open_step.attempt, attempt)  # the same attempt waits again
+            await ops.answer_flow(self.client, self.settings, run_id, "ask", "answered", note="answer two")
+            done = await self.client.get_workflow_handle(wid).result()
+            self.assertEqual((done["state"], done["run_id"]), ("ok", run_id))
+            asked, one, two = self.prompts()
+            self.assertIn("answer one", one)
+            self.assertIn("answer two", two)
+            self.assertEqual([(s.step, s.attempt, s.result) for s in runlog.get(run_id).steps], [("ask", 1, "ok")])
+            history = await self.client.get_workflow_handle(wid).fetch_history()
+            accepted = [e.workflow_execution_update_accepted_event_attributes.accepted_request for e in history.events
+                        if e.event_type == EventType.EVENT_TYPE_WORKFLOW_EXECUTION_UPDATE_ACCEPTED]
+            self.assertEqual([a.meta.update_id for a in accepted if a.input.name == "answer"],
+                             [ops.answer_update_id(run_id, "ask", attempt, 1),
+                              ops.answer_update_id(run_id, "ask", attempt, 2)])
+
+
+class HeldBeats(Interceptor):
+    """While `held` is set, no beat of an activity reaches the server: a pause asked then reaches the step at no beat."""
+
+    def __init__(self) -> None:
+        self.held = threading.Event()
+
+    def intercept_activity(self, next: ActivityInboundInterceptor) -> ActivityInboundInterceptor:
+        beats = self
+
+        class Outbound(ActivityOutboundInterceptor):
+            def heartbeat(self, *details: Any) -> None:
+                if not beats.held.is_set():
+                    super().heartbeat(*details)
+
+        class Inbound(ActivityInboundInterceptor):
+            def init(self, outbound: ActivityOutboundInterceptor) -> None:
+                super().init(Outbound(outbound))
+
+        return Inbound(next)
+
+
+class HeldStepCase(EngineCase):
+    """A flow whose one step's stand-in session works until the test releases it. Its beat comes every 0.8 of the
+    heartbeat bound (liveness.every): a short bound here, so a pause lands at the next beat soon."""
 
     engine_settings = {"heartbeat_timeout_seconds": 10}
 
@@ -194,6 +300,10 @@ class Pauses(EngineCase):
 
     def release(self) -> None:
         (self.base / "release").touch()
+
+
+class Pauses(HeldStepCase):
+    """Temporal's Activity pause, from a face, on a step at work."""
 
     async def test_a_pause_stops_the_session_and_unpause_continues_it_in_the_same_session(self):
         async with self.worker:
@@ -237,15 +347,31 @@ class Pauses(EngineCase):
             self.assertEqual([(s.step, s.result) for s in run.steps], [("work", "ok")])  # one try: a pause is no failure
 
     async def test_a_pause_then_an_unpause_before_the_session_stops_goes_on_with_the_attempt_unchanged(self):
+        """The beats are held while a pause is asked and lifted (design test 28): the pause reaches the step at no beat,
+        so the session was never stopped: one agent call, one attempt of the step activity, one run-log row."""
+        beats = HeldBeats()
+        self.build = f"{self.build}-beats"  # a worker of its own build: the case's own one is never started
+        self.worker = make_worker(self.client, self.settings, build=self.build, interceptors=[self.ends, beats])
         async with self.worker:
             await self.current()
             wid, run_id = await self.working()
+            beats.held.set()
             await ops.pause_run(self.client, self.settings, run_id, "cli")
-            await ops.unpause_run(self.client, self.settings, run_id, "cli")  # both before the next beat
+            await ops.unpause_run(self.client, self.settings, run_id, "cli")  # both while no beat reaches the server
+            beats.held.clear()
             self.assertIsNone(runlog.paused(runlog.get(run_id)))
             self.release()
             done = await self.result(wid)
             self.assertEqual(done["state"], "ok")
+            self.assertEqual(len(self.prompts()), 1)  # the session was not stopped and resumed
+            history = await self.client.get_workflow_handle(wid).fetch_history()
+            attempts = [e.activity_task_started_event_attributes.attempt for e in history.events
+                        if e.HasField("activity_task_started_event_attributes")
+                        and e.event_id - 1 in {s.event_id for s in history.events
+                                               if s.HasField("activity_task_scheduled_event_attributes")
+                                               and s.activity_task_scheduled_event_attributes.activity_type.name
+                                               == "run_agent_session"}]
+            self.assertEqual(attempts, [1])  # Temporal's attempt unchanged
             self.assertEqual([(s.step, s.attempt, s.result) for s in runlog.get(run_id).steps], [("work", 1, "ok")])
 
     async def test_a_pause_with_no_running_step_or_of_an_ended_run_is_refused_and_changes_nothing(self):
@@ -254,6 +380,9 @@ class Pauses(EngineCase):
             first = await self.result(await ops.run_flow(self.client, self.settings, str(self.repo), "demo", "task",
                                                          "T-1"))
             waiting = first["run_id"]  # at a person's decision: no step runs
+            with self.assertRaisesRegex(ops.OpError, "not running a step: waits for your decision, and a wait has "
+                                                     "nothing to pause"):
+                ops.pause_preview(self.settings, waiting)  # the confirm page is never reached for a wait
             with self.assertRaisesRegex(ops.OpError, "not running a step"):
                 await ops.pause_run(self.client, self.settings, waiting, "cli")
             self.assertIsNone(runlog.paused(runlog.get(waiting)))
@@ -274,10 +403,63 @@ class Pauses(EngineCase):
             self.assertNotEqual(step.state, PendingActivityState.PENDING_ACTIVITY_STATE_PAUSED)  # Temporal untouched
             runlog.pause(run_id, "work", step.activity_id, "cli", "")  # a mark Temporal holds no pause behind
             said = await ops.unpause_run(self.client, self.settings, run_id, "cli")
-            self.assertIn("its mark is cleared", said["cleared"])
+            self.assertIn("the paused label is removed", said["cleared"])
             self.assertIsNone(runlog.paused(runlog.get(run_id)))
             self.release()
             self.assertEqual((await self.result(wid))["state"], "ok")
+
+    async def test_reconcile_clears_a_mark_with_no_pause_behind_it_and_marks_a_pause_temporal_holds(self):
+        """keep_pauses makes the mark equal Temporal's pause both ways, and says each repair it made."""
+        from temporalio.api.common.v1 import WorkflowExecution
+        from temporalio.api.workflowservice.v1 import PauseActivityRequest
+
+        async with self.worker:
+            await self.current()
+            wid, run_id = await self.working()
+            [step] = await self.pending(wid)
+            runlog.pause(run_id, "work", step.activity_id, "cli", "")  # a mark Temporal holds no pause behind
+            self.assertEqual(await ops.keep_pauses(self.client, self.settings),
+                             [f"cleared the pause mark of run {run_id}: Temporal holds no pause of its step"])
+            self.assertIsNone(runlog.paused(runlog.get(run_id)))
+            await self.client.workflow_service.pause_activity(PauseActivityRequest(
+                namespace=self.client.namespace, execution=WorkflowExecution(workflow_id=wid), id=step.activity_id,
+                identity="temporal-ui", reason="by hand"))
+            await self.heard(lambda: (p := runlog.paused(runlog.get(run_id))) and p.state == "paused" and p,
+                             "the step to stop for the pause")
+            runlog.unpause(run_id)  # the mark is lost; Temporal still holds the pause
+            self.assertEqual(await ops.keep_pauses(self.client, self.settings),
+                             [f"marked run {run_id} paused: Temporal holds a pause of its step work"])
+            mark = runlog.paused(runlog.get(run_id))
+            self.assertEqual((mark.step, mark.who, mark.why, mark.state), ("work", "temporal-ui", "by hand", "paused"))
+            self.assertEqual(await ops.keep_pauses(self.client, self.settings), [])  # equal now: nothing to say
+            self.release()
+            await ops.unpause_run(self.client, self.settings, run_id, "cli")
+            self.assertEqual((await self.result(wid))["state"], "ok")
+
+    async def test_a_pause_temporal_refuses_leaves_no_mark(self):
+        async with self.worker:
+            await self.current()
+            wid, run_id = await self.working()
+            with mock.patch.object(self.client.workflow_service, "pause_activity",
+                                   side_effect=RuntimeError("the server refused the pause")):
+                with self.assertRaisesRegex(RuntimeError, "refused the pause"):
+                    await ops.pause_run(self.client, self.settings, run_id, "cli")
+            self.assertIsNone(runlog.paused(runlog.get(run_id)))
+            [step] = await self.pending(wid)
+            self.assertNotEqual(step.state, PendingActivityState.PENDING_ACTIVITY_STATE_PAUSED)
+            self.release()
+            self.assertEqual((await self.result(wid))["state"], "ok")
+
+    async def test_a_pause_of_a_run_with_no_workflow_is_refused_and_changes_nothing(self):
+        run = runlog.start("local/demo", str(self.repo), "held", who="cli")
+        runlog.begin(run.id, "work")
+        before = runlog.get(run.id)
+        async with self.worker:
+            await self.current()
+            with self.assertRaisesRegex(ops.OpError, "has no workflow: it cannot be paused"):
+                await ops.pause_run(self.client, self.settings, run.id, "cli")
+        self.assertEqual(runlog.get(run.id), before)
+        self.assertIsNone(runlog.paused(runlog.get(run.id)))
 
     async def test_a_pause_made_in_temporals_own_tools_reaches_the_mark(self):
         """A pause from Temporal's UI or CLI is the same pause: the step stops for it, and the mark says so."""
@@ -297,6 +479,57 @@ class Pauses(EngineCase):
             self.release()
             await ops.unpause_run(self.client, self.settings, run_id, "cli")
             self.assertEqual((await self.result(wid))["state"], "ok")
+
+
+class Watches(HeldStepCase):
+    """A session's watch (test 32): a long-poll `settled` Update whose id is the workflow's turn, so watches asked again
+    or abandoned within one turn are one Update in flight; it ends when the run waits, ends or fails."""
+
+    async def settled_ids(self, wid: str) -> list[str]:
+        history = await self.client.get_workflow_handle(wid).fetch_history()
+        return [e.workflow_execution_update_accepted_event_attributes.accepted_request.meta.update_id
+                for e in history.events if e.event_type == EventType.EVENT_TYPE_WORKFLOW_EXECUTION_UPDATE_ACCEPTED
+                and e.workflow_execution_update_accepted_event_attributes.accepted_request.input.name == "settled"]
+
+    async def test_three_watches_abandoned_in_turn_are_one_update_in_flight_and_a_fourth_hears_the_run_end(self):
+        sent: list[str] = []
+        reached = asyncio.Event()
+        real = self.client.workflow_service.update_workflow_execution
+
+        async def update(req: Any, *a: Any, **kw: Any) -> Any:  # noqa: ANN401
+            if req.request.input.name == "settled":
+                sent.append(req.request.meta.update_id)
+                reached.set()
+            return await real(req, *a, **kw)
+
+        async with self.worker:
+            await self.current()
+            wid, run_id = await self.working()
+            with mock.patch.object(self.client.workflow_service, "update_workflow_execution", update):
+                for n in range(3):  # each sent, then abandoned (a session that stopped watching)
+                    reached.clear()
+                    watch = asyncio.ensure_future(ops.watch_run(self.client, self.settings, run_id))
+                    await reached.wait()
+                    if n == 0:
+                        await self.until(lambda: self.settled_ids(wid), "the first watch to be accepted")
+                    watch.cancel()
+                    with contextlib.suppress(asyncio.CancelledError, WorkflowUpdateRPCTimeoutOrCancelledError):
+                        await watch  # the client says the abandoned call was cancelled
+                self.assertEqual(len(set(sent)), 1, sent)  # one turn: one id
+                self.assertEqual(await self.settled_ids(wid), sent[:1])  # one in flight: the others attached to it
+                watching = asyncio.ensure_future(ops.watch_run(self.client, self.settings, run_id))
+                self.release()  # the run ends while the fourth watch waits
+                said = await watching
+            self.assertEqual((said["state"], said["result"]), ("ended", "ok"))
+            self.assertEqual((await self.result(wid))["state"], "ok")
+
+    async def test_a_watch_of_a_run_that_fails_says_failed(self):
+        async with self.worker:
+            await self.current()
+            wid = await ops.run_flow(self.client, self.settings, str(self.repo), "silent")
+            run = await self.heard(lambda: runlog.of_workflow(wid), "the run to start")
+            said = await ops.watch_run(self.client, self.settings, run.id)  # it waits through the run to its end
+            self.assertEqual((said["state"], said["result"]), ("failed", "failed"))
 
 
 HISTORIES = Path(__file__).parent / "histories"
@@ -325,6 +558,31 @@ class OldAnswerPathGone(unittest.IsolatedAsyncioTestCase):
         moved = json_format.ParseDict(json.loads((HISTORIES / "flow-input-moved.json").read_text()), Payloads())
         [inp] = await data_converter().decode(moved.payloads, [FlowInput])
         self.assertEqual((inp.trigger, inp.carried.trigger, bool(inp.run_id)), ("moved", "manual", True))
+
+
+class EveryStepActivityIsBoundedByThePauseGuard(unittest.TestCase):
+    """PAUSABLE sets no count: the bound is the guard each step activity runs first (steppause.after_pause, or `lost`
+    for a bare session), so a step activity added without it would retry without end. Read from the source."""
+
+    def test_each_activity_named_in_step_activities_runs_the_guard_before_any_other_work(self):
+        import ast
+        from engine.workflows.flow import STEP_ACTIVITIES
+
+        found: dict[str, ast.stmt] = {}
+        for path in sorted((Path(__file__).parents[1] / "engine/activities").glob("*.py")):
+            for node in ast.walk(ast.parse(path.read_text())):
+                if not isinstance(node, ast.AsyncFunctionDef | ast.FunctionDef):
+                    continue
+                for deco in node.decorator_list:
+                    name = next((k.value.value for k in getattr(deco, "keywords", [])
+                                 if k.arg == "name" and isinstance(k.value, ast.Constant)), node.name)
+                    if name in STEP_ACTIVITIES:
+                        found[name] = next(b for b in node.body  # past the docstring
+                                           if not (isinstance(b, ast.Expr) and isinstance(b.value, ast.Constant)))
+        self.assertEqual(sorted(found), sorted(STEP_ACTIVITIES))
+        for name, first in found.items():
+            calls = {c.func.id for c in ast.walk(first) if isinstance(c, ast.Call) and isinstance(c.func, ast.Name)}
+            self.assertIn("after_pause", calls, f"{name}: its first statement is not the pause guard")
 
 
 if __name__ == "__main__":

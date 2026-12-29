@@ -6,7 +6,7 @@ from __future__ import annotations
 import hashlib
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from engine.settings import EngineSettings
 
@@ -80,10 +80,11 @@ def schedule_of(schedule_id: str) -> tuple[str, str, int] | None:
 
 
 class Image(BaseModel):
-    """One image an action's `images` input carried (engine/attachments.py)."""
-    name: str
+    """One image an action's `images` input carried, by reference: the bytes are in a file (engine/attachments.py)."""
+    name: str  # what the person named it
     type: str  # image/png, image/jpeg, image/gif, image/webp: what `attachments.kind_of` found
-    data: str  # base64
+    size: int  # raw bytes
+    file: str  # the stored file's name (`attachments.names`)
 
 
 class Carried(BaseModel):
@@ -93,6 +94,8 @@ class Carried(BaseModel):
     again: bool = False  # a coalesced flow was asked to look once more
     first_id: str = ""  # a start held behind the repo: the workflow id the start first had, which its run takes
     trigger: str = ""  # what started the pass, once it went on as new (`moved`): a coalesced flow's next pass keeps it
+    asks: str = ""  # an agent's question a coalesced pass handed over with the run: the run's own workflow opens its wait
+    asks_step: str = ""  # the step that asked it
 
 
 class FlowInput(BaseModel):
@@ -107,8 +110,21 @@ class FlowInput(BaseModel):
     data: dict[str, str] = Field(default_factory=dict)
     depth: int = 0  # flows started by events from flows: stops at the catalog's chain_depth
     coalesce: bool = False  # one run of the flow at a time: a start while it is open makes it run once more
-    images: list[Image] = Field(default_factory=list)  # what an action's `images` input carried; `flow_start` keeps them
+    images: list[Image] = Field(default_factory=list)  # the references of what an action's `images` input carried
+    upload: str = ""  # the staged folder those files wait in until `flow_start` moves them into the run's folder
+    # a start recorded before images travelled by reference (task 754) carried each one's base64 in `images`: only such
+    # a start, continued as new on this build (a build wait), has any here, and `flow_start` writes them as it did then
+    # (it goes, with its validator, as the note below `outputs.restore_images` says)
+    old_images: list[dict[str, str]] = Field(default_factory=list)
     carried: Carried = Field(default_factory=Carried)  # what a continue-as-new hands the next execution
+
+    @model_validator(mode="before")
+    @classmethod
+    def _old_images(cls, raw: Any) -> Any:
+        """An old start's images ({name, type, data}) are read into `old_images`, never into a reference."""
+        if isinstance(raw, dict) and any(isinstance(i, dict) and "data" in i for i in raw.get("images") or ()):
+            return {**raw, "images": [], "old_images": raw["images"]}
+        return raw
 
 
 class AnswerInput(BaseModel):
@@ -120,9 +136,7 @@ class AnswerInput(BaseModel):
     who: str
     note: str = ""
     person: bool = True
-    ticked_all: bool = False
-    ticked: list[int] = Field(default_factory=list)
-    discussed: bool = False
+    ask: int = 0  # which question of the attempt an agent's wait is (flow.ask_seq): 0 at a human step's decision
 
 
 class Answered(BaseModel):
@@ -142,11 +156,12 @@ class WaitFacts(BaseModel):
     kind: str = ""  # one of sfactory.flow.WAIT_KINDS
     step: str = ""
     attempt: int = 0
+    ask: int = 0  # which question of the attempt it is (flow.ask_seq): the wait's identity is (step, attempt, ask)
     says: str = ""  # one line: what it asks
     since: str = ""
     trouble: str = ""  # why the wait has no brief or no reminder timer; "" when nothing is wrong (shown on every face)
     reminded: int = 0  # reminders already sent for this wait (the run log's count: a new execution goes on counting)
-    remind_after: float = 0.0  # seconds from now to the next reminder; 0: none (no history anywhere, or reminders off)
+    remind_after: float = 0.0  # seconds from now to the next reminder; 0: none (a person turned reminders off)
 
 
 class FlowAnswerInput(BaseModel):

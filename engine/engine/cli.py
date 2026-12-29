@@ -74,7 +74,7 @@ def watch_words(said: dict[str, Any]) -> str:
     """A watch's answer in lines: the run's state, and for a wait what it asks and the exact command that answers it."""
     if said["state"] == "waits":
         asks = f"\n  asks: {' '.join(str(said['asks']).split())}" if said.get("asks") else ""
-        return (f"run {said['run']}: waits ({said['kind']}) at {said['step']} since {str(said['since'])[:16]}: "
+        return (f"run {said['run']}: {said['waits_for']} at {said['step']} since {str(said['since'])[:16]}: "
                 f"{said['says']}{asks}\n  {said['command']}")
     if said["state"] == "still":
         return f"run {said['run']}: still working; watch it again"
@@ -120,19 +120,10 @@ async def cmd_status(client: Client, settings: EngineSettings, a: argparse.Names
 
 
 async def _live(client: Client, settings: EngineSettings, snap: ops.EngineSnapshot) -> Any:
-    """The engine's health reads, as the Desk makes them (desk/server.py `_read`): each read that fails is said."""
-    from engine.desk import pages
+    """The engine's health reads, made once for every face (engine/health.py `read`): each read that fails is said."""
+    from engine import health
 
-    try:
-        pollers: dict[str, Any] | None = await ops.pollers(client)
-        pollers_error = ""
-    except Exception as e:  # noqa: BLE001 — said, never "none"
-        pollers, pollers_error = None, str(e)[:200]
-    try:
-        stuck, stuck_error = await ops.stuck_runs(client, settings), ""
-    except Exception as e:  # noqa: BLE001
-        stuck, stuck_error = [], str(e)[:200]
-    return pages.Live(snap, pollers=pollers, pollers_error=pollers_error, stuck=stuck, stuck_error=stuck_error)
+    return await health.read(client, settings, snap)
 
 
 def health_lines(snap: ops.EngineSnapshot, live: Any) -> list[str]:
@@ -418,13 +409,21 @@ async def cmd_inbox(client: Client, settings: EngineSettings, a: argparse.Namesp
             print(f"{i['project']} · {i['name']} · {i['subject'] or i['run']}: {i['step_name']} — whether it waits for "
                   f"you is unknown: {i['unread']}")
             continue
+        head = f"{i['project']} · {i['name']} · {i['subject'] or i['run']}: {i['step_name']}"
+        late = f" ({i['late']})" if i.get("late") else ""
+        if i.get("offers") == "unpause":  # a pause: what holds it, and the one command that lets it go on
+            print(f"{head} — {i['says']}{late}\n  {i['command']}")
+            continue
+        if i.get("kind") not in factory_flow.PERSON_KINDS:  # a hold: nothing is asked of the person
+            print(f"{head} — {i['says']}; it goes on by itself")
+            continue
         # an agent step blocked on a question: the question on one line; when your words are the only answer, the
         # command takes them, else its choices are listed (continue or stop, past a bound it was given) as a human
         # step's are
         asks = f" asks: {' '.join(str(i['question']).split())}" if i.get("question") else ""
         words = bool(asks) and i["outcomes"] == [factory_flow.ANSWERED]
-        print(f"{i['project']} · {i['name']} · {i['subject'] or i['run']}: {i['step_name']}{asks}"
-              + ("" if words else f" — {' / '.join(i['outcomes'])}") + f"\n  factory brief {i['run']}\n"
+        print(f"{head}{asks}" + ("" if words else f" — {' / '.join(i['outcomes'])}") + late
+              + f"\n  factory brief {i['run']}\n"
               f"  factory engine flow answer {i['run']} {i['step']} "
               + (f"{factory_flow.ANSWERED} --note 'your answer'" if words else "OUTCOME")
               + (" (approving: --ticked, once every box of its form is)" if i.get("boxes") else ""))

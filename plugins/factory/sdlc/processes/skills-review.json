@@ -94,7 +94,8 @@
         "back_to": "apply"
       },
       "exits": {
-        "merged": "end"
+        "merged": "end",
+        "conflict": "apply"
       }
     }
   ]

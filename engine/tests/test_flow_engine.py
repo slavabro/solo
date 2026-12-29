@@ -15,6 +15,7 @@ import re
 import inspect
 import json
 import os
+import random
 import subprocess
 import sys
 import uuid
@@ -250,6 +251,14 @@ class EngineCase(unittest.IsolatedAsyncioTestCase):
         """(how, id) of one call: ("new", id) named by the factory, ("resume", id), or ("", "")."""
         found = re.search(r"--(session-id|resume) (\S+)", call)
         return ({"session-id": "new", "resume": "resume"}[found[1]], found[2]) if found else ("", "")
+
+    def gone_on(self, run: runlog.Run, step: str, go_on: Callable[..., str]) -> str:
+        """What the step's own session is told going on into its last attempt (`go_on`: flow.go_on_after_world or
+        go_on_after_sleep), from the project as the run read it: its new attempt's folder and the files it makes."""
+        ref = FlowRef(repo=str(self.repo), project_id="", process=run.process)
+        with flow_acts.merged(ref, run.id) as project:
+            entry = {e["id"]: e for e in factory_flow.plan(project, run.process)}[step]
+            return go_on(project, entry, run, max(s.attempt for s in run.steps if s.step == step))
 
     def commit(self, files: dict[str, str]) -> None:
         for rel, text in files.items():
@@ -910,21 +919,47 @@ PICTURES = {  # a draft that reads the images the run was started with, and its 
 SHOT = b"\x89PNG\r\n\x1a\n" + b"images-754-" * 8  # a marker no other file holds
 
 
+def payloads(message: Any) -> list[Any]:
+    """Every Payload a history event holds, at any depth: inputs, results, signals, Updates, continue-as-new."""
+    from temporalio.api.common.v1 import Payload
+    if isinstance(message, Payload):
+        return [message]
+    found = []
+    for field, value in message.ListFields():
+        if field.type != field.TYPE_MESSAGE:
+            continue
+        if field.message_type.GetOptions().map_entry:  # a map: its values, those that are messages
+            items = [v for v in value.values() if hasattr(v, "ListFields")]
+        else:
+            items = list(value) if field.is_repeated else [value]
+        for item in items:
+            found += payloads(item)
+    return found
+
+
 class ImagesReachEveryStepThatTakesThem(EngineCase):
-    """#754: the images travel in the start's input; `flow_start` keeps them in the run's own folder, and every step
-    that declares `{"images": true}` finds a copy in its inputs folder: the first draft, a revision after a person's
-    answer, a draft again after "changes", a step of a resumed run. Nothing outside the run's folder holds them."""
+    """#754, #812: the images are staged once at accept and the start carries references; `flow_start` moves the files
+    into the run's own folder, and every step that declares `{"images": true}` finds a copy in its inputs folder: the
+    first draft, a revision after a person's answer, a draft again after "changes", a step of a resumed run. Nothing
+    outside the run's folder holds them, and no payload in Temporal's history holds their bytes."""
 
     async def asyncSetUp(self):
         await super().asyncSetUp()
         self.commit({".factory/processes/pictures.json": json.dumps(PICTURES)})
 
+    def staged_start(self, images: list[Any], key: str) -> FlowInput:
+        """The start `act` makes (actions.start_input): the images staged, their references once, in `images`."""
+        from engine import attachments
+        ref = FlowRef(repo=str(self.repo), project_id="local/demo", process="pictures")
+        decoded = [attachments.Decoded(attachments.Image(name=n, type="image/png", size=len(raw), file=""), raw)
+                   for n, raw in images]
+        upload = attachments.new_upload() if images else ""
+        refs = attachments.stage(upload, f"{ref.workflow_prefix}/{key}", decoded) if images else []
+        return FlowInput(ref=ref, target="project", trigger="manual", person=True, images=refs, upload=upload)
+
     async def start(self, images: list[Any]) -> dict:
-        from engine.models import Image
-        inp = FlowInput(ref=FlowRef(repo=str(self.repo), project_id="local/demo", process="pictures"),
-                        target="project", trigger="manual", person=True,
-                        images=[Image(name=n, type="image/png", data=base64.b64encode(raw).decode()) for n, raw in images])
-        return await self.result(await flow_acts.start_flow(self.client, inp, f"pictures-{uuid.uuid4().hex[:6]}"))
+        key = f"pictures-{uuid.uuid4().hex[:6]}"
+        return await self.result(await flow_acts.start_flow(self.client, self.staged_start(images, key), key))
 
     @staticmethod
     def given(run_id: str, step: str, attempt: int) -> dict[str, bytes]:
@@ -966,6 +1001,81 @@ class ImagesReachEveryStepThatTakesThem(EngineCase):
         self.assertEqual(self.given(first["run_id"], "draft", 1), {})
         self.assertFalse(outputs.given(first["run_id"]).exists())
         self.assertIn("an empty folder when none were given", self.prompts()[0])
+
+    async def test_a_starts_recorded_history_holds_only_references_and_stays_small(self):
+        from engine import attachments
+        big = SHOT + random.Random(812).randbytes(300_000)  # the same bytes every run; no compression hides them
+        key = f"pictures-{uuid.uuid4().hex[:6]}"
+        async with self.worker:
+            await self.current()
+            inp = self.staged_start([("screen.png", big)], key)
+            first = await self.result(await flow_acts.start_flow(self.client, inp, key))
+            self.assertEqual(first["state"], "waiting", first)
+            history = await self.client.get_workflow_handle(f"flow/local/demo/pictures/{key}").fetch_history()
+        found = [p for e in history.events for p in payloads(e)]
+        self.assertTrue(found)
+        decoded = await data_converter().payload_codec.decode(found)
+        for raw in decoded:  # no bytes of the image, raw or base64, in any payload
+            self.assertNotIn(big[-64:], raw.data)
+            self.assertNotIn(base64.b64encode(big)[-200:-100], raw.data)
+            self.assertNotIn(b"binary/zlib", raw.metadata.get("encoding", b""))  # none so big it was compressed
+        started = history.events[0].workflow_execution_started_event_attributes.input.payloads[0]
+        bare = inp.model_copy(update={"images": [], "upload": "", "data": {}})
+        refs = len(json.dumps([r.model_dump() for r in inp.images]).encode())
+        size = data_converter().payload_converter.to_payloads([bare])[0].ByteSize()
+        # the start with the image's reference: the bare start, the reference once (in `images`) and the upload's id,
+        # whatever the image weighs
+        self.assertLessEqual(started.ByteSize(), size + refs + 64)
+        self.assertFalse(list(attachments.staged()))  # moved into the run's folder
+        self.assertEqual(json.loads(runlog.get(first["run_id"]).data[outputs.GIVEN_KEY]),  # flow_start's record
+                         [r.model_dump() for r in inp.images])
+
+    async def test_a_stored_image_gone_stops_the_step_naming_it(self):
+        async with self.worker:
+            await self.current()
+            first = await self.start([("basket.png", SHOT)])
+            self.assertEqual(first["state"], "waiting", first)
+            run_id = first["run_id"]
+            for f in outputs.given_images(run_id).iterdir():
+                f.unlink()
+            again = await self.result(await ops.answer_flow(self.client, self.settings, run_id, "approve", "revise",
+                                                            note="smaller"))
+        run = runlog.get(run_id)
+        step = run.steps[-1]
+        self.assertEqual((again["state"], step.step, step.result), ("failed", "revise-draft", "failed"), again)
+        said = runlog.why(run, step.seq, when=str)
+        assert said is not None
+        self.assertIn("basket.png was not kept with this run; start it again with the image", said.text())
+        self.assertEqual(len(self.prompts()), 1)  # the revision's agent never ran without it
+
+    async def test_a_staged_image_gone_before_the_start_records_no_run_and_says_which(self):
+        key = f"pictures-{uuid.uuid4().hex[:6]}"
+        inp = self.staged_start([("basket.png", SHOT)], key)
+        (outputs.uploads(inp.upload) / inp.images[0].file).unlink()
+        async with self.worker:
+            await self.current()
+            got = await self.result(await flow_acts.start_flow(self.client, inp, key))
+        self.assertEqual((got["state"], got["summary"]),
+                         ("skipped", "basket.png was not kept with this run; start it again with the image."))
+        self.assertEqual([r for r in runlog.open_runs() if r.process == "pictures"], [])  # nothing holds the subject
+
+    async def test_a_start_shaped_as_754_recorded_it_runs_and_its_steps_find_the_images(self):
+        """A start 754 recorded (each image's base64 in `images`), continued on this build: it is read into
+        `old_images`, its images are written into the run's folder as they were then, and its steps find them."""
+        key = f"pictures-{uuid.uuid4().hex[:6]}"
+        old = {"ref": {"repo": str(self.repo), "project_id": "local/demo", "process": "pictures"}, "target": "project",
+               "trigger": "manual", "person": True,
+               "images": [{"name": "shot.png", "type": "image/png", "data": base64.b64encode(SHOT).decode()}]}
+        read = FlowInput.model_validate(old)
+        self.assertEqual((read.images, [i["name"] for i in read.old_images]), ([], ["shot.png"]))
+        workflow_id = f"flow/local/demo/pictures/{key}"
+        async with self.worker:
+            await self.current()
+            await self.client.start_workflow("FlowWorkflow", old, id=workflow_id, task_queue=worker_mod.TASK_QUEUE,
+                                             search_attributes=attributes.at_start(read))
+            first = await self.result(workflow_id)
+            self.assertEqual(first["state"], "waiting", first)
+            self.assertEqual(self.given(first["run_id"], "draft", 1), {"shot.png": SHOT})
 
     async def test_a_history_recorded_before_images_replays_and_its_start_carries_none(self):
         from temporalio.client import WorkflowHistory
@@ -1180,7 +1290,7 @@ class WorldTimeoutTest(EngineCase):
         self.assertEqual((run.failures("look"), run.caused("look", runlog.WORLD)), (0, 1))  # no try of the change
         hung, again = self.prompts()
         self.assertEqual(self.session(again), ("resume", self.session(hung)[1]))  # its own session, by its ID
-        self.assertIn(factory_flow.WORLD_GO_ON, again)
+        self.assertIn(self.gone_on(run, "look", factory_flow.go_on_after_world), again)
 
 
 
@@ -1241,7 +1351,7 @@ class SleptTimeoutTest(SleptCase):
         self.assertEqual(slept.step if slept else None, "look")  # the run page says it, from the same record
         lost, again = self.prompts()
         self.assertEqual(self.session(again), ("resume", self.session(lost)[1]))  # its own session goes on, by its ID
-        self.assertIn(factory_flow.SLEPT_GO_ON, again)
+        self.assertIn(self.gone_on(run, "look", factory_flow.go_on_after_sleep), again)
 
     async def test_a_session_lost_with_no_sleep_in_it_is_the_worlds_failure(self):
         self.nap = None  # a hang: the machine stayed awake
@@ -1355,6 +1465,57 @@ HEARS = {"name": "Hears", "triggers": [{"event": "run.ended"}, {"event": "run.wa
          "steps": [{"id": "note", "block": "repo:note"}]}
 ECHO = {"name": "Echo", "triggers": [{"event": "run.ended", "on": "task"}],
         "steps": [{"id": "note", "block": "repo:note"}]}
+
+
+class ConflictWaitTest(EngineCase):
+    """A checks step waiting as `ci-checks` does (events it recorded, a match on its branch) is woken by the engine's own
+    matching of a `pr.conflicted` event, reads anew and fails with `conflict`, which its route takes to the step that
+    resolves it; a flow that does not route the word never goes on as passed: its failure rule takes it."""
+
+    BRANCH = "factory/flow-demo/demo-1"
+    EVENT = {"pr": "7", "branch": BRANCH, "head": "h1", "url": "https://forge.example/pull/7"}  # events.read's shape
+
+    def checks(self, route: dict[str, str]) -> dict[str, str]:
+        wait = json.dumps({"summary": "#7 waits", "waits": {"branch": self.BRANCH}})
+        word = json.dumps({"summary": "#7 conflicts", "outcome": "conflict"})
+        script = (f"if test -e {self.base}/conflict; then echo '{word}' > \"$FACTORY_RESULT\"; exit 1; "
+                  f"else echo '{wait}' > \"$FACTORY_RESULT\"; fi")
+        block = light(script) + 'waits = ["ci.branch_passed", "pr.merged", "pr.conflicted"]\noutcomes = ["conflict"]\n'
+        step = {"id": "checks", "block": "repo:checks", **({"exits": route} if route else {})}
+        return {".factory/blocks/checks.toml": block, ".factory/blocks/note.toml": light("true"),
+                ".factory/processes/delivery.json": json.dumps({
+                    "name": "Delivery", "runs_in": ["engine"], "triggers": [{"manual": True}],
+                    "steps": [step, {"id": "next", "block": "repo:note"}, {"id": "sync", "block": "repo:note"}]})}
+
+    async def wake(self, data: dict[str, str]) -> None:
+        await flow_acts.emit(self.client, self.settings, EmitInput(event="pr.conflicted", repo=str(self.repo), data=data,
+                                                                   id=f"pr.conflicted:#7:{data['head']}:{data['branch']}"))
+
+    async def test_a_pr_conflicted_event_wakes_the_waiting_step_which_reads_anew_and_routes_conflict(self):
+        self.commit(self.checks({"conflict": "sync"}))
+        async with self.worker:
+            await self.current()
+            started = await ops.run_flow(self.client, self.settings, str(self.repo), "delivery")
+            await self.until(lambda: any(r.held == runlog.EVENT for r in runlog.open_runs()), "the step waits")
+            await self.wake({**self.EVENT, "branch": "factory/another"})  # another branch's conflict: no match, no wake
+            (self.base / "conflict").touch()  # git now says it conflicts: what the step's next read finds
+            await self.wake(self.EVENT)
+            res = await self.result(started)
+            woke = await ops.run_woke(self.client, res["run_id"])
+        run = runlog.get(res["run_id"])
+        self.assertEqual([(s.step, s.result, s.cause) for s in run.steps],
+                         [("checks", "failed", "conflict"), ("sync", "ok", "")])
+        self.assertEqual([row["name"] for row in woke], ["pr.conflicted"])  # one wake: the other branch's woke nothing
+
+    async def test_a_flow_that_does_not_route_conflict_never_goes_on_as_passed(self):
+        (self.base / "conflict").touch()
+        self.commit(self.checks({}))
+        async with self.worker:
+            await self.current()
+            res = await self.result(await ops.run_flow(self.client, self.settings, str(self.repo), "delivery"))
+        run = runlog.get(res["run_id"])
+        self.assertEqual(res["state"], "failed")  # no route and no `on_fail`: the failure stops the run
+        self.assertEqual([(s.step, s.result, s.cause) for s in run.steps], [("checks", "failed", runlog.CHANGE)])
 
 
 def light(run: str) -> str:
@@ -1926,11 +2087,14 @@ class Dispatching(EngineCase):
             self.triage(top, after)
             await self.act("task.approve", after)  # off: nothing starts and nothing is recorded
             await self.turn_on()
-            await self.act("task.approve", top)
+            approval = runlog.of_workflow(await self.act("task.approve", top))
             await self.ended("deliver", 2)
-            first = self.runs("dispatch")[0]  # started by news: the approval, or the end of a run on any subject
-            self.assertEqual(first.trigger, "event")  # (turning it on is a run on the project, and tells run.ended)
+            # started by the approval's own news: the approval is itself an engine run, which tells task.approved and,
+            # at its end, run.ended; both are dispatch's triggers, and the coalesced flow starts on the first to come
+            first = self.runs("dispatch")[0]
+            self.assertEqual(first.trigger, "event")
             self.assertIn(first.event, ("task.approved", "run.ended"))
+            self.assertGreaterEqual(first.started, approval.started)  # no earlier run's news started it
             one, two = self.runs("deliver")
             self.assertEqual([(r.subject, r.who, r.person, r.result) for r in (one, two)],
                              [(top, "factory", False, "ok"), (after, "factory", False, "ok")])

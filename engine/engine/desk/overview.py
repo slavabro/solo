@@ -21,7 +21,7 @@ from urllib.parse import urlencode
 from engine import ops, readings, schedules
 from engine.factory import targets as factory_targets
 from engine.desk import pages
-from engine.desk.inbox_pages import inbox_html
+from engine.desk.inbox_pages import inbox_html, is_decision, is_person, waits_finding
 from engine.desk.pages import (Col, actions, anchor, as_of, ci_mark, confirm_button, e, empty, flow_url,
                                info, layout, lede, link, live_region, mark, part, plural, post_form, prs_html, shown,
                                table, usd, when)
@@ -77,7 +77,7 @@ class Reads:
 
     live: pages.Live
     github: dict[str, RepoGitHub] = field(default_factory=dict)  # repo root → main's CI and the factory's PRs
-    waiting: list[dict[str, Any]] = field(default_factory=list)  # ops.inbox: decisions, oldest first
+    waiting: list[dict[str, Any]] = field(default_factory=list)  # ops.inbox: oldest first (a hold too: `person_waits`)
     answered_today: int = 0  # decisions answered through ops since midnight
     runs: list[Any] = field(default_factory=list)  # runlog.Run started in the last `days`, newest first
     # the endings kept with those runs' steps (runlog.endings_of), read with them (Window); None: read when told
@@ -344,6 +344,7 @@ def problems(r: Reads, settings: EngineSettings, form: str = "") -> list[Problem
             out.append(Problem(m["state"], m["word"], f'<strong>{link("/costs", m["label"])}</strong>',
                                e(f'{m["window"]}: {m["used"]} of {m["limit"]}' + (" · stops runs" if m["hard"]
                                                                                    else ""))))
+    out += stuck_problems(r)
     if snap is not None:
         out += failed_runs(r, settings, form)
         for repo in snap.repos:  # a flow's paused schedule: new (run it once by hand first) or after failures
@@ -363,6 +364,20 @@ def problems(r: Reads, settings: EngineSettings, form: str = "") -> list[Problem
                                    f'<strong>{link(flow_url(repo.project, fs.process), f"{repo.label} · {fs.process}")}'
                                    '</strong>', e("Its schedule starts once the flow has run once and you resume it."
                                                   if new else f"Its note: {fs.schedule.note or 'none'}"), act))
+    return out
+
+
+def stuck_problems(r: Reads) -> list[Problem]:
+    """Each open run that cannot move (ops.stuck_runs, in the engine's health read), with why and what moves it: what
+    the System page lists, said in Needs you so the Overview never calls the engine fine while a run is stuck."""
+    out = []
+    for st in r.live.stuck:
+        run = next((x for x in r.runs if x.id == st.run), None) if st.run else None
+        where = (link(pages.run_url_of(run.project, run.process, run.id),
+                      f"{pages.project_label(run.project)} · {run.process} {run.about}".strip()) if run is not None
+                 else e(st.run) if st.run else f"<code>{e(st.workflow)}</code> (no run recorded)")
+        out.append(Problem("degraded", "Run cannot move", f"<strong>{where}</strong>", e(st.why),
+                           link("/engine#stuck", "Runs that cannot move")))
     return out
 
 
@@ -398,10 +413,16 @@ def spend_usual(costs: Any) -> float | None:
     return usual.median if usual is not None else None
 
 
+def person_waits(r: Reads) -> list[dict[str, Any]]:
+    """What waits for the principal alone (a decision, an agent's question, a pause): a hold goes on by itself, and a
+    run the spend switch holds is counted from the runs (`held_runs`)."""
+    return [w for w in r.waiting if is_person(w)]
+
+
 def waits_sentence(r: Reads) -> str:
     """The first sentence of the finding: what waits for the principal; "nothing" only once the queue was read."""
-    if r.waiting:
-        return f"{plural(len(r.waiting), 'decision')} {'waits' if len(r.waiting) == 1 else 'wait'} for you."
+    if mine := person_waits(r):
+        return waits_finding(mine, oldest=False)  # the vitals say the oldest
     if waits_unknown(r) is None:
         return "Nothing waits for you."
     return ("What waits for you is being read." if r.inbox is not None and still_reading([r.inbox])
@@ -446,9 +467,10 @@ def finding(r: Reads, settings: EngineSettings, broken: list[Problem]) -> str:
 
 def vitals(r: Reads, settings: EngineSettings, broken: list[Problem], form: str = "") -> str:
     """The headline figures, each against what it is compared to, each label opening its page."""
-    oldest = pages.since_words(r.waiting[0].get("since")) if r.waiting else ""
+    mine = person_waits(r)
+    oldest = pages.since_words(mine[0].get("since")) if mine else ""
     waiting = waits_unknown(r) or (
-        str(len(r.waiting)), f"asked {e(oldest)}" if r.waiting
+        str(len(mine)), f"asked {e(oldest)}" if mine
         else f"{plural(r.answered_today, 'answer')} today" if r.answered_today else answers_unknown(r)
         or "nothing to answer")
     failing = [p for p in broken if p.key != "paused"]
@@ -544,8 +566,9 @@ def open_runs(r: Reads) -> list[Any]:
 
 
 def held_runs(r: Reads) -> list[Any]:
-    """Open runs a hold keeps from going on (the spend switch): they wait for you, not for work."""
-    return [x for x in open_runs(r) if x.held and not x.waits_for_you]
+    """Open runs the spend switch keeps from going on: they wait for you (the switch is yours), not for work. A run
+    place or an event waits for no one: such a run is not counted here."""
+    return [x for x in open_runs(r) if x.held == "spend" and not x.waits_for_you]
 
 
 def running_stop(r: Reads) -> Stop:
@@ -584,16 +607,16 @@ def running_stop(r: Reads) -> Stop:
 
 def waiting_stop(r: Reads) -> Stop:
     """What waits for the principal: decisions, and runs held by the spend switch, the oldest's wait."""
-    held = held_runs(r)
-    n = len(r.waiting) + len(held)
+    held, mine = held_runs(r), person_waits(r)
+    n = len(mine) + len(held)
     if not n:
         return Stop("Waiting for you", pages.INBOX, "0", "nothing to answer")
-    since = [t for t in [_ts(w.get("since")) for w in r.waiting] + [_ts(x.since) for x in held] if t is not None]
+    since = [t for t in [_ts(w.get("since")) for w in mine] + [_ts(x.since) for x in held] if t is not None]
     oldest = r.now - min(since) if since else None
     holds = ", ".join(f"{plural(k, 'run')} {runlog.HOLDS.get(why, why)}" for why, k in
                       sorted({x.held: sum(1 for y in held if y.held == x.held) for x in held}.items()))
     note = joined(holds, f"the oldest has waited {age(oldest)}" if oldest is not None else "")
-    unit = ("decision" if n == 1 else "decisions") if not held else "waiting"
+    unit = ("decision" if n == 1 else "decisions") if not held and all(is_decision(w) for w in mine) else "waiting"
     return Stop("Waiting for you", pages.INBOX, _unit(n, unit), e(note), oldest)
 
 
@@ -751,18 +774,19 @@ def quick_actions(r: Reads, settings: EngineSettings, form: str) -> str:
     rows.append(("Engine updates itself", 'Like any product: when a merge passes CI is set by its release gate on '
                  f'{link("/production", "the Production page")}, where the code comes from by '
                  '<code>factory engine deploy-source</code>.'))
-    if r.waiting:
-        rows.append(("Decisions", link(pages.INBOX, f"Answer {plural(len(r.waiting), 'decision')} in the Inbox")))
+    if decisions := [w for w in r.waiting if is_decision(w)]:
+        rows.append(("Decisions", link(pages.INBOX, f"Answer {plural(len(decisions), 'decision')} in the Inbox")))
     why = info("Each opens what it changes first: a run and a deploy have a confirm page, a task its form, the "
                "switch asks before it turns on. Turning it off stops runs that haven’t started a session yet.")
     return str(ui.card("Quick actions", str(ui.facts(rows)), "actions", why))
 
 
 def waiting_part(r: Reads, settings: EngineSettings, form: str) -> str:
-    """Every decision that waits for you, oldest first, answered here with one click: each needs you, so none folds."""
-    if not r.waiting:
+    """Every wait only you move (a decision, an agent's question, a pause), oldest first, answered here with one click:
+    each needs you, so none folds. A hold goes on by itself: it is in the Inbox, not here."""
+    if not (mine := person_waits(r)):
         return ""
-    return inbox_html(r.waiting, titles=task_titles(r), total=len(r.waiting), form=form)
+    return inbox_html(mine, titles=task_titles(r), total=len(mine), form=form)
 
 
 def needs_html(broken: list[Problem]) -> str:

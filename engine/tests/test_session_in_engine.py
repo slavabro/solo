@@ -48,7 +48,8 @@ class SessionRun(EngineCase):
             with self.assertRaisesRegex(ops.OpError, "no run nobody"):
                 await ops.watch_run(self.client, self.settings, "nobody")
 
-    async def test_three_watches_abandoned_in_turn_leave_one_settled_in_flight_and_the_answer_is_taken(self):
+    async def test_a_watch_asked_again_of_a_waiting_run_answers_at_once_and_the_answer_is_taken(self):
+        """Abandoned watches, a failed run and the API's `still` are test_flow_wait.Watches and test_api's."""
         async with self.worker:
             await self.current()
             first = await self.result(await ops.run_flow(self.client, self.settings, str(self.repo), "demo", "task",

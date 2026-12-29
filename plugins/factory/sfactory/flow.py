@@ -34,7 +34,7 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Literal
 
@@ -281,13 +281,6 @@ def _runs_again(entry: dict[str, Any], cls: str) -> bool:
     target = (entry.get("exits") or {}).get(cls) if cls not in (runlog.WORLD, runlog.CHANGE) else None
     return cls == runlog.WORLD or (cls == runlog.CHANGE and entry["kind"] == "script"
                                    and isinstance(entry.get("on_fail"), dict)) or target not in (None, "end")
-
-
-# What an agent step's own session is told when it goes on after the world failed it (flow_next, `after_world`)
-WORLD_GO_ON = ("Your session was stopped by a failure outside the change (the machine slept, a network, the engine), "
-               "not by your work. Go on with the step from where you stopped.")
-SLEPT_GO_ON = ("Your session was cut off while the machine slept, not by your work. Go on with the step from where you "
-               "stopped.")
 
 
 # ---- the one rule for trying again: once per cause -------------------------------------------------------------------
@@ -1030,11 +1023,15 @@ def _nothing(project: sdlc.Project, run: runlog.Run, item: Any, name: str, targe
 
 
 def _copy_images(project: sdlc.Project, run: runlog.Run, item: Any, name: str, target: Path) -> str:
-    """The images the run was started with (`outputs.given_images`), copied into the step's inputs folder; an empty
-    folder when none were given. Every execution of the run and a person's own session find the same ones."""
+    """The images the run was started with, copied into the step's inputs folder from the run's own folder, as the run's
+    record (`outputs.GIVEN_KEY`) lists them; an empty folder when none were given. A missing or unreadable one is the
+    problem returned, naming it, so the step stops and says why instead of going on without it. Every execution of the
+    run and a person's own session find the same ones."""
     target.mkdir(parents=True, exist_ok=True)
-    kept = outputs.given_images(run.id)
-    for file in sorted(kept.iterdir()) if kept.is_dir() else ():
+    files, problem = outputs.restore_images(run.id, run.data.get(outputs.GIVEN_KEY, ""))
+    if problem:
+        return f"input `{name}`: {problem}"
+    for file in files:
         shutil.copyfile(file, target / file.name)
     return ""
 
@@ -1089,8 +1086,7 @@ def context(project: sdlc.Project, entry: dict[str, Any], run: runlog.Run, attem
     """What an agent is told besides its skill and task, the same in a session and the engine: its inputs, what the
     person said with an approval, why it runs again and the files that say what it left and what changed since
     (`again=False` leaves these out: a discussion, which nothing has sent back yet), where to keep files, and the ones
-    it must make."""
-    out = outputs.folder(run.id, entry["id"], attempt)
+    it must make (`attempt_lines`)."""
     lines = []
     if task := task_file(run, entry, attempt):
         lines.append(f"The task this run works on: {task} (its fields, its design file, the ask and its comments; "
@@ -1109,21 +1105,98 @@ def context(project: sdlc.Project, entry: dict[str, Any], run: runlog.Run, attem
         lines.append(f"Read also, in {files[0].parent}: previous.md (your last attempt "
                      "and what it left) and changes.md (what changed in the work since, with the command that shows the "
                      "patch); feedback.md holds this paragraph. A file missing there could not be written.")
-    lines.append(f"Save any file worth keeping (for a later step, or for the person who decides) in {out}; repo "
-                 "changes stay in the repo, where the factory commits them after this step: never save a copy of a "
-                 "repo file there, the commit is its record.")
+    lines.extend(attempt_lines(project, entry, run, attempt))
+    return "\n".join(lines)
+
+
+@dataclass(frozen=True)
+class Made:
+    """A file a step must make in an attempt, and the place it is looked for in (`to_make`)."""
+    name: str  # its name among the step's kept files
+    path: str  # as the step makes it: that name, in the attempt's folder, or the repo path it writes
+    where: str  # the attempt's folder ("" when its attempt is not known), or the worktree for a repo file
+    in_repo: bool
+
+    @property
+    def place(self) -> str:
+        """The kind of place, the same in every attempt and run (an ending's name: what its failures are grouped by)."""
+        return "the repo" if self.in_repo else "its folder"
+
+
+def to_make(run: runlog.Run, entry: dict[str, Any], attempt: int | None,
+            names: Sequence[str] | None = None) -> list[Made]:
+    """What a step must make in an attempt, and where: the one owner the prompt (`attempt_lines`) and the ending of a
+    file not made (`not_made`) both read, so the two never disagree. Each of `names` (by default its `makes`; a gate's
+    typed results) is saved in the attempt's folder, but for one it writes in the repo (`sdlc.made_from_repo`), which is
+    looked for in the worktree. `attempt` None: not known, so no folder is named (never another attempt's)."""
+    out = "" if attempt is None else str(outputs.folder(run.id, entry["id"], attempt))
+    from_repo = sdlc.made_from_repo(entry.get("makes", []), entry.get("inputs", {}))
+    return [Made(n, from_repo[n], run.root, True) if n in from_repo else Made(n, n, out, False)
+            for n in (entry.get("makes", []) if names is None else names)]
+
+
+def not_made(name: str, lines: int, missing: Sequence[Made]) -> endings.Ending:
+    """The ending of a step that did not make files it must (`to_make`): its sentence tells each file with the kind of
+    place it was looked for in ("build.md in its folder and docs/a.md in the repo"), names that stay the same
+    from one attempt or run to the next; the folders themselves are what the engine says it looked in (the quote, with
+    the home folder written `~`)."""
+    def grouped(by: Callable[[Made], str]) -> str:
+        places: dict[str, list[str]] = {}
+        for m in missing:
+            places.setdefault(by(m), []).append(m.path)
+        return " and ".join(f"{', '.join(paths)} in {where}" for where, paths in places.items() if where)
+
+    looked = grouped(lambda m: m.where)
+    return endingsources.StepSource().ending(endingsources.StepFact(
+        name, "missing_file", runlog.CHANGE, lines, files=", ".join(m.path for m in missing),
+        said=f"Looked for {looked}." if looked else "", where=grouped(lambda m: m.place)))
+
+
+def attempt_lines(project: sdlc.Project, entry: dict[str, Any], run: runlog.Run, attempt: int) -> list[str]:
+    """What an agent is told that depends on the attempt, told by every prompt that begins a session (`context`) or
+    continues one into a new attempt (`_continued`): where to keep files, the result file a closing link goes in, the
+    files it must make there and the ones it must write in the repo (`to_make`)."""
+    out = outputs.folder(run.id, entry["id"], attempt)
+    keeps = ("this step only looks and reports: save nothing anywhere else, and change nothing in the repo (a change "
+             "fails this step); never save a copy of a repo file there" if entry.get("read_only") else
+             "repo changes stay in the repo, where the factory commits them after this step: never save a copy of a "
+             "repo file there, the commit is its record")
+    lines = [f"Save any file worth keeping (for a later step, or for the person who decides) in {out}; {keeps}."]
     if filed := delivery.filed_tasks(run):
         lines.append("This run filed " + ", ".join(f"task {key} ({url})" for key, url in filed) + ". When your work "
                      "closes one, write this JSON to " + str(outputs.result_path(out)) + ': {"links": [{"label": '
                      '"Closes <key>", "url": "<its url>"}]}, one link per task; its pull request then closes it on '
                      "merge instead of leaving it for later.")
-    from_repo = sdlc.made_from_repo(entry.get("makes", []), entry.get("inputs", {}))
-    if own := [m for m in entry.get("makes", []) if m not in from_repo]:
+    makes = to_make(run, entry, attempt)
+    if own := [m.name for m in makes if not m.in_repo]:
         lines.append("This step must save there: " + ", ".join(own) + ".")
-    if from_repo:
-        lines.append("This step must write in the repo: " + ", ".join(from_repo.values()) + "; the factory keeps "
+    if repo := [m.path for m in makes if m.in_repo]:
+        lines.append("This step must write in the repo: " + ", ".join(repo) + "; the factory keeps "
                      "it as committed after this step.")
-    return "\n".join(lines)
+    return lines
+
+
+def _continued(said: str, project: sdlc.Project, entry: dict[str, Any], run: runlog.Run, attempt: int) -> str:
+    """A prompt that continues a step's own session into a new attempt: what it is told, then the attempt's own lines
+    (`attempt_lines`), the first led by its number ("Attempt 3: save any file … in …/build-3"). The session still holds
+    the earlier attempt's folder from its first prompt; this names the one the factory now reads."""
+    first, *rest = attempt_lines(project, entry, run, attempt)
+    return "\n".join([said, f"Attempt {attempt}: {first[0].lower()}{first[1:]}", *rest])
+
+
+def go_on_after_world(project: sdlc.Project, entry: dict[str, Any], run: runlog.Run, attempt: int) -> str:
+    """What the step's own session is told when the world failed its last try (flow_next, `after_world`): go on, in
+    this attempt's folder."""
+    return _continued("Your session was stopped by a failure outside the change (the machine slept, a network, the "
+                      "engine), not by your work. Go on with the step from where you stopped.", project, entry, run,
+                      attempt)
+
+
+def go_on_after_sleep(project: sdlc.Project, entry: dict[str, Any], run: runlog.Run, attempt: int) -> str:
+    """What the step's own session is told when the machine slept through its last try (flow_next, `after_sleep`): go
+    on, in this attempt's folder."""
+    return _continued("Your session was cut off while the machine slept, not by your work. Go on with the step from "
+                      "where you stopped.", project, entry, run, attempt)
 
 
 def task_file(run: runlog.Run, entry: dict[str, Any], attempt: int) -> Path | None:
@@ -1222,11 +1295,11 @@ def _routed(row: runlog.StepRow, by: dict[str, dict[str, Any]]) -> bool:
     return row.result == "ok" and bool(row.cause) and row.cause in ((by.get(row.step) or {}).get("exits") or {})
 
 
-def goes_on(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any]) -> str:
+def goes_on(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any], attempt: int) -> str:
     """What the step's own session is told when the run comes back to it with nothing sent back: its last attempt
     ended done, a later step routed a word (and a person said yes to what it asked), and no failure, rejection or
-    request for changes came between. The session goes on from where it was, so only what is left is done; ""
-    when the step starts afresh."""
+    request for changes came between. The session goes on from where it was, so only what is left is done, in
+    `attempt`'s folder (`_continued`); "" when the step starts afresh."""
     rows = [r for r in run.steps if r.ended]
     mine = [i for i, r in enumerate(rows) if r.step in _mine(entry)]
     if not mine or rows[mine[-1]].result != "ok":
@@ -1235,7 +1308,7 @@ def goes_on(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any]) -> st
     since = rows[mine[-1] + 1:]
     if any(_sends_back(r, by) for r in since) or not any(_routed(r, by) for r in since):
         return ""
-    return feedback(project, run, entry)
+    return _continued(feedback(project, run, entry), project, entry, run, attempt)
 
 
 def _sends_back(row: runlog.StepRow, by: dict[str, dict[str, Any]]) -> bool:
@@ -1458,6 +1531,29 @@ def head_moved(run: runlog.Run, row: runlog.StepRow) -> str:
             "rebases or resets; it leaves its changes in the worktree and the factory commits them")
 
 
+def changed_read_only(run: runlog.Run, row: runlog.StepRow) -> str:
+    """Why a read-only step broke its contract by changing the repo, "" when it did not: the tree is compared with the
+    base its attempt recorded when it opened (`_open_outputs`) and put back to it (`outputs.restore`); the tree it left
+    is named, so what was put back can be had again. Nothing of it is committed either way (`_close_outputs`), the put
+    back done or not. No base (not a repo): nothing to compare."""
+    record = next((o for o in runlog.outputs(run.id) if o["seq"] == row.seq), None)
+    base, root = (record or {}).get("base") or "", Path(run.root)
+    if not base:
+        return ""
+    left = ""
+    try:
+        left = outputs.snapshot(root)
+        if left == base:
+            return ""
+        left, put_back = outputs.restore(root, base)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        kept = f"; what it left is tree {left} (`git restore --source={left} -- <path>`)" if left else ""
+        return (f"a step that only looks and reports may have changed the repo, and it could not be checked or put "
+                f"back: {e}{kept}")
+    return ("a step that only looks and reports changed the repo, which it may not: put back " + ", ".join(put_back)
+            + f"; what it left is tree {left} (`git restore --source={left} -- <path>` brings a path back)")
+
+
 UNREAD = targets.UNREAD
 
 
@@ -1521,8 +1617,17 @@ def _close_outputs(project: sdlc.Project, run: runlog.Run, row: runlog.StepRow, 
     try:
         after = outputs.snapshot(root)
         files = outputs.changes(root, record["base"], after, outputs.sort_rules(project.cfg))
-        made = outputs.commit(root, outputs.touched(root, record["base"], after),
-                              commit_message(project, run, row, entry, ok, files))
+        if entry.get("read_only"):  # never committed, by construction: a put back that failed leaves it in the tree
+            if files:
+                ok = False
+                notes.append("left in the repo and not committed (a step that only looks and reports commits "
+                             "nothing): " + ", ".join(f["path"] for f in files))
+                if failure is None:
+                    parts.append(endingsources.StepSource().ending(endingsources.StepFact(
+                        name, "changed_repo", runlog.CONTRACT, lines, said=notes[-1])))
+        else:
+            made = outputs.commit(root, outputs.touched(root, record["base"], after),
+                                  commit_message(project, run, row, entry, ok, files))
     except OSError as e:
         ok = ok and not outputs.merging(root)  # a step that left the merge open has not done its work
         notes.append(f"repo changes not committed: {e}")
@@ -1540,8 +1645,7 @@ def _close_outputs(project: sdlc.Project, run: runlog.Run, row: runlog.StepRow, 
         ok = False
         notes.append("did not make " + ", ".join(f"{m} (no {from_repo[m]} in the repo)" if m in from_repo else m
                                                  for m in missing))
-        parts.append(endingsources.StepSource().ending(endingsources.StepFact(
-            name, "missing_file", runlog.CHANGE, lines, files=", ".join(from_repo.get(m, m) for m in missing))))
+        parts.append(not_made(name, lines, to_make(run, entry, row.attempt, missing)))
     parts.append(unsaved)
     how = agentsession.how(run.id, row.step)
     session = ""
@@ -1689,10 +1793,13 @@ def check_record(project: sdlc.Project, run_id: str, step: str, done: dict[str, 
     run = _reload(run_id)
     name, lines = step_name(project, run, step), project.cfg.logs.excerpt_lines
     why = str(done.get("why") or "")
-    # no command failed: a file it must make is missing (`check`'s `missing`, as a step's end says it)
-    return check_ending(name, done.get("hooks") or [], runlog.CHANGE, lines, "cost_cap" if capped else "", why) \
-        or endingsources.StepSource().ending(endingsources.StepFact(name, "missing_file", runlog.CHANGE, lines,
-                                                                    files=", ".join(done.get("missing") or [])))
+    # no command failed: a file it must make is missing (`check`'s `missing`, in the attempt it checked)
+    if failed := check_ending(name, done.get("hooks") or [], runlog.CHANGE, lines, "cost_cap" if capped else "", why):
+        return failed
+    entry = {e["id"]: e for e in plan(project, run.process)}[step]
+    attempt = done.get("attempt")  # absent: no folder is named, never attempt 0's
+    return not_made(name, lines, to_make(run, entry, None if attempt is None else int(attempt),
+                                         done.get("missing") or []))
 
 
 def not_ready(name: str, cls: str, problem: str, lines: int) -> endings.Ending:
@@ -1856,6 +1963,10 @@ def _end(project: sdlc.Project, run_id: str, step: str, result: str, problem: st
         result, cause, problem = "failed", runlog.CONTRACT, f"{problem}; {moved}" if problem else moved
         ending = endingsources.compose([endingsources.StepSource().ending(endingsources.StepFact(
             name, "moved_head", runlog.CONTRACT, lines, said=moved)), ending])  # it decides the class
+    if entry.get("read_only") and (broke := changed_read_only(run, open_step)):
+        result, cause, problem = "failed", runlog.CONTRACT, f"{problem}; {broke}" if problem else broke
+        ending = endingsources.compose([endingsources.StepSource().ending(endingsources.StepFact(
+            name, "changed_repo", runlog.CONTRACT, lines, said=broke)), ending])  # it decides the class
     if result == "failed" and ending is None:  # ended failed on its session's word (`factory sdlc run end`), no more
         ending = endingsources.StepSource().ending(endingsources.StepFact(name, "said_failed", cause or runlog.CHANGE,
                                                                           lines, said=problem))
@@ -1893,18 +2004,17 @@ def check(project: sdlc.Project, run_id: str, step: str, attempt: int = 0,
         ok, results = _actions(run, open_step.seq, open_step.attempt, step, "after", entry.get("after", []), given,
                                  lines=project.cfg.logs.excerpt_lines)
         why, said = ("", "") if ok else (_why(results), check_feedback(results))
-        made_where: list[str] = []  # the files it must make and did not, as the repo names them
+        not_there: list[str] = []  # the files it must make and did not (`to_make`'s names)
         if ok and discussed:
-            out = outputs.folder(run.id, step, open_step.attempt)
-            from_repo = sdlc.made_from_repo(entry.get("makes", []), entry.get("inputs", {}))
-            there = {k["name"] for k in outputs.kept(out) if k["bytes"] > 0}
-            there |= {m for m, rel in from_repo.items() if (Path(run.root) / rel).is_file()}
-            if missing := [m for m in entry.get("makes", []) if m not in there]:
-                ok, why = False, "did not make " + ", ".join(missing)
-                made_where = [from_repo.get(m, m) for m in missing]
-                own = [m for m in missing if m not in from_repo]
-                repo = [from_repo[m] for m in missing if m in from_repo]
-                parts = ([f"save {', '.join(own)} in {out}"] if own else []) + \
+            makes = to_make(run, entry, open_step.attempt)
+            kept = {k["name"] for k in outputs.kept(outputs.folder(run.id, step, open_step.attempt)) if k["bytes"] > 0}
+            if missing := [m for m in makes if not ((Path(m.where) / m.path).is_file() if m.in_repo
+                                                     else m.name in kept)]:
+                ok, why = False, "did not make " + ", ".join(m.name for m in missing)
+                not_there = [m.name for m in missing]
+                own = [m for m in missing if not m.in_repo]  # all in the attempt's folder
+                repo = [m.path for m in missing if m.in_repo]
+                parts = ([f"save {', '.join(m.name for m in own)} in {own[0].where}"] if own else []) + \
                     ([f"write {', '.join(repo)} in the repo"] if repo else []) + ["change nothing else."]
                 said = "; ".join(parts)
                 said = said[0].upper() + said[1:]
@@ -1913,7 +2023,7 @@ def check(project: sdlc.Project, run_id: str, step: str, attempt: int = 0,
         if asks:
             agentsession.ask(run.id, step, asks, AGAIN)
         return {"ok": ok, "hooks": results, "why": why, "feedback": said, "asks": asks,
-                **({"missing": made_where} if made_where else {})}
+                **({"missing": not_there, "attempt": open_step.attempt} if not_there else {})}
 
 
 def stuck(run_id: str, step: str, fact: str) -> str:
@@ -2024,9 +2134,8 @@ def _execute(project: sdlc.Project, run_id: str, step: str, act: Act | None,
             if ok and (unwritten := gate.unwritten(project.cfg, got[0] if got else None, names, out)):
                 ok, problem = False, "did not write " + ", ".join(unwritten)  # as a file it `makes` that is missing
                 return _close_script(project, run, row, entry, ok, problem, results, slept,
-                                     failure=endingsources.StepSource().ending(endingsources.StepFact(
-                                         step_name(project, run, step), "missing_file", runlog.CHANGE,
-                                         project.cfg.logs.excerpt_lines, files=", ".join(unwritten))))
+                                     failure=not_made(step_name(project, run, step), project.cfg.logs.excerpt_lines,
+                                                      to_make(run, entry, row.attempt, unwritten)))
     return _close_script(project, run, row, entry, ok, problem, results, slept)
 
 
@@ -2298,6 +2407,13 @@ def _answer(project: sdlc.Project, run: runlog.Run, step: str, outcome: str, who
     row = runlog.end(run_id, outcome, who=who, person=person, basis=basis)
     _keep_words(project, run, row, outcome, note)
     return {"step": step, "ok": True, "result": outcome}
+
+
+def ask_seq(run_id: str, step: str) -> int:
+    """Which question of its step an agent's wait is: n for the nth the step's session asked (agentsession.asks), 0
+    when none waits (a human step's decision). Part of the wait's identity (run, step, attempt, ask), so a second
+    question in one attempt is its own wait, answered by its own Update."""
+    return len(agentsession.asks(run_id, step)) if agentsession.asked(run_id, step) else 0
 
 
 def asked_outcomes(run_id: str, step: str) -> list[str]:
@@ -3830,47 +3946,100 @@ class WaitOf:
     """Whether and on what one run waits: the one answer every face and the workflow's copies are made from."""
     kind: str  # one of WAIT_KINDS, or "unread" when it could not be told (with the reason in `says`)
     step: str  # the open step; "" for a hold with no step
-    says: str  # one line: what it asks, or what it waits for
+    says: str  # one sentence, capitalised: what it asks, or what it waits for
     since: str  # ISO time
     asks: str = ""  # the question of an agent step, "" otherwise
+    word: str = ""  # the state in a word or two, beside its mark's colour (a pause's: Paused, Pausing, Pause unreadable)
+    reminded: int = 0  # how many times the engine reminded a person of it (runlog.reminders): "late" once it has
+    item: dict[str, Any] | None = field(default=None, compare=False)  # the decision read, for the inbox: never read twice
 
 
 # a person's decision, an agent's question, what holds a run besides a step (`runlog.HOLDS`) and a person's pause
 WAIT_KINDS = ("person", "agent-question", *runlog.HOLDS, "paused")
 PERSON_KINDS = ("person", "agent-question", "paused")  # the kinds only a person moves: the run waits for you
 UNREAD = "unread"  # the reader's answer when it cannot tell: never a kind a workflow carries
+# who acted, by the principal's channel (ops.Who), in a person's words; a token is said by its name
+CHANNELS = {"desk": "from the Desk", "cli": "from the command line", "engine": "by the engine",
+            "factory": "by the factory", "Temporal's UI": "in Temporal's UI"}
+# what each kind waits for, in words: every face's line for it (a hold says its own words, `runlog.holds_words`)
+KIND_WORDS = {"person": "waits for your decision", "agent-question": "waits for your answer to the agent's question",
+              "paused": "paused", UNREAD: "its wait could not be read"}
 
 
-def wait_of(run: runlog.Run, resolve: Callable[[runlog.Run], Any] | None = None) -> WaitOf | None:
+def who_words(who: str) -> str:
+    """Who did it, in words a person reads: the channel ("from the Desk"), a token's name, else the name kept."""
+    if who in CHANNELS:
+        return CHANNELS[who]
+    if who.startswith("token:"):
+        return f"through the API (token {who.removeprefix('token:')})"
+    return f"by {who}" if who else "by someone"
+
+
+def late_words(wait: WaitOf) -> str:
+    """How late a wait for a person is, in words every face shows: "late: reminded n times", "" before any reminder."""
+    return f"late: reminded {wait.reminded} time{'' if wait.reminded == 1 else 's'}" if wait.reminded else ""
+
+
+def wait_words(wait: WaitOf) -> str:
+    """What a run waits for, in a few words for a list's line: the kind's words, a hold's own words."""
+    return KIND_WORDS.get(wait.kind) or wait.says[:1].lower() + wait.says[1:]
+
+
+def pause_wait(run: runlog.Run) -> WaitOf | None:
+    """A person's pause of the run's open step, worded once for every face (the run page, the Runs list, the inbox, the
+    CLI); None when none stands, the run has ended, or the mark names another step (a stale one never shows on a later
+    step). A mark that cannot be read is said, never hidden."""
+    if run.ended or (pause := runlog.paused(run)) is None:
+        return None
+    step = run.open_step.step if run.open_step else ""
+    if pause.unread:
+        return WaitOf("paused", step, f"The pause mark could not be read: {pause.unread}", pause.at,
+                      word="Pause unreadable")
+    if not step or pause.step not in ("", step):
+        return None
+    by, why = who_words(pause.who), f": “{pause.why}”" if pause.why else ""
+    if pause.state == "pausing":
+        return WaitOf("paused", step, f"Asked to pause {by}{why}; the step stops at its next check and keeps its work",
+                      pause.at, word="Pausing")
+    return WaitOf("paused", step, f"Paused {by}{why}; its session stopped and its work is kept", pause.at,
+                  word="Paused")
+
+
+def wait_of(run: runlog.Run, resolve: Callable[[runlog.Run], Any] | None = None,
+            extra: Callable[[sdlc.Project, runlog.Run, dict[str, Any]], None] | None = None) -> WaitOf | None:
     """The one answer to "does this run wait, on what": for any run, whatever its subject (it never reads the run's
-    target or subject). A pause of the open step wins (a person holds the run); then a person's decision or an agent's
-    question (the kept brief first, then the merged flow through `resolve`, else the run's own checkout); then a hold. A
-    wait that cannot be read is "unread", never hidden. An agent step whose session works on past its budget (`working`)
-    is no wait. Reads the run log and files only: no Temporal, so a hook may ask it."""
+    target or subject). A pause of the open step wins (a person holds the run: `pause_wait`); then a person's decision
+    or an agent's question (the kept brief first, then the merged flow through `resolve`, else the run's own checkout;
+    the item read rides along as `item`); then a hold. A wait that cannot be read is "unread", never hidden. An agent
+    step whose session works on past its budget (`working`) is no wait. `extra` adds what a face shows to the decision
+    item (`decision_item`). Reads the run log and files only: no Temporal, so a hook may ask it."""
     if run.ended:
         return None
     step = run.open_step.step if run.open_step else ""
-    if (pause := runlog.paused(run)) is not None and pause.step in ("", step):
-        if pause.unread:
-            return WaitOf("paused", step, f"pause unreadable: {pause.unread}", pause.at)
-        if pause.state == "pausing":
-            return WaitOf("paused", step, f"pausing: the step stops at its next check (asked by {pause.who})", pause.at)
-        return WaitOf("paused", step, f"paused by {pause.who}" + (f": {pause.why}" if pause.why else ""), pause.at)
-    if (item := _decision(run, resolve)) is not None and not item.get("working"):
+    reminded = runlog.reminders(run.id, run.open_step.seq) if run.open_step else 0
+    if (pause := pause_wait(run)) is not None:
+        return replace(pause, reminded=reminded)
+    if (item := decision_item(run, resolve, extra)) is not None and not item.get("working"):
         if item.get("unread"):
-            return WaitOf(UNREAD, str(item.get("step", step)), str(item["unread"]), str(item.get("since", "")))
+            return WaitOf(UNREAD, str(item.get("step", step)), str(item["unread"]), str(item.get("since", "")),
+                          item=item)
         question = str(item.get("question", ""))
         return WaitOf("agent-question" if question else "person", str(item["step"]),
-                      question or str(item.get("step_name") or item["step"]), str(item["since"]), question)
+                      question or str(item.get("step_name") or item["step"]), str(item["since"]), question,
+                      reminded=reminded, item=item)
     if run.held == runlog.EVENT and (event := runlog.event_wait(run.held, run.data)) is not None:
-        return WaitOf(runlog.EVENT, step, event.words, event.since)
+        return WaitOf(runlog.EVENT, step, _capital(event.words), event.since)
     if run.held:
-        return WaitOf(run.held, step, runlog.holds_words(run.held, run.data), run.started)
+        return WaitOf(run.held, step, _capital(runlog.holds_words(run.held, run.data)), run.started)
     return None
 
 
-def _decision(run: runlog.Run, resolve: Callable[[runlog.Run], Any] | None = None,
-              extra: Callable[[sdlc.Project, runlog.Run, dict[str, Any]], None] | None = None) -> dict[str, Any] | None:
+def _capital(words: str) -> str:
+    return words[:1].upper() + words[1:]
+
+
+def decision_item(run: runlog.Run, resolve: Callable[[runlog.Run], Any] | None = None,
+                  extra: Callable[[sdlc.Project, runlog.Run, dict[str, Any]], None] | None = None) -> dict[str, Any] | None:
     """The decision one run waits for (an item of the inbox, brief.waiting), else None: its open step's kept brief, else
     the merged flow read (`resolve`, else the run's own checkout); one whose wait can't be read is unread (its `unread`
     says why). `extra` adds what a face shows to the item (it opens the flow, never the kept brief)."""
@@ -3896,7 +4065,7 @@ def _decision(run: runlog.Run, resolve: Callable[[runlog.Run], Any] | None = Non
                 if extra is not None:
                     extra(project, run, item)
         except Exception as e:  # noqa: BLE001 — one unreadable run hides no other, and is itself listed as unread
-            return brief._unread(run, open_step.step, f"{type(e).__name__}: {e}"[:300])
+            return brief.unread_item(run, open_step.step, f"{type(e).__name__}: {e}"[:300])
         saved = {**item, "answer": brief.answer_command(run, item["step"])}
     return {**saved, "since": open_step.begun}
 

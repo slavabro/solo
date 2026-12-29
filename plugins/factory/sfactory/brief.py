@@ -30,7 +30,7 @@ import subprocess
 from pathlib import Path
 from typing import Any, Callable
 
-from . import agentresult, agentsession, causes, designscope, keptpage, lenses, outputs, runlog, sdlc, templates
+from . import agentresult, agentsession, causes, designscope, keptpage, lenses, outputs, runlog, sdlc, status, templates
 from .ui import fmt as ui_fmt
 
 DIFF_LIMIT = {"short": 0, "everything": 150_000}  # a code diff's bytes in the brief (short: the stat only)
@@ -720,28 +720,25 @@ def waiting(resolve: Callable[[runlog.Run], Any] | None = None,
 
 def _item(run: runlog.Run, resolve: Callable[[runlog.Run], Any] | None,
           extra: Callable[[sdlc.Project, runlog.Run, dict[str, Any]], None] | None) -> dict[str, Any] | None:
-    """The inbox's item for one run, by the kind `flow.wait_of` gives it; None when it does not wait."""
+    """The inbox's item for one run, by the kind `flow.wait_of` gives it, from the one read it made; None when it does
+    not wait."""
     from . import flow
 
-    wait = flow.wait_of(run, resolve)
+    wait = flow.wait_of(run, resolve, extra)
     if wait is None:
         # an overdue session works on while it asks (no wait), and the person is still asked: stop it, or keep waiting
         step = run.open_step.step if run.open_step else ""
         if not step or agentsession.waiting_kind(run.id, step) != agentsession.OVERDUE:
             return None
-        if (item := flow._decision(run, resolve, extra)) is None:
+        if (item := flow.decision_item(run, resolve, extra)) is None:
             return None
         asked = flow.WaitOf("agent-question", step, str(item.get("question", "")), str(item.get("since", "")))
         return {**item, "kind": asked.kind, "says": asked.says, "since": asked.since,
                 "command": command_for(asked, run), "offers": OFFERS[asked.kind]}
-    if wait.kind in ("person", "agent-question", flow.UNREAD):
-        item = flow._decision(run, resolve, extra)
-        if item is None:  # it went on between the two reads
-            return None
-    else:
-        item = _unread(run, wait.step, "")
-        item.pop("unread")
-    return {**item, "kind": wait.kind, "says": wait.says, "since": wait.since or item.get("since", ""),
+    item = dict(wait.item) if wait.item is not None else {k: v for k, v in unread_item(run, wait.step, "").items()
+                                                          if k != "unread"}
+    return {**item, "kind": wait.kind, "says": wait.says, "word": wait.word, "since": wait.since or item.get("since", ""),
+            "late": flow.late_words(wait), "waits_for": flow.wait_words(wait),
             "command": command_for(wait, run), "offers": OFFERS.get(wait.kind, "")}
 
 
@@ -754,7 +751,7 @@ def waits(run: runlog.Run, resolve: Callable[[runlog.Run], Any] | None = None) -
     return wait is not None and wait.kind in flow.PERSON_KINDS
 
 
-def _unread(run: runlog.Run, step: str, why: str) -> dict[str, Any]:
+def unread_item(run: runlog.Run, step: str, why: str) -> dict[str, Any]:
     """A run whose wait could not be read, as an item of `waiting`: where the run log says it stands and why it is
     unknown; nothing to answer. (A pause's and a hold's item start from it, without `unread`.)"""
     return {"run": run.id, "project": run.project, "process": run.process, "name": run.process, "target": run.target,
@@ -779,3 +776,32 @@ def wait_marks(items: list[dict[str, Any]]) -> dict[str, str]:
     return {str(i["run"]): str(i.get("says", "")) if i.get("kind") == "paused" else str(i.get("question", ""))
             for i in items if i.get("kind", "person") in flow.PERSON_KINDS and not i.get("unread")
             and not i.get("working")}
+
+
+WAITS_FOR_YOU = status.status("waiting").word  # the design system's words for a run at a person's decision
+
+
+def support_words(case: int | None) -> str:
+    """What a run waits on when support's case asks the person instead: the case's number when it has one."""
+    return f"Support case {case}" if case else "With support"
+
+
+def wait_says(item: dict[str, Any]) -> str:
+    """One run's wait in a sentence, from the reader's item: the mark's words, where it waits and the question an agent
+    step asks the person (what the report says; the faces' marks are `ops.Waits.mark`, from the same words). A question
+    support's case asks the person about is the case's: left out, as every face leaves it out (`ops.Waits.asks_of`)."""
+    if item.get("handled"):
+        return f"{support_words(0)} at {item.get('step_name') or item['step']}"
+    if item.get("kind") == "paused":
+        return f"{item.get('step_name') or item['step']}: {item.get('says', '')}"
+    question = " ".join(str(item.get("question", "")).split())
+    return f"{WAITS_FOR_YOU} at {item.get('step_name') or item['step']}" + (f": {question}" if question else "")
+
+
+def person_wait(project: sdlc.Project, run: runlog.Run) -> dict[str, Any] | None:
+    """The reader's item for `run` when it waits for a person (`wait_marks` keeps it), read as `waits` reads it, on the
+    project the caller holds: one that can't be read, whose session works on (`working`) or that a hold keeps is none."""
+    from contextlib import nullcontext
+
+    item = _item(run, lambda _run: nullcontext(project), None)
+    return item if item is not None and str(item["run"]) in wait_marks([item]) else None

@@ -27,6 +27,7 @@ from sfactory.causes import TEMPFAIL  # noqa: E402
 from sfactory.merge.model import BaseCi, Check, PullRequest, Verdict  # noqa: E402
 
 HEAD = "a" * 40
+BASE = "c" * 40  # the commit the pull request's base branch is at: what git is asked a conflict against
 RED_RERUN, WORLD_RERUN = frozenset({"failure"}), frozenset({"cancelled"})  # CI ran it again after the code, the world
 NOW = 2_000_000_000.0
 BODY = "## Review gate\n\nReviewed it.\n\n**Blocking:** none\n"
@@ -45,7 +46,7 @@ GREEN = (ok("Tests"), ok("Skills"), ok("CI OK"))
 
 def pr(**over):
     base = dict(number=7, title="feat: thing", url="https://forge/pull/7", head=HEAD, base="main", branch="topic",
-                body=BODY, author="dev", checks=GREEN, updated=NOW - 10_000)
+                body=BODY, author="dev", checks=GREEN, updated=NOW - 10_000, base_sha=BASE)
     return PullRequest(**{**base, **over})
 
 
@@ -219,6 +220,41 @@ class CliTests(unittest.TestCase):
             self.assertEqual(self.run_cli(FakeForge(pr(state="CLOSED", checks=())), "checks", "7")[0], 1)
         self.assertFalse(result.exists())  # closed without merging: it ends red, by state
 
+    def test_a_head_git_says_conflicts_writes_the_conflict_outcome_for_the_flow_to_route(self):
+        # the CLI's git read is the real one (events.git_conflicts): a remote on disk, main and a branch that both
+        # changed one line, and the checkout the step runs in, which fetches both commits from it before it merges them
+        tmp = Path(self.tmp.name)
+        origin, here = tmp / "origin.git", tmp / "here"
+        git = lambda cwd, *a: subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *a], cwd=cwd,  # noqa: E731
+                                             check=True, capture_output=True, text=True).stdout.strip()
+        git(tmp, "init", "-q", "--bare", "-b", "main", str(origin))
+        git(tmp, "clone", "-q", str(origin), str(here))
+        (here / ".factory.toml").write_text('[ci]\ngate = "CI OK"\n')
+        (here / "a.txt").write_text("one\n")
+        git(here, "add", ".")
+        git(here, "commit", "-q", "-m", "start")
+        git(here, "push", "-q", "origin", "HEAD:main")
+        git(here, "checkout", "-q", "-b", "topic")
+        (here / "a.txt").write_text("topic\n")
+        git(here, "commit", "-q", "-am", "topic")
+        git(here, "push", "-q", "origin", "topic:topic")
+        head = git(here, "rev-parse", "HEAD")
+        git(here, "checkout", "-q", "main")
+        (here / "a.txt").write_text("main\n")
+        git(here, "commit", "-q", "-am", "main moved")
+        git(here, "push", "-q", "origin", "main:main")
+        base = git(here, "rev-parse", "HEAD")
+        result = tmp / "result.json"
+        out = io.StringIO()
+        forge = FakeForge(pr(checks=(), head=head, base_sha=base))
+        with mock.patch.object(merge_cli, "GitHubForge", lambda *a, **k: forge), \
+                mock.patch.object(merge_cli, "ci_configured", lambda cfg: lambda: True), \
+                mock.patch.dict("os.environ", {"FACTORY_RESULT": str(result)}), contextlib.redirect_stdout(out):
+            code = merge_cli.main(["checks", "7", "--repo", str(here)])
+        self.assertEqual(code, 1, out.getvalue())  # a failure with its word: routed, or the step's `on_fail`, never on
+        self.assertEqual(json.loads(result.read_text()),
+                         {"summary": "#7 conflicts with its base, so CI never runs on it", "outcome": "conflict"})
+
     def test_not_yet_a_step_waits_for_ci_to_finish_on_the_branch_and_by_hand_it_says_run_it_again(self):
         running = FakeForge(pr(checks=(ok("Tests"), Check("CI OK", False))))
         code, text = self.run_cli(running, "checks", "7")
@@ -258,15 +294,18 @@ def run_checks(forge, reads=None, log=lambda head: "FAILED tests/test_x.py::test
     said, n, code = [], 0, None
     reads = reads or len(forge.states)
     while code is None and n < reads:
-        code, _, _ = checks.check_once(forge, 7, kw.get("policy", POLICY), said.append, log, kw.get("hold", lambda h: None),
-                                       out=out, configured=kw.get("configured", lambda: True))
+        code, _, _ = checks.check_once(forge, 7, kw.get("policy", POLICY), said.append, log,
+                                       kw.get("conflicts", lambda base, head: False), kw.get("hold", lambda h: None),
+                                       out=out, configured=kw.get("configured", lambda: True),
+                                       outcome=kw.get("outcome", lambda word: None))
         n += 1
     return code, "\n".join(said)
 
 
 class ChecksTests(unittest.TestCase):
     """The checks on the head are read once each time CI's word comes: passed, red with the failed jobs' log, or the
-    world ended a job; not known yet, the step waits for the next. Nothing about holds, reviews or conflicts."""
+    world ended a job; not known yet, the step waits for the next. Nothing about holds or reviews; a head with no checks
+    that git says conflicts with its base fails with the word `conflict`, since CI never runs on it."""
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -280,7 +319,7 @@ class ChecksTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("passed (3/3)", said)
 
-    def test_holds_reviews_and_conflicts_are_not_its_business(self):
+    def test_holds_and_reviews_are_not_its_business(self):
         for over in ({"labels": ("hold",)}, {"body": ""}):
             with self.subTest(over=over):
                 self.assertEqual(run_checks(FakeForge(pr(**over)))[0], 0)
@@ -302,7 +341,8 @@ class ChecksTests(unittest.TestCase):
     def test_by_hand_with_no_folder_a_red_head_is_re_run_once_however_often_it_is_read(self):
         red = pr(checks=(Check("Tests", True, "failure", "t1"), Check("CI OK", True, "failure", "t1")))
         forge = FakeForge(red)  # its re-run asked, CI's record says so: the next read by hand counts it
-        codes = [checks.check_once(forge, 7, POLICY, lambda line: None, lambda head: "log")[0] for _ in range(2)]
+        codes = [checks.check_once(forge, 7, POLICY, lambda line: None, lambda head: "log", lambda base, head: False)[0]
+                 for _ in range(2)]
         self.assertEqual((codes, forge.calls), ([None, 1], ["rerun-failed"]))
 
     def test_a_re_run_that_still_goes_is_waited_on_and_none_more_is_asked(self):
@@ -376,6 +416,49 @@ class ChecksTests(unittest.TestCase):
         gated = run_checks(FakeForge(pr(checks=())), configured=lambda: False)
         self.assertEqual(gated[0], 1)  # a gate check named that can never pass: it ends, and says why
         self.assertIn("'CI OK' ([ci] gate) can never pass", gated[1])
+
+    def test_a_head_with_no_checks_that_git_says_conflicts_fails_conflict_whatever_the_forges_flag(self):
+        # the forge runs no CI on a conflicting pull request: git's word ends the step, and the pull request carries no
+        # mergeable fact at all, so nothing but git decided
+        asked, words = [], []
+        code, said = run_checks(FakeForge(pr(checks=())), conflicts=lambda base, head: asked.append((base, head)) or True,
+                                outcome=words.append, out=self.out)
+        self.assertEqual((code, words, asked), (1, [checks.CONFLICT_WORD], [(BASE, HEAD)]))
+        self.assertIn("CONFLICT #7: it conflicts with its base, so CI never runs on it: resolve it with main", said)
+        self.assertFalse((self.out / checks.ASKED).exists())  # no re-run asked, no CI run waited for
+        self.assertFalse(hasattr(pr(), "mergeable"))
+
+    def test_a_conflict_that_appears_while_it_waits_ends_it_on_the_next_read(self):
+        answers, words = iter([False, True]), []
+        code, said = run_checks(FakeForge(pr(checks=()), pr(checks=())), conflicts=lambda base, head: next(answers),
+                                outcome=words.append)
+        self.assertEqual((code, words), (1, ["conflict"]))  # the first read waited, the next found the conflict
+        self.assertEqual(said.count("CONFLICT #7"), 1)
+
+    def test_a_clean_head_keeps_waiting_and_a_head_with_checks_never_asks_git(self):
+        def never(base, head):
+            raise AssertionError("git was asked about a head that has checks")
+
+        self.assertIsNone(run_checks(FakeForge(pr(checks=())), conflicts=lambda base, head: False)[0])  # CI will run
+        self.assertEqual(run_checks(FakeForge(pr()), conflicts=never)[0], 0)  # judged by its checks
+        running = pr(checks=(ok("Tests"), Check("CI OK", False)))
+        self.assertIsNone(run_checks(FakeForge(running), conflicts=never)[0])
+
+    def test_git_not_asked_ends_75_with_the_reason_never_a_silent_wait(self):
+        for state, conflicts in ((pr(checks=()), lambda base, head: None), (pr(checks=(), base_sha=""), lambda b, h: True)):
+            with self.subTest(base_sha=state.base_sha):
+                code, said = run_checks(FakeForge(state), conflicts=conflicts)
+                self.assertEqual(code, TEMPFAIL)
+                self.assertIn("NOT KNOWN #7: git could not be asked whether aaaaaaa conflicts with main", said)
+                self.assertIn(f"(exit {TEMPFAIL}: run it again)", said)
+
+    def test_no_ci_configured_or_docs_only_passes_before_git_is_asked(self):
+        def never(base, head):
+            raise AssertionError("git was asked about a head CI never judges")
+
+        self.assertEqual(run_checks(FakeForge(pr(checks=()), files=DOCS), conflicts=never)[0], 0)
+        self.assertEqual(run_checks(FakeForge(pr(checks=())), conflicts=never, configured=lambda: False,
+                                    policy=replace(POLICY, gate_check=""))[0], 0)
 
     def test_a_push_the_forge_has_not_filed_waits_and_a_closed_pr_fails(self):
         class Pushed(FakeForge):
@@ -570,7 +653,7 @@ class OneVerdictTests(unittest.TestCase):
 
 
 RAW_PR = {"number": 7, "title": "t", "url": "u", "state": "OPEN", "isDraft": False, "isCrossRepository": False,
-          "headRefName": "topic", "headRefOid": HEAD, "baseRefName": "main", "body": "b",
+          "headRefName": "topic", "headRefOid": HEAD, "baseRefName": "main", "baseRefOid": BASE, "body": "b",
           "author": {"login": "dev"}, "labels": [{"name": "hold"}], "updatedAt": "2033-05-18T03:33:20Z",
           "statusCheckRollup": [{"name": "Tests", "status": "COMPLETED", "conclusion": "SUCCESS"},
                                 {"name": "CI OK", "status": "IN_PROGRESS", "conclusion": ""}, {"context": "old-style"}]}
@@ -584,9 +667,15 @@ class GitHubTests(unittest.TestCase):
     def test_a_pull_request_is_read_into_the_model(self):
         forge, _ = self.forge({("gh", "pr", "view", "7"): (0, RAW_PR)})
         pr_ = forge.pull_request(7)
-        self.assertEqual((pr_.head, pr_.base, pr_.author, pr_.labels), (HEAD, "main", "dev", ("hold",)))
+        self.assertEqual((pr_.head, pr_.base, pr_.base_sha, pr_.author, pr_.labels), (HEAD, "main", BASE, "dev", ("hold",)))
         self.assertEqual([(c.name, c.completed, c.conclusion) for c in pr_.checks], [("Tests", True, "success"), ("CI OK", False, "")])
         self.assertEqual(pr_.updated, 2_000_000_000.0)
+
+    def test_the_base_commit_is_asked_for_and_absent_when_the_forge_gives_none(self):
+        # the checks step asks git against it: a reply without it reads as no base commit, which ends that step 75
+        forge, runner = self.forge({("gh", "pr", "view", "7"): (0, {k: v for k, v in RAW_PR.items() if k != "baseRefOid"})})
+        self.assertEqual(forge.pull_request(7).base_sha, "")
+        self.assertIn("baseRefOid", runner.calls[-1][runner.calls[-1].index("--json") + 1].split(","))
 
     def test_a_forge_that_says_no_is_a_forge_error(self):
         forge, _ = self.forge({})

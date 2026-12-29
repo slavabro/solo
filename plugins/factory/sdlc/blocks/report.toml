@@ -1,8 +1,9 @@
 kind = "agent"
 role = "report"
 name = "Write the report"
-does = "Makes brief.html, the visual page the principal reads before they approve, from what the earlier steps left, and finding.txt, what is asked, in one sentence. The decision step lists the page in its review files. The engine's own facts (stages, times, proof) are on the Desk's Report page."
+does = "Makes brief.html, the visual page the principal reads before they approve, from the inputs its step gives it, and finding.txt, what is asked, in one sentence. It only looks and reports: it writes nothing but its own output folder, so nothing it does changes the work being approved. The decision step lists the page in its review files. The engine's own facts (stages, times, proof) are on the Desk's Report page."
 skill = "report"
+read_only = true
 [defaults]
 model = "sonnet"
 makes = ["brief.html", "finding.txt"]

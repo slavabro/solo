@@ -118,14 +118,15 @@ def _rewrite(step: dict[str, Any], rename: Mapping[str, str]) -> None:
 def expand(project: Any, pid: str, process: Mapping[str, Any] | None = None) -> Expanded:
     """The flow `pid` (or the definition given for it, a draft's) with every call replaced by the called flow's
     steps, each step that resumes another filled in as that step again (sdlc.resumed_steps), and the side steps that
-    cannot run here left out (sdlc.side_pruned). A call that breaks a rule adds its
+    cannot run here left out, with the routes a replacing block cannot take (sdlc.side_pruned). A call that breaks a rule adds its
     problem and contributes no steps."""
     from . import sdlc
 
     process = process if process is not None else project.processes[pid]
     out = Expanded()
     out.steps, out.notes, out.left_out = sdlc.side_pruned(
-        project, sdlc.resumed_steps(_expand(project, pid, process, (pid,), (), "", out)))
+        project, sdlc.resumed_steps(_expand(project, pid, process, (pid,), (), "", out)),
+        shipped=pid in project.factory_flows)
     return out
 
 

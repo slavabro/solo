@@ -90,7 +90,8 @@ class DoctorTest(unittest.TestCase):
         cfg = self.repo('[repo]\ndefault_branch = "main"\n[verify]\ncommands = ["true"]\n')
         code, lines = self.diagnose(cfg)
         self.assertEqual(code, 0, "\n".join(lines))
-        self.assertEqual([(r.process, r.executor) for r in runlog.recent()], [("doctor", runlog.ENGINE_EXECUTOR)])
+        # driven in its own process, never the engine's: its run log says so
+        self.assertEqual([(r.process, r.executor) for r in runlog.recent()], [("doctor", runlog.DOCTOR_EXECUTOR)])
 
     def test_the_self_test_runs_the_flow_the_project_binds_to_its_action(self):
         """The doctor is the catalog's `project.doctor` action: a project's binding names the flow it runs."""

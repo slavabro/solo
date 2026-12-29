@@ -521,7 +521,6 @@ class PauseMarkTest(ReasonsTest):
                          ("build", "act-1", "pausing", "pat", "lunch", ""))
         self.assertFalse(runlog.pause(run.id, "build", "act-1", "sam"))  # a mark stands: not written again
         self.assertEqual(runlog.paused(runlog.get(run.id)), first)
-        self.assertFalse(runlog.mark_pause(run.id, "build", "act-1", "reconcile", ""))  # nor by the repair
 
     def test_pause_stopped_turns_it_paused_and_one_made_in_temporal_s_ui_gets_its_first_mark(self) -> None:
         run = self.open_run()
@@ -560,27 +559,22 @@ class PauseMarkTest(ReasonsTest):
         runlog.end(run.id, "ok")
         runlog.finish(run.id, "ok")
         self.assertFalse(runlog.pause(run.id, "build", "act-1", "pat"))
-        self.assertFalse(runlog.mark_pause(run.id, "build", "act-1", "reconcile", "found paused"))
         self.assertIsNone(runlog.paused(runlog.get(run.id)))
-
-    def test_reconcile_s_repair_marks_a_pause_temporal_holds_once(self) -> None:
-        run = self.open_run()
-        self.assertTrue(runlog.mark_pause(run.id, "build", "act-1", "ops", "found paused"))
-        mark = runlog.paused(runlog.get(run.id))
-        self.assertEqual((mark.state, mark.who, mark.why), ("paused", "ops", "found paused"))
 
 
 class StartTest(ReasonsTest):
-    def test_every_new_run_executes_in_the_engine_and_a_session_executor_is_refused(self) -> None:
+    def test_every_new_run_executes_in_the_engine_but_the_doctors_and_a_session_executor_is_refused(self) -> None:
         self.assertEqual(runlog.start("p", "", "feature").executor, runlog.ENGINE_EXECUTOR)
-        with self.assertRaises(TypeError):
-            runlog.start("p", "", "feature", subject="2", executor="session")  # type: ignore[call-arg]
+        with self.assertRaises(runlog.RunLogError):
+            runlog.start("p", "", "feature", subject="2", executor=runlog.SESSION_EXECUTOR)
         self.assertEqual(len(runlog.find("p")), 1)  # refused: nothing inserted
+        doctor = runlog.start("p", "", "doctor", executor=runlog.DOCTOR_EXECUTOR)  # driven in its own process
+        self.assertEqual(doctor.executor, runlog.DOCTOR_EXECUTOR)
 
 
 class WaitTimesTest(ReasonsTest):
     """How long people take to answer, from the run log's own times: what a reminder's gap is derived from (`gap`),
-    when a wait is late (`late`), and whether reminders help (`wait_report`)."""
+    and whether reminders help (`wait_report`)."""
 
     def setUp(self) -> None:
         super().setUp()
@@ -610,17 +604,6 @@ class WaitTimesTest(ReasonsTest):
         self.assertEqual(runlog.gap("p", "ship", "verify"), 1200.0)  # the flow's other steps
         self.assertEqual(runlog.gap("p", "notes", "draft"), 1200.0)  # the project's
         self.assertIsNone(runlog.gap("q", "ship", "approve"))  # no answered wait anywhere: no number made up
-
-    def test_a_wait_is_late_past_its_gap_and_never_without_history(self) -> None:
-        write_run([{"id": "long", "process": "ship", "started": 3000, "steps": [{"step": "approve", "begun": 3000}]},
-                   {"id": "short", "process": "ship", "started": 60, "steps": [{"step": "approve", "begun": 60}]},
-                   {"id": "lone", "project": "q", "process": "ship", "started": 9000,
-                    "steps": [{"step": "approve", "begun": 9000}]}], self.now)
-        self.assertTrue(runlog.late(runlog.get("long")))
-        self.assertFalse(runlog.late(runlog.get("short")))
-        self.assertTrue(runlog.late(runlog.get("short"), after=30))  # a person's own remind_after_seconds
-        self.assertFalse(runlog.late(runlog.get("lone")))  # no history in its project: lateness is read, never guessed
-        self.assertFalse(runlog.late(runlog.get("a")))  # ended: no wait
 
     def test_reminders_count_with_the_step_and_the_report_says_whether_they_helped(self) -> None:
         self.assertEqual(runlog.wait_report("p")["says"], "no reminders yet")

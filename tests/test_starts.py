@@ -79,10 +79,6 @@ class Check(StartBase):
         self.assertEqual(str(refused.exception), "no flow `gone`")
         self.assertEqual(runlog.open_runs(), [])
 
-    def test_the_gone_runs_in_reason_has_one_owner(self):
-        self.assertIs(starts.GONE, sdlc.RUNS_IN_GONE)
-
-
 class OneOwner(unittest.TestCase):
     """Source scans: nothing reads `runs_in`, and a run is inserted only by starts.begin."""
 

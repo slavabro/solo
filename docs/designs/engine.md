@@ -1,7 +1,7 @@
 # F-50 design: the factory engine on Temporal
 
 The factory's own always-on program. It runs every piece of factory work that isn't a person typing: a project's
-flows (its SDLC processes, `.factory/processes/<id>.json`) whose `runs_in` lists `engine`. Each run is a Temporal
+flows (its SDLC processes, `.factory/processes/<id>.json`), every run of each. Each run is a Temporal
 workflow, so it survives restarts, retries what failed, waits without holding anything, and shows in one UI. Context
 and build order: [foundation.md](foundation.md). What a flow is, its triggers, human steps and trust are owned by
 [factory-sdlc.md](../factory-sdlc.md); this doc is how the engine runs them. Practices follow Temporal's
@@ -283,7 +283,10 @@ boundary or a wait, never in the middle of a step: the deploy's `move_upkeep` (a
   the configuration and the skills at that commit, never at the branch as it is now: a step that runs on the build the run began
   on never meets a configuration written for a later build. A step's own commands and agents read the settings there too
   (`sfactory/config.py` `revision`); only a check of a tree reads the tree's files. The pin goes when the run ends;
-  a resumed run takes a new one, of the branch as merged then, so a fix to the flow or its settings applies. A failure of an activity outside a
+  a resumed run takes a new one, of the branch as merged then, so a fix to the flow or its settings applies. A step
+  that waits for an event keeps the events it recorded and its build's command across a deploy (no deploy reads a
+  waiting step again), so only an event it already waits for frees it: a `ci-checks` wait, CI on its branch once the
+  default branch is merged into it and pushed. A failure of an activity outside a
   step's own result (`flow_fail`) ends the run `failed` with why, so no run stays open saying Running.
 - **Each build is frozen:** its committed code is copied to `~/.local/share/solo/engine/builds/<build>`
   with its own virtualenv and its own worker service, so restarting a worker never runs another build's code.
