@@ -150,7 +150,7 @@ run's record (`answers_of`), so a revision's answers count too.
 |---|---|---|
 | Unit of the loop | The finding's key, scoped to the time since the person's last answer | This is the fact the ask names. A person's `changes` or `revise` starts a new round for every finding, as it does today: they have seen the findings and their words go to the build. |
 | How the key crosses rounds | Code makes the key from what the finding is about (lens, rule, file); a re-run lens's `again` names the finding, and a finding it calls new that matches an earlier one of that lens by rule and file takes that key's count | A finding's words and lines change from one review to the next, so neither can be the key; code-scanning tools fingerprint rule and location for the same reason, so the rule names one defect and is required. A key the lens makes up is dropped. Rewording is stopped by identity, not by counting rounds, so the bound stays per finding. That a finding goes to the build first is held by `route`, not by the identity (next row). |
-| What a match by rule and file carries | The key's count up to `bound` - 1, never its answer: only a finding the lens names `again` (or a carried one, `SAME`) goes to the person, as answered or at its bound | A match by rule and file can be another defect the lens gave the same name, and the earlier finding may have used every send. Carrying the answer, or the whole count, would hand the person a finding the build never had. Capping the count keeps a reworded finding from resetting it and still sends it to the build; a lens that rewords without `again` every round is ended by the engine's "nothing changed" rule and the run's budget, the guards an honest new finding already has. |
+| What a match by rule and file carries | The key's count up to `bound` - 1, never its answer: only a finding that is the one answered goes to the person as answered (not `matched`: the lens names it `again`, a carried one, `SAME`, or one with no rule, keyed by its own words, as the gate's own SPECS_CHECK finding is) | A match by rule and file can be another defect the lens gave the same name, and the earlier finding may have used every send. Carrying the answer, or the whole count, would hand the person a finding the build never had. Capping the count keeps a reworded finding from resetting it and still sends it to the build; a lens that rewords without `again` every round is ended by the engine's "nothing changed" rule and the run's budget, the guards an honest new finding already has. |
 | What ends a loop of new findings | The engine's own "nothing changed" rule and the run's budget, with `answers.json` a declared input of the gate | A cap on rounds would hand the person findings the build never saw, the outcome this task exists to stop. Declaring the answers makes "nothing changed" true only when the answers did not change either. |
 | Where the answers live | `answers.json` in the build's kept files, read by the bar from the run's record; the gate declares it as input `answers` only for "nothing changed" | It is typed, so code reads it (`principles.code-over-agent`). Reading the record makes `build`, `revise-merge` and the quick flow's build count alike. The build `makes` the file so the gate may declare it, and code keeps the empty one (an after action), so no agent is held to write a constant. |
 | Where sends are recorded | `bar.json` kept by each bar attempt | This is the run's own record, the same way `_gate_reports` reads `review.json`. Replaying the routing from older reports would re-derive state that was already decided. |
@@ -297,7 +297,7 @@ class Route:
 
 
 def route(at: list[dict[str, Any]], sent: Mapping[str, int], answered: Mapping[str, dict[str, str]],
-          bound: int) -> list[Route]:
+          bound: int, before: Mapping[str, dict[str, str]] | None = None) -> list[Route]:
     """Each finding at the bar, routed by its key: one the build answered since it last went there (`answered`) goes to
     the person, the answer beside it; one it has not answered goes to the build, new or not answered, while it went
     there fewer than `bound` times (`returns`), and to the person once it reached the bound. Nothing is judged from a
@@ -306,13 +306,15 @@ def route(at: list[dict[str, Any]], sent: Mapping[str, int], answered: Mapping[s
     for f in at:
         k = key(f)
         n = sent.get(k, 0)
-        if k in answered and f.get(SAME):  # the lens named it `again` (or it stands carried): the answer is its own
+        # an answer to its key given to another finding goes along, for `routed`: a matched one's, or one given before
+        # the key last went to the build (`before`, from the bar: that send was for a matched finding)
+        earlier = dict(answered.get(k) or (before or {}).get(k) or {})
+        if k in answered and not matched(f):  # named `again`, carried, or keyed by its own words: the answer is its own
             out.append(Route(f, k, PERSON, ANSWERED, n, dict(answered[k])))
         elif (min(n, max(bound - 1, 0)) if matched(f) else n) < bound:  # held by rule and file alone: the build
-            # has it before the person can; an answer to its key given to another finding goes along, for `routed`
-            out.append(Route(f, k, BUILD, UNANSWERED if n else NEW, n, dict(answered.get(k, {}))))
+            out.append(Route(f, k, BUILD, UNANSWERED if n else NEW, n, earlier))  # has it before the person can
         else:
-            out.append(Route(f, k, PERSON, BOUND if n else NEW, n, dict(answered.get(k, {}))))
+            out.append(Route(f, k, PERSON, BOUND if n else NEW, n, earlier))
     return out
 
 
@@ -335,16 +337,17 @@ def routed(routes: list[Route], bound: int) -> list[str]:
         elif r.sent and r.to == BUILD and matched(r.finding):
             why = (f"Matched by rule and file to an earlier finding that went to the build {_times(r.sent)}; the review "
                    "did not name it again, so it goes to the build before it can reach the person." + earlier)
-        elif r.why == BOUND and said:
-            why = (f"At the bound: it went to the build {_times(r.sent)}, and the answer on its key ({said}) was to an "
-                   f"earlier finding the review did not name again (`[review] finding_returns` = {bound}).")
+        elif r.why == BOUND and said:  # the key's count holds the sends of the earlier finding the build answered
+            why = (f"At the bound: its key went to the build {_times(r.sent)}, counting the sends of an earlier finding "
+                   f"on it that the build answered ({said}) and the review did not name again; this finding has no "
+                   f"answer of its own (`[review] finding_returns` = {bound}).")
         elif r.why == BOUND:
             why = (f"At the bound: it went to the build {_times(r.sent)} and was never answered "
                    f"(`[review] finding_returns` = {bound}).")
         elif r.why == UNANSWERED:
-            why = f"Not answered: it went to the build {_times(r.sent)} before."
+            why = f"Not answered: it went to the build {_times(r.sent)} before." + earlier
         elif r.to == BUILD:
-            why = "New."
+            why = "New." + earlier
         else:
             why = f"New: the bound (`[review] finding_returns` = {bound}) sends nothing to the build."
         out.append(f"- `{r.key}` {line[2:]} {why}")
@@ -606,8 +609,9 @@ def review_bar(cfg: config_mod.Config, run: Any, given: Callable[[str], str]) ->
     sent, last = lenses.sent_of(run, step, since)
     found, problems = lenses.answers_of(run, since)
     answered = {k: a for k, (seq, a) in found.items() if seq > last.get(k, since)}  # given since it last went back
+    before = {k: a for k, (_, a) in found.items() if k not in answered}  # given to a finding sent before the last send
     bound = cfg.review.returns()
-    routes = lenses.route(lenses.at_bar(report, bar), sent, answered, bound)
+    routes = lenses.route(lenses.at_bar(report, bar), sent, answered, bound, before)
     back = [r for r in routes if r.to == lenses.BUILD]
     out = Path(os.environ.get("FACTORY_OUT") or Path.cwd())
     (out / lenses.SENT).write_text(json.dumps({"sent": [r.key for r in back]}) + "\n")
@@ -803,11 +807,14 @@ The "where each setting lives" row becomes `` | `[review]` | `detail`, `finding_
 | 22 | `Contract.test_an_answer_goes_to_the_person_only_with_the_finding_the_lens_named_again` | `tests/test_gate_contract.py` | unit | `route`: an answered key goes to the person only on a `SAME` finding; the same key matched by rule and file goes to the build (new, or not answered with its count), its line saying "Matched by rule and file …" and the answer named beside it as an earlier finding's. |
 | 23 | `Contract.test_a_finding_with_no_rule_is_never_matched_by_its_file_and_a_code_lens_must_name_one` | `tests/test_gate_contract.py` | unit | Two ruleless findings on one file have two keys (their words), never matched by `about`; `answer_problems(..., code=True)` requires `rule`, design mode does not. |
 | 24 | `GateStep.test_code_keeps_an_empty_answers_file_when_the_build_kept_none_and_leaves_the_builds_own` | `tests/test_gate_contract.py` | unit | `factory lenses --answers` keeps `{"answers": []}` when there is no file or an empty one, and leaves the build's own as written. The engine scenario `test_a_clean_task_lands_through_the_lane` shows it through the engine: the stand-in build keeps no answers file and the run lands. |
-| 25 | `Contract.test_no_finding_held_by_rule_and_file_alone_reaches_the_person_before_the_build_had_it` | `tests/test_gate_contract.py` | unit | `route`: a finding matched by rule and file (`matched`) goes to the build at and past its key's bound, for bounds 1–3; bound 0 still gives it to the person as new; named `again`, the same key at its bound is the person's. A ruleless finding at the bound with an answer on its key reads "At the bound: it went to the build 2 times, and the answer on its key (…) was to an earlier finding the review did not name again", never "never answered". |
+| 25 | `Contract.test_no_finding_held_by_rule_and_file_alone_reaches_the_person_before_the_build_had_it` | `tests/test_gate_contract.py` | unit | `route`: a finding matched by rule and file (`matched`) goes to the build at and past its key's bound, for bounds 1–3; bound 0 still gives it to the person as new; named `again`, the same key at its bound is the person's. A ruleless finding with an answer on its key is that finding: the person's, "Still held after the build answered it (fixed): …", never an earlier finding's. |
 | 26 | `GateStep.test_a_new_finding_of_a_key_at_its_bound_goes_to_the_build_never_the_person` | `tests/test_gate_contract.py` | integration (flow, no agent) | The review's round-3 case through the real gate and bar, at the default bound 2: A goes to the build twice (new, then named `again` and not answered), then is fixed and answered; round 3's lens drops A and raises B with A's rule and file and no `again`. B takes A's key without `SAME`, the bar fails listing B as "Matched by rule and file to an earlier finding that went to the build 2 times; …", and the next step is the build, not the person. Fails with the cap in `route` removed. |
 | 27 | `GateStep.test_a_build_the_bar_sent_findings_to_that_keeps_no_answers_fails_naming_them` | `tests/test_gate_contract.py` | integration (flow, no agent) | In the `kept-answers` fixture flow: the first build's check keeps `{"answers": []}` (the bar sent nothing); the bar sends K; the next build keeps no `answers.json`, and its check fails naming `` `K` `` with no file written; once the same session writes the answer, the check passes, and the gate ran once. Fails with `keep_answers` writing the empty file unconditionally. |
 | 28 | `Gate.test_a_carried_finding_the_build_answered_stands_reaches_the_person_as_still_held` | `tests/test_gate_lenses.py` | unit | A carried lens's finding with key K stands in the report as `SAME`; with the build's `stands` on K, `route` gives it to the person and `routed` says "Still held after the build answered it (stands): …". Fails with `build_report`'s `SAME` on carried findings removed. |
 | 29 | `Contract.test_a_finding_named_again_stays_so_when_another_lens_words_it_the_same` | `tests/test_gate_contract.py` | unit | `merged` of a keyless finding of another lens with the same words and the finding named `again` (K, `SAME`), in both orders, is one finding with K and `SAME`. The first order fails with `merged`'s line passing `SAME` removed. |
+| 30 | `Bar.test_the_gates_own_finding_the_build_answered_reaches_the_person_as_still_held` | `tests/test_gate_contract.py` | integration (flow, no agent) | A SPECS_CHECK finding (no rule, keyed by its words, rebuilt the same each round) goes to the build, is answered `stands`, and the next bar passes with it "Still held after the build answered it (stands): …", no "earlier finding". Fails with `route` taking ANSWERED only on `SAME`. |
+| 31 | `Contract.test_a_count_that_holds_an_earlier_findings_sends_says_so_at_the_bound` and `GateStep.test_a_new_finding_of_a_key_at_its_bound_goes_to_the_build_never_the_person` (round 4) | `tests/test_gate_contract.py` | unit; integration (flow, no agent) | B, matched to A's answered key and sent once, left unanswered and then named `again`, is at the key's bound: its line says the key went to the build 3 times counting the sends of an earlier finding the build answered (that answer beside it), never "never answered". Under the bound, the earlier answer is named as not its own. The flow case fails with the bar not passing `before`. |
+| 32 | `Contract.test_a_finding_with_no_rule_that_joins_one_matched_by_rule_and_file_stays_matched` | `tests/test_gate_contract.py` | unit | `merged` of a ruleless finding and one holding key a by rule and file alone, in both orders, keeps the rule, so it stays `matched` and an answer on a sends it to the build. Fails with `merged` not carrying the rule. |
 | 20 | planned prompts (extended) | `tests/test_gate_contract.py`, `tests/test_gate_lenses.py` | integration | The planned code lens prompt holds the code shape with `"again"`; a planned design lens prompt holds the design shape, with no `"again"` and no `"rule"`. |
 
 Rows 1 and 2 are the bug's own tests (testing.red-first). Write them first and see them fail on today's bar, which
@@ -874,6 +881,13 @@ explicit `id` on each finding, so a later review can hold the same key.
     build answers the keys the bar sent it.
 28. [x] Add test rows 25–29 (and the `kept-answers` fixture flow in `tests/test_reentry.py`), each seen to fail with
     its line removed.
+29. [x] Carry the answer to the person whenever the finding is the one answered (`route`: ANSWERED on `not matched`,
+    so a finding with no rule, keyed by its own words, is its own), keep a key held by rule and file `matched` when a
+    ruleless finding joins it (`merged`), and say at the bound when the key's count holds an earlier finding's sends
+    (`route`'s `before`, from `cli.review_bar`; `routed`) (`plugins/factory/sfactory/lenses.py`,
+    `plugins/factory/sfactory/cli.py`); `docs/factory-sdlc.md`, `plugins/factory/sdlc/blocks/review-bar.toml` and the
+    engine stand-in's comments say so.
+30. [x] Add test rows 30–32 and change row 25's ruleless case, each seen to fail with its line removed.
 
 ## Acceptance Criteria
 
@@ -951,6 +965,11 @@ explicit `id` on each finding, so a later review can hold the same key.
       file, the build's check fails naming them, so the same session answers them and no review round or count is
       spent. The engine stand-in build now answers the keys the bar sent it (`fixed`; `same` keeps the empty list it
       had, so nothing it reads changes).
+- [ ] Should the build's check also fail an `answers.json` that answers none of the keys the bar sent it (the
+      review, build 9)? Recommended: no. Today the check fails only a build that kept no file (`keep_answers`); a file
+      that leaves keys out sends them back as "not answered" with the bar's next round, the path the ask names, and a
+      partial file may be honest (the build answered what it could). Failing it too would be a second path to the same
+      outcome, as the question above on a file off its shape says. Add it if runs show builds writing empty files.
 - [ ] Split? Recommended: no. The task is one capability over the files in the table, and its parts (key, answers,
       routing, setting) do not work apart.
 - [ ] The engine scenario `test_a_build_that_answers_a_finding_in_its_build_md_has_the_review_judge_the_answer`

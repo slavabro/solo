@@ -143,9 +143,11 @@ merge question, shown first at the head of the `## Review gate` block with why: 
 answer beside it), at the bound, or new. A finding's key is what it is about, made by code, never its words or lines:
 in a code review, a digest of its lens, the defect it names (`rule`, required: a practice's rule id, else a short name
 no other finding of that lens on that file has) and its file, the way code-scanning tools track one issue across runs.
-A re-run lens names the key of a finding it reports again (`again`), and only such a finding carries the build's
-answer to you. One it calls new that matches an earlier finding of that lens by rule and file takes that key's count
-up to one below the bound, so rewording starts no count afresh, but not its answer: it goes to the build, the line
+A re-run lens names the key of a finding it reports again (`again`), and only such a finding, a carried one, or
+one with no rule (the gate's own specs check: keyed by its words, so it is that finding) carries the build's answer
+to you; at its bound, a finding whose key's count holds an earlier finding's sends says so, with that answer. One
+the lens calls new that matches an earlier finding of that lens by rule and file takes that key's count up to one below
+the bound, so rewording starts no count afresh, but not its answer: it goes to the build, the line
 saying it was matched by rule and file and not named again, with the earlier answer named beside it as not its own,
 so no finding reaches you before the build had it, whatever its key. Honest new findings in new code, and a lens that
 never names its finding `again`, are the build's work, with no cap; what ends that loop is the engine's own: the gate

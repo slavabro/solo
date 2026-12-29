@@ -335,8 +335,8 @@ def review_bar(cfg: config_mod.Config, run: Any, given: Callable[[str], str]) ->
     (`lenses.sent_of`, the SENT file each attempt keeps) and the build's answer to it since the last time
     (`lenses.answers_of`). One the build has not answered goes back, new or not answered, while it went back fewer
     than `[review] finding_returns` times (`Review.returns`), whatever round it was first raised in; one the build
-    answered that the review still holds (its lens named it `again`: `lenses.SAME`), or one at its bound, is the
-    person's; one that holds its key by rule and file alone (`lenses.matched`) never reaches the person before it went
+    answered that the review still holds (its lens named it `again`, `lenses.SAME`, or it has no rule and is keyed by
+    its own words), or one at its bound, is the person's; one that holds its key by rule and file alone (`lenses.matched`) never reaches the person before it went
     to the build. Any finding for the build fails the
     step, listed by key, so its `on_fail` sends them back; that failure's facts are the keys and their counts, so no two
     sends are one cause and the engine's rule never asks for one. What ends a loop of honest new findings is the engine's
@@ -361,8 +361,9 @@ def review_bar(cfg: config_mod.Config, run: Any, given: Callable[[str], str]) ->
     sent, last = lenses.sent_of(run, step, since)
     found, problems = lenses.answers_of(run, since)
     answered = {k: a for k, (seq, a) in found.items() if seq > last.get(k, since)}  # given since it last went back
+    before = {k: a for k, (_, a) in found.items() if k not in answered}  # given to a finding sent before the last send
     bound = cfg.review.returns()
-    routes = lenses.route(lenses.at_bar(report, bar), sent, answered, bound)
+    routes = lenses.route(lenses.at_bar(report, bar), sent, answered, bound, before)
     back = [r for r in routes if r.to == lenses.BUILD]
     out = Path(os.environ.get("FACTORY_OUT") or Path.cwd())
     (out / lenses.SENT).write_text(json.dumps({"sent": [r.key for r in back]}) + "\n")

@@ -7,7 +7,7 @@
 Each review finding stays with the build until the build has answered it, so you stop sending the review's own findings back by hand.
 
 - Each finding keeps a key from one review to the next. Code makes the key from what the finding is about (its reviewer, the defect it names and its file), never its words or line numbers, so the same finding reworded or moved keeps its key. A code reviewer must name the defect. A reviewer that raises a finding again names the earlier key.
-- Only a finding the reviewer names as raised again carries the build's answer to you. A finding the reviewer calls new keeps the count of a matching earlier key, but goes to the build: you never see a finding the build did not have.
+- Only a finding the reviewer names as raised again, or one with no defect named (the gate's own specs check, keyed by its words), carries the build's answer to you. A finding the reviewer calls new keeps the count of a matching earlier key, but goes to the build: you never see a finding the build did not have.
 - The build answers each finding by its key in a small typed file (`answers.json`): "fixed" with what it changed, or "stands" with why. When the bar sent nothing, code keeps an empty file, so the build agent never writes one by hand. When the bar sent findings and the build kept no file, the build's own check fails naming them, so the same session answers them before any review round is spent.
 - The bar step routes each finding by its key:
   - A new finding goes to the build.

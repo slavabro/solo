@@ -519,9 +519,10 @@ def keep_answers(out: Path, owed: list[str] | tuple[str, ...] = ()) -> str:
 
 @dataclass(frozen=True)
 class Route:
-    """Where one finding at the bar goes (`route`): to the build or the person, why, the times it went to the build
-    before, and the build's answer to its key since the last time, when it gave one ({} when not): the finding's own
-    when it goes to the person as ANSWERED, else one to an earlier finding the lens did not name again."""
+    """Where one finding at the bar goes (`route`): to the build or the person, why, the times its key went to the build
+    before, and the build's answer to its key, when it gave one ({} when not): the finding's own when it goes to the
+    person as ANSWERED, else one to an earlier finding (one matched by rule and file, or one given before the key last
+    went to the build, so for another finding than the one sent then)."""
 
     finding: dict[str, Any]
     key: str
@@ -532,27 +533,30 @@ class Route:
 
 
 def route(at: list[dict[str, Any]], sent: Mapping[str, int], answered: Mapping[str, dict[str, str]],
-          bound: int) -> list[Route]:
+          bound: int, before: Mapping[str, dict[str, str]] | None = None) -> list[Route]:
     """Each finding at the bar, routed by its key: one the build answered since it last went there (`answered`) goes to
-    the person, the answer beside it, when the finding is the one answered: the lens named it `again`, or it stands
-    carried (SAME); one it has not answered goes to the build, new or not answered, while it went there fewer than
-    `bound` times (`Review.returns`), whatever round it was first raised in, and to the person once it reached the
-    bound. A finding that holds its key by rule and file alone (`matched`: the lens did not name it `again`) may be
-    another defect than the one that key went to the build for, so no finding reaches the person before the build had
-    it once, whatever the identity: its count is the key's up to `bound` - 1, so it goes to the build until the lens
-    names it `again` (the engine's "nothing changed" rule and the run's budget end a lens that never does). An answer
-    to its key was to a finding the lens did not name: it goes with the route, for the build and the person to read,
-    and routes nothing. Nothing is judged from a finding's words."""
+    the person, the answer beside it, when the finding is the one answered (not `matched`: the lens named it `again`, it
+    stands carried, or it has no rule and so is keyed by its own words); one it has not answered goes to the build, new
+    or not answered, while it went there fewer than `bound` times (`Review.returns`), whatever round it was first
+    raised in, and to the person once it reached the bound. A finding that holds its key by rule and file alone
+    (`matched`) may be another defect than the one that key went to the build for, so no finding reaches the person
+    before the build had it once, whatever the identity: its count is the key's up to `bound` - 1, so it goes to the
+    build until the lens names it `again` (the engine's "nothing changed" rule and the run's budget end a lens that
+    never does). An answer to its key was to a finding the lens did not name, and so was one given before the key last
+    went to the build (`before`: such a send was for a matched finding, the answered one having gone to the person):
+    either goes with the route, for the build and the person to read, and routes nothing. Nothing is judged from a
+    finding's words."""
     out: list[Route] = []
     for f in at:
         k = key(f)
         n = sent.get(k, 0)
-        if k in answered and f.get(SAME):
+        earlier = dict(answered.get(k) or (before or {}).get(k) or {})
+        if k in answered and not matched(f):
             out.append(Route(f, k, PERSON, ANSWERED, n, dict(answered[k])))
         elif (min(n, max(bound - 1, 0)) if matched(f) else n) < bound:
-            out.append(Route(f, k, BUILD, UNANSWERED if n else NEW, n, dict(answered.get(k, {}))))
+            out.append(Route(f, k, BUILD, UNANSWERED if n else NEW, n, earlier))
         else:
-            out.append(Route(f, k, PERSON, BOUND if n else NEW, n, dict(answered.get(k, {}))))
+            out.append(Route(f, k, PERSON, BOUND if n else NEW, n, earlier))
     return out
 
 
@@ -566,7 +570,8 @@ def routed(routes: list[Route], bound: int) -> list[str]:
     setting = f"`[review] finding_returns` = {bound}"
     for r, line in zip(routes, lines([r.finding for r in routes])):
         said = f"{r.answer['answer']}: {r.answer['why'].rstrip('.')}" if r.answer else ""
-        # an answer on its key, given to an earlier finding the review did not name again: never this finding's
+        # an answer on a route that is not ANSWERED was given to an earlier finding the review did not name again
+        # (`route`): never this finding's
         earlier = (f" The build's answer on its key ({said}) was to an earlier finding the review did not name again, so "
                    "it is not this finding's.") if said else ""
         if r.why == ANSWERED:
@@ -574,9 +579,10 @@ def routed(routes: list[Route], bound: int) -> list[str]:
         elif r.sent and r.to == BUILD and matched(r.finding):
             why = (f"Matched by rule and file to an earlier finding that went to the build {_times(r.sent)}; the review "
                    "did not name it again, so it goes to the build before it can reach the person." + earlier)
-        elif r.why == BOUND and said:
-            why = (f"At the bound: it went to the build {_times(r.sent)}, and the answer on its key ({said}) was to an "
-                   f"earlier finding the review did not name again ({setting}).")
+        elif r.why == BOUND and said:  # the key's count holds the sends of the earlier finding the build answered
+            why = (f"At the bound: its key went to the build {_times(r.sent)}, counting the sends of an earlier finding "
+                   f"on it that the build answered ({said}) and the review did not name again; this finding has no "
+                   f"answer of its own ({setting}).")
         elif r.why == BOUND:
             why = f"At the bound: it went to the build {_times(r.sent)} and was never answered ({setting})."
         elif r.why == UNANSWERED:
@@ -1034,13 +1040,14 @@ def fingerprint(finding: dict[str, Any], taken: set[str]) -> str:
 
 
 SAME = "again"  # what the report marks a finding that is its earlier one by the lens's word, or carried as it stood:
-# only such a finding carries the build's answer to its key to the person (`route`)
+# such a finding, or one with no rule (keyed by its own words: `matched`), carries the build's answer to the person
 
 
 def matched(finding: dict[str, Any]) -> bool:
     """Whether a code review's finding holds its key by what it is about alone (`about`: its rule and file, by `_keyed`
     or `fingerprint`), its lens never naming it `again` (SAME): what that key went to the build for may have been
-    another finding of the same rule and file. One with no rule is keyed by its words, so it is that finding."""
+    another finding of the same rule and file. One with no rule is keyed by its words, so it is that finding (`merged`
+    gives a finding with no rule the rule of one that joins it, so a key held by rule and file stays matched)."""
     return not finding.get(SAME) and bool(about(finding)[0])
 
 
@@ -1085,6 +1092,8 @@ def merged(findings: list[dict[str, Any]], order: list[str]) -> list[dict[str, A
             by[fid] = kept
             if f.get(SAME):  # the lens named it as its earlier finding: the one it joins is that finding too
                 kept[SAME] = True
+            if f.get("rule") and not kept.get("rule"):  # a key held by rule and file stays `matched` when it joins
+                kept["rule"] = f["rule"]
         by.setdefault(same, kept)
         kept["lenses"] = [n for n in order if n in {*kept["lenses"], *f["lenses"]}]
         kept["severity"] = min(kept["severity"], f["severity"], key=SEVERITIES.index)
