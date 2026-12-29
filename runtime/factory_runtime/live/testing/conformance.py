@@ -3,7 +3,7 @@
 `HubContract`: one producer and one ticker per key whatever the viewers, stopped with the last; every read is read
 again at its period, a change only brings a read forward; no push without a change, and a same-version answer's new
 times reach the viewer without a redraw (`Still`); the latest wins; the heartbeat from the bound, read at each use; resume by versions; scopes; measures; nobody
-viewing. `TickerContract`: a ticker calls again and again and never after its cancel. Each is a mixin: a TestCase
+viewing; a hub that closes ends every view. `TickerContract`: a ticker calls again and again and never after its cancel. Each is a mixin: a TestCase
 supplies the factories and runs the cases on its own binding."""
 
 from __future__ import annotations
@@ -296,6 +296,18 @@ class HubContract:
         after = self.hub.measures()
         self.assertEqual(after, type(before)(**{**before.__dict__, "changes": before.changes + 1}))
         self.assertEqual(self.producer.asked, [])
+
+    def test_closing_the_hub_leaves_every_viewer_and_wakes_each(self) -> None:
+        """A server that closes ends its open streams: each viewer has left (its binding stops) and is woken to see
+        it, every ticker is stopped, and nothing is owed to anyone after."""
+        woken: list[str] = []
+        a = self.hub.subscribe(["plain", "probed"], {}, lambda: woken.append("a"))
+        b = self.hub.subscribe(["probed"], {}, lambda: woken.append("b"))
+        woken.clear()
+        self.hub.close()
+        self.assertEqual(sorted(woken), ["a", "b"])
+        self.assertTrue(a.left and b.left)
+        self.assertEqual((len(self.ticker.running), self.hub.measures().viewers, self.hub.measures().keys), (0, 0, 0))
 
 
 class TickerContract:

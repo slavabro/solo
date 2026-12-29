@@ -11,6 +11,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from tests import leftovers
+
 
 QA_FLOW = {
     "name": "QA", "triggers": [{"schedule": "0 2 * * *"}, {"manual": True}],
@@ -30,7 +32,7 @@ def make_repo(case: unittest.TestCase, agent_script: str, extra_toml: str = "",
     the whole body of `[agent]` instead (for a command whose text a Python repr cannot carry into TOML). The state dir is
     FACTORY_ENGINE_STATE until `case` ends, then the environment is as it was: a test never leaves the next one (or
     test_isolation, in the same shard) pointed at its deleted folder."""
-    tmp = tempfile.TemporaryDirectory()
+    tmp = leftovers.Folder()
     base = Path(tmp.name)
     origin, repo, state = base / "origin.git", base / "demo", base / "state"
     git("init", "-q", "--bare", "-b", "main", str(origin), cwd=base)

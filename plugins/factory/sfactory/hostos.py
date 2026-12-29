@@ -7,9 +7,10 @@ OS, its tools or its paths. `factory os check` fails CI when one does (sfactory/
 - Running a command detached, so it outlives whoever started it (a service restarting itself).
 - Keeping the machine awake while a process runs (from a dark wake too), and saying when it can't; this machine's own
   record of its last sleep; this machine's system and memory; a desktop notification;
-  opening a file or a link; running a command in a new terminal window; finding a tool an app installed where the shell's PATH does not look.
+  opening a file or a link; running a command in a new terminal window; finding a tool an app installed where the shell's PATH does not look;
+  which processes hold a folder (work in it or have a file open under it).
 
-A new OS is one more entry in each table here (`MANAGERS`, `BOOT_TIMES`, `EXIT_WATCHES`, `KEEP_AWAKE`, `WAKE_UP`, `SLEEPS_ANYWAY`, `SLEEP_RECORD`, `AWAKE_WRAPPERS`, `NOTIFIERS`, `MEMORY`, `OPENERS`, `TERMINALS`, `TOOL_DIRS`, `BROWSERS`), with its contract
+A new OS is one more entry in each table here (`MANAGERS`, `BOOT_TIMES`, `EXIT_WATCHES`, `KEEP_AWAKE`, `WAKE_UP`, `SLEEPS_ANYWAY`, `SLEEP_RECORD`, `AWAKE_WRAPPERS`, `NOTIFIERS`, `MEMORY`, `OPENERS`, `TERMINALS`, `TOOL_DIRS`, `BROWSERS`, `HOLDERS`), with its contract
 test in tests/test_hostos.py; nothing else changes.
 """
 
@@ -28,7 +29,7 @@ import time
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
-from typing import Callable, Protocol
+from typing import Callable, Iterable, Protocol
 
 PLATFORM = sys.platform  # the one read of it
 
@@ -621,6 +622,92 @@ def memory_bytes() -> int | None:
         return read() if read else None
     except (OSError, ValueError, subprocess.SubprocessError):
         return None
+
+
+WORKS_IN, WRITES, READS = "works in", "writes", "reads"
+
+
+@dataclass(frozen=True)
+class Holder:
+    """A process that holds a path under a folder: its working folder (WORKS_IN), or a file it has open (WRITES, READS)."""
+    pid: int
+    command: str
+    path: str
+    how: str
+
+    def __str__(self) -> str:
+        return f"{self.command} (pid {self.pid}) {self.how} {self.path}"
+
+
+def _under(path: str, roots: tuple[str, ...]) -> bool:
+    return any(path == root or path.startswith(root + os.sep) for root in roots)
+
+
+def _proc_fd(base: str, fd: str, roots: tuple[str, ...]) -> tuple[str, bool] | None:
+    """One open file of a process: its path and whether it is open for writing, or None when it is not under `roots`."""
+    target = os.readlink(f"{base}/fd/{fd}")
+    if not _under(target, roots):
+        return None
+    flags = next(int(line.split()[1], 8) for line in Path(base, "fdinfo", fd).read_text().splitlines()
+                 if line.startswith("flags:"))
+    return target, flags & os.O_ACCMODE in (os.O_WRONLY, os.O_RDWR)
+
+
+def _proc_holders(roots: tuple[str, ...]) -> list[Holder]:
+    """Linux: each process's working folder and open files, from /proc. A process or file that ends meanwhile, or one
+    this user may not read, is skipped: it holds nothing of this user's folder."""
+    found: list[Holder] = []
+    gone = (FileNotFoundError, ProcessLookupError, PermissionError, NotADirectoryError, StopIteration)
+    for pid in (name for name in os.listdir("/proc") if name.isdigit()):
+        base = f"/proc/{pid}"
+        try:
+            command = Path(base, "comm").read_text().strip()
+            cwd = os.readlink(f"{base}/cwd")
+            fds = os.listdir(f"{base}/fd")
+        except gone:
+            continue
+        if _under(cwd, roots):
+            found.append(Holder(int(pid), command, cwd, WORKS_IN))
+        for fd in fds:
+            try:
+                held = _proc_fd(base, fd, roots)
+            except gone:
+                continue
+            if held:
+                found.append(Holder(int(pid), command, held[0], WRITES if held[1] else READS))
+    return found
+
+
+def _lsof_holders(roots: tuple[str, ...]) -> list[Holder]:
+    """macOS: lsof, one field per line (-F): p<pid> and c<command> per process, then f<fd>, a<access> and n<name> per
+    file; the fd `cwd` is its working folder. lsof exits 1 when nothing holds the folders: its output says, not its code."""
+    argv = ["lsof", "-nPw", "-F", "pcfan", *(arg for root in roots for arg in ("+D", root))]
+    out = subprocess.run(argv, capture_output=True, text=True, timeout=_bound())
+    found: list[Holder] = []
+    pid, command, fd, access = 0, "", "", ""
+    for line in out.stdout.splitlines():
+        tag, value = line[:1], line[1:]
+        if tag == "p":
+            pid, command = int(value), ""
+        elif tag == "c":
+            command = value
+        elif tag == "f":
+            fd, access = value, ""
+        elif tag == "a":
+            access = value
+        elif tag == "n" and _under(value, roots):
+            how = WORKS_IN if fd == "cwd" else WRITES if access in ("w", "u") else READS
+            found.append(Holder(pid, command, value, how))
+    return found
+
+
+HOLDERS: dict[str, Callable[[tuple[str, ...]], list[Holder]]] = {"darwin": _lsof_holders, "linux": _proc_holders}
+
+
+def holders(folders: Iterable[Path | str]) -> list[Holder]:
+    """Every process, this one included, that works in one of `folders` or has a file open under one, once per path."""
+    roots = tuple(os.path.realpath(folder) for folder in folders)
+    return HOLDERS[PLATFORM](roots)
 
 
 def system() -> str:

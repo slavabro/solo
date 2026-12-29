@@ -61,6 +61,19 @@ class StreamTest(unittest.TestCase):
         threaded.stream(self.hub, ["plain"], {}).close()
         self.assertEqual(self.hub.measures().viewers, 0)
 
+    def test_a_stream_waiting_for_its_next_frame_ends_when_the_hub_closes(self):
+        """Nothing written and no beat due (the clock never moves): the stream's own wait ends at the hub's close, not at
+        a write to a client that has gone."""
+        chunks = threaded.stream(self.hub, ["plain"], {})
+        self.assertTrue(next(chunks).startswith(b"event: beat"))
+        got: list[bytes] = []
+        reader = threading.Thread(target=lambda: got.extend(chunks))
+        reader.start()
+        self.hub.close()
+        reader.join(WAIT_LIMIT)
+        self.assertFalse(reader.is_alive())
+        self.assertEqual((got, self.hub.measures().viewers), ([], 0))
+
 
 class ThreadTickerTest(TickerContract, unittest.TestCase):
     interval = 0.01  # the shortest a test waits between calls: the contract counts calls, never times them

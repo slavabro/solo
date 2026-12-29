@@ -8,6 +8,7 @@ import io
 import os
 import shutil
 import signal
+import subprocess
 import sys
 import tempfile
 import threading
@@ -67,8 +68,27 @@ class EveryOsTest(unittest.TestCase):
     def test_every_os_is_in_every_table(self):
         oses = set(hostos.MANAGERS)
         for table in (hostos.KEEP_AWAKE, hostos.WAKE_UP, hostos.SLEEPS_ANYWAY, hostos.AWAKE_WRAPPERS, hostos.NOTIFIERS, hostos.MEMORY, hostos.OPENERS,
-                      hostos.TOOL_DIRS, hostos.BROWSERS, hostos.TERMINALS):
+                      hostos.TOOL_DIRS, hostos.BROWSERS, hostos.TERMINALS, hostos.HOLDERS):
             self.assertEqual(set(table), oses)
+
+    def test_what_holds_a_folder_is_asked_of_the_os(self):
+        """A process working in a folder, a file it writes there and one this process reads are each named, from the
+        OS's own table: a detached process that is no child of ours is seen too."""
+        folder = self.tmp / "held"
+        folder.mkdir()
+        (folder / "read.txt").write_text("x")
+        child = subprocess.Popen([sys.executable, "-c", "import sys; f = open(sys.argv[1], 'w'); print('open', flush=True); "
+                                  "sys.stdin.read()", str(folder / "log.txt")], cwd=folder, stdin=subprocess.PIPE,
+                                 stdout=subprocess.PIPE, text=True)
+        self.addCleanup(child.wait)
+        self.addCleanup(child.stdout.close)
+        self.addCleanup(child.stdin.close)
+        self.assertEqual(child.stdout.readline().strip(), "open")  # its file is open: an event, never a wait
+        with open(folder / "read.txt") as reading:
+            held = {(h.pid, h.how, Path(h.path).name) for h in hostos.holders([folder])}
+        self.assertLessEqual({(child.pid, hostos.WORKS_IN, "held"), (child.pid, hostos.WRITES, "log.txt"),
+                              (os.getpid(), hostos.READS, "read.txt")}, held)
+        self.assertEqual(hostos.holders([self.tmp / "nothing-here"]), [])
 
     def test_what_is_started_detached_is_asked_after_by_its_own_process_and_its_end_is_an_event(self):
         """No time says whether a detached start still runs: its process (with the machine's boot, so a pid a reboot

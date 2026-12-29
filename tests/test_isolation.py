@@ -69,7 +69,7 @@ class Isolation(unittest.TestCase):
 
     def test_no_test_reads_this_machines_git_config(self):
         """A person's global and system git settings (here core.hooksPath, init.defaultBranch) never reach a test's git,
-        nor a process it starts: tests/isolation.py hands them an empty global config and no system one."""
+        nor a process it starts: tests/isolation.py hands them a global config of its own and no system one."""
         import tempfile
         with tempfile.TemporaryDirectory() as tmp:
             hooks, system = Path(tmp, "the-persons-hooks"), Path(tmp, "system")
@@ -85,6 +85,19 @@ class Isolation(unittest.TestCase):
             out = subprocess.run([sys.executable, "-c", code], cwd=tmp, env=env, capture_output=True, text=True)
             self.assertEqual(out.stdout.strip(), "''", out.stderr)
         self.assertEqual((os.environ["GIT_CONFIG_GLOBAL"], os.environ["GIT_CONFIG_NOSYSTEM"]), (isolation.GIT_CONFIG, "1"))
+
+    def test_no_git_a_test_starts_leaves_its_maintenance_running(self):
+        """git ends a commit by starting its auto maintenance detached (2.47 on), which writes objects/maintenance.lock
+        in the repo after the commit has returned: a test folder removed meanwhile fails. Under the tests' own config
+        no git starts it."""
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            subprocess.run(["git", "init", "-q", tmp], check=True, capture_output=True)
+            said = subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false",
+                                   "commit", "-q", "--allow-empty", "-m", "one"], cwd=tmp, env={**os.environ, "GIT_TRACE": "1"},
+                                  capture_output=True, text=True, check=True)
+        self.assertIn("trace: built-in: git commit", said.stderr)  # the trace is on: an empty one proves nothing
+        self.assertNotIn("maintenance run", said.stderr)
 
     def test_the_run_log_the_tasks_and_the_engine_state_resolve_outside_the_users_state(self):
         for path in (runlog.db_path(), store.db_path(), stores.state_dir()):

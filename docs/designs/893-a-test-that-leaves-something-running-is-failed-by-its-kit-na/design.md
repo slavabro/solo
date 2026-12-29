@@ -1,6 +1,6 @@
 # #893: A test that leaves something running is failed by its kit, naming it: main went red on a proven commit when a test's folder was removed under a writer
 
-**Design:** drafting
+**Design:** approved
 
 ## Description
 
@@ -439,15 +439,15 @@ that waits on its stdin and is ended by closing it.
 
 ## Implementation Checklist
 
-1. Change `tests/isolation.py` to write `[maintenance] auto = false` into the tests' global git config, with its comment.
-2. Add `test_no_git_a_test_starts_leaves_its_maintenance_running` to `tests/test_isolation.py`.
-3. Add `Holder`, `WORKS_IN`, `WRITES`, `READS`, `_under`, `_proc_fd`, `_proc_holders`, `_lsof_holders`, `HOLDERS` and `holders` to `plugins/factory/sfactory/hostos.py`, import `Iterable`, and list `HOLDERS` in its docstring.
-4. Add `HOLDERS` to `test_every_os_is_in_every_table` and add `test_what_holds_a_folder_is_asked_of_the_os` in `tests/test_hostos.py`.
-5. Create `engine/tests/leftovers.py` with `Folder`.
-6. Change `Isolated.isolate` in `engine/tests/test_desk.py` to make its folder with `leftovers.Folder`. Change `Served.serve` to set `daemon_threads = False`, name and join its serving thread, and register its stops in the order shown.
-7. Change `make_repo` in `engine/tests/repo_fixture.py` to make its folder with `leftovers.Folder`.
-8. Create `engine/tests/test_leftovers.py`.
-9. Run the tests named in Testing Approach and fix what they report. A leftover the kit names in an existing test is stopped at its owner.
+1. [x] Change `tests/isolation.py` to write `[maintenance] auto = false` into the tests' global git config, with its comment.
+2. [x] Add `test_no_git_a_test_starts_leaves_its_maintenance_running` to `tests/test_isolation.py`.
+3. [x] Add `Holder`, `WORKS_IN`, `WRITES`, `READS`, `_under`, `_proc_fd`, `_proc_holders`, `_lsof_holders`, `HOLDERS` and `holders` to `plugins/factory/sfactory/hostos.py`, import `Iterable`, and list `HOLDERS` in its docstring.
+4. [x] Add `HOLDERS` to `test_every_os_is_in_every_table` and add `test_what_holds_a_folder_is_asked_of_the_os` in `tests/test_hostos.py`.
+5. [x] Create `engine/tests/leftovers.py` with `Folder`.
+6. [x] Change `Isolated.isolate` in `engine/tests/test_desk.py` to make its folder with `leftovers.Folder`. Change `Served.serve` to set `daemon_threads = False`, name and join its serving thread, and register its stops in the order shown.
+7. [x] Change `make_repo` in `engine/tests/repo_fixture.py` to make its folder with `leftovers.Folder`.
+8. [x] Create `engine/tests/test_leftovers.py`.
+9. [x] Run the tests named in Testing Approach and fix what they report. A leftover the kit names in an existing test is stopped at its owner.
 
 ## Acceptance Criteria
 
@@ -467,3 +467,5 @@ that waits on its stdin and is ended by closing it.
 - [ ] The dev-server kit (`tests/devserver.py`, `local_env`) is listed in the ask. Recommended: leave it unchanged, because it is an `async with` environment that stops its server on exit and makes no test folder. It needs no check of its own.
 - [ ] Who re-runs a red main on content already proven? Recommended: nobody new. CI control re-runs only a stuck or refused run, never a failed one. Task 891 (a check runs once per content) removes the case, and until then a person re-runs it.
 - [ ] `Desk.report_self` starts a `desk-report` thread that `Desk.close` signals but does not join. No test starts it. Recommended: leave it to its owner. It is only a leftover in production, where the process ends after the Desk closes.
+- [x] (build) Three `RoutesTest` tests in `engine/tests/test_live_desk.py` open a live stream (`/live`, `/api/v1/live`, the CLI's watch). With `daemon_threads = False`, `server_close` waits for each stream's request thread, and it hangs: the thread only notices that its client closed when it writes. The test's hub runs on a fake clock, so no beat is ever written. The test cannot stop the stream itself, because nothing in the Desk or the hub ends an open stream from the server side. Before this change those threads were daemons, left running after every one of these tests. Recommended: the Desk ends its streams when it closes. That means `Hub.close()` (every viewer leaves and is woken), a `left` mark on `Subscription` that ends the threaded binding's `_frames` loop, a `HubContract` case in `runtime/factory_runtime/live/testing/conformance.py`, `Desk.close` calling `hub.close()` first, and `Served` calling `desk.close` before `server_close`. That is about 15 lines of product code across runtime and engine, and four files beyond the Files table, so per the approved answer above it is a person's call. The alternative is a task of its own, with these three tests hanging until it lands. Decided (the person, at the build): build it here, no timeout and no daemon thread as a way out. Built in `runtime/factory_runtime/live/core/hub.py` (`Hub.close`, `Subscription.left`), `runtime/factory_runtime/live/bindings/threaded.py` (`_frames` ends once its view has left), `runtime/factory_runtime/live/testing/conformance.py` (`test_closing_the_hub_leaves_every_viewer_and_wakes_each`), `runtime/tests/test_live_stream.py` (`test_a_stream_waiting_for_its_next_frame_ends_when_the_hub_closes`), `engine/engine/desk/server.py` (`Desk.close` calls `hub.close()` first; it also joins its loop's executor threads, the `asyncio_0` leftover) and `Served` (the desk closes before `server_close`).
+- [x] (build) `hostos._lsof_holders` takes its timeout from the liveness bound, which is read from engine.toml; `_proc_holders` reads no setting. So on macOS a folder's check fails in a test that left engine.toml broken. One test does that on purpose (`test_a_broken_engine_toml_is_said_once_in_one_sentence_naming_it`). Done: that test restores engine.toml at its end.

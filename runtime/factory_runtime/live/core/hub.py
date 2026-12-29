@@ -59,6 +59,7 @@ class Subscription:
         self.sent: float | None = None
         self.opened = 0.0  # when it subscribed (the hub's clock)
         self.period: float | None = None  # its quickest read's period: how often a timer would have asked instead
+        self.left = False  # it left the hub (its own close, or the hub's): its binding ends the stream
 
     def take(self) -> list[Frame]:
         """The frames owed now: a beat first when nothing was ever sent (it carries the bound), the pending pushes and
@@ -100,6 +101,15 @@ class Hub:
         if key.scope and (spec.accepts is None or not spec.accepts(key.scope)):
             raise UnknownRead(f"{key.kind} has no {key.scope!r}")
         return key
+
+    def close(self) -> None:
+        """Every viewer leaves and is woken, so each open stream ends: what a server that closes calls before it waits
+        for its connections, never left to a write that fails."""
+        with self._lock:
+            viewers = {sub for channel in self._channels.values() for sub in channel.viewers}
+        for sub in viewers:
+            sub.close()
+            sub.wake()
 
     def subscribe(self, keys: Iterable[str], seen: Mapping[str, str], wake: Callable[[], None],
                   resumed: bool = False) -> Subscription:
@@ -262,5 +272,6 @@ class Hub:
                     if channel.cancel is not None:
                         cancels.append(channel.cancel)
             sub.keys.clear()
+            sub.left = True
         for cancel in cancels:
             cancel()

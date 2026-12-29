@@ -36,7 +36,7 @@ from engine.factory import agentsession, install, runlog, stores, ui, ui_fmt, us
 from engine.readings import READERS, Reader, Reading, Readings
 from engine.settings import EngineSettings
 from tests import STATE
-from tests.test_desk import Isolated, Served, behind_pages
+from tests.test_desk import Isolated, Served, behind_pages, reads_ended
 from tests.repo_fixture import git, make_repo
 from tests.test_desk_samples import desk_branches
 
@@ -941,6 +941,7 @@ class RoutesTest(unittest.TestCase, Isolated, Served):
     def test_a_first_read_under_way_ends_as_a_push(self):
         behind_pages(self.desk)  # read behind the pages, as the running Desk reads
         go = threading.Event()
+        self.addCleanup(reads_ended)
         self.addCleanup(go.set)
 
         def slow(settings: EngineSettings) -> list[Any]:

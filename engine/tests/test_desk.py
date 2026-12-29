@@ -51,6 +51,7 @@ from engine.settings import NAMESPACE, EngineSettings
 from engine.support import service
 from engine.worker import make_worker
 from tests import IN_A_RUN, STATE, test_support as support_tests
+from tests import leftovers
 from tests.repo_fixture import PROJECT, QA_SCHEDULE, git, make_repo
 
 SCRIPT = "<script>alert(1)</script>"
@@ -262,6 +263,14 @@ def behind_pages(desk: Desk, background: bool = True) -> None:
                              on_change=lambda kind, subject: desk.hub.changed(kind, subject))
     desk.hub, desk.producer = live_mod.build(desk.readings, runner.liveness_bound, FakeTicker(), FakeClock())
     desk.declare_reads()
+
+
+def reads_ended() -> None:
+    """Every read behind the pages has ended: each `desk-refresh` thread readings.py starts is joined, and any a read
+    started meanwhile, until none runs."""
+    while running := [t for t in threading.enumerate() if t.name == "desk-refresh"]:
+        for thread in running:
+            thread.join()
 
 
 class KeptTest(unittest.TestCase):
@@ -526,7 +535,7 @@ class Isolated:
     reaches this machine's own engine: a test that needs Temporal names its test server's address."""
 
     def isolate(self, case: unittest.TestCase) -> Path:
-        tmp = tempfile.TemporaryDirectory()
+        tmp = leftovers.Folder()
         case.addCleanup(tmp.cleanup)
         base = Path(tmp.name)
         connect = desk_server.get_client
@@ -553,15 +562,19 @@ class Served:
     """A desk on a free port in this process, and a client that can set Host and Cookie."""
 
     def serve(self, case: unittest.TestCase, settings: EngineSettings | None = None) -> None:
-        """With `settings` fixed, else read from engine.toml at each request (as the desk does)."""
+        """With `settings` fixed, else read from engine.toml at each request (as the desk does). What it starts it
+        stops, in this order: the server, its serving thread, the desk (which ends every open live stream), then every
+        request's thread (joined by server_close: no request is still running when the test's folders are removed)."""
         load = settings_mod.load if settings is None else (lambda: settings)
         self.desk = Desk(load_settings=load, github=repos.GitHub(background=False), background=False)
         self.server = make_server(self.desk, 0)
+        self.server.daemon_threads = False  # server_close joins each request's thread
         self.port = self.server.server_port
-        thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        thread = threading.Thread(target=self.server.serve_forever, name="served-desk", daemon=True)
         thread.start()
-        case.addCleanup(self.desk.close)
         case.addCleanup(self.server.server_close)
+        case.addCleanup(self.desk.close)
+        case.addCleanup(thread.join)
         case.addCleanup(self.server.shutdown)
         self.cookie = ""
 
@@ -705,6 +718,7 @@ class SafetyTest(unittest.TestCase, Isolated, Served):
     def test_a_broken_engine_toml_is_said_once_in_one_sentence_naming_it(self):
         """engine.toml is read once per request, for the body's limit and the answer; when it can't be read the answer
         is the one sentence that names it, the body never read."""
+        self.addCleanup(install.SETTINGS.write_text, install.SETTINGS.read_text())  # its folders' check reads it too
         install.SETTINGS.write_text("repos = [\n")  # not TOML
         for method, body in (("GET", b""), ("POST", b"x" * 10)):
             status, _, text = self.get("/", method=method, body=body)
@@ -921,7 +935,16 @@ class SafetyTest(unittest.TestCase, Isolated, Served):
         (install.BUILDS / "b1").mkdir(parents=True)
         (install.BUILDS / "b1" / install.COMMIT).write_text("0ld\n")
         install.CURRENT.write_text("b1")
+        self.addCleanup(self.deploys_ended)
         return checkout
+
+    def deploys_ended(self) -> None:
+        """Every deploy the test started has ended before its folders go: each one's reaping thread
+        (hostos.spawn_detached names it after the deploy) is joined, and it returns once the deploy's process has."""
+        reapers = {f"reap-factory-deploy-{deploy_id}" for deploy_id in enginedeploy.ids(self.settings.state)}
+        for thread in threading.enumerate():
+            if thread.name in reapers:
+                thread.join()
 
     def deploy_page(self, location: str, until: str) -> str:
         for _ in range(100):
@@ -1216,9 +1239,11 @@ class KeptReadsTest(unittest.TestCase, Isolated, Served):
         self.assertEqual(self.reads, ["engine", "engine"])
 
     def background(self) -> threading.Event:
-        """The Desk reads behind its pages, as the running Desk does; returns the event that lets blocked reads end."""
+        """The Desk reads behind its pages, as the running Desk does; returns the event that lets blocked reads end.
+        At the end the reads are let go and joined, so none still runs when the test's folders are removed."""
         behind_pages(self.desk)
         go = threading.Event()
+        self.addCleanup(reads_ended)
         self.addCleanup(go.set)
         return go
 
@@ -1815,6 +1840,7 @@ class DeskServerTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
         await ops.reconcile(self.client, self.settings)
         other, _, tmp = make_repo(self, "true")
         self.addCleanup(tmp.cleanup)
+        self.addCleanup(self.desk.close)  # made after the Desk started: its lookups end before this folder goes
         os.environ["FACTORY_ENGINE_STATE"] = str(self.state)  # make_repo pointed it at its own
         (other / ".factory.toml").unlink()
         git("commit", "-qam", "opt out", cwd=other)
