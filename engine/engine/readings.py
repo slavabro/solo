@@ -89,6 +89,9 @@ class Reader:
 ENGINE = Reader("engine.state", "the engine",
                 fresh=60,  # chosen: notices bring a read forward: how late a change none told may show is a person's
                 local=True)
+# what waits for you, and every project's support
+INBOX = Reader("inbox", "the run log, the repos and the case logs", local=True,
+               fresh=15)  # chosen: notices bring a read forward: how late a change none told may show is a person's
 READERS: dict[str, Reader] = {r.kind: r for r in (
     replace(ENGINE, kind="flow.reads", local=False, scope=Scope.NEEDED),  # a flow's reads at its trigger, counted: kept as the engine's state
     replace(ENGINE, kind="run.woke", local=False, scope=Scope.NEEDED),  # the events that woke a run's waits, from its history: the same
@@ -136,9 +139,8 @@ READERS: dict[str, Reader] = {r.kind: r for r in (
            fresh=30),  # chosen: a health check sends no change: its calls against a value's age are a person's
     Reader("frame", "the repos and the run log", local=True,  # the sidebar and top bar
            fresh=15),  # chosen: notices bring a read forward: how late a change none told may show is a person's
-    Reader("inbox", "the run log, the repos and the case logs",  # what waits for you, and every project's support
-           local=True,
-           fresh=15),  # chosen: notices bring a read forward: how late a change none told may show is a person's
+    INBOX,
+    replace(INBOX, kind="run.waits"),  # who waits on what, for every face's mark of a run (ops.waits): the inbox's read
     Reader("answered", scope=Scope.OPTIONAL, source="the action log", local=True,  # decisions answered, by days back
            fresh=15),  # chosen: notices bring a read forward: how late a change none told may show is a person's
     Reader("overview.runs", "the run log", local=True,  # the Overview's run trend

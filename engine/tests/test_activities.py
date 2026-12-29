@@ -13,6 +13,7 @@ import time
 import unittest
 import uuid
 from collections.abc import Callable
+from typing import Any
 from pathlib import Path
 from unittest import mock
 
@@ -500,6 +501,81 @@ result = "claude-stream"
             await self.env.run(agent.run_agent_session, self.step)
         stale.wait(timeout=5)
         self.assertIn("stopped a stale agent", Path(self.step.paths.log).read_text())
+
+
+LOOK_BLOCK = ('kind = "agent"\nname = "Look"\ndoes = "Looks and reports."\nskill = "look"\nread_only = true\n'
+              'runs_in = ["engine"]\n')
+LOOK_FLOW = {"name": "Look", "runs_in": ["engine"], "triggers": [{"manual": True}],
+             "steps": [{"id": "look", "block": "repo:look"}]}
+
+
+class ReadOnlyThroughTheEngineTest(unittest.IsolatedAsyncioTestCase):
+    """A read-only step through the engine's own activities (flow_begin, the agent's session, flow_end): whatever its
+    session changed in the repo, and however the session ended, the tree is put back at the step's close and nothing
+    is committed; one that wrote only its folder passes."""
+
+    async def closed(self, script: str) -> tuple[Path, str, Any]:
+        """The step run with an agent that runs `script`, and the tree and HEAD checked to be the ones it began on:
+        (the worktree, the run, flow_end's result)."""
+        from engine.activities.flows import FlowActivities
+        from engine.factory import outputs
+        from engine.models import FlowStepInput
+        from tests.repo_fixture import PROJECT, git
+
+        repo, _, tmp = make_repo(self, "", agent_toml=f"command = [\"sh\", \"-c\", '''{script}''']\n")
+        self.addCleanup(tmp.cleanup)
+        for rel, text in {".factory/blocks/look.toml": LOOK_BLOCK, ".factory/processes/look.json": json.dumps(LOOK_FLOW),
+                          ".claude/skills/look/SKILL.md": "---\nname: look\ndescription: x\n---\n"}.items():
+            (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+            (repo / rel).write_text(text)
+        git("add", "-A", cwd=repo)
+        git("commit", "-qm", "a read-only step", cwd=repo)
+        git("push", "-q", "origin", "main", cwd=repo)
+        ref = FlowRef(repo=str(repo), project_id=PROJECT, process="look")
+        run = runlog.start(PROJECT, str(repo), "look", executor="engine")
+        paths = flow_paths(EngineSettings(), ref, run.id)
+        step = StepInput(repo=str(repo), paths=paths, prompt="/look", read_only=True)
+        env = ActivityEnvironment()
+        await env.run(repo_acts.prepare_worktree, step)
+        worktree = Path(paths.worktree)
+        runlog.set_root(run.id, str(worktree))
+        acts = FlowActivities(None, EngineSettings())  # type: ignore[arg-type]
+        began = await env.run(acts.flow_begin, FlowStepInput(ref=ref, run_id=run.id, step="look"))
+        self.assertTrue(began.ok, began.message)
+        base = outputs.snapshot(worktree)
+        head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=worktree, capture_output=True, text=True).stdout
+        try:  # as the workflow does: the session's result, or its failure, ends the step
+            session = await env.run(agent.run_agent_session, step)
+            said = ("ok" if session.ok else "failed", session.message, session.cause)
+        except ApplicationError as e:
+            said = ("failed", str(e), "")
+        ended = await env.run(acts.flow_end, FlowStepInput(ref=ref, run_id=run.id, step="look", result=said[0],
+                                                           problem=said[1], cause=said[2]))
+        self.assertEqual(outputs.snapshot(worktree), base)  # the tree it began on
+        self.assertEqual(subprocess.run(["git", "rev-parse", "HEAD"], cwd=worktree, capture_output=True,
+                                        text=True).stdout, head)  # nothing committed
+        return worktree, run.id, ended
+
+    async def test_a_session_that_wrote_the_repo_and_exited_non_zero_is_put_back(self):
+        worktree, run_id, ended = await self.closed("echo work > code.txt; exit 3")
+        self.assertFalse(ended.ok)
+        self.assertFalse((worktree / "code.txt").exists())
+        row = runlog.get(run_id).steps[-1]
+        self.assertEqual((row.result, row.cause), ("failed", runlog.CONTRACT))
+
+    async def test_a_session_that_wrote_a_rules_file_is_put_back(self):
+        worktree, run_id, ended = await self.closed(f"echo 'x = 1' >> .factory.toml; echo '{DONE}'")
+        self.assertFalse(ended.ok)
+        held = subprocess.run(["git", "show", "HEAD:.factory.toml"], cwd=worktree, capture_output=True, text=True).stdout
+        self.assertEqual((worktree / ".factory.toml").read_text(), held)  # the appended line is gone
+        run = runlog.get(run_id)
+        told = runlog.why(run, run.steps[-1].seq, when=str)  # the one reader of how a step ended
+        self.assertIn("only looks and reports, but it changed the repo", told.text())
+        self.assertIn(".factory.toml", told.text())
+
+    async def test_a_session_that_wrote_only_its_folder_passes(self):
+        _, run_id, ended = await self.closed(f'echo page > "$FACTORY_OUT/brief.html"; echo \'{DONE}\'')
+        self.assertTrue(ended.ok, runlog.outputs(run_id))
 
 
 @temporal_activity.defn(name="busy")

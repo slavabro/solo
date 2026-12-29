@@ -17,10 +17,10 @@ import re
 import unittest
 from unittest import mock
 
-from engine import ops, tokens
+from engine import backlog, ops, tokens
 from engine.activities import flows as flow_acts
 from engine.cli import cmd_inbox
-from engine.factory import agentsession, install, runlog, supportsettings, tasks_model, tasks_store
+from engine.factory import agentsession, board as factory_board, install, runlog, supportsettings, tasks_model, tasks_store
 from engine.factory import config as factory_config
 from engine.factory import flow as factory_flow
 from engine.factory import starts as factory_starts
@@ -104,6 +104,22 @@ class AnAgentsQuestionWaitsOnEveryFace(unittest.TestCase, Isolated, Served):
         self.assertIsNotNone(found, page[-2000:])
         return found.group() if found else ""
 
+    def task_board(self, columns: int | None) -> str:
+        """`factory task board` in a terminal `columns` wide (COLUMNS, what shutil.get_terminal_size reads first);
+        None: no COLUMNS, into a pipe (not a terminal), as an agent's shell or a script reads it."""
+        out, err = io.StringIO(), io.StringIO()
+        env = {k: v for k, v in os.environ.items() if k != "COLUMNS"} | ({"COLUMNS": str(columns)} if columns else {})
+        with mock.patch.dict(os.environ, env, clear=True), contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(err):
+            code = tasks_cli.main(["board"], factory_config.load(self.repo))
+        self.assertEqual(code, 0, err.getvalue())
+        return out.getvalue()
+
+    @staticmethod
+    def text(part: str) -> str:
+        """What a person reads of a part of a page: its words, without markup, on one line."""
+        return " ".join(html.unescape(re.sub(r"<[^>]+>", " ", part)).split()).replace(" :", ":")
+
     def card(self, page: str) -> str:
         found = re.search(rf'<article class="tcard[^"]*"[^>]*>(?:(?!</article>).)*?{re.escape(KEY)}.*?</article>', page,
                           re.S)
@@ -149,13 +165,13 @@ class AnAgentsQuestionWaitsOnEveryFace(unittest.TestCase, Isolated, Served):
         self.assertEqual((shown["waits_for_you"], shown["run"]["waits_for_you"], shown["run"]["asks"]),
                          (True, True, QUESTION))
         card = self.card(self.get(f"/backlog?project={PROJECT}")[2])
-        self.assertIn("Waits for you at plan", card)
-        self.assertIn(f'<span class="pclamp" title="{asked}">{asked}</span>', card)  # two lines at most, whole on hover
+        self.assertIn(f"Waits for you at plan: {LINE}", self.text(card))  # the words, then the question
         page = self.get(f"/backlog?project={PROJECT}&task={KEY}")[2]
-        self.assertIn(f"<q>{asked}</q>. ", page.split('class="runnow"', 1)[-1].split("</p>", 1)[0])  # it says it first
+        said = page.split('class="runnow"', 1)[-1].split("</p>", 1)[0]
+        self.assertIn(f"asks: {LINE}", self.text(said))  # the drawer says it first
         table = self.runs_table(page)
-        self.assertIn(">State<", table)
-        self.assertIn(f"<span>Waits for you</span></span>: {asked}</td>", table)  # the words, then the question
+        self.assertIn("Waits for you", self.text(table))
+        self.assertEqual((said + table).count(asked), 1)  # once in the drawer: the run note, not its runs table again
         board = self.api(f"/api/v1/projects/{PROJECT}/backlog")
         [task] = [t for t in board["tasks"] if t["key"] == KEY]  # type: ignore[index]
         self.assertEqual((task["waits_for_you"], task["run"]["asks"]), (True, QUESTION))
@@ -177,6 +193,33 @@ class AnAgentsQuestionWaitsOnEveryFace(unittest.TestCase, Isolated, Served):
         board = self.api(f"/api/v1/projects/{PROJECT}/backlog")
         [task] = [t for t in board["tasks"] if t["key"] == KEY]  # type: ignore[index]
         self.assertEqual((task["waits_for_you"], task["run"]["asks"]), (False, ""))
+
+    def test_the_board_joins_who_waits_itself(self):
+        """Test 8: a caller that builds one board passes no `waits`: the service reads the one reader and marks it."""
+        self.ask()
+        card = backlog.board(self.settings, PROJECT, factory_board.Filters()).board.card(KEY)
+        assert card is not None
+        self.assertTrue(card.waits)
+        self.assertEqual(card.run.asks if card.run else "", QUESTION)
+        shown = backlog.board_if_any(self.settings, PROJECT, factory_board.Filters())
+        assert shown is not None
+        self.assertTrue(shown.board.counts["waits"])
+
+    def test_the_cli_board_cuts_the_question_to_the_terminals_width_and_task_show_says_it_whole(self):
+        """Test 10: the card's line is no wider than the terminal and ends the question with "…"; `task show` is
+        whole."""
+        self.ask()
+        width = 70
+        [line] = [x for x in self.task_board(width).splitlines() if f" {KEY} " in x or x.strip().startswith(KEY)]
+        self.assertLessEqual(len(line), width)
+        self.assertIn("waits for you at plan: ", line)
+        self.assertTrue(line.endswith("…"), line)
+        self.assertTrue(LINE.startswith(line.split("waits for you at plan: ", 1)[1][:-1].rstrip()), line)
+        wide = [x for x in self.task_board(400).splitlines() if "waits for you" in x]
+        self.assertTrue(wide and wide[0].endswith(f"waits for you at plan: {LINE}"), wide)  # room enough: whole
+        piped = [x for x in self.task_board(None).splitlines() if "waits for you" in x]
+        self.assertTrue(piped and piped[0].endswith(f"waits for you at plan: {LINE}"), piped)  # no terminal: whole
+        self.assertIn(f"waits for you at plan: {LINE}", self.task_show())
 
     def test_a_question_supports_case_asks_about_is_not_shown_waiting_for_you_on_any_face(self):
         """It failed the same way again and support takes the run (flow.waiting `handled`): support's case asks the

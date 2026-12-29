@@ -2719,8 +2719,12 @@ class Waits:
     def mark(self, run_id: str) -> str:
         """What the run waits on, in a mark's words; "" when it does not wait."""
         if run_id in self.support:
-            return f"Support case {self.support[run_id]}" if self.support[run_id] else "With support"
-        return "Waits for you" if run_id in self.asks else ""
+            return str(factory_brief.support_words(self.support[run_id]))
+        return str(factory_brief.WAITS_FOR_YOU) if run_id in self.asks else ""
+
+    def asks_of(self, run_id: str) -> str:
+        """What the run's agent step asks the person, "" at a human step or when the run does not wait on them."""
+        return self.asks.get(run_id, "") if self.for_you(run_id) else ""
 
 
 def waits(settings: EngineSettings) -> Waits:

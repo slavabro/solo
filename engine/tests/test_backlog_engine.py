@@ -63,7 +63,7 @@ DRAFTER = """
 import json, re, sys
 from pathlib import Path
 prompt = sys.argv[1]
-out = Path(re.search(r"for the person who decides\) in (.+?); repo", prompt).group(1))
+out = Path(re.search(r"for the person who decides\) in (.+?); ", prompt).group(1))  # what follows says how it saves
 (out / "prompt.txt").write_text(prompt)
 title = "Filter, smaller" if "make it smaller" in prompt else "Filter the backlog"
 (out / "draft.json").write_text(json.dumps({"title": title, "body": "**Problem.** No filter.", "kind": "feature",
@@ -313,7 +313,7 @@ class BacklogEngineTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
             # the run left its report as it went (engine/activities/flows.py report_current), and every face reads that one file
             stored = report_model.read(report_model.path_of(PROJECT, "task", task.key))
             self.assertEqual([x["word"] for x in stored["states"]], ["waiting"])
-            self.assertEqual(stored["states"][0]["text"], "Needs you: You decide")
+            self.assertEqual(stored["states"][0]["text"], "Waits for you at You decide")  # the one reader's words (#820)
             self.assertEqual((stored["subject"]["title"], stored["stages"]["at"], stored["stages"]["failed"]), ("Feeds push and pull", 1, False))
             self.assertEqual(len(stored["runs"]), 2)  # the run that made the task, then this one: newest first, in the order the events came
             self.assertEqual([r["step"] for r in stored["timeline"]["rows"]], ["Put the task in progress", "You decide"])
