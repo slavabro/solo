@@ -14,7 +14,8 @@ run, and a skill reads the answer instead of re-judging a table in prose:
     factory lenses --report FOLDER             a review's report (review.json) from the answers, built by code
     factory lenses --render FILE [--fix BAR]   the `## Review gate` block of a report, for a PR's body
     factory lenses --answers FOLDER            a build's answers to the review's bar (answers.json in FOLDER): an empty
-                                               list when it kept none, as a build the bar sent nothing to (its `after`)
+                                               list when the bar sent it nothing, else exit 1 naming the keys it owes
+                                               when it kept none (its `after`)
 
 **Unknown means all**: when the diff cannot be computed, or a design names no paths, a lens that needs that knowledge runs,
 and the answer says `complete: false` and why. A reviewer is never skipped for want of information.
@@ -477,17 +478,43 @@ def answers_of(run: Any, since: int) -> tuple[dict[str, tuple[int, dict[str, str
     return found, problems
 
 
-def keep_answers(out: Path) -> str:
-    """A build's ANSWERS in its folder `out`, kept by code when the build kept none (or an empty file): no answer, as
-    a build the bar sent nothing to has; the flow's build `makes` it, so the gate reads it (input `answers`) and the
-    engine's "nothing changed" sees it. A file the build wrote stays as it is: the bar reads it and names what is off
-    its shape. What it did, in words."""
+def owed_answers(run: Any) -> list[str]:
+    """From the run's record since the person last answered (`answered_at`): the keys the review's bar sent the build
+    at its latest send (the newest SENT file a step kept) that no ANSWERS file kept since that send answers. [] outside
+    a run, when no bar sent anything since, or when its latest send held no key."""
+    from . import outputs, runlog
+
+    if run is None:
+        return []
+    since = answered_at(run)
+    sends = [o for o in runlog.outputs(run.id)
+             if o["seq"] > since and SENT in {k.get("name") for k in o.get("kept") or []}]
+    if not sends:
+        return []
+    last = max(sends, key=lambda o: o["seq"])
+    read = read_report(outputs.folder(run.id, last["step"], int(last["attempt"])) / SENT)[0] or {}
+    answered = answers_of(run, last["seq"])[0]
+    return [str(k) for k in read.get("sent") or [] if str(k) not in answered]
+
+
+def keep_answers(out: Path, owed: list[str] | tuple[str, ...] = ()) -> str:
+    """A build's ANSWERS in its folder `out`, decided from the run's record (`owed`: `owed_answers`, the keys the bar
+    sent this build since its last send and no answer kept since answers). A file the build wrote stays as it is: the
+    bar reads it and names what is off its shape. With none (or an empty file) and nothing owed, the bar sent this build
+    nothing, so code keeps the empty list: the flow's build `makes` it, so the gate reads it (input `answers`) and the
+    engine's "nothing changed" sees it. With none and keys owed, ValueError naming them: the build step fails, so the
+    same session answers them, and no review round or bound count is spent on a file it forgot. What it did, in words."""
     path = out / ANSWERS
     if path.is_file() and path.stat().st_size > 0:
         return f"{ANSWERS}: the build's, kept"
+    if owed:
+        raise ValueError(
+            f"no {ANSWERS} in {out}, and the review's bar sent this build {len(owed)} finding"
+            f"{'s' if len(owed) != 1 else ''} to answer by key: {', '.join(f'`{k}`' for k in owed)}. Answer each there, "
+            f"as {ANSWERS_SHAPE}: `fixed` with what you changed, or `stands` with why.")
     out.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps({"answers": []}) + "\n")
-    return f"{ANSWERS}: no answer, kept"
+    return f"{ANSWERS}: no answer, kept (the bar sent this build nothing)"
 
 
 @dataclass(frozen=True)
@@ -510,16 +537,19 @@ def route(at: list[dict[str, Any]], sent: Mapping[str, int], answered: Mapping[s
     the person, the answer beside it, when the finding is the one answered: the lens named it `again`, or it stands
     carried (SAME); one it has not answered goes to the build, new or not answered, while it went there fewer than
     `bound` times (`Review.returns`), whatever round it was first raised in, and to the person once it reached the
-    bound. A finding a lens words afresh with no `again` keeps its key by what it is about (`_keyed`), so rewording does
-    not reset its count, but an answer to that key was to a finding the lens did not name: it goes with the route, for
-    the build and the person to read, and routes it as not answered. Nothing is judged from a finding's words."""
+    bound. A finding that holds its key by rule and file alone (`matched`: the lens did not name it `again`) may be
+    another defect than the one that key went to the build for, so no finding reaches the person before the build had
+    it once, whatever the identity: its count is the key's up to `bound` - 1, so it goes to the build until the lens
+    names it `again` (the engine's "nothing changed" rule and the run's budget end a lens that never does). An answer
+    to its key was to a finding the lens did not name: it goes with the route, for the build and the person to read,
+    and routes nothing. Nothing is judged from a finding's words."""
     out: list[Route] = []
     for f in at:
         k = key(f)
         n = sent.get(k, 0)
         if k in answered and f.get(SAME):
             out.append(Route(f, k, PERSON, ANSWERED, n, dict(answered[k])))
-        elif n < bound:
+        elif (min(n, max(bound - 1, 0)) if matched(f) else n) < bound:
             out.append(Route(f, k, BUILD, UNANSWERED if n else NEW, n, dict(answered.get(k, {}))))
         else:
             out.append(Route(f, k, PERSON, BOUND if n else NEW, n, dict(answered.get(k, {}))))
@@ -536,19 +566,25 @@ def routed(routes: list[Route], bound: int) -> list[str]:
     setting = f"`[review] finding_returns` = {bound}"
     for r, line in zip(routes, lines([r.finding for r in routes])):
         said = f"{r.answer['answer']}: {r.answer['why'].rstrip('.')}" if r.answer else ""
+        # an answer on its key, given to an earlier finding the review did not name again: never this finding's
+        earlier = (f" The build's answer on its key ({said}) was to an earlier finding the review did not name again, so "
+                   "it is not this finding's.") if said else ""
         if r.why == ANSWERED:
             why = f"Still held after the build answered it ({r.answer['answer']}): {r.answer['why'].rstrip('.')}."
+        elif r.sent and r.to == BUILD and matched(r.finding):
+            why = (f"Matched by rule and file to an earlier finding that went to the build {_times(r.sent)}; the review "
+                   "did not name it again, so it goes to the build before it can reach the person." + earlier)
+        elif r.why == BOUND and said:
+            why = (f"At the bound: it went to the build {_times(r.sent)}, and the answer on its key ({said}) was to an "
+                   f"earlier finding the review did not name again ({setting}).")
         elif r.why == BOUND:
             why = f"At the bound: it went to the build {_times(r.sent)} and was never answered ({setting})."
         elif r.why == UNANSWERED:
-            why = f"Not answered: it went to the build {_times(r.sent)} before."
+            why = f"Not answered: it went to the build {_times(r.sent)} before." + earlier
         elif r.to == BUILD:
-            why = "New."
+            why = "New." + earlier
         else:
-            why = f"New: the bound ({setting}) sends nothing to the build."
-        if said and r.why != ANSWERED:  # an answer to its key, given to a finding the review did not name again
-            why += (f" The build answered an earlier finding about the same rule and file ({said}); the review did not "
-                    "name it again, so that answer is not this finding's.")
+            why = f"New: the bound ({setting}) sends nothing to the build." + earlier
         out.append(f"- `{r.key}` {line[2:]} {why}")
     return out
 
@@ -1001,6 +1037,13 @@ SAME = "again"  # what the report marks a finding that is its earlier one by the
 # only such a finding carries the build's answer to its key to the person (`route`)
 
 
+def matched(finding: dict[str, Any]) -> bool:
+    """Whether a code review's finding holds its key by what it is about alone (`about`: its rule and file, by `_keyed`
+    or `fingerprint`), its lens never naming it `again` (SAME): what that key went to the build for may have been
+    another finding of the same rule and file. One with no rule is keyed by its words, so it is that finding."""
+    return not finding.get(SAME) and bool(about(finding)[0])
+
+
 def _keyed(findings: list[dict[str, Any]], name: str, earlier: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """A lens's findings as the report holds them: each with its lens, and as its `id` the key of one of the lens's own
     earlier findings (`earlier`) it is again, each earlier key taken once: first the one it names (`again`; marked SAME,
@@ -1157,7 +1200,8 @@ def main(argv: list[str], cfg: config_mod.Config, out: Callable[[str], None] = p
     what.add_argument("--report", type=Path, metavar="FOLDER", help=f"the review's {REPORT} from the plan and the answers")
     what.add_argument("--render", type=Path, metavar="FILE", help=f"print the `## Review gate` block of a {REPORT}")
     what.add_argument("--answers", type=Path, metavar="FOLDER",
-                      help=f"keep an empty {ANSWERS} in FOLDER when the build kept none (the build's `after`)")
+                      help=f"the build's {ANSWERS} in FOLDER: an empty one when the bar sent it nothing, else exit 1 naming "
+                           "the keys it owes when it kept none (the build's `after`)")
     ap.add_argument("--fix", default="", help="with --render: the severities at the bar besides blocking, e.g. major")
     ap.add_argument("--base", default=cfg.default_branch, help="the branch the diff is against (default: the default branch)")
     ap.add_argument("--json", action="store_true")
@@ -1167,7 +1211,14 @@ def main(argv: list[str], cfg: config_mod.Config, out: Callable[[str], None] = p
         ap.error("give one of --changed, --design, --plan, --check-lens, --report, --render, --answers (--design may go "
                  "with --plan)")
     if args.answers:
-        out(keep_answers(args.answers))
+        from . import runlog
+
+        run = runlog.get(run_id) if (run_id := os.environ.get("FACTORY_RUN", "")) else None
+        try:  # in a flow's build (FACTORY_RUN), what the bar sent it is the run's record; by hand, nothing
+            out(keep_answers(args.answers, owed_answers(run)))
+        except ValueError as e:
+            out(f"factory lenses: {e}")
+            return 1
         return 0
     if args.plan is not None:
         return _plan(cfg, args.plan, out, args.design)

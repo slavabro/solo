@@ -336,7 +336,8 @@ def review_bar(cfg: config_mod.Config, run: Any, given: Callable[[str], str]) ->
     (`lenses.answers_of`). One the build has not answered goes back, new or not answered, while it went back fewer
     than `[review] finding_returns` times (`Review.returns`), whatever round it was first raised in; one the build
     answered that the review still holds (its lens named it `again`: `lenses.SAME`), or one at its bound, is the
-    person's. Any finding for the build fails the
+    person's; one that holds its key by rule and file alone (`lenses.matched`) never reaches the person before it went
+    to the build. Any finding for the build fails the
     step, listed by key, so its `on_fail` sends them back; that failure's facts are the keys and their counts, so no two
     sends are one cause and the engine's rule never asks for one. What ends a loop of honest new findings is the engine's
     own: a gate that runs again with nothing it reads changed (the tree, the build's report and its answers, its

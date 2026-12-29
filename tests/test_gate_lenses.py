@@ -155,6 +155,27 @@ class Gate(Repo):
         self.assertIn("- architect: carried forward, because w: 1 finding", lenses.render(report, ("blocking",)))
         self.assertEqual(report["review"], "incremental")
 
+    def test_a_carried_finding_the_build_answered_stands_reaches_the_person_as_still_held(self):
+        # the build answers K `stands` and changes nothing a lens covers: the review carries the lens, so K reaches the
+        # bar only as carried; it is the finding the build answered (SAME), so it goes to the person, not the build
+        earlier = {"head": "abc", "lenses": [{"name": "code", "reported": True}, {"name": "architect", "reported": True}],
+                   "findings": [{**CODE, "lenses": ["architect"], "id": "K"}]}
+        (self.base / "earlier.json").write_text(json.dumps(earlier))
+        chosen = [e["name"] for e in lenses.write_plan(self.cfg(), self.repo, self.base / "first")["lenses"]]
+        rereview = {"review": "incremental", "why": "an earlier review ended ok and the branch moved since",
+                    "lenses": [{"name": n, "rerun": n != "architect", "why": "w"} for n in chosen],
+                    "earlier": str(self.base / "earlier.json"), "words": "", "since": "abc"}
+        plan = self.plan(rereview=rereview)
+        for name in sum(plan["batches"], []):
+            self.answer(plan, name, [])
+        report = lenses.build_report(self.cfg(), self.out)
+        self.assertEqual([(f["id"], f.get(lenses.SAME)) for f in report["findings"]], [("K", True)])
+        stands = {"answer": "stands", "why": "the failure is logged in a.py:2."}
+        routes = lenses.route(lenses.at_bar(report, ("blocking", "major")), {"K": 1}, {"K": stands}, 2)
+        self.assertEqual([(r.to, r.why) for r in routes], [(lenses.PERSON, lenses.ANSWERED)])
+        self.assertTrue(lenses.routed(routes, 2)[0].endswith(
+            "Still held after the build answered it (stands): the failure is logged in a.py:2."))
+
     def test_the_agent_only_launches_on_its_own_model(self):
         text = SKILL.read_text()
         for gone in ("## 6. Consolidate", "git diff \"$BASE\"...HEAD", "## 2b.", "half of"):

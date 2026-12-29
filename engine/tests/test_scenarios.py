@@ -47,7 +47,8 @@ TRACKER_OPS = ("tasks", "get", "create", "update", "changes", "buckets", "setup"
 #   shared the build adds its line to the end of shared.txt, where another change may add its own
 #   wait   the build waits for the file `go-<task>` beside the repo
 #   skill  the build changes a skill (skills/<task>.md), a path the project's `evals` tier covers
-#   review the review gate's code lens reports a major finding once: the bar sends it back to the build
+#   review the review gate's code lens reports a major finding once: the bar sends it back to the build, which answers it
+#          by key in answers.json (`fixed`; the build's check fails one that answers none)
 #   same   sent back, the build changes nothing
 #   answer sent back, the build changes no code and answers why the finding stands: in its build.md, and by the
 #          finding's key in answers.json (the bar reads that)
@@ -142,6 +143,10 @@ if "world" in does:
 if "skill" in does:
     Path("skills").mkdir(exist_ok=True)
     Path("skills", f"{task}.md").write_text(f"the skill {task} changes\n")
+if "the work is unnamed" in prompt:  # the bar sent findings: the factory's check fails a build that answers none
+    keys = re.findall(r"`(\w+)` \[", prompt)  # `same` changes nothing: the empty list it had, as code kept it
+    (out / "answers.json").write_text(json.dumps({"answers": [] if "same" in does else [
+        {"key": k, "answer": "fixed", "why": "the work is named now"} for k in keys]}) + "\n")
 (out / "build.md").write_text(f"Built {task}.\n")
 done()
 '''

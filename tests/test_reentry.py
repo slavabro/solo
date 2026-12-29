@@ -73,7 +73,13 @@ REVISED = {**LOOP, "name": "Revised loop", "steps": [
     {"id": "revise-design", "block": "repo:design", "side": True, "resume": "design",
      "instructions": flow.REVISE_ONLY, "exits": {"ok": "approve"}},
 ]}
-FLOWS = {"feature": FEATURE, "loop": LOOP, "round": ROUND, "reviewed": REVIEWED, "revised": REVISED, "gate": GATE}
+# GATE, whose build keeps its answers to the bar by code after the agent is done, as the shipped build blocks do
+KEPT_ANSWERS = {**GATE, "name": "Gate, answers kept", "steps": [
+    {**GATE["steps"][0], "after": [{"name": "the build's answers to the review's bar are kept",
+                                    "run": 'factory lenses --answers "$FACTORY_OUT"'}]},
+    *GATE["steps"][1:]]}
+FLOWS = {"feature": FEATURE, "loop": LOOP, "round": ROUND, "reviewed": REVIEWED, "revised": REVISED, "gate": GATE,
+         "kept-answers": KEPT_ANSWERS}
 REVIEW_CODE = ROOT / "plugins" / "factory" / "skills" / "review-code" / "SKILL.md"
 DONE_ON_PAPER = "\nThe work may be done on paper (a ticked checklist): check it against this before you report it done."
 GATED = ("\nThe work may be done on paper (a ticked checklist): check it against this, and run the tests you name "

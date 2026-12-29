@@ -8,7 +8,7 @@ Each review finding stays with the build until the build has answered it, so you
 
 - Each finding keeps a key from one review to the next. Code makes the key from what the finding is about (its reviewer, the defect it names and its file), never its words or line numbers, so the same finding reworded or moved keeps its key. A code reviewer must name the defect. A reviewer that raises a finding again names the earlier key.
 - Only a finding the reviewer names as raised again carries the build's answer to you. A finding the reviewer calls new keeps the count of a matching earlier key, but goes to the build: you never see a finding the build did not have.
-- The build answers each finding by its key in a small typed file (`answers.json`): "fixed" with what it changed, or "stands" with why. When the bar sent nothing, code keeps an empty file, so the build agent never writes one by hand.
+- The build answers each finding by its key in a small typed file (`answers.json`): "fixed" with what it changed, or "stands" with why. When the bar sent nothing, code keeps an empty file, so the build agent never writes one by hand. When the bar sent findings and the build kept no file, the build's own check fails naming them, so the same session answers them before any review round is spent.
 - The bar step routes each finding by its key:
   - A new finding goes to the build.
   - A finding the build did not answer goes back to the build as "not answered".
@@ -19,7 +19,7 @@ Each review finding stays with the build until the build has answered it, so you
 ## Modified Files
 
 - `plugins/factory/sfactory/lenses.py`
-  A finding keeps its key when a lens reports it `again` (and only then carries the build's answer), or by its defect and file (its count only). A code lens must name the defect. `factory lenses --answers` keeps the empty answers file. Adds the build's typed answers (`answers.json`), the bar's record of sends (`bar.json`) and the routing of each finding by key (`route`, `routed`). `render` shows each open finding with why it is open. A re-run lens sees its earlier findings with their keys and the build's answers.
+  A finding keeps its key when a lens reports it `again` (and only then carries the build's answer), or by its defect and file (its count, never enough to skip the build: such a finding goes to the build before it can reach you). A code lens must name the defect. `factory lenses --answers` keeps the empty answers file only when the bar sent the build nothing. Adds the build's typed answers (`answers.json`), the bar's record of sends (`bar.json`) and the routing of each finding by key (`route`, `routed`). `render` shows each open finding with why it is open. A re-run lens sees its earlier findings with their keys and the build's answers.
 - `plugins/factory/sfactory/cli.py`
   `review_bar` routes each finding by key from the run's record and fails only for the findings the build has not yet had. `answered_at` moves to `lenses`, and `sent_back` is deleted.
 - `plugins/factory/sfactory/config.py`
@@ -56,8 +56,10 @@ Each review finding stays with the build until the build has answered it, so you
   The stand-in build answers by key, and keeps no file when the bar sent nothing; the stand-in reviewer names its defect.
 - `engine/tests/test_flows_desk.py`
   The build's drawer says it must make `build.md` and `answers.json`.
+- `tests/test_reentry.py`
+  A fixture flow whose build keeps its answers by code after the agent, as the shipped build blocks do.
 
-Totals: 0 new, 19 modified, 0 deleted
+Totals: 0 new, 20 modified, 0 deleted
 
 ## Key Decisions
 
