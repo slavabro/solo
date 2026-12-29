@@ -524,6 +524,32 @@ class Scenario(EngineCase):
         self.assertEqual(self.on_main().count("was here"), 2)  # both sides kept
         self.assertTrue([s for s in run.steps if s.step == "approve-merge"][-1].auto)  # the yes still stands
 
+    async def test_a_checks_step_waiting_for_ci_ends_conflict_when_main_moves_under_it(self):
+        # task 808's case with the base moved after the push: CI has not started on the pull request when main moves
+        # into a conflict with it, and the forge's record of its base stays where it was; the wait hears the conflict,
+        # the step's read asks git against main as it is now, and the run goes to its sync with no person asked
+        self.behave(T_1=["shared"])
+        self.forge.hold_ci(True)
+        async with self.worker:
+            await self.current()
+            run_id = await self.start("T-1")
+            await self.watch(lambda: self.ran(run_id)[-1:] == ["checks"] and runlog.waiting(runlog.get(run_id)),
+                             "its checks step waits for CI", run_id)
+            self.main_moves("shared.txt", "the shared file\nmain was here\n")  # another change took the same line
+            await self.watch(lambda: "sync" in self.ran(run_id)[self.ran(run_id).index("checks"):],
+                             "the checks step ends and the run goes to its sync", run_id)
+            self.forge.hold_ci(False)
+            await self.answer(run_id, "approve-merge")
+            await self.land(run_id)
+            await self.ended(run_id)
+        run = self.assert_landed(run_id, "T-1")
+        first = next(s for s in run.steps if s.step == "checks")
+        self.assertEqual(first.cause, "conflict", self.story(run_id))
+        self.assertFalse(first.person)
+        ran = self.ran(run_id)
+        self.assertEqual(ran[ran.index("checks"):][:2], ["checks", "sync"])
+        self.assertEqual(self.on_main().count("was here"), 2)  # both sides kept
+
     def main_moves(self, path: str, text: str) -> None:
         other = self.base / "elsewhere"
         if not other.exists():

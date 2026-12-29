@@ -171,8 +171,10 @@ numbers, branches, titles and links read. Each starts every flow listening for i
 (`pr`, `branch`, `title`, `url`; `workflow`, `commit` for CI; `issue`, `label`). `ci.branch_failed`,
 `ci.branch_passed`, `pr.conflicted`, `pr.behind` and `pr.clean` are about `factory/…` branches only, and are read the
 same way, for a flow that listens or for [support](#support). `pr.conflicted` fires only once git, asked in the
-checkout, conflicts merging the head into the base too: the forge's flag can lag after a push, so one git merges clean
-is `pr.behind`, and one git cannot be asked about yet fires nothing.
+checkout, conflicts merging the head into the base too, the base branch where it is now (the forge's ref, read once a
+read), never where the pull request last recorded it, which stays behind when the branch moves with no push to the
+head: the forge's flag can lag after a push, so one git merges clean is `pr.behind`, and one git cannot be asked about
+yet, or whose base cannot be read, fires nothing.
 
 **Events from production.** While some flow listens for `production.down`, `production.degraded`, `rollout.failed`
 or `release.paused`, the engine's delivery control (every minute, `engine/watch.py`) reads that project's
@@ -1290,7 +1292,8 @@ step (on the Desk, or with `patch.skip`).
   alike. Until CI has a verdict the step waits for the next
   CI run on the branch to finish (`ci.branch_*`, heard on the pull request's own event stream within seconds, the event
   reader's poll the net), or for the pull request to close, holding no run place and no machine. The forge runs no CI
-  on a pull request that conflicts with its base, so a head with no checks is asked of git (`events.git_conflicts`, the
+  on a pull request that conflicts with its base, so a head with no checks is asked of git against its base branch as it is
+  now (`base_sha`, from the branch's own ref, never the pull request's record of its base; `events.git_conflicts`, the
   read the lane's own build makes): a conflict fails the step at once with the word `conflict`, which every shipped flow
   routes to an agent step the factory first merges the default branch into, where the conflict is resolved
   (`feature-delivery` and `quick-change` to `sync`, `design-to-main` to `design`, `upgrade` and `skills-review` to their

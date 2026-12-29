@@ -13,9 +13,10 @@ class ForgeError(Exception):
 
 class Forge(Protocol):
     def pull_request(self, number: int) -> PullRequest:
-        """The pull request with the checks of its head commit, and, open, `base_sha`: the commit its base branch is at,
-        which `ci-checks` asks git whether the head conflicts with (left empty, a head with no checks ends 75, never a
-        wait)."""
+        """The pull request with the checks of its head commit, and, open, `base_sha`: the commit its base branch is at
+        now (as `pushed(base)` reads it, after the pull request), never the base the pull request last recorded, which
+        stays behind when the branch moves on without a push to the head. `ci-checks` and the event reader ask git
+        whether the head conflicts with it (left empty, a head with no checks ends 75, never a wait)."""
 
     def files(self, number: int) -> tuple[str, ...]:
         """Every path the pull request changes."""

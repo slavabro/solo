@@ -9,6 +9,7 @@ fails, and is written to `<state>.unknown`, so a scenario never passes on an ans
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import stat
@@ -82,7 +83,10 @@ def conclusion(sha, attempt=None):
 
 
 def check_runs(sha):
-    """The commit's checks: running for one reading after a re-run was asked for (as CI shows it), then done."""
+    """The commit's checks: none while CI is held and has not started on it (`hold_ci`: a pull request whose CI has
+    not begun yet); running for one reading after a re-run was asked for (as CI shows it), then done."""
+    if db.get("ci_held") and sha not in db.get("runs", {}):
+        return []
     r = run_of(sha)
     if r.get("running"):
         r["running"] -= 1
@@ -97,13 +101,17 @@ def check_runs(sha):
 def pr_json(n):
     p = db["prs"][str(n)]
     head = tip(p["branch"]) or p["head"]
+    if head != p["head"]:  # a push: the forge records the base anew (GitHub's baseRefOid), and only then, so a base
+        p["head"], p["base_oid"] = head, tip(p["base"])  # that moves after the push leaves the record behind
+        save()
     state = p.get("state", "OPEN")
     if state == "OPEN" and ancestor(head, p["base"]):
         state = "MERGED"
     clean = git("merge-tree", "--write-tree", tip(p["base"]), head)[0] == 0 if head else True
     return {"number": int(n), "title": p["title"], "url": f"https://forge.example/pull/{n}", "state": state,
             "isDraft": False, "isCrossRepository": False, "mergeable": "MERGEABLE" if clean else "CONFLICTING",
-            "headRefName": p["branch"], "headRefOid": head, "baseRefName": p["base"], "body": p.get("body", ""),
+            "headRefName": p["branch"], "headRefOid": head, "baseRefName": p["base"],
+            "baseRefOid": p.get("base_oid", ""), "body": p.get("body", ""),
             "author": {"login": "factory"}, "labels": [{"name": l} for l in sorted(p.get("labels", []))],
             "mergeCommit": {"oid": tip(p["base"])} if state == "MERGED" else None,
             "mergedAt": "2026-12-23T00:00:00Z" if state == "MERGED" else None,
@@ -168,6 +176,7 @@ elif cmd == ["pr", "create"]:
     branch = opt("--head")
     db.setdefault("branches_seen", []).append(branch)
     db["prs"][n] = {"branch": branch, "base": opt("--base"), "title": opt("--title"), "head": tip(branch),
+                    "base_oid": tip(opt("--base")),  # the base as the pull request records it, until its next push
                     "body": open(opt("--body-file")).read(), "labels": [opt("--label")] if "--label" in args else []}
     save()
     print(f"https://forge.example/pull/{n}")
@@ -272,6 +281,9 @@ elif args[:1] == ["api"]:
             {"id": r["id"], "name": "CI", "status": "completed", "conclusion": conclusion(s), "head_sha": s,
              "head_branch": r["branch"], "event": "push", "run_attempt": r["attempt"],
              "html_url": f"https://ci.example/runs/{r['id']}"} for s, r in db.get("runs", {}).items()]}))
+    elif route == "actions/workflows":  # the CI this forge runs: one workflow, always on (what `configured` asks)
+        print(json.dumps({"workflows": [{"id": 1, "name": "CI", "state": "active"}]
+                          if params.get("page", "1") == "1" else []}))
     else:
         unknown()
 else:
@@ -308,3 +320,14 @@ class StandinForge:
 
     def reruns(self) -> int:
         return len(self.read().get("reruns", []))
+
+    def hold_ci(self, on: bool) -> None:
+        """Hold CI from starting on any commit it has not run yet (a pull request whose CI has not begun), or let it
+        start. Written under the lock the forge's `gh` takes, so no call in flight loses it."""
+        with open(str(self.state) + ".lock", "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            db = self.read()
+            db["ci_held"] = on
+            new = Path(str(self.state) + ".new")
+            new.write_text(json.dumps(db))
+            os.replace(new, self.state)

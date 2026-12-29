@@ -86,9 +86,10 @@ class ReadOnePullRequest(Base):
     def test_a_conflict_on_its_branch_wakes_a_waiting_checks_step_and_one_on_another_branch_does_not(self):
         # the waits the checks block records and the match `factory pr checks` writes, against the real event's data
         waits = tuple(tomllib.loads((ROOT / "plugins/factory/sdlc/blocks/ci-checks.toml").read_text())["waits"])
-        listed = {"number": 4, "url": URL, "headRefName": "factory/fix", "headRefOid": "h1", "baseRefOid": "b1",
+        listed = {"number": 4, "url": URL, "headRefName": "factory/fix", "headRefOid": "h1", "baseRefName": "main",
                   "mergeable": "CONFLICTING", "mergeStateStatus": "DIRTY"}
-        gh = self.gh({"pr list": [listed, {**listed, "number": 5, "headRefName": "factory/other"}]})
+        gh = self.gh({"pr list": [listed, {**listed, "number": 5, "headRefName": "factory/other"}],
+                      "api -X": {"object": {"sha": "b1"}}})
         got = events.read(self.base, "main", set(events.PR_STATES), gh=gh, conflicts=lambda base, head: True)
         self.assertEqual([(e.name, e.data["branch"]) for e in got],
                          [("pr.conflicted", "factory/fix"), ("pr.conflicted", "factory/other")])

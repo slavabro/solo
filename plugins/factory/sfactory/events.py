@@ -9,7 +9,10 @@ Each list is read from where the last read of it reached (`since`, kept with the
 between two polls is read however much it is, and what did not is not read again. Event ids are stable (`pr.merged:#12`,
 `ci.failed:<run id>`), so a poll that runs twice fires nothing twice. How a pull
 request stands against the default branch (PR_STATES) is a state, not a happening: it fires when it or the head differs
-from the last one seen, so a second conflict on the same head is news and an unchanged one is not. Only names,
+from the last one seen, so a second conflict on the same head is news and an unchanged one is not. Its id ends with the
+base branch's tip git was asked against, but news is judged on the name and the head alone (`new`), so the same stand
+on the same head does not fire again each time the base moves: what wakes a waiting step is a change of stand (clean
+at one tip, conflicting at the next), and one already conflicting is found by the step's own first read. Only names,
 numbers, branches, titles and links are read: never a body, a comment or a log.
 """
 
@@ -229,10 +232,12 @@ def _labeled(root: Path, gh: str, issue: dict[str, Any], since: str) -> list[str
 def read(root: Path, default_branch: str, wanted: set[str], gh: str = "gh",
          conflicts: Conflicts | None = None, since: MutableMapping[str, str] | None = None) -> list[Event]:
     """The GitHub events `wanted` names, as GitHub shows them now. A pull request the forge says conflicts is
-    `pr.conflicted` only once git says so too (`conflicts`, default: git in `root`): one git merges clean is behind,
-    and one git cannot be asked about yet fires nothing. `since` (since_of: where each list's last read reached) is
-    where each list is read from, to its end, and is moved to where this read reached; none for a list: its newest
-    page, as its first read takes stock. What stands now (the open pull requests) is read whole each time.
+    `pr.conflicted` only once git says so too (`conflicts`, default: git in `root`), asked against its base branch
+    where it is now (the forge port's `pushed`, the fact `PullRequest.base_sha` holds; never the base the pull request
+    last recorded): one git merges clean is behind, and one git cannot be asked about yet (or whose base cannot be
+    read) fires nothing. `since` (since_of: where each list's last read reached) is where each list is read from, to
+    its end, and is moved to where this read reached; none for a list: its newest page, as its first read takes
+    stock. What stands now (the open pull requests) is read whole each time.
 
     An item a list shows again (a pull request or an issue changed since, a CI run read again while an older one
     goes on) is news only for what happened to it since the last read reached: a pull request merged or closed, a
@@ -262,17 +267,31 @@ def read(root: Path, default_branch: str, wanted: set[str], gh: str = "gh",
         since["ci.branch"] = _runs_reached(runs, since.get("ci.branch", ""))
         since["ci.branch.ended"] = _ended_reached(runs, since.get("ci.branch.ended", ""))
     if wanted & set(PR_STATES):
+        from .merge.github import GitHubForge  # here, not at the top: merge.checks imports this module
+
+        forge, tips = GitHubForge(root, _runner(gh)), {}
+
+        def tip(base: str) -> str:
+            """Where the base branch is now, read once a read through the forge port; "" when it cannot be read."""
+            if base not in tips:
+                tips[base] = (forge.pushed(base) or "") if base else ""
+            return tips[base]
+
         open_ = []
         for pr in gh_mod.every(lambda n: _gh(root, gh, "pr", "list", "--state", "open", "--limit", str(n), "--json",
-                                             "number,url,headRefName,headRefOid,baseRefOid,mergeable,mergeStateStatus")):
+                                             "number,url,headRefName,headRefOid,baseRefName,mergeable,mergeStateStatus")):
             name, branch, head = _pr_state(pr), str(pr.get("headRefName", "")), str(pr.get("headRefOid", ""))
-            if branch.startswith(FACTORY_HEADS):
-                open_.append(f"#{pr['number']}")
-            if name == "pr.conflicted" and branch.startswith(FACTORY_HEADS):
-                said = (conflicts or git_conflicts(root))(str(pr.get("baseRefOid", "")), head)
+            if not branch.startswith(FACTORY_HEADS):
+                continue
+            open_.append(f"#{pr['number']}")
+            if not name:
+                continue
+            base = tip(str(pr.get("baseRefName", "")))
+            if name == "pr.conflicted":
+                said = (conflicts or git_conflicts(root))(base, head) if base else None
                 name = "" if said is None else name if said else "pr.behind"
-            if name in wanted and branch.startswith(FACTORY_HEADS):
-                out.append(Event(name, f"{name}:#{pr['number']}:{head}:{pr.get('baseRefOid', '')}", {
+            if name in wanted:
+                out.append(Event(name, f"{name}:#{pr['number']}:{head}:{base}", {
                     "pr": str(pr["number"]), "branch": branch, "head": head, "url": str(pr.get("url", ""))}, read_at))
         since[OPEN] = ",".join(open_) or "-"  # "-": none open (an empty value is not kept)
     if wanted & {"issue.opened", "issue.labeled"}:

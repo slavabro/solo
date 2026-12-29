@@ -1,6 +1,6 @@
 # #881: A conflict is asked against the base branch as it is now
 
-**Design:** drafting
+**Design:** approved
 
 ## Description
 
@@ -636,18 +636,18 @@ Fixtures reused: `StandinForge` (tests/forge_standin.py), `Scenario` and its `ma
 
 ## Implementation Checklist
 
-1. Change `PR_FIELDS` and `GitHubForge.pull_request` in `plugins/factory/sfactory/merge/github.py` as shown.
-2. Update `Forge.pull_request`'s docstring in `plugins/factory/sfactory/merge/forge.py`.
-3. Update the `base_sha` comment in `plugins/factory/sfactory/merge/model.py`.
-4. Change `read` in `plugins/factory/sfactory/events.py`: its docstring's first paragraph and the `PR_STATES` block.
-5. Change `tests/forge_standin.py`: `check_runs`, `pr_json`, the `pr create` branch, the new workflows route of its `api` answers, the `fcntl` import and `StandinForge.hold_ci`.
-6. Create `tests/test_forge_port.py` as shown.
-7. Update `RAW_PR`, add `REF` and replace the two `GitHubTests` tests in `tests/test_merge.py`.
-8. Replace the three event tests, add the new one and `EventTests.calls` in `tests/test_flow.py`.
-9. Update the conflict-wakes test in `tests/test_pr_events.py`.
-10. Add the scenario test to `engine/tests/test_scenarios.py`.
-11. Update the two paragraphs of `docs/factory-sdlc.md`.
-12. Run the tests named in Testing Approach (`python3 -m unittest tests.test_forge_port tests.test_merge tests.test_flow tests.test_pr_events`; `(cd engine && python -m unittest tests.test_scenarios)`) and fix what they report.
+1. [x] Change `PR_FIELDS` and `GitHubForge.pull_request` in `plugins/factory/sfactory/merge/github.py` as shown.
+2. [x] Update `Forge.pull_request`'s docstring in `plugins/factory/sfactory/merge/forge.py`.
+3. [x] Update the `base_sha` comment in `plugins/factory/sfactory/merge/model.py`.
+4. [x] Change `read` in `plugins/factory/sfactory/events.py`: its docstring's first paragraph and the `PR_STATES` block.
+5. [x] Change `tests/forge_standin.py`: `check_runs`, `pr_json`, the `pr create` branch, the new workflows route of its `api` answers, the `fcntl` import and `StandinForge.hold_ci`.
+6. [x] Create `tests/test_forge_port.py` as shown.
+7. [x] Update `RAW_PR`, add `REF` and replace the two `GitHubTests` tests in `tests/test_merge.py`.
+8. [x] Replace the three event tests, add the new one and `EventTests.calls` in `tests/test_flow.py`.
+9. [x] Update the conflict-wakes test in `tests/test_pr_events.py`.
+10. [x] Add the scenario test to `engine/tests/test_scenarios.py`.
+11. [x] Update the two paragraphs of `docs/factory-sdlc.md`.
+12. [x] Run the tests named in Testing Approach (`python3 -m unittest tests.test_forge_port tests.test_merge tests.test_flow tests.test_pr_events`; `(cd engine && python -m unittest tests.test_scenarios)`) and fix what they report.
 
 ## Acceptance Criteria
 
@@ -662,4 +662,6 @@ Fixtures reused: `StandinForge` (tests/forge_standin.py), `Scenario` and its `ma
 
 - [x] Should a moved base with the same stand (still `pr.conflicted` on the same head) fire again? Decided no: `events.new` keeps a stand's news to its name and head (the existing test holds that `b1` → `b2` on the same conflicted head is not news). The case that wakes the step, clean or behind at one base and conflicting at the next, changes the name and fires; a step that starts waiting on a head already in conflict finds it on its own first read. Firing on every move of main would also raise support's `pr.behind` items again each time.
 - [x] One read of the pull request and one of the base ref, or a single GraphQL query? Decided two calls: `gh pr view` stays the one reader of a pull request, and the ref read is the port's existing `pushed`; one more REST call per open pull request read is well inside the forge's rate limit.
-- [ ] Does a run already waiting like this need freeing? Recommended: none open now (task 789's run was freed by hand on 29 Dec); runs pinned to an older build keep its behaviour until they end, as for 808.
+- [x] Does a run already waiting like this need freeing? Decided no (the approver agreed): none open now (task 789's run was freed by hand on 29 Dec); runs pinned to an older build keep its behaviour until they end, as for 808.
+- [x] The event's id carries the base tip, and the same conflict on the same head does not fire again when main moves: which is it? Both, in one sentence (now in `events.py`'s module docstring): the id ends with the tip git was asked against, so it names the exact fact, but news is judged on the name and the head alone (`events.new`), so the same stand on the same head is not news again each time the base moves, and what wakes a waiting step is a change of stand (clean at one tip, conflicting at the next). Tested by `test_a_base_that_moves_is_news_only_when_the_stand_on_the_head_changes` (`tests/test_flow.py`), added at the approver's ask.
+- [x] The order that bit task 789 (the conflict event already fired before the checks step begins to wait): the step's own first read, against the base as it is now, ends it `conflict` with no event. Tested by `ChecksTests.test_a_conflict_already_told_before_the_step_waits_ends_it_on_its_own_first_read` (`tests/test_merge.py`), added at the approver's ask, through the real pieces (the GitHub adapter over the stand-in forge, the event reader, git); a test below the engine, since no step lies between `open-pr` and `checks` where an engine scenario could move main without a race. It fails on the code before this change with 789's symptom (`pr.behind`).

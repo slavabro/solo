@@ -435,6 +435,50 @@ class ChecksTests(unittest.TestCase):
         self.assertEqual((code, words), (1, ["conflict"]))  # the first read waited, the next found the conflict
         self.assertEqual(said.count("CONFLICT #7"), 1)
 
+    def test_a_conflict_already_told_before_the_step_waits_ends_it_on_its_own_first_read(self):
+        # task 789's order: main moves into a conflict after the push, and the event reader tells `pr.conflicted`
+        # before the checks step has begun to wait, so no event will come for it; the step's first read asks git
+        # against the base branch as it is now (the forge's record of the base stays where the push left it) and
+        # ends `conflict`. The real pieces: the GitHub adapter over the stand-in forge, which runs no CI here, git
+        from forge_standin import StandinForge
+        from sfactory import events
+        tmp = Path(self.out).parent
+        origin, work = tmp / "origin.git", tmp / "work"
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True, capture_output=True)
+        subprocess.run(["git", "clone", "-q", str(origin), str(work)], check=True, capture_output=True)
+        git = lambda *a: subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c",  # noqa: E731
+                                         "commit.gpgsign=false", *a], cwd=work, check=True, capture_output=True,
+                                        text=True).stdout.strip()
+        (work / "a.txt").write_text("one\n")
+        git("add", ".")
+        git("commit", "-q", "-m", "start")
+        git("push", "-q", "origin", "HEAD:main")
+        git("checkout", "-q", "-b", "factory/fix")
+        (work / "a.txt").write_text("the fix\n")
+        git("commit", "-q", "-am", "the fix")
+        git("push", "-q", "origin", "factory/fix:factory/fix")
+        standin = StandinForge(tmp, origin)
+        standin.hold_ci(True)  # the forge starts no CI on a pull request in conflict
+        self.enterContext(mock.patch.dict("os.environ", standin.env()))
+        (tmp / "body.md").write_text("the fix\n")
+        subprocess.run(["gh", "pr", "create", "--head", "factory/fix", "--base", "main", "--title", "fix",
+                        "--body-file", str(tmp / "body.md")], cwd=work, check=True, capture_output=True)
+        wanted = set(events.PR_STATES)
+        _, seen = events.new(events.read(work, "main", wanted), [], wanted)  # the reader's first read: stock
+        git("checkout", "-q", "main")
+        (work / "a.txt").write_text("main moved\n")
+        git("commit", "-q", "-am", "main moved")
+        git("push", "-q", "origin", "main:main")
+        told, seen = events.new(events.read(work, "main", wanted), seen, wanted)
+        self.assertEqual([e.name for e in told], ["pr.conflicted"])  # told now, with no step waiting to hear it
+        self.assertEqual(events.new(events.read(work, "main", wanted), seen, wanted)[0], [])  # and never again
+        self.assertNotEqual(standin.pr(1)["base_oid"], git("rev-parse", "main"))  # the forge's record is behind
+        git("checkout", "-q", "factory/fix")
+        said, words = [], []
+        code, _, _ = checks.check_once(github.GitHubForge(work, policy=POLICY), 1, POLICY, said.append, lambda h: "",
+                                       events.git_conflicts(work), outcome=words.append)
+        self.assertEqual((code, words), (1, ["conflict"]), said)  # its first read: no wait, no event needed
+
     def test_a_clean_head_keeps_waiting_and_a_head_with_checks_never_asks_git(self):
         def never(base, head):
             raise AssertionError("git was asked about a head that has checks")
@@ -653,10 +697,11 @@ class OneVerdictTests(unittest.TestCase):
 
 
 RAW_PR = {"number": 7, "title": "t", "url": "u", "state": "OPEN", "isDraft": False, "isCrossRepository": False,
-          "headRefName": "topic", "headRefOid": HEAD, "baseRefName": "main", "baseRefOid": BASE, "body": "b",
+          "headRefName": "topic", "headRefOid": HEAD, "baseRefName": "main", "body": "b",
           "author": {"login": "dev"}, "labels": [{"name": "hold"}], "updatedAt": "2033-05-18T03:33:20Z",
           "statusCheckRollup": [{"name": "Tests", "status": "COMPLETED", "conclusion": "SUCCESS"},
                                 {"name": "CI OK", "status": "IN_PROGRESS", "conclusion": ""}, {"context": "old-style"}]}
+REF = ("gh", "api", "-X", "GET", "repos/{owner}/{repo}/git/ref/heads/main")  # where the base branch is now
 
 
 class GitHubTests(unittest.TestCase):
@@ -665,17 +710,25 @@ class GitHubTests(unittest.TestCase):
         return github.GitHubForge(Path("."), runner, d.Policy(gate_check="CI OK")), runner
 
     def test_a_pull_request_is_read_into_the_model(self):
-        forge, _ = self.forge({("gh", "pr", "view", "7"): (0, RAW_PR)})
+        forge, _ = self.forge({("gh", "pr", "view", "7"): (0, RAW_PR), REF: (0, {"object": {"sha": BASE}})})
         pr_ = forge.pull_request(7)
         self.assertEqual((pr_.head, pr_.base, pr_.base_sha, pr_.author, pr_.labels), (HEAD, "main", BASE, "dev", ("hold",)))
         self.assertEqual([(c.name, c.completed, c.conclusion) for c in pr_.checks], [("Tests", True, "success"), ("CI OK", False, "")])
         self.assertEqual(pr_.updated, 2_000_000_000.0)
 
-    def test_the_base_commit_is_asked_for_and_absent_when_the_forge_gives_none(self):
-        # the checks step asks git against it: a reply without it reads as no base commit, which ends that step 75
-        forge, runner = self.forge({("gh", "pr", "view", "7"): (0, {k: v for k, v in RAW_PR.items() if k != "baseRefOid"})})
-        self.assertEqual(forge.pull_request(7).base_sha, "")
-        self.assertIn("baseRefOid", runner.calls[-1][runner.calls[-1].index("--json") + 1].split(","))
+    def test_the_base_commit_is_the_base_branchs_tip_never_the_pull_requests_record_of_it(self):
+        # the checks step and the event reader ask git against it: the record (baseRefOid) stays behind when main
+        # moves with no push to the head, so it is never asked for; a base that cannot be read is no base commit
+        # (that step then ends 75), and a pull request no longer open needs none
+        forge, runner = self.forge({("gh", "pr", "view", "7"): (0, RAW_PR), REF: (0, {"object": {"sha": BASE}})})
+        self.assertEqual(forge.pull_request(7).base_sha, BASE)
+        fields = next(c for c in runner.calls if c[:3] == ["gh", "pr", "view"])
+        self.assertNotIn("baseRefOid", fields[fields.index("--json") + 1].split(","))
+        unread, _ = self.forge({("gh", "pr", "view", "7"): (0, RAW_PR)})
+        self.assertEqual(unread.pull_request(7).base_sha, "")
+        merged, runner = self.forge({("gh", "pr", "view", "7"): (0, {**RAW_PR, "state": "MERGED"})})
+        self.assertEqual(merged.pull_request(7).base_sha, "")
+        self.assertFalse([c for c in runner.calls if c[:2] == ["gh", "api"]])
 
     def test_a_forge_that_says_no_is_a_forge_error(self):
         forge, _ = self.forge({})

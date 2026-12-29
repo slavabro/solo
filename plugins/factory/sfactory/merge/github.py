@@ -14,8 +14,11 @@ from .decide import Policy, standing
 from .forge import ForgeError
 from .model import FAILED_CONCLUSIONS, WORLD_CONCLUSIONS, BaseCi, Check, PullRequest
 
-PR_FIELDS = ("number,title,url,state,isDraft,isCrossRepository,headRefName,headRefOid,baseRefName,baseRefOid,body,"
+PR_FIELDS = ("number,title,url,state,isDraft,isCrossRepository,headRefName,headRefOid,baseRefName,body,"
              "author,labels,statusCheckRollup,updatedAt,mergeCommit")
+# Never `baseRefOid`: that is the base as the pull request last recorded it (at its last push), which stays behind when
+# the base branch moves on, so a conflict asked against it is asked against an old base. `base_sha` is the branch's
+# own tip (`pushed`).
 # source: `gh event listen --help`: pull requests on github.com only, not GitHub Enterprise Server or GHE.com
 LISTENED = "https://github.com/"
 PR_EVENTS = tuple(f"com.github.pull_request.{change}.v1"  # its checks finishing, merged or closed, pushed to
@@ -66,14 +69,16 @@ class GitHubForge:
         raw = self._run("pr", "view", str(number), "--json", PR_FIELDS)
         if not isinstance(raw, dict):
             raise ForgeError(f"no pull request #{number}")
+        state, base = raw.get("state", "OPEN"), raw.get("baseRefName", "")
         return PullRequest(
-            number=raw["number"], title=raw.get("title", ""), url=raw.get("url", ""), state=raw.get("state", "OPEN"),
+            number=raw["number"], title=raw.get("title", ""), url=raw.get("url", ""), state=state,
             draft=bool(raw.get("isDraft")),
-            head=raw.get("headRefOid", ""), base=raw.get("baseRefName", ""), branch=raw.get("headRefName", ""),
+            head=raw.get("headRefOid", ""), base=base, branch=raw.get("headRefName", ""),
             body=raw.get("body") or "", author=(raw.get("author") or {}).get("login", ""),
             labels=tuple(label.get("name", "") for label in raw.get("labels") or []),
             cross_repo=bool(raw.get("isCrossRepository")), updated=_epoch(raw.get("updatedAt", "")),
-            merge_commit=(raw.get("mergeCommit") or {}).get("oid", ""), base_sha=raw.get("baseRefOid", ""),
+            merge_commit=(raw.get("mergeCommit") or {}).get("oid", ""),
+            base_sha=(self.pushed(base) or "") if state == "OPEN" and base else "",  # read after the view: never older
             checks=tuple(_check(c) for c in raw.get("statusCheckRollup") or [] if c.get("name")))
 
     def files(self, number: int) -> tuple[str, ...]:

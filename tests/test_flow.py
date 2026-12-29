@@ -1706,6 +1706,9 @@ class EventTests(Base):
         self.addCleanup(os.environ.pop, "FAKE_GH_STATE", None)
         return str(gh)
 
+    def calls(self):
+        return (self.base / "gh-state.json.calls").read_text().splitlines()
+
     def test_the_first_read_takes_stock_and_later_reads_fire_each_new_event_once(self):
         from sfactory import events
         pr = {"number": 4, "state": "closed", "head": {"ref": "f/x"}, "title": "x", "html_url": "u",
@@ -1790,39 +1793,88 @@ class EventTests(Base):
         from sfactory import events
         wanted = set(events.PR_STATES)
 
-        def pr(mergeable, state="CLEAN", base="b1", number=4, branch="factory/fix", head="h1"):
-            return {"number": number, "headRefName": branch, "headRefOid": head, "baseRefOid": base, "url": "u",
+        def pr(mergeable, state="CLEAN", number=4, branch="factory/fix", head="h1"):
+            return {"number": number, "headRefName": branch, "headRefOid": head, "baseRefName": "main", "url": "u",
                     "mergeable": mergeable, "mergeStateStatus": state}
 
-        def fired(seen, *prs):
-            fresh, seen = events.new(events.read(self.base, "main", wanted, gh=self.gh({"pr list": list(prs)}),
-                                                 conflicts=lambda base, head: True), seen, wanted)
+        def fired(seen, *prs, base="b1"):  # base: where main is now, as the forge's ref says
+            gh = self.gh({"pr list": list(prs), "api -X": {"object": {"sha": base}}})
+            fresh, seen = events.new(events.read(self.base, "main", wanted, gh=gh, conflicts=lambda b, h: True),
+                                     seen, wanted)
             return [e.id for e in fresh], seen
         self.assertEqual(fired([], pr("CONFLICTING"))[0], [])  # what stands when it is first read is history
         _, seen = fired([])
         got = []
-        for step in (pr("CONFLICTING"), pr("CONFLICTING"), pr("CONFLICTING", base="b2"), pr("UNKNOWN", "UNKNOWN", "b3"),
-                     pr("MERGEABLE", base="b3"), pr("CONFLICTING", base="b4"), pr("MERGEABLE", "BEHIND", "b5"),
-                     pr("MERGEABLE", "BEHIND", "b5", head="h2")):
-            ids, seen = fired(seen, step, pr("CONFLICTING", number=5, branch="a-persons"))
+        for step, base in ((pr("CONFLICTING"), "b1"), (pr("CONFLICTING"), "b1"), (pr("CONFLICTING"), "b2"),
+                           (pr("UNKNOWN", "UNKNOWN"), "b3"), (pr("MERGEABLE"), "b3"), (pr("CONFLICTING"), "b4"),
+                           (pr("MERGEABLE", "BEHIND"), "b5"), (pr("MERGEABLE", "BEHIND", head="h2"), "b5")):
+            ids, seen = fired(seen, step, pr("CONFLICTING", number=5, branch="a-persons"), base=base)
             got += ids
         self.assertEqual(got, ["pr.conflicted:#4:h1:b1", "pr.clean:#4:h1:b3", "pr.conflicted:#4:h1:b4",
                                "pr.behind:#4:h1:b5", "pr.behind:#4:h2:b5"])
-        data = events.read(self.base, "main", wanted, gh=self.gh({"pr list": [pr("CONFLICTING")]}),
-                           conflicts=lambda base, head: True)[0]
+        data = events.read(self.base, "main", wanted,
+                           gh=self.gh({"pr list": [pr("CONFLICTING")], "api -X": {"object": {"sha": "b1"}}}),
+                           conflicts=lambda b, h: True)[0]
         self.assertEqual(data.data, {"pr": "4", "branch": "factory/fix", "head": "h1", "url": "u"})
         self.assertTrue(data.at.endswith("+00:00"))
 
     def test_a_conflict_the_forge_says_is_sent_to_repair_only_once_git_says_so_too(self):
         from sfactory import events
         wanted = set(events.PR_STATES)
-        stale = {"number": 4, "headRefName": "factory/fix", "headRefOid": "h1", "baseRefOid": "b1", "url": "u",
+        stale = {"number": 4, "headRefName": "factory/fix", "headRefOid": "h1", "baseRefName": "main", "url": "u",
                  "mergeable": "CONFLICTING", "mergeStateStatus": "DIRTY"}
         read = lambda said: [e.name for e in events.read(  # noqa: E731
-            self.base, "main", wanted, gh=self.gh({"pr list": [stale]}), conflicts=lambda base, head: said)]
+            self.base, "main", wanted, gh=self.gh({"pr list": [stale], "api -X": {"object": {"sha": "b1"}}}),
+            conflicts=lambda base, head: said)]
         self.assertEqual(read(True), ["pr.conflicted"])
         self.assertEqual(read(False), ["pr.behind"])  # the forge's flag lagged: git merges it clean
         self.assertEqual(read(None), [])  # git can't be asked yet: not known, so no repair starts
+
+    def test_git_is_asked_against_the_base_branch_as_it_is_now_never_the_pull_requests_record(self):
+        # task 808's case with main moved after the push: the pull request's record of its base (b1) is inside the
+        # branch and merges clean; main now (b2) conflicts. A base that cannot be read asks git nothing and fires
+        # nothing, as git not asked
+        from sfactory import events
+        wanted = set(events.PR_STATES)
+        listed = {"number": 4, "headRefName": "factory/fix", "headRefOid": "h1", "baseRefName": "main", "url": "u",
+                  "mergeable": "CONFLICTING", "mergeStateStatus": "DIRTY", "baseRefOid": "b1"}
+        asked = []
+
+        def conflicts(base, head):
+            asked.append((base, head))
+            return base == "b2"
+        got = events.read(self.base, "main", wanted, conflicts=conflicts,
+                          gh=self.gh({"pr list": [listed], "api -X": {"object": {"sha": "b2"}}}))
+        self.assertEqual([(e.name, e.id) for e in got], [("pr.conflicted", "pr.conflicted:#4:h1:b2")])
+        self.assertEqual(asked, [("b2", "h1")])
+        listing = next(c for c in self.calls() if c.startswith("pr list"))
+        self.assertNotIn("baseRefOid", listing)
+        asked.clear()
+        self.assertEqual(events.read(self.base, "main", wanted, conflicts=conflicts,
+                                     gh=self.gh({"pr list": [listed], "api -X": []})), [])
+        self.assertEqual(asked, [])
+
+    def test_a_base_that_moves_is_news_only_when_the_stand_on_the_head_changes(self):
+        # the id ends with the tip git was asked against, but news is judged on the name and the head alone: the same
+        # conflict on the same head at a newer tip of main does not fire again (support's items are not raised again
+        # each time main moves); clean at one tip and conflicting at the next fires, which wakes a waiting step
+        from sfactory import events
+        wanted = set(events.PR_STATES)
+
+        def read(seen, mergeable, tip):
+            listed = {"number": 4, "headRefName": "factory/fix", "headRefOid": "h1", "baseRefName": "main", "url": "u",
+                      "mergeable": mergeable, "mergeStateStatus": "DIRTY" if mergeable == "CONFLICTING" else "CLEAN"}
+            got = events.read(self.base, "main", wanted, conflicts=lambda base, head: True,
+                              gh=self.gh({"pr list": [listed] if mergeable else [], "api -X": {"object": {"sha": tip}}}))
+            fresh, seen = events.new(got, seen, wanted)
+            return [e.id for e in fresh], seen
+        _, seen = read([], "", "b0")  # the first read takes stock: none open
+        fired, seen = read(seen, "CONFLICTING", "b1")
+        self.assertEqual(fired, ["pr.conflicted:#4:h1:b1"])
+        self.assertEqual(read(seen, "CONFLICTING", "b2")[0], [])  # the same head, a newer tip, still in conflict
+        _, seen = read([], "", "b0")
+        _, seen = read(seen, "MERGEABLE", "b1")  # clean at one tip ...
+        self.assertEqual(read(seen, "CONFLICTING", "b2")[0], ["pr.conflicted:#4:h1:b2"])  # ... conflicting at the next
 
     def test_git_says_whether_a_head_conflicts_with_its_base(self):
         from sfactory import events
@@ -1895,15 +1947,15 @@ class EventTests(Base):
         wanted = set(events.PR_STATES)
 
         def pr(mergeable, number=4, state="DIRTY"):
-            return {"number": number, "headRefName": "factory/fix", "headRefOid": "h1", "baseRefOid": "b1",
+            return {"number": number, "headRefName": "factory/fix", "headRefOid": "h1", "baseRefName": "main",
                     "url": "u", "mergeable": mergeable, "mergeStateStatus": state}
         seen: list[str] = []
         fired = []
         for prs in ([], [pr("CONFLICTING")], [pr("UNKNOWN", state="UNKNOWN")], [pr("CONFLICTING")],
                     [pr("CONFLICTING"), pr("CONFLICTING", 5)], [pr("CONFLICTING", 5)]):
             since = events.since_of(seen)
-            got = events.read(self.base, "main", wanted, gh=self.gh({"pr list": prs}), since=since,
-                              conflicts=lambda base, head: True)
+            got = events.read(self.base, "main", wanted, since=since, conflicts=lambda base, head: True,
+                              gh=self.gh({"pr list": prs, "api -X": {"object": {"sha": "b1"}}}))
             fresh, seen = events.new(got, seen, wanted, since)
             fired += [e.id for e in fresh]
         self.assertEqual(fired, ["pr.conflicted:#4:h1:b1", "pr.conflicted:#5:h1:b1"])  # #4 once, across the gap
