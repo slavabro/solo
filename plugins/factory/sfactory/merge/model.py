@@ -44,6 +44,7 @@ class PullRequest:
     labels: tuple[str, ...] = ()
     cross_repo: bool = False  # from a fork: its branch is not ours to read or delete
     merge_commit: str = ""  # merged: the commit the forge says it merged as (on its base)
+    base_sha: str = ""  # the commit its base branch is at, which a conflict is asked against ("" when the forge gave none)
     updated: float = 0.0  # epoch seconds
     checks: tuple[Check, ...] = ()
 

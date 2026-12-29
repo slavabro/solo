@@ -77,12 +77,17 @@
           "back_to": "design"
         },
         "exits": {
+          "conflict": "design",
           "rollout": "end"
         }
       },
       "checks": {
         "on_fail": {
           "back_to": "design"
+        },
+        "exits": {
+          "merged": "queue",
+          "conflict": "design"
         }
       },
       "open-pr": {

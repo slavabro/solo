@@ -5,6 +5,7 @@
     snapshot(root) -> str                   the working tree as a git tree id, committed or not (nothing is staged)
     changes(root, before, after, rules)     each changed path with its kind and its added and removed lines
     commit(root, paths, message) -> str     commit what a step left uncommitted, only its own paths
+    leaves(root, paths) / merge_brings(root) what it would leave out (no paths: what it left); what a merge brings in
     kept(folder) -> list                    the files a step kept: name, bytes, sha256
     sort_rules(cfg) / kind_of(path, rules)  code, tests, docs, config or schema: the project's globs, then the defaults
 
@@ -270,12 +271,11 @@ def statuses(root: Path, paths: list[str]) -> list[tuple[str, str]]:
     return [(entry[:2], entry[3:]) for entry in found.split("\0") if len(entry) > 3]
 
 
-def _stage(root: Path, found: list[tuple[str, str]], extra: list[str] | None = None) -> list[str]:
+def _stage(root: Path, found: list[tuple[str, str]]) -> list[str]:
     """Stage what needs staging and name what the commit holds. A deletion already staged needs no `git add` (git
     refuses a pathspec that matches nothing). A file added and then deleted ("AD") is cleared from the index and is
     in no commit."""
-    add = [path for xy, path in found if xy != "D "]
-    if add := list(dict.fromkeys([*(extra or []), *add])):
+    if add := list(dict.fromkeys(path for xy, path in found if xy != "D ")):
         _git(root, "add", "-A", "--", *add)
     return [path for xy, path in found if xy != "AD"]
 
@@ -305,17 +305,47 @@ def catch_up(root: Path, branch: str) -> None:
         raise OSError(f"origin/{branch} could not be merged into the run's branch: {done.stderr.strip()[:500]}")
 
 
+def _merge_takes(root: Path) -> list[str]:
+    """What a commit takes beyond the step's own paths while a merge `catch_up` left is open: the merge whole, every
+    path its index holds changed from HEAD (what it brought in cleanly, and its conflicted paths, which git lists there
+    too). The one statement of that rule, which `commit` stages by and `leaves` reads. [] when no merge is open."""
+    if not merging(root):
+        return []
+    return [p for p in _git(root, "diff", "--cached", "--name-only", "-z", "--no-renames").split("\0") if p]
+
+
+def merge_brings(root: Path) -> list[str]:
+    """The paths an open merge brings in (MERGE_HEAD's changes since it meets HEAD): the default branch's work, never
+    a step's. [] when no merge is open, or git cannot tell where they meet."""
+    if not merging(root):
+        return []
+    meets = _git(root, "merge-base", "HEAD", "MERGE_HEAD", check=False).strip()
+    return touched(root, meets, "MERGE_HEAD") if meets else []
+
+
+def leaves(root: Path, paths: list[str] | None = None) -> list[str]:
+    """The paths the worktree holds uncommitted (ignored ones aside) that a `commit` of `paths` would leave out, by the
+    rule it commits by (`_merge_takes`): read before that commit. Without `paths` no commit is to come, and it is every
+    path the worktree holds uncommitted, a merge open or not: read after a commit, what that commit left, whether it
+    succeeded or raised (a merge-mode commit a hook rejects leaves the merge open with all of it staged, and all of it
+    is left). [] outside a repo."""
+    if not is_repo(root):
+        return []
+    taken = set() if paths is None else {*paths, *_merge_takes(root)}
+    return list(dict.fromkeys(p for _, p in statuses(root, ["."]) if p not in taken))
+
+
 def commit(root: Path, paths: list[str], message: str) -> str:
     """Commit only `paths` (what the step touched and left uncommitted), with the repo's own hooks and identity.
-    A merge `catch_up` left open is committed whole, once no file of it still holds a conflict marker (OSError names
-    those that do). Returns the new commit, or "" when there was nothing to commit."""
+    A merge `catch_up` left open is committed whole (`_merge_takes`), once no file of it still holds a conflict marker
+    (OSError names those that do). Returns the new commit, or "" when there was nothing to commit."""
     if merging(root):
-        open_ = conflicted(root)
-        marked = [p for p in open_ if (root / p).is_file()
+        takes = _merge_takes(root)
+        marked = [p for p in conflicted(root) if (root / p).is_file()
                   and re.search(rb"(?m)^(<<<<<<<|>>>>>>>) ", (root / p).read_bytes())]
         if marked:
             raise OSError("conflicts left unresolved in " + ", ".join(marked))
-        _stage(root, statuses(root, paths), open_)
+        _stage(root, statuses(root, [*paths, *takes]))
         _git(root, "commit", "-q", "-m", message)
         return _git(root, "rev-parse", "HEAD").strip()
     left = _stage(root, statuses(root, paths))

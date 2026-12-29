@@ -159,6 +159,23 @@ class LostWordsTest(unittest.TestCase):
         for word in banned:
             self.assertIsNone(re.search(rf"\b{re.escape(word)}\b", said, 0 if word != word.lower() else re.I), word)
 
+    def test_attempts_that_miss_the_same_file_are_one_part_wherever_they_looked(self):
+        """A missing file's ending names the kind of place it was looked for in, the folder only in its quote: the
+        attempts of a step that each left no build.md, each in its own folder, are one cause, not a row per attempt."""
+        from sfactory import flow
+        steps = [step(1, "build", 0, 60, "failed"), dataclasses.replace(step(2, "build", 60, 150, "failed"), attempt=2)]
+        failed = run("a", 0, 200, "failed", steps)
+        for s in failed.steps:
+            s.cause = causes.CHANGE
+        entry = {"id": "build", "makes": ["build.md"]}
+        reasons = {("a", s.seq): flow.not_made("Build", 20, flow.to_make(failed, entry, s.attempt)) for s in steps}
+        self.assertNotEqual(*(reasons[k].said for k in sorted(reasons)))  # each says its own attempt's folder
+        found = flowstats.parts(flowstats.lost(failed, {"build": "agent"}, dt.datetime(2026, 12, 2, tzinfo=dt.UTC),
+                                               reasons=reasons))
+        self.assertEqual([(p.kind, p.attempts, p.seconds, p.said) for p in found],
+                         [(flowstats.FAILED, 2, 150, "Build did not leave build.md in its folder, which it "
+                                                     "must make.")])
+
 
 class FindingTest(unittest.TestCase):
     def test_finding_names_top_step_and_says_how_many_runs_it_rests_on(self) -> None:

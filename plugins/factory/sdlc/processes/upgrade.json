@@ -82,7 +82,8 @@
         "back_to": "upgrade"
       },
       "exits": {
-        "merged": "end"
+        "merged": "end",
+        "conflict": "upgrade"
       }
     }
   ]

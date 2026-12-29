@@ -377,10 +377,10 @@ class FlowActivities:
                     else:  # a person answered the step's question: their words go back to its own session
                         prompt, fallback = answered, f"{prompt}\n\n{answered}"
                 elif after_world:  # the world failed its last try, not the work: its own session goes on from there
-                    prompt, fallback = factory_flow.WORLD_GO_ON, prompt
+                    prompt, fallback = factory_flow.go_on_after_world(project, entry, run, int(nxt["attempt"])), prompt
                 elif after_sleep:  # the machine slept through its last try: its own session goes on, at once
-                    prompt, fallback = factory_flow.SLEPT_GO_ON, prompt
-                elif not nxt["open"] and (going_on := factory_flow.goes_on(project, run, entry)):
+                    prompt, fallback = factory_flow.go_on_after_sleep(project, entry, run, int(nxt["attempt"])), prompt
+                elif not nxt["open"] and (going_on := factory_flow.goes_on(project, run, entry, int(nxt["attempt"]))):
                     # back with nothing sent back (a wider scope a person approved): its session does what is left
                     prompt, fallback = going_on, prompt
             return FlowNext(state="step", step=entry["id"], kind=entry["kind"], how=nxt["how"], prompt=prompt,
