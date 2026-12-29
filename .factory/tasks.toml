@@ -1,0 +1,46 @@
+# Where this project's tasks live and how they map (docs/designs/backlog.md §5). Changed on the Desk
+# (Backlog → Tasks settings) or by hand; `factory task check` checks it.
+
+[tracker]
+kind = "github"
+
+# a task's kind names the department that runs its flows (sfactory/org.toml)
+[[kinds]]
+id = "feature"
+department = "engineering"
+name = "Feature"
+
+[[kinds]]
+id = "decision"
+department = "cos"
+name = "Decision"
+
+[[kinds]]
+id = "operations"
+department = "cos"
+name = "Operations"
+
+[[kinds]]
+id = "product"
+department = "product"
+name = "Product"
+
+[[kinds]]
+id = "design"
+department = "design"
+name = "Design"
+
+[[kinds]]
+id = "quality"
+department = "quality"
+name = "Quality"
+
+[[kinds]]
+id = "release"
+department = "release"
+name = "Release"
+
+[[kinds]]
+id = "upkeep"
+department = "upkeep"
+name = "Upkeep"

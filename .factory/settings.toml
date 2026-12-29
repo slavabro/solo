@@ -1,0 +1,35 @@
+[[lens]]
+name = "designer"
+when_also = ["engine/engine/desk/**", "plugins/factory/sfactory/ui/**"]
+
+[agent]
+extra_allowed_tools = ["Bash(python3 -m unittest *)", "Bash(PYTHONPATH=plugins/factory python3 -m *)", "Bash(.venv/bin/python -m pip *)", "Bash(.venv/bin/python -m unittest *)", "Bash(.venv/bin/python -m mypy *)", "Bash(cd runtime && ../.venv/bin/python -m *)", "Bash(cd engine && ../.venv/bin/python -m *)"]
+
+[agent.sandbox]
+local_binding = true
+write = ["~/.local/state/factory-runtime/test-servers"]
+must_run = ["python -c \"import os; from factory_runtime import host; assert host.process_start(os.getpid())\"", "python -m factory_runtime.testing.binaries check"]
+
+[upgrade]
+risky = ["postgres", "temporalio/server", "temporalio/admin-tools"]
+install = [".venv/bin/python -m pip install -q -r engine/requirements.lock -e runtime -e engine"]
+deprecation_check = ["python3 -W default::DeprecationWarning -m unittest discover -s tests", "cd runtime && ../.venv/bin/python -W default::DeprecationWarning -m unittest discover -s tests -t .", "cd engine && ../.venv/bin/python -W default::DeprecationWarning -m unittest discover -s tests -t ."]
+
+[machine]
+
+[machine.dev]
+checkout = "~/Dev/solo"
+requires = ["python3", "temporal"]
+pieces = ["own"]
+
+[machine.dev.own]
+kind = "commands"
+install = ["python3 -m venv .venv && .venv/bin/python -m pip install -q -r engine/requirements.lock -e runtime -e engine mypy==2.4.1"]
+
+[deploy]
+order = ["production"]
+
+[deploy.environments]
+
+[deploy.environments.production]
+soak_minutes = 2
