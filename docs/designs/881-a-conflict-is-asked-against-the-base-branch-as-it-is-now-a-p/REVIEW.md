@@ -30,9 +30,9 @@ A pull request that comes into conflict because main moved after its last push i
 - `tests/forge_standin.py`
   the stand-in forge records a pull request's base at each push as GitHub does (so a base that moves after it is stale there), can hold CI from starting, and says CI is configured
 - `tests/test_merge.py`
-  the GitHub adapter's reading tests: `base_sha` comes from the base branch's ref, is empty when that cannot be read or the pull request is not open, and `baseRefOid` is never asked
+  the GitHub adapter's reading tests: `base_sha` comes from the base branch's ref, is empty when the forge has no such branch (a failed read is the forge's error) or the pull request is not open, and `baseRefOid` is never asked
 - `tests/test_flow.py`
-  the event reader's pull-request-state tests answer the base from the branch's ref; a new test: git is asked against the base branch's tip, never the pull request's record, and a base that cannot be read fires nothing
+  the event reader's pull-request-state tests answer the base from the branch's ref; a new test: git is asked against the base branch's tip, never the pull request's record, a base the forge lacks fires nothing, and a base ref that cannot be read is a read error
 - `tests/test_pr_events.py`
   the conflict-wakes-a-waiting-checks-step test answers the base from the branch's ref
 - `engine/tests/test_scenarios.py`
