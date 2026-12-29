@@ -651,12 +651,12 @@ Fixtures reused: `StandinForge` (tests/forge_standin.py), `Scenario` and its `ma
 
 ## Acceptance Criteria
 
-- [ ] `tests/test_forge_port.py` `GitHub.test_a_base_that_moved_after_the_last_push_is_read_at_its_new_tip` fails against the adapter as it was (base from `baseRefOid`) and passes after.
-- [ ] `GitHubForge.pull_request` fills `base_sha` of an open pull request from `pushed(base)`, read after the view, and asks GitHub for no `baseRefOid` (test 4).
-- [ ] `events.read` asks git against the base branch's tip read through `GitHubForge.pushed`, once per base branch a read, and its `PR_STATES` ids end with that tip (test 5).
-- [ ] A waiting checks step whose pull request comes into conflict because main moved ends `conflict` with no person, and the run goes to sync and lands (`engine/tests/test_scenarios.py`, test 8).
-- [ ] `grep -rn baseRefOid plugins engine runtime` finds `plugins/factory/sfactory/merge/github.py` only.
-- [ ] `docs/factory-sdlc.md` says git is asked against the base branch as it is now, in the events and the checks paragraphs.
+- [x] `tests/test_forge_port.py` `GitHub.test_a_base_that_moved_after_the_last_push_is_read_at_its_new_tip` fails against the adapter as it was (base from `baseRefOid`) and passes after.
+- [x] `GitHubForge.pull_request` fills `base_sha` of an open pull request from `pushed(base)`, read after the view, and asks GitHub for no `baseRefOid` (test 4).
+- [x] `events.read` asks git against the base branch's tip read through `GitHubForge.pushed`, once per base branch a read, and its `PR_STATES` ids end with that tip (test 5).
+- [x] A waiting checks step whose pull request comes into conflict because main moved ends `conflict` with no person, and the run goes to sync and lands (`engine/tests/test_scenarios.py`, test 8).
+- [x] `grep -rn baseRefOid plugins engine runtime` finds `plugins/factory/sfactory/merge/github.py` only.
+- [x] `docs/factory-sdlc.md` says git is asked against the base branch as it is now, in the events and the checks paragraphs.
 
 ## Open Questions
 
