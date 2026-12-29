@@ -2062,6 +2062,10 @@ class EngineReadsTest(unittest.TestCase):
         from types import SimpleNamespace
 
         settings = EngineSettings(heartbeat_timeout_seconds=1)
+        # a declared read reads the settings as loaded at the call (Desk.declare_reads), so the Desk loads these
+        desk = Desk(load_settings=lambda: settings, github=repos.GitHub(background=False), background=False)
+        self.addCleanup(desk.close)
+        run = SimpleNamespace(id="r-2")
 
         async def connected(_: EngineSettings) -> Any:
             return object()
@@ -2069,16 +2073,19 @@ class EngineReadsTest(unittest.TestCase):
         async def never(*_: Any) -> Any:
             await asyncio.Event().wait()
 
-        with mock.patch.object(self.desk, "_client", connected):
+        with mock.patch.object(desk, "_client", connected):
             with self.assertRaisesRegex(TimeoutError, "heartbeat_timeout_seconds"):
-                self.desk.on_engine(settings, never)
-            with mock.patch.object(self.desk, "_read", never):
-                live = self.desk.live(settings)
+                desk.on_engine(settings, never)
+            with mock.patch.object(desk, "_read", never):
+                live = desk.live(settings)
             self.assertIsNone(live.snap)
             self.assertIn("heartbeat_timeout_seconds", live.error)
-            with mock.patch.object(ops, "run_heard", never):
-                self.assertIsNone(self.desk._heard(settings, SimpleNamespace(id="r-2")))
-            forgotten = self.desk.readings.of("run.heard").peek("r-2")
+            with mock.patch.object(ops, "run_heard", never), mock.patch.object(runlog, "get", lambda key: run):
+                heard = desk._heard(settings, run)
+            assert heard is not None
+            self.assertIsNone(heard.value)  # the page says the rest without it, and why
+            self.assertIn("heartbeat_timeout_seconds", heard.error)
+            forgotten = desk.readings.of("run.heard").peek("r-2")
             self.assertEqual((forgotten.value, forgotten.error), (None, ""))  # the next look asks again
 
     def test_closing_waits_for_the_engine_loop_to_end(self) -> None:
