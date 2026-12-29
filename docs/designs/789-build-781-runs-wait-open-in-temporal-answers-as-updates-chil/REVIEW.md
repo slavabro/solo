@@ -87,7 +87,7 @@ Builds the approved design of task 781 with your answers of 27 Dec. A run that w
 - `plugins/factory/sfactory/starts.py`
   [S] `START_COMMANDS`, `allowed`, `refusal` and the executor argument go: one place a run begins
 - `plugins/factory/sfactory/sdlc.py`
-  [S] `factory sdlc run` keeps `status` and `outputs` (run log reads that work with the engine off); `start`, `next`, `answer`, `stop` and `begin`, `end`, `exec` of a session go (the engine's commands are the one spelling: `factory engine flow run`, `watch`, `answer`, `stop`); `KNOWN_EXECUTORS` and `runs_in` leave the flow and block schema, and `check` refuses a `runs_in` line with its reason
+  [S] `factory sdlc run` keeps `status` and `outputs` (run log reads that work with the engine off); `start`, `next`, `answer`, `stop` and `begin`, `end`, `exec` of a session go (the engine's commands are the one spelling: `factory engine flow run`, `watch`, `answer`, `stop`); `KNOWN_EXECUTORS` and `runs_in` leave the flow and block schema, and `check` warns of a `runs_in` line with its reason (the loader ignores it)
 - `plugins/factory/sfactory/config.py`
   [P3] `[waits] remind`, `[waits] remind_after_seconds` in `WRITABLE_FACTS`; [S] `[sdlc] runs_in` goes
 - `plugins/factory/sfactory/settingskinds.py`
@@ -409,7 +409,7 @@ Builds the approved design of task 781 with your answers of 27 Dec. A run that w
 - `tests/test_script_outcomes.py`
   its session-run fixtures and flows with `runs_in` become engine runs [S]
 - `tests/test_sdlc.py`
-  its session-run fixtures and flows with `runs_in` become engine runs [S]; a flow and a block with `runs_in` are refused by `check` with the reason, and a `session` executor on a new run is refused
+  its session-run fixtures and flows with `runs_in` become engine runs [S]; a flow and a block with `runs_in` load with the key ignored and `check` warns with the reason, and a `session` executor on a new run is refused
 - `tests/test_settings_kinds.py`
   its session-run fixtures and flows with `runs_in` become engine runs [S]
 - `tests/test_sfactory.py`

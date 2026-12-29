@@ -53,7 +53,7 @@ listed last, one row each. Rules files this change touches: the factory's flows 
 | 20 | `plugins/factory/sfactory/runlog.py` | Modify | [P3] `waits` by step, `late`, `wait_report`; [A] `pause`, `paused`, `unpause` (the pause fact, a projection of Temporal's, keyed by step and activity, written as a check-and-write under `BEGIN IMMEDIATE`); [G] `wait_of(held, data)` is renamed `event_wait` (the name is `flow.wait_of`'s); `why` asks `flow.wait_of`; [S] `start` takes no executor (always the engine), `drive`, `driven`, `driven_dir` go |
 | 21 | `plugins/factory/sfactory/brief.py` | Modify | [G] `_wait_of` goes into `flow.wait_of`; `waits` and `waiting_runs` call `flow.wait_of`; the inbox item names the kind and offers what the kind offers (`command_for`, one table both inboxes read); [S] the printed answer command is the engine's (`answer_command`, which `watch_run` returns too) |
 | 22 | `plugins/factory/sfactory/starts.py` | Modify | [S] `START_COMMANDS`, `allowed`, `refusal` and the executor argument go: one place a run begins |
-| 23 | `plugins/factory/sfactory/sdlc.py` | Modify | [S] `factory sdlc run` keeps `status` and `outputs` (run log reads that work with the engine off); `start`, `next`, `answer`, `stop` and `begin`, `end`, `exec` of a session go (the engine's commands are the one spelling: `factory engine flow run`, `watch`, `answer`, `stop`); `KNOWN_EXECUTORS` and `runs_in` leave the flow and block schema, and `check` refuses a `runs_in` line with its reason |
+| 23 | `plugins/factory/sfactory/sdlc.py` | Modify | [S] `factory sdlc run` keeps `status` and `outputs` (run log reads that work with the engine off); `start`, `next`, `answer`, `stop` and `begin`, `end`, `exec` of a session go (the engine's commands are the one spelling: `factory engine flow run`, `watch`, `answer`, `stop`); `KNOWN_EXECUTORS` and `runs_in` leave the flow and block schema, and `check` warns of a `runs_in` line with its reason, and the loader ignores it |
 | 24 | `plugins/factory/sfactory/config.py` | Modify | [P3] `[waits] remind`, `[waits] remind_after_seconds` in `WRITABLE_FACTS`; [S] `[sdlc] runs_in` goes |
 | 25 | `plugins/factory/sfactory/settingskinds.py` | Modify | [S] the `executors` kind goes (nothing left to set) |
 | 26 | `plugins/factory/sfactory/bindings.py` | Modify | [S] no `runs_in` in a binding's facts |
@@ -222,7 +222,7 @@ listed last, one row each. Rules files this change touches: the factory's flows 
 | 189 | `tests/test_reports.py` | Modify | its session-run fixtures and flows with `runs_in` become engine runs [S] |
 | 190 | `tests/test_ruler.py` | Modify | its session-run fixtures and flows with `runs_in` become engine runs [S] |
 | 191 | `tests/test_script_outcomes.py` | Modify | its session-run fixtures and flows with `runs_in` become engine runs [S] |
-| 192 | `tests/test_sdlc.py` | Modify | its session-run fixtures and flows with `runs_in` become engine runs [S]; a flow and a block with `runs_in` are refused by `check` with the reason, and a `session` executor on a new run is refused |
+| 192 | `tests/test_sdlc.py` | Modify | its session-run fixtures and flows with `runs_in` become engine runs [S]; a flow and a block with `runs_in` load with the key ignored and `check` warns with the reason, and a `session` executor on a new run is refused |
 | 193 | `tests/test_settings_kinds.py` | Modify | its session-run fixtures and flows with `runs_in` become engine runs [S] |
 | 194 | `tests/test_sfactory.py` | Modify | its session-run fixtures and flows with `runs_in` become engine runs [S] |
 | 195 | `tests/test_starts.py` | Modify | its session-run fixtures and flows with `runs_in` become engine runs [S] |
@@ -378,8 +378,8 @@ a step" and changes nothing. Pausing a run does not stop its worktree's other st
 
 Everything moves to the engine. A run a session starts is an engine run; the `session` executor, the conversation and
 subagent step kinds, `runs_in`, `[sdlc] runs_in` and the `executors` setting leave, because nothing is left to choose. A
-flow or block that still carries `runs_in` is refused by `factory sdlc check` and the loader with the reason ("`runs_in`
-is gone: every run executes in the engine"), and a start that asks for the `session` executor is refused the same way.
+flow or block that still carries `runs_in` loads with the key ignored and `factory sdlc check` warns with the reason
+("`runs_in` is gone: every run executes in the engine"), as for every retired key, and a start that asks for the `session` executor is refused the same way.
 
 **How a session drives and watches its run.** `/factory:run PROCESS` is now a driver of an engine run, through the
 engine's own commands, one spelling per action (the ones the inbox prints):
