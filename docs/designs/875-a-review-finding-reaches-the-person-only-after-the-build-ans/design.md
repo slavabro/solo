@@ -748,19 +748,19 @@ explicit `id` on each finding, so a later review can hold the same key.
 
 ## Acceptance Criteria
 
-- [ ] A review that raises a new finding after the build's round sends it to the build, not to the person:
+- [x] A review that raises a new finding after the build's round sends it to the build, not to the person:
       `cli.review_bar` fails listing it as "New.", proven by `Bar.test_a_new_finding_after_the_builds_round_goes_to_the_build_not_the_person` (an engine flow test, no agent).
-- [ ] A finding the build did not answer by key goes back as "not answered" until `lenses.returns(cfg)` sends, and the
+- [x] A finding the build did not answer by key goes back as "not answered" until `lenses.returns(cfg)` sends, and the
       person never sees it before then: `Bar.test_a_finding_the_build_did_not_answer_goes_back_as_not_answered`.
-- [ ] A finding answered and still held reaches the person with the build's reason beside it: its line in
+- [x] A finding answered and still held reaches the person with the build's reason beside it: its line in
       `review-gate.md` reads "Still held after the build answered it (<answer>): <why>." (test row 1).
-- [ ] The bound is the declared setting `[review] finding_returns` (`config.Review`), defaulting to
+- [x] The bound is the declared setting `[review] finding_returns` (`config.Review`), defaulting to
       `len(lenses.SENDS_BACK)`, shown in force by the `settings` read and held by `engine/tests/test_every_face.py`.
-- [ ] `review-gate.md` says, for each open finding, which of the three it is: answered and still held, at the bound,
+- [x] `review-gate.md` says, for each open finding, which of the three it is: answered and still held, at the bound,
       or new (`lenses.routed`; test rows 1, 2 and 5).
-- [ ] A finding a lens reports `again` keeps its earlier key in `review.json`; an `again` that is not the lens's own
+- [x] A finding a lens reports `again` keeps its earlier key in `review.json`; an `again` that is not the lens's own
       earlier key is dropped (test row 9).
-- [ ] `cli.sent_back` and `cli.answered_at` no longer exist; `lenses.render` has no `open_at_bar` parameter.
+- [x] `cli.sent_back` and `cli.answered_at` no longer exist; `lenses.render` has no `open_at_bar` parameter.
 
 ## Open Questions
 
