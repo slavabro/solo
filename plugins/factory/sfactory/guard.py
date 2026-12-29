@@ -6,7 +6,7 @@ chat that has the step open. The guard's own failure never stops an ordinary ses
 In every session of a managed repo (`.factory.toml` at its checkout root), outside a run, a `gh` write to the project's
 tracker is routed through `factory gh` (the catalog's gh.run, a flow run with its record): the hook answers with the
 same command, its `gh` word replaced, allowed when it is the line's one command and asked otherwise (tasks/around/).
-With no engine on the machine to run it, the write runs as typed, with a line saying it is not recorded. Reads and every
+A write that names no repo is denied with the one line that says which to name. With no engine on the machine to run it, the write runs as typed, with a line saying it is not recorded. Reads and every
 other command pass with no output, and so does every `gh` command in a repo the factory does not manage. The rules for an agent in a run stay as they are.
 
 Blocked: changing what lands (the lane's CLI, a pull request's merge, labels, state or branch; REST and GraphQL merges), pushing / force-pushing / deleting the default branch, pushing

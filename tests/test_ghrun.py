@@ -34,7 +34,7 @@ from sfactory.tasks.providers import github as github_provider  # noqa: E402
 from test_flow import git, make_project  # noqa: E402
 
 PLUGIN = ROOT / "plugins" / "factory"
-NOT_PLANNED = 'gh issue close 1 --reason "not planned"'
+NOT_PLANNED = 'gh -R o/r issue close 1 --reason "not planned"'  # names the tracker's repo, so the hook routes it
 
 
 def stub_gh(folder: Path) -> tuple[Path, Path]:
@@ -360,7 +360,7 @@ sys.stdout.write(open({str(self.answer)!r}).read())
         done = subprocess.run(["sh", "-c", routed], cwd=here, env=env, capture_output=True, text=True)
         self.assertEqual((done.returncode, done.stdout), (0, "closed\n"), done.stderr)
         [sent] = self.inputs()
-        self.assertEqual(json.loads(sent["argv"]), ["issue", "close", "1", "--reason", "not planned"])
+        self.assertEqual(json.loads(sent["argv"]), ["-R", "o/r", "issue", "close", "1", "--reason", "not planned"])
         self.assertEqual(Path(sent["cwd"]).resolve(), here)
         heredoc = "factory gh issue comment 1 --body-file - <<'EOF'\nThe note, whole.\nEOF"
         subprocess.run(["sh", "-c", heredoc], cwd=here, env=env, capture_output=True, text=True, check=True)

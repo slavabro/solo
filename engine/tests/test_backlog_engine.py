@@ -56,8 +56,8 @@ from tracker_standins import COMMANDS_SCRIPT  # noqa: E402
 
 PROJECT = "local/demo"
 OPS = ("tasks", "get", "create", "update", "comment", "changes", "buckets", "setup")
-NOT_PLANNED = ["issue", "close", "1", "--reason", "not planned"]  # what the hook's rewrite of `gh issue close 1 --reason
-# "not planned"` hands `factory gh`: the words, as the shell gives them
+NOT_PLANNED = ["issue", "close", "1", "--reason", "not planned"]  # what `factory gh issue close 1 --reason "not planned"`
+# hands the step: the words, as the shell gives them; naming no repo, the step runs it with GH_REPO set to the tracker's
 
 # the GitHub tracker's own client: records each call and answers as gh does (`fail` exits 3 with GitHub's words); a
 # read through `gh api` finds an empty tracker

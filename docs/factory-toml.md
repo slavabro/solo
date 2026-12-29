@@ -4,8 +4,7 @@ A repo opts into the factory with a `.factory.toml` at its root. Every key is op
 repo with `make ci`. `factory config` prints the resolved result.
 
 A project is its repository: its id is read from the checkout's `origin` remote (`owner/repo` on GitHub,
-`host/group/repo` elsewhere; `local/<folder>` without a remote; an ssh remote's host is the one ssh's config names
-for it, so `git@gh-work:owner/repo.git` through `Host gh-work` → `HostName github.com` is `owner/repo`), the same on every machine, and names its runs, logs,
+`host/group/repo` elsewhere; `local/<folder>` without a remote), the same on every machine, and names its runs, logs,
 schedules, costs and Desk pages (docs/designs/fleet.md). There is no key for it.
 
 ```toml

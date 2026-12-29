@@ -621,7 +621,7 @@ class TheTrackerRouteInASession(Repo):
         super().setUp()
         write(self.root, ".factory.toml", "")
         write(self.root, ".factory/tasks.toml", '[tracker]\nkind = "github"\n')
-        # the tracker is the checkout's origin, where gh as typed lands a call that names no repo too
+        # no [tracker] repo: the tracker's repo is the project's id, the checkout's origin (identity.of)
         subprocess.run(["git", "remote", "add", "origin", "https://github.com/o/r.git"], cwd=self.root, check=True)
         unrun = mock.patch.dict(os.environ)
         unrun.start()
@@ -644,24 +644,34 @@ class TheTrackerRouteInASession(Repo):
 
     def test_a_write_is_answered_with_the_rewrite_for_bash_and_monitor(self):
         for tool in ("Bash", "Monitor"):
-            code, out, err = self.verdict('gh issue close 1 --reason "not planned"', tool=tool)
+            code, out, err = self.verdict('gh -R o/r issue close 1 --reason "not planned"', tool=tool)
             said = json.loads(out)["hookSpecificOutput"]
             self.assertEqual((code, err, said["permissionDecision"]), (0, "", "allow"))
-            self.assertEqual(said["updatedInput"], {"command": 'factory gh issue close 1 --reason "not planned"',
+            self.assertEqual(said["updatedInput"], {"command": 'factory gh -R o/r issue close 1 --reason "not planned"',
                                                     "description": "d"})
             self.assertIn("factory task drop 1 --reason", said["additionalContext"])
-        self.assertEqual(json.loads(self.verdict("gh issue close 1", cwd=self.root / ".factory")[1])
-                         ["hookSpecificOutput"]["updatedInput"]["command"], "factory gh issue close 1")  # below the root
+        self.assertEqual(json.loads(self.verdict("gh -R o/r issue close 1", cwd=self.root / ".factory")[1])
+                         ["hookSpecificOutput"]["updatedInput"]["command"], "factory gh -R o/r issue close 1")  # below the root
+
+    def test_a_write_that_names_no_repo_is_denied_naming_the_repo(self):
+        for tool in ("Bash", "Monitor"):
+            code, out, err = self.verdict("gh issue close 5", tool=tool)
+            self.assertEqual((code, err, json.loads(out)), (0, "", {"hookSpecificOutput": {
+                "hookEventName": "PreToolUse", "permissionDecision": "deny",
+                "permissionDecisionReason": "name the repo: add -R o/r"}}))
+        write(self.root, ".factory/tasks.toml", '[tracker]\nkind = "github"\nrepo = "org/backlog"\n')
+        self.assertIn("add -R org/backlog", self.verdict("gh issue close 5")[1])  # the tracker's repo when it names one
+        self.assertEqual(self.verdict("gh issue close 5 -R other/repo"), (0, "", ""))  # another repo: as typed
 
     def test_a_write_in_a_longer_line_is_rewritten_and_asked(self):
-        code, out, err = self.verdict("gh issue close 1 && rm -rf build")
+        code, out, err = self.verdict("gh -R o/r issue close 1 && rm -rf build")
         said = json.loads(out)["hookSpecificOutput"]
         self.assertEqual((code, err, said["permissionDecision"]), (0, "", "ask"))
-        self.assertEqual(said["updatedInput"]["command"], "factory gh issue close 1 && rm -rf build")
+        self.assertEqual(said["updatedInput"]["command"], "factory gh -R o/r issue close 1 && rm -rf build")
 
     def test_with_no_engine_installed_a_write_runs_as_typed_and_says_it_is_not_recorded(self):
         self.current.unlink()
-        code, out, err = self.verdict("gh issue close 1")
+        code, out, err = self.verdict("gh -R o/r issue close 1")
         said = json.loads(out)["hookSpecificOutput"]
         self.assertEqual((code, err, set(said)), (0, "", {"hookEventName", "additionalContext"}))
         self.assertIn("no engine to run it", said["additionalContext"])

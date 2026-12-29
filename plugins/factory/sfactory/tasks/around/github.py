@@ -12,9 +12,11 @@ own word for standard input in place of the file it would read. It reads a flag 
 also takes) is not read here, so the hook leaves such a call as typed and the step refuses it (`attached`). Running `gh`
 and reading GitHub are the adapter's (providers/github.py `client` and `places`, through sfactory/gh.py, which alone
 says whom gh acts as); the step compares what a call names with the adapter's own repo (`place`), and the adapter runs
-gh with GH_REPO set to it, so a call that names no repo lands there whatever the folder. So the hook routes a call
-that names no repo only where gh, as typed in the session's folder, would land it in the tracker too (`gh_default`):
-the route never changes which repo a call acts on.
+gh with GH_REPO set to it, so a call that names no repo lands there whatever the folder. Where gh as typed would take
+such a call is gh's own rule (its default repo, its remotes, an ssh alias), which nothing here copies: the hook refuses
+a write that names no repo, with the one line that says which to name (`ours`), so the route never changes which repo a
+call acts on. The hook starts no process and reads no git config, but the project's id (`identity.of`, one git call)
+when `[tracker] repo` is unset.
 """
 
 from __future__ import annotations
@@ -22,7 +24,6 @@ from __future__ import annotations
 import json
 import re
 import shlex
-import subprocess
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -401,9 +402,9 @@ def found(words: Sequence[str], repo: str) -> Found | None:
 
 def lands(hit: Found, mine: str) -> bool:
     """Whether the write lands in `mine` (owner/name): on GitHub's own host (the only one the adapter keeps a tracker
-    on), and the repo the call itself targets is `mine`. A call that names no repo lands in `mine`, never where the
-    folder points gh (its `gh repo set-default`, an `upstream` remote): the adapter's client runs gh with GH_REPO set to
-    its repo. A GraphQL write names nodes, not a repo: only the nodes say where it lands (`refuses` holds each to
+    on), and the repo the call itself targets is `mine`. At the step, a call that names no repo lands in `mine`, never
+    where the folder points gh: the adapter's client runs gh with GH_REPO set to its repo (the hook never routes one:
+    `ours`). A GraphQL write names nodes, not a repo: only the nodes say where it lands (`refuses` holds each to
     `mine`)."""
     from ... import identity
 
@@ -412,58 +413,25 @@ def lands(hit: Found, mine: str) -> bool:
     return not hit.target or hit.target.lower() == mine.lower()
 
 
-def gh_default(cwd: str, hosts: dict[str, str] | None = None) -> str:
-    """The repo gh, as typed in the folder `cwd`, acts on when a call names none (owner/name; "" when no remote names
-    one on GitHub), read from git's config with no network, as gh reads it: only the remotes on GitHub count (each read
-    by `identity.from_remote`, an ssh alias by the host ssh's config names; `hosts` keeps those answers), and of those,
-    the one marked `remote.<name>.gh-resolved` (`gh repo set-default`: `base`, or the repo it names), else the first of
-    the remotes named upstream, github and origin, then the others."""
-    from ... import identity
-
-    try:
-        got = subprocess.run(["git", "config", "--get-regexp", r"^remote\..*\.(url|gh-resolved)$"], cwd=cwd,
-                             capture_output=True, text=True)
-    except OSError:  # no such folder
-        return ""
-    urls: dict[str, str] = {}
-    resolved: dict[str, str] = {}
-    for line in got.stdout.splitlines():
-        key, _, value = line.partition(" ")
-        name, _, var = key.removeprefix("remote.").rpartition(".")
-        (urls if var == "url" else resolved).setdefault(name, value.strip())
-    hosts = {} if hosts is None else hosts
-    on_github = ((n, identity.from_remote(url, hosts) or "") for n, url in urls.items())
-    repos = {n: repo for n, repo in on_github if repo.count("/") == 1}  # any other forge's id is host/path
-    order = sorted(repos, key=lambda n: -{"upstream": 3, "github": 2, "origin": 1}.get(n, 0))
-    named = next((n for n in order if resolved.get(n)), "")
-    if named:
-        return repos[named] if resolved[named] == "base" else _repo(resolved[named])
-    return repos[order[0]] if order else ""
-
-
 def ours(hit: Found, tracker: Mapping[str, Any], cwd: str) -> bool | str:
-    """The hook's question, in the session's folder with no adapter: whether the write lands in the project's tracker,
-    `[tracker] repo`, else the checkout's origin (as the adapter takes it). A call that names a repo lands there. One
-    that names none lands where gh, as typed, would take it in this folder (`gh_default`), and the route must not
-    change which repo a call acts on: it is the tracker's only when that is the tracker's repo; else the answer is why
-    it is left as typed (name the repo to route it). A GraphQL write names nodes, not a repo: only its nodes say where
-    it lands, and the step holds each to the tracker's repo. The step asks `lands` with the adapter's own repo."""
+    """The hook's question, from the call's own words and the project's tracker: whether the write lands in the
+    project's tracker, `[tracker] repo`, else the project's id (`identity.of`, its one owner, as the adapter takes it:
+    the one process the hook may start, and only then). A call that names a repo (`-R`, a `repos/…` path, an issue's
+    URL) lands there. A GraphQL write names nodes, not a repo: only its nodes say where it lands, and
+    the step holds each to the tracker's repo. A call that names none is never guessed (where gh would take it is gh's
+    own rule, which this does not copy): the answer is the one line that refuses it, saying which repo to name."""
     from ... import identity
 
     if hit.host and hit.host.lower() not in identity.GITHUB_HOSTS:
         return False
-    mine, hosts = str(tracker.get("repo", "") or ""), {}  # each ssh alias asked once, for both sides
+    mine = str(tracker.get("repo", "") or "")
     if not mine and Path(cwd).is_dir():
-        mine = identity.of(Path(cwd), hosts)
+        mine = identity.of(Path(cwd))
     if not mine or identity.is_local(mine):  # the project keeps no tracker on GitHub
         return False
     if hit.target or hit.opaque:
         return lands(hit, mine)
-    typed = gh_default(cwd, hosts)
-    if typed.lower() == mine.lower():
-        return True
-    return (f"it names no repo, and gh in this folder acts on {typed or 'no GitHub repo'}, not the project's tracker "
-            f"({mine}): name the repo (`-R {mine}`) to route it")
+    return f"name the repo: add -R {mine}"
 
 
 def _file_reads(words: Sequence[str]) -> list[tuple[int, str | None, str]]:

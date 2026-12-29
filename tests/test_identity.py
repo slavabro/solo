@@ -2,13 +2,11 @@
 
 from __future__ import annotations
 
-import os
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest import mock
 
 import isolation  # noqa: F401,E402 — the user's state is never touched (tests/isolation.py)
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
@@ -26,33 +24,6 @@ class IdentityTest(unittest.TestCase):
     def test_another_forge_keeps_its_host_and_groups(self):
         self.assertEqual(identity.from_remote("git@gitlab.example.com:team/sub/app.git"), "gitlab.example.com/team/sub/app")
         self.assertEqual(identity.from_remote("https://git.example.com:8443/team/app.git"), "git.example.com/team/app")
-
-    def test_an_ssh_alias_names_the_repository_on_the_host_ssh_connects_to(self):
-        with tempfile.TemporaryDirectory() as d:
-            log = Path(d, "ssh.log")
-            fake = Path(d, "ssh")  # ssh -G for a config with `Host gh-work` → github.com and `Host gl` → a GitLab
-            fake.write_text(f'#!/bin/sh\necho "$3" >> "{log}"\ncase "$3" in gh-work) echo "hostname github.com";; '
-                            'gl) echo "hostname gitlab.example.com";; broken) exit 255;; *) echo "hostname $3";; esac\n')
-            fake.chmod(0o755)
-            with mock.patch.dict(os.environ, {"PATH": f"{d}:{os.environ.get('PATH', '')}"}):
-                for url, project in (("git@gh-work:acme/App.git", "acme/App"),
-                                     ("ssh://git@gh-work:22/acme/App.git", "acme/App"),
-                                     ("git@gl:team/sub/app.git", "gitlab.example.com/team/sub/app"),
-                                     ("git@broken:acme/App.git", "broken/acme/App"),  # ssh can't say: as written
-                                     ("https://gh-work/acme/App.git", "gh-work/acme/App")):  # https asks no ssh
-                    self.assertEqual(identity.from_remote(url), project, url)
-                self.assertEqual(log.read_text().split(), ["gh-work", "gh-work", "gl", "broken"])
-                log.unlink()
-                identity.from_remote("git@github.com:acme/App.git")
-                self.assertFalse(log.exists())  # GitHub's own host is no alias
-                hosts: dict[str, str] = {}
-                for _ in range(2):
-                    self.assertEqual(identity.from_remote("gh-work:acme/App.git", hosts), "acme/App")
-                self.assertEqual((log.read_text(), hosts), ("gh-work\n", {"gh-work": "github.com"}))  # asked once
-                repo = Path(d, "clone")
-                subprocess.run(["git", "init", "-q", str(repo)], check=True)
-                subprocess.run(["git", "remote", "add", "origin", "git@gh-work:acme/shop.git"], cwd=repo, check=True)
-                self.assertEqual(identity.of(repo), "acme/shop")
 
     def test_a_local_path_or_a_bad_id_names_no_repository(self):
         for url in ("/srv/mirror/app.git", "../app", "file:///srv/app.git", "https://github.com/../etc"):
