@@ -11,11 +11,12 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
+import tomllib
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import confighome
+from . import confighome, tomledit
 from . import gh as gh_mod
 
 TRAILERS = ("Factory-By", "Factory-Why", "Factory-Run", "Factory-Change", "Factory-Kind", "Factory-Settings")
@@ -212,9 +213,13 @@ def lay_code(root: Path, sha: str, tree: Path, folder: str) -> None:
 def lay_branch(root: Path, folder: str, into: Path, *, config: str = "",
                files: Mapping[str, str] | None = None) -> None:
     """The config branch's side of a pair laid into `into`, over the code side already there (lay_code, or a checkout's
-    mirror): its paths (confighome.FACTORY_PATHS) from the config commit `config`, or `files` (path from the repo's root
-    -> text: a change not yet committed), or neither when `into` is the branch's own worktree; then an empty
-    `settings.toml` when the branch has none, so `config.load(into)` reads this pair alone and never the last fetch."""
+    mirror): its paths (confighome.FACTORY_PATHS) from the commit `config`, or `files` (path from the repo's root ->
+    text: a change not yet committed), or neither when `into` is the branch's own worktree; then its `settings.toml`
+    when it has none: the factory's half of the commit's own `.factory.toml` (`split`), which only a code commit from
+    before the move has (the move's first commit is laid so, and a run pinned before the move reads its files so),
+    else an empty one, so `config.load(into)` reads this pair alone and never the last fetch."""
+    from . import config as config_mod  # its reader of a commit's `.factory.toml` (config never imports this module)
+
     if config:
         lay(root, config, [f"{folder}/{p}" for p in confighome.FACTORY_PATHS], into)
     for rel, text in (files or {}).items():
@@ -223,7 +228,37 @@ def lay_branch(root: Path, folder: str, into: Path, *, config: str = "",
     own = into / folder / confighome.SETTINGS_FILE
     if not own.is_file():
         own.parent.mkdir(parents=True, exist_ok=True)
-        own.write_text("")
+        own.write_text(split(config_mod.text_at(root, config) or "")[1] if config else "")
+
+
+def split(text: str) -> tuple[str, str, tuple[str, ...]]:
+    """`.factory.toml`'s text as the two homes' files: (what stays with the code, `<dir>/settings.toml`'s text, the
+    settings carried across), each keeping what it says as written."""
+    from . import config as config_mod  # its reader of a value as written (config never imports this module)
+
+    raw = tomllib.loads(text or "")
+    carried = [p for p, _ in confighome.leaves(raw) if confighome.home(p) == confighome.FACTORY]
+    whole = [s for s in raw if confighome.home((s,)) == confighome.FACTORY
+             and not any(p[0] == s and confighome.home(p) == confighome.CODE for p, _ in confighome.leaves(raw))]
+    code, factory = text, {}
+    for section in whole:
+        code = tomledit.set_table(code, (section,), "")
+    for path in carried:
+        if path[0] in whole:
+            continue
+        value = config_mod.as_written(text, ".".join(path))
+        tables = isinstance(value, dict) or (isinstance(value, list) and value and all(isinstance(v, dict) for v in value))
+        code = tomledit.set_table(code, path, "") if tables else tomledit.set_key(code, path[:-1], path[-1], None)
+    for path in carried:
+        node = factory
+        for part in path[:-1]:
+            node = node.setdefault(part, {})
+        node[path[-1]] = config_mod.as_written(text, ".".join(path))
+    for env in (raw.get("deploy") or {}).get("environments") or {}:  # each environment named on the branch, even one
+        # whose keys all stay with the code (its health path) or are left at their defaults
+        factory.setdefault("deploy", {}).setdefault("environments", {}).setdefault(env, {})
+    settings = "\n".join(tomledit.table_text((section,), body).strip("\n") + "\n" for section, body in factory.items())
+    return code, settings, tuple(".".join(p) for p in carried)
 
 
 def lay_pair(root: Path, folder: str, code: str, into: Path, *, config: str = "",

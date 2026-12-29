@@ -27,30 +27,58 @@ FLOW_RUN = "FACTORY_FLOW_RUN"  # config.FLOW_RUN: set in every flow step's envir
 FETCHED = f"refs/remotes/origin/{confighome.BRANCH}"  # the config branch as last fetched
 
 
-def config_commit(root: Path, run: str | None = None) -> str:
-    """The config commit a project's factory files are read at in the clone at `root`, the one answer: the run's own
-    pin (`run`; None: FLOW_RUN's, "": none; "" for a run pinned before its project moved, which reads its code commit
-    alone), else the config branch as last fetched (`origin/factory/config`); "" when there is neither. One
-    `git for-each-ref`."""
-    run = os.environ.get(FLOW_RUN, "") if run is None else run
+def _refs(root: Path, run: str) -> dict[str, str]:
+    """The run's two pins (none when `run` is "") and the config branch as last fetched, by ref name -> commit: one
+    `git for-each-ref`; {} where `root` is no repo."""
     names = [*((f"{PIN}/{run}", f"{PIN_CONFIG}/{run}") if run else ()), FETCHED]
     try:
         found = subprocess.run(["git", "for-each-ref", "--format=%(refname) %(objectname)", *names], cwd=root,
                                capture_output=True, text=True)
     except OSError:  # no such folder: nothing is committed there
-        return ""
-    have = dict(line.split(" ", 1) for line in found.stdout.splitlines()) if found.returncode == 0 else {}
+        return {}
+    return dict(line.split(" ", 1) for line in found.stdout.splitlines()) if found.returncode == 0 else {}
+
+
+def _config_of(have: Mapping[str, str], run: str) -> str:
+    """`config_commit`'s answer from the refs `_refs` read."""
     if run and f"{PIN}/{run}" in have:
         return have.get(f"{PIN_CONFIG}/{run}", "")
     return f"origin/{confighome.BRANCH}" if FETCHED in have else ""
 
 
+def config_commit(root: Path, run: str | None = None) -> str:
+    """The config commit a project's factory files are read at in the clone at `root`, the one answer: the run's own
+    pin (`run`; None: FLOW_RUN's, "": none; "" for a run pinned before its project moved, whose pair is its code commit
+    alone), else the config branch as last fetched (`origin/factory/config`); "" when there is neither. One
+    `git for-each-ref`."""
+    run = os.environ.get(FLOW_RUN, "") if run is None else run
+    return _config_of(_refs(root, run), run)
+
+
 def side(root: Path, folder: str) -> str:
-    """Where a project's factory files (confighome.FACTORY_PATHS) are read in `root`, the one rule: "" for its folder
-    `<root>/<folder>` itself, when that holds them (a tree laid with the branch's side always has `settings.toml`) or
-    there is no config commit here; else the config commit (`config_commit`). A copy left in a checkout's folder after
-    the move is never read (`factory sdlc check` names it)."""
-    return "" if (root / folder / confighome.SETTINGS_FILE).is_file() else config_commit(root)
+    """Where a project's factory files (confighome.FACTORY_PATHS) are read in `root`, the one rule, a run reads the pair
+    it started on: "" for its folder `<root>/<folder>` itself, when that holds them (a tree laid with the branch's side
+    always has `settings.toml`) or there is nothing else to read; else the config commit (`config_commit`); else, for a
+    run pinned before its project moved (a code pin, no config pin) whose checkout has since taken the move in (its
+    `.factory.toml` says so), the run's code commit, where its files are: `config.laid` lays it as any config commit
+    (configbranch.lay_branch). A copy left in a checkout's folder after the move is never read (`factory sdlc check`
+    names it). One `git for-each-ref`."""
+    if (root / folder / confighome.SETTINGS_FILE).is_file():
+        return ""
+    run = os.environ.get(FLOW_RUN, "")
+    have = _refs(root, run)
+    if commit := _config_of(have, run):
+        return commit
+    return have.get(f"{PIN}/{run}", "") if run and _says_moved(root) else ""
+
+
+def _says_moved(root: Path) -> bool:
+    """Whether the checkout's `.factory.toml` says the project has moved (confighome.MARK); a missing or broken one
+    says nothing (its reader refuses it with the parser's words)."""
+    try:
+        return confighome.marked(tomllib.loads((root / CONFIG_NAME).read_text()))
+    except (OSError, tomllib.TOMLDecodeError):
+        return False
 
 
 @dataclass(frozen=True)
