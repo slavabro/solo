@@ -47,24 +47,24 @@ order = ["staging", "production"]
 """
 APPROVE = [{"id": "approve", "block": "factory:approve"}]
 FLOWS = {
-    "restart": {"name": "Restart", "runs_in": ["engine"], "steps": APPROVE,
+    "restart": {"name": "Restart", "steps": APPROVE,
                 "triggers": [{"manual": True, "on": "environment", "environments": ["production"]},
                              {"event": "rollout.failed", "on": "environment"}]},
-    "nightly": {"name": "Nightly", "runs_in": ["engine"], "steps": APPROVE,
+    "nightly": {"name": "Nightly", "steps": APPROVE,
                 "triggers": [{"schedule": "0 6 * * 1", "on": "environment", "environments": ["staging"]}]},
-    "tidy": {"name": "Tidy", "runs_in": ["engine"], "steps": APPROVE, "triggers": [{"manual": True}]},
-    "watch": {"name": "Watch", "runs_in": ["engine"], "steps": [{"id": "look", "block": "repo:look"}],
+    "tidy": {"name": "Tidy", "steps": APPROVE, "triggers": [{"manual": True}]},
+    "watch": {"name": "Watch", "steps": [{"id": "look", "block": "repo:look"}],
               "triggers": [{"event": "rollout.failed", "on": "environment"}]},
-    "careful": {"name": "Careful restart", "runs_in": ["engine"], "steps": APPROVE,
+    "careful": {"name": "Careful restart", "steps": APPROVE,
                 "triggers": [{"manual": True, "on": "environment"}]},
-    "probe": {"name": "Probe", "runs_in": ["engine"], "steps": [{"id": "look", "block": "repo:look"}],
+    "probe": {"name": "Probe", "steps": [{"id": "look", "block": "repo:look"}],
               "triggers": [{"manual": True, "on": "environment"}]},
-    "proven": {"name": "Proven", "runs_in": ["engine"], "steps": [{"id": "gate", "block": "factory:verify"}],
+    "proven": {"name": "Proven", "steps": [{"id": "gate", "block": "factory:verify"}],
                "triggers": [{"manual": True}]},
     # a flow whose step reads the images its run was started with; and one like it that runs one at a time
-    "pictures": {"name": "Pictures", "runs_in": ["engine"], "triggers": [{"manual": True}],
+    "pictures": {"name": "Pictures", "triggers": [{"manual": True}],
                  "steps": [{"id": "approve", "block": "factory:approve", "inputs": {"shots": {"images": True}}}]},
-    "pictures-one": {"name": "Pictures, one at a time", "runs_in": ["engine"], "triggers": [{"manual": True}],
+    "pictures-one": {"name": "Pictures, one at a time", "triggers": [{"manual": True}],
                      "coalesce": True,
                      "steps": [{"id": "approve", "block": "factory:approve", "inputs": {"shots": {"images": True}}}]},
 }
@@ -91,7 +91,7 @@ def make_repo(base: Path, record: str) -> Path:
         (repo / f".factory/processes/{pid}.json").write_text(json.dumps(process))
     (repo / ".factory/blocks").mkdir()
     (repo / ".factory/blocks/look.toml").write_text('kind = "agent"\nname = "Look"\ndoes = "Looks."\n'
-                                                    'skill = "look"\nruns_in = ["engine"]\n')
+                                                    'skill = "look"\n')
     (repo / ".claude/skills/look").mkdir(parents=True)
     (repo / ".claude/skills/look/SKILL.md").write_text("---\nname: look\ndescription: x\n---\n")
     (repo / ".factory/actions.toml").write_text('[env.restart]\nstaging = "careful"\n')
@@ -216,7 +216,7 @@ class WaitersAreTold(Base):
 
     def a_run(self, settings: EngineSettings, subject: str, wf: str) -> runlog.Run:
         """An engine run on a task that takes a run place, its workflow `wf`."""
-        return runlog.start(PROJECT, settings.repos[0], "restart", target="task", subject=subject, executor="engine",
+        return runlog.start(PROJECT, settings.repos[0], "restart", target="task", subject=subject,
                             workflow=wf, data={runlog.SLOT: runlog.TAKES})
 
     def switch(self, on: bool) -> None:
@@ -253,8 +253,7 @@ class WaitersAreTold(Base):
     def test_a_run_that_ends_on_any_subject_tells_the_runs_waiting_for_a_place(self):
         settings = self.settings()
         _, two, waiter = self.places(settings, 3)
-        project_run = runlog.start(PROJECT, settings.repos[0], "restart", target="environment", subject="production",
-                                   executor="engine", data={runlog.SLOT: runlog.TAKES})  # not on a task
+        project_run = runlog.start(PROJECT, settings.repos[0], "restart", target="environment", subject="production", data={runlog.SLOT: runlog.TAKES})  # not on a task
         engine = Engine()
         acts = flow_acts.FlowActivities(engine, settings)  # type: ignore[arg-type]
         ref = FlowRef(repo=settings.repos[0], project_id=PROJECT, process="restart")
@@ -265,7 +264,7 @@ class WaitersAreTold(Base):
     def test_the_engine_failing_a_run_ends_it_and_its_open_step_once(self):
         # flow_close with a problem is the engine's one end of a run it failed: the run's one end (flow.close), once
         settings = self.settings()
-        run = runlog.start(PROJECT, settings.repos[0], "restart", target="task", subject="T-7", executor="engine")
+        run = runlog.start(PROJECT, settings.repos[0], "restart", target="task", subject="T-7")
         runlog.begin(run.id, "restart")
         acts = flow_acts.FlowActivities(Engine(), settings)  # type: ignore[arg-type]
         ref = FlowRef(repo=settings.repos[0], project_id=PROJECT, process="restart")
@@ -370,9 +369,9 @@ class ActionPlanTest(Base):
 
     def test_an_environment_keeps_back_only_the_same_flow_on_it(self):
         settings = self.settings()
-        runlog.start(PROJECT, "/x", "careful", target="environment", subject="production", executor="engine")
+        runlog.start(PROJECT, "/x", "careful", target="environment", subject="production")
         self.assertEqual(actions.plan(settings, PROJECT, "env.restart", "production").refused, "")  # not exclusive
-        runlog.start(PROJECT, "/x", "restart", target="environment", subject="production", executor="engine")
+        runlog.start(PROJECT, "/x", "restart", target="environment", subject="production")
         busy = actions.plan(settings, PROJECT, "env.restart", "production")
         self.assertEqual(busy.refused, "Restart is running on production; it finishes first")
         self.assertEqual((busy.running.process, busy.running_name), ("restart", "Restart"))
@@ -585,7 +584,7 @@ class StartTest(Base):
 
     def test_an_open_run_is_stopped_where_it_is(self):
         settings = self.settings()
-        run = runlog.start(PROJECT, "", "restart", target="environment", subject="production", executor="engine",
+        run = runlog.start(PROJECT, "", "restart", target="environment", subject="production",
                            workflow="flow/local/demo/restart/environment-production")
         runlog.begin(run.id, "approve")
         said = ops.stop_preview(settings, run.id)
@@ -824,7 +823,7 @@ class TheFacesOwnSavesOpenTheKindsPR(Base):
                 self.assertIn("workflow=flow%2Fw+1", back)
         workflow = "flow/local/demo/settings-change/run-9"
         self.assertIn("Started", pages.change_started(workflow=workflow))  # its run not recorded yet
-        run = runlog.start(PROJECT, str(self.repo), "settings-change", executor="engine", workflow=workflow)
+        run = runlog.start(PROJECT, str(self.repo), "settings-change", workflow=workflow)
         self.assertIn(f'href="{pages.run_url_of(PROJECT, "settings-change", run.id)}"'.replace("&", "&amp;"),
                       pages.change_started(workflow=workflow))
         step = runlog.begin(run.id, "change")
@@ -833,7 +832,7 @@ class TheFacesOwnSavesOpenTheKindsPR(Base):
         opened = pages.change_started("CI", workflow)
         self.assertIn('<a href="https://github.com/o/demo/pull/7">PR #7</a> is open', opened)
         self.assertIn("CI: ", opened)
-        failed = runlog.start(PROJECT, str(self.repo), "settings-change", executor="engine", workflow="flow/w 2",
+        failed = runlog.start(PROJECT, str(self.repo), "settings-change", workflow="flow/w 2",
                               parallel=True)
         runlog.finish(failed.id, "failed", says=factory_flow.not_ready("The run", runlog.CHANGE,
                                                                          "the form no longer matches", 20))

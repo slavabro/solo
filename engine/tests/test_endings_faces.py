@@ -50,7 +50,7 @@ class EveryFace(test_actions.Base, Served):
 
     def failed(self, settings: EngineSettings) -> runlog.Run:
         run = runlog.start(test_actions.PROJECT, settings.repos[0], "watch", target="environment",
-                           subject="production", executor="engine")
+                           subject="production")
         runlog.begin(run.id, "look")
         runlog.end(run.id, "failed", cause=causes.CHANGE, ending=checked())
         return runlog.finish(run.id, "failed")

@@ -105,8 +105,6 @@ PLACES = (
           "(agentsession.forget); a failed run's is kept so it can be resumed, and nothing removes it later"),
     Place("locks", "sfactory/flow.py", "each lock goes as its holder ends (locks.held); one a crash left, the engine's "
           "upkeep pass sweeps (locks.sweep)"),
-    # the guard's hook (plugins/factory/hooks/hooks.json) looks in it by its path too: a shell line can't ask here
-    Place("driven", "sfactory/runlog.py", "a chat's file goes as its run's agent step closes (runlog.undrive)"),
     Place("worktrees", "sfactory/runner.py", "the end of a run removes its worktree (runner.cleanup, from the engine's "
           "remove_worktree) unless it holds work on no remote; nothing removes one kept so"),
     Place("logs", "sfactory/runner.py", "grows: each run's log and report are kept after it; nothing removes them"),
@@ -125,8 +123,6 @@ PLACES = (
           "next one is written"),
     Place("registry.db", "engine/registry.py", "kept: the fleet's machines, one row each, which goes as its machine "
           "is removed"),
-    Place("builds", "engine/behind.py", "a waiter's record (builds/waiting) goes as a new build is made current or as "
-          "it goes on"),
     Place("events", "engine/activities/flows.py", "kept: what was seen, one file per project, rewritten by each read; "
           "news owed (events/owed) goes once sent, or dropped once its repo is no longer served or it can't be read"),
 )

@@ -45,15 +45,19 @@ from temporalio.api.workflowservice.v1 import (
     DescribeWorkerDeploymentRequest,
     DescribeWorkerDeploymentVersionRequest,
     DescribeWorkflowExecutionRequest,
+    PauseActivityRequest,
     SetWorkerDeploymentCurrentVersionRequest,
+    UnpauseActivityRequest,
 )
-from temporalio.client import Client
-from temporalio.common import WorkerDeploymentVersion
+from temporalio.client import Client, WorkflowUpdateFailedError
+from temporalio.common import WorkerDeploymentVersion, WorkflowIDConflictPolicy, WorkflowIDReusePolicy
+from temporalio.exceptions import ApplicationError
 from temporalio.service import RPCError, RPCStatusCode
 
 from factory_runtime import fanout
 
-from engine import attributes, behind, discuss, feeds, registry, rescue, schedules, sleeps
+from engine import attributes, discuss, feeds, recorded, registry, rescue, schedules, sleeps
+from engine import process as machine
 from engine.recorded import confirmed
 from engine import settings as settings_mod
 from engine.activities import flows as flow_acts
@@ -102,7 +106,8 @@ from engine.factory import starts as factory_starts
 from engine.factory import templates as factory_templates
 from engine.factory import atonce as factory_atonce
 from engine.factory import install, stores, ui_fmt
-from engine.models import MACHINE, EmitInput, EmitResult, FlowInput, FlowRef, schedule_of
+from engine.models import (BUILD_WAIT, MACHINE, AnswerInput, Answered, EmitInput, EmitResult, FlowInput, FlowRef,
+                           SettledInput, Settling, schedule_of)
 from engine.settings import DEPLOYMENT, NAMESPACE, TASK_QUEUE, EngineSettings
 
 Who = str  # a principal: "cli", "desk", "engine" (its own upkeep), "factory" (a schedule or an event it started),
@@ -211,6 +216,10 @@ class EngineSnapshot:
     builds: tuple[BuildView, ...]
     current_build: str | None
     department_names: tuple[tuple[str, str], ...] = ()  # (id, name), the org's order, loaded once per read
+    # the starts waiting for a build that reads their repo (build_waiters: the `build-wait/` workflows), and why that
+    # read failed ("" when it did not): said, never "none"
+    build_waiters: tuple[dict[str, str], ...] = ()
+    build_waiters_error: str = ""
 
 
 @dataclass(frozen=True)
@@ -833,17 +842,22 @@ async def forget_versions(client: Client, installed: set[str]) -> Forgotten:
 
 
 async def move_upkeep(client: Client) -> list[str]:
-    """Each open upkeep run on a build other than the current one that can move (workflows.MOVES) is told to: it
-    continues as new onto the current build. A scheduled pass is left to end; the next starts on the new build.
-    Says which it told."""
-    from engine.workflows import MOVE, MOVES
+    """Each open workflow on a build other than the current one that can move is told to, at every reconcile (the move
+    is a level, not an edge: a signal lost is sent again): an upkeep run that takes MOVE (workflows.MOVES), and a flow's
+    run or a support signal, which take `build_current` (a run that waits goes on as new now, one that works at its next
+    step boundary; a start held behind the repo wakes). A scheduled pass is left to end; the next starts on the new
+    build. Says which it told."""
+    from engine.workflows import BUILD_CURRENT, MOVE, MOVES
 
     current = await current_version(client)
     if current is None:
         return []
-    names = ", ".join(f"'{w.__name__}'" for w in MOVES)
+    signal = {**{w.__name__: MOVE for w in MOVES}, **{w.__name__: "build_current" for w in BUILD_CURRENT}}
+    names = ", ".join(f"'{n}'" for n in signal)
     said = []
-    async for wf in client.list_workflows(f"WorkflowType IN ({names}) AND ExecutionStatus = 'Running'"):
+    async for wf in client.list_workflows(
+            f"WorkflowType IN ({names}) AND ExecutionStatus = 'Running' "
+            f"AND TemporalWorkerDeploymentVersion != '{DEPLOYMENT}:{current}'"):
         handle = client.get_workflow_handle(wf.id, run_id=wf.run_id)
         try:  # a listing doesn't carry the build: its description does (raw: the SDK's can't name every status)
             info = (await client.workflow_service.describe_workflow_execution(DescribeWorkflowExecutionRequest(
@@ -852,7 +866,7 @@ async def move_upkeep(client: Client) -> list[str]:
             build = info.versioning_info.deployment_version.build_id
             if not build or build == current or info.status != WorkflowExecutionStatus.WORKFLOW_EXECUTION_STATUS_RUNNING:
                 continue
-            await handle.signal(MOVE)
+            await handle.signal(signal[wf.workflow_type])
         except RPCError as e:
             if e.status != RPCStatusCode.NOT_FOUND:  # ended meanwhile: nothing to move
                 raise
@@ -898,6 +912,10 @@ async def snapshot(client: Client, settings: EngineSettings) -> EngineSnapshot:
     said = await _rescue_verdict(client)
     repos = tuple(replace(r, problem=rescue.explain(r.problem, said.reason, said.verdict)) for r in repos)
     built = await builds(client)
+    try:
+        waiters, waiters_error = tuple(await build_waiters(client)), ""
+    except RPCError as e:
+        waiters, waiters_error = (), e.message
     return EngineSnapshot(
         settings=settings,
         repos=repos,
@@ -905,6 +923,8 @@ async def snapshot(client: Client, settings: EngineSettings) -> EngineSnapshot:
         builds=tuple(built),
         current_build=next((b.build_id for b in built if b.current), None) or await asyncio.to_thread(install.current_build),
         department_names=names,
+        build_waiters=waiters,
+        build_waiters_error=waiters_error,
     )
 
 
@@ -985,21 +1005,24 @@ async def reconcile(client: Client, settings: EngineSettings, who: Who = "cli") 
     report = await ensure_namespace(client, settings)
     report += await schedules.reconcile(client, settings)
     report += await feeds.ensure(client, settings)  # a feed for every subject of every kind (a project's tasks, delivery)
-    report += await move_upkeep(client)  # every upkeep run on the current build: none keeps an old one alive
-    changed = [line for line in report if line.startswith(("created ", "updated ", "deleted ", "feed ", "moving "))]
+    report += await move_upkeep(client)  # every run that can move goes onto the current build: none keeps an old one alive
+    report += await keep_waits(client, settings)  # a workflow for every run that waits with none (previewed: reconcile_preview)
+    report += await keep_pauses(client, settings)  # each pause mark equal to Temporal's pause
+    report += await stray_waits(client)  # a FactoryWait the run log does not show: named, fixed by neither
+    changed = [line for line in report if line.startswith(("created ", "updated ", "deleted ", "feed ", "moving ",
+                                                           "opened ", "cleared ", "marked "))]
     if changed:
         log_action(settings, who, "reconcile", "schedules", None, changed)
     return report
 
 
 async def set_current(client: Client, settings: EngineSettings, build: str, who: Who = "cli") -> Change:
-    """Route new runs to `build` (Worker Deployment `factory-engine`); open runs stay on the build they started on,
-    except those that wait for a build that reads their repo: once it is current, each is told (engine/behind.py)."""
+    """Route new runs to `build` (Worker Deployment `factory-engine`); open runs stay on the build they started on
+    until the next reconcile's `move_upkeep` moves those that can (a deploy reconciles once the build is current)."""
     resp = await client.workflow_service.set_worker_deployment_current_version(
         SetWorkerDeploymentCurrentVersionRequest(namespace=NAMESPACE, deployment_name=DEPLOYMENT, build_id=build)
     )
     before = resp.previous_deployment_version.build_id or None
-    await behind.tell(client, settings)
     return log_action(settings, who, "set-current", DEPLOYMENT, before, build)
 
 
@@ -1206,8 +1229,6 @@ class FlowView:
     models: tuple[str, ...]
     stages: tuple[tuple[str, tuple[str, ...]], ...] = ()  # (stage name, its step ids), in order
     triggers: tuple[dict[str, Any], ...] = ()  # what starts it: {"manual": …}, {"schedule": cron}, {"event": name}
-    engine: bool = False  # it may run in the engine (starts.allowed: its runs_in, else the project's)
-    session: bool = True  # it may run in a developer's session (starts.allowed): only there does a step share a conversation
     limits: dict[str, Any] = field(default_factory=dict)  # the flow's own: budget_usd
     tools: tuple[tuple[str, ...], tuple[str, ...]] = ((), ())  # what its agents may and may not use ([agent])
     time_zone: str = "UTC"  # what its schedules mean
@@ -1225,8 +1246,6 @@ class FlowView:
     used_by: tuple[tuple[str, str], ...] = ()  # the base scope: (project, how it has the flow), readable projects only
     call_homes: dict[str, str] = field(default_factory=dict)  # the base scope: each called flow's home ("" library)
     editable: bool = True  # the service's answer: may this scope be changed here (false for the base, for now)
-    runs_in_own: bool = True  # the flow names its own runs_in; False: it runs where [sdlc] runs_in says
-    default_runs_in: tuple[str, ...] = ()  # the project's [sdlc] runs_in: where a flow that does not say may run
     days: int | None = None  # the window its spend and figures count, as the person picked it; None: every run
     trigger_read: str = ""  # the step a flow that decides at its trigger reads first (sdlc.trigger_read), "" none
     trigger_reads: TriggerReads | None = None  # what those reads found over the window (`with_reads`); None: not read
@@ -1261,6 +1280,15 @@ def _sdlc_repo(settings: EngineSettings, project_id: str) -> tuple[Path, Any]:
     if repo.problem is not None:
         raise OpError(f"{project_id}: {repo.problem}")
     return repo.root, repo.cfg
+
+
+def wait_report(settings: EngineSettings, project_id: str) -> dict[str, Any]:
+    """The `waits` read: runlog.wait_report over the run log's window, with the project's `[waits]` settings (a gap
+    of none: derived from past waits)."""
+    _, cfg = _sdlc_repo(settings, project_id)
+    since = datetime.now(timezone.utc) - timedelta(days=settings.retention_days)
+    return {**factory_runlog.wait_report(project_id, since),
+            "settings": {"remind": cfg.waits.remind, "remind_after_seconds": cfg.waits.remind_after_seconds}}
 
 
 def repo_root(settings: EngineSettings, project_id: str) -> Path:
@@ -1400,10 +1428,6 @@ def flow_view(settings: EngineSettings, project_id: str, process: str, with_draf
             calls = _call_names(project, plan)
             department = names.get(factory_flowlib.department(process, proc, known), "")
             triggers = tuple(t for t in project.processes[process].get("triggers", []) if isinstance(t, dict))
-            runs_in = factory_starts.allowed(project.cfg, project.processes[process])
-            engine_ok, session_ok = "engine" in runs_in, "session" in runs_in
-            runs_in_own = "runs_in" in project.processes[process]  # else starts.allowed gave the project's
-            default_runs_in = tuple(project.cfg.sdlc.runs_in)
             limits = dict(project.processes[process].get("limits", {}))
             tools = (tuple(project.cfg.agent_allowed_tools), tuple(project.cfg.agent_disallowed_tools))
             templates = tuple((t.name, t.source, t.purpose) for t in factory_templates.available(project.dir).values())
@@ -1424,9 +1448,9 @@ def flow_view(settings: EngineSettings, project_id: str, process: str, with_draf
         elif isinstance(d.op, factory_flow.Change) and d.op.step:
             marks.setdefault(d.op.step, "changed")
     return FlowView("" if base else project_id, str(root), process, name, ref, plan, spend, models, stages, triggers,
-                    engine_ok, session_ok, limits, tools, settings.time_zone, draft_done, draft_error, marks, templates,
+                    limits, tools, settings.time_zone, draft_done, draft_error, marks, templates,
                     tuple((n, src.does) for n, src in factory_sources.SOURCES.items()), views, review_sets, review,
-                    calls, department, editable=not base, runs_in_own=runs_in_own, default_runs_in=default_runs_in,
+                    calls, department, editable=not base,
                     days=days, trigger_read=trigger_read, raw=raw, findings=findings, live=live)
 
 
@@ -1606,17 +1630,10 @@ def step_fields(view: FlowView, entry: dict[str, Any]) -> list[Field]:
     kind, out = entry["kind"], []
     if kind == "agent":
         held = entry["settings"].get("model", {})
-        # "" = the step names none: its block's model, else (in a session) your conversation, else the catalog's
-        if held.get("from") == "block":
-            unset = f"Its default ({held.get('value')})"
-        elif view.session:
-            unset = "Your conversation" + (f" · {held.get('value')} in the engine" if view.engine and held.get("value")
-                                           else "")
-        else:
-            unset = f"Default ({held.get('value')})"
-        out.append(Field("model", "Runs on", "choice",
-                         ("Your conversation keeps what came before; a model runs it as a fresh subagent. "
-                          if view.session else "") + MODEL_HELP,
+        # "" = the step names none: its block's model, else the catalog's, else the agent's own
+        said = held.get("value") or "the agent's own"
+        unset = f"Its default ({said})" if held.get("from") == "block" else f"Default ({said})"
+        out.append(Field("model", "Runs on", "choice", MODEL_HELP,
                          options=(("", unset), *((m, m.capitalize()) for m in view.models))))
         out.append(Field("description", "Name", "text"))
         out.append(Field("instructions", "Extra instructions", "longtext",
@@ -1643,12 +1660,8 @@ def flow_fields(view: FlowView) -> list[Field]:
     out = [Field(f"schedule.{n}", "Schedule", "text",
                  f"Five cron fields in {view.time_zone}, e.g. 0 6 * * 1 = Mondays 06:00.")
            for n, _ in enumerate(factory_flow.schedule_triggers(view.triggers))]
-    if view.engine:
-        out.append(Field("limits.budget_usd", "Cost cap per run", "number",
-                         "An engine run stops before its next agent step once it has spent this much.", "$"))
-    out.append(Field("runs_in", "Runs in", "choice", options=(
-        ("default", f"Project default ({' and '.join(view.default_runs_in)})"), ("both", "The engine or your session"),
-        ("engine", "The engine only"), ("session", "Your session only"))))
+    out.append(Field("limits.budget_usd", "Cost cap per run", "number",
+                     "A run stops before its next agent step once it has spent this much.", "$"))
     return out
 
 
@@ -1668,9 +1681,7 @@ def field_now(view: FlowView, entry: dict[str, Any] | None, f: Field) -> tuple[s
         if f.key.startswith("limits."):
             value = view.limits.get(f.key.split(".")[1])
             return ("" if value is None else f"{value:g}" if isinstance(value, float) else str(value)), ""
-        if not view.runs_in_own:
-            return "default", "default"  # it runs where the project says: shown as inherited
-        return ("both" if view.engine and view.session else "engine" if view.engine else "session"), ""
+        return "", ""
     if f.key == "description":
         return entry["name"], ""
     held = entry["settings"].get(f.key, {})
@@ -1775,9 +1786,6 @@ def form_changes(view: FlowView, step: str, form: dict[str, str]) -> list[Any]:
                 out.append(Change(step, "on_fail", {"back_to": raw.split(":", 1)[1]}))
             else:
                 out.append(Change(step, "on_fail", raw))
-        elif f.key == "runs_in":
-            out.append(Change("", "runs_in", {"default": None, "both": ["engine", "session"], "engine": ["engine"],
-                                              "session": ["session"]}[raw]))  # None removes it: the project's default
         elif f.key.startswith("schedule.") and value is None:
             raise OpError("give the schedule as five cron fields, or pause it instead")
         else:
@@ -1936,7 +1944,7 @@ def preview_change(settings: EngineSettings, project_id: str, process: str, step
 CHANGE_LABELS = {"before": "Checks before it", "after": "Checks after it", "on_fail": "On failure", "stage": "Stage",
                  "model": "Runs on", "instructions": "Extra instructions",
                  "description": "Name", "asks": "Asks you", "announce": "Announces", "makes": "Must make", "inputs": "Inputs", "review": "What you see", "trusted_since": "Trusted since",
-                 "runs_in": "Runs in", "limits.budget_usd": "Cost cap per run"}
+                 "limits.budget_usd": "Cost cap per run"}
 
 
 def change_preview(view: FlowView, done: list[Any], labels: dict[str, str] | None = None) -> ChangePreview:
@@ -2099,11 +2107,10 @@ def blocks(settings: EngineSettings, project_id: str) -> list[dict[str, Any]]:
 
 def step_choices(settings: EngineSettings, project_id: str, process: str) -> list[tuple[str, list[Choice]]]:
     """What can be added to a flow, grouped as a person looks for it: the repo's skills, the factory's agents,
-    scripts, a person's decision. Only blocks that run where the flow runs."""
+    scripts, a person's decision."""
     root, cfg = _sdlc_repo(settings, project_id)
     with factory_flow.at_ref(root, config.revision(Path(root), cfg.default_branch)) as project:
-        runs_in = set(factory_starts.allowed(project.cfg, project.processes.get(process, {})))
-        blocks = [b for b in project.blocks.values() if runs_in <= set(b.runs_in) and b.kind != "flow"]
+        blocks = [b for b in project.blocks.values() if b.kind != "flow"]
         flows = _callable(project, process)
     def group(b: Any) -> str:
         if b.ref.startswith("skill:"):
@@ -2457,7 +2464,7 @@ def run_slept(settings: EngineSettings, run_id: str) -> Slept | None:
     """Whether sleep held up an engine run, and where: the machine's record against the run's steps (any kind). A run
     from before the record keeps what its agent step wrote next to its log. None when it did not sleep."""
     run = factory_runlog.get(run_id)
-    if run is None or run.executor != "engine":
+    if run is None or run.executor != factory_runlog.ENGINE_EXECUTOR:  # an old session run kept no machine's record
         return None
     record, now = sleeps.Record(settings.state, settings.retention_days), time.time()
     per: dict[str, tuple[float, float]] = {}  # step -> (asleep, awake)
@@ -2596,7 +2603,7 @@ async def run_flow(client: Client, settings: EngineSettings, repo: str, process:
             if not 0 <= schedule < len(crons):
                 raise OpError(f"{process} has no schedule {schedule}")
             target, subject = factory_targets.scheduled_on(crons[schedule])
-        if said := factory_starts.check(project, process, "engine", target, subject):
+        if said := factory_starts.check(project, process, target, subject):
             raise OpError(said)
     workflow_id = await flow_acts.start_flow(
         client, FlowInput(ref=ref, target=target, subject=subject, who=who, person=person, trigger="manual",
@@ -2664,7 +2671,7 @@ def inbox(settings: EngineSettings, handled: bool = False) -> list[dict[str, Any
         item["case"] = factory_brief.case(run, factory_brief.load(run.id, item["step"]))
         item["title"] = _subject_title(run.project, run.target, run.subject) or str(run.data.get("title", ""))
         # a discussion that needs the person shows in place of the answers: its session is open, or left changes
-        item["discussion"] = discuss.state(run.id, Path(run.root)) if run.executor == "engine" else ""
+        item["discussion"] = discuss.state(run.id, Path(run.root))
 
     found: list[dict[str, Any]] = factory_brief.waiting(resolve=_resolver(settings), extra=extra, handled=handled)
     return found
@@ -2920,8 +2927,6 @@ def resume_preview(settings: EngineSettings, run_id: str) -> dict[str, Any]:
     run = factory_runlog.get(run_id)
     if run is None:
         raise OpError(f"no run {run_id}")
-    if run.executor != "engine":
-        raise OpError("this run is in a developer's session: resume it there")
     if not factory_runlog.resumable(run):
         raise OpError(f"run {run_id} {'is still open' if not run.ended else f'ended {run.result} on its own'}: "
                       "only a run that failed, or one the machine's sleep cut short, resumes")
@@ -2971,11 +2976,11 @@ async def stop_run(client: Client, settings: EngineSettings, run_id: str, who: W
     said = stop_preview(settings, run_id)
     run = factory_runlog.get(run_id)
     assert run is not None
-    if run.executor == "engine" and run.workflow:
+    if run.workflow:
         try:
             await client.get_workflow_handle(run.workflow).terminate(reason=f"stopped by {who}")
         except RPCError as e:
-            if e.status != RPCStatusCode.NOT_FOUND:  # a run that waits for a person has no workflow running
+            if e.status != RPCStatusCode.NOT_FOUND:  # its workflow is not open (a run reconcile has not opened yet)
                 raise
     try:
         repo = str(flow_root(settings, run.project))
@@ -2989,7 +2994,7 @@ async def stop_run(client: Client, settings: EngineSettings, run_id: str, who: W
         from engine import prlisten
 
         await prlisten.look(client, run.project)
-    if repo and run.executor == "engine" and run.root:
+    if repo and run.root:
         paths = flow_acts.flow_paths(settings, ref, run.id)
         if (Path(paths.worktree) / ".git").exists():
             await repo_acts.remove_worktree(StepInput(repo=ref.repo, paths=paths))
@@ -3000,10 +3005,13 @@ async def stop_run(client: Client, settings: EngineSettings, run_id: str, who: W
 async def answer_flow(client: Client, settings: EngineSettings, run_id: str, step: str, outcome: str,
                       who: Who = "cli", ticked: set[int] | bool = False, person: bool = True, note: str = "",
                       discussed: bool = False) -> str:
-    """Answer a run's waiting human step: a new FlowWorkflow on the same run records it, with who answered and
-    whether a person did, and goes on. Approve needs every box of the decision's form ticked (`ticked`: their
-    indexes, or True for all), and a person: a script's token can't give the yes a production step relies on. The
-    answer's rules (flow.answer_refusal) are asked here, so a refused one starts no flow and the run still waits.
+    """Answer a run's wait for a person (a human step, an agent's question): one `answer` Update on the run's open
+    workflow, which records it (`flow_answer`, with who answered and whether a person did) and goes on; it never starts
+    a workflow. Approve needs every box of the decision's form ticked (`ticked`: their indexes, or True for all), and a
+    person: a script's token can't give the yes a production step relies on. The answer's rules (flow.answer_refusal)
+    are previewed here with the same words, so a refused one sends nothing; the authority is the workflow's activity.
+    The Update's id is the wait's own (run, step, attempt): a double click and a client's retry after a timeout are the
+    same Update to the server, and a second, different answer to the wait is told who answered first.
     `discussed`: the answer records a person's discussion (engine/discuss.py), whose revise step then runs no first
     session; any other answer waits while a discussion is open or left changes no answer has recorded."""
     if outcome == "approved" and not person:
@@ -3021,8 +3029,6 @@ async def answer_flow(client: Client, settings: EngineSettings, run_id: str, ste
     if outcome == "approved" and ticked is not True:
         if left := [b for i, b in enumerate(item.get("boxes") or []) if i not in (ticked or set())]:
             raise OpError("tick every box of the form before you approve: " + "; ".join(left))
-    if run.executor != "engine":
-        raise OpError("this run is in a developer's session: answer it there")
     if factory_agentsession.waiting_kind(run_id, step) == factory_agentsession.OVERDUE:  # its session works on
         if outcome == factory_flow.STOP:
             await stop_run(client, settings, run_id, who)
@@ -3039,16 +3045,511 @@ async def answer_flow(client: Client, settings: EngineSettings, run_id: str, ste
             raise OpError("a discussion left changes that are not recorded: run "
                           f"`factory engine flow discuss {run_id}` again")
         discuss.pending(run_id).unlink(missing_ok=True)  # it changed nothing: nothing to credit
-    ref = FlowRef(repo=str(flow_root(settings, run.project)), project_id=run.project, process=run.process)
     attempt = run.open_step.attempt if run.open_step else 1
-    asked = str(item.get("question") or "")
-    workflow_id = await flow_acts.start_flow(
-        client, FlowInput(ref=ref, run_id=run_id, target=run.target, subject=run.subject, who=who, person=person,
-                          trigger="answer", answer_step=step, answer=outcome, answer_note=note),
-        f"{run_id}/{step}-{attempt}")
+    workflow_id = run_workflow(settings, run)
+    given = AnswerInput(run_id=run_id, step=step, attempt=attempt, outcome=outcome, note=note, who=str(who),
+                        person=person, ticked_all=ticked is True,
+                        ticked=sorted(ticked) if isinstance(ticked, set) else [], discussed=discussed)
+    update_id = answer_update_id(run_id, step, attempt)
+    handle = client.get_workflow_handle(workflow_id)
+    described = await _described(handle)
+    if described is None and workflow_id != run.workflow and run.workflow:
+        # a coalesced flow's pass hands the run to its own workflow: until that pass is over the hand-off may not exist
+        # yet, so the pass is let finish (its `settled` returns when it ends) and the run's workflow read again
+        await _settled(client.get_workflow_handle(run.workflow), run_id, f"settled/hand-off/{run_id}/{step}/{attempt}")
+        described = await _described(handle)
+    if described is None:
+        raise OpError(f"run {run_id} waits but its workflow is not open: `factory engine reconcile` opens it")
+    info = described.raw_description.workflow_execution_info
+    # the run's build must be polled: a worker that is down would leave the Update waiting for nobody
+    build = info.versioning_info.deployment_version.build_id
+    if build and build not in await pollers(client):
+        raise OpError(f"the engine's worker for build {build} is not running: run {run_id} cannot take the answer now")
+    # the run log shows a wait one activity before the workflow waits on it (the step that asks, then `flow_wait`):
+    # the answer goes once the workflow's own state does (read your writes, as recorded.confirmed), so it is never
+    # refused for coming early. `settled` returns at once when the workflow waits, and when it moves or ends
+    settling = await _settled(handle, run_id, f"settled/{described.run_id}/answer/{run_id}/{step}/{attempt}")
+    if settling is not None and settling.state == "ended":
+        raise OpError(_what_the_run_log_shows(run_id, step))
+    got: Answered | None = None
+    # the face holds the machine until the Update returns: by then `flow_answer` recorded the answer, and the run is in
+    # flight on the worker's own hold (engine/awake.py), so no moment is left unheld (as recorded.confirmed)
+    held = machine.keep_awake(os.getpid())
+    try:
+        got = await _send_answer(handle, given, update_id, run_id, step, attempt)
+    finally:
+        machine.stop(held)
+    if (got.outcome, got.who) != (outcome, str(who)):  # the wait was answered first, by another answer
+        raise OpError(f"already answered by {got.who}: {got.outcome}")
     log_action(settings, who, "flow-answer", f"{run.project}/{run.process}/{run_id}.{step}", None, outcome)
-    await confirmed(client, workflow_id)  # the answer is in the run log, so the next read shows it
     return workflow_id
+
+
+async def _described(handle: Any) -> Any:
+    """Temporal's description of the run's workflow while it is open; None when it is not (gone, or closed)."""
+    try:
+        described = await handle.describe()
+    except RPCError as e:
+        if e.status == RPCStatusCode.NOT_FOUND:
+            return None
+        raise
+    open_ = described.raw_description.workflow_execution_info.status == \
+        WorkflowExecutionStatus.WORKFLOW_EXECUTION_STATUS_RUNNING
+    return described if open_ else None
+
+
+async def _settled(handle: Any, run_id: str, update_id: str) -> Settling | None:
+    """The workflow's `settled` for this run: when it waits, moves or ends. None when it cannot answer for the run (it
+    has ended, or drives another run now): the caller reads again what holds the run."""
+    try:
+        settling: Settling = await handle.execute_update("settled", SettledInput(run_id=run_id), id=update_id,
+                                                         result_type=Settling)
+        return settling
+    except WorkflowUpdateFailedError:  # it drives another run, or ended while it was asked
+        return None
+    except RPCError as e:
+        if e.status in (RPCStatusCode.NOT_FOUND, RPCStatusCode.FAILED_PRECONDITION):  # closed, or gone
+            return None
+        raise
+
+
+async def _send_answer(handle: Any, given: AnswerInput, update_id: str, run_id: str, step: str,
+                       attempt: int) -> Answered:
+    """The `answer` Update sent until the run takes it, and what it recorded: one more send reaches a run that moved,
+    and on a refusal or a lost result the run log decides (the answer this wait already recorded, else why not)."""
+    got: Answered | None = None
+    for _ in ("now", "after its move"):  # a run moves once per deploy: one more send reaches the new execution
+        try:
+            got = await handle.execute_update("answer", given, id=update_id, result_type=Answered)
+            break
+        except WorkflowUpdateFailedError as e:
+            cause = e.cause
+            kind = cause.type if isinstance(cause, ApplicationError) else ""
+            if kind == "Moving":
+                continue
+            if kind in ("Refused", "Failed", "AcceptedUpdateCompletedWorkflow"):
+                # what the run log holds decides: an answer this wait already recorded (this Update's, after a result
+                # was lost or the run moved on), else the words of the refusal or what the run shows now
+                fresh = factory_runlog.get(run_id)
+                kept = factory_runlog.answer_of(fresh, update_id, step, attempt) if fresh is not None else None
+                if kept is not None:
+                    got = Answered(run_id=run_id, step=step, outcome=kept["outcome"], who=kept["who"], at=kept["at"],
+                                   update_id=kept["update_id"])
+                    break
+                if kind == "Refused":
+                    raise OpError(cause.message if isinstance(cause, ApplicationError) else str(e)) from e
+                if kind == "Failed":
+                    raise OpError(f"{cause.message if isinstance(cause, ApplicationError) else e}: answer again") from e
+                raise OpError(_what_the_run_log_shows(run_id, step)) from e
+            raise
+    else:
+        raise OpError(f"run {run_id} is moving to new code: answer again")
+    assert got is not None
+    return got
+
+
+def answer_update_id(run_id: str, step: str, attempt: int) -> str:
+    """The `answer` Update's id: the wait's own (run, step, attempt), so every send of an answer to one wait (a double
+    click, a client's retry after a timeout) is one Update to the server."""
+    return f"answer/{run_id}/{step}/{attempt}"
+
+
+def run_workflow(settings: EngineSettings, run: Any) -> str:
+    """The workflow that holds the run's wait: its own, or `<prefix>/<run>` when it was driven by a coalesced flow's
+    `/one` (a run that waits is handed to its own workflow there)."""
+    if run.workflow and not run.workflow.endswith(f"/{flow_acts.ONE}"):
+        return str(run.workflow)
+    ref = FlowRef(repo=str(flow_root(settings, run.project)), project_id=run.project, process=run.process)
+    return f"{ref.workflow_prefix}/{run.id}"
+
+
+def _what_the_run_log_shows(run_id: str, step: str) -> str:
+    """What the run log says of a step's wait, in words, for a face whose Update ended with the workflow."""
+    run = factory_runlog.get(run_id)
+    if run is None or run.ended:
+        return f"run {run_id} ended"
+    return f"run {run_id} went on: step {step} is no longer waiting"
+
+
+# ---- a person's pause of a running step: Temporal's Activity pause; the run log's mark is its projection ------------
+
+def _step_activities() -> tuple[str, ...]:
+    from engine.workflows.flow import STEP_ACTIVITIES  # the workflows import the sandbox's passthroughs: only when asked
+
+    return STEP_ACTIVITIES
+
+
+def pause_preview(settings: EngineSettings, run_id: str) -> dict[str, Any]:
+    """What a pause would do, from the run log alone: the step, and that its session keeps its work."""
+    run = factory_runlog.get(run_id)
+    if run is None or run.ended or run.open_step is None:
+        raise OpError(f"run {run_id} is not running a step: there is nothing to pause")
+    return {"pauses": f"step {run.open_step.step} of run {run_id}",
+            "effect": "its session stops at its next check, its work is kept, and unpause continues it in the same session"}
+
+
+def unpause_preview(settings: EngineSettings, run_id: str) -> dict[str, Any]:
+    """What an unpause would do, from the run log alone: the step it lets go on (Temporal's own pause decides at the
+    unpause itself, `unpause_run`)."""
+    run = factory_runlog.get(run_id)
+    if run is None or run.ended:
+        raise OpError(f"run {run_id} is not paused")
+    mark = factory_runlog.paused(run)
+    step = mark.step if mark is not None else run.open_step.step if run.open_step else ""
+    return {"unpauses": f"step {step} of run {run_id}",
+            "effect": "its held attempt runs and the step goes on in its own session; a mark with no pause in Temporal "
+                      "behind it is cleared"}
+
+
+async def _step_activity(client: Client, settings: EngineSettings, run: Any) -> tuple[str, Any | None]:
+    """(workflow id, the run's pending step activity or None) as Temporal describes it."""
+    if not run.workflow:
+        raise OpError(f"run {run.id} has no workflow: it cannot be paused")
+    workflow_id = run_workflow(settings, run)
+    try:
+        described = await client.get_workflow_handle(workflow_id).describe()
+    except RPCError as e:
+        if e.status == RPCStatusCode.NOT_FOUND:
+            raise OpError(f"run {run.id}'s workflow is not open") from e
+        raise
+    if described.raw_description.workflow_execution_info.status != \
+            WorkflowExecutionStatus.WORKFLOW_EXECUTION_STATUS_RUNNING:
+        raise OpError(f"run {run.id}'s workflow is not open")
+    steps = _step_activities()
+    pending = [p for p in described.raw_description.pending_activities if p.activity_type.name in steps]
+    return workflow_id, (pending[0] if pending else None)
+
+
+async def pause_run(client: Client, settings: EngineSettings, run_id: str, who: Who = "cli",
+                    note: str = "") -> dict[str, Any]:
+    """Pause the run's running step with Temporal's Activity pause. The mark is written first (`pausing`: a face reads its
+    own write) and removed if Temporal refuses; the activity stops at its next check and its retry is held until unpaused."""
+    said = pause_preview(settings, run_id)
+    run = factory_runlog.get(run_id)
+    assert run is not None and run.open_step is not None
+    workflow_id, pending = await _step_activity(client, settings, run)
+    if pending is None:
+        raise OpError(f"run {run_id} is not running a step: it waits, or runs between steps")
+    if not await asyncio.to_thread(factory_runlog.pause, run_id, run.open_step.step, pending.activity_id, str(who), note):
+        return {**said, "already": "a pause of this step stands"}
+    try:
+        await client.workflow_service.pause_activity(PauseActivityRequest(
+            namespace=NAMESPACE, execution=WorkflowExecution(workflow_id=workflow_id), id=pending.activity_id,
+            identity=str(who), reason=note or "paused by a person"))
+    except Exception:
+        await asyncio.to_thread(factory_runlog.unpause, run_id, run.open_step.step)
+        raise
+    log_action(settings, who, "flow-pause", f"{run.project}/{run.process}/{run_id}", None, note or "paused")
+    return said
+
+
+async def unpause_run(client: Client, settings: EngineSettings, run_id: str, who: Who = "cli") -> dict[str, Any]:
+    """Lift the pause, as Temporal holds it: the held retry runs and the step goes on in its own session. A mark with no
+    pause in Temporal behind it is cleared and said."""
+    run = factory_runlog.get(run_id)
+    if run is None or run.ended:
+        raise OpError(f"run {run_id} is not paused")
+    marked = factory_runlog.paused(run) is not None
+    try:
+        workflow_id, pending = await _step_activity(client, settings, run)
+    except OpError:
+        if not marked:
+            raise OpError(f"run {run_id} is not paused") from None
+        workflow_id, pending = "", None  # no workflow holds a pause: the mark alone is cleared
+    from temporalio.api.enums.v1 import PendingActivityState
+
+    held = pending is not None and pending.state in (  # paused, or asked to and the step has not stopped yet
+        PendingActivityState.PENDING_ACTIVITY_STATE_PAUSED, PendingActivityState.PENDING_ACTIVITY_STATE_PAUSE_REQUESTED)
+    if not held and not marked:
+        raise OpError(f"run {run_id} is not paused")
+    if held:
+        assert pending is not None
+        await client.workflow_service.unpause_activity(UnpauseActivityRequest(
+            namespace=NAMESPACE, execution=WorkflowExecution(workflow_id=workflow_id), id=pending.activity_id,
+            identity=str(who)))
+    await asyncio.to_thread(factory_runlog.unpause, run_id)
+    log_action(settings, who, "flow-unpause", f"{run.project}/{run.process}/{run_id}", None, "unpaused")
+    step = run.open_step.step if run.open_step else ""
+    return ({"unpauses": f"step {step} of run {run_id}"} if held else
+            {"cleared": f"run {run_id} was not paused in Temporal: its mark is cleared"})
+
+
+async def _paused_in_temporal(client: Client) -> set[str]:
+    """The workflows the server lists with a paused activity (`TemporalPauseInfo`); a server that cannot list them so
+    gives none: `keep_pauses` then repairs the runs that carry a mark, and a pause made elsewhere reaches its mark at
+    the step's next beat (activities/agent.py)."""
+    try:
+        return {wf.id async for wf in client.list_workflows(
+            "ExecutionStatus = 'Running' AND TemporalPauseInfo IS NOT NULL")}
+    except RPCError as e:
+        if e.status in (RPCStatusCode.INVALID_ARGUMENT, RPCStatusCode.UNIMPLEMENTED):
+            return set()
+        raise
+
+
+async def keep_pauses(client: Client, settings: EngineSettings) -> list[str]:
+    """Make each run's pause mark equal Temporal's pause, at every reconcile: a mark with no paused step activity behind
+    it goes; a paused step activity with no mark gets one, who and why from its pause info. A read that fails is said."""
+    from temporalio.api.enums.v1 import PendingActivityState
+
+    try:
+        listed = await _paused_in_temporal(client)
+    except RPCError as e:
+        return [f"could not read Temporal, so no pause mark was checked: {e.message}"]
+    out = []
+    for run in await asyncio.to_thread(factory_runlog.open_runs):
+        if not run.workflow or not (factory_runlog.paused(run) is not None or run_workflow(settings, run) in listed):
+            continue
+        try:
+            _, pending = await _step_activity(client, settings, run)
+        except OpError:
+            pending = None
+        except RPCError as e:
+            out.append(f"could not read run {run.id}'s workflow, so its pause mark was not checked: {e.message}")
+            continue
+        mark = factory_runlog.paused(run)
+        if pending is None or not pending.paused:
+            if mark is not None:
+                await asyncio.to_thread(factory_runlog.unpause, run.id)
+                out.append(f"cleared the pause mark of run {run.id}: Temporal holds no pause of its step")
+            continue
+        if mark is None and run.open_step is not None:
+            manual = pending.pause_info.manual
+            await asyncio.to_thread(factory_runlog.pause, run.id, run.open_step.step, pending.activity_id,
+                                    manual.identity or "Temporal's UI", manual.reason)
+            if pending.state == PendingActivityState.PENDING_ACTIVITY_STATE_PAUSED:  # the attempt has stopped
+                await asyncio.to_thread(factory_runlog.pause_stopped, run.id, run.open_step.step, pending.activity_id)
+            out.append(f"marked run {run.id} paused: Temporal holds a pause of its step {run.open_step.step}")
+    return out
+
+
+# ---- a session's watch of its run: a long-poll Update the workflow's own state answers -----------------------------
+
+async def watch_run(client: Client, settings: EngineSettings, run_id: str) -> dict[str, Any]:
+    """Return when the run needs a person, ends or fails, with what it asks and the command that answers it: the run log
+    says which (`flow.wait_of`). No poll and no timer: the workflow's own state decides; the face's bound answers `still`.
+    The Update's id is drawn from the run's state as the run log has it, so a watch repeated or abandoned attaches to the
+    one in flight."""
+    run = factory_runlog.get(run_id)
+    if run is None:
+        raise OpError(f"no run {run_id}")
+    while not run.ended and run.workflow:
+        handle = client.get_workflow_handle(run_workflow(settings, run))
+        try:
+            described = await handle.describe()
+        except RPCError as e:
+            if e.status != RPCStatusCode.NOT_FOUND:
+                raise
+            break  # no workflow holds it (one reconcile opens): the run log says how it stands
+        info = described.raw_description.workflow_execution_info
+        if info.status != WorkflowExecutionStatus.WORKFLOW_EXECUTION_STATUS_RUNNING:
+            break
+        # the run's state as the run log has it: a watch repeated in it is the same Update, and any move (a step's
+        # result, a new wait of any kind) is a new one, never answered by an earlier watch's result
+        wait = factory_flow.wait_of(run)
+        last = run.steps[-1] if run.steps else None
+        update_id = (f"settled/{described.run_id}/{run_id}/{len(run.steps)}/{last.result if last else ''}/"
+                     f"{wait.kind if wait else ''}/{wait.step if wait else ''}")
+        try:
+            settling = await handle.execute_update("settled", SettledInput(run_id=run_id), id=update_id,
+                                                   result_type=Settling)
+        except WorkflowUpdateFailedError as e:  # the workflow ended while it waited: the run log says how
+            if not (isinstance(e.cause, ApplicationError) and e.cause.type == "AcceptedUpdateCompletedWorkflow"):
+                raise
+            break
+        except RPCError as e:
+            if e.status != RPCStatusCode.NOT_FOUND:  # closed between the describe and the Update
+                raise
+            break
+        if settling.state != "moving" and settling.run_id == run_id:
+            break
+        run = factory_runlog.get(run_id) or run  # follow the run to its new execution or its own workflow
+    fresh = factory_runlog.get(run_id)
+    assert fresh is not None
+    if fresh.ended:
+        return {"run": run_id, "state": "failed" if fresh.result == "failed" else "ended", "result": fresh.result or ""}
+    wait = factory_flow.wait_of(fresh)
+    if wait is None or wait.kind not in factory_flow.PERSON_KINDS:  # it goes on by itself (a hold, or between steps)
+        return {"run": run_id, "state": "still"}
+    return {"run": run_id, "state": "waits", "kind": wait.kind, "step": wait.step, "says": wait.says, "asks": wait.asks,
+            "since": wait.since, "command": factory_brief.command_for(wait, fresh)}
+
+
+# ---- runs that wait with no workflow open: reconcile opens one, previewed first ------------------------------------
+
+async def runs_without_workflow(client: Client, settings: EngineSettings) -> list[tuple[Any, str]]:
+    """Every open run that needs a workflow and has none Running, with the workflow id each would get: a run the run log
+    shows waiting for a person or an agent's question, and any open run of the old session executor (it is taken over).
+    The one reader behind `keep_waits` and the reconcile action's preview. It reads and changes nothing; a read of
+    Temporal that fails raises (nothing is assumed)."""
+    running = {wf.id async for wf in client.list_workflows(
+        "WorkflowType = 'FlowWorkflow' AND ExecutionStatus = 'Running'")}
+    found = []
+    for run in await asyncio.to_thread(factory_runlog.open_runs):
+        old = run.executor != factory_runlog.ENGINE_EXECUTOR
+        if not old:
+            wait = factory_flow.wait_of(run)
+            if wait is None or wait.kind not in ("person", "agent-question"):
+                continue
+        try:
+            ref = FlowRef(repo=str(flow_root(settings, run.project)), project_id=run.project, process=run.process)
+        except OpError:
+            continue  # its project left the engine: no workflow of the engine can hold it
+        own = f"{ref.workflow_prefix}/{run.id}"
+        if own in running or (run.workflow and not run.workflow.endswith(f"/{flow_acts.ONE}")
+                              and run.workflow in running):
+            continue
+        found.append((run, own))
+    return found
+
+
+async def keep_waits(client: Client, settings: EngineSettings) -> list[str]:
+    """A workflow for each run `runs_without_workflow` lists: it takes the run over (`resume`), then waits open and
+    reminds, or goes on. USE_EXISTING makes a second pass start nothing. A read that fails is said, and nothing is
+    started."""
+    from engine.workflows import FlowWorkflow
+
+    try:
+        found = await runs_without_workflow(client, settings)
+    except RPCError as e:
+        return [f"could not read Temporal, so no waiting run was checked: {e.message}"]
+    for run, workflow_id in found:
+        ref = FlowRef(repo=str(flow_root(settings, run.project)), project_id=run.project, process=run.process)
+        inp = FlowInput(ref=ref, run_id=run.id, target=run.target, subject=run.subject, who=run.who or "factory",
+                        trigger="resume")
+        await client.start_workflow(FlowWorkflow.run, inp, id=workflow_id, task_queue=TASK_QUEUE,
+                                    search_attributes=attributes.at_start(inp),
+                                    id_conflict_policy=WorkflowIDConflictPolicy.USE_EXISTING,
+                                    id_reuse_policy=WorkflowIDReusePolicy.ALLOW_DUPLICATE)
+        await recorded.confirmed(client, workflow_id)  # its take-over is in the run log: a face reads the run anew
+    return [f"opened a workflow for {ui_fmt.plural(len(found), 'run')} that had none"] if found else []
+
+
+def without_workflow_lines(found: Sequence[tuple[Any, str]]) -> list[str]:
+    """The reconcile preview's words for `runs_without_workflow`'s list: each run, its flow, its step, how long it has
+    waited and the workflow it would get; "n runs, none started yet"."""
+    now = time.time()
+    lines = []
+    for run, workflow_id in found:
+        wait = factory_flow.wait_of(run)
+        since = _ts(wait.since if wait else run.started)
+        waited = f", waiting {ui_fmt.ago(now - since)}" if since else ""
+        step = f" at {wait.step}" if wait and wait.step else ""
+        old = " (taken over from a session)" if run.executor != factory_runlog.ENGINE_EXECUTOR else ""
+        lines.append(f"would open {workflow_id} for run {run.id} ({run.process}{step}{waited}){old}")
+    lines.append(f"{ui_fmt.plural(len(found), 'run')}, none started yet")
+    return lines
+
+
+async def reconcile_preview(client: Client, settings: EngineSettings) -> dict[str, Any]:
+    """What `reconcile` would open: the same list `keep_waits` then starts (`runs_without_workflow`)."""
+    try:
+        found = await runs_without_workflow(client, settings)
+    except RPCError as e:
+        raise OpError(f"could not read Temporal: {e.message}") from e
+    return {"opens": without_workflow_lines(found)}
+
+
+async def stray_waits(client: Client) -> list[str]:
+    """A Running workflow whose FactoryWait says it waits while the run log shows its run not waiting: a line naming
+    the run (the two disagree; neither is fixed silently). A start waiting for the build has no run and is not one."""
+    out = []
+    try:
+        async for wf in client.list_workflows(
+                f"WorkflowType = 'FlowWorkflow' AND ExecutionStatus = 'Running' AND {attributes.WAIT.name} IS NOT NULL"):
+            kind = (wf.typed_search_attributes.get(attributes.WAIT) or "")
+            run_id = wf.typed_search_attributes.get(attributes.RUN) or ""
+            if kind == "build" or not run_id:
+                continue
+            run = await asyncio.to_thread(factory_runlog.get, run_id)
+            if run is None or factory_flow.wait_of(run) is None:
+                out.append(f"workflow {wf.id} shows it waits for {kind}, but run {run_id} does not wait in the run log")
+    except RPCError as e:
+        out.append(f"could not read Temporal, so no wait was compared with the run log: {e.message}")
+    return out
+
+
+async def build_waiters(client: Client) -> list[dict[str, str]]:
+    """The starts waiting for a build that reads their repo: the Running `build-wait/` workflows (the only record of
+    one). A read that fails raises: the caller says it."""
+    return [{"workflow": wf.id, "since": wf.start_time.isoformat() if wf.start_time else ""}
+            async for wf in client.list_workflows(
+                f"WorkflowType = 'FlowWorkflow' AND ExecutionStatus = 'Running' AND WorkflowId STARTS_WITH '{BUILD_WAIT}'")]
+
+
+# ---- open runs that cannot move: from Temporal's visibility, never each run ----------------------------------------
+
+@dataclass(frozen=True)
+class Stuck:
+    workflow: str
+    run: str  # the run's id from the run log; "" when no run is recorded for the workflow
+    flow: str
+    why: str
+
+
+@dataclass(frozen=True)
+class DeploymentVersion:
+    build_id: str
+    name: str  # as visibility names it: `<deployment>:<build>`
+
+
+async def deployment_versions(client: Client) -> list[DeploymentVersion]:
+    """Every version of the engine's worker deployment the server keeps."""
+    try:
+        resp = await client.workflow_service.describe_worker_deployment(
+            DescribeWorkerDeploymentRequest(namespace=NAMESPACE, deployment_name=DEPLOYMENT))
+    except RPCError as e:
+        if e.status == RPCStatusCode.NOT_FOUND:  # no worker has polled yet
+            return []
+        raise
+    return [DeploymentVersion(b, f"{DEPLOYMENT}:{b}") for s in resp.worker_deployment_info.version_summaries
+            if (b := s.deployment_version.build_id)]
+
+
+async def last_task_failure(client: Client, workflow_id: str, run_id: str) -> str:
+    """The cause and message of the workflow's last `WorkflowTaskFailed` event, read from its history newest first."""
+    from temporalio.api.enums.v1 import EventType, WorkflowTaskFailedCause
+    from temporalio.api.workflowservice.v1 import GetWorkflowExecutionHistoryReverseRequest
+
+    token = b""
+    while True:
+        resp = await client.workflow_service.get_workflow_execution_history_reverse(
+            GetWorkflowExecutionHistoryReverseRequest(namespace=NAMESPACE, execution=WorkflowExecution(
+                workflow_id=workflow_id, run_id=run_id), next_page_token=token))
+        for event in resp.history.events:
+            if event.event_type == EventType.EVENT_TYPE_WORKFLOW_TASK_FAILED:
+                failed = event.workflow_task_failed_event_attributes
+                cause = WorkflowTaskFailedCause.Name(failed.cause).removeprefix("WORKFLOW_TASK_FAILED_CAUSE_")
+                return f"{cause.lower().replace('_', ' ')}: {failed.failure.message[:300]}"
+        token = resp.next_page_token
+        if not token:
+            return "its last failure is not in its history"
+
+
+async def stuck_runs(client: Client, settings: EngineSettings) -> list[Stuck]:
+    """Each Running workflow of the engine that cannot move, from what Temporal's visibility holds: a workflow task that
+    keeps failing (`TemporalReportedProblems`) or a pinned deployment version no worker polls. Only those are described,
+    under the engine's own concurrency. A read that fails raises: the caller says "unknown", never "none"."""
+    polled = set(await pollers(client))
+    versions = [v for v in await deployment_versions(client) if v.build_id not in polled]
+    failing = [wf async for wf in client.list_workflows(
+        "ExecutionStatus = 'Running' AND TemporalReportedProblems IS NOT NULL")]
+    orphaned = [(wf, v) for v in versions async for wf in client.list_workflows(
+        f"ExecutionStatus = 'Running' AND TemporalWorkerDeploymentVersion = '{v.name}'")]
+
+    async def named(wf: Any, why: str) -> Stuck:
+        run = await asyncio.to_thread(factory_runlog.of_workflow, wf.id)
+        return Stuck(wf.id, run.id if run else "", run.process if run else "", why)
+
+    async def failing_one(wf: Any) -> Stuck:
+        return await named(wf, f"its workflow task fails: {await last_task_failure(client, wf.id, wf.run_id)}")
+
+    async def orphaned_one(wf: Any, v: DeploymentVersion) -> Stuck:
+        return await named(wf, f"it is pinned to build {v.build_id}, which no worker polls: the next "
+                               f"`factory engine reconcile` moves it to the current build, or start that build's worker")
+
+    return list(await fanout.gather(settings.at_once.temporal,
+                                    [failing_one(wf) for wf in failing] + [orphaned_one(wf, v) for wf, v in orphaned]))
 
 
 async def emit_event(client: Client, settings: EngineSettings, event: str, repo: str = "",

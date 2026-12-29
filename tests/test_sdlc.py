@@ -24,7 +24,7 @@ PLUGIN = Path(__file__).resolve().parents[1] / "plugins" / "factory"
 
 def process(**over):
     """A minimal valid process: one script step, started by hand."""
-    base = {"name": "Sample", "runs_in": ["engine"], "triggers": [{"manual": True}],
+    base = {"name": "Sample", "triggers": [{"manual": True}],
             "steps": [{"id": "verify", "block": "factory:verify"}]}
     base.update(over)
     return base
@@ -70,7 +70,7 @@ class WorkThatNothingLands(Project):
     UNFILED = "step `upgrade` leaves work for a later step (\"File the tasks\")"
 
     def start_problem(self, pid):
-        return starts.check(sdlc.load(config.load(self.root)), pid, "engine", "project", "")
+        return starts.check(sdlc.load(config.load(self.root)), pid, "project", "")
 
     def test_a_lone_upgrade_step_is_a_warning_and_does_not_start(self):
         self.proc("up", process(steps=self.ALONE))
@@ -106,7 +106,7 @@ class WorkThatNothingLands(Project):
         """What the refusal raises is what the engine ends the run `failed` with (engine/workflows/flow.py, `flow_fail`)."""
         self.proc("upgrade", process(steps=self.ALONE))
         project = sdlc.load(config.load(self.root))
-        run = runlog.start("old", str(self.root), "upgrade", executor="engine")
+        run = runlog.start("old", str(self.root), "upgrade")
         runlog.begin(run.id, "upgrade", "m")
         runlog.end(run.id, "failed", cause=runlog.CHANGE, ending=ending_for("failed"))
         runlog.finish(run.id, "failed")
@@ -135,7 +135,7 @@ class FactoryLayer(unittest.TestCase):
         blocks = sdlc.factory_blocks(catalog)
         self.assertIn("factory:upgrade", blocks)
         self.assertEqual({b.kind for b in blocks.values()} - set(sdlc.KINDS), set())
-        self.assertEqual(catalog.executors, ["session", "engine"])  # only what runs flows
+        self.assertFalse(hasattr(catalog, "executors"))  # every run executes in the engine: nothing to choose
 
     def test_every_agent_runs_a_skill_that_exists(self):
         for block in sdlc.factory_blocks().values():
@@ -308,11 +308,9 @@ class Processes(Project):
                     self.assertIn(f"{key} is no longer read", said)
                 self.assertIn("the same cause again asks you", said)
 
-    def test_block_must_exist_and_run_where_the_process_runs(self):
+    def test_block_must_exist(self):
         self.proc("sample", process(steps=[{"id": "verify", "block": "factory:nope"}]))
         self.assertProblem("block `factory:nope` not found")
-        self.proc("sample", process(runs_in=["ci"], steps=[{"id": "up", "block": "factory:upgrade"}]))
-        self.assertProblem("runs_in: unknown executor `ci`")
 
     def test_settings_are_checked_against_the_catalog(self):
         self.proc("sample", process(steps=[{"id": "up", "block": "factory:upgrade", "model": "gpt"}]))
@@ -359,7 +357,7 @@ class Processes(Project):
 
     def test_a_model_means_its_own_context(self):
         # a session-capable flow may name a model on any agent step: that step runs as a fresh subagent on it
-        self.proc("sample", process(runs_in=["session"], steps=[{"id": "up", "block": "factory:upgrade", "model": "opus"}]))
+        self.proc("sample", process(steps=[{"id": "up", "block": "factory:upgrade", "model": "opus"}]))
         self.assertEqual(self.errors(), [])
 
     def test_triggers(self):
@@ -423,7 +421,7 @@ class Processes(Project):
     def test_three_kinds_and_a_scripts_settings(self):
         # a block's kind is agent, script or human (D-31): any other is refused
         self.write(".factory/blocks/old.toml", 'kind = "check"\nname = "Old"\ndoes = "x"\nrun = ["true"]\n'
-                                               'runs_in = ["session"]\n')
+                                               '')
         self.proc("sample", process())
         self.assertProblem("`kind` must be one of agent, script, human")
         (self.root / ".factory/blocks/old.toml").unlink()
@@ -458,7 +456,7 @@ class ScriptOutcomes(Project):
 
     def gate(self, outcomes='["conflict"]'):
         self.write(".factory/blocks/gate.toml", 'kind = "script"\nname = "Gate"\ndoes = "Gates."\nrun = ["true"]\n'
-                                                f'runs_in = ["engine"]\noutcomes = {outcomes}\n')
+                                                f'outcomes = {outcomes}\n')
 
     def steps(self, exits):
         return [{"id": "fix", "block": "factory:verify"}, {"id": "g", "block": "repo:gate", "exits": exits}]
@@ -487,7 +485,7 @@ class ScriptOutcomes(Project):
             self.proc("sample", process(steps=self.steps({"ok": "end"})))
             self.assertProblem("`outcomes`")
         self.write(".factory/blocks/gate.toml", 'kind = "agent"\nname = "G"\ndoes = "g"\nskill = "upgrade"\n'
-                                                'runs_in = ["engine"]\noutcomes = ["conflict"]\n')
+                                                'outcomes = ["conflict"]\n')
         self.proc("sample", process(steps=[{"id": "g", "block": "repo:gate"}]))
         self.assertProblem("only a script block has `outcomes`")
 
@@ -497,7 +495,7 @@ class ScriptOutcomes(Project):
 
     def test_a_scripts_routes_are_its_steps_never_a_default(self):
         self.write(".factory/blocks/gate.toml", 'kind = "script"\nname = "Gate"\ndoes = "Gates."\nrun = ["true"]\n'
-                                                'runs_in = ["engine"]\noutcomes = ["conflict"]\n'
+                                                'outcomes = ["conflict"]\n'
                                                 '[defaults]\nexits = {conflict = "fix"}\n')
         self.proc("sample", process(steps=self.steps({"ok": "end"})))
         self.assertProblem("defaults.exits: a script's routes name its flow's steps")
@@ -555,7 +553,7 @@ class ScriptOutcomes(Project):
         self.write(".factory.toml", "[verify]\ncommands = ['true']\n[sdlc]\nreplace = { \"factory:landed\" = "
                                     "\"repo:mygate\" }\n")
         self.write(".factory/blocks/mygate.toml", 'kind = "script"\nname = "G"\ndoes = "g"\nrun = ["true"]\n'
-                                                  'runs_in = ["engine", "session"]\n')
+                                                  '')
         self.proc("sample", process(steps=[{"id": "fix", "block": "factory:verify"},
                                            {"id": "g", "block": "factory:landed", "exits": {"conflict": "fix"}}]))
         self.assertProblem("exits: `conflict` is not `ok` or a word block `repo:mygate` (in place of "
@@ -568,7 +566,7 @@ class HandsOver(Project):
     def block(self, hands_over, kind="script"):
         rest = 'run = ["true"]' if kind == "script" else 'skill = "upgrade"'
         self.write(".factory/blocks/give.toml", f'kind = "{kind}"\nname = "Give"\ndoes = "Gives."\n{rest}\n'
-                                                f'runs_in = ["engine"]\nhands_over = {hands_over}\n')
+                                                f'hands_over = {hands_over}\n')
         self.proc("sample", process(steps=[{"id": "give", "block": "repo:give"}]))
 
     def test_a_script_hands_over_the_catalogs_actions_on_any_target(self):
@@ -635,7 +633,7 @@ class Revisions(Project):
             step.update(over)
             for key in [k for k, v in over.items() if v is None]:
                 del step[key]
-        self.proc("sample", process(steps=steps, runs_in=["session", "engine"]))
+        self.proc("sample", process(steps=steps))
 
     def test_a_revise_route_and_its_step_check_clean(self):
         self.with_steps()
@@ -660,7 +658,7 @@ class Revisions(Project):
         steps = json.loads(json.dumps(self.STEPS))
         del steps[2]["exits"]
         steps.insert(3, {"id": "recheck", "block": "factory:verify", "side": True, "exits": {"ok": "approve"}})
-        self.proc("sample", process(steps=steps, runs_in=["session", "engine"]))
+        self.proc("sample", process(steps=steps))
         self.assertProblem("step `revise-design`: resume: say where the run goes on when it is done: `exits.ok`")
         # alone, the path is left out with the route to it, as any side path that cannot run (a note, not an error)
         for changed, words in (({"revise_design": {"resume": "nowhere"}}, "resumes `nowhere`, which this flow does not have"),
@@ -782,7 +780,7 @@ class SideSteps(Project):
     PATH = [{"id": "a", "block": "factory:verify", "exits": {"ok": "end"}},
             {"id": "b", "block": "factory:verify"},
             {"id": "fix", "block": "factory:verify", "side": True, "exits": {"ok": "b"}}]
-    GATE = 'kind = "script"\nname = "Gate"\ndoes = "Gates."\nrun = ["true"]\nruns_in = ["engine", "session"]\n' \
+    GATE = 'kind = "script"\nname = "Gate"\ndoes = "Gates."\nrun = ["true"]\n' \
            'outcomes = ["conflict"]\n'
 
     def made(self, pid="sample"):
@@ -956,7 +954,7 @@ class SideSteps(Project):
 
     def test_the_plan_numbers_the_normal_pass_and_says_how_a_side_step_is_entered(self):
         self.write(".factory/blocks/gate.toml", self.GATE)
-        self.proc("sample", process(runs_in=["engine", "session"], steps=[
+        self.proc("sample", process(steps=[
             {"id": "g", "block": "repo:gate", "exits": {"conflict": "fix"}}, {"id": "b", "block": "factory:verify"},
             {"id": "fix", "block": "factory:verify", "side": True},
             {"id": "re", "block": "factory:verify", "side": True, "exits": {"ok": "g"}}]))
@@ -977,18 +975,17 @@ class ProjectLayer(Project):
             name = "Design"
             does = "Writes a design."
             skill = "design-task"
-            runs_in = ["session"]
             [defaults]
             model = "opus"
         """))
-        self.proc("sample", process(runs_in=["session"], steps=[{"id": "d", "block": "repo:design"}]))
+        self.proc("sample", process(steps=[{"id": "d", "block": "repo:design"}]))
         self.assertProblem("skill `design-task` not found in .claude/skills")
         self.write(".claude/skills/design-task/SKILL.md", "---\nname: design-task\ndescription: Designs.\n---\n")
         self.assertEqual(self.errors(), [])
-        self.proc("sample", process(runs_in=["session"], steps=[{"id": "d", "block": "skill:design-task"}]))
+        self.proc("sample", process(steps=[{"id": "d", "block": "skill:design-task"}]))
         self.assertEqual(self.errors(), [])  # the skill itself, no block file
         self.write(".factory/blocks/old.toml", 'kind = "agent"\nname = "O"\ndoes = "o"\nskill = "design-task"\n'
-                                              'runs_in = ["session"]\ntools = ["github-read"]\n')
+                                              'tools = ["github-read"]\n')
         self.assertProblem("unknown key `tools`")
 
     def test_sdlc_settings_extend_the_catalog(self):
@@ -1014,7 +1011,7 @@ class CodeOverAgent(Project):
         self.write(".claude/skills/tidy/SKILL.md", "---\nname: tidy\ndescription: Tidies.\n---\n\nTidy the code. "
                                                    "Run `make lint FILES` before you finish, and fix what it reports.\n")
         after = [{"name": "lint", "run": "make lint \"$FACTORY_SUBJECT\" > /dev/null"}]
-        self.proc("sample", process(runs_in=["session"], steps=[{"id": "tidy", "block": "skill:tidy", "after": after}]))
+        self.proc("sample", process(steps=[{"id": "tidy", "block": "skill:tidy", "after": after}]))
         flagged = [w for w in self.warnings() if "`make lint`" in w]
         self.assertEqual(len(flagged), 1, self.warnings())
         self.assertIn("step `tidy`", flagged[0])
@@ -1025,17 +1022,17 @@ class CodeOverAgent(Project):
         self.write(".claude/skills/tidy/SKILL.md", "---\nname: tidy\ndescription: Tidies.\n---\n\nNever run `make lint`"
                                                    " yourself. Run `make format` first.\n")
         after = [{"name": "lint", "run": "make lint"}]
-        self.proc("sample", process(runs_in=["session"], steps=[{"id": "tidy", "block": "skill:tidy", "after": after}]))
+        self.proc("sample", process(steps=[{"id": "tidy", "block": "skill:tidy", "after": after}]))
         self.assertEqual([w for w in self.warnings() if "already runs" in w], [])  # a ban is not an order; format is not lint
-        self.proc("sample", process(runs_in=["session"], steps=[{"id": "tidy", "block": "skill:tidy", "after": after,
+        self.proc("sample", process(steps=[{"id": "tidy", "block": "skill:tidy", "after": after,
                                                                  "instructions": "Run `make lint` at the end."}]))
         self.assertEqual(len([w for w in self.warnings() if "already runs" in w]), 1)
 
     def test_what_check_says_of_one_flow_is_what_its_page_shows(self):
         self.write(".claude/skills/tidy/SKILL.md", "---\nname: tidy\ndescription: Tidies.\n---\n\nRun `make lint`.\n")
         after = [{"name": "lint", "run": "make lint"}]
-        self.proc("sample", process(runs_in=["session"], steps=[{"id": "tidy", "block": "skill:tidy", "after": after}]))
-        self.proc("other", process(runs_in=["session"]))
+        self.proc("sample", process(steps=[{"id": "tidy", "block": "skill:tidy", "after": after}]))
+        self.proc("other", process())
         found = sdlc.flow_findings(config.load(self.root), "sample")
         self.assertEqual(found["errors"], [])
         self.assertEqual(len(found["warnings"]), 1)
@@ -1077,10 +1074,10 @@ class Cli(Project):
         self.assertEqual(self.run_cli("block", "factory:nope")[0], 1)
 
     def test_check_fails_with_every_problem_named(self):
-        self.proc("sample", process(runs_in=["mars"]))
+        self.proc("sample", process(steps=[{"id": "verify", "block": "factory:nope"}]))
         code, out, err = self.run_cli("check")
         self.assertEqual(code, 1)
-        self.assertIn("sample.json: runs_in: unknown executor `mars`", out)
+        self.assertIn("sample.json: step `verify`: block `factory:nope` not found", out)
         self.assertIn("FAILED", err)
 
     def test_the_writer_refuses_an_invalid_process(self):
@@ -1100,7 +1097,7 @@ class ShowSays(Project):
 
     def steps(self, text=""):
         self.write(".factory.toml", "[verify]\ncommands = ['true']\n" + text)
-        self.proc("sample", process(runs_in=["session"], steps=[
+        self.proc("sample", process(steps=[
             {"id": "design", "block": "skill:design-task"}, {"id": "review", "block": "factory:skills-review"},
             {"id": "verify", "block": "factory:verify"}]))
         code, out, _ = self.run_cli("show", "sample", "--json")
@@ -1137,46 +1134,63 @@ class ShowSays(Project):
         self.assertLess(text.index("replaced by skill:mine"), text.index("guidance .factory/guidance/mine.md"))
 
 
-class ProjectDefault(Project):
-    """A flow with no `runs_in` runs where the project's `[sdlc] runs_in` says (docs/factory-sdlc.md, "Where a run
-    executes"); `check` reads that effective set."""
+class RunsInGone(Project):
+    """Every run executes in the engine (docs/factory-sdlc.md, "Where a run executes: the engine"): a flow or a block
+    that still names `runs_in` is refused with the reason, and the commands that drove a session's run say what runs
+    instead."""
 
-    def default(self, runs_in: str):
-        self.write(".factory.toml", f"[verify]\ncommands = ['true']\n[sdlc]\nruns_in = {runs_in}\n")
-
-    def plain(self, **over):
-        flow = process(**over)
-        del flow["runs_in"]
-        return flow
-
-    def test_a_flow_without_runs_in_is_accepted_when_the_default_covers_its_blocks(self):
-        self.proc("sample", self.plain())  # factory:verify runs in both; the default is ["engine"]
-        self.assertEqual(self.errors(), [])
-        self.default('["session"]')
+    def test_a_flow_with_runs_in_is_refused_with_the_reason(self):
+        self.proc("sample", process(runs_in=["engine"]))
+        self.assertProblem(f"sample.json: {sdlc.RUNS_IN_GONE}")
+        self.proc("sample", process())
         self.assertEqual(self.errors(), [])
 
-    def test_a_flow_no_executor_can_run_is_reported(self):
-        self.default("[]")
-        self.proc("sample", self.plain())
-        self.assertProblem("sample.json: no executor can run this flow: its `runs_in` is empty and [sdlc] runs_in "
-                           "gives no default")
+    def test_a_flow_that_reads_the_run_news_task_key_is_refused_naming_target_and_subject(self):
+        """`run.waiting`, `run.ended` and `run.late` carry `target` and `subject` for a run on any subject, no `task`."""
+        reads = {"id": "note", "block": "factory:add-to-file",
+                 "inputs": {"file": "notes.md", "text": {"data": "task"}}}
+        self.proc("sample", process(triggers=[{"event": "run.ended"}], steps=[reads]))
+        self.assertProblem("the run news (run.ended) carries no `task`: a run on any subject says it with `target`")
+        self.assertProblem("`subject` (its key)")
+        reads["inputs"]["text"] = {"data": "subject"}
+        self.proc("sample", process(triggers=[{"event": "run.ended"}], steps=[reads]))
+        self.assertFalse([e for e in self.errors() if "carries no `task`" in e])
+        reads["inputs"]["text"] = {"data": "task"}  # other news may carry a `task` of its own
+        self.proc("sample", process(triggers=[{"event": "task.approved"}], steps=[reads]))
+        self.assertFalse([e for e in self.errors() if "carries no `task`" in e])
 
-    def test_a_defaulted_flow_whose_block_lacks_the_default_executor_is_reported(self):
+    def test_a_block_with_runs_in_is_refused_with_the_reason(self):
         self.write(".factory/blocks/here.toml", 'kind = "script"\nname = "Here"\ndoes = "Runs here."\nrun = ["true"]\n'
                                                 'runs_in = ["session"]\n')
-        self.proc("sample", self.plain(steps=[{"id": "here", "block": "repo:here"}]))
-        self.assertProblem("block `repo:here` can't run in engine (it runs in session)")
-        self.default('["session"]')
-        self.assertEqual(self.errors(), [])
+        self.proc("sample", process(steps=[{"id": "here", "block": "repo:here"}]))
+        self.assertProblem(sdlc.RUNS_IN_GONE)
 
-    def test_an_unknown_name_in_the_default_is_named_and_show_marks_the_default(self):
-        self.default('["mars"]')
-        self.assertProblem("[sdlc] runs_in: unknown executor `mars` (one of ")
-        self.default('["session"]')
-        self.proc("sample", self.plain())
-        self.proc("own", process())
-        self.assertIn("Sample (sample), runs in session (project default)", self.run_cli("show", "sample")[1])
-        self.assertIn("Sample (own), runs in engine\n", self.run_cli("show", "own")[1])
+    def test_a_flow_that_extends_another_with_runs_in_is_refused_with_the_reason(self):
+        self.proc("mine", {"extends": "factory:doctor", "runs_in": ["session"]})
+        self.assertProblem(f"mine.json: {sdlc.RUNS_IN_GONE}")
+
+    def test_the_projects_sdlc_runs_in_is_no_longer_read_and_check_says_so(self):
+        self.write(".factory.toml", "[verify]\ncommands = ['true']\n[sdlc]\nruns_in = ['session']\n")
+        self.proc("sample", process())
+        report = sdlc.check(config.load(self.root))
+        self.assertEqual(report.errors, [])
+        self.assertTrue(any("sdlc.runs_in is no longer read" in w for w in report.warnings), report.warnings)
+        self.assertFalse(hasattr(config.load(self.root).sdlc, "runs_in"))
+
+    def test_a_session_start_is_refused_with_the_engines_command(self):
+        self.proc("sample", process())
+        for gone, instead in (("start", "factory engine flow run"), ("next", "factory engine flow watch"),
+                              ("answer", "factory engine flow answer"), ("stop", "factory engine flow stop"),
+                              ("begin", "the engine runs every step")):
+            with self.subTest(gone):
+                code, _, err = self.run_cli("run", gone, "sample")
+                self.assertEqual(code, 1)
+                self.assertIn(f"`factory sdlc run {gone}` is gone: every run executes in the engine", err)
+                self.assertIn(instead, err)
+
+    def test_show_names_the_flow_and_no_executor(self):
+        self.proc("sample", process())
+        self.assertIn("Sample (sample)\n", self.run_cli("show", "sample")[1])
 
 
 class SupportResolve(unittest.TestCase):
@@ -1196,8 +1210,8 @@ class CheckThePair(unittest.TestCase):
     """`factory sdlc check` reads the code with the config branch's head: a code change that would break the live
     flows fails it, in any project; with no branch it reads `.factory.toml` alone; a copy left on the default branch is
     named."""
-    BLOCK = 'kind = "script"\nname = "Mine"\ndoes = "the project\'s own step"\nrun = ["true"]\nruns_in = ["engine"]\n'
-    FLOW = json.dumps({"name": "Mine", "runs_in": ["engine"], "triggers": [{"manual": True}],
+    BLOCK = 'kind = "script"\nname = "Mine"\ndoes = "the project\'s own step"\nrun = ["true"]\n'
+    FLOW = json.dumps({"name": "Mine", "triggers": [{"manual": True}],
                        "steps": [{"id": "mine", "block": "repo:mine"}]})
 
     def setUp(self):

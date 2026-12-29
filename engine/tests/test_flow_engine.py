@@ -37,7 +37,7 @@ from factory_runtime.temporal import data_converter
 from factory_runtime.testing import local_env
 import isolation
 from engine import attributes
-from engine import actions, backlog, behind, handover, ops, process, schedules
+from engine import actions, backlog, handover, ops, process, schedules
 from engine import worker as worker_mod
 from engine.activities import flows as flow_acts
 from engine.activities import repo as repo_acts
@@ -50,7 +50,8 @@ from engine.factory import flow as factory_flow
 from engine.factory import locks as factory_locks
 from engine.factory import sdlc as factory_sdlc
 from engine.factory import starts as factory_starts
-from engine.models import CiControlResult, EmitInput, EmitResult, FlowInput, FlowRef, FlowStepInput, StepInput, SweepResult
+from engine.models import (BUILD_WAIT, AnswerInput, CiControlResult, EmitInput, EmitResult, FlowAnswerInput, FlowInput,
+                           FlowRef, FlowStepInput, StepInput, SweepResult, WaitFacts, build_wait_id)
 from engine.settings import NAMESPACE, TASK_QUEUE, EngineSettings
 from engine.worker import make_worker
 from engine.workflows import flow as flow_wf
@@ -81,28 +82,28 @@ AGENT = ("printf '%s\\036' \"$*\" >> \"$REPO/../agent-calls.log\"; "
          "*) echo '{\"status\": \"done\"}' ;; esac")
 SESSION_ARGS = '\nsession_args = ["--session-id", "{session}"]\nresume_args = ["--resume", "{session}"]\n'  # a client that names and resumes
 BLOCKS = {
-    "plan.toml": 'kind = "agent"\nname = "Plan"\ndoes = "Plans."\nskill = "write-plan"\nruns_in = ["engine", "session"]\n',
-    "build.toml": 'kind = "agent"\nname = "Build"\ndoes = "Builds."\nskill = "build-note"\nruns_in = ["engine", "session"]\n',
-    "ask.toml": 'kind = "agent"\nname = "Ask"\ndoes = "Asks."\nskill = "ask-note"\nruns_in = ["engine"]\n',
-    "silent.toml": 'kind = "agent"\nname = "Silent"\ndoes = "Says nothing."\nskill = "say-nothing"\nruns_in = ["engine"]\n',
-    "late.toml": 'kind = "agent"\nname = "Late"\ndoes = "Says it late."\nskill = "late-result"\nruns_in = ["engine"]\n',
-    "crash.toml": 'kind = "agent"\nname = "Crash"\ndoes = "Crashes once."\nskill = "crash-once"\nruns_in = ["engine"]\n',
-    "hang.toml": 'kind = "agent"\nname = "Hang"\ndoes = "Hangs once."\nskill = "hang-once"\nruns_in = ["engine"]\n',
+    "plan.toml": 'kind = "agent"\nname = "Plan"\ndoes = "Plans."\nskill = "write-plan"\n',
+    "build.toml": 'kind = "agent"\nname = "Build"\ndoes = "Builds."\nskill = "build-note"\n',
+    "ask.toml": 'kind = "agent"\nname = "Ask"\ndoes = "Asks."\nskill = "ask-note"\n',
+    "silent.toml": 'kind = "agent"\nname = "Silent"\ndoes = "Says nothing."\nskill = "say-nothing"\n',
+    "late.toml": 'kind = "agent"\nname = "Late"\ndoes = "Says it late."\nskill = "late-result"\n',
+    "crash.toml": 'kind = "agent"\nname = "Crash"\ndoes = "Crashes once."\nskill = "crash-once"\n',
+    "hang.toml": 'kind = "agent"\nname = "Hang"\ndoes = "Hangs once."\nskill = "hang-once"\n',
 }
 RESULTS = {  # one agent step each: blocked until answered, then the run goes on; no result ever; a result once asked again
-    "asks": {"name": "Asks", "runs_in": ["engine"], "triggers": [{"manual": True}],
+    "asks": {"name": "Asks", "triggers": [{"manual": True}],
              "steps": [{"id": "ask", "block": "repo:ask"}, {"id": "build", "block": "repo:build"}]},
-    "silent": {"name": "Silent", "runs_in": ["engine"], "triggers": [{"manual": True}],
+    "silent": {"name": "Silent", "triggers": [{"manual": True}],
                "steps": [{"id": "look", "block": "repo:silent"}]},
-    "late": {"name": "Late", "runs_in": ["engine"], "triggers": [{"manual": True}],
+    "late": {"name": "Late", "triggers": [{"manual": True}],
              "steps": [{"id": "look", "block": "repo:late"}]},
-    "crash": {"name": "Crash", "runs_in": ["engine"], "triggers": [{"manual": True}],
+    "crash": {"name": "Crash", "triggers": [{"manual": True}],
               "steps": [{"id": "look", "block": "repo:crash"}]},
-    "hang": {"name": "Hang", "runs_in": ["engine"], "triggers": [{"manual": True}],
+    "hang": {"name": "Hang", "triggers": [{"manual": True}],
              "steps": [{"id": "look", "block": "repo:hang"}]},
 }
 DEMO = {
-    "name": "Demo delivery", "runs_in": ["engine", "session"], "triggers": [{"manual": True, "on": "task"}],
+    "name": "Demo delivery", "triggers": [{"manual": True, "on": "task"}],
     "steps": [
         {"id": "plan", "block": "repo:plan",
          "before": [{"name": "has a task", "run": "test -n \"$FACTORY_SUBJECT\""}]},
@@ -114,18 +115,18 @@ DEMO = {
     ],
 }
 AFTER = {
-    "name": "After a build", "runs_in": ["engine"], "triggers": [{"event": "demo.built"}, {"schedule": "0 6 * * 1"}],
+    "name": "After a build", "triggers": [{"event": "demo.built"}, {"schedule": "0 6 * * 1"}],
     "steps": [{"id": "note", "block": "factory:verify"}],
 }
 
 
 LOOP = {  # a flow that, on its own event, emits it again: a chain the depth guard must stop
-    "name": "Loop", "runs_in": ["engine"], "triggers": [{"event": "demo.loop"}],
+    "name": "Loop", "triggers": [{"event": "demo.loop"}],
     "steps": [{"id": "plan", "block": "repo:plan"},
               {"id": "again", "block": "factory:emit", "announce": "demo.loop"}],
 }
 ON_MERGE = {
-    "name": "On merge", "runs_in": ["engine"], "triggers": [{"event": "pr.merged"}],
+    "name": "On merge", "triggers": [{"event": "pr.merged"}],
     "steps": [{"id": "note", "block": "factory:verify"}],
 }
 GATE = "test -f fixed || { echo 'fixed is missing: write it'; exit 3; }"  # passes once the agent was sent it back
@@ -133,13 +134,13 @@ GATE = "test -f fixed || { echo 'fixed is missing: write it'; exit 3; }"  # pass
 
 def checked_flow(gate: str, **limits: int | float) -> dict:
     """One agent step whose `after` check is `gate`: the flow a failing check is sent back to the agent in."""
-    return {"name": "Checked", "runs_in": ["engine"], "triggers": [{"manual": True}],
+    return {"name": "Checked", "triggers": [{"manual": True}],
             **({"limits": limits} if limits else {}),
             "steps": [{"id": "plan", "block": "repo:plan", "after": [{"name": "gate", "run": gate}]}]}
 
 
 REVISE = {  # a decision whose Revise resumes the plan's session; the review between them does not run again
-    "name": "Revise", "runs_in": ["engine"], "triggers": [{"manual": True, "on": "task"}],
+    "name": "Revise", "triggers": [{"manual": True, "on": "task"}],
     "steps": [{"id": "plan", "block": "repo:plan"},
               {"id": "review", "block": "repo:build"},
               {"id": "approve", "block": "factory:approve", "exits": {"revise": "revise-plan"}},
@@ -231,9 +232,8 @@ class EngineCase(unittest.IsolatedAsyncioTestCase):
         await worker_fixture.current(self, self.client, self.settings, self.build)
 
     async def result(self, workflow_id: str) -> dict:
-        handle = self.client.get_workflow_handle(workflow_id)
-        res = await asyncio.wait_for(handle.result(), timeout=120)
-        return res.model_dump() if hasattr(res, "model_dump") else dict(res)
+        """The workflow's result once it ends, or `waiting` while its run waits for a person (worker_fixture.settled)."""
+        return await worker_fixture.settled(self.client, self.ends, workflow_id, self.settings.heartbeat_timeout_seconds)
 
     def prompts(self) -> list[str]:
         """Each agent call's argv as one text: the prompt (on lines), then the model."""
@@ -395,7 +395,7 @@ class FlowEngineTest(EngineCase):
             self.assertNotEqual(third["state"], "skipped")  # and the work can be run again
 
     async def test_a_run_the_machines_sleep_cut_short_can_be_resumed_and_says_its_step_runs_again(self):
-        run = runlog.start("local/demo", str(self.repo), "demo", target="task", subject="T-9", executor="engine")
+        run = runlog.start("local/demo", str(self.repo), "demo", target="task", subject="T-9")
         runlog.begin(run.id, "build", "")
         runlog.end(run.id, "interrupted", ending=endingsources.EngineSource().ending(endingsources.EngineFact(
             "build", "slept", since="2026-12-01T02:10:00+00:00", until="2026-12-01T07:40:00+00:00")))
@@ -403,7 +403,7 @@ class FlowEngineTest(EngineCase):
         said = ops.resume_preview(self.settings, run.id)
         self.assertEqual(said["after"], "build")
         self.assertIn("runs again", said["then"])
-        broke = runlog.start("local/demo", str(self.repo), "demo", target="task", subject="T-11", executor="engine")
+        broke = runlog.start("local/demo", str(self.repo), "demo", target="task", subject="T-11")
         runlog.begin(broke.id, "build", "")
         runlog.end(broke.id, "failed", cause=runlog.CHANGE,
                    ending=factory_flow.not_ready("build", runlog.CHANGE, "it broke", 20))
@@ -412,7 +412,7 @@ class FlowEngineTest(EngineCase):
         with mock.patch.object(factory_flow, "plan", return_value=[{"id": "build", "face": "production"}]):
             with self.assertRaisesRegex(ops.OpError, "changing production"):  # never a second go at production
                 ops.resume_preview(self.settings, broke.id)
-        other = runlog.start("local/demo", str(self.repo), "demo", target="task", subject="T-10", executor="engine")
+        other = runlog.start("local/demo", str(self.repo), "demo", target="task", subject="T-10")
         runlog.finish(other.id, "interrupted")  # ended with no step cut short: nothing to go on from
         with self.assertRaisesRegex(ops.OpError, "machine's sleep cut short"):
             ops.resume_preview(self.settings, other.id)
@@ -738,9 +738,9 @@ class FlowEngineTest(EngineCase):
                  'case $n in 1) echo "alpha is wrong";; 2) echo "beta is wrong";; *) exit 0;; esac\nexit 3\n')
         self.commit({"check.sh": check,
                      ".factory/blocks/check.toml": 'kind = "script"\nname = "Check"\ndoes = "Checks."\n'
-                                                  'run = ["sh check.sh"]\nruns_in = ["engine"]\n',
+                                                  'run = ["sh check.sh"]\n',
                      ".factory/processes/round.json": json.dumps({
-                         "name": "Round", "runs_in": ["engine"], "triggers": [{"manual": True}],
+                         "name": "Round", "triggers": [{"manual": True}],
                          "steps": [{"id": "plan", "block": "repo:plan", "makes": ["plan.md"]},
                                    {"id": "check", "block": "repo:check", "on_fail": {"back_to": "plan"}}]})})
         async with self.worker:
@@ -800,10 +800,10 @@ class FlowEngineTest(EngineCase):
                   "Scope now lists `.factory.toml`, which the approved design did not\", \"outcome\": \"widened\"}' "
                   "> \"$FACTORY_RESULT\"; }")
         self.commit({".factory/blocks/scope.toml": 'kind = "script"\nname = "Scope"\ndoes = "Says what widened."\n'
-                                                  f'run = [{json.dumps(report)}]\nruns_in = ["engine"]\n'
+                                                  f'run = [{json.dumps(report)}]\n'
                                                   'outcomes = ["widened"]\n',
                      ".factory/processes/widen.json": json.dumps({
-                         "name": "Widen", "runs_in": ["engine"], "triggers": [{"manual": True, "on": "task"}],
+                         "name": "Widen", "triggers": [{"manual": True, "on": "task"}],
                          "steps": [{"id": "approve", "block": "factory:approve"},
                                    {"id": "build", "block": "repo:build"},
                                    {"id": "scope", "block": "repo:scope", "exits": {"widened": "approve"}}]})})
@@ -829,9 +829,9 @@ class FlowEngineTest(EngineCase):
         with no worker, and each step's links in the step's completed activity: the record is Temporal's to give."""
         made = "printf '%s' '{\"summary\": \"made\", \"links\": [{\"label\": \"PR\", \"url\": \"https://x.example/1\"}]}' > \"$FACTORY_RESULT\""
         self.commit({".factory/blocks/make.toml": 'kind = "script"\nname = "Make"\ndoes = "Makes a thing."\n'
-                                                 f'run = [{json.dumps(made)}]\nruns_in = ["engine"]\n',
+                                                 f'run = [{json.dumps(made)}]\n',
                      ".factory/processes/make.json": json.dumps({
-                         "name": "Make", "runs_in": ["engine"], "triggers": [{"manual": True, "on": "task"}],
+                         "name": "Make", "triggers": [{"manual": True, "on": "task"}],
                          "steps": [{"id": "make", "block": "repo:make"}]})})
         async with self.worker:
             await self.current()
@@ -902,7 +902,7 @@ class FlowEngineTest(EngineCase):
 
 
 PICTURES = {  # a draft that reads the images the run was started with, and its revision; "changes" drafts again
-    "name": "Pictures", "runs_in": ["engine"], "triggers": [{"manual": True}],
+    "name": "Pictures", "triggers": [{"manual": True}],
     "steps": [{"id": "draft", "block": "repo:plan", "inputs": {"shots": {"images": True}}},
               {"id": "approve", "block": "factory:approve", "exits": {"revise": "revise-draft", "changes": "draft"}},
               {"id": "revise-draft", "block": "repo:plan", "side": True, "resume": "draft",
@@ -1065,7 +1065,7 @@ class FailureClassTest(EngineCase):
         flaky = f"test -e {self.base}/flaked || {{ touch {self.base}/flaked; exit 75; }}"
         self.commit({".factory/blocks/flaky.toml": light(flaky),
                      ".factory/processes/flaky.json": json.dumps({
-                         "name": "Flaky", "runs_in": ["engine"], "triggers": [{"manual": True}],
+                         "name": "Flaky", "triggers": [{"manual": True}],
                          "steps": [{"id": "check", "block": "repo:flaky"}]})})
         async with self.worker:
             await self.current()
@@ -1082,7 +1082,7 @@ class FailureClassTest(EngineCase):
         killed = f"test -e {self.base}/killed || {{ touch {self.base}/killed; kill -TERM $$; }}"
         self.commit({".factory/blocks/before.toml": light("true"), ".factory/blocks/waits.toml": light(killed),
                      ".factory/processes/waits.json": json.dumps({
-                         "name": "Waits", "runs_in": ["engine"], "triggers": [{"manual": True}],
+                         "name": "Waits", "triggers": [{"manual": True}],
                          "steps": [{"id": "build", "block": "repo:before"},
                                    {"id": "landed", "block": "repo:waits", "transient_exits": [],
                                     "on_fail": {"back_to": "build"}}]})})
@@ -1103,7 +1103,7 @@ class FailureClassTest(EngineCase):
         script = f"test -e {self.base}/merged || echo '{wait}' > \"$FACTORY_RESULT\""
         self.commit({".factory/blocks/pr.toml": light(script) + 'waits = ["pr.merged"]\n',
                      ".factory/processes/pr.json": json.dumps({
-                         "name": "Pr", "runs_in": ["engine"], "triggers": [{"manual": True}],
+                         "name": "Pr", "triggers": [{"manual": True}],
                          "steps": [{"id": "merged", "block": "repo:pr"}]})})
         async with self.worker:
             await self.current()
@@ -1134,7 +1134,7 @@ class FailureClassTest(EngineCase):
     async def test_a_failure_of_the_change_counts_against_its_tries(self):
         self.commit({".factory/blocks/broken.toml": light("exit 1"),
                      ".factory/processes/broken.json": json.dumps({
-                         "name": "Broken", "runs_in": ["engine"], "triggers": [{"manual": True}],
+                         "name": "Broken", "triggers": [{"manual": True}],
                          "steps": [{"id": "check", "block": "repo:broken"}]})})
         async with self.worker:
             await self.current()
@@ -1281,7 +1281,7 @@ class SleptScriptStepTest(SleptCase):
         hang = f"test -e {self.base}/hung || {{ touch {self.base}/hung; sleep 60; }}"  # its first run outlasts the beats
         self.commit({".factory/blocks/hang-script.toml": light(hang),
                      ".factory/processes/hang-script.json": json.dumps({
-                         "name": "Hang script", "runs_in": ["engine"], "triggers": [{"manual": True}],
+                         "name": "Hang script", "triggers": [{"manual": True}],
                          "steps": [{"id": "look", "block": "repo:hang-script"}]})})
 
     async def test_a_script_step_lost_while_the_machine_slept_runs_again(self):
@@ -1307,10 +1307,10 @@ class SleptScriptStepTest(SleptCase):
         self.nap = None
         self.commit({".factory/blocks/quick.toml": light("true"), ".factory/blocks/note.toml": light("true"),
                      ".factory/processes/says-script.json": json.dumps({
-                         "name": "Says", "runs_in": ["engine"], "triggers": [{"manual": True}],
+                         "name": "Says", "triggers": [{"manual": True}],
                          "steps": [{"id": "look", "block": "repo:quick", "announce": "demo.said"}]}),
                      ".factory/processes/heard.json": json.dumps({
-                         "name": "Heard", "runs_in": ["engine"], "triggers": [{"event": "demo.said"}],
+                         "name": "Heard", "triggers": [{"event": "demo.said"}],
                          "steps": [{"id": "note", "block": "repo:note"}]})})
         real, tries, asked_again = factory_flow.execute, [], threading.Event()
         self.addCleanup(asked_again.set)
@@ -1340,25 +1340,25 @@ class SleptScriptStepTest(SleptCase):
             self.assertEqual(tries, [1, 1])
 
 
-WATCHER = {"name": "Watcher", "runs_in": ["engine"], "coalesce": True,
+WATCHER = {"name": "Watcher", "coalesce": True,
            "triggers": [{"manual": True}, {"event": "demo.tick"}, {"schedule": "0 3 1 1 *"}],
            "steps": [{"id": "look", "block": "repo:look"}]}
-IDLER = {"name": "Idler", "runs_in": ["engine"], "coalesce": True,  # decides at its trigger (sdlc.trigger_read)
+IDLER = {"name": "Idler", "coalesce": True,  # decides at its trigger (sdlc.trigger_read)
          "triggers": [{"manual": True}, {"event": "demo.tick"}, {"schedule": "0 3 1 1 *"}],
          "steps": [{"id": "look", "block": "repo:idle", "exits": {"idle": "end"}},
                    {"id": "note", "block": "repo:note"}]}
 WATCHER_SCHEDULE = "schedule/local/demo/flow-watcher-0"
 WATCHER_ID = "flow/local/demo/watcher/one"
-ASK = {"name": "Ask", "runs_in": ["engine"], "triggers": [{"manual": True, "on": "task"}],
+ASK = {"name": "Ask", "triggers": [{"manual": True, "on": "task"}],
        "steps": [{"id": "approve", "block": "factory:approve"}]}
-HEARS = {"name": "Hears", "runs_in": ["engine"], "triggers": [{"event": "run.ended"}, {"event": "run.waiting"}],
+HEARS = {"name": "Hears", "triggers": [{"event": "run.ended"}, {"event": "run.waiting"}],
          "steps": [{"id": "note", "block": "repo:note"}]}
-ECHO = {"name": "Echo", "runs_in": ["engine"], "triggers": [{"event": "run.ended", "on": "task"}],
+ECHO = {"name": "Echo", "triggers": [{"event": "run.ended", "on": "task"}],
         "steps": [{"id": "note", "block": "repo:note"}]}
 
 
 def light(run: str) -> str:
-    return (f'kind = "script"\nname = "Light"\ndoes = "Runs."\nrun = [{json.dumps(run)}]\nruns_in = ["engine"]\n'
+    return (f'kind = "script"\nname = "Light"\ndoes = "Runs."\nrun = [{json.dumps(run)}]\n'
             'checkout = false\n')
 
 
@@ -1398,9 +1398,9 @@ class OneRunAtATime(EngineCase):
         whose list shows it again changed after it finished) goes the one way news goes: owed, sent from the outbox,
         and started by its id. Sent a second time, it starts nothing."""
         self.commit({".factory/processes/repair.json": json.dumps({
-            "name": "Repair", "runs_in": ["engine"], "triggers": [{"event": "pr.conflicted"}],
+            "name": "Repair", "triggers": [{"event": "pr.conflicted"}],
             "steps": [{"id": "note", "block": "repo:note"}]}), ".factory/processes/retry.json": json.dumps({
-                "name": "Retry", "runs_in": ["engine"], "triggers": [{"event": "ci.branch_failed"}],
+                "name": "Retry", "triggers": [{"event": "ci.branch_failed"}],
                 "steps": [{"id": "note", "block": "repo:note"}]})})
         twice = [EmitInput(event="pr.conflicted", repo=str(self.repo), id="pr.conflicted:#4:h1:b1",
                            data={"pr": "4", "branch": "factory/fix", "head": "h1", "url": "u"}),
@@ -1578,7 +1578,7 @@ class OneRunAtATime(EngineCase):
             self.assertEqual(self.looked(), 1)
             await ops.resume(self.client, self.settings, "schedule/local/demo/flow-after-0", "on")  # a plain flow waits
             self.assertEqual(self.runs("after"), [])
-        failed = runlog.start("local/demo", str(self.repo), "watcher", executor="engine")
+        failed = runlog.start("local/demo", str(self.repo), "watcher")
         runlog.finish(failed.id, "failed", says=factory_flow.not_ready(endingsources.THE_RUN, runlog.CHANGE, "it broke", 20))
         with self.assertRaisesRegex(ops.OpError, "runs one at a time and reads the state afresh: start it again instead"):
             ops.resume_preview(self.settings, failed.id)
@@ -1586,27 +1586,31 @@ class OneRunAtATime(EngineCase):
     async def test_a_tasks_run_says_once_that_it_waits_and_that_it_ended(self):
         ref = FlowRef(repo=str(self.repo), project_id="local/demo", process="ask")
 
-        def heard() -> list[tuple[str, dict[str, str]]]:
-            return [(r.event, r.data) for r in self.runs("hears") if r.ended]
+        def heard(flow: str = "ask") -> list[tuple[str, dict[str, str]]]:  # what the listener heard of `flow`'s runs
+            return [(r.event, r.data) for r in self.runs("hears") if r.ended and r.data.get("flow") == flow]
 
         async with self.worker:
             await self.current()
             first = await self.result(await ops.run_flow(self.client, self.settings, str(self.repo), "ask", "task", "T-1"))
             run_id = first["run_id"]
             self.assertNotIn(runlog.SLOT, runlog.get(run_id).data)  # no code: no slot
-            told = {"run": run_id, "task": "T-1", "flow": "ask"}
+            told = {"run": run_id, "target": "task", "subject": "T-1", "flow": "ask"}  # no `task` key: every subject
             await self.until(lambda: len(heard()) == 1, "the listener hears it waits")
-            self.assertEqual(heard(), [("run.waiting", {**told, "result": ""})])
+            self.assertEqual(heard(), [("run.waiting", {**told, "step": "approve", "result": ""})])
             again = FlowStepInput(ref=ref, run_id=run_id, step="approve")
             await as_workflow(runlog.get(run_id).workflow).run(self.acts.flow_wait, again)  # it runs twice
             await self.result(await ops.answer_flow(self.client, self.settings, run_id, "approve", "approved"))
             await self.until(lambda: len(heard()) == 2, "the listener hears it ended")
-            self.assertEqual(heard()[1], ("run.ended", {**told, "result": "ok"}))
+            self.assertEqual(heard()[1], ("run.ended", {**told, "step": "", "result": "ok"}))
             await self.acts._freed(ref, run_id, "run.ended")
-            # a run on the project says neither: the listener's own runs, and this one
-            await self.result(await ops.run_flow(self.client, self.settings, str(self.repo), "watcher"))
-            await asyncio.sleep(1)
-            self.assertEqual(len(self.runs("hears")), 2)
+            self.assertEqual(len(heard()), 2)  # told twice, heard once
+            # a run on any subject says so too: one on the project (the listener's own runs end too, and that chain
+            # stops at the catalog's depth: test_a_plain_flow_following_its_own_end_stops_at_the_chains_depth)
+            watched = await self.result(await ops.run_flow(self.client, self.settings, str(self.repo), "watcher"))
+            await self.until(lambda: heard("watcher"), "the listener hears the project's run ended")
+            self.assertEqual(heard("watcher")[0], ("run.ended", {"run": watched["run_id"], "target": "project",
+                                                                 "subject": "", "flow": "watcher", "step": "",
+                                                                 "result": "ok"}))
 
     async def test_news_that_cannot_be_sent_never_stops_the_run(self):
         async with self.worker:
@@ -1671,11 +1675,11 @@ if "triage-tasks" in prompt.splitlines()[0]:
     (Path(found.group(1)) / "triage.json").write_text((base / "triage.json").read_text())
 print('{"status": "done"}')  # the step's result, on its last line
 """
-DELIVER = {"name": "Deliver", "runs_in": ["engine"], "triggers": [{"manual": True, "on": "task"}],
+DELIVER = {"name": "Deliver", "triggers": [{"manual": True, "on": "task"}],
            "steps": [{"id": "work", "block": "repo:work"}]}
-THINK = {"name": "Think", "runs_in": ["engine"], "triggers": [{"manual": True, "on": "task"}],
+THINK = {"name": "Think", "triggers": [{"manual": True, "on": "task"}],
          "steps": [{"id": "plan", "block": "repo:plan"}]}
-GIVER = {"name": "Giver", "runs_in": ["engine"], "coalesce": True,
+GIVER = {"name": "Giver", "coalesce": True,
          "triggers": [{"manual": True}, {"event": "task.approved"}, {"schedule": "0 3 1 1 *"}],
          "steps": [{"id": "give", "block": "repo:give"}]}
 
@@ -1855,7 +1859,8 @@ class Dispatching(EngineCase):
                              (first, run.depth + 1, f"{run.id}.give.1.0"))
             await self.until(lambda: runlog.get(delivery.id).ended, "the delivery ends")
             # the activity runs again: what it recorded is handed over again, and starts nothing twice
-            again = await self.acts.flow_exec(FlowStepInput(ref=ref, run_id=run.id, step="give", attempt=1))
+            again = await as_workflow(run.workflow).run(self.acts.flow_exec,  # an activity, as the worker runs it
+                                                     FlowStepInput(ref=ref, run_id=run.id, step="give", attempt=1))
             self.assertIn(f"{first} started", again.message)
             self.assertEqual(len(self.runs("deliver")), 1)
             # a run nobody started by hand, and its schedule paused while it works
@@ -1923,8 +1928,9 @@ class Dispatching(EngineCase):
             await self.turn_on()
             await self.act("task.approve", top)
             await self.ended("deliver", 2)
-            first = self.runs("dispatch")[0]
-            self.assertEqual((first.trigger, first.event), ("event", "task.approved"))
+            first = self.runs("dispatch")[0]  # started by news: the approval, or the end of a run on any subject
+            self.assertEqual(first.trigger, "event")  # (turning it on is a run on the project, and tells run.ended)
+            self.assertIn(first.event, ("task.approved", "run.ended"))
             one, two = self.runs("deliver")
             self.assertEqual([(r.subject, r.who, r.person, r.result) for r in (one, two)],
                              [(top, "factory", False, "ok"), (after, "factory", False, "ok")])
@@ -1985,9 +1991,9 @@ class Dispatching(EngineCase):
 
 
 
-SOLO = {"name": "Solo", "runs_in": ["session"], "triggers": [{"manual": True}],
+SOLO = {"name": "Solo", "triggers": [{"manual": True}],
         "steps": [{"id": "approve", "block": "factory:approve"}]}
-NIGHTLY = {"name": "Nightly", "triggers": [{"schedule": "0 6 * * 2"}],  # no runs_in: the project's default
+NIGHTLY = {"name": "Nightly", "triggers": [{"schedule": "0 6 * * 2"}],
            "steps": [{"id": "note", "block": "factory:verify"}]}
 
 
@@ -2009,8 +2015,8 @@ def steps_table() -> list[tuple]:
 
 
 class StartsAndWaits(unittest.TestCase):
-    """Where a run may start and the one record of a wait, on the engine's side, with no Temporal server: every starter
-    refuses through starts.check, flow_wait opens the decision through flow.wait_for_person, and the inbox, the
+    """Where a run may start and the one record of a wait, on the engine's side, with no Temporal server: flow_wait
+    opens the decision through flow.wait_for_person and reads it back through flow.wait_of, and the inbox, the
     terminal's run line and the Desk's marks read through brief.waiting (docs/factory-sdlc.md, "Where a run
     executes")."""
 
@@ -2043,21 +2049,20 @@ class StartsAndWaits(unittest.TestCase):
     def ref(self, process: str = "demo") -> FlowRef:
         return FlowRef(repo=str(self.repo), project_id="local/demo", process=process)
 
-    def started(self, executor: str, subject: str) -> runlog.Run:
+    def started(self, subject: str, workflow: str = "") -> runlog.Run:
         """A run of the demo flow on a task, begun through the one start, its first (agent) step not begun yet."""
         with flow_acts.merged(self.ref()) as project:
-            return factory_starts.begin(project, "demo", executor, target="task", subject=subject, root=str(self.repo),
-                                        who="cli")
+            return factory_starts.begin(project, "demo", target="task", subject=subject, root=str(self.repo),
+                                        who="cli", workflow=workflow)
 
-    def flow_wait(self, run_id: str) -> str:
+    def flow_wait(self, run_id: str) -> WaitFacts:
         acts = flow_acts.FlowActivities(None, self.settings)  # type: ignore[arg-type]
         at = FlowStepInput(ref=self.ref(), run_id=run_id, step="approve")
-        done = asyncio.run(as_workflow("").run(acts.flow_wait, at))
-        return done.message
+        return asyncio.run(as_workflow("").run(acts.flow_wait, at))
 
     def test_a_worktree_is_asked_for_until_a_step_began_on_it(self):
         """`.git` alone proves nothing: a setup that failed leaves it behind, and a failed run resumed needs it made again."""
-        run = self.started("engine", "T-1")
+        run = self.started("T-1")
         acts = flow_acts.FlowActivities(None, self.settings)  # type: ignore[arg-type]
         folder = Path(flow_acts.flow_paths(self.settings, self.ref(), run.id).worktree)
 
@@ -2082,60 +2087,40 @@ class StartsAndWaits(unittest.TestCase):
         (folder / ".git").rmdir()
         self.assertEqual(asked(), ("build", True))
 
-    def test_every_engine_starter_refuses_a_session_only_flow_in_the_same_words(self):
-        said = ("flow `solo` doesn't run in the engine (runs_in: session); start it with "
-                "factory sdlc run start solo (a Claude session: /factory:run solo)")
-        got = self.in_workflow("", flow_acts.FlowActivities(None, self.settings).flow_start,  # type: ignore[arg-type]
-                               FlowInput(ref=self.ref("solo"), who="cli", person=True))
-        self.assertEqual((got.ok, got.reason), (False, said))
-        self.assertEqual(actions.plan(self.settings, "local/demo", "project.doctor", flow="solo").refused, said)
-        with self.assertRaises(ops.OpError) as refused:
-            asyncio.run(ops.run_flow(None, self.settings, str(self.repo), "solo"))  # type: ignore[arg-type]
-        self.assertEqual(str(refused.exception), said)
-        self.assertEqual(runlog.open_runs(), [])
-
-    def test_a_schedule_is_wanted_only_where_the_flow_runs_in_the_engine(self):
+    def test_every_scheduled_flow_is_wanted_in_the_engine(self):
+        """Every run executes in the engine: each `schedule:` trigger of every flow is a schedule, none is left to a
+        session."""
         nightly, after = self.ref("nightly").schedule_id(0), self.ref("after").schedule_id(0)
-        self.assertLessEqual({nightly, after}, set(schedules.desired(self.settings).schedules))  # default ["engine"]
-        toml = (self.repo / ".factory.toml").read_text()
-        self.commit({".factory.toml": toml + '\n[sdlc]\nruns_in = ["session"]\n'})
-        wanted = set(schedules.desired(self.settings).schedules)
-        self.assertNotIn(nightly, wanted)  # a defaulted flow now runs in sessions only
-        self.assertIn(after, wanted)  # a flow that says engine still does
-
+        self.assertLessEqual({nightly, after}, set(schedules.desired(self.settings).schedules))
     @staticmethod
     def in_workflow(workflow_id: str, act: Any, inp: Any) -> Any:
         return asyncio.run(as_workflow(workflow_id).run(act, inp))
 
-    def test_a_start_the_engine_s_build_cannot_read_waits_once_per_work_and_forgets_its_wait_once_it_starts(self):
-        """A start the build is too old for records its wait before it waits (engine/behind.py), so the deploy that
-        makes a new build current tells it; a second start of the same work joins that waiter, and does not wait
-        beside it; the waiter that starts on the new build is no longer one."""
-        class Open:  # the server says every waiter it is asked about is still running
-            def get_workflow_handle(self, workflow_id: str) -> Any:
-                async def describe() -> Any:
-                    return types.SimpleNamespace(status=WorkflowExecutionStatus.RUNNING)
-                return types.SimpleNamespace(describe=describe)
-
-        acts = flow_acts.FlowActivities(Open(), self.settings)  # type: ignore[arg-type]
+    def test_a_start_the_engines_build_cannot_read_names_its_piece_of_work_and_records_no_waiter(self):
+        """A start the build is too old for says `behind` with the piece of work it is for (its flow key), so the
+        workflow hands it to that work's one `build-wait/<key>` waiter; two starts of the same work name the same key,
+        another subject another; nothing is recorded outside Temporal, and on the new build it starts."""
+        acts = flow_acts.FlowActivities(None, self.settings)  # type: ignore[arg-type]
         start = FlowInput(ref=self.ref(), target="task", subject="T-1", who="cli", person=True)
         with mock.patch.object(flow_acts, "merged", side_effect=RuntimeError("a key this build predates")), \
                 mock.patch.object(flow_acts.install, "newer_reads", return_value=True):
             first = self.in_workflow("w1", acts.flow_start, start)
             second = self.in_workflow("w2", acts.flow_start, start)
             other = self.in_workflow("w3", acts.flow_start, start.model_copy(update={"subject": "T-2"}))
-        self.assertEqual((first.behind, second.behind, second.ok, other.behind), (True, False, False, True))
-        self.assertIn("w1", second.reason)
-        self.assertEqual(sorted(behind.waiters(self.settings)), ["w1", "w3"])
+        self.assertEqual((first.behind, second.behind, other.behind), (True, True, True))
+        self.assertEqual(build_wait_id(first.flow_key), build_wait_id(second.flow_key))
+        self.assertNotEqual(build_wait_id(first.flow_key), build_wait_id(other.flow_key))
+        self.assertTrue(build_wait_id(first.flow_key).startswith(BUILD_WAIT))
+        self.assertIn("a key this build predates", first.wants)
+        self.assertFalse((self.base / "state" / "builds").exists())  # no folder of waiters
         self.assertTrue(self.in_workflow("w1", acts.flow_start, start).ok)  # on the new build, it reads the repo
-        self.assertEqual(behind.waiters(self.settings), ["w3"])
-
+        self.assertFalse((Path(__file__).parents[1] / "engine" / "behind.py").exists())
     def test_a_workflow_still_cleaning_up_after_its_run_leaves_the_run_a_resume_took_over_be(self):
         """The run ended, and a resume took it over while the workflow that ran it was still cleaning up: that one's
         report, worktree removal, close and failure change nothing; the worktree, the pin and the open run are the
         resume's."""
         with flow_acts.merged(self.ref()) as project:
-            run = factory_starts.begin(project, "demo", "engine", target="task", subject="T-1", root=str(self.repo),
+            run = factory_starts.begin(project, "demo", target="task", subject="T-1", root=str(self.repo),
                                        who="cli", workflow="first")
         runlog.begin(run.id, "plan")
         runlog.end(run.id, "failed", cause=runlog.CHANGE,
@@ -2158,94 +2143,69 @@ class StartsAndWaits(unittest.TestCase):
                               capture_output=True, text=True, check=True).stdout.split()
         self.assertIn(f"refs/factory/flows/{run.id}", pins)
 
-    def test_an_answer_that_failed_took_nothing_over_and_its_failure_leaves_the_run_waiting(self):
+    def test_an_answer_that_failed_writes_nothing_and_the_run_still_waits(self):
+        """`flow_answer` in the run's own workflow: a rule that cannot be read fails it, nothing is written, and the run
+        still waits at its step, driven by the same workflow."""
         with flow_acts.merged(self.ref()) as project:
-            run = factory_starts.begin(project, "demo", "engine", target="task", subject="T-1", root=str(self.repo),
+            run = factory_starts.begin(project, "demo", target="task", subject="T-1", root=str(self.repo),
                                        who="cli", workflow="first")
         runlog.begin(run.id, "plan")
         runlog.end(run.id, "ok")
         acts = flow_acts.FlowActivities(None, self.settings)  # type: ignore[arg-type]
         at = FlowStepInput(ref=self.ref(), run_id=run.id, step="approve")
         self.assertTrue(self.in_workflow("first", acts.flow_wait, at).ok)
+        attempt = runlog.get(run.id).open_step.attempt
+        given = FlowAnswerInput(ref=self.ref(), run_id=run.id, update_id=f"answer/{run.id}/approve/{attempt}",
+                                answer=AnswerInput(run_id=run.id, step="approve", attempt=attempt, outcome="approved",
+                                                   who="cli"))
+        before = steps_table()
         with mock.patch.object(factory_flow, "_advance", side_effect=factory_flow.FlowError("the flow cannot be read")):
             with self.assertRaisesRegex(Exception, "cannot be read"):
-                self.in_workflow("answer", acts.flow_answer, at.model_copy(update={
-                    "outcome": "approved", "who": "cli", "person": True}))
-        failed = self.in_workflow("answer", acts.flow_close, at.model_copy(update={"problem": "cannot be read"}))
-        self.assertEqual(failed.message, "the run goes on in first")
+                self.in_workflow("first", acts.flow_answer, given)
+        self.assertEqual(steps_table(), before)
         now = runlog.get(run.id)
         self.assertEqual((now.workflow, bool(now.ended), now.open_step.step), ("first", False, "approve"))  # it waits
-
-    def test_a_workflow_an_answer_took_the_run_from_moves_nothing_more(self):
-        """The order the engine can't choose: the run's question answered, in a workflow of its own, before the one
-        that drove it read on or waited. That one's wait and its next read find the run gone on and change nothing."""
+    def test_a_workflow_a_resume_took_the_run_from_moves_nothing_more(self):
+        """The one take-over is `resume`: once another workflow took the run over (a reconcile that opened one for it),
+        the workflow that drove it records no wait and its next read finds the run gone on."""
         with flow_acts.merged(self.ref()) as project:
-            run = factory_starts.begin(project, "demo", "engine", target="task", subject="T-1", root=str(self.repo),
+            run = factory_starts.begin(project, "demo", target="task", subject="T-1", root=str(self.repo),
                                        who="cli", workflow="first")
         runlog.begin(run.id, "plan")
         runlog.end(run.id, "ok")
         acts = flow_acts.FlowActivities(None, self.settings)  # type: ignore[arg-type]
         at = FlowStepInput(ref=self.ref(), run_id=run.id, step="approve")
-        in_workflow = self.in_workflow
-
-        self.assertTrue(in_workflow("first", acts.flow_wait, at).ok)
-        self.assertTrue(in_workflow("answer", acts.flow_answer, at.model_copy(update={
-            "outcome": "approved", "who": "cli", "person": True})).ok)
+        self.assertTrue(self.in_workflow("second", acts.flow_resume, FlowStepInput(ref=self.ref(), run_id=run.id)).ok)
         before = steps_table()
-        waited = in_workflow("first", acts.flow_wait, at)
+        waited = self.in_workflow("first", acts.flow_wait, at)
         self.assertEqual((waited.ok, steps_table()), (False, before))
-        self.assertIn("answer", waited.message)
-        moved = in_workflow("first", acts.flow_next, FlowStepInput(ref=self.ref(), run_id=run.id))
-        self.assertEqual((moved.state, moved.workflow), ("moved", "answer"))
-        self.assertEqual(in_workflow("answer", acts.flow_next, FlowStepInput(ref=self.ref(), run_id=run.id)).step,
-                         "build")
-
+        moved = self.in_workflow("first", acts.flow_next, FlowStepInput(ref=self.ref(), run_id=run.id))
+        self.assertEqual((moved.state, moved.workflow), ("moved", "second"))
     def test_flow_wait_opens_the_decision_through_the_one_writer_once_and_without_the_flow(self):
-        run = self.started("engine", "T-1")
+        """It opens the wait once and reads it back through flow.wait_of (the facts FactoryWait is copied from); a
+        retry only reads it; a flow that cannot be read still waits, and the facts say why."""
+        run = self.started("T-1")
         runlog.begin(run.id, "plan")
         runlog.end(run.id, "ok")
-        said = self.flow_wait(run.id)
-        self.assertTrue(said.startswith("waiting for an answer to approve; its brief is kept"), said)
+        facts = self.flow_wait(run.id)
+        self.assertEqual((facts.ok, facts.kind, facts.step), (True, "person", "approve"))
         self.assertEqual(runlog.get(run.id).open_step.step, "approve")
-        self.assertEqual(brief.load(run.id, "approve")["executor"], "engine")
         before = steps_table()
-        self.flow_wait(run.id)  # a retry
+        self.assertEqual(self.flow_wait(run.id).step, "approve")  # a retry
         self.assertEqual(steps_table(), before)
-        other = self.started("engine", "T-2")
+        other = self.started("T-2")
         runlog.begin(other.id, "plan")
         runlog.end(other.id, "ok")
         with mock.patch.object(flow_acts, "merged", side_effect=RuntimeError("the clone is gone")):
-            said = self.flow_wait(other.id)
-        self.assertEqual(said, "waiting for an answer to approve; no brief: the flow could not be read (factory brief "
-                               "RUN builds it): the clone is gone")
+            facts = self.flow_wait(other.id)
+        self.assertIn("the flow could not be read: the clone is gone", facts.trouble)
         self.assertEqual(runlog.get(other.id).open_step.step, "approve")
-
-    def test_the_engines_inbox_lists_a_session_run_in_a_repo_it_does_not_host(self):
-        engine_run = self.started("engine", "T-1")
-        runlog.begin(engine_run.id, "plan")
-        runlog.end(engine_run.id, "ok")
-        self.flow_wait(engine_run.id)
-        solo = self.base / "solo"  # another clone, so another project the engine does not serve: local/solo
-        git("clone", "-q", str(self.base / "origin.git"), str(solo), cwd=self.base)
-        with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
-            code = factory_sdlc.main(["run", "start", "solo"], factory_config.load(solo))  # its first step asks
-        self.assertEqual(code, 0, err.getvalue())
-        session_id = json.loads(out.getvalue())["run"]
-        items = {i["run"]: i for i in ops.inbox(self.settings)}
-        self.assertEqual(set(items), {engine_run.id, session_id})
-        for rid, executor in ((engine_run.id, "engine"), (session_id, "session")):
-            self.assertEqual((items[rid]["step"], items[rid]["executor"]), ("approve", executor))
-            self.assertLessEqual({"boxes", "case", "title", "answer"}, set(items[rid]))
-        self.assertEqual(items[engine_run.id]["boxes"], ["Tests cover the change", "No rule of the repository is broken"])
-        self.assertEqual(runlog.get(session_id).project, "local/solo")
-        self.assertIn(f"--repo {solo}", items[session_id]["answer"])
-
     def test_an_overdue_session_asks_the_person_without_waiting_on_them_and_keep_waiting_starts_nothing(self):
         """Its session works on while the person is asked: the inbox lists the question (stop, or keep waiting), no
         reader takes the run for one that waits on them, every face says what it was last heard doing; keep waiting
         takes the question away and starts no workflow."""
         with flow_acts.merged(self.ref()) as project:
-            run = factory_starts.begin(project, "demo", "engine", target="task", subject="T-1", root=str(self.repo),
+            run = factory_starts.begin(project, "demo", target="task", subject="T-1", root=str(self.repo),
                                        who="cli", workflow="first")
         runlog.begin(run.id, "plan")
         agentsession.ask(run.id, "plan", "Nothing heard from its session. Stop the run, or keep waiting?",
@@ -2263,37 +2223,29 @@ class StartsAndWaits(unittest.TestCase):
         now = runlog.get(run.id)
         self.assertEqual((bool(now.ended), now.open_step.step), (False, "plan"))  # its session goes on
 
-    def test_every_reader_agrees_in_every_state_of_either_executor(self):
-        runs = {"engine": self.started("engine", "T-1"), "session": self.started("session", "T-2")}
+    def test_every_reader_agrees_in_every_state_of_a_run(self):
+        run = self.started("T-1")
 
-        def readers() -> dict[str, tuple[bool, bool, bool, bool]]:
+        def readers() -> tuple[bool, bool, bool, bool]:
             listed = {i["run"] for i in brief.waiting()}
             ids = ops.waiting_ids(self.settings)
             marks = {r.id: r.waits_for_you for r in ops.open_flow_runs(self.settings, "local/demo")}
             before = steps_table()
-            lines = {r.id: run_line(runlog.get(r.id), ops.waits(self.settings)) for r in runs.values()}
+            line = run_line(runlog.get(run.id), ops.waits(self.settings))
             self.assertEqual(steps_table(), before)  # the run line reads only
-            return {x: (r.id in listed, r.id in ids, "Waits for you" in lines[r.id], marks.get(r.id, False))
-                    for x, r in runs.items()}
+            return (run.id in listed, run.id in ids, "Waits for you" in line, marks.get(run.id, False))
 
         no, yes = (False,) * 4, (True,) * 4
-        for executor, run in runs.items():
-            with self.subTest(executor=executor):
-                self.assertEqual(readers()[executor], no)  # started, between steps
-                runlog.begin(run.id, "plan")
-                self.assertEqual(readers()[executor], no)  # an agent step open
-                runlog.end(run.id, "ok")
-                self.assertEqual(readers()[executor], no)  # between steps, the decision not reached yet
-                if executor == "engine":
-                    self.flow_wait(run.id)
-                else:
-                    with flow_acts.merged(self.ref()) as project:
-                        factory_flow.session_next(project, runlog.get(run.id))
-                self.assertEqual(readers()[executor], yes)  # the decision is open
-                runlog.end(run.id, "rejected")
-                runlog.finish(run.id, "rejected")
-                self.assertEqual(readers()[executor], no)  # ended
-
+        self.assertEqual(readers(), no)  # started, between steps
+        runlog.begin(run.id, "plan")
+        self.assertEqual(readers(), no)  # an agent step open
+        runlog.end(run.id, "ok")
+        self.assertEqual(readers(), no)  # between steps, the decision not reached yet
+        self.flow_wait(run.id)
+        self.assertEqual(readers(), yes)  # the decision is open
+        runlog.end(run.id, "rejected")
+        runlog.finish(run.id, "rejected")
+        self.assertEqual(readers(), no)  # ended
 
 if __name__ == "__main__":
     unittest.main()

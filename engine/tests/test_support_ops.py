@@ -53,7 +53,7 @@ class OnARepo(unittest.TestCase):
     def run_on_its_branch(self, ended: str = "failed") -> tuple[Any, str, Path]:
         """An engine run with its own worktree on its branch, which origin has; `ended` "": still open."""
         tree = self.base / "tree"
-        run = runlog.start(PROJECT, str(tree), "works", executor="engine")
+        run = runlog.start(PROJECT, str(tree), "works")
         branch = adapters.branch_of(self.settings, run)
         git("worktree", "add", "-q", "-b", branch, str(tree), cwd=self.repo)
         git("push", "-q", "origin", f"{branch}:refs/heads/{branch}", cwd=self.repo)
@@ -84,7 +84,7 @@ class WhenTheOperatorCannotGoOn(OnARepo):
 
     def test_a_sync_of_a_branch_already_being_synced_says_so_and_starts_none(self) -> None:
         sync = next(op for op in catalog.OPERATIONS if op.id == "sync-branch")  # it names the flow it starts
-        going = runlog.start(PROJECT, str(self.repo), sync.flow, executor="engine",
+        going = runlog.start(PROJECT, str(self.repo), sync.flow,
                              data={"pr": "7", "branch": "factory/work"})
         case = model.Case(1, PROJECT, "k", "pr", "s", "", "", data={"pr": "7", "branch": "factory/work"})
         done = self.operator().run(sync, case)
@@ -97,7 +97,7 @@ class AResumeWhoseWorktreeIsGone(OnARepo):
     """The rule a resume by hand follows (`ops.worktree_lost`): only a run that used its worktree starts again."""
 
     def failed_run(self, *done: str) -> Any:
-        run = runlog.start(PROJECT, str(self.base / "gone"), "demo", subject="7", executor="engine")
+        run = runlog.start(PROJECT, str(self.base / "gone"), "demo", subject="7")
         for step in done:
             runlog.begin(run.id, step)
             runlog.end(run.id, "done")

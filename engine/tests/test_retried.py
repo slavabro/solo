@@ -27,6 +27,7 @@ TWICE = {
     "flow_exec": "names its attempt: flow.execute; its events carry ids, and each start it hands over a once-only key",
     "flow_wait": "keeps the decision again; the step opens once; run.waiting carries an id",
     "flow_answer": "Temporal tries it once; run twice, the second finds nothing waiting and is refused, changing nothing",
+    "flow_remind": "the nth reminder is kept once (a retry finds it counted); run.late carries its count in its id",
     "flow_close": "an ended run is left as it is (flow.close); pausing a paused schedule changes nothing; its events "
                   "carry the run's id and end, run.ended an id",
     "flow_wake": "a second signal asks the same run to look once more",
@@ -62,17 +63,17 @@ class AFailedRunIsShown(unittest.TestCase):
         return overview.failed_runs(reads, EngineSettings(), "f")
 
     def test_with_why_and_a_way_on_until_the_work_is_taken_up_again(self):
-        run = runlog.start("local/demo", "", "fix", target="task", subject="T-1", executor="engine")
+        run = runlog.start("local/demo", "", "fix", target="task", subject="T-1")
         runlog.finish(run.id, "failed", says=flow.not_ready("The run", runlog.WORLD, "it <broke>", 20))
         [shown] = self.listed()
         said = str(shown)
         self.assertIn("it &lt;broke&gt;", said)
         self.assertIn("flow-resume", said)
         runlog.reopen(run.id)  # an older run resumed clears a newer failure too
-        newer = runlog.start("local/demo", "", "fix", target="task", subject="T-2", executor="engine")
+        newer = runlog.start("local/demo", "", "fix", target="task", subject="T-2")
         self.assertEqual(self.listed(), [])
         runlog.finish(run.id, "ok")
-        older = runlog.start("local/demo", "", "fix", target="task", subject="T-3", executor="engine")
+        older = runlog.start("local/demo", "", "fix", target="task", subject="T-3")
         runlog.finish(older.id, "failed", says=flow.not_ready("The run", runlog.WORLD, "it broke", 20))
         runlog.finish(newer.id, "ok")
         runlog.reopen(older.id)

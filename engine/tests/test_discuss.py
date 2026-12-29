@@ -27,7 +27,7 @@ out=$(printf '%s\n' "$*" | sed -n 's/.*who decides) in \([^;]*\);.*/\1/p')
 if [ -f "$base/person-does.sh" ]; then . "$base/person-does.sh"; fi
 """
 MAKES = {  # a flow whose work is a file it keeps (`plan.md`, as an incident report's `incident.md`)
-    "name": "Makes", "runs_in": ["engine"], "triggers": [{"manual": True, "on": "task"}],
+    "name": "Makes", "triggers": [{"manual": True, "on": "task"}],
     "steps": [{"id": "write", "block": "repo:plan", "makes": ["plan.md"]},
               {"id": "approve", "block": "factory:approve", "exits": {"revise": "revise-write"}},
               {"id": "revise-write", "block": "repo:plan", "side": True, "resume": "write",
@@ -75,9 +75,9 @@ class DiscussCase(EngineCase):
         self.assertEqual(first["state"], "waiting")
         return first["run_id"]
 
-    async def asked_again(self, run_id: str, process: str = "revise") -> dict:
-        """The workflow the recorded answer started, to its end."""
-        return await self.result(f"flow/local/demo/{process}/{run_id}/approve-1")
+    async def asked_again(self, run_id: str) -> dict:
+        """The run's own workflow, which the recorded answer went on in, until it waits again or ends."""
+        return await self.result(ops.run_workflow(self.settings, runlog.get(run_id)))
 
     def steps(self, run_id: str) -> list[tuple[str, str | None]]:
         run = runlog.get(run_id)
@@ -141,7 +141,7 @@ class DiscussTest(DiscussCase):
             run_id = await self.waiting("makes")
             said = await discuss.discuss(self.client, self.settings, run_id)
             self.assertEqual(said, "Recorded: 1 files changed. The run goes on and asks you again.")
-            self.assertEqual((await self.asked_again(run_id, "makes"))["state"], "waiting")
+            self.assertEqual((await self.asked_again(run_id))["state"], "waiting")
             self.assertEqual(self.steps(run_id), [("write", "ok"), ("approve", "revise"), ("revise-write", "ok"),
                                                   ("approve", None)])
             self.assertEqual(len(self.prompts()), 1)  # the write step's only
@@ -154,7 +154,7 @@ class DiscussTest(DiscussCase):
             await self.current()
             run_id = await self.waiting("makes")
             await discuss.discuss(self.client, self.settings, run_id)
-            self.assertEqual((await self.asked_again(run_id, "makes"))["state"], "waiting")  # the run went on
+            self.assertEqual((await self.asked_again(run_id))["state"], "waiting")  # the run went on
             self.assertEqual(self.steps(run_id), [("write", "ok"), ("approve", "revise"), ("revise-write", "ok"),
                                                   ("approve", None)])
             write, asked = self.prompts()
@@ -265,14 +265,10 @@ class DiscussRefusedOrCutShort(DiscussCase):
             self.commit({".factory.toml": "".join(ln + "\n" for ln in toml.splitlines()
                                                   if not ln.startswith("interactive_command"))})
             no_session = await self.waiting(subject="T-3")
-            in_session = runlog.start("local/demo", str(self.repo), "revise", target="task", subject="T-9",
-                                      session="s-1")
-            not_waiting = runlog.start("local/demo", str(self.repo), "revise", target="task", subject="T-8",
-                                       executor="engine")
+            not_waiting = runlog.start("local/demo", str(self.repo), "revise", target="task", subject="T-8")
             with mock.patch.dict(os.environ, {factory_flow.IN_FLOW: "R-7"}):
                 await self.refused(run_id, "a flow step (run R-7) can't open a discussion: a person does")
             await self.refused("nope", "no run nope")
-            await self.refused(in_session.id, "this run is in a developer's session: you are already talking to it")
             await self.refused(not_waiting.id, "the run is not waiting for a person's decision")
             await self.refused(demo, "“Approve the plan” has no Revise: there is no agent to discuss it with")
             await self.refused(no_session, "the agent client `custom` cannot open a session for a person")

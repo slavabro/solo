@@ -31,12 +31,12 @@ def told(run: runlog.Run) -> str:
 ROOT = Path(__file__).resolve().parents[2]
 PROJECT = "local/demo"
 FOLDER = ".factory"
-TWO = {"name": "Two", "runs_in": ["engine"], "triggers": [{"manual": True, "on": "task"}],
+TWO = {"name": "Two", "triggers": [{"manual": True, "on": "task"}],
        "steps": [{"id": "plan", "block": "repo:plan"},
                  {"id": "approve", "block": "factory:approve", "description": "Approve the plan",
                   "review": {"set": "code", "form": "pr-review"}},
                  {"id": "build", "block": "repo:build", "model": "haiku"}]}
-NIGHTLY = {"name": "Nightly", "runs_in": ["engine"], "triggers": [{"schedule": "0 3 * * *"}],
+NIGHTLY = {"name": "Nightly", "triggers": [{"schedule": "0 3 * * *"}],
            "steps": [{"id": "plan", "block": "repo:plan"}]}
 
 
@@ -100,7 +100,7 @@ class LiveConfig(EngineCase):
         """One checked commit on the branch, made on the other machine; its sha."""
         factory_config.fetch(self.other, "main")
         made = factory_flow.commit_change(factory_config.load(self.other, PROJECT), change, key, kind=kind, who="pat",
-                                          why="from the other laptop", executor="engine", settings=settings)
+                                          why="from the other laptop", settings=settings)
         return str(made["sha"])
 
     async def changed(self, kind: str, name: str = "", values: dict[str, str] | None = None, why: str = "") -> str:

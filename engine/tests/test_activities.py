@@ -758,7 +758,7 @@ class WordsBetweenSteps(test_actions.Base):
         ref = FlowRef(repo=settings.repos[0], project_id=test_actions.PROJECT, process="watch")
         acts = flow_acts.FlowActivities(test_actions.Engine(), settings)  # type: ignore[arg-type]
         run = runlog.start(test_actions.PROJECT, settings.repos[0], "watch", target="environment",
-                           subject="production", executor="engine")
+                           subject="production")
         runlog.begin(run.id, "look")
         runlog.end(run.id, "ok")
         Path(flow_paths(settings, ref, run.id).log).parent.mkdir(parents=True, exist_ok=True)
@@ -781,7 +781,7 @@ class OldShapeInputs(test_actions.Base):
         ref = FlowRef(repo=settings.repos[0], project_id=test_actions.PROJECT, process="watch")
         acts = flow_acts.FlowActivities(test_actions.Engine(), settings)  # type: ignore[arg-type]
         run = runlog.start(test_actions.PROJECT, settings.repos[0], "watch", target="environment",
-                           subject="production", executor="engine")
+                           subject="production")
         row = runlog.begin(run.id, "look")
         Path(flow_paths(settings, ref, run.id).log).parent.mkdir(parents=True, exist_ok=True)  # as the step's start made it
         with mock.patch("sfactory.reports.fill.refresh"):
@@ -792,7 +792,7 @@ class OldShapeInputs(test_actions.Base):
             assert told is not None
             self.assertEqual((told.kind, told.quote), (endings.LEGACY, "AgentFailed: the agent exited with 1"))
             other = runlog.start(test_actions.PROJECT, settings.repos[0], "watch", target="environment",
-                                 subject="staging", executor="engine")
+                                 subject="staging")
             runlog.begin(other.id, "look")
             with self.assertLogs(level="WARNING") as said:
                 asyncio.run(ActivityEnvironment().run(acts.flow_close, FlowStepInput(

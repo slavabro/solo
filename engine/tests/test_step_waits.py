@@ -159,7 +159,7 @@ class Signals(Engine):
 
 class WakeTest(Base):
     def waiting_run(self, pr: str) -> str:
-        run = runlog.start(PROJECT, str(self.base), "quick-change", target="task", subject=f"T-{pr}", executor="engine",
+        run = runlog.start(PROJECT, str(self.base), "quick-change", target="task", subject=f"T-{pr}",
                            workflow=f"flow/{pr}")
         runlog.begin(run.id, "landed")
         runlog.await_event(run.id, ["lane.landed", "lane.out"], {"pr": pr}, f"#{pr} is not settled")

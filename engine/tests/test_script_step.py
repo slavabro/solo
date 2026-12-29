@@ -52,15 +52,15 @@ class ScriptStepTest(Base):
         (self.repo / ".factory" / "blocks").mkdir(parents=True, exist_ok=True)
         (self.repo / ".factory" / "blocks" / "hang.toml").write_text(
             'kind = "script"\nname = "Hang"\ndoes = "Starts a child and waits for it."\n'
-            f'run = ["sleep 60 & echo $! > {self.child}; wait"]\nruns_in = ["session", "engine"]\n')
-        add_flow(self.repo, "hang", {"name": "Hang", "runs_in": ["engine"], "triggers": [{"manual": True}],
+            f'run = ["sleep 60 & echo $! > {self.child}; wait"]\n')
+        add_flow(self.repo, "hang", {"name": "Hang", "triggers": [{"manual": True}],
                                      "steps": [{"id": "go", "block": "repo:hang"}]})
         self.acts = flow_acts.FlowActivities(Engine(), self.settings_)  # type: ignore[arg-type]
         self.worktree = self.tmp / "worktree"
         self.worktree.mkdir()
 
     def started(self) -> FlowStepInput:
-        run = runlog.start(PROJECT, str(self.worktree), "hang", executor="engine")
+        run = runlog.start(PROJECT, str(self.worktree), "hang")
         ref = FlowRef(repo=str(self.repo), project_id=PROJECT, process="hang")
         return FlowStepInput(ref=ref, run_id=run.id, step="go", attempt=1)
 

@@ -86,7 +86,7 @@ def make_backlog_repo(base: Path) -> Path:
     (repo / ".factory.toml").write_text(f'\n[agent]\ncommand = {json.dumps([sys.executable, str(drafter), "{{prompt}}"])}\n')
     (repo / ".factory/processes").mkdir(parents=True)
     (repo / ".factory/processes/qa.json").write_text(json.dumps({
-        "name": "QA", "runs_in": ["engine"], "triggers": [{"manual": True}],
+        "name": "QA", "triggers": [{"manual": True}],
         "steps": [{"id": "check", "block": "factory:verify"}]}))
     # a light variant of the main flow with a stage of its own: a flow the factory never heard of
     (repo / ".factory/processes/triage.json").write_text(json.dumps({
@@ -98,9 +98,9 @@ def make_backlog_repo(base: Path) -> Path:
     # a flow that follows approval: what a project's own dispatch would be
     (repo / ".factory/blocks").mkdir()
     (repo / ".factory/blocks/note.toml").write_text(
-        'kind = "script"\nname = "Note"\ndoes = "Notes it."\nrun = ["true"]\nruns_in = ["engine"]\ncheckout = false\n')
+        'kind = "script"\nname = "Note"\ndoes = "Notes it."\nrun = ["true"]\ncheckout = false\n')
     (repo / ".factory/processes/on-approval.json").write_text(json.dumps({
-        "name": "On approval", "runs_in": ["engine"], "triggers": [{"event": "task.approved"}],
+        "name": "On approval", "triggers": [{"event": "task.approved"}],
         "steps": [{"id": "note", "block": "repo:note"}]}))
     (repo / ".factory/tasks.toml").write_text(f'''
 [tracker]
@@ -155,7 +155,8 @@ class BacklogEngineTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
         self.settings = EngineSettings(repos=(str(self.repo),), time_zone="UTC", unattended=True, server_host=host,
                                        server_port=int(port))
         self.build = f"test-{uuid.uuid4().hex[:8]}"
-        self.worker = make_worker(self.client, self.settings, build=self.build)
+        self.ends = worker_fixture.Ends()  # each activity's end, which a wait on a run looks again at
+        self.worker = make_worker(self.client, self.settings, build=self.build, interceptors=[self.ends])
 
     async def test_start_runs_the_bound_flow_on_every_face_and_offers_no_other(self):
         """#322: every kind runs the main flow or its department's variant; a kind bound to a flow that is not there
@@ -207,8 +208,8 @@ class BacklogEngineTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
         await worker_fixture.current(self, self.client, self.settings, self.build)
 
     async def result(self, workflow_id: str) -> dict:
-        res = await asyncio.wait_for(self.client.get_workflow_handle(workflow_id).result(), timeout=120)
-        return res.model_dump() if hasattr(res, "model_dump") else dict(res)
+        """The workflow's result once it ends, or `waiting` while its run waits for a person (worker_fixture.settled)."""
+        return await worker_fixture.settled(self.client, self.ends, workflow_id, self.settings.heartbeat_timeout_seconds)
 
     async def tracker_has_the_plan(self) -> None:
         """The plan's buckets made in the tracker (`factory task setup`) and read: only then can a task name one."""
@@ -687,7 +688,7 @@ class BacklogEngineTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
             (self.repo / ".factory.toml").read_text() + '\n[dispatch]\nmax_parallel = 2\nask_kinds = ["product"]\n')
         for name, path in (("loner", "0 3 1 1 *"), ("plain", "0 4 1 1 *")):  # one more that runs one at a time, and one not
             (self.repo / f".factory/processes/{name}.json").write_text(json.dumps({
-                "name": name, "runs_in": ["engine"], **({"coalesce": True} if name == "loner" else {}),
+                "name": name, **({"coalesce": True} if name == "loner" else {}),
                 "triggers": [{"manual": True}, {"schedule": path}], "steps": [{"id": "note", "block": "repo:note"}]}))
         git("add", "-A", cwd=self.repo)
         git("commit", "-qm", "dispatch", cwd=self.repo)

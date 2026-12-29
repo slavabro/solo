@@ -223,7 +223,7 @@ class OpsServerTest(unittest.IsolatedAsyncioTestCase, Isolated):
 
     async def test_remove_then_add_a_repo(self):
         await ops.reconcile(self.client, self.settings)
-        still = runlog.start("local/demo", str(self.repo), "qa", executor="engine")  # a run still open
+        still = runlog.start("local/demo", str(self.repo), "qa")  # a run still open
         removed = await ops.remove_repo(self.client, self.settings, str(self.repo))
         self.assertIn(f"deleted {SID} (no longer in config)", removed.report)
         self.assertEqual([r.id for r in removed.open_runs], [still.id])  # it finishes on its own
@@ -283,7 +283,8 @@ class OpsServerTest(unittest.IsolatedAsyncioTestCase, Isolated):
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             await cli.cmd_status(self.client, self.settings, cli.parser().parse_args(["status"]))
-        first = out.getvalue().splitlines()[0]  # what needs the principal comes first
+        lines = out.getvalue().splitlines()  # what needs the principal comes first, after the engine's own health
+        first = next(line for line in lines if not line.startswith(("engine: ", "  ")))
         self.assertTrue(first.startswith("local/demo: ✕ Can’t be read — its settings are refused: origin/main:.factory.toml: "
                                          "unknown section [land]"), first)
         self.assertIn("`factory config` in its checkout shows the same", first)
@@ -341,9 +342,9 @@ class OpsServerTest(unittest.IsolatedAsyncioTestCase, Isolated):
         (self.repo / ".claude/skills/write-plan/SKILL.md").write_text("---\nname: write-plan\ndescription: x\n---\n")
         (self.repo / ".factory/blocks").mkdir()
         (self.repo / ".factory/blocks/plan.toml").write_text(
-            'kind = "agent"\nname = "Plan"\ndoes = "Plans."\nskill = "write-plan"\nruns_in = ["engine"]\n')
+            'kind = "agent"\nname = "Plan"\ndoes = "Plans."\nskill = "write-plan"\n')
         (self.repo / ".factory/processes/merge.json").write_text(json.dumps({
-            "name": "Merge", "runs_in": ["engine"], "triggers": [{"manual": True}],
+            "name": "Merge", "triggers": [{"manual": True}],
             "steps": [{"id": "plan", "block": "repo:plan"},
                       {"id": "approve", "block": "factory:approve", "binds": "head",
                        "exits": {"revise": "revise-plan"}},
@@ -352,7 +353,7 @@ class OpsServerTest(unittest.IsolatedAsyncioTestCase, Isolated):
         git("add", "-A", cwd=self.repo)
         git("commit", "-q", "-m", "a decision bound to the head", cwd=self.repo)
         git("push", "-q", "origin", "main", cwd=self.repo)
-        run = runlog.start("local/demo", str(self.repo), "merge", target="task", subject="T-1", executor="engine")
+        run = runlog.start("local/demo", str(self.repo), "merge", target="task", subject="T-1")
         runlog.begin(run.id, "approve")
         (item,) = [i for i in ops.inbox(self.settings) if i["run"] == run.id]
         self.assertIn("revise", item["outcomes"])
@@ -390,7 +391,7 @@ class OpsServerTest(unittest.IsolatedAsyncioTestCase, Isolated):
         own), pushed: what reconcile reads next."""
         for pid, body in flows.items():
             (self.repo / f".factory/processes/{pid}.json").write_text(json.dumps(
-                {"name": pid, "runs_in": ["engine"], "steps": QA_FLOW["steps"], **body}, indent=2))
+                {"name": pid, "steps": QA_FLOW["steps"], **body}, indent=2))
         git("add", ".", cwd=self.repo)
         git("commit", "-qm", "flows", cwd=self.repo)
         git("push", "-q", "origin", "main", cwd=self.repo)
@@ -458,7 +459,7 @@ class OpsServerTest(unittest.IsolatedAsyncioTestCase, Isolated):
 
     async def test_status_prints_one_line_per_schedule_and_run(self):
         await ops.reconcile(self.client, self.settings)
-        run = runlog.start("local/demo", str(self.repo), "qa", target="task", subject="T-1", executor="engine")
+        run = runlog.start("local/demo", str(self.repo), "qa", target="task", subject="T-1")
         runlog.finish(run.id, "failed")
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
@@ -656,7 +657,7 @@ class FlowFiguresOpsTest(unittest.TestCase):
                 {"id": "check", "kind": "script", "name": "Check", "on_fail": {"back_to": "make"}},
                 {"id": "ok", "kind": "human", "name": "OK"},
                 {"id": "call", "kind": "flow", "name": "Call"}]
-        view = ops.FlowView("p", "", "f", "F", "origin/main", plan, {}, ("opus", "sonnet"), engine=True)
+        view = ops.FlowView("p", "", "f", "F", "origin/main", plan, {}, ("opus", "sonnet"))
         offered = {f.key for entry in plan for f in ops.step_fields(view, entry)}
         moves = {k for m in factory_flowstats.METRICS for k in m.moves}
         self.assertTrue(moves)

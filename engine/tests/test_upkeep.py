@@ -27,8 +27,10 @@ from engine import attributes
 from engine import ops
 from engine.models import CiControlResult, FeedRef, FeedResult, FeedState
 from engine.settings import DEPLOYMENT, NAMESPACE, TASK_QUEUE, EngineSettings
+from engine.factory import runlog
 from engine.worker import make_worker
 from engine.workflows import CiControl, FeedWorkflow
+from tests.test_flow_engine import EngineCase
 
 
 async def eventually(check: Callable[[], Awaitable[bool]], what: str, tries: int = 150) -> None:
@@ -209,6 +211,47 @@ FAST = [  # the server's drainage re-check and its memory of a stopped worker's 
 ]
 
 
+class ReconcileOpensWaits(EngineCase):
+    """A run the run log shows waiting for a person with no workflow open (its workflow was lost, or a session drove
+    it) is opened by `reconcile`: previewed first, and the preview's list is the list opened (tests 13 and 38)."""
+
+    def waiting_without_workflow(self) -> runlog.Run:
+        run = runlog.start("local/demo", str(self.repo), "demo", target="task", subject="T-1", who="cli",
+                           workflow="flow/local/demo/demo/lost")
+        runlog.begin(run.id, "plan")
+        runlog.end(run.id, "ok")
+        runlog.begin(run.id, "approve")
+        return runlog.get(run.id)
+
+    async def test_the_preview_says_none_for_a_store_with_nothing_to_open(self):
+        async with self.worker:
+            await self.current()
+            self.assertEqual((await ops.reconcile_preview(self.client, self.settings))["opens"],
+                             ["0 runs, none started yet"])
+            self.assertEqual(await ops.keep_waits(self.client, self.settings), [])
+
+    async def test_a_waiting_run_with_no_workflow_is_previewed_then_opened_and_waits_open(self):
+        run = self.waiting_without_workflow()
+        async with self.worker:
+            await self.current()
+            [line, total] = (await ops.reconcile_preview(self.client, self.settings))["opens"]
+            wid = f"flow/local/demo/demo/{run.id}"
+            self.assertTrue(line.startswith(f"would open {wid} for run {run.id} (demo at approve, waiting "), line)
+            self.assertEqual(total, "1 run, none started yet")
+            self.assertEqual([w async for w in self.client.list_workflows("WorkflowType = 'FlowWorkflow'")], [])
+            self.assertEqual(await ops.keep_waits(self.client, self.settings), ["opened a workflow for 1 run that had none"])
+            opened = [w.id async for w in self.client.list_workflows("WorkflowType = 'FlowWorkflow'")]
+            self.assertEqual(opened, [wid])  # the one the preview named
+            watched = await ops.watch_run(self.client, self.settings, run.id)
+            self.assertEqual((watched["state"], watched["step"]), ("waits", "approve"))
+            await ops.answer_flow(self.client, self.settings, run.id, "approve", "approved", ticked=True)
+            self.assertNotEqual((await ops.watch_run(self.client, self.settings, run.id))["state"], "waits")
+            # the answer was taken and the run went on in the workflow reconcile opened (what its later steps make of
+            # this hand-written run's checkout is theirs)
+            self.assertEqual([(s.step, s.result) for s in runlog.get(run.id).steps][:3],
+                             [("plan", "ok"), ("approve", "approved"), ("build", "ok")])
+
+
 class ForgetVersionsTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.env = await local_env(search_attributes=attributes.KEYS,
@@ -308,10 +351,13 @@ class DrainedTest(unittest.TestCase):
 
         from engine import cli
         from engine.desk import pages
-        snap = mock.Mock(builds=tuple(view), repos=(), schedules=(), settings=mock.Mock(unattended=True))
+        snap = mock.Mock(builds=tuple(view), repos=(), schedules=(), settings=mock.Mock(unattended=True),
+                         build_waiters=(), build_waiters_error="")
         self.assertIn("kept: 2 builds draining", pages.build_rows(pages.Live(snap)))
         out = io.StringIO()
         with mock.patch.object(ops, "snapshot", mock.AsyncMock(return_value=snap)), \
+                mock.patch.object(cli, "health_lines", lambda snap, live: []), \
+                mock.patch.object(cli, "_live", mock.AsyncMock(return_value=None)), \
                 mock.patch.object(cli.runlog, "recent", lambda n: []), \
                 mock.patch.object(ops, "test_server_sweeps", lambda s: ops.TestServerSweeps()), \
                 mock.patch.object(cli, "desk_line", lambda s: "desk"), \

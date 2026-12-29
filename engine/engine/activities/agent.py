@@ -24,6 +24,13 @@
 - A flow step's agent returns its result through the client's structured output (agentresult.SCHEMA): done, or blocked
   with a question, which the workflow takes to the person. None is the contract's failure (runlog.CONTRACT), with the
   prompt that asks the same session once more (agentresult.ASK_AGAIN): the workflow asks it, once.
+- A person's pause is Temporal's Activity pause (ops.pause_run): the beat that returns it cancels the session with
+  `cancellation_details().paused`; the session stops as a cancel stops it, its digest settled, the attempt is beaten
+  once more with `paused_at` (Temporal carries heartbeat details to the next attempt), the pause mark turns `paused`,
+  the workflow is told (`step_paused`) and the retryable `Paused` ends the attempt; the server holds the retry until the
+  unpause. The only retry of a step is that one (workflows/flow.py `PAUSABLE`): an attempt after the first whose
+  previous one does not say `paused_at` is a lost try (`Lost`, before anything starts); one that does says
+  `step_unpaused` and goes on in the step's own session.
 """
 
 from __future__ import annotations
@@ -46,7 +53,68 @@ from factory_runtime.temporal.liveness import heard as said_now
 from engine.factory import (agentresult, agentsession, config, designscope, endings, endingsources, outputs, rulesguard,
                             runlog, runner)
 from engine.factory import flow as factory_flow
-from engine.models import StepInput, StepResult
+from engine.models import PauseNote, StepInput, StepResult
+
+
+async def _projected(fn: Callable[..., Any], *args: Any) -> None:
+    """A run-log write that projects Temporal's state (the pause mark): a failure is logged, never raised, and left to
+    `reconcile`, which makes the mark equal what Temporal holds."""
+    try:
+        await asyncio.to_thread(fn, *args)
+    except Exception as e:  # noqa: BLE001 — a projection never fails the step
+        activity.logger.warning("the pause mark was not written (reconcile repairs it): %s", str(e)[:200])
+
+
+async def _signal(name: str, note: PauseNote) -> None:
+    """Tell the step's workflow of a pause or its end, through the client the worker gives its activities. A Signal not
+    sent is logged: the run log's mark still says it, and the workflow's copy is shown again at its next wait."""
+    try:
+        await activity.client().get_workflow_handle(activity.info().workflow_id or "").signal(name, note)
+    except Exception as e:  # noqa: BLE001 — a copy for Temporal's tools never fails the step
+        activity.logger.warning("the workflow was not told %s: %s", name, str(e)[:200])
+
+
+async def after_pause(run_id: str, step: str) -> bool:
+    """The guard, before anything starts: whether this attempt goes on after a person's pause. The only retry of a step
+    activity is the one a pause makes (`PAUSABLE`), so an attempt after the first runs only when the previous attempt's
+    last heartbeat details say `paused_at` it; any other is a lost try, the non-retryable `Lost` (`is_lost` counts it as
+    the lost heartbeat it replaces). It reads Temporal's record alone, so it cannot fail on its own."""
+    info = activity.info()
+    if info.attempt <= 1:
+        return False
+    mark = info.heartbeat_details[0] if info.heartbeat_details else None
+    if not (isinstance(mark, dict) and mark.get("paused_at") == info.attempt - 1):
+        lost(step)
+    await _projected(runlog.unpause, run_id, step)
+    await _signal("step_unpaused", PauseNote(step=step))
+    return True
+
+
+def lost(step: str) -> NoReturn:
+    """A try after a lost one is refused: the non-retryable `Lost`, with the engine's record of a step gone silent."""
+    record = endings.plain(endings.EngineSource().ending(endings.EngineFact(step, "silent")), quote=False)
+    raise ApplicationError("the session was lost: its heartbeat stopped", record, type="Lost", non_retryable=True)
+
+
+def paused() -> bool:
+    """Whether the cancel that reached this activity is a pause (Temporal's Activity pause, from any face or its UI)."""
+    details = activity.cancellation_details()
+    return details is not None and details.paused
+
+
+async def stop_for_pause(run_id: str, step: str, says: str, word: dict[str, Any]) -> NoReturn:
+    """The paused exit, once the step's work has stopped: the attempt is beaten once more with `paused_at` (every beat
+    after it too: Temporal carries the last details to the next attempt), the mark turns `paused`, the workflow is told,
+    and the retryable `Paused` ends the attempt; the server holds the retry until the unpause."""
+    info = activity.info()
+    mark = {**word, "paused_at": info.attempt}
+    liveness.says(lambda: mark)
+    activity.heartbeat(mark)
+    await _projected(runlog.pause_stopped, run_id, step, info.activity_id)
+    await _signal("step_paused", PauseNote(step=step, says=says))
+    record = endings.plain(endings.EngineSource().ending(endings.EngineFact(step, "paused")), quote=False)
+    raise ApplicationError(f"paused by a person; {says}", record, type="Paused", non_retryable=False)  # the fallback,
+    # step named: a pause ends no step, and the server holds its retry until the unpause
 
 
 def _raise(message: str, type_: str, ending: endings.Ending, non_retryable: bool = False) -> NoReturn:
@@ -64,6 +132,10 @@ def _ended(step: str, how: str, lines: int, evidence: Path | None = None, result
 
 @activity.defn(name="run_agent_session")
 async def run_agent_session(inp: StepInput) -> StepResult:
+    if inp.run_id and inp.step and await after_pause(inp.run_id, inp.step):
+        inp = inp.model_copy(update={"resume": True})  # it goes on in its own session, told so
+    elif not (inp.run_id and inp.step) and activity.info().attempt > 1:  # a bare session has no pause: a lost try
+        lost(inp.step)
     worktree = Path(inp.paths.worktree)
     if not worktree.is_dir():
         _raise(f"no worktree at {worktree}", "WorktreeMissing", endingsources.StepSource().ending(endingsources.StepFact(
@@ -209,8 +281,10 @@ async def run_agent_session(inp: StepInput) -> StepResult:
                                 stop = "stuck"
                                 break
             except asyncio.CancelledError:
-                stop = "cancelled"  # a person or the engine cancelled
-                raise
+                if not (kept and paused()):
+                    stop = "cancelled"  # a person or the engine cancelled
+                    raise
+                stop = "paused"  # a person paused the step: stop the group, keep the work, wait to be run again
             finally:
                 result = settle()  # first: nothing awaited before it can be cancelled away
                 agentsession.withdraw(inp.run_id, inp.step, agentsession.OVERDUE)  # the session is over: none stands
@@ -218,6 +292,9 @@ async def run_agent_session(inp: StepInput) -> StepResult:
                 # Background processes the agent left behind (a dev server, a watcher) go with the session.
                 await asyncio.to_thread(process.kill_group, proc.pid, None if stop is None else 0.0)
                 await asyncio.to_thread(process.clear_pidfile, worktree, proc.pid)
+            if stop == "paused":
+                await stop_for_pause(inp.run_id, inp.step, f"output {out_path}",
+                                     said_now("paused by a person", out_path))
             if stop == "stuck":
                 with open(inp.paths.log, "a") as log:
                     log.write(f"\nfactory engine: {fact}\n")

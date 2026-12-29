@@ -18,14 +18,15 @@ from temporalio.worker import Worker
 
 from factory_runtime.testing import time_skipping_env
 from engine import attributes
-from engine import behind
-from engine.models import (FlowCheck, FlowHold, FlowInput, FlowNext, FlowRef, FlowStart, FlowStepInput, FlowStepResult,
-                           RunPaths, StepInput, StepResult)
+from engine.models import (AnswerInput, Answered, FlowAnswerInput, FlowCheck, FlowHold, FlowInput, FlowNext, FlowRef,
+                           FlowStart, FlowStepInput, FlowStepResult, RunPaths, StepInput, StepResult, WaitFacts,
+                           build_wait_id)
 from engine.workflows.flow import FlowWorkflow
 from factory_runtime.temporal.liveness import Liveness
 from engine.settings import EngineSettings
 
 PATHS = RunPaths(worktree="/w", branch="factory/b", log="/l", report="/r")
+KEY = "acme/app/demo/task/T-1"  # the start's piece of work (models.flow_key)
 
 
 class World:
@@ -47,7 +48,7 @@ class World:
         self.problem = ""  # why the run failed, as flow_close was told
         self.free = True  # a run place is free
         self.places: list[str] = []  # the step before which each read of the run places came
-        self.waits: list[FlowStepResult] = []  # what flow_wait answers, in order (then ok)
+        self.waits: list[WaitFacts] = []  # what flow_wait answers, in order (then the wait opens)
         self.waited: list[str] = []  # the step of each flow_wait
         self.cleaned: list[tuple[str, str]] = []  # each clean-up of the worktree and report, and the run it names
         self.gate: asyncio.Event | None = None  # set: flow_start, or the agent session, waits for it
@@ -60,7 +61,8 @@ class World:
                 await self.gate.wait()
             self.starts += 1
             if self.starts <= self.behind:
-                return FlowStart(ok=False, behind=True, reason="the repo is ahead of this engine build")
+                return FlowStart(ok=False, behind=True, reason="the repo is ahead of this engine build",
+                                 flow_key=KEY, wants="a build that reads the repo")
             return FlowStart(ok=True, run_id="run-1", paths=PATHS)
 
         @activity.defn(name="flow_next")
@@ -134,9 +136,15 @@ class World:
             return FlowStepResult(ok=True)
 
         @activity.defn(name="flow_wait")
-        async def wait(inp: FlowStepInput) -> FlowStepResult:
+        async def wait(inp: FlowStepInput) -> WaitFacts:
             self.waited.append(inp.step)
-            return self.waits.pop(0) if self.waits else FlowStepResult(ok=True)
+            return self.waits.pop(0) if self.waits else WaitFacts(kind="person", step=inp.step, attempt=inp.attempt,
+                                                                  says=f"Approve {inp.step}", since="2026-12-01")
+
+        @activity.defn(name="flow_answer")
+        async def answer(inp: FlowAnswerInput) -> Answered:
+            return Answered(run_id=inp.run_id, step=inp.answer.step, outcome=inp.answer.outcome, who=inp.answer.who,
+                            at="2026-12-01", update_id=inp.update_id)
 
         @activity.defn(name="flow_exec")
         async def execute(inp: FlowStepInput) -> FlowStepResult:
@@ -144,7 +152,7 @@ class World:
             return FlowStepResult(ok=True)
 
         return [start, nxt, hold, place, agent, ok("flow_begin"), check, end, close, prepare,
-                wait, ok("flow_answer"), step_ok("deliver_report"), step_ok("remove_worktree"), execute]
+                wait, answer, step_ok("deliver_report"), step_ok("remove_worktree"), execute]
 
 
 class FlowHoldTest(unittest.IsolatedAsyncioTestCase):
@@ -214,6 +222,20 @@ class FlowHoldTest(unittest.IsolatedAsyncioTestCase):
         got = await (await self.start(world)).result()
         self.assertEqual((got.state, world.holds, world.agents), ("ok", 1, ["/write-plan T-1"]))
 
+    async def waits_at(self, handle, step: str) -> None:  # noqa: ANN001
+        """Until the run waits for a person at `step`, its workflow open (the status is the workflow's own state)."""
+        for _ in range(100):
+            if (await handle.query(FlowWorkflow.status))["state"] == f"waiting for {step}":
+                return
+            await self.env.sleep(1)
+        self.fail(f"the run never waited at {step}")
+
+    async def answer(self, handle, step: str) -> None:  # noqa: ANN001
+        """A person's answer: the `answer` Update, under the wait's own id (ops.answer_update_id)."""
+        await handle.execute_update("answer", AnswerInput(run_id="run-1", step=step, attempt=0, outcome="approved",
+                                                          who="desk"),
+                                    id=f"answer/run-1/{step}/0", result_type=Answered)
+
     async def placing(self, handle, world: World) -> None:  # noqa: ANN001
         for _ in range(100):
             if world.places and "run place" in (await handle.query(FlowWorkflow.status))["state"]:
@@ -222,12 +244,12 @@ class FlowHoldTest(unittest.IsolatedAsyncioTestCase):
         self.fail("the run never waited for a run place")
 
     async def test_a_run_another_workflow_took_over_ends_here_and_moves_nothing(self):
-        """A person's answer takes the run over in a workflow of its own (flow.answer): the next read of the one that
-        drove it says so, and that one ends there, leaving the worktree and the run to the other."""
+        """A resume takes the run over in a workflow of its own (flow_resume): the next read of the one that drove it
+        says so, and that one ends there, leaving the worktree and the run to the other."""
         world = World(on=True)
         world.plan = [FlowNext(state="step", step="verify", kind="script", how="ask", question="go on?", paths=PATHS),
                       FlowNext(state="moved", workflow="flow/acme/app/demo/run-1/verify-2")]
-        world.waits = [FlowStepResult(ok=False, message="the run went on in another workflow")]
+        world.waits = [WaitFacts(ok=False)]  # another workflow took the run over before this one waited
         got = await (await self.start(world)).result()
         self.assertEqual((got.state, world.nexts, world.waited, world.calls), ("moved", 2, ["verify"], []))
         self.assertIn("flow/acme/app/demo/run-1/verify-2", got.summary)
@@ -242,7 +264,7 @@ class FlowHoldTest(unittest.IsolatedAsyncioTestCase):
         world.plan = [FlowNext(state="step", step="plan", kind="agent", how="subagent", prompt="/write-plan T-1",
                                paths=PATHS, code=True), FlowNext(state="moved", workflow="flow/acme/app/demo/other")]
         world.session = StepResult(ok=True, status="blocked", question="which table?")
-        world.waits = [FlowStepResult(ok=False, message="the run went on in another workflow")]
+        world.waits = [WaitFacts(ok=False)]  # another workflow took the run over before this one waited
         got = await (await self.start(world)).result()
         self.assertEqual((got.state, world.nexts, world.waited, world.ends), ("moved", 2, ["plan"], []))
 
@@ -275,16 +297,15 @@ class FlowHoldTest(unittest.IsolatedAsyncioTestCase):
         world = World(on=True)
         world.plan = self.steps(("approve", "ask", False), ("plan", "subagent", True), ("ok", "ask", False),
                                 ("build", "subagent", False))
-        first = await (await self.start(world)).result()
-        self.assertEqual((first.state, world.places), ("waiting", []))  # it asked before it worked: no place taken
-        world.nexts = 1
-        second = await (await self.start(world, run_id="run-1", trigger="answer", answer_step="approve",
-                                         answer="approved")).result()
-        self.assertEqual((second.state, world.places, world.calls), ("waiting", ["plan"], ["prepare_worktree"]))
-        world.nexts = 3
-        third = await (await self.start(world, run_id="run-1", trigger="answer", answer_step="ok",
-                                        answer="approved")).result()
-        self.assertEqual((third.state, world.places), ("ok", ["plan", "build"]))  # the resume takes one again
+        handle = await self.start(world)
+        await self.waits_at(handle, "approve")
+        self.assertEqual(world.places, [])  # it asked before it worked: no place taken
+        await self.answer(handle, "approve")
+        await self.waits_at(handle, "ok")
+        self.assertEqual((world.places, world.calls), (["plan"], ["prepare_worktree"]))
+        await self.answer(handle, "ok")
+        got = await handle.result()
+        self.assertEqual((got.state, world.places), ("ok", ["plan", "build"]))  # the answer takes one again
 
     async def test_a_run_whose_steps_never_wait_keeps_its_place_until_it_ends(self):
         """A place follows the run's state, as the machine's hold does (engine/awake.py): held from its first step with
@@ -307,10 +328,11 @@ class FlowHoldTest(unittest.IsolatedAsyncioTestCase):
     async def test_the_worktree_is_made_once_before_the_step_that_needs_it_also_over_an_answer(self):
         world = World(on=True)
         world.plan = self.steps(("plan", "subagent", True), ("approve", "ask", False), ("build", "subagent", False))
-        first = await (await self.start(world)).result()
-        self.assertEqual((first.state, world.calls), ("waiting", ["prepare_worktree"]))
-        again = await (await self.start(world, run_id="run-1", trigger="answer", answer_step="approve",
-                                        answer="approved")).result()
+        handle = await self.start(world)
+        await self.waits_at(handle, "approve")
+        self.assertEqual(world.calls, ["prepare_worktree"])
+        await self.answer(handle, "approve")
+        again = await handle.result()
         self.assertEqual((again.state, world.agents), ("ok", ["/plan", "/build"]))
         self.assertEqual(world.calls, ["prepare_worktree", "deliver_report", "remove_worktree", "flow_close"])
 
@@ -335,14 +357,25 @@ class FlowHoldTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_a_start_the_engines_age_refuses_waits_for_the_new_build_with_no_timer_and_goes_on_when_told(self):
         world = World(on=True)
-        world.behind = 1
+        world.behind = 2  # the start's read, and the waiter's own: both behind
         handle = await self.start(world)
-        await self.env.sleep(timedelta(days=30).total_seconds())  # no time ends the wait, nor reads again
-        self.assertEqual((world.starts, (await handle.query(FlowWorkflow.status))["state"]),
-                         (1, "waiting: the engine is catching up with this repo"))
-        await handle.signal(behind.SIGNAL)  # the deploy made a new build current (engine/behind.py)
-        got = await handle.result()  # on as new, on the build now current
-        self.assertEqual((got.state, world.starts, world.agents), ("ok", 2, ["/write-plan T-1"]))
+        joined = await handle.result()  # the start hands its wait to the one waiter of its piece of work
+        self.assertEqual(joined.state, "skipped")
+        waiter = self.env.client.get_workflow_handle(build_wait_id(KEY))
+        for _ in range(100):
+            if (await waiter.query(FlowWorkflow.status))["state"] == "waiting: the engine is catching up with this repo":
+                break
+            await self.env.sleep(1)
+        history = await waiter.fetch_history()  # no time ends the wait, nor reads again: the waiter set no timer
+        self.assertEqual([e for e in history.events if e.HasField("timer_started_event_attributes")], [])
+        self.assertEqual(world.starts, 2)
+        await waiter.signal("build_current")  # the deploy made a new build current (ops.move_upkeep)
+        for _ in range(100):  # the waiter goes on as new, then starts the run under the start's own id
+            if world.starts == 3:
+                break
+            await self.env.sleep(1)
+        got = await self.env.client.get_workflow_handle_for(FlowWorkflow.run, handle.id).result()  # its id, run again
+        self.assertEqual((got.state, world.starts, world.agents), ("ok", 3, ["/write-plan T-1"]))
 
 
     async def test_recorded_answers_once_the_start_is_in_the_run_log(self):

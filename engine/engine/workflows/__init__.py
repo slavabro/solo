@@ -16,6 +16,9 @@ WORKFLOWS = [FlowWorkflow, EventPoll, CiControl, TestServerSweep, FeedWorkflow, 
 # starts on the new build. Every other workflow (a flow's run, a rollout) finishes on the build it started on.
 UPKEEP = (FeedWorkflow, CiControl, EventPoll, TestServerSweep, PrListen)
 MOVES = tuple(w for w in UPKEEP if callable(getattr(w, MOVE, None)))  # those that take MOVE; the others end
+# A flow's run and a support signal take `build_current` instead: one that waits (a person, the build) goes on as new on
+# the current build at once, one that works at its next step boundary (ops.move_upkeep, at every reconcile).
+BUILD_CURRENT = (FlowWorkflow, SupportSignal)
 
-__all__ = ["MOVE", "MOVES", "UPKEEP", "WORKFLOWS", "CiControl", "EventPoll", "FeedWorkflow",
+__all__ = ["BUILD_CURRENT", "MOVE", "MOVES", "UPKEEP", "WORKFLOWS", "CiControl", "EventPoll", "FeedWorkflow",
            "FlowWorkflow", "PrListen", "RolloutWorkflow", "SupportSignal", "TestServerSweep"]

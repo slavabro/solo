@@ -59,7 +59,7 @@ class AnAgentsQuestionWaitsOnEveryFace(unittest.TestCase, Isolated, Served):
             key=KEY, title="Task 1", kind="feature", status="in_progress", updated="2026-12-01T00:00:00Z")])
         self.ref = FlowRef(repo=str(self.repo), project_id=PROJECT, process="demo")
         with flow_acts.merged(self.ref) as project:
-            self.run_id = factory_starts.begin(project, "demo", "engine", target="task", subject=KEY,
+            self.run_id = factory_starts.begin(project, "demo", target="task", subject=KEY,
                                                root=str(self.repo), who="cli").id
         runlog.begin(self.run_id, "plan")  # its agent step: it works, then stops to ask
         self.serve(self, self.settings)
@@ -71,7 +71,7 @@ class AnAgentsQuestionWaitsOnEveryFace(unittest.TestCase, Isolated, Served):
         acts = flow_acts.FlowActivities(None, self.settings)  # type: ignore[arg-type]
         done = asyncio.run(as_workflow("").run(acts.flow_wait, FlowStepInput(
             ref=self.ref, run_id=self.run_id, step="plan", note=QUESTION)))
-        self.assertTrue(done.ok, done.message)
+        self.assertTrue(done.ok, done)  # the wait opened (WaitFacts)
         self.assertEqual(agentsession.asked(self.run_id, "plan"), QUESTION)
 
     def answer(self) -> None:

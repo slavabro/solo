@@ -76,11 +76,11 @@ def git(*args: str, cwd: Path) -> str:
 
 
 def own(name: str, *steps: dict[str, Any], **more: Any) -> dict[str, Any]:
-    return {"name": name, "runs_in": ["session", "engine"], "triggers": [{"manual": True}], "steps": list(steps),
+    return {"name": name, "triggers": [{"manual": True}], "steps": list(steps),
             **more}
 
 
-MAKE = 'kind = "script"\nname = "Make"\ndoes = "Makes."\nrun = ["true"]\nruns_in = ["session", "engine"]\n'
+MAKE = 'kind = "script"\nname = "Make"\ndoes = "Makes."\nrun = ["true"]\n'
 
 
 def make_project(base: Path, name: str, files: dict[str, Any] | None = None, verify: bool = True) -> Path:
@@ -1202,8 +1202,7 @@ class BaseFlowPageTest(Fixture, unittest.TestCase):
         self.assertEqual((view.project_id, view.base, view.editable, view.home, view.spend, view.draft),
                          ("", True, False, "", {}, ()))
         self.assertEqual(dict(view.used_by), {WEB: flowlib.AS_IS, API: flowlib.CHANGED})
-        shipped = sdlc.shipped("upgrade")
-        self.assertEqual((view.engine, view.session), ("engine" in shipped["runs_in"], "session" in shipped["runs_in"]))
+        self.assertNotIn("runs_in", sdlc.shipped("upgrade"))  # every run executes in the engine: no flow says where
         caller = ops.base_flow_view(self.settings, catalogue, self.entry("caller", WEB, catalogue))
         self.assertEqual((caller.project_id, caller.home, caller.call_homes), ("", WEB, {"called": WEB}))
         with self.assertRaisesRegex(ops.OpError, "local/web can't be read"):
@@ -1285,7 +1284,7 @@ class EngineFlowsTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
         self.client: Client = self.env.client
         self.web = make_project(self.base, "web", {flow_file("upgrade"): {"extends": "factory:upgrade"},
                                                    flow_file("mine"): MINE, flow_file("called"): CALLED,
-                                                   flow_file("caller"): {**CALLER, "runs_in": ["engine"]}})
+                                                   flow_file("caller"): CALLER})
         self.api = make_project(self.base, "api", {flow_file("upgrade"): {
             "extends": "factory:upgrade", "patch": {"set": {}}, "description": "Ours"}})
         self.tools = make_project(self.base, "tools", verify=False)
@@ -1307,14 +1306,15 @@ class EngineFlowsTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
         self.settings = EngineSettings(repos=repos_, time_zone="UTC", unattended=True, server_host=host,
                                        server_port=int(port))
         self.build = f"test-{uuid.uuid4().hex[:8]}"
-        self.worker = make_worker(self.client, self.settings, build=self.build)
+        self.ends = worker_fixture.Ends()  # each activity's end, which a wait on a run looks again at
+        self.worker = make_worker(self.client, self.settings, build=self.build, interceptors=[self.ends])
 
     async def current(self) -> None:
         await worker_fixture.current(self, self.client, self.settings, self.build)
 
     async def result(self, workflow_id: str) -> dict[str, Any]:
-        res = await asyncio.wait_for(self.client.get_workflow_handle(workflow_id).result(), timeout=120)
-        return res.model_dump() if hasattr(res, "model_dump") else dict(res)
+        """The workflow's result once it ends, or `waiting` while its run waits for a person (worker_fixture.settled)."""
+        return await worker_fixture.settled(self.client, self.ends, workflow_id, self.settings.heartbeat_timeout_seconds)
 
     def prs(self) -> list[dict[str, Any]]:
         path = self.base / "gh.json"
