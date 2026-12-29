@@ -330,13 +330,20 @@ def _gate_reports(run: Any, report: Path) -> list[tuple[int, dict[str, Any]]]:
 
 def review_bar(cfg: config_mod.Config, run: Any, given: Callable[[str], str]) -> str:
     """The `bar` step: the review gate's report (input `review`) held to the bar (input `fix`; `lenses.at_bar`: every
-    finding in the change, and the bar's severities anywhere). It renders the `## Review gate` block (review-gate.md)
-    and what is left outside the change as one task for later (tasks.json, filed by the step that files what the run
-    kept) into its folder. Findings at the bar fail it, listed, so its `on_fail` sends them back to the build, which
-    fixes each or says in build.md why it stands: once since the person last answered (`sent_back`). The review after
-    that build checks the answers; what it still holds at the bar is not sent back again: it passes with them open at
-    the head of the block, and the person decides at the merge question. So the way between review and build ends by
-    the run's record, never by how a reviewer words a finding. The summary."""
+    finding in the change, and the bar's severities anywhere), each finding routed by its key (`lenses.route`) from
+    the run's record since the person last answered (`lenses.answered_at`): the times the bar sent it to the build
+    (`lenses.sent_of`, the SENT file each attempt keeps) and the build's answer to it since the last time
+    (`lenses.answers_of`). One the build has not answered goes back, new or not answered, while it went back fewer
+    than `[review] finding_returns` times (`Review.returns`), whatever round it was first raised in; one the build
+    answered that the review still holds (its lens named it `again`, `lenses.SAME`, or it has no rule and is keyed by
+    its own words), or one at its bound, is the person's; one that holds its key by rule and file alone (`lenses.matched`) never reaches the person before it went
+    to the build. Any finding for the build fails the
+    step, listed by key, so its `on_fail` sends them back; that failure's facts are the keys and their counts, so no two
+    sends are one cause and the engine's rule never asks for one. What ends a loop of honest new findings is the engine's
+    own: a gate that runs again with nothing it reads changed (the tree, the build's report and its answers, its
+    inputs) asks the person, and the run's budget. With none for the build it passes, the person's findings open at
+    the head of the `## Review gate` block (review-gate.md), each with why. What is outside the change and below the bar
+    is one task for later (tasks.json, filed by the step that files what the run kept). The summary."""
     import os
 
     from . import delivery, lenses
@@ -349,42 +356,36 @@ def review_bar(cfg: config_mod.Config, run: Any, given: Callable[[str], str]) ->
     if report is None:
         raise delivery.DeliveryError(why)
     bar = lenses.bar_of(given("fix"))
-    at = lenses.at_bar(report, bar)
     step = os.environ.get("FACTORY_STEP", "")
-    answered = answered_at(run)
-    open_at_bar = bool(at) and sent_back(run, step, answered)
+    since = lenses.answered_at(run)
+    sent, last = lenses.sent_of(run, step, since)
+    found, problems = lenses.answers_of(run, since)
+    answered = {k: a for k, (seq, a) in found.items() if seq > last.get(k, since)}  # given since it last went back
+    before = {k: a for k, (_, a) in found.items() if k not in answered}  # given to a finding sent before the last send
+    bound = cfg.review.returns()
+    routes = lenses.route(lenses.at_bar(report, bar), sent, answered, bound, before)
+    back = [r for r in routes if r.to == lenses.BUILD]
     out = Path(os.environ.get("FACTORY_OUT") or Path.cwd())
-    (out / "review-gate.md").write_text(lenses.render(report, bar, open_at_bar, lenses.ran_at(
-        _gate_reports(run, Path(given("review"))))))
+    (out / lenses.SENT).write_text(json.dumps({"sent": [r.key for r in back]}) + "\n")
+    (out / "review-gate.md").write_text(lenses.render(report, bar, [] if back else lenses.routed(routes, bound),
+                                                      lenses.ran_at(_gate_reports(run, Path(given("review"))))))
     left = lenses.lines(lenses.below_bar(report, bar))
     (out / task_steps.KEPT_TASKS).write_text(json.dumps({"tasks": [{
         "title": task_steps.left_title(cfg, run),
         "body": "\n".join(left) + f"\n\n{task_steps.LEFT} run `{run.id}`.\n"}] if left else []}))
-    if at and not open_at_bar:
-        # one cause for each answer of the person's (the record's place of it, a fact: never masked like words): this
-        # step fails at most once for it, so the engine's rule for a step that fails the same way twice never asks
+    if back:
         raise delivery.DeliveryError(
-            f"{len(at)} finding{'s' if len(at) != 1 else ''} at the review's bar (in the change, or {', '.join(bar)}). "
-            "Fix each, or say in build.md why it stands (the next review reads it):\n" + "\n".join(lenses.lines(at)),
-            cause="the review's findings at the bar", facts={"answer": str(answered)})
-    if open_at_bar:
-        return (f"{len(at)} finding{'s' if len(at) != 1 else ''} at the bar still open after the build answered the "
-                "review: the merge question shows them first")
+            f"{len(back)} finding{'s' if len(back) != 1 else ''} at the review's bar for the build (in the change, or "
+            f"{', '.join(bar)}). Fix each, or say why it stands: answer each by its key in {lenses.ANSWERS} in your "
+            f"folder for kept files, as {lenses.ANSWERS_SHAPE}; one left without an answer comes back to you, and the "
+            "next review reads your answers:\n" + "\n".join(lenses.routed(back, bound))
+            + "".join(f"\n{p}" for p in problems),
+            cause="the review's findings at the bar",
+            facts={"answer": str(since), "sent": " ".join(f"{r.key}:{r.sent + 1}" for r in back)})
+    if routes:
+        return (f"{len(routes)} finding{'s' if len(routes) != 1 else ''} at the bar for you at the merge question "
+                f"({lenses.counted(routes)}): the block shows them first, each with why")
     return f"Nothing at the review's bar (in the change, or {', '.join(bar)})"
-
-
-def answered_at(run: Any) -> int:
-    """The record's place (a step row's `seq`) of the person's latest answer that sent the work back (`changes` or
-    `revise`, as `flow.review_plan` reads their words), or 0 when they have sent nothing back."""
-    return max((r.seq for r in run.steps if r.result in ("changes", "revise")), default=0)
-
-
-def sent_back(run: Any, step: str, since: int) -> bool:
-    """Whether the bar `step` already sent findings back to the build after the record's place `since`."""
-    from . import runlog
-
-    return any(r.step == step and r.result == "failed" and r.cause in (runlog.CHANGE, "") and r.seq > since
-               for r in run.steps)
 
 
 def settings_change(cfg: config_mod.Config, run: Any, env: Mapping[str, str]) -> tuple[str, list[dict[str, str]]]:

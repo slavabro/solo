@@ -135,7 +135,8 @@
         }
       },
       "makes": [
-        "build.md"
+        "build.md",
+        "answers.json"
       ]
     },
     {
@@ -183,6 +184,10 @@
         "author": {
           "from": "build",
           "file": "build.md"
+        },
+        "answers": {
+          "from": "build",
+          "file": "answers.json"
         }
       }
     },

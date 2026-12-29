@@ -35,9 +35,14 @@
       "description": "Build",
       "model": "sonnet",
       "makes": [
-        "build.md"
+        "build.md",
+        "answers.json"
       ],
       "after": [
+        {
+          "name": "the build's answers to the review's bar are kept",
+          "run": "factory lenses --answers \"$FACTORY_OUT\""
+        },
         {
           "name": "skills check",
           "run": "factory skillcheck . --strict"
@@ -59,6 +64,10 @@
         "author": {
           "from": "build",
           "file": "build.md"
+        },
+        "answers": {
+          "from": "build",
+          "file": "answers.json"
         }
       }
     },

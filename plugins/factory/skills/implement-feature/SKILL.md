@@ -29,7 +29,7 @@ ticked, do not report done on paper. Read what failed or what the person asked f
 (in the task file), the pull request's comments (`gh pr view --comments`) and the design's `## Open Questions`.
 When the checks on the pull request failed, read what the paragraph quotes (the lines that name a failure first); when it
 was cut, its note names the whole after `whole:` (the failed jobs' log is at its end). Run each failing test by name.
-When the review's bar sent it back, the paragraph lists the findings at the bar: fix each, or, when you hold it stands, say so in `build.md` under `## Answers to the review`, one line per finding (its place, then why, with the file and line or the test that shows it). The next review reads your answers; the lens that raised a finding judges it.
+When the review's bar sent it back, the paragraph lists the findings at the bar, each with its key: fix each, or, when you hold it stands, say why. Answer every one by its key in `answers.json` in your folder for kept files, in the shape the paragraph gives (`fixed` with what you changed, or `stands` with why, and the file and line or the test that shows it). One you leave without an answer comes back to you as not answered; one you answered that the next review still holds goes to the person with your answer beside it.
 Fix that, tick or add nothing the design does not list, and run the named tests again.
 
 ## 2. Read the design in full
@@ -131,8 +131,9 @@ Interactive runs may ask at each of these.
 
 Your prompt names a folder for kept files ("Save any file worth keeping ... in <folder>"). Write `build.md` there, a
 short report of what was built, which tests you ran by name and what they printed, ONLY when the design's checklist is
-done AND the named tests pass, or every failure of them is the box's doing (below). The flow needs that file: a step that ends without it fails and
-the run waits for a person. When you cannot proceed (no design, a blocker, a failing test), write nothing and say why in
+done AND the named tests pass, or every failure of them is the box's doing (below). When the review's bar sent you
+findings, beside it keep `answers.json`, your answer to each by its key (when it sent none, the factory keeps an empty
+one); the review reads both. The flow needs `build.md`: a step that ends without it fails and the run waits for a person. When you cannot proceed (no design, a blocker, a failing test), write nothing and say why in
 your answer.
 
 **Failures that are the box's, not the change's.** Your box refuses things a project's own tests may need (a port, a folder

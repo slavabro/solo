@@ -40,8 +40,8 @@ use the folder it prints. The plan holds:
 - for each lens that runs, `prompt`: the file that holds its whole prompt, and `answer`: the file it writes.
 
 The plan is full when no earlier review ended ok, when the person's words asked for a "full review", or when what
-moved cannot be told; otherwise it is incremental, and a re-run lens's prompt already holds its earlier findings and
-where the author answered them. Never re-decide any of it.
+moved cannot be told; otherwise it is incremental, and a re-run lens's prompt already holds its earlier findings, each
+with its key and the build's answer to it. Never re-decide any of it.
 
 When the step runs again with the person's reasons, the plan runs the lens that owns the bar habit and hands it their
 words: the factory files what it judges. Nothing of the habit is yours.

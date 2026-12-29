@@ -151,16 +151,29 @@ class Files:
     schema: list[str] = field(default_factory=list)  # stored data: migrations, SQL, schema files
 
 
+BAR_SENDS_BACK = ("new", "not answered")  # the causes the review's bar sends a finding to the build for (lenses.route)
+
+
 @dataclass
 class Review:
     """What a "You decide" step shows when it sets nothing (D-31): a starting set from the catalog, or views, and how
-    much; an optional form (a template's name). `factory sdlc check` checks the names against the catalog."""
+    much; an optional form (a template's name). `factory sdlc check` checks the names against the catalog. And how a
+    review runs: lenses at once, and how many times one finding goes back to the build unanswered (`returns`)."""
 
     set: str = ""
     views: list[str] = field(default_factory=list)
     detail: str = ""
     form: str = ""
     lenses_at_once: int | None = None  # lenses a review runs at once (`factory lenses --changed`); none: every one chosen
+    finding_returns: int | None = None  # times one finding goes to the build unanswered before the person is asked
+    # (`factory step bar`); none: derived, `returns`
+
+    def returns(self) -> int:
+        """How many times the review's bar sends one finding to the build unanswered since the person last answered,
+        whatever round it was first raised in, before that finding is the person's: `finding_returns`, else one for each
+        cause the bar sends a finding back for (BAR_SENDS_BACK: new, then not answered), as the engine runs work again
+        once for each distinct cause of a failure before it asks (flow._failed_again)."""
+        return self.finding_returns if self.finding_returns is not None else len(BAR_SENDS_BACK)
 
 
 # The efficiency scout's detector thresholds (docs/factory-toml.md → [efficiency]); a repo overrides any of them.
@@ -474,6 +487,7 @@ IN_FORCE: dict[str, Callable[["Config", Any], Any]] = {
     **{f"cost.{k}": (lambda key: lambda c, raw: getattr(c.cost.settings, key))(k) for k in costconfig.COST_KEYS},
     **{f"org.{k}": (lambda key: lambda c, raw: c.cost.org.get(key, {}))(k) for k in costconfig.REPO_ORG_KEYS},
     "budgets": lambda c, raw: c.cost.budgets,
+    "review.finding_returns": lambda c, raw: c.review.returns(),
     "lens": lambda c, raw: c.lenses,
 }
 
@@ -1292,6 +1306,9 @@ def parse(root: Path, text: str | None, path: Path, project: str | None = None,
     if cfg.review.lenses_at_once is not None and (type(cfg.review.lenses_at_once) is not int
                                                   or cfg.review.lenses_at_once < 1):
         raise ConfigError(f"{path}: review.lenses_at_once is a whole number of at least 1")
+    if cfg.review.finding_returns is not None and (type(cfg.review.finding_returns) is not int
+                                                   or cfg.review.finding_returns < 0):
+        raise ConfigError(f"{path}: review.finding_returns is a whole number, 0 or more")
     for key, value in raw.get("efficiency", {}).items():
         setattr(cfg.efficiency, key, value)
     for key, value in raw.get("practices", {}).items():

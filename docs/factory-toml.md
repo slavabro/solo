@@ -201,6 +201,7 @@ views = []                    # or the views themselves (factory sdlc check name
 detail = ""                   # short or everything; empty: the set's
 form = ""                     # a template whose questions are answered for you and whose boxes you tick
 lenses_at_once = 3            # lenses a review (the gate, a design review) runs at once; default: every one it chose
+finding_returns = 2           # times one finding goes back to the build unanswered before you are asked, whatever round it was first raised in; default: one per cause the bar sends it back for (new, not answered)
 
 [efficiency]                  # the efficiency scout (docs/tasks/F-32-efficiency-scout.md); when it runs is a flow
                               # (factory sdlc new efficiency --from efficiency); `factory efficiency scan` works either way
@@ -306,7 +307,7 @@ Every key has one home, owned by `confighome.py` (one registry; nothing else lis
 | `[sdlc]` | `dir`, `skills_dirs` | with the code: by PR |
 | `[sdlc]` | `extra_events`, `extra_models`, `replace` | live: config branch |
 | `[files]` | `code`, `config`, `docs`, `schema`, `tests` | with the code: by PR |
-| `[review]` | `detail`, `form`, `lenses_at_once`, `set`, `views` | live: config branch |
+| `[review]` | `detail`, `finding_returns`, `form`, `lenses_at_once`, `set`, `views` | live: config branch |
 | `[efficiency]` | `corrections`, `disabled`, `expensive_models`, `ignore`, `poll_commands`, `projects_dir`, `repos`, `runtime_usage`, `scope`, `since`, `sources`, `thresholds` | live: config branch |
 | `[practices]` | `addendum_lines` | live: config branch |
 | `[ci]` | `checks`, `fail_over_minutes`, `gate`, `listed_hours`, `order`, `plumbing`, `provider`, `refused_retry_minutes`, `stages`, `stall_minutes`, `suites`, `targets` | with the code: by PR |

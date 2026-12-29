@@ -228,6 +228,18 @@ class EveryKindKeepsOneContract(Fixture):
         with self.assertRaisesRegex(settingskinds.REFUSALS, "at least 1"):
             kind.change(self.cfg, "", {"lenses_at_once": "0"})(tree)
 
+    def test_how_many_times_one_finding_goes_back_is_set_and_emptied_back_to_derived(self):
+        tree = self.base / "tree"
+        git("worktree", "add", "-q", "--detach", str(tree), "origin/main", cwd=self.repo)
+        kind = settingskinds.KINDS["review"]
+        kind.change(self.cfg, "", {"finding_returns": "0"})(tree)  # 0: nothing goes back, every finding is the person's
+        self.assertEqual(config.load(tree).review.finding_returns, 0)
+        kind.change(self.cfg, "", {"finding_returns": ""})(tree)
+        self.assertIsNone(config.load(tree).review.finding_returns)
+        for value in ("-1", "many"):
+            with self.subTest(value), self.assertRaisesRegex(settingskinds.REFUSALS, "whole number"):
+                kind.change(self.cfg, "", {"finding_returns": value})(tree)
+
     def test_a_settings_change_writes_any_one_value_setting_by_its_name_and_leaves_tables_and_other_forms(self):
         """The project's settings form: each `<section>.<key>` as its default's type, a list one item per line, an
         empty field back to the default; what holds already changes nothing; tables and CI's or the delivery policy's

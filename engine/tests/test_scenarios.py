@@ -47,9 +47,11 @@ TRACKER_OPS = ("tasks", "get", "create", "update", "changes", "buckets", "setup"
 #   shared the build adds its line to the end of shared.txt, where another change may add its own
 #   wait   the build waits for the file `go-<task>` beside the repo
 #   skill  the build changes a skill (skills/<task>.md), a path the project's `evals` tier covers
-#   review the review gate's code lens reports a major finding once: the bar sends it back to the build
+#   review the review gate's code lens reports a major finding once: the bar sends it back to the build, which answers it
+#          by key in answers.json (`fixed`; the build's check fails one that keeps no answers.json)
 #   same   sent back, the build changes nothing
-#   answer sent back, the build changes no code and answers in its build.md why the finding stands
+#   answer sent back, the build changes no code and answers why the finding stands: in its build.md, and by the
+#          finding's key in answers.json (the bar reads that)
 # A session that goes on (resumed by its ID) keeps the skill, task and folder it began with, but for a folder its prompt
 # names anew (a new attempt's). The design step writes a short design that holds (design(): what the design's check reads). Every build writes work/<task>.txt, and a build sent back adds a line to work/<task>.rounds: it acts on what sent
 # it back (the run asks a person when a step comes back to the work unchanged: flow._no_progress); the sync resolves a
@@ -93,8 +95,8 @@ if skill == "design-task":  # the quick flow's short design: the one the test ma
     Path(where.stdout.strip()).write_text((base / "design.md").read_text().replace("{task}", task))
     done()
 if skill == "review-code":  # the lenses the factory planned each answer in their file, as their prompts say
-    found = [{"severity": "major", "place": "work/x.txt", "finding": "the work is unnamed",
-              "fix": "name it"}] if "review" in does and once("review") else []
+    found = [{"severity": "major", "place": "work/x.txt", "finding": "the work is unnamed", "fix": "name it",
+              "rule": "unnamed-work"}] if "review" in does and once("review") else []  # a code lens names its defect
     for lens in json.loads((out / "lens-plan.json").read_text())["lenses"]:
         if lens["rerun"]:
             Path(lens["answer"]).write_text(json.dumps({"findings": found if lens["name"] == "code" else [],
@@ -120,6 +122,9 @@ Path("work").mkdir(exist_ok=True)
 Path("work", f"{task}.txt").write_text(f"the work of {task}\n")
 if "answer" in does and "the work is unnamed" in prompt:
     (out / "build.md").write_text("Built T-1. The finding stands: the work is named by its task.\n")
+    keys = re.findall(r"`(\w+)` \[", prompt)  # the bar lists each finding by its key
+    (out / "answers.json").write_text(json.dumps({"answers": [
+        {"key": k, "answer": "stands", "why": "the work is named by its task"} for k in keys]}))
     done()
 if not once("build") and "The person answered" not in prompt and "same" not in does:  # sent back: it acts on what it was told, as a build does
     with open(Path("work", f"{task}.rounds"), "a") as f:
@@ -138,6 +143,10 @@ if "world" in does:
 if "skill" in does:
     Path("skills").mkdir(exist_ok=True)
     Path("skills", f"{task}.md").write_text(f"the skill {task} changes\n")
+if "the work is unnamed" in prompt:  # the bar sent findings: the build's check fails one that keeps no answers.json
+    keys = re.findall(r"`(\w+)` \[", prompt)  # `same` writes an empty answers list itself (code would fail no file)
+    (out / "answers.json").write_text(json.dumps({"answers": [] if "same" in does else [
+        {"key": k, "answer": "fixed", "why": "the work is named now"} for k in keys]}) + "\n")
 (out / "build.md").write_text(f"Built {task}.\n")
 done()
 '''

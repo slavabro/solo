@@ -1106,7 +1106,7 @@ class BaseFlowPageTest(Fixture, unittest.TestCase):
         self.assertIn(' · default</div>', start)
         self.assertEqual(start.count("Default: set by"), 1)
         self.assertIn('</div><p class="note">Default: set by the factory. A project may set its own.</p>', start)
-        self.assertIn("It must make <code>build.md</code>.", drawer_of(page, "build"))
+        self.assertIn("It must make <code>build.md</code>, <code>answers.json</code>.", drawer_of(page, "build"))
         for gone in ("Spend", "Recent runs", "Access", "Not run yet", "Read the whole skill"):
             self.assertNotIn(gone, drawers(page))
         self.assertIn("<p>—</p>", drawer_of(page, "docs"))  # a block with no `does`
