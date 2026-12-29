@@ -485,11 +485,13 @@ rollout of the build that would fix it. It is shown and named on every face: the
 Upgrade on continue-as-new is public preview: adopted. The pins already exist and a test holds them: `temporalio==1.38.0`
 in `engine/requirements.lock` and the server and admin-tools images `1.32.3` in `engine/infra/docker-compose.yml` (exact tags, no
 `latest`, no range). A change of either is a reviewed change with the replay check, and `test_pins` fails on a range.
-The engine's tests run on that server too: `factory_runtime.testing.servers.local_env` starts the dev server at a fixed
-Temporal CLI (`binaries.DEV_SERVER`, `v1.10.2`, never the SDK's `default`, which temporal.download moves), since the SDK
-can name a CLI version and never the server's; CLI v1.10.2 embeds server 1.32.3, and test 28
-(`test_these_tests_run_on_the_pinned_server_which_lists_a_paused_step_by_its_pause_info`) fails when the server the tests
-start is not the compose tag, so the two move together.
+The engine's tests run on that server too: they start the dev server through `engine/tests/devserver.py`'s `local_env`
+at the Temporal CLI version `x-dev-server` pins in the compose file beside the `temporalio/server` tag (`v1.10.2`, never
+the SDK's `default`, which temporal.download moves), since the SDK can name a CLI version and never the server's. The
+kit (`factory_runtime.testing`) takes that version as an argument and has none of its own. CLI v1.10.2 embeds server
+1.32.3, and test 28 (`test_these_tests_run_on_the_pinned_server_which_lists_a_paused_step_by_its_pause_info`) fails when
+the server the tests start is not the compose tag, so the two move together; `test_pins` holds the CLI pin to an exact
+release, and `tests/test_test_servers_kit.py` fails on an engine module that takes the kit's `local_env` instead.
 
 ### Migration [D10]
 

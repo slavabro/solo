@@ -1,8 +1,9 @@
 """The dev server the engine's tests start: the Temporal CLI the engine pins beside its production server's tag
 (`x-dev-server` in engine/infra/docker-compose.yml), given to the kit as an argument, since the kit has no version of
-its own. Every engine test that starts a dev server starts it through `local_env` here; test_flow_wait's
-Pauses.test_these_tests_run_on_the_pinned_server_which_lists_a_paused_step_by_its_pause_info holds the pin to the
-server tag.
+its own. Every engine test that starts a dev server starts it through `local_env` here (tests/test_test_servers_kit.py
+`test_the_engine_starts_its_dev_server_only_at_its_pin` fails on any other engine module that takes the kit's);
+test_flow_wait's Pauses.test_these_tests_run_on_the_pinned_server_which_lists_a_paused_step_by_its_pause_info holds the
+pin to the server tag, and test_pins holds its shape.
 
 `python -m tests.devserver provision|check` (from engine/) is the kit's provision and probe at that pin."""
 
