@@ -689,7 +689,7 @@ The "where each setting lives" row becomes `` | `[review]` | `detail`, `finding_
 | 3 | `Bar.test_after_the_person_sends_the_work_back_each_finding_counts_again` | `tests/test_gate_contract.py` | integration (flow, no agent) | Replaces `test_after_the_person_sends_the_work_back_the_bar_may_send_back_once_more`. K reaches the person at the bound. The person answers `changes`. The next review holds K, so the bar fails and K goes back as "New." (the counts start again). |
 | 4 | `Bar.test_answers_off_their_shape_are_no_answer_and_named` | `tests/test_gate_contract.py` | integration (flow, no agent) | The build keeps `answers.json` with `answer: "maybe"`. The next bar sends K back as not answered, and its excerpt names `answers.json of build (attempt 2): answer 1 (…): \`answer\` is one of fixed, stands`. |
 | 5 | `Contract.test_each_finding_is_routed_by_its_key` | `tests/test_gate_contract.py` | unit | `lenses.route` with bound 0, 1 and 2 covers each row of the table (answered goes to the person whatever the count; unanswered under the bound goes to the build, new or not answered; at the bound goes to the person; bound 0 gives "new" to the person). `counted` words are checked against counts worked out by hand. |
-| 6 | `Contract.test_the_bound_is_the_setting_else_one_per_cause` | `tests/test_gate_contract.py` | unit | `lenses.returns` is `len(lenses.SENDS_BACK)` with nothing set, 0 when set to 0, and 5 when set to 5. The `settings` read's value in force (`config.IN_FORCE["review.finding_returns"]`) equals it. |
+| 6 | `Contract.test_the_bound_is_the_setting_else_one_per_cause` | `tests/test_gate_contract.py` | unit | `config.Review.returns()` is `len(config.BAR_SENDS_BACK)` with nothing set, 0 when set to 0, and 5 when set to 5. The `settings` read's value in force (`config.IN_FORCE["review.finding_returns"]`) equals it. |
 | 7 | `Contract.test_answers_are_read_by_key_and_off_their_shape_named` | `tests/test_gate_contract.py` | unit | `read_answers` on a good file, on a missing `key`, a bad `answer`, an empty `why`, non-JSON and a missing file. |
 | 8 | `Contract.test_a_rerun_lens_sees_its_findings_with_keys_and_the_builds_answers` | `tests/test_gate_contract.py` | unit | `_again` in code mode lists each earlier finding with "`<key>`" and "The build: stands, …" or "The build gave no answer to it.", and asks for `again`. In design mode there are no keys and no `again`. |
 | 9 | `GateStep.test_a_finding_reported_again_keeps_its_key` | `tests/test_gate_contract.py` | integration (flow, no agent) | Gate 1: the code lens reports FINDING (id X). The bar fails and the build changes code. Gate 2 (incremental, code lens re-runs): the lens reports a reworded finding with `again: X` and another with `again: "nope"`. The report has the reworded one with id X, and the other with its own digest and no `again` field. |
@@ -739,12 +739,12 @@ explicit `id` on each finding, so a later review can hold the same key.
 
 - [x] A review that raises a new finding after the build's round sends it to the build, not to the person:
       `cli.review_bar` fails listing it as "New.", proven by `Bar.test_a_new_finding_after_the_builds_round_goes_to_the_build_not_the_person` (an engine flow test, no agent).
-- [x] A finding the build did not answer by key goes back as "not answered" until `lenses.returns(cfg)` sends, and the
+- [x] A finding the build did not answer by key goes back as "not answered" until the bar has sent `config.Review.returns()` times, and the
       person never sees it before then: `Bar.test_a_finding_the_build_did_not_answer_goes_back_as_not_answered`.
 - [x] A finding answered and still held reaches the person with the build's reason beside it: its line in
       `review-gate.md` reads "Still held after the build answered it (<answer>): <why>." (test row 1).
 - [x] The bound is the declared setting `[review] finding_returns` (`config.Review`), defaulting to
-      `len(lenses.SENDS_BACK)`, shown in force by the `settings` read and held by `engine/tests/test_every_face.py`.
+      `len(config.BAR_SENDS_BACK)`, shown in force by the `settings` read and held by `engine/tests/test_every_face.py`.
 - [x] `review-gate.md` says, for each open finding, which of the three it is: answered and still held, at the bound,
       or new (`lenses.routed`; test rows 1, 2 and 5).
 - [x] A finding a lens reports `again` keeps its earlier key in `review.json`; an `again` that is not the lens's own
