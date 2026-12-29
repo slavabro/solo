@@ -3951,6 +3951,9 @@ class WaitOf:
     asks: str = ""  # the question of an agent step, "" otherwise
     word: str = ""  # the state in a word or two, beside its mark's colour (a pause's: Paused, Pausing, Pause unreadable)
     reminded: int = 0  # how many times the engine reminded a person of it (runlog.reminders): "late" once it has
+    # past the time answers here take (`late_after`), read from state when asked: late with no reminder too (reminders
+    # off). Only a wait only a person moves (PERSON_KINDS) is ever late
+    late: bool = False
     item: dict[str, Any] | None = field(default=None, compare=False)  # the decision read, for the inbox: never read twice
 
 
@@ -3976,8 +3979,44 @@ def who_words(who: str) -> str:
 
 
 def late_words(wait: WaitOf) -> str:
-    """How late a wait for a person is, in words every face shows: "late: reminded n times", "" before any reminder."""
-    return f"late: reminded {wait.reminded} time{'' if wait.reminded == 1 else 's'}" if wait.reminded else ""
+    """How late a wait for a person is, in words every face shows: "late: reminded n times"; "late: no reminder sent"
+    when it is past its time with none (reminders off, or before the engine's first); "" while it is not late."""
+    if wait.reminded:
+        return f"late: reminded {wait.reminded} time{'' if wait.reminded == 1 else 's'}"
+    return "late: no reminder sent" if wait.late else ""
+
+
+def late_after(run: runlog.Run, step: str, window_days: int, after: float = 0.0) -> tuple[float, str]:
+    """Seconds after which a wait for a person at `step` is late, and, when not from the history, what it is taken from:
+    the one owner of lateness (the engine's reminder gap, `flow_remind`, and every face's "late", `wait_of`). `after`
+    (a person's `[waits] remind_after_seconds`) when set; else the longest past answer time in the history window
+    (`runlog.gap`); with none, the window itself: a wait that long is late by any history the engine could hold, and
+    no number is made up."""
+    if after:
+        return float(after), ""
+    window = dt.timedelta(days=window_days)
+    found = runlog.gap(run.project, run.process, step, dt.datetime.now(dt.timezone.utc) - window)
+    return (found, "") if found else (window.total_seconds(),
+                                      "no history to judge lateness by yet: reminded once per history window")
+
+
+def _late(run: runlog.Run, wait: WaitOf) -> WaitOf:
+    """The wait with whether it is late now (`late_after` past its `since`), read when asked: a wait whose reminders are
+    off reads late all the same. A since or settings that cannot be read leave it not late (nothing is claimed)."""
+    try:
+        since = runlog.parse_ts(wait.since) if wait.since else None
+    except ValueError:
+        return wait
+    if since is None or not wait.step:
+        return wait
+    since = since if since.tzinfo else since.replace(tzinfo=dt.timezone.utc)
+    try:
+        window = engine_mod.shared().retention_days
+    except (OSError, ValueError, TypeError):  # engine.toml unreadable: lateness is not claimed
+        return wait
+    after, _ = late_after(run, wait.step, window)
+    waited = (dt.datetime.now(dt.timezone.utc) - since).total_seconds()
+    return replace(wait, late=True) if waited > after else wait
 
 
 def wait_words(wait: WaitOf) -> str:
@@ -4017,16 +4056,16 @@ def wait_of(run: runlog.Run, resolve: Callable[[runlog.Run], Any] | None = None,
         return None
     step = run.open_step.step if run.open_step else ""
     reminded = runlog.reminders(run.id, run.open_step.seq) if run.open_step else 0
-    if (pause := pause_wait(run)) is not None:
-        return replace(pause, reminded=reminded)
+    if (pause := pause_wait(run)) is not None:  # who paused it and since when, late like any wait for a person
+        return _late(run, replace(pause, reminded=reminded)) if pause.word != "Pause unreadable" else pause
     if (item := decision_item(run, resolve, extra)) is not None and not item.get("working"):
         if item.get("unread"):
             return WaitOf(UNREAD, str(item.get("step", step)), str(item["unread"]), str(item.get("since", "")),
                           item=item)
         question = str(item.get("question", ""))
-        return WaitOf("agent-question" if question else "person", str(item["step"]),
-                      question or str(item.get("step_name") or item["step"]), str(item["since"]), question,
-                      reminded=reminded, item=item)
+        return _late(run, WaitOf("agent-question" if question else "person", str(item["step"]),
+                                 question or str(item.get("step_name") or item["step"]), str(item["since"]), question,
+                                 reminded=reminded, item=item))
     if run.held == runlog.EVENT and (event := runlog.event_wait(run.held, run.data)) is not None:
         return WaitOf(runlog.EVENT, step, _capital(event.words), event.since)
     if run.held:

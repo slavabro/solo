@@ -919,19 +919,16 @@ class FlowActivities:
         or settings that cannot be read, the window itself is the gap: the engine judges a wait over it, and a wait as
         long as it is late by any history it could hold (no number is made up). 0 only when a person turned reminders
         off, the one wait with no deadline, by their choice."""
-        window = dt.timedelta(days=self.settings.retention_days)
         try:
             with merged(ref, run.id) as project:
                 waits = project.cfg.waits
         except Exception as e:  # noqa: BLE001 — the settings can't be read: the history window, and why
-            return window.total_seconds(), f"reminders read no settings ({str(e)[:200]}): one per history window"
+            return (dt.timedelta(days=self.settings.retention_days).total_seconds(),
+                    f"reminders read no settings ({str(e)[:200]}): one per history window")
         if not waits.remind:
             return 0.0, "reminders off"
-        if waits.remind_after_seconds:
-            return float(waits.remind_after_seconds), ""
-        found = runlog.gap(run.project, run.process, step, dt.datetime.now(dt.timezone.utc) - window)
-        return (found, "") if found else (window.total_seconds(),
-                                          "no history to judge lateness by yet: reminded once per history window")
+        gap, why = factory_flow.late_after(run, step, self.settings.retention_days, waits.remind_after_seconds or 0.0)
+        return float(gap), str(why)
 
     @activity.defn(name="flow_remind")
     async def flow_remind(self, inp: FlowStepInput) -> float:

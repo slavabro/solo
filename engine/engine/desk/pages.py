@@ -2202,7 +2202,7 @@ def run_page(settings: EngineSettings, view: ops.FlowView, run: dict[str, Any], 
         state = ui.pill(*RESULT_MARKS.get(run["result"], ("unknown", run["result"])))
     facts_ = [("Flow", e(view.name)), ("On", f"<strong>{e(on)}</strong>"),
               *([("Asks you", e(asked))] if asked else []),  # what its agent step waits on, whole on its own page
-              *([("Late", e(factory_flow.late_words(wait)))] if wait is not None and wait.reminded
+              *([("Late", e(factory_flow.late_words(wait)))] if wait is not None and factory_flow.late_words(wait)
                 and not run["ended"] else []),
               ("Started by", e(run.get("who") or "—")),
               ("Took", length), ("Cost", f'{usd(run["cost"])} <span class="note">({e(run["billing"])})</span>'),

@@ -23,6 +23,7 @@ import isolation  # noqa: F401,E402 — the user's state is never touched (tests
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # test_cost's fixtures
 
+from sfactory import engine as engine_mod  # noqa: E402
 from sfactory import agentsession, causes, config, cost, endings, endingsources, flow, flowstats, identity, outputs, runlog, runner, sdlc, usage  # noqa: E402
 
 # a step the machine slept through, as the engine records it (flow.end's `lost`): what a test ends `interrupted` with
@@ -587,6 +588,77 @@ class WaitOfTests(Base):
         self.assertEqual((wait.kind, wait.step, wait.says), (runlog.PLACE, "", words[:1].upper() + words[1:]))
         self.assertNotIn(wait.kind, flow.PERSON_KINDS)  # the run goes on by itself
         self.assertTrue({"person", "agent-question", "paused", *runlog.HOLDS} <= set(flow.WAIT_KINDS))
+
+    def test_one_wait_of_asks_the_run_log_as_often_for_a_thousand_past_waits_as_for_ten(self):
+        """781's test 22: a hook may ask `wait_of` (no Temporal, above); what it costs does not grow with the history
+        its lateness is judged by: the same statements reach the run log for 10 past answered waits and for 1,000."""
+        def answered(count: int) -> None:
+            for _ in range(count):
+                past = runlog.start(SHOP, str(self.repo), "feature", target="task", subject="T-1")
+                runlog.begin(past.id, "approve")
+                runlog.end(past.id, "approved", person=True)
+                runlog.finish(past.id, "ok")
+
+        def statements(run: runlog.Run) -> int:
+            said: list[str] = []
+            real = runlog.connect
+
+            def counted() -> Any:  # noqa: ANN401
+                con = real()
+                con.set_trace_callback(said.append)
+                return con
+
+            with mock.patch.object(runlog, "connect", counted):
+                self.assertIsNotNone(flow.wait_of(run))
+            return len(said)
+
+        run = self.at_approve()
+        answered(10)
+        ten = statements(runlog.get(run.id))
+        answered(990)
+        self.assertEqual(statements(runlog.get(run.id)), ten)
+
+    def aged(self, run_id: str, days: float) -> None:
+        """The open wait (its step row, and a pause mark when one stands) began `days` ago: rows with fixed times."""
+        then = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=days)).isoformat(timespec="microseconds")
+        con = runlog.connect()
+        try:
+            con.execute("UPDATE steps SET begun=? WHERE run=? AND ended IS NULL", (then, run_id))
+            data = json.loads(con.execute("SELECT data FROM runs WHERE id=?", (run_id,)).fetchone()[0])
+            if runlog.PAUSE in data:
+                data[runlog.PAUSE] = json.dumps({**json.loads(data[runlog.PAUSE]), "at": then})
+            con.execute("UPDATE runs SET data=? WHERE id=?", (json.dumps(data), run_id))
+            con.commit()
+        finally:
+            con.close()
+
+    def test_a_wait_reads_late_after_its_window_from_state_with_no_reminder_sent(self):
+        """Lateness is read from state when asked (flow.late_after past the wait's since), not from reminders: a wait
+        whose person turned reminders off reads late all the same, on every face's one reader, and no reminder is sent.
+        With no answered wait in the history, the window is the history kept (engine.toml retention_days)."""
+        run = self.at_approve()
+        self.assertEqual((flow.wait_of(run).late, flow.late_words(flow.wait_of(run))), (False, ""))  # just opened
+        self.aged(run.id, engine_mod.shared().retention_days - 1)
+        self.assertFalse(flow.wait_of(runlog.get(run.id)).late)  # inside its window
+        self.aged(run.id, engine_mod.shared().retention_days + 1)
+        wait = flow.wait_of(runlog.get(run.id))
+        self.assertEqual((wait.kind, wait.late, wait.reminded), ("person", True, 0))
+        self.assertEqual(flow.late_words(wait), "late: no reminder sent")
+        self.assertEqual(runlog.reminders(run.id, run.open_step.seq), 0)  # reading it sent nothing
+        runlog.remind(run.id, run.open_step.seq, "approve", 60.0)  # once the engine has reminded, it says how often
+        self.assertEqual(flow.late_words(flow.wait_of(runlog.get(run.id))), "late: reminded 1 time")
+
+    def test_a_paused_step_is_a_wait_saying_who_and_since_and_reads_late_like_any_other(self):
+        run = self.at_approve()
+        runlog.pause(run.id, "approve", "act-1", "desk", "lunch")
+        runlog.pause_stopped(run.id, "approve", "act-1")
+        wait = flow.wait_of(runlog.get(run.id))
+        self.assertEqual((wait.kind, wait.word, wait.late), ("paused", "Paused", False))
+        self.assertTrue(wait.says.startswith("Paused from the Desk: “lunch”"), wait.says)  # who paused it
+        self.assertEqual(wait.since, runlog.paused(runlog.get(run.id)).at)  # since when
+        self.aged(run.id, engine_mod.shared().retention_days + 1)
+        wait = flow.wait_of(runlog.get(run.id))
+        self.assertEqual((wait.kind, wait.late, flow.late_words(wait)), ("paused", True, "late: no reminder sent"))
 
     def test_it_never_reads_the_runs_target_or_subject(self):
         run = self.at_approve()

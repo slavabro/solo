@@ -14,6 +14,7 @@ import uuid
 
 from temporalio import activity, workflow
 from temporalio.common import RetryPolicy
+from temporalio.client import WorkflowUpdateFailedError
 from temporalio.exceptions import ActivityError, ApplicationError
 from temporalio.worker import Worker
 
@@ -57,6 +58,9 @@ class World:
         self.gated = "flow_start"  # which of the two waits for the gate
         self.reminded: list[int] = []  # the count each flow_remind was told (0: the read of the gap, no reminder yet)
         self.gap = 3600.0  # what flow_remind answers: the gap to the next reminder
+        self.exec_waits = 0  # how many flow_exec calls say the script step waits for an event (then it is done)
+        self.answer_lost = 0  # how many flow_answer calls write the answer, then lose their result (the worker gone)
+        self.recorded: Answered | None = None  # the answer those wrote: the one every later call returns
 
     def activities(self) -> list:
         @activity.defn(name="flow_start")
@@ -147,12 +151,26 @@ class World:
 
         @activity.defn(name="flow_answer")
         async def answer(inp: FlowAnswerInput) -> Answered:
-            return Answered(run_id=inp.run_id, step=inp.answer.step, outcome=inp.answer.outcome, who=inp.answer.who,
-                            at="2026-12-01", update_id=inp.update_id)
+            given = Answered(run_id=inp.run_id, step=inp.answer.step, outcome=inp.answer.outcome, who=inp.answer.who,
+                             at="2026-12-01", update_id=inp.update_id)
+            if self.answer_lost:  # written once (as flow.answer: the recorded answer is returned, never written twice)
+                self.recorded = self.recorded or given
+                self.answer_lost -= 1
+                raise ApplicationError("the worker was lost after the write", non_retryable=True)
+            return self.recorded or given
 
         @activity.defn(name="flow_exec")
         async def execute(inp: FlowStepInput) -> FlowStepResult:
             self.calls.append(inp.step)
+            if self.exec_waits:
+                self.exec_waits -= 1
+                return FlowStepResult(ok=True, message="waits for lane.landed on pr 12",
+                                      waits={"events": ["lane.landed"], "match": {"pr": "12"}})
+            return FlowStepResult(ok=True)
+
+        @activity.defn(name="flow_resume")
+        async def resume(inp: FlowStepInput) -> FlowStepResult:
+            self.calls.append("flow_resume")
             return FlowStepResult(ok=True)
 
         @activity.defn(name="flow_remind")
@@ -161,26 +179,70 @@ class World:
             return self.gap
 
         return [start, nxt, hold, place, agent, ok("flow_begin"), check, end, close, prepare,
-                wait, answer, step_ok("deliver_report"), step_ok("remove_worktree"), execute, remind]
+                wait, answer, step_ok("deliver_report"), step_ok("remove_worktree"), execute, remind, resume]
 
 
-class FlowHoldTest(unittest.IsolatedAsyncioTestCase):
+class FlowCase(unittest.IsolatedAsyncioTestCase):
+    """A flow workflow on a time-skipping server with a `World`'s stand-ins (also test_flow_limits' budgets)."""
+
+    more: tuple = ()  # workflows a case adds to the worker beside FlowWorkflow
+
     async def asyncSetUp(self):
         self.env = await time_skipping_env(search_attributes=attributes.KEYS)
         self.addAsyncCleanup(self.env.shutdown)
 
+    def worker(self, world: World, queue: str) -> Worker:
+        return Worker(self.env.client, task_queue=queue,
+                      interceptors=[Liveness.of(EngineSettings())],  # as engine/worker.py
+                      workflows=[FlowWorkflow, *self.more], activities=world.activities())
+
     async def start(self, world: World, **given: str):  # noqa: ANN201
         queue = f"flow-{uuid.uuid4().hex[:6]}"
-        worker = Worker(self.env.client, task_queue=queue,
-                        interceptors=[Liveness.of(EngineSettings())],  # as engine/worker.py
-                        workflows=[FlowWorkflow], activities=world.activities())
+        worker = self.worker(world, queue)
         await worker.__aenter__()
         self.addAsyncCleanup(worker.__aexit__, None, None, None)
+        return await self.begin(queue, **given)
+
+    async def begin(self, queue: str, **given: str):  # noqa: ANN201
         ref = FlowRef(repo="/repo", project_id="acme/app", process="demo")
         return await self.env.client.start_workflow(
             FlowWorkflow.run, FlowInput(ref=ref, target="task", subject="T-1", who="desk", **given),
             id=f"flow/acme/app/demo/task-T-1-{uuid.uuid4().hex[:4]}", task_queue=queue)
 
+    async def waits_at(self, handle, step: str) -> None:  # noqa: ANN001
+        """Until the run waits for a person at `step`, its workflow open (the status is the workflow's own state)."""
+        for _ in range(100):
+            if (await handle.query(FlowWorkflow.status))["state"] == f"waiting for {step}":
+                return
+            await self.env.sleep(1)
+        self.fail(f"the run never waited at {step}")
+
+    async def answer(self, handle, step: str) -> None:  # noqa: ANN001
+        """A person's answer: the `answer` Update, under the wait's own id (ops.answer_update_id)."""
+        await handle.execute_update("answer", AnswerInput(run_id="run-1", step=step, attempt=0, outcome="approved",
+                                                          who="desk"),
+                                    id=f"answer/run-1/{step}/0", result_type=Answered)
+
+    def steps(self, *steps: tuple[str, str, bool]) -> list[FlowNext]:
+        """Each (step, how, needs the worktree now), then the run's end."""
+        return [*(FlowNext(state="step", step=s, kind="human" if how == "ask" else "agent", how=how, prompt=f"/{s}",
+                           paths=PATHS, checkout=checkout, code=how != "ask") for s, how, checkout in steps),
+                FlowNext(state="done", result="ok", paths=PATHS)]
+
+    async def until(self, true, what: str) -> None:  # noqa: ANN001
+        """Until `true()` holds, a second of the server's time at a time (the worker's activities run between)."""
+        for _ in range(100):
+            if true():
+                return
+            await self.env.sleep(1)
+        self.fail(f"never: {what}")
+
+    def person(self, **facts: object) -> WaitFacts:
+        return WaitFacts(kind="person", step="approve", attempt=0, says="Approve the plan", since="2026-12-01",
+                         **facts)  # type: ignore[arg-type]
+
+
+class FlowHoldTest(FlowCase):
     async def held(self, handle, world: World) -> None:  # noqa: ANN001
         for _ in range(100):
             if world.holds and (await handle.query(FlowWorkflow.status))["state"].endswith("spend switch"):
@@ -230,20 +292,6 @@ class FlowHoldTest(unittest.IsolatedAsyncioTestCase):
         world = World(on=True)
         got = await (await self.start(world)).result()
         self.assertEqual((got.state, world.holds, world.agents), ("ok", 1, ["/write-plan T-1"]))
-
-    async def waits_at(self, handle, step: str) -> None:  # noqa: ANN001
-        """Until the run waits for a person at `step`, its workflow open (the status is the workflow's own state)."""
-        for _ in range(100):
-            if (await handle.query(FlowWorkflow.status))["state"] == f"waiting for {step}":
-                return
-            await self.env.sleep(1)
-        self.fail(f"the run never waited at {step}")
-
-    async def answer(self, handle, step: str) -> None:  # noqa: ANN001
-        """A person's answer: the `answer` Update, under the wait's own id (ops.answer_update_id)."""
-        await handle.execute_update("answer", AnswerInput(run_id="run-1", step=step, attempt=0, outcome="approved",
-                                                          who="desk"),
-                                    id=f"answer/run-1/{step}/0", result_type=Answered)
 
     async def placing(self, handle, world: World) -> None:  # noqa: ANN001
         for _ in range(100):
@@ -327,12 +375,6 @@ class FlowHoldTest(unittest.IsolatedAsyncioTestCase):
         got = await (await self.start(world)).result()
         self.assertEqual((got.state, world.places), ("ok", ["build"]))  # taken once, kept through the no-code step
         self.assertEqual(world.calls[:2], ["prepare_worktree", "name-in-pr"])
-
-    def steps(self, *steps: tuple[str, str, bool]) -> list[FlowNext]:
-        """Each (step, how, needs the worktree now), then the run's end."""
-        return [*(FlowNext(state="step", step=s, kind="human" if how == "ask" else "agent", how=how, prompt=f"/{s}",
-                           paths=PATHS, checkout=checkout, code=how != "ask") for s, how, checkout in steps),
-                FlowNext(state="done", result="ok", paths=PATHS)]
 
     async def test_the_worktree_is_made_once_before_the_step_that_needs_it_also_over_an_answer(self):
         world = World(on=True)
@@ -426,19 +468,103 @@ class FlowHoldTest(unittest.IsolatedAsyncioTestCase):
         world.gate.set()
         self.assertEqual((await handle.result()).state, "ok")
 
-    # ---- reminders of a wait for a person: durable timers, run on a time-skipping server ---------------------------
+    # ---- a coalesced flow's hand-off (test 31) ----------------------------------------------------------------------
 
-    async def until(self, true, what: str) -> None:  # noqa: ANN001
-        """Until `true()` holds, a second of the server's time at a time (the worker's activities run between)."""
+    async def test_a_second_hand_off_of_the_same_run_starts_nothing_and_the_child_waits_on(self):
+        """A coalesced flow's pass hands a run that waits to `<prefix>/<run>` (ABANDON); a second pass that reaches the
+        same run's wait finds the child holding its fixed id and starts nothing: the one child waits on, answered once.
+        No time passes but what the test sends (a waiting child has no timer to skip to)."""
+        world = World(on=True)
+        approve = self.steps(("approve", "ask", False))[0]
+        world.plan = [approve, approve, approve, FlowNext(state="done", result="ok", paths=PATHS)]
+        child_id = "flow/acme/app/demo/run-1"
+        with self.env.auto_time_skipping_disabled():
+            first = await self.start(world, coalesce=True)  # type: ignore[arg-type]
+            handed = await first.result()  # the pass
+            self.assertEqual((handed.state, handed.summary), ("waiting", f"the run waits in {child_id}"))
+            child = self.env.client.get_workflow_handle_for(FlowWorkflow.run, child_id)
+            await self.waits_at(child, "approve")  # its child
+            held = (await child.describe()).run_id
+            ref = FlowRef(repo="/repo", project_id="acme/app", process="demo")
+            again = await self.env.client.start_workflow(  # the flow's pass, run again on the same run
+                FlowWorkflow.run, FlowInput(ref=ref, target="task", subject="T-1", who="desk", coalesce=True,
+                                            trigger="resume", run_id="run-1"),
+                id=f"flow/acme/app/demo/one-{uuid.uuid4().hex[:4]}", task_queue=(await first.describe()).task_queue)
+            second = await again.result()
+            self.assertEqual((second.state, second.summary), ("waiting", f"the run waits in {child_id}"))
+            self.assertEqual((await child.describe()).run_id, held)  # the second hand-off started nothing
+            self.assertEqual((await child.query(FlowWorkflow.status))["state"], "waiting for approve")  # it waits on
+            await self.answer(child, "approve")
+            self.assertEqual((await child.result()).state, "ok")
+            self.assertEqual(world.nexts, 4)  # the pass, the child, the pass again, the child once answered
+
+    # ---- every kind of wait is found in Temporal's tools (test 10) ------------------------------------------------
+
+    async def wait_shown(self, handle, kind: str) -> None:  # noqa: ANN001
+        """Until FactoryWait and the `status` Query both say `kind` (the run log's copy, for Temporal's own tools)."""
         for _ in range(100):
-            if true():
+            shown = (await handle.describe()).typed_search_attributes.get(attributes.WAIT)
+            if shown == kind and (await handle.query(FlowWorkflow.status))["wait"] == kind:
                 return
             await self.env.sleep(1)
-        self.fail(f"never: {what}")
+        self.fail(f"FactoryWait never said {kind}")
 
-    def person(self, **facts: object) -> WaitFacts:
-        return WaitFacts(kind="person", step="approve", attempt=0, says="Approve the plan", since="2026-12-01",
-                         **facts)  # type: ignore[arg-type]
+    async def gone_on(self, handle) -> None:  # noqa: ANN001
+        self.assertEqual((await handle.result()).state, "ok")
+        self.assertIsNone((await handle.describe()).typed_search_attributes.get(attributes.WAIT))  # unset once it moved on
+
+    async def test_every_kind_of_wait_sets_factorywait_and_the_status_and_unsets_both_once_it_moves_on(self):
+        with self.subTest("spend"):
+            world = World(on=False)
+            handle = await self.start(world)
+            await self.wait_shown(handle, "spend")
+            world.on = True
+            await handle.signal(FlowWorkflow.spend_switch_on)
+            await self.gone_on(handle)
+        with self.subTest("place"):
+            world = World(on=True)
+            world.free = False
+            handle = await self.start(world)
+            await self.wait_shown(handle, "place")
+            world.free = True
+            await handle.signal(FlowWorkflow.a_place_is_free)
+            await self.gone_on(handle)
+        with self.subTest("event"):
+            world = World(on=True)
+            world.plan = [FlowNext(state="step", step="watch", kind="script", how="exec", prompt="", paths=PATHS),
+                          FlowNext(state="done", result="ok", paths=PATHS)]
+            world.exec_waits = 2  # read, read once more now that it is recorded, then the event wakes it
+            handle = await self.start(world)
+            await self.wait_shown(handle, "event")
+            self.assertEqual((await handle.query(FlowWorkflow.status))["waits_for"], "waits for lane.landed on pr 12")
+            await handle.signal(FlowWorkflow.an_event_came, {"name": "lane.landed"})
+            await self.gone_on(handle)
+        with self.subTest("person"):
+            world = World(on=True)
+            world.plan = self.steps(("approve", "ask", False))
+            handle = await self.start(world)
+            await self.wait_shown(handle, "person")
+            await self.answer(handle, "approve")
+            await self.gone_on(handle)
+        with self.subTest("build"):
+            world = World(on=True)
+            world.behind = 2
+            handle = await self.start(world)
+            self.assertEqual((await handle.result()).state, "skipped")  # handed to the one waiter of its work
+            waiter = self.env.client.get_workflow_handle(build_wait_id(KEY))
+            await self.wait_shown(waiter, "build")
+            await waiter.signal("build_current")
+            for _ in range(100):  # the waiter goes on as new and starts the run under the start's own id
+                if world.starts == 3:
+                    break
+                await self.env.sleep(1)
+            else:
+                self.fail("the woken waiter never started the run")
+            got = await self.env.client.get_workflow_handle_for(FlowWorkflow.run, handle.id).result()
+            self.assertEqual(got.state, "ok")
+            self.assertIsNone((await waiter.describe()).typed_search_attributes.get(attributes.WAIT))
+
+    # ---- reminders of a wait for a person: durable timers, run on a time-skipping server ---------------------------
 
     async def test_a_wait_for_a_person_is_reminded_once_each_time_its_gap_passes(self):
         world = World(on=True)
@@ -472,6 +598,35 @@ class FlowHoldTest(unittest.IsolatedAsyncioTestCase):
         await self.answer(handle, "approve")
         self.assertEqual((await handle.result()).state, "ok")  # the result follows the run into its new execution
         self.assertEqual(world.reminded, [1, 2])
+
+    async def test_an_answer_whose_result_is_lost_once_is_taken_by_the_try_once_more(self):
+        """781's test 6: the answer is written and its result lost (the worker gone): the Update's one more try reads
+        the recorded answer, so the first click is taken and the run goes on; nothing is written twice."""
+        world = World(on=True)
+        world.plan = self.steps(("approve", "ask", False))
+        world.answer_lost = 1
+        handle = await self.start(world)
+        await self.waits_at(handle, "approve")
+        await self.answer(handle, "approve")
+        self.assertEqual((await handle.result()).state, "ok")
+        self.assertEqual(world.recorded.update_id, "answer/run-1/approve/0")  # type: ignore[union-attr]
+
+    async def test_an_answer_whose_result_is_lost_twice_fails_moves_the_run_and_the_next_click_closes_the_wait(self):
+        """781's test 6: lost on both tries, the Update fails as a failure (never a silent success) and the run goes
+        on as new; the next click, the same Update id, reaches the new execution and closes the wait on the recorded
+        answer: the wait is never left stuck."""
+        world = World(on=True)
+        world.plan = [*self.steps(("approve", "ask", False))[:1], *self.steps(("approve", "ask", False))]
+        world.answer_lost = 2
+        handle = await self.start(world)
+        await self.waits_at(handle, "approve")
+        with self.assertRaisesRegex(WorkflowUpdateFailedError, "Workflow update failed"):
+            await self.answer(handle, "approve")
+        await self.until(lambda: world.waited == ["approve", "approve"], "the new execution to open the wait again")
+        with self.env.auto_time_skipping_disabled():
+            await self.answer(handle, "approve")  # the next click
+            self.assertEqual((await handle.result()).state, "ok")
+        self.assertEqual(world.recorded.outcome, "approved")  # type: ignore[union-attr]
 
     async def test_a_pauses_reminder_runs_while_it_stands_and_stops_at_the_unpause(self):
         world = World(on=False)  # held at the spend switch: no step at work, only the pause's timer runs

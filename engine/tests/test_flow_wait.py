@@ -35,7 +35,7 @@ from engine import attributes, ops
 from engine.factory import flow as factory_flow
 from engine.factory import runlog
 from tests.repo_fixture import git
-from tests.test_flow_engine import AGENT, EngineCase, make_flow_repo
+from tests.test_flow_engine import AGENT, HEARS, EngineCase, light, make_flow_repo
 
 # a step whose session holds until the test releases it (a file beside the repo): a pause lands while it works; the
 # session that goes on after the unpause finds it released
@@ -196,6 +196,64 @@ TWICE = {"name": "Twice", "triggers": [{"manual": True}], "steps": [{"id": "ask"
 GATE_ASK = {"name": "Gate ask", "coalesce": True, "triggers": [{"manual": True}],
             "steps": [{"id": "ask", "block": "repo:ask"}]}
 
+
+ANYWHERE = {"name": "Anywhere", "triggers": [{"manual": True}, {"manual": True, "on": "task"},
+                                             {"manual": True, "on": "environment"}],
+            "steps": [{"id": "approve", "block": "factory:approve"}]}
+
+
+class EverySubject(EngineCase):
+    """Test 27: a wait for a person is one mechanism whatever the run is on (every target: the project, a task, an
+    environment; a support case's runs are runs on one of them). Each is a Running workflow with FactoryWait, answered
+    by the same Update, tells `run.waiting` naming its target and subject, and `wait_of` gives the same shape."""
+
+    def make_repo(self):  # noqa: ANN201
+        repo = make_flow_repo(self.base)
+        toml = repo / ".factory.toml"
+        toml.write_text(toml.read_text() + '\n[deploy]\norder = ["production"]\n\n[deploy.environments.production]\n')
+        (repo / ".factory/blocks/note.toml").write_text(light("true"))
+        for name, flow in (("anywhere", ANYWHERE), ("hears", HEARS)):
+            (repo / f".factory/processes/{name}.json").write_text(json.dumps(flow, indent=2))
+        git("add", "-A", cwd=repo)
+        git("commit", "-q", "-m", "a flow on every target", cwd=repo)
+        git("push", "-q", "origin", "main", cwd=repo)
+        return repo
+
+    def heard(self, run_id: str) -> list[tuple[str, dict[str, str]]]:
+        return [(r.event, r.data) for r in runlog.runs("local/demo", "hears") if r.ended and r.data.get("run") == run_id]
+
+    async def test_a_wait_on_every_subject_is_one_mechanism(self):
+        shapes = set()
+        async with self.worker:
+            await self.current()
+            for target, subject in (("project", ""), ("task", "T-1"), ("environment", "production")):
+                with self.subTest(target=target):
+                    wid = await ops.run_flow(self.client, self.settings, str(self.repo), "anywhere", target, subject)
+                    first = await self.result(wid)
+                    run_id = first["run_id"]
+                    self.assertEqual((first["state"], first["step"], first["kind"]), ("waiting", "approve", "person"))
+                    handle = self.client.get_workflow_handle(wid)
+
+                    async def shown() -> bool:  # the workflow's copy follows the run log's wait
+                        return (await handle.describe()).typed_search_attributes.get(attributes.WAIT) == "person"
+                    await self.until(shown, "FactoryWait to say person")
+                    self.assertEqual((await handle.describe()).status, WorkflowExecutionStatus.RUNNING)
+                    wait = factory_flow.wait_of(runlog.get(run_id))
+                    shapes.add((wait.kind, wait.step, wait.says, wait.asks))
+                    await self.until(lambda: self.heard(run_id), "the run's news that it waits")
+                    self.assertEqual([(e, d["target"], d["subject"]) for e, d in self.heard(run_id)],
+                                     [("run.waiting", target, subject)])
+                    attempt = runlog.get(run_id).open_step.attempt
+                    self.assertEqual(await ops.answer_flow(self.client, self.settings, run_id, "approve", "approved",
+                                                           ticked=True), wid)  # the same Update, on its own workflow
+                    self.assertEqual((await self.result(wid))["state"], "ok")
+                    history = await self.client.get_workflow_handle(wid).fetch_history()
+                    self.assertEqual([e.workflow_execution_update_accepted_event_attributes.accepted_request.meta.update_id
+                                      for e in history.events
+                                      if e.event_type == EventType.EVENT_TYPE_WORKFLOW_EXECUTION_UPDATE_ACCEPTED
+                                      and e.workflow_execution_update_accepted_event_attributes.accepted_request.input.name
+                                      == "answer"], [ops.answer_update_id(run_id, "approve", attempt)])
+        self.assertEqual(len(shapes), 1, shapes)  # wait_of never reads the target or the subject
 
 class TwoQuestionsInOneAttempt(EngineCase):
     """One step attempt can wait for a person more than once: each question is its own wait, so its answer is its own
