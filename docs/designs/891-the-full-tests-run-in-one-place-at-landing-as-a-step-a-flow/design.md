@@ -862,8 +862,8 @@ class Landing:
     # after the lane put a change out for its full tests and the build fixed it, ask again: false, the person's yes
     # stands whatever files the fix needed (the principal's decision of 29 Dec); true, ask
     ask_after_failed_tests: bool = False
-    unasked: list[str] = field(default_factory=list)  # flows whose changes land without asking (a clean review, green
-    # checks, no protected file); none: every change asks
+    unasked: list[str] = field(default_factory=list)  # flows whose changes land without asking (a clean review, no
+    # protected file; the landing runs the full tests); none: every change asks
 ```
 
 ```python
