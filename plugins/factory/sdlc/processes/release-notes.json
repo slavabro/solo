@@ -117,35 +117,6 @@
       "description": "Wait for the landing",
       "requires": {
         "approve": "approved"
-      },
-      "exits": {
-        "conflict": "sync"
-      }
-    },
-    {
-      "id": "sync",
-      "block": "factory:support-resolve",
-      "description": "Merge main and resolve the conflict",
-      "side": true,
-      "exits": {
-        "ok": "approve-merge"
-      }
-    },
-    {
-      "id": "approve-merge",
-      "block": "factory:approve",
-      "description": "Approve the merge",
-      "side": true,
-      "asks": "always",
-      "shows": "the change with main merged in and its conflicts resolved (the changelog most likely); your yes to the notes was not for this head, so approving is for the work as it is now, and puts it back in the lane onto main",
-      "review": {
-        "set": "code"
-      },
-      "binds": "head",
-      "exits": {
-        "approved": "open-pr",
-        "changes": "sync",
-        "rejected": "end"
       }
     },
     {

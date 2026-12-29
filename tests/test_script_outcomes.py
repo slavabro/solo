@@ -552,6 +552,15 @@ def conflict_unresolved(project: sdlc.Project) -> tuple[list[str], dict[str, lis
 
 
 QUEUE = "factory:queue"  # the step that puts the work in the lane onto the default branch
+# The shipped steps a `conflict` is left unrouted on, each with why: {"flow: `step` (block)": reason}. The test fails on
+# one listed here that routes the word now, so the list only shrinks.
+UNROUTED = {
+    "release-notes: `landed` (factory:landed)":
+        "its change is made by code (`factory:add-to-file` writes one changelog entry), so a conflict is resolved by "
+        "making the entry again on the default branch as it is now, never by an agent merging it (rule 11): task 844, "
+        "\"A change made by code is made again on the current default branch when it conflicts\", which covers the apply "
+        "flows too",
+}
 
 
 def lands_unseen(project: sdlc.Project) -> list[str]:
@@ -615,8 +624,10 @@ class ConflictCatchesUp(Base):
         self.assertLessEqual({"factory:ci-checks", "factory:landed"},
                              {ref for ref, b in project.blocks.items() if CONFLICT_WORD in b.outcomes})
         problems, held = conflict_unresolved(project)
-        self.assertEqual(problems, [])
-        for first in ("feature-delivery: checks → sync", "release-notes: landed → sync"):
+        excepted = {p.split(" routes ")[0] for p in problems} & set(UNROUTED)
+        self.assertEqual([p for p in problems if p.split(" routes ")[0] not in UNROUTED], [])
+        self.assertEqual(excepted, set(UNROUTED))  # an exception no longer needed is taken off the list
+        for first in ("feature-delivery: checks → sync", "feature-delivery: landed → sync", "quick-change: checks → sync"):
             self.assertIn(first, held["first"])  # a side sync, entered first by the route
         for again in ("upgrade: checks → upgrade", "skills-review: checks → apply", "design-to-main: checks → design"):
             self.assertIn(again, held["again"])  # a work step that ran before, entered again
@@ -641,12 +652,48 @@ class ConflictCatchesUp(Base):
     def test_a_resolved_conflict_reaches_the_lane_only_through_a_fresh_yes_to_its_head(self):
         self.assertEqual(lands_unseen(self.shipped()), [])
 
+
+# A flow whose conflict path is release notes' shape: a yes to the work (`approve`, not bound to its head) comes before
+# the lane, and the resolver's own approval (`approve-merge`, bound to the head) is a side step only `sync` reaches.
+LANDS = {
+    "name": "Lands", "runs_in": ["engine"], "triggers": [{"manual": True}],
+    "steps": [
+        {"id": "build", "block": "repo:build"},
+        {"id": "approve", "block": "factory:approve", "asks": "always"},
+        {"id": "queue", "block": "factory:queue"},
+        {"id": "landed", "block": "factory:landed", "requires": {"approve": "approved"}, "exits": {"conflict": "sync"}},
+        {"id": "sync", "block": "factory:resolve-merge", "side": True, "exits": {"ok": "approve-merge"}},
+        {"id": "approve-merge", "block": "factory:approve", "side": True, "asks": "always", "binds": "head",
+         "exits": {"approved": "queue", "rejected": "end"}},
+    ],
+}
+
+
+class LandsUnseen(Base):
+    """`lands_unseen`, the guard over every flow: after a resolve step the lane is never reached without a yes bound
+    to the head the resolution left; any other human step on the way (an earlier yes to the work) is not one."""
+
+    def project(self, **change: dict[str, Any]) -> sdlc.Project:
+        steps = [{**s, **change.get(s["id"], {})} for s in LANDS["steps"]]
+        for s in steps:
+            for key in [k for k, v in s.items() if v is None]:
+                del s[key]
+        base = Path(tempfile.mkdtemp(dir=self.base))  # a repo of its own for each shape
+        return sdlc.load(config.load(make_project(base, {"lands": {**LANDS, "steps": steps}})))
+
+    UNSEEN = "lands: `landed` routes `conflict` to `sync`, from which `queue` puts the work in the lane with no yes to its head"
+
+    def test_a_resolution_that_reaches_the_lane_through_a_yes_bound_to_its_head_holds(self):
+        project = self.project()
+        self.assertEqual(sdlc.check(project.cfg).errors, [])  # a flow a project may write
+        self.assertEqual(lands_unseen(project), [])
+
     def test_a_resolution_that_goes_on_to_the_lane_unasked_fails_it(self):
-        project = self.shipped()
-        sync = next(s for s in project.processes["release-notes"]["steps"] if s["id"] == "sync")
-        sync["exits"] = {"ok": "open-pr"}  # past the merge approval: the yes to the notes was not for this head
-        self.assertIn("release-notes: `landed` routes `conflict` to `sync`, from which `queue` puts the work in the lane "
-                      "with no yes to its head", lands_unseen(project))
+        for why, change in (("straight to the lane", {"sync": {"exits": {"ok": "queue"}}}),
+                            ("to an approval that does not bind the head", {"sync": {"exits": {"ok": "approve"}}}),
+                            ("to its approval with `binds` dropped", {"approve-merge": {"binds": None}})):
+            with self.subTest(why):
+                self.assertIn(self.UNSEEN, lands_unseen(self.project(**change)))
 
 
 class ShippedBehaviour(Outcomes):
@@ -1007,16 +1054,17 @@ class ShippedFlows(Base):
 
     def test_every_sync_runs_the_one_resolve_block_and_no_prompt_of_its_own(self):
         """One owner of what a merge-and-resolve step is told: the block's skill, and `flow.feedback` for what sent the
-        run there (the checks or the lane); no flow carries a copy, and no design check runs after it."""
-        for fid in ("feature-delivery", "quick-change", "release-notes"):
+        run there (the checks or the lane); no flow carries a copy, and the project's gate (the block's, not the design check) runs after it."""
+        for fid in ("feature-delivery", "quick-change"):
             with self.subTest(fid):
                 step = next(s for s in sdlc.shipped(fid)["steps"] if s["id"] == "sync")
-                self.assertEqual(step["block"], "factory:support-resolve")
+                self.assertEqual(step["block"], "factory:resolve-merge")
                 self.assertTrue(step["side"])
                 self.assertFalse({"instructions", "inputs", "after"} & set(step))
-        sync = {e["id"]: e for e in flow.plan(self.p, "feature-delivery")}["sync"]
-        self.assertTrue(sync["merges_main"])  # the default branch merged in first, the merge left open for it
-        self.assertEqual(sync["after"], [])
+                sync = {e["id"]: e for e in flow.plan(self.p, fid)}["sync"]
+                self.assertTrue(sync["merges_main"])  # the default branch merged in first, the merge left open for it
+                # the block's own after: the project's gate on the resolved merge, never the design check
+                self.assertEqual([a["run"] for a in sync["after"]], ["factory verify --no-tiers"])
 
 
 class ConsumerPatches(Base):

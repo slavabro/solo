@@ -254,7 +254,7 @@
     },
     {
       "id": "sync",
-      "block": "factory:support-resolve",
+      "block": "factory:resolve-merge",
       "description": "Merge main and resolve the conflict",
       "side": true,
       "exits": {

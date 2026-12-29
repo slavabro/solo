@@ -1,7 +1,0 @@
-kind = "agent"
-skill = "support-resolve"
-runs_in = ["engine", "session"]
-merges_main = true
-
-[defaults]
-model = "sonnet"

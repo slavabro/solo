@@ -1,9 +1,9 @@
 ---
-name: support-resolve
+name: resolve-merge
 description: Use when a flow's step resolves the merge of the default branch the factory left open in its worktree.
 disable-model-invocation: true
 metadata:
-  department: upkeep
+  department: engineering
 ---
 
 # Resolve a merge's conflicts
@@ -24,8 +24,8 @@ What sent the run here (a check that found the conflict, the lane) is in the pro
 - Keep what both sides meant. Take one side whole only when it holds everything the other one wanted.
 - Change nothing the merge does not need: no tidying, no new behaviour.
 - A generated file (a lock file, a snapshot) is made again by its tool, never joined by hand.
-- Leave no conflict marker. Run no tests: the flow's checks run on the merge after you (its gate, or CI once it is
-  pushed), and a failure is sent back with its output.
+- Leave no conflict marker. Run no tests: the project's gate runs on the merge after you, then the flow's checks (CI
+  once it is pushed), and a failure is sent back with its output.
 
 ## 3. When you must not
 

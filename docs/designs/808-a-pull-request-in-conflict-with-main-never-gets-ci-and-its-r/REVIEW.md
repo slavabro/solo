@@ -37,7 +37,9 @@ A run whose pull request conflicts with main no longer waits forever for CI that
 - `plugins/factory/sdlc/flows/design-to-main.json`
   `checks` and `landed` route `conflict` to `design` (flow file)
 - `plugins/factory/sdlc/processes/release-notes.json`
-  a conflict the lane finds goes to a new `sync` step (the shared resolver block) that merges main and resolves it, then you approve the merged head (your yes to the notes was not for it), then back to opening the PR (changed at the review's bar: it first went straight back)
+  unchanged, by your answer at the merge: its change is one changelog entry that code writes, so a conflict there is to be fixed by writing the entry again on main as it is now (task 844), not by an agent; the check over every shipped flow names it as its one exception
+- `plugins/factory/sdlc/blocks/resolve-merge.toml`, `plugins/factory/skills/resolve-merge/SKILL.md` and its eval case
+  the shared step that merges main and resolves a conflict, renamed from `support-resolve` for what it now is; the project's quick gate runs after it in every flow (support-sync keeps its own gate step instead, so the merge is checked once)
 - `plugins/factory/sfactory/sdlc.py`
   in a flow the factory ships, a route a replacing block cannot take is left out whatever its target, with a warning
 - `plugins/factory/sfactory/callflow.py`

@@ -421,7 +421,7 @@ class QuickChange(unittest.TestCase):
     def test_it_has_two_agent_steps_and_the_review_is_not_on_the_dearest_model(self):
         by = {s["id"]: s for s in self.flow["steps"]}
         agents = [s["id"] for s in self.flow["steps"]
-                  if s["block"] in ("factory:quick-change", "factory:review-code", "factory:support-resolve")]
+                  if s["block"] in ("factory:quick-change", "factory:review-code", "factory:resolve-merge")]
         self.assertEqual(agents, ["build", "gate", "sync", "revise-merge"])  # the last two only when routed to
         self.assertEqual(by["gate"]["model"], "sonnet")
 
