@@ -49,7 +49,8 @@ TRACKER_OPS = ("tasks", "get", "create", "update", "changes", "buckets", "setup"
 #   skill  the build changes a skill (skills/<task>.md), a path the project's `evals` tier covers
 #   review the review gate's code lens reports a major finding once: the bar sends it back to the build
 #   same   sent back, the build changes nothing
-#   answer sent back, the build changes no code and answers in its build.md why the finding stands
+#   answer sent back, the build changes no code and answers why the finding stands: in its build.md, and by the
+#          finding's key in answers.json (the bar reads that)
 # A session that goes on (resumed by its ID) keeps the skill, task and folder it began with, but for a folder its prompt
 # names anew (a new attempt's). The design step writes a short design that holds (design(): what the design's check reads). Every build writes work/<task>.txt, and a build sent back adds a line to work/<task>.rounds: it acts on what sent
 # it back (the run asks a person when a step comes back to the work unchanged: flow._no_progress); the sync resolves a
@@ -120,6 +121,9 @@ Path("work").mkdir(exist_ok=True)
 Path("work", f"{task}.txt").write_text(f"the work of {task}\n")
 if "answer" in does and "the work is unnamed" in prompt:
     (out / "build.md").write_text("Built T-1. The finding stands: the work is named by its task.\n")
+    keys = re.findall(r"`(\w+)` \[", prompt)  # the bar lists each finding by its key
+    (out / "answers.json").write_text(json.dumps({"answers": [
+        {"key": k, "answer": "stands", "why": "the work is named by its task"} for k in keys]}))
     done()
 if not once("build") and "The person answered" not in prompt and "same" not in does:  # sent back: it acts on what it was told, as a build does
     with open(Path("work", f"{task}.rounds"), "a") as f:

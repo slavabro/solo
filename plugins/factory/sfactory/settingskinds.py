@@ -21,8 +21,8 @@ branch (or the config branch's head) and applies the fields to that, never to a 
     limits         [limits] in .factory.toml: the stop rule's window and its limit on each of the ruler's numbers
     landing        [landing] in .factory.toml: the lane onto the default branch (numbers; ask_after_repair a word;
                    unasked flow ids, space-separated)
-    review         [review] in .factory.toml: what a "You decide" step shows, and `lenses_at_once` (empty: every
-                   lens a review chose)
+    review         [review] in .factory.toml: what a "You decide" step shows, lenses_at_once (empty: every lens a
+                   review chose) and finding_returns (empty: derived)
     settings       any one-value setting of .factory.toml, by `<section>.<key>` (`writable`): the project's settings
                    form (a list one item per line; empty: back to its default)
     revert         writes back what one earlier change of the config branch changed (`name`: its commit)
@@ -565,7 +565,8 @@ def _settings(cfg: Config, name: str, fields: dict[str, str]) -> Change:
 
 _limits = _section("limits", config_mod.Limits, "the stop rule's limits", "Dispatch and support")
 _landing = _section("landing", config_mod.Landing, "the lane onto the default branch", "The lane and the delivery flows")
-_review = _section("review", config_mod.Review, "what a review shows, and how many lenses it runs at once", "Reviews")
+_review = _section("review", config_mod.Review, "what a review shows, how many lenses it runs at once, and how many "
+                   "times one finding goes back to the build unanswered", "Reviews")
 
 
 def _entry(cfg: Config, sha: str) -> configbranch.Entry:

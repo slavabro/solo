@@ -1,6 +1,6 @@
 # #875: A review finding reaches the person only after the build answered it
 
-**Design:** drafting
+**Design:** approved
 
 ## Description
 
@@ -722,26 +722,26 @@ explicit `id` on each finding, so a later review can hold the same key.
 
 ## Implementation Checklist
 
-1. Add `finding_returns` to `config.Review`, its check in `parse`, `_finding_returns` and its `IN_FORCE` entry in
+1. [x] Add `finding_returns` to `config.Review`, its check in `parse`, `_finding_returns` and its `IN_FORCE` entry in
    `plugins/factory/sfactory/config.py`.
-2. Add the constants and the `returns`, `key`, `answered_at`, `read_answers`, `sent_of`, `answers_of`, `Route`,
+2. [x] Add the constants and the `returns`, `key`, `answered_at`, `read_answers`, `sent_of`, `answers_of`, `Route`,
    `route`, `routed` and `counted` functions to `plugins/factory/sfactory/lenses.py`, and update its imports.
-3. Change `ANSWER`, `answer_problems`, `_again`, `merged`, `build_report` and `_rereview`, and add `_keyed`, in
+3. [x] Change `ANSWER`, `answer_problems`, `_again`, `merged`, `build_report` and `_rereview`, and add `_keyed`, in
    `plugins/factory/sfactory/lenses.py`.
-4. Change `render` to take `open_lines` in `plugins/factory/sfactory/lenses.py`.
-5. Replace `review_bar`, and delete `answered_at` and `sent_back`, in `plugins/factory/sfactory/cli.py`.
-6. Update the `review` kind's words and the module docstring in `plugins/factory/sfactory/settingskinds.py`.
-7. Update `does` in `plugins/factory/sdlc/blocks/review-bar.toml`.
-8. Update the answers instruction in `plugins/factory/skills/implement-feature/SKILL.md`.
-9. Update the answers instruction in `plugins/factory/skills/quick-change/SKILL.md`.
-10. Update the re-review sentence in `plugins/factory/skills/review-code/SKILL.md`.
-11. Update the bar paragraph and the flow summary in `docs/factory-sdlc.md`.
-12. Add `finding_returns` to the `[review]` block and the "where each setting lives" row in `docs/factory-toml.md`.
-13. Add and update the tests in `tests/test_gate_contract.py` (rows 1–11), deleting
+4. [x] Change `render` to take `open_lines` in `plugins/factory/sfactory/lenses.py`.
+5. [x] Replace `review_bar`, and delete `answered_at` and `sent_back`, in `plugins/factory/sfactory/cli.py`.
+6. [x] Update the `review` kind's words and the module docstring in `plugins/factory/sfactory/settingskinds.py`.
+7. [x] Update `does` in `plugins/factory/sdlc/blocks/review-bar.toml`.
+8. [x] Update the answers instruction in `plugins/factory/skills/implement-feature/SKILL.md`.
+9. [x] Update the answers instruction in `plugins/factory/skills/quick-change/SKILL.md`.
+10. [x] Update the re-review sentence in `plugins/factory/skills/review-code/SKILL.md`.
+11. [x] Update the bar paragraph and the flow summary in `docs/factory-sdlc.md`.
+12. [x] Add `finding_returns` to the `[review]` block and the "where each setting lives" row in `docs/factory-toml.md`.
+13. [x] Add and update the tests in `tests/test_gate_contract.py` (rows 1–11), deleting
     `test_findings_at_the_bar_go_back_to_the_build_once_and_what_the_next_review_holds_goes_to_the_person` and
     `test_after_the_person_sends_the_work_back_the_bar_may_send_back_once_more`.
-14. Add the config test to `tests/test_gate_lenses.py`.
-15. Add the `finding_returns` cases to `tests/test_settings_kinds.py`.
+14. [x] Add the config test to `tests/test_gate_lenses.py`.
+15. [x] Add the `finding_returns` cases to `tests/test_settings_kinds.py`.
 16. Run the tests named in Testing Approach (`python3 -m unittest tests.test_gate_contract tests.test_gate_lenses
     tests.test_settings_kinds tests.test_confighome`, and `(cd engine && python -m unittest tests.test_every_face)`)
     and fix what they report.

@@ -77,6 +77,14 @@ class Gate(Repo):
             with self.subTest(bad=bad), self.assertRaisesRegex(config.ConfigError, "review.lenses_at_once"):
                 config.parse(self.repo, f"[review]\nlenses_at_once = {bad}\n", self.repo / ".factory.toml")
 
+    def test_finding_returns_is_a_whole_number_of_zero_or_more(self):
+        for good in (0, 3):
+            cfg = config.parse(self.repo, f"[review]\nfinding_returns = {good}\n", self.repo / ".factory.toml")
+            self.assertEqual(cfg.review.finding_returns, good)
+        for bad in ("-1", '"2"', "1.5"):
+            with self.subTest(bad=bad), self.assertRaisesRegex(config.ConfigError, "review.finding_returns"):
+                config.parse(self.repo, f"[review]\nfinding_returns = {bad}\n", self.repo / ".factory.toml")
+
     def test_a_lens_never_launched_and_an_answer_off_the_shape_are_each_named(self):
         plan = self.plan()
         planned = [e["name"] for e in plan["lenses"] if e["rerun"]]
