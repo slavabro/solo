@@ -1103,17 +1103,17 @@ page = "/engine"
 
 ## Acceptance Criteria
 
-- [ ] `engine/engine/workflows/flow.py`: a run that waits for a person or an agent's question is a Running workflow until it ends, with `FactoryWait` set only while it waits; every wait kind sets it, a standing pause included (tests 1, 2, 10, 27, 40).
-- [ ] `engine/engine/ops.py` `answer_flow` sends one Update and starts no workflow; two answers give one record; a lost result never leaves the wait stuck; a run waiting with no workflow is opened by `reconcile`, previewed first (781's tests 3 to 6, 13; tests 34, 38).
-- [ ] `flow.wait_of` is the one reader for every kind and subject, with a fixed precedence and an `unread` answer; `brief.waits` and `runlog.why` ask it; `run.waiting` and `run.ended` reach every subject (tests 14, 27, 41).
-- [ ] A person pauses and unpauses a running step through Temporal's Activity pause on the Desk, the API and the CLI; Temporal owns the pause and the run-log mark follows it from any source; the session stops and its work resumes; a standing pause is reminded; any other retry is `Lost` and any other failure is tried once (tests 28, 29, 30, 40, 43).
-- [ ] A coalesced flow's waiting run is an abandoned child with a fixed id; the other sites are audited in the design (test 31).
-- [ ] No run executes anywhere but the engine; a session starts, watches and answers its run through the engine's commands, and `watch` returns the wait and the command that answers it; open old session runs are taken over and previewed; `runs_in` is refused with its reason (tests 32, 33, 42).
-- [ ] The old answer trigger and its fields, `engine/engine/behind.py` and `runs_in` are gone; a start held behind the repo is one `build-wait/<key>` waiter however many starts arrive, and a support signal waits for the build the same way (tests 34, 35, 39).
-- [ ] An open run that cannot move, and a pinned build with no worker, show in the engine's health on every face, named by run and cause, without holding a deploy (test 36); the SDK and server versions are pinned exactly (test 37).
-- [ ] 781's budgets and reliability tests hold (781's tests 15 to 22, test 20 as amended); lateness is derived from past waits and reminds on a durable timer (781's tests 9, 17, 24, 25).
+- [x] `engine/engine/workflows/flow.py`: a run that waits for a person or an agent's question is a Running workflow until it ends, with `FactoryWait` set only while it waits; every wait kind sets it, a standing pause included (tests 1, 2, 10, 27, 40).
+- [x] `engine/engine/ops.py` `answer_flow` sends one Update and starts no workflow; two answers give one record; a lost result never leaves the wait stuck; a run waiting with no workflow is opened by `reconcile`, previewed first (781's tests 3 to 6, 13; tests 34, 38).
+- [x] `flow.wait_of` is the one reader for every kind and subject, with a fixed precedence and an `unread` answer; `brief.waits` and `runlog.why` ask it; `run.waiting` and `run.ended` reach every subject (tests 14, 27, 41).
+- [x] A person pauses and unpauses a running step through Temporal's Activity pause on the Desk, the API and the CLI; Temporal owns the pause and the run-log mark follows it from any source; the session stops and its work resumes; a standing pause is reminded; any other retry is `Lost` and any other failure is tried once (tests 28, 29, 30, 40, 43).
+- [x] A coalesced flow's waiting run is an abandoned child with a fixed id; the other sites are audited in the design (test 31).
+- [x] No run executes anywhere but the engine; a session starts, watches and answers its run through the engine's commands, and `watch` returns the wait and the command that answers it; open old session runs are taken over and previewed; `runs_in` is refused with its reason (tests 32, 33, 42).
+- [x] The old answer trigger and its fields, `engine/engine/behind.py` and `runs_in` are gone; a start held behind the repo is one `build-wait/<key>` waiter however many starts arrive, and a support signal waits for the build the same way (tests 34, 35, 39).
+- [x] An open run that cannot move, and a pinned build with no worker, show in the engine's health on every face, named by run and cause, without holding a deploy (test 36); the SDK and server versions are pinned exactly (test 37).
+- [x] 781's budgets and reliability tests hold (781's tests 15 to 22, test 20 as amended); lateness is derived from past waits and reminds on a durable timer (781's tests 9, 17, 24, 25).
 - [ ] The run page, the inbox item of a paused run and the health part have no sideways scroll at phone width and read in both themes (look:run-paused, look:health-stuck-run).
-- [ ] Every rules file changed is listed in the Files table; none grants a tool, permission or setting; no AI attribution anywhere.
+- [x] Every rules file changed is listed in the Files table; none grants a tool, permission or setting; no AI attribution anywhere.
 
 ## Open Questions
 
