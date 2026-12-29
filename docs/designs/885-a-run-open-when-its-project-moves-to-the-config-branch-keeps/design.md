@@ -467,14 +467,14 @@ Fixtures to reuse: `Remote`, `git`, `commit_all` (`tests/test_flow_pin.py`); `MO
 
 ## Acceptance Criteria
 
-- [ ] A run pinned before its project moved, whose branch then merged main, answers every `factory` reader from its code commit: `config.load`, the task settings, `tasks_cli.uses_tracker`, the bindings, `sdlc.load`, the gh hook's view and `factory sdlc show` (test 1).
-- [ ] The same holds for such a run on a second clone, reading its own code commit (test 2).
-- [ ] A run started after the move reads its config pin, however the branch moves on (test 3).
-- [ ] A run pinned before the move that never merges main reads its checkout's folder as before, and nothing is laid (test 4).
-- [ ] A run with no pin, whose reader finds nothing, is refused with words naming the run (test 5).
-- [ ] `config.laid` keeps the laid tree of a commit a code pin reads (test 1).
-- [ ] `settingskinds.split` no longer exists; `configbranch.split` is its one definition, and `lay_branch` is the one place a commit's `settings.toml` is filled (reading the code).
-- [ ] Nothing is written at the move: `settingskinds._moving` creates no pin and no commit beyond the branch's first (reading the code).
+- [x] A run pinned before its project moved, whose branch then merged main, answers every `factory` reader from its code commit: `config.load`, the task settings, `tasks_cli.uses_tracker`, the bindings, `sdlc.load`, the gh hook's view and `factory sdlc show` (test 1).
+- [x] The same holds for such a run on a second clone, reading its own code commit (test 2).
+- [x] A run started after the move reads its config pin, however the branch moves on (test 3).
+- [x] A run pinned before the move that never merges main reads its checkout's folder as before, and nothing is laid (test 4).
+- [x] A run with no pin, whose reader finds nothing, is refused with words naming the run (test 5).
+- [x] `config.laid` keeps the laid tree of a commit a code pin reads (test 1).
+- [x] `settingskinds.split` no longer exists; `configbranch.split` is its one definition, and `lay_branch` is the one place a commit's `settings.toml` is filled (reading the code).
+- [x] Nothing is written at the move: `settingskinds._moving` creates no pin and no commit beyond the branch's first (reading the code).
 
 ## Open Questions
 
