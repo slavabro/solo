@@ -4,7 +4,6 @@
 models = ["opus", "sonnet", "haiku"]          # model tier aliases an agent step may name (F-41 maps them)
 cheap_model = "haiku"                         # the small tier the factory's own checks use (the agent probe): one place
 asks = ["always", "until-trusted", "never"]   # how a human step asks
-executors = ["session", "engine"]             # where a process may run
 human_outcomes = ["approved", "revise", "changes", "rejected", "timeout"]   # a human step's exits (revise: offered only where `exits` routes it)
 binds = ["none", "head"]                      # what a human decision is bound to: nothing, or the work's head commit
 gated_resources = ["deploy"]                  # what a step may touch only behind a decision it `requires`, in a process that asks
@@ -70,14 +69,15 @@ production = "the run's environment, changed through its deploy record: only the
 "support.due" = "support: a case is due, and this run is for its next step"
 "support.reported" = "support: someone reported something wrong (`key` names the cause, `title` says it)"
 "support.cleared" = "support: what was reported under `key` is over"
-"run.ended" = "the factory: a run on a task ended"
+"run.ended" = "the factory: a run ended, on any subject (`run`, `target`, `subject`, `flow`, `step`, `result`)"
 "lane.queued" = "the factory: a pull request entered the lane onto the default branch (`factory pr queue`)"
 "lane.landed" = "the factory: the lane landed a pull request and the rollout that carries it is final (`pr`, `rollout`), told to the runs waiting on it"
 "lane.out" = "the factory: the lane put a pull request out, or it closed outside the lane (`pr`, `outcome`), told to the runs waiting on it"
-"run.waiting" = "the factory: a run on a task waits for a person"
+"run.waiting" = "the factory: a run waits for a person, on any subject (`run`, `target`, `subject`, `flow`, `step`)"
+"run.late" = "the engine: a run has waited for a person longer than its past waits give, reminded again (`run`, `target`, `subject`, `flow`, `step`, `attempt`, `reminded`, `waited`)"
 
-# Values a step takes when neither it nor its block sets them. An agent step's model applies in the engine; in a
-# session a step runs in the conversation unless it or its block names a model.
+# Values a step takes when neither it nor its block sets them. Every run executes in the engine, where an agent step
+# runs on this model unless it or its block names another.
 [defaults.agent]
 model = "sonnet"
 # A session the world failed (it crashed, a signal stopped it) is tried again by the engine; once those tries are spent

@@ -72,6 +72,8 @@ says = "Tried again at {at} and it passed."
 says = "Tried again at {at} and it ended badly again."
 [next.held_person]
 says = "The run waits for you: {what}."
+[next.held_paused]
+says = "The run is paused: {what}."
 [next.held_by_system]
 says = "The run is held: {what}."
 [next.resumable]
@@ -87,6 +89,8 @@ says = "Resume the run"
 says = "Answer"
 [do.flow-run]
 says = "Start a new run"
+[do.flow-unpause]
+says = "Unpause"
 
 [[kind]]
 id = "agent.exited"
@@ -465,6 +469,14 @@ times = ["from", "to"]
 tone = "cut"
 says = "The machine slept from {from} to {to} while {step} ran, so it was cut short."
 sample = { step = "Build", from = "2026-12-27T00:10:00Z", to = "2026-12-27T05:40:00Z" }
+
+[[kind]]
+id = "engine.paused"
+source = "engine"
+names = ["step"]
+tone = "note"
+says = "{step} was paused by a person: its session stopped and its work is kept until it is unpaused."
+sample = { step = "Build" }
 
 [[kind]]
 id = "engine.between_steps"

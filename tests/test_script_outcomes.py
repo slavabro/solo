@@ -19,7 +19,7 @@ import isolation  # noqa: F401,E402 — the user's state is never touched (tests
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from sfactory import brief, config, engine, flow, outputs, runlog, sdlc  # noqa: E402
+from sfactory import brief, config, engine, flow, outputs, runlog, sdlc, starts  # noqa: E402
 from shipped import shipped_project  # noqa: E402
 from test_flow import SHOP, Base, ending_for, git, make_project, told  # noqa: E402
 
@@ -34,8 +34,7 @@ exit "${c:-1}"
 
 
 def flow_of(*steps: dict) -> dict:
-    return {"name": "Route", "description": "Routes a script's outcome.", "runs_in": ["session"],
-            "triggers": [{"manual": True}], "steps": list(steps)}
+    return {"name": "Route", "description": "Routes a script's outcome.",             "triggers": [{"manual": True}], "steps": list(steps)}
 
 
 ROUTE = flow_of(
@@ -113,11 +112,11 @@ class Outcomes(Base):
         script = self.base / "gate.sh"
         script.write_text(GATE)
         blocks = {
-            "ok.toml": 'kind = "script"\nname = "Ok"\ndoes = "Passes."\nrun = ["true"]\nruns_in = ["session"]\n',
+            "ok.toml": 'kind = "script"\nname = "Ok"\ndoes = "Passes."\nrun = ["true"]\n',
             "gate.toml": f'kind = "script"\nname = "Gate"\ndoes = "Gates."\nrun = ["sh {script}"]\n'
-                         'runs_in = ["session"]\noutcomes = ["conflict"]\n',
+                         'outcomes = ["conflict"]\n',
             "plain.toml": f'kind = "script"\nname = "Plain"\ndoes = "Runs."\nrun = ["sh {script}"]\n'
-                          'runs_in = ["session"]\n',
+                          '',
         }
         for name, text in blocks.items():
             (self.repo / ".factory/blocks" / name).write_text(text)
@@ -186,11 +185,11 @@ class AtTheTrigger(Base):
         script = self.base / "gate.sh"
         script.write_text(GATE)
         blocks = {
-            "ok.toml": 'kind = "script"\nname = "Ok"\ndoes = "Passes."\nrun = ["true"]\nruns_in = ["session"]\n',
+            "ok.toml": 'kind = "script"\nname = "Ok"\ndoes = "Passes."\nrun = ["true"]\n',
             "look.toml": f'kind = "script"\nname = "Look"\ndoes = "Looks."\nrun = ["sh {script}"]\n'
-                         'runs_in = ["session"]\noutcomes = ["idle"]\ncheckout = false\n',
+                         'outcomes = ["idle"]\ncheckout = false\n',
             "gate.toml": f'kind = "script"\nname = "Gate"\ndoes = "Gates."\nrun = ["sh {script}"]\n'
-                         'runs_in = ["session"]\noutcomes = ["conflict"]\n',
+                         'outcomes = ["conflict"]\n',
         }
         for name, text in blocks.items():
             (self.repo / ".factory/blocks" / name).write_text(text)
@@ -203,7 +202,7 @@ class AtTheTrigger(Base):
 
     def read(self, word: str, code: int) -> tuple[bool, str] | None:
         self.ctl.write_text(f"{word} {code}\n")
-        got = flow.read_at_trigger(self.p, "look-first", executor="session")
+        got = flow.read_at_trigger(self.p, "look-first")
         return None if got is None else (got.idle, got.said)
 
     def test_only_a_checkout_free_first_step_that_routes_idle_to_the_end_decides_at_the_trigger(self):
@@ -217,7 +216,7 @@ class AtTheTrigger(Base):
         self.assertEqual(self.read("-", 0)[0], False)  # work: the run is recorded as any start
         idle, said = self.read("idle", 1)  # a read that failed is never taken for idle: the run says why
         self.assertEqual((idle, said.startswith("the read failed: ")), (False, True))
-        self.assertIsNone(flow.read_at_trigger(self.p, "route", executor="session"))  # the run decides
+        self.assertIsNone(flow.read_at_trigger(self.p, "route"))  # the run decides
         run_id = runlog.start(SHOP, str(self.repo), "look-first").id  # the step in a run gives the same answer
         self.ctl.write_text("idle 0\n")
         flow.execute(self.p, run_id, "look")
@@ -470,7 +469,7 @@ class CatchUp(Outcomes):
     never at a failure that sent nothing back (the world's, or one `on_fail: continue` goes on past)."""
 
     def rows(self, *rows: tuple[str, str, str]) -> runlog.Run:
-        run_id = runlog.start(SHOP, str(self.repo), "round", executor="engine").id
+        run_id = runlog.start(SHOP, str(self.repo), "round").id
         for step, result, cause in rows:
             runlog.begin(run_id, step)
             runlog.end(run_id, result, cause=cause or (runlog.CHANGE if result == "failed" else ""),
@@ -744,8 +743,7 @@ exit 1
 # recheck; a conflict at the gate takes them, then the push, the brief (an agent after the push) and the head-bound
 # decision again
 CONFLICT = {
-    "name": "Conflict", "description": "A conflict at the gate takes a short path.", "runs_in": ["session", "engine"],
-    "triggers": [{"manual": True}],
+    "name": "Conflict", "description": "A conflict at the gate takes a short path.",     "triggers": [{"manual": True}],
     "steps": [
         {"id": "work", "block": "repo:build", "description": "Build"},
         {"id": "push", "block": "repo:push", "description": "Push"},
@@ -775,11 +773,11 @@ class RealConflict(Base):
             "a.txt": "base\n",
             "scripts/probe.sh": PROBE,
             ".factory/blocks/ok.toml": 'kind = "script"\nname = "Ok"\ndoes = "Passes."\nrun = ["true"]\n'
-                                       'runs_in = ["session", "engine"]\n',
+                                       '',
             ".factory/blocks/push.toml": 'kind = "script"\nname = "Push"\ndoes = "Pushes."\n'
-                                         'run = ["git push -q origin HEAD"]\nruns_in = ["session", "engine"]\n',
+                                         'run = ["git push -q origin HEAD"]\n',
             ".factory/blocks/probe.toml": 'kind = "script"\nname = "Probe"\ndoes = "Probes the merge."\n'
-                                          'run = ["sh scripts/probe.sh"]\nruns_in = ["session", "engine"]\n'
+                                          'run = ["sh scripts/probe.sh"]\n'
                                           'outcomes = ["conflict"]\n',
         }
         for rel, text in files.items():
@@ -795,7 +793,7 @@ class RealConflict(Base):
         self.p = at.__enter__()
         self.addCleanup(at.__exit__, None, None, None)
         self.assertEqual(sdlc.check(config.load(self.tree)).errors, [])  # the tree is origin's main
-        self.run_id = runlog.start(SHOP, str(self.tree), "conflict", target="task", subject="T-9", executor="engine").id
+        self.run_id = runlog.start(SHOP, str(self.tree), "conflict", target="task", subject="T-9").id
 
     def main_moves(self, text: str) -> None:
         (self.seed / "a.txt").write_text(text)
@@ -1093,16 +1091,12 @@ class ConsumerPatches(Base):
         return [e["id"] for e in flow.plan(self.p, pid)]
 
     def starts(self) -> str:
-        """A run started through the CLI (`factory sdlc run start`): the run's id."""
-        buf = io.StringIO()
+        """A run started as the engine starts one (`starts.begin`, its checks first) and its first step: the run's id."""
         tools = Path(__file__).resolve().parents[1] / "home" / "bin"  # `factory`, as an installed machine has it
-        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(io.StringIO()) as err, \
-                mock.patch.dict(os.environ, {"PATH": f"{tools}{os.pathsep}{os.environ['PATH']}"}):
-            code = sdlc.main(["run", "start", "feature-delivery"], self.cfg)  # its preflight finds the flow's tools
-        self.assertEqual(code, 0, err.getvalue())
-        started = json.loads(buf.getvalue())
-        self.assertEqual(started["next"]["step"]["id"], "start")
-        return started["run"]
+        with mock.patch.dict(os.environ, {"PATH": f"{tools}{os.pathsep}{os.environ['PATH']}"}):
+            run = starts.begin(self.p, "feature-delivery", root=str(self.repo), who="cli")
+        self.assertEqual(flow.advance(self.p, run)["step"]["id"], "start")
+        return run.id
 
     def walk_from(self, run_id: str, after: str, expect: list[str]) -> None:
         """Each step up to `after` ends ok (a human step approved); then `advance` names each of `expect` in turn."""
@@ -1163,7 +1157,7 @@ class ConsumerPatches(Base):
                               '"repo:mygate" }\n',
                      blocks={"mygate.toml": 'kind = "script"\nname = "G"\ndoes = "g"\nrun = ["true"]\n'
                                             'outcomes = ["checks", "rollout"]\n'
-                                            'runs_in = ["session", "engine"]\n'})
+                                            ''})
         self.clean()
         self.assertTrue(any("`repo:mygate`" in w and "`conflict`" in w for w in self.report.warnings),
                         self.report.warnings)

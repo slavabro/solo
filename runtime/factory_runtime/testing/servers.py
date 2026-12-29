@@ -13,7 +13,8 @@ catching what the one before can miss:
    every 10 minutes), so a machine where no test runs for a while is cleaned too, and what it stopped is said.
 
 A server is a **leftover**, and only then stopped, when it is an SDK-downloaded test server binary
-(`temporal-sdk-<lang>-<version>`, `temporal-test-server-sdk-<lang>-<version>`), owned by this user, and either its
+(`temporal-sdk-<lang>-<version>`, `temporal-test-server-sdk-<lang>-<version>`, or `temporal-v<version>`, the dev server
+at a fixed CLI version), owned by this user, and either its
 recorded test run is gone, or it is unrecorded and its parent is gone (re-parented to pid 1, or to launchd, systemd
 or init). A server whose test run is alive is never touched, nor any other `temporal` (a `temporal server start-dev`
 someone runs by hand is not an SDK download), nor another user's process.
@@ -44,7 +45,7 @@ from temporalio.testing import WorkflowEnvironment
 from factory_runtime.temporal.converter import data_converter
 from factory_runtime.temporal.settings import TemporalSettings
 
-SERVER_NAME = re.compile(r"temporal-(?:test-server-)?sdk-[a-z]+-[0-9][0-9A-Za-z.\-]*(?:\.exe)?")
+SERVER_NAME = re.compile(r"temporal-(?:(?:test-server-)?sdk-[a-z]+-[0-9]|v[0-9])[0-9A-Za-z.\-]*(?:\.exe)?")
 REAPERS = {"launchd", "systemd", "init"}  # where an orphan is re-parented: its test run is gone
 # how long a server may take to start: the one liveness bound (TemporalSettings.heartbeat_timeout_seconds), since the
 # SDK's 5 s fails on a busy machine. The SDK's start spawns the server and only polls its port until this ends (its one
@@ -255,8 +256,9 @@ def _binaries() -> str:
 
 
 async def local_env(**kwargs: Any) -> WorkflowEnvironment:
-    """`WorkflowEnvironment.start_local(**kwargs)`, guarded; the shared data converter and START_WAIT unless others
-    are passed."""
+    """`WorkflowEnvironment.start_local(**kwargs)`, guarded; the shared data converter and START_WAIT unless others are
+    passed. The dev server's version is the caller's (`dev_server_download_version`, the Temporal CLI that embeds its
+    production's server): the kit has none of its own, and without one the SDK starts its moving `default`."""
     kwargs.setdefault("data_converter", data_converter())
     kwargs.setdefault("download_dest_dir", _binaries())  # one folder per user: the SDK downloads only what is missing
     kwargs.setdefault("dev_server_startup_timeout", START_WAIT)

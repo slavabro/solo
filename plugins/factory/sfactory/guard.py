@@ -1,7 +1,8 @@
 """PreToolUse guard for an agent's work inside a factory run: refuse the few actions it must never take, whatever the
 permission mode or allowlist says. The git and GitHub rules hold in unattended runs (the runner set FACTORY_RUN), which
-fail closed (any error blocks). The full test suite (suite.py) is refused in any agent step, unattended or driven by a
-chat that has the step open. The guard's own failure never stops an ordinary session.
+fail closed (any error blocks). The full test suite (suite.py) is refused in any agent step. Every run executes in the
+engine, so a run's agent is the one with FACTORY_RUN set; in every other session the guard does only what the next
+paragraph says, and its own failure never stops such a session.
 
 In every session of a managed repo (`.factory.toml` at its checkout root), outside a run, a `gh` write to the project's
 tracker is routed through `factory gh` (the catalog's gh.run, a flow run with its record): the hook answers with the
@@ -102,15 +103,11 @@ def _root(cwd: str) -> Path:
 
 
 def agent_step(event: dict) -> tuple[str, Path] | None:
-    """(flow run id, the checkout) when this tool call is an agent's inside a flow run, else None. Only an agent's
-    calls reach this hook: unattended, the run says so in its environment; a chat that drives a run has that run's
-    agent step open."""
+    """(flow run id, the checkout) when this tool call is an agent's inside a flow run, else None: every run executes
+    in the engine, whose agent's environment says so (FACTORY_RUN)."""
     if os.environ.get("FACTORY_RUN"):
         return os.environ.get("FACTORY_FLOW_RUN", ""), _root(event.get("cwd", ""))
-    from . import runlog
-
-    run = runlog.driven(event.get("session_id") or "")
-    return (run.id, Path(run.root)) if run else None
+    return None
 
 
 def full_suite(event: dict, command: str) -> str | None:
@@ -127,10 +124,7 @@ def full_suite(event: dict, command: str) -> str | None:
     listed = [*gate.commands(cfg, None, every=True), *cfg.upgrade.deprecation_check]
     if not suite.full_run(command, listed):
         return None
-    if os.environ.get("FACTORY_RUN"):
-        return suite.REFUSED
-    return (f"{suite.REFUSED}. This chat has an agent step of flow run {run} open: end the step, or end the run with "
-            f"`factory sdlc run stop {run}`, and this chat runs what it likes again")
+    return suite.REFUSED
 
 
 @functools.cache

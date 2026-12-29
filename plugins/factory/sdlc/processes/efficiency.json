@@ -2,10 +2,6 @@
   "name": "Efficiency",
   "description": "Finds where agent sessions and model calls waste tokens, and files the fixes.",
   "department": "upkeep",
-  "runs_in": [
-    "engine",
-    "session"
-  ],
   "triggers": [
     {
       "schedule": "0 7 * * 1",

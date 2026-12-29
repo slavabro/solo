@@ -139,7 +139,7 @@ SECTION_HOMES = {
     **{s: CODE for s in ("repo", "verify", "worktree", "ci", "look", "os", "commits", "specs", "files")},
     **{s: FACTORY for s in ("tasks", "dispatch", "limits", "landing", "merge", "review", "support", "upgrade",
                             "efficiency", "sdlc", "agent", "report", "logs", "branches", "practices", "org", "cost",
-                            "departments", "budgets", "lens", "deploy", "machine")},
+                            "departments", "budgets", "lens", "deploy", "machine", "waits")},
 }
 # A section that splits: the longest matching path wins; `*` stands for any one name.
 PATH_HOMES = {

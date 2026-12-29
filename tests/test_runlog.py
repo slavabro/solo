@@ -32,7 +32,7 @@ DEADLINE = 60.0
 
 def start(project: str, key: str, data: dict[str, str] | None = None, placed: bool = True) -> runlog.Run:
     """A run on a task; `placed`: it took its run place (a roomy limit), else it is recorded waiting for one."""
-    run = runlog.start(project, "", "feature", target="task", subject=key, executor="engine",
+    run = runlog.start(project, "", "feature", target="task", subject=key,
                        data=HOLDS if data is None else data)
     if placed:
         assert runlog.take(run.id, runlog.Slots(99, 99)).go
@@ -336,8 +336,10 @@ class ReaderTest(ReasonsTest):
         time.tzset()
 
     def failed_once(self, executor: str = "engine") -> tuple[runlog.Run, runlog.StepRow]:
-        run = runlog.start("p", "", "feature", executor=executor, parallel=True)
+        run = runlog.start("p", "", "feature", parallel=True)
         runlog.begin(run.id, "build")
+        if executor != runlog.ENGINE_EXECUTOR:  # a closed run of the old session executor, as history keeps it
+            runlog._set(run.id, executor=executor)
         return run, runlog.end(run.id, "failed", cause=causes.CHANGE, ending=failed_here())
 
     def test_a_later_attempt_running_passed_or_failed_again(self) -> None:
@@ -373,7 +375,7 @@ class ReaderTest(ReasonsTest):
                          (True, "Nothing for you to do.", ()))
 
     def test_resumable_offers_the_resume_on_the_stopped_step_only(self) -> None:
-        run = runlog.start("p", "", "feature", parallel=True, executor="engine")
+        run = runlog.start("p", "", "feature", parallel=True)
         runlog.begin(run.id, "build")
         early = runlog.end(run.id, "failed", cause=causes.CHANGE, ending=failed_here())
         runlog.begin(run.id, "build")
@@ -396,7 +398,7 @@ class ReaderTest(ReasonsTest):
         self.assertEqual(runlog.why(runlog.get(run.id), first.seq, when=str).can_do, ())
 
     def test_a_run_that_failed_between_steps(self) -> None:
-        run = runlog.start("p", "", "feature", parallel=True, executor="engine")
+        run = runlog.start("p", "", "feature", parallel=True)
         runlog.begin(run.id, "build")
         runlog.end(run.id, "ok")
         runlog.finish(run.id, "failed")
@@ -404,7 +406,7 @@ class ReaderTest(ReasonsTest):
         self.assertEqual((told.kind, told.sentence, [(d.key, says) for d, says in told.can_do]), (
             "engine.between_steps", "The engine stopped the run between steps; no step is at fault.",
             [("flow-resume.run", "Resume the run")]))
-        ok = runlog.start("p", "", "feature", executor="engine", subject="2", parallel=True)
+        ok = runlog.start("p", "", "feature", subject="2", parallel=True)
         runlog.finish(ok.id, "ok")
         self.assertIsNone(runlog.why(runlog.get(ok.id), when=str))  # a run that ended well has nothing to tell
 
@@ -413,7 +415,7 @@ class ReaderTest(ReasonsTest):
         button, in a run that ended ok, in one still waiting, and in one that failed later at another step."""
         for later in ("ok", "waiting", "failed"):
             with self.subTest(later):
-                run = runlog.start("p", "", "feature", parallel=True, executor="engine", subject=later)
+                run = runlog.start("p", "", "feature", parallel=True, subject=later)
                 row = runlog.begin(run.id, "approve")
                 runlog.end(run.id, "approved", who="desk", person=True)
                 runlog.output_begin(run.id, row.seq, "approve", row.attempt, "")
@@ -437,7 +439,7 @@ class ReaderTest(ReasonsTest):
         """The times are said by the face's own `when` (ui/fmt.py `instant`, in its zone), from fixed instants: a sleep
         from 23:50 to 00:20 in the zone names both days, whatever the clock says now."""
         since, until = "2026-12-20T21:50:00+00:00", "2026-12-20T22:20:00+00:00"  # 23:50 and 00:20 in Jerusalem
-        run = runlog.start("p", "", "feature", parallel=True, executor="engine")
+        run = runlog.start("p", "", "feature", parallel=True)
         row = runlog.begin(run.id, "build")
         runlog.end(run.id, "interrupted", ending=endingsources.EngineSource().ending(endingsources.EngineFact(
             "Build", "slept", since=since, until=until)))
@@ -500,6 +502,125 @@ class StreakTest(unittest.TestCase):
         self.assertEqual(runlog.streak("p", "feature", "approve"), 600)
         self.answer("changes", "rename it")
         self.assertEqual(runlog.streak("p", "feature", "approve"), 0)
+
+
+class PauseMarkTest(ReasonsTest):
+    """The pause mark (design test 43): the run log's projection of Temporal's Activity pause, written once, keyed by
+    the step it pauses, and an unreadable mark told apart from none."""
+
+    def open_run(self, step: str = "build") -> runlog.Run:
+        run = runlog.start("p", "", "feature", parallel=True)
+        runlog.begin(run.id, step)
+        return run
+
+    def test_pause_writes_pausing_once_and_a_second_ask_changes_nothing(self) -> None:
+        run = self.open_run()
+        self.assertTrue(runlog.pause(run.id, "build", "act-1", "pat", "lunch"))
+        first = runlog.paused(runlog.get(run.id))
+        self.assertEqual((first.step, first.activity, first.state, first.who, first.why, first.unread),
+                         ("build", "act-1", "pausing", "pat", "lunch", ""))
+        self.assertFalse(runlog.pause(run.id, "build", "act-1", "sam"))  # a mark stands: not written again
+        self.assertEqual(runlog.paused(runlog.get(run.id)), first)
+
+    def test_pause_stopped_turns_it_paused_and_one_made_in_temporal_s_ui_gets_its_first_mark(self) -> None:
+        run = self.open_run()
+        runlog.pause(run.id, "build", "act-1", "pat", "lunch")
+        runlog.pause_stopped(run.id, "build", "act-1")
+        mark = runlog.paused(runlog.get(run.id))
+        self.assertEqual((mark.state, mark.who, mark.why), ("paused", "pat", "lunch"))  # who asked is kept
+        other = self.open_run()
+        runlog.pause_stopped(other.id, "build", "act-2")  # no mark stood: paused in Temporal's UI
+        mark = runlog.paused(runlog.get(other.id))
+        self.assertEqual((mark.step, mark.activity, mark.state, mark.who), ("build", "act-2", "paused", "Temporal's UI"))
+
+    def test_unpause_of_a_step_leaves_another_step_s_mark(self) -> None:
+        run = self.open_run()
+        runlog.pause(run.id, "build", "act-1", "pat")
+        runlog.unpause(run.id, "design")
+        self.assertEqual(runlog.paused(runlog.get(run.id)).step, "build")
+        runlog.unpause(run.id, "build")
+        self.assertIsNone(runlog.paused(runlog.get(run.id)))
+        runlog.unpause(run.id)  # nothing stands: left as it is
+        self.assertIsNone(runlog.paused(runlog.get(run.id)))
+
+    def test_an_absent_mark_is_told_from_an_unreadable_one(self) -> None:
+        run = self.open_run()
+        self.assertIsNone(runlog.paused(runlog.get(run.id)))
+        runlog._change(run.id, lambda data: {**data, runlog.PAUSE: "{not json"})
+        mark = runlog.paused(runlog.get(run.id))
+        self.assertIsNotNone(mark)
+        self.assertIn("cannot be read", mark.unread)
+        self.assertEqual(flow.wait_of(runlog.get(run.id)).kind, "paused")  # told, never hidden
+        runlog.unpause(run.id, "build")  # whoever lifts the pause clears an unreadable mark
+        self.assertIsNone(runlog.paused(runlog.get(run.id)))
+
+    def test_an_ended_run_takes_no_mark(self) -> None:
+        run = self.open_run()
+        runlog.end(run.id, "ok")
+        runlog.finish(run.id, "ok")
+        self.assertFalse(runlog.pause(run.id, "build", "act-1", "pat"))
+        self.assertIsNone(runlog.paused(runlog.get(run.id)))
+
+
+class StartTest(ReasonsTest):
+    def test_every_new_run_executes_in_the_engine_but_the_doctors_and_a_session_executor_is_refused(self) -> None:
+        self.assertEqual(runlog.start("p", "", "feature").executor, runlog.ENGINE_EXECUTOR)
+        with self.assertRaises(runlog.RunLogError):
+            runlog.start("p", "", "feature", subject="2", executor=runlog.SESSION_EXECUTOR)
+        self.assertEqual(len(runlog.find("p")), 1)  # refused: nothing inserted
+        doctor = runlog.start("p", "", "doctor", executor=runlog.DOCTOR_EXECUTOR)  # driven in its own process
+        self.assertEqual(doctor.executor, runlog.DOCTOR_EXECUTOR)
+
+
+class WaitTimesTest(ReasonsTest):
+    """How long people take to answer, from the run log's own times: what a reminder's gap is derived from (`gap`),
+    and whether reminders help (`wait_report`)."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.now = dt.datetime.now(dt.timezone.utc)
+        hour = 3600
+        write_run([
+            {"id": "a", "process": "ship", "started": 10 * hour, "ended": 9 * hour, "result": "ok",
+             "steps": [{"step": "approve", "begun": 10 * hour, "ended": 10 * hour - 600, "result": "approved",
+                        "person": True}]},
+            {"id": "b", "process": "ship", "started": 8 * hour, "ended": 7 * hour, "result": "ok",
+             "steps": [{"step": "approve", "begun": 8 * hour, "ended": 8 * hour - 1200, "result": "approved",
+                        "person": True},
+                       {"step": "build", "begun": 8 * hour - 1200, "ended": 7 * hour, "result": "ok"},
+                       {"step": "auto", "begun": 7 * hour, "ended": 7 * hour, "result": "approved", "auto": True}]},
+            {"id": "other", "process": "notes", "started": 6 * hour, "ended": 5 * hour, "result": "ok",
+             "steps": [{"step": "draft", "begun": 6 * hour, "ended": 5 * hour, "result": "ok"}]},
+        ], self.now)
+        runlog.hook("b", 2, runlog.WAITED, "a person's answer to its question", "person", 0, 300)
+
+    def test_waits_by_step_are_every_answered_wait_for_a_person(self) -> None:
+        self.assertEqual({k: sorted(v) for k, v in runlog.waits("p", by_step=True).items()},
+                         {("ship", "approve"): [600.0, 1200.0], ("ship", "build"): [300.0]})  # no auto, no agent work
+        self.assertEqual(runlog.waits("p"), {("b", 2): 300.0})  # the agent question's wait, by step attempt
+
+    def test_the_gap_is_the_step_s_longest_then_the_flow_s_then_the_project_s_and_none_without_history(self) -> None:
+        self.assertEqual(runlog.gap("p", "ship", "approve"), 1200.0)
+        self.assertEqual(runlog.gap("p", "ship", "verify"), 1200.0)  # the flow's other steps
+        self.assertEqual(runlog.gap("p", "notes", "draft"), 1200.0)  # the project's
+        self.assertIsNone(runlog.gap("q", "ship", "approve"))  # no answered wait anywhere: no number made up
+
+    def test_reminders_count_with_the_step_and_the_report_says_whether_they_helped(self) -> None:
+        self.assertEqual(runlog.wait_report("p")["says"], "no reminders yet")
+        self.assertEqual(runlog.reminders("a", 1), 0)
+        at = (self.now - dt.timedelta(seconds=10 * 3600 - 300)).isoformat()  # five minutes before its answer
+        runlog.hook("a", 1, runlog.REMINDED, "approve", "reminder", 0, 600, at=at)
+        self.assertEqual(runlog.reminders("a", 1), 1)
+        report = runlog.wait_report("p")
+        row = next(r for r in report["rows"] if (r["flow"], r["step"]) == ("ship", "approve"))
+        self.assertEqual((row["waits"], row["median"], row["longest"], row["reminders"], row["helped"],
+                          row["not_helped"], report["says"]), (2, 900.0, 1200.0, 1, 1, 0, ""))
+
+    def test_remind_keeps_each_reminder_and_counts_them(self) -> None:
+        write_run([{"id": "open", "process": "ship", "started": 60, "steps": [{"step": "approve", "begun": 60}]}],
+                  self.now)
+        self.assertEqual(runlog.remind("open", 1, "approve", 1200.0), 1)
+        self.assertEqual(runlog.remind("open", 1, "approve", 1200.0), 2)
 
 
 if __name__ == "__main__":

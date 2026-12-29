@@ -1,7 +1,6 @@
 kind = "agent"
 role = "review"
 skill = "review-code"
-runs_in = ["engine", "session"]
 
 [defaults]
 makes = ["review.json"]  # the report: each lens's verdict and its findings; the bar step renders the block from it

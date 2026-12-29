@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import dataclasses
 import hashlib
+import html
 import importlib.util
 import inspect
 import json
@@ -32,7 +33,7 @@ from engine.desk import server as desk_server
 from engine.desk.repos import PR
 from engine.readings import Reading
 from engine.factory import flow as factory_flow
-from engine.factory import display, endings, endingsources, flowstats, goals, install, runlog, stores, tasks_model
+from engine.factory import display, endings, endingsources, flowstats, goals, install, runlog, stores, tasks_model, ui_fmt
 from engine.factory import tasks_store, ui
 from engine.factory import usage as usage_mod
 from engine.factory import sdlc as factory_sdlc
@@ -50,11 +51,11 @@ usage = sys.modules["sfactory.usage"]
 costconfig = sys.modules["sfactory.costconfig"]
 
 BLOCKS = {
-    "design.toml": 'kind = "agent"\nname = "Design"\ndoes = "Designs."\nskill = "design-task"\nruns_in = ["session"]\n',
-    "build.toml": 'kind = "agent"\nname = "Build"\ndoes = "Builds."\nskill = "implement-feature"\nruns_in = ["session"]\n',
+    "design.toml": 'kind = "agent"\nname = "Design"\ndoes = "Designs."\nskill = "design-task"\n',
+    "build.toml": 'kind = "agent"\nname = "Build"\ndoes = "Builds."\nskill = "implement-feature"\n',
 }
 FEATURE = {
-    "name": "Feature delivery", "runs_in": ["session"], "triggers": [{"manual": True}],
+    "name": "Feature delivery", "triggers": [{"manual": True}],
     "steps": [
         {"id": "design", "block": "repo:design",
          "before": [{"name": "task is ready", "script": "scripts/ready.sh"}]},
@@ -116,7 +117,7 @@ def view(plan_models: str = "sonnet") -> ops.FlowView:
     ]
     run = {"id": "feature-1", "target": "task", "subject": "T-7", "who": "desk",
            "started": "2026-11-29T10:00:00+00:00", "ended": "2026-11-29T10:04:00+00:00",
-           "result": "ok", "billing": "plan", "executor": "session", "cost": 0.07, "tokens": 480000, "steps": [
+           "result": "ok", "billing": "plan", "executor": "engine", "cost": 0.07, "tokens": 480000, "steps": [
                {"seq": 1, "step": "design", "attempt": 1, "begun": "2026-11-29T10:00:00+00:00",
                 "ended": "2026-11-29T10:01:00+00:00", "result": "ok", "model": "haiku", "cost": 0.01, "tokens": 240000,
                 "seconds": 60.0},
@@ -128,7 +129,7 @@ def view(plan_models: str = "sonnet") -> ops.FlowView:
     return ops.FlowView("demo", "/tmp/demo", "feature", "Feature delivery", "origin/main", plan, {
         "steps": [{"id": "design", "spend": bucket}, {"id": "approve", "spend": bucket},
                   {"id": "build", "spend": spent, "estimate": estimate}],
-        "outside": bucket, "total": spent, "runs": [run]}, ("opus", "sonnet", "haiku"), default_runs_in=("engine",))
+        "outside": bucket, "total": spent, "runs": [run]}, ("opus", "sonnet", "haiku"))
 
 
 def pinned_view() -> ops.FlowView:
@@ -146,14 +147,14 @@ def pinned_view() -> ops.FlowView:
 # sha256 of the project page's HTML for pinned_view(), captured before #367 moved a line of it: a change that alters
 # a project's panel or body re-pins here, in the same change, on purpose
 PINNED = {
-    "build/": "0757bca2f89afa1af909289515704fad4fb27384e8b2f35b1b58a3db00726591",  # #434: on the design system's components; #450: Time and rework; values F: the window is the person's; code hands an agent step on a task its task file; #786: a moment through the one formatter (ui.clock, data-clock)
-    "build/tok": "2b7a713135d3533c73be07c29583e6b0b7c3318ccde075368619444e1604f31a",  # #434: on the design system's components; #450: Time and rework; values F: the window is the person's; code hands an agent step on a task its task file; #786: a moment through the one formatter (ui.clock, data-clock)
+    "build/": "b1c376266d42ecc23666dc570a80e0579202d1e55353a6a2def28acf9ade751b",  # #434: on the design system's components; #450: Time and rework; values F: the window is the person's; code hands an agent step on a task its task file; #786: a moment through the one formatter (ui.clock, data-clock); #789: every run is the engine's (no session access, one Tools heading)
+    "build/tok": "55edcf90b2107bcdfb6bc4dcdcfa5d1c57691a26e6b027848610d88b99855359",  # #434: on the design system's components; #450: Time and rework; values F: the window is the person's; code hands an agent step on a task its task file; #786: a moment through the one formatter (ui.clock, data-clock); #789: every run is the engine's (no session access, one Tools heading)
     "approve/": "0b751d48588dce5479472107eb36224a8fc124ac27d2c46fdecf4d39f1111591",  # #434: on the design system's components; #456: the Revise section; #450: Time and rework; values F: the window is the person's
     "approve/tok": "5dc4a599f62b03e511109f8fbc65e9972260e0a9169decda60db5e4f4cac9ecd",  # #434: on the design system's components; #456; #450: Time and rework; values F: the window is the person's
-    "check/": "d5c6043d8fbdb8be887714620894cee5896681e05e334c0282ed31be4f1efd29",  # #434: on the design system's components; values F: the window is the person's
-    "check/tok": "5be4d1cd0e325db27cf4d29320d7d57f5890bd5378da89c642daba12fd018973",  # #434: on the design system's components; values F: the window is the person's
-    "body/": "110a5d8df396253935b16e42a9cfc5b27d161f75ede7887cc130507a8f664d51",  # #434: on the design system's components; #456; #450: Time and rework; values F: the window is the person's; code hands an agent step on a task its task file; #786: a run's start is a moment (ui.clock), never an age; #786: a moment through the one formatter (ui.clock, data-clock); #786: a run's start said once, its when (no second note)
-    "body/tok": "d4b1194c2cc49525ad4ff4c36c0e41629bdb09eb2f598d9a3b5ae59d2bf732bf",  # #434: on the design system's components; #456; #450: Time and rework; values F: the window is the person's; code hands an agent step on a task its task file; #786: a run's start is a moment (ui.clock), never an age; #786: a moment through the one formatter (ui.clock, data-clock); #786: a run's start said once, its when (no second note)
+    "check/": "a46c7ee8b7bbc2edec96b7ea77333c3cae4ec3dc24b3e137056ca2968403cd24",  # #434: on the design system's components; values F: the window is the person's; #789: every run is the engine's (no session access, one Tools heading)
+    "check/tok": "7e53bfcfa74e9300f2104bb76a93f4b04b9fb57bd2f7ff0f029371ed0d32d085",  # #434: on the design system's components; values F: the window is the person's; #789: every run is the engine's (no session access, one Tools heading)
+    "body/": "7e446663b776022f67c077ab818cfa799c32d3c91d979feeb7a31938987686d9",  # #434: on the design system's components; #456; #450: Time and rework; values F: the window is the person's; code hands an agent step on a task its task file; #786: a run's start is a moment (ui.clock), never an age; #786: a moment through the one formatter (ui.clock, data-clock); #786: a run's start said once, its when (no second note); #789: every run is the engine's (no session access, one Tools heading)
+    "body/tok": "5f1e9e31596eb12a17e15a940b9127d326c3bc2f8ac2a73da10e9a12428f9246",  # #434: on the design system's components; #456; #450: Time and rework; values F: the window is the person's; code hands an agent step on a task its task file; #786: a run's start is a moment (ui.clock), never an age; #786: a moment through the one formatter (ui.clock, data-clock); #786: a run's start said once, its when (no second note); #789: every run is the engine's (no session access, one Tools heading)
 }
 
 
@@ -254,11 +255,11 @@ class EveryKeyHasAFace(unittest.TestCase):
         for kind, keys in factory_sdlc.KIND_SETTINGS.items():
             with self.subTest(kind):
                 entry = {"id": "x", "kind": kind, "name": "X", "settings": {}, "block": "repo:x"}
-                v = dataclasses.replace(base, plan=[*base.plan, entry], engine=True)
+                v = dataclasses.replace(base, plan=[*base.plan, entry])
                 faced = ({f.key for f in [*ops.step_fields(v, entry), *ops.more_fields(v, entry)]}
                          | ops.STEP_BY_OP.keys() | factory_flow.STEP_FIXED.keys() | factory_sdlc.RETIRED_SETTINGS.keys())
                 self.assertEqual((keys | factory_sdlc.COMMON_KEYS) - faced, set())
-        v = dataclasses.replace(base, engine=True)
+        v = base
         flow_faced = ({f.key.split(".")[0] for f in [*ops.flow_fields(v), *ops.more_fields(v, None)]}
                       | factory_flow.FLOW_FIXED.keys())
         self.assertEqual(factory_sdlc.PROCESS_KEYS - flow_faced, set())
@@ -326,11 +327,11 @@ class FlowRenderTest(unittest.TestCase):
         self.assertLess(blocks.index('href="#step-approve"'), blocks.index('href="#step-build"'))
         self.assertEqual(html.count('<aside class="drawer" id="step-'), 3)  # each opens its panel from the right
         self.assertIn('<a class="close" href="#" aria-label="Close" data-close>×</a><h2 id="step-build-title">Build</h2>', html)
-        self.assertIn('Tools it would have in the engine', html)  # access, per agent step
+        self.assertIn('<h3>Tools in the engine</h3>', html)  # access, per agent step: every run is the engine's
         self.assertIn("F-72", html)
         self.assertIn('<details class="info">', html)  # the explanations, behind an ⓘ
         # each block opens on one sentence, then parts that show one fact closed; settings open first
-        self.assertIn("Runs <code>/design-task</code> in your conversation, on its model.", html)
+        self.assertIn("Runs <code>/design-task</code> on Sonnet in its own context.", html)  # no step shares a conversation
         self.assertIn("Runs <code>/implement-feature</code> on Sonnet in its own context.", html)
         self.assertIn("Asks you to decide: approve → the next step, changes → Design.", html)
         self.assertEqual(html.count('<details class="sub" open><summary><span class="sub-title">Settings'), 3)
@@ -347,7 +348,7 @@ class FlowRenderTest(unittest.TestCase):
         self.assertIn("Sonnet 5.5 1.5K", html)  # model names and counts in words
         self.assertEqual(html.count('<select name="f.model"'), 2)  # every agent step: its model, or its default
         self.assertIn('<option value="sonnet" selected>Sonnet</option>', html)
-        self.assertIn('<option value="" selected>Your conversation</option>', html)  # design: no model of its own
+        self.assertIn('<option value="" selected>Default (the agent&#x27;s own)</option>', html)  # design: no model of its own
         self.assertIn('href="/skill?project=demo&amp;process=feature&amp;step=build"', html)
         self.assertNotIn("<script>", html)
 
@@ -442,6 +443,22 @@ class FlowRenderTest(unittest.TestCase):
         self.assertEqual(pages.run_state(done, asked), pages.run_state(done, known(ops.Waits())))  # an ended run is unchanged
         self.assertEqual(pages.run_page(settings, v, done, [], asked, plan),
                          pages.run_page(settings, v, done, [], known(ops.Waits()), plan))
+
+    def test_pause_is_offered_only_to_a_step_at_work_never_to_a_wait(self):
+        """A run waiting on a person, a question or a hold has no session to pause: no Pause… (and pause_preview
+        refuses it, test_flow_wait); a step at work offers it."""
+        settings = settings_mod.EngineSettings(time_zone="UTC")
+        v = view()
+        done = v.spend["runs"][0]
+        going = {**done, "ended": None, "result": None,
+                 "steps": [*done["steps"][:-1], {**done["steps"][-1], "ended": None, "result": None}]}
+        plan = ops.EntryPlan(tuple(v.plan), (("Build", ("design", "approve", "build")),))
+        self.assertIn("Pause…", pages.run_page(settings, v, going, [], known(ops.Waits()), plan))
+        asked = known(ops.Waits({going["id"]: "Which table holds it?"}))
+        self.assertNotIn("Pause…", pages.run_page(settings, v, going, [], asked, plan))
+        for kind in ("person", "agent-question", "spend"):
+            wait = factory_flow.WaitOf(kind=kind, step="build", says="Waits", since="2026-12-01T00:00")
+            self.assertNotIn("Pause…", pages.run_page(settings, v, going, [], known(ops.Waits()), plan, wait=known(wait)), kind)
 
     def test_the_run_page_says_the_question_and_its_open_step_reads_as_its_head(self):
         """The run's question is on its page, whole; the open step's Result cell says the run's mark, as its head and
@@ -545,6 +562,38 @@ class FlowRenderTest(unittest.TestCase):
                          ["flow.runs:demo@r1", "run.heard:feature-1@h1", "run.waits@w1"])
         ended = pages.run_page(settings, v, v.spend["runs"][0], [], **reads)
         self.assertEqual(sorted(named(ended)), ["flow.runs:demo@r1", "run.heard:feature-1@h1"])
+
+    def test_the_late_fact_is_the_moment_it_turns_late_true_on_a_page_left_open(self):
+        """The run's wait is a kept reading of facts (`run.wait`: since when, the gap it is judged by, how often it was
+        reminded) that the open run's live part names, so a pause or a reminder recorded pushes it. How late is drawn
+        from those facts by the one owner of its words (`flow.late_of`): before its moment the wait is "due" then, never
+        late; after it, "late since" then. With reminders off (the waiver's case, where nothing is ever pushed as the
+        gap passes) the word carries the moment and both words, so the page's script makes the switch when the moment
+        comes and a page left open is never untrue (tests/test_page_scripts.py, LateWordTest)."""
+        settings = settings_mod.EngineSettings(time_zone="UTC")
+        v = view()
+        going = {**v.spend["runs"][0], "ended": None, "result": None}
+        since = datetime.now(timezone.utc) - timedelta(hours=2)
+        wait = factory_flow.WaitOf("person", "approve", "Approve the design", since.isoformat(), gap=3 * 3600.0)
+
+        def drawn(w: factory_flow.WaitOf) -> str:
+            return pages.run_page(settings, v, going, [], known(ops.Waits()),
+                                  wait=Reading(w, 1.0, wire="run.wait:feature-1", version="x1"))
+
+        def said(w: factory_flow.WaitOf, word: str) -> str:
+            at = (since + timedelta(seconds=w.gap)).timestamp()
+            return (f'<dt>Lateness</dt><dd><span data-turns="{ui_fmt.iso(at)}" data-due="due" data-late="late since">'
+                    f'{word}</span> <time datetime="{ui_fmt.iso(at)}" data-clock>')
+        before = drawn(wait)  # one hour before its moment, reminders off: nothing will push when it passes
+        self.assertFalse(wait.is_late())
+        self.assertIn(said(wait, "due"), before)
+        self.assertNotIn("late since</span>", before)  # not late yet: the word late is only the script's, for later
+        self.assertRegex(before, r'id="live-run" data-live data-reads="[^"]*run\.wait:feature-1@x1')
+        past = replace(wait, gap=3600.0)  # the same wait an hour past its moment
+        self.assertTrue(past.is_late())
+        self.assertIn(said(past, "late since"), drawn(past))
+        self.assertIn("<dt>Lateness</dt><dd>late: reminded 2 times</dd>", drawn(replace(wait, reminded=2)))
+        self.assertNotIn("<dt>Lateness</dt>", drawn(replace(wait, gap=0.0)))  # not judged: nothing is claimed
 
     def test_a_run_sleep_held_up_says_so_beside_how_long_it_took(self):
         settings = settings_mod.EngineSettings(time_zone="UTC")
@@ -728,64 +777,24 @@ class FlowRenderTest(unittest.TestCase):
 class FlowSettingsTest(unittest.TestCase):
     def test_the_flows_own_settings_become_changes_and_show_closed_in_one_line(self):
         from dataclasses import replace
-        v = replace(view(), triggers=({"schedule": "0 6 * * 1"}, {"manual": True}), engine=True,
+        v = replace(view(), triggers=({"schedule": "0 6 * * 1"}, {"manual": True}),
                     limits={"budget_usd": 5.0}, tools=(("Read", "Edit"), ("Bash(sudo *)",)))
         C = factory_flow.Change
         self.assertEqual(ops.form_changes(v, "", {"f.schedule.0": "0 7 * * 1", "f.limits.budget_usd": "5",
-                                                  "f.limits.budget_minutes": "45", "f.runs_in": "engine"}),
-                         [C("", "schedule.0", "0 7 * * 1"), C("", "runs_in", ["engine"])])
+                                                  "f.limits.budget_minutes": "45"}),
+                         [C("", "schedule.0", "0 7 * * 1")])
         # the cap is unchanged: left out; a time budget is no field of the flow's (no wall time bounds a step)
         for form, reason in (({"f.limits.budget_usd": "0"}, "more than 0"), ({"f.limits.budget_usd": "x"}, "a number"),
-                             ({"f.schedule.0": ""}, "pause it instead"), ({"f.runs_in": "cloud"}, "not one of"),
-                             ({"f.runs_in": "both"}, "nothing changes")):
+                             ({"f.schedule.0": ""}, "pause it instead")):
             with self.assertRaisesRegex(ops.OpError, reason):
                 ops.form_changes(v, "", form)
         html = pages.flow_settings_html(v, [], settings_mod.EngineSettings(time_zone="UTC"), "tok")
-        self.assertIn('<span class="sub-fact">Mondays 06:00 · cost cap $5 · engine or session</span>', html)
+        self.assertIn('<span class="sub-fact">Mondays 06:00 · cost cap $5</span>', html)
         self.assertIn('name="f.limits.budget_usd"', html)
         self.assertNotIn("why a person chooses it", html)  # no reason given: none shown
         why = replace(v, triggers=({"schedule": "0 6 * * 1", "chosen": "no event asks for it"}, {"manual": True}))
         said = pages.flow_settings_html(why, [], settings_mod.EngineSettings(time_zone="UTC"), "tok")
         self.assertIn("Mondays 06:00: why a person chooses it: no event asks for it", said)
-
-    def test_runs_in_offers_the_project_default_and_a_flow_can_go_back_to_it(self):
-        C = factory_flow.Change
-        defaulted = replace(view(), runs_in_own=False, default_runs_in=("engine",), engine=True, session=False)
-        field = next(f for f in ops.flow_fields(defaulted) if f.key == "runs_in")
-        self.assertEqual(field.options[0], ("default", "Project default (engine)"))
-        self.assertEqual(ops.field_now(defaulted, None, field), ("default", "default"))  # shown as inherited
-        with self.assertRaisesRegex(ops.OpError, "nothing changes"):  # saved as it is: it stays on the default
-            ops.form_changes(defaulted, "", {"f.runs_in": "default"})
-        self.assertEqual(ops.form_changes(defaulted, "", {"f.runs_in": "session"}), [C("", "runs_in", ["session"])])
-        own = replace(view(), runs_in_own=True, default_runs_in=("engine",), engine=True, session=True)
-        self.assertEqual(ops.field_now(own, None, field), ("both", ""))
-        self.assertEqual(ops.form_changes(own, "", {"f.runs_in": "default"}), [C("", "runs_in", None)])  # removed
-
-    def test_a_defaulted_flow_is_offered_only_blocks_that_run_where_the_project_says(self):
-        from tempfile import TemporaryDirectory
-
-        from tests.test_flow_engine import make_flow_repo
-
-        tmp = TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        repo = make_flow_repo(Path(tmp.name).resolve())
-        (repo / ".factory/blocks/here.toml").write_text(
-            'kind = "script"\nname = "Here"\ndoes = "Runs in a session."\nrun = ["true"]\nruns_in = ["session"]\n')
-        (repo / ".factory/processes/plain.json").write_text(json.dumps(
-            {"name": "Plain", "triggers": [{"manual": True}], "steps": [{"id": "note", "block": "factory:verify"}]}))
-        settings = settings_mod.EngineSettings(repos=(str(repo),), time_zone="UTC")
-
-        def offered() -> set[str]:
-            git("add", "-A", cwd=repo)
-            git("commit", "-q", "-m", "change", cwd=repo)
-            git("push", "-q", "origin", "main", cwd=repo)
-            return {c.ref for _, found in ops.step_choices(settings, "local/demo", "plain") for c in found}
-
-        under_engine = offered()
-        self.assertIn("repo:plan", under_engine)  # it runs in both: offered under the default, the engine
-        self.assertNotIn("repo:here", under_engine)  # a session-only block is not
-        (repo / ".factory.toml").write_text((repo / ".factory.toml").read_text() + '\n[sdlc]\nruns_in = ["session"]\n')
-        self.assertLessEqual({"repo:plan", "repo:here"}, offered())
 
 
 class ReviseSectionTest(unittest.TestCase):
@@ -920,12 +929,13 @@ class InboxRenderTest(unittest.TestCase):
         return inbox_pages.inbox_page(self.settings, items, [], form, "", chosen or {}, open_, self.detail)
 
     def test_a_row_says_what_is_decided_opens_it_and_answers_in_place(self):
-        html = self.page([self.item, dict(self.item, run="demo-2", executor="session")])
+        html = self.page([self.item, dict(self.item, run="demo-2", **self.PAUSED)])
         self.assertIn('<span class="count">2</span>', html)
         self.assertIn('href="/inbox?open=demo-1.approve"', html)
         self.assertIn('<span class="q-title">CSV export &lt;b&gt;</span>', html)
         self.assertIn("Adds a CSV export button", html)
-        self.assertIn("answered in a developer’s session", html)
+        self.assertIn("Paused by ana: “the vendor sandbox is down”", html)  # a pause: who and why, and Unpause
+        self.assertIn('<input type="hidden" name="action" value="flow-unpause">', html)
         self.assertEqual(html.count('action="/act/answer"'), 2)  # a row: approve and changes; the rest on its panel
         self.assertNotIn('<summary>Reject…</summary>', html)  # #456: a row's short set, then the decision
         self.assertIn('<a href="/inbox?open=demo-1.approve">More answers</a>', html)
@@ -968,8 +978,47 @@ class InboxRenderTest(unittest.TestCase):
         self.assertIn("<summary>Reject…</summary>", panel)  # a second press
         self.assertIn('name="then" value="demo-2.approve"', panel)  # the next one opens after the answer
         self.assertIn('rel="next" href="/inbox?open=demo-2.approve"', panel)
-        self.assertNotIn('action="/act/answer"', self.page([dict(self.item, executor="session")], "demo-1.approve"))
+        paused = self.page([dict(self.item, **self.PAUSED)], "demo-1.approve")
+        self.assertNotIn('action="/act/answer"', paused)  # a pause is unpaused, never answered
+        self.assertIn("Unpause…", paused)
+        drawer = paused[paused.index('<aside class="drawer'):]
+        self.assertEqual(drawer.count("the vendor sandbox is down"), 1)  # its sentence, said once: the finding
+        self.assertIn('paused since <time datetime="2026-11-29T10:00:00+00:00" data-clock>', drawer)  # said once, a moment
+        spend = factory_flow.WaitOf("spend", "approve", runlog.holds_words("spend").capitalize(), "")
+        held = self.page([dict(self.item, kind="spend", offers="", outcomes=[], says=spend.says,
+                               waits_for=factory_flow.wait_words(spend))], "demo-1.approve")
+        self.assertIn("Waits for the spend switch", held)  # a hold says what it waits for (once), and offers nothing
+        self.assertNotIn("waits for waits for", held.lower())
+        self.assertIn("1 run waits for the spend switch: it goes on by itself.", held)  # counted apart, no decision
+        self.assertNotIn("decision", held.split("</p>")[0])
+        self.assertNotIn('action="/act/answer"', held)
+        self.assertNotIn("Unpause", held)
 
+    def test_mixed_holds_name_each_kind_with_its_count(self):
+        """Runs held for different things are each named with their count, never "what holds it"."""
+        def hold(kind: str) -> dict[str, Any]:
+            wait = factory_flow.WaitOf(kind, "", runlog.holds_words(kind).capitalize(), "")
+            return {"kind": kind, "offers": "", "waits_for": factory_flow.wait_words(wait)}
+        said = inbox_pages.waits_finding([hold("spend"), hold(runlog.PLACE), hold(runlog.PLACE)])
+        self.assertEqual(said, "1 run waits for the spend switch and 2 for a run place: they go on by themselves.")
+        self.assertEqual(inbox_pages.waits_finding([hold(runlog.PLACE), hold(runlog.PLACE)]),
+                         "2 runs wait for a run place: they go on by themselves.")
+
+    def test_how_long_runs_wait_opens_on_its_finding_and_names_settings_by_their_labels(self):
+        from engine.desk import settings_pages
+        from engine.factory import config as factory_config
+
+        row = {"flow": "feature", "step": "approve", "waits": 5, "median": 10800.0, "longest": 43200.0,
+               "reminders": 5, "helped": 2, "not_helped": 3}
+        part = settings_pages.waits_part({"rows": [row], "says": "approve the design waits longest"}, "")
+        self.assertLess(part.index("Approve the design waits longest."), part.index("<table"))  # the finding first
+        self.assertNotIn("[waits]", part)
+        for name in ("waits.remind", "waits.remind_after_seconds"):
+            self.assertIn(factory_config.WRITABLE_FACTS[name].label, html.unescape(part))
+
+    PAUSED = {"kind": "paused", "offers": "unpause", "outcomes": [],
+              "says": "Paused by ana: “the vendor sandbox is down”; its session stopped and its work is kept",
+              "command": "factory engine flow unpause demo-1"}  # a paused run's item (brief.waiting)
     page_file = {"name": "brief.html", "from": "report", "seq": 3, "missing": False, "text": None, "kind": "page"}
     looks = {"name": "looks.md", "from": "look", "seq": 4, "missing": False, "text": "# The looks", "kind": "text"}
     EXPLAINS = ("You are deciding", "Why this is asked", "What each answer does", "Nothing is built yet.")
@@ -1014,8 +1063,8 @@ class InboxRenderTest(unittest.TestCase):
         self.assertIn("Review and approve…", after)
         self.assertNotIn("Review and approve…", before + inside)
         self.assertNotIn('value="approved"', after)
-        before, inside, after = fold(self.drawn(dict(self.item, executor="session")))
-        self.assertIn("in a developer’s session", after)
+        before, inside, after = fold(self.drawn(dict(self.item, **self.PAUSED)))
+        self.assertIn("Unpause…", after)
         self.assertNotIn('action="/act/answer"', before + inside + after)
         self.assertEqual((before + inside + after).count("Open the whole brief"), 1)
         self.assertIn("Open the whole brief", inside)
@@ -1107,8 +1156,6 @@ class InboxRenderTest(unittest.TestCase):
         self.assertIn('href="/kept?run=demo-1&amp;seq=1&amp;name=m.html"', page)
         self.assertIn('<input type="checkbox" name="box-0">Tests cover the change', page)
         self.assertIn('name="outcome" value="approved"', page)
-        self.assertIn("This run is in a developer’s session", inbox_pages.decide_page(settings, dict(b, executor="session"),
-                                                                              "tok", waiting=True))
         self.assertIn("no longer waiting", inbox_pages.decide_page(settings, b, "tok", waiting=False))
 
     # #456 (T12): a decision with a Revise route, as answer_facts describes it
@@ -1518,6 +1565,7 @@ class RunsPageTest(unittest.TestCase):
         self.assertLess(html.index("<h2>Flow runs"), html.index("f-2"))
         self.assertIn('href="/run?project=demo&amp;process=feature&amp;id=f-1">T-7</a>', html)
         self.assertIn("engine · pr.merged", html)
+        self.assertIn("a session (old run)", html)  # a closed run of the old session executor keeps where it ran
         self.assertIn("Waiting", html)  # an open run with no open step waits for a person
         self.assertIn("4 min", html)
         self.assertIn("No flow has run yet", pages.runs_page(settings, []))
@@ -1800,7 +1848,7 @@ class FlowDeskTest(unittest.TestCase, Isolated, Served):
 
     def test_the_flows_of_one_project_share_one_read_of_its_transcripts(self):
         (self.repo / ".factory/processes/caller.json").write_text(json.dumps(
-            {"name": "Caller", "runs_in": ["session"], "triggers": [{"manual": True}],
+            {"name": "Caller", "triggers": [{"manual": True}],
              "steps": [{"id": "last", "block": "factory:verify"}]}))
         git("add", "-A", cwd=self.repo)
         git("commit", "-q", "-m", "a second flow", cwd=self.repo)
@@ -1873,7 +1921,7 @@ class FlowDeskTest(unittest.TestCase, Isolated, Served):
 
     def test_a_called_flow_is_moved_and_removed_from_its_first_steps_panel(self):
         script = {"block": "factory:verify"}
-        two = {"name": "Two checks", "runs_in": ["session"], "triggers": [{"manual": True}],
+        two = {"name": "Two checks", "triggers": [{"manual": True}],
                "steps": [{"id": "one", **script}, {"id": "other", **script}]}
         caller = {**two, "name": "Caller", "steps": [{"id": "pair", "block": "factory:flow", "flow": "two"},
                                                      {"id": "suite", "block": "factory:flow", "flow": "test-suite"},
@@ -1915,7 +1963,7 @@ class FlowDeskTest(unittest.TestCase, Isolated, Served):
         (self.repo / ".claude/skills/tidy/SKILL.md").write_text(
             "---\nname: tidy\ndescription: Tidies. Use when asked.\n---\n\nRun `make lint` before you finish.\n")
         (self.repo / ".factory/processes/tidy.json").write_text(json.dumps({
-            "name": "Tidy", "runs_in": ["session"], "triggers": [{"manual": True}],
+            "name": "Tidy", "triggers": [{"manual": True}],
             "steps": [{"id": "tidy", "block": "skill:tidy", "after": [{"name": "lint", "run": "make lint"}]}]}))
         git("add", "-A", cwd=self.repo)
         git("commit", "-q", "-m", "tidy", cwd=self.repo)
@@ -1976,7 +2024,7 @@ class FlowDeskTest(unittest.TestCase, Isolated, Served):
     def test_words_in_the_wrong_box_come_back_on_the_decision_page_as_typed(self):
         """#456 (T12): the server sends `approve_note` with Approve and `note` with the rest; words in the box the
         answer does not send are refused on the same page, both boxes as they were, and the run still waits."""
-        run = runlog.start("local/demo", str(self.repo), "feature", target="task", subject="T-9", executor="engine")
+        run = runlog.start("local/demo", str(self.repo), "feature", target="task", subject="T-9")
         runlog.begin(run.id, "approve")
         sent = {"run": run.id, "step": "approve"}
         for outcome, note, kept, said, box in (

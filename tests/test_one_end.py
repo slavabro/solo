@@ -4,8 +4,6 @@ and only the run's own workflow ends it (#571).
 Run: python3 -m unittest discover -s tests -p 'test_one_end.py'"""
 
 import ast
-import contextlib
-import io
 import sys
 import unittest
 from pathlib import Path
@@ -16,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "plugins" / "factory"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from sfactory import cli, flow, runlog  # noqa: E402
+from sfactory import flow, runlog  # noqa: E402
 from sfactory.reports import fill  # noqa: E402
 from test_reentry import Session  # noqa: E402
 
@@ -77,12 +75,12 @@ class EndsOnce(Session):
         self.assertEqual(wrote.call_count, 1)
         self.assertEqual(runlog.get(run_id).result, "rejected")
 
-    def test_a_stop_from_the_cli_ends_the_open_step_too_and_writes_the_report(self):
-        # the bug it fixes: `factory sdlc run stop` ended the run and left its open step open, with no report
+    def test_a_stop_ends_the_open_step_too_and_writes_the_report(self):
+        # the bug it fixes: a stop ended the run and left its open step open, with no report
         run_id = self.start()
         self.assertTrue(flow.begin(self.p, run_id, "design")["ok"])
-        with mock.patch.object(fill, "refresh") as wrote, contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(cli.main(["--repo", str(self.repo), "sdlc", "run", "stop", run_id]), 0)
+        with mock.patch.object(fill, "refresh") as wrote:
+            self.assertEqual(flow.close(self.p, run_id, "stopped")["result"], "stopped")
         run = runlog.get(run_id)
         self.assertEqual((run.result, run.open_step, run.steps[-1].result), ("stopped", None, "stopped"))
         self.assertEqual(wrote.call_count, 1)

@@ -26,7 +26,7 @@ class Retries(Base):
         super().setUp()
         self.repo = make_project(self.base, {"feature": FEATURE}, toml=SLOW)
         self.log = self.repo / "hooks.log"
-        self.run_ = runlog.start(SHOP, str(self.repo), "feature", target="task", subject="T-7", executor="engine")
+        self.run_ = runlog.start(SHOP, str(self.repo), "feature", target="task", subject="T-7")
         at = flow.at_ref(self.repo, config.Revision("origin/main", ""))
         self.project = at.__enter__()
         self.addCleanup(at.__exit__, None, None, None)
@@ -80,11 +80,11 @@ class Retries(Base):
         self.assertEqual(self.steps(), [("design", 1, "ok"), ("approve", 1, "approved")])
 
     def test_a_start_tried_again_gets_its_own_run_back(self):
-        one = runlog.start(SHOP, "", "feature", target="task", subject="T-8", executor="engine", execution="x1")
-        self.assertEqual(runlog.start(SHOP, "", "feature", target="task", subject="T-8", executor="engine",
+        one = runlog.start(SHOP, "", "feature", target="task", subject="T-8", execution="x1")
+        self.assertEqual(runlog.start(SHOP, "", "feature", target="task", subject="T-8",
                                       execution="x1").id, one.id)
         with self.assertRaises(runlog.Busy):  # another execution waits its turn
-            runlog.start(SHOP, "", "feature", target="task", subject="T-8", executor="engine", execution="x2")
+            runlog.start(SHOP, "", "feature", target="task", subject="T-8", execution="x2")
 
     def test_a_run_the_engine_failed_keeps_why_and_goes_on_with_the_next_step(self):
         self.to_verify()

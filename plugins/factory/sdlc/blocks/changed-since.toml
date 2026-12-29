@@ -4,4 +4,3 @@ does = "Asks whether files changed, and reports `changed` or `unchanged`, for a 
 outcomes = ["changed", "unchanged"]
 step_inputs = ["step"]
 run = ["factory step changed"]
-runs_in = ["session", "engine"]

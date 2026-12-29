@@ -1,7 +1,6 @@
 kind = "agent"
 skill = "implement-feature"
 changes_code = true
-runs_in = ["engine", "session"]
 
 [defaults]
 # it writes the design (its checklist, and the Files table when the build needs more): the design's rules after it,

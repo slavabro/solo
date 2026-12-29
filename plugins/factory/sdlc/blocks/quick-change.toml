@@ -3,7 +3,6 @@ name = "Build the change"
 does = "Builds, tests and documents a task by its short design in one pass; then the project's gate runs before its PR."
 skill = "quick-change"
 changes_code = true
-runs_in = ["session", "engine"]
 
 [defaults]
 model = "sonnet"

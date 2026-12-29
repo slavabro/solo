@@ -15,6 +15,7 @@ from typing import Any
 from unittest import mock
 
 from temporalio.service import RPCError, RPCStatusCode
+from temporalio.testing import ActivityEnvironment
 
 from engine import production, watch
 from engine.activities import flows as flow_acts
@@ -69,8 +70,7 @@ class EnvironmentFlowsTest(WithRecord):
     def test_a_new_flow_on_an_environment_shows_with_no_change_to_the_page(self):
         settings = self.settings()
         add_flow(Path(settings.repos[0]), "drain", {
-            "name": "Drain traffic", "description": "Moves users off an instance. Then waits.", "runs_in": ["engine"],
-            "triggers": [{"manual": True, "on": "environment", "environments": ["production"]}],
+            "name": "Drain traffic", "description": "Moves users off an instance. Then waits.",             "triggers": [{"manual": True, "on": "environment", "environments": ["production"]}],
             "steps": [{"id": "approve", "block": "factory:approve"}]})
         drain = self.flows(settings)["Drain traffic"]
         self.assertEqual((drain.action, drain.flow, drain.does, drain.refused),
@@ -79,10 +79,9 @@ class EnvironmentFlowsTest(WithRecord):
 
     def test_its_last_run_here_and_why_it_cant_start_now(self):
         settings = self.settings(unattended=False)
-        done = runlog.start(PROJECT, "/x", "restart", target="environment", subject="production", executor="engine")
+        done = runlog.start(PROJECT, "/x", "restart", target="environment", subject="production")
         runlog.finish(done.id, "failed")
-        open_ = runlog.start(PROJECT, "/x", "restart", target="environment", subject="production",
-                             executor="engine")
+        open_ = runlog.start(PROJECT, "/x", "restart", target="environment", subject="production")
         found = self.flows(settings)
         restart = found["Restart"]
         self.assertEqual((restart.last_run, restart.last_result), (open_.id, ""))  # the newest: still running
@@ -114,8 +113,7 @@ class ProductionStepTest(WithRecord):
         self.settings_ = self.settings()
         self.repo = Path(self.settings_.repos[0])
         add_flow(self.repo, "guard", {
-            "name": "Guard", "runs_in": ["engine"],
-            "triggers": [{"manual": True, "on": "environment"}, {"event": "rollout.failed", "on": "environment"}],
+            "name": "Guard",             "triggers": [{"manual": True, "on": "environment"}, {"event": "rollout.failed", "on": "environment"}],
             "steps": [{"id": "approve", "block": "factory:approve"},
                       {"id": "hold", "block": "factory:production-pause", "inputs": {"reason": "a bad rollout"}},
                       {"id": "ship", "block": "factory:production-request", "inputs": {"release": {"data": "release"}}},
@@ -125,13 +123,12 @@ class ProductionStepTest(WithRecord):
 
     def step(self, run: runlog.Run, step: str) -> Any:
         ref = FlowRef(repo=str(self.repo), project_id=PROJECT, process="guard")
-        return asyncio.run(self.acts.flow_exec(FlowStepInput(ref=ref, run_id=run.id, step=step)))
+        return asyncio.run(ActivityEnvironment().run(self.acts.flow_exec, FlowStepInput(ref=ref, run_id=run.id, step=step)))
 
     def run_of(self, **kw: Any) -> runlog.Run:
         folder = self.base / "run"
         folder.mkdir(exist_ok=True)
-        return runlog.start(PROJECT, str(folder), "guard", target="environment", subject="production",
-                            executor="engine", data={"release": "abc1234"}, **kw)
+        return runlog.start(PROJECT, str(folder), "guard", target="environment", subject="production", data={"release": "abc1234"}, **kw)
 
     def test_after_a_persons_yes_it_pauses_releases_asks_for_one_and_resumes_as_the_page_does(self):
         run = self.run_of(trigger="event", event="rollout.failed")

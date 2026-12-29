@@ -27,15 +27,15 @@ from sfactory.ci.settings import CiSettingsError  # noqa: E402
 from test_flow import SHOP, git, make_project  # noqa: E402
 
 KNOWN = frozenset(d.id for d in org.load().departments)
-MAKE = 'kind = "script"\nname = "Make"\ndoes = "Makes."\nrun = ["true"]\nruns_in = ["session", "engine"]\n'
-DEPLOY = ('kind = "script"\nname = "Ship"\ndoes = "Ships."\nrun = ["true"]\nruns_in = ["session", "engine"]\n'
+MAKE = 'kind = "script"\nname = "Make"\ndoes = "Makes."\nrun = ["true"]\n'
+DEPLOY = ('kind = "script"\nname = "Ship"\ndoes = "Ships."\nrun = ["true"]\n'
           'touches = "deploy"\n')
-SETUP = ('kind = "script"\nname = "Set up"\ndoes = "Sets up."\nrun = ["true"]\nruns_in = ["session", "engine"]\n'
+SETUP = ('kind = "script"\nname = "Set up"\ndoes = "Sets up."\nrun = ["true"]\n'
          'needs = ["worktree_setup"]\n')
 
 
 def own(name, *steps, **more):
-    return {"name": name, "runs_in": ["session", "engine"], "triggers": [{"manual": True}], "steps": list(steps), **more}
+    return {"name": name, "triggers": [{"manual": True}], "steps": list(steps), **more}
 
 
 MINE = own("Mine", {"id": "a", "block": "repo:make"})
@@ -421,7 +421,7 @@ class StepTests(Base):
 
 class LiveStepTests(Base):
     """Once the project has moved, every flow edit is one checked commit on the config branch, through the one
-    flow-apply step; a setting the code needs still opens a PR; in a session the engine's own build is asked."""
+    flow-apply step, which runs in the engine; a setting the code needs still opens a PR."""
 
     def moved(self) -> Path:
         repo = make_project(self.base)
@@ -438,8 +438,7 @@ class LiveStepTests(Base):
     def step(self, repo: Path, action: str, **data: str) -> str:
         env = {"FACTORY_RUN": self.run_for(repo).id, "FACTORY_DATA_ACTION": action,
                **{f"FACTORY_DATA_{k.upper()}": v for k, v in data.items()}}
-        with mock.patch.object(engine, "reads_change", return_value=None):  # no engine serves it here
-            return flowsteps.apply_step(env, repo, gh=self.gh())
+        return flowsteps.apply_step(env, repo, gh=self.gh())
 
     def test_attach_detach_add_and_a_flows_setting_each_commit_and_a_code_setting_opens_a_pr(self):
         repo = self.moved()
@@ -467,18 +466,6 @@ class LiveStepTests(Base):
             build = next(s for s in project.processes["feature"]["steps"] if s["id"] == "build")
             self.assertEqual(build["model"], "opus")
         self.assertEqual(configbranch.log(repo)[0].title, "feature · Build model: sonnet → opus")
-
-    def test_in_a_session_the_engines_own_build_is_asked_and_its_words_refuse(self):
-        repo = self.moved()
-        env = {"FACTORY_RUN": self.run_for(repo).id, "FACTORY_DATA_ACTION": "flow.attach",
-               "FACTORY_DATA_FLOW_ID": "upgrade"}
-        before = configbranch.log(repo)[0].sha
-        with mock.patch.object(engine, "reads_change", return_value=["no block `factory:upgrade`"]) as asked:
-            with self.assertRaisesRegex(flow.FlowError, "no block `factory:upgrade`: deploy the engine first"):
-                flowsteps.apply_step(env, repo, gh=self.gh())
-        self.assertEqual(asked.call_args.args[0], SHOP)
-        self.assertIn(".factory/processes/upgrade.json", asked.call_args.args[2])
-        self.assertEqual(configbranch.log(repo)[0].sha, before)
 
     def test_attaching_with_a_setting_the_code_needs_commits_the_attach_and_opens_one_pr_for_the_setting(self):
         repo = self.moved()
@@ -508,32 +495,14 @@ class LiveStepTests(Base):
         before = configbranch.log(repo)[0].sha
         env = {"FACTORY_RUN": self.run_for(repo).id, "FACTORY_DATA_ACTION": "flow.attach",
                "FACTORY_DATA_FLOW_ID": "upgrade"}
-        with mock.patch.object(engine, "reads_change", return_value=["no block `factory:upgrade`"]):
-            code, summary = self.cli_step(repo, env)
+        code, summary = self.cli_step(repo, {**env, "FACTORY_DATA_FLOW_ID": "no-such-flow"})
         self.assertEqual((code, summary.startswith("Not done: ")), (1, True), summary)
         url = git("remote", "get-url", "origin", cwd=repo)
         git("remote", "set-url", "origin", str(self.base / "nowhere"), cwd=repo)
-        with mock.patch.object(engine, "reads_change", return_value=None):
-            code, summary = self.cli_step(repo, env)
+        code, summary = self.cli_step(repo, env)
         self.assertEqual((code, summary.startswith("Not done: ")), (causes.TEMPFAIL, True), summary)
         git("remote", "set-url", "origin", url, cwd=repo)
         self.assertEqual(configbranch.log(repo)[0].sha, before)
-
-    def test_an_engine_that_gives_no_answer_exits_75_with_nothing_committed(self):
-        from sfactory import causes
-
-        repo = self.moved()
-        before = configbranch.log(repo)[0].sha
-        env = {"FACTORY_RUN": self.run_for(repo).id, "FACTORY_DATA_ACTION": "flow.attach",
-               "FACTORY_DATA_FLOW_ID": "upgrade"}
-        with mock.patch.object(engine, "current_build", return_value="b1"), \
-                mock.patch.object(engine, "_table", return_value=(None, "restarting")):
-            code, summary = self.cli_step(repo, env)
-        self.assertEqual(code, causes.TEMPFAIL, summary)
-        self.assertIn("the engine could not be asked", summary)
-        self.assertNotIn("deploy the engine first", summary)
-        self.assertEqual(configbranch.log(repo)[0].sha, before)
-
 
     def test_a_flow_edit_at_a_terminal_starts_the_action_and_writes_nothing_itself(self):
         repo = self.moved()
@@ -559,35 +528,6 @@ class LiveStepTests(Base):
         with self.assertRaisesRegex(flow.FlowError, "by a run of the `flow.add` action"):
             flow.publish_init(config.load(repo), "made", "Made", [("design-task", "")], gh=self.gh())
         self.assertEqual(self.creates(), 0)
-
-
-class ReadsChangeTests(unittest.TestCase):
-    """engine.reads_change, the session's question to the engine's build, with the table stubbed at its boundary."""
-
-    def asked(self, build: str | None, answer: dict | None) -> list[str] | None:
-        with mock.patch.object(engine, "current_build", return_value=build), \
-                mock.patch.object(engine, "_table", return_value=(answer, "no answer")) as table:
-            said = engine.reads_change(SHOP, "abc123", {".factory/settings.toml": ""})
-        if build is not None:
-            self.assertEqual(table.call_args.args[:2], ("get", f"/projects/{SHOP}/config-check"))
-        return said
-
-    def test_no_build_installed_is_no_engine_to_ask(self):
-        self.assertIsNone(self.asked(None, None))
-
-    def test_a_project_the_engine_does_not_serve_is_no_engine_to_ask(self):
-        self.assertIsNone(self.asked("b1", {"error": {"code": "not-found", "message": "no project"}}))
-
-    def test_no_answer_is_the_worlds_and_asked_again(self):
-        with self.assertRaisesRegex(configbranch.Transient, "could not be asked"):
-            self.asked("b1", None)
-
-    def test_another_error_is_its_message(self):
-        self.assertEqual(self.asked("b1", {"error": {"code": "refused", "message": "bad files"}}), ["bad files"])
-
-    def test_the_reads_problems_are_returned_as_given(self):
-        self.assertEqual(self.asked("b1", {"data": {"problems": ["a", "b"]}}), ["a", "b"])
-        self.assertEqual(self.asked("b1", {"data": {"problems": []}}), [])
 
 
 class BoardTests(Base):

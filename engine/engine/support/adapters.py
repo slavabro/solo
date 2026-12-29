@@ -40,7 +40,7 @@ def branch_of(settings: EngineSettings, run: Any) -> str:
 def run_of(settings: EngineSettings, branch: str) -> Any | None:
     """The run whose branch this is (a run's branch is named by its id), open or ended."""
     run = runlog.get(branch.rpartition("/")[2])
-    return run if run is not None and run.executor == "engine" and branch_of(settings, run) == branch else None
+    return run if run is not None and branch_of(settings, run) == branch else None
 
 
 def owner(settings: EngineSettings, branch: str) -> Any | None:

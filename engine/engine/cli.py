@@ -20,7 +20,7 @@ from temporalio.client import Client
 
 from factory_runtime import fanout
 from factory_runtime.temporal import get_client
-from engine import actions, api, attachments, discuss, ops, registry, settings as settings_mod, tokens
+from engine import actions, api, attachments, discuss, ops, recorded, registry, settings as settings_mod, tokens
 from engine.desk import server as desk
 from engine.factory import flow as factory_flow, hostos as install_hostos, install, runlog, status, targets, ui_fmt
 from engine.readings import Readings
@@ -47,7 +47,9 @@ async def cmd_pause(client: Client, settings: EngineSettings, a: argparse.Namesp
 
 
 async def cmd_reconcile(client: Client, settings: EngineSettings, a: argparse.Namespace) -> int:
-    for line in await ops.reconcile(client, settings):
+    """Reconcile; `--preview`: only what it would open (the runs that wait with no workflow), nothing started."""
+    lines = (await ops.reconcile_preview(client, settings))["opens"] if a.preview else await ops.reconcile(client, settings)
+    for line in lines:
         print(line)
     return 0
 
@@ -72,6 +74,17 @@ def run_line(run: runlog.Run, waits: ops.Waits | None = None, heard: ops.Heard |
     return line
 
 
+def watch_words(said: dict[str, Any]) -> str:
+    """A watch's answer in lines: the run's state, and for a wait what it asks and the exact command that answers it."""
+    if said["state"] == "waits":
+        asks = f"\n  asks: {' '.join(str(said['asks']).split())}" if said.get("asks") else ""
+        return (f"run {said['run']}: {said['waits_for']} at {said['step']} since {str(said['since'])[:16]}: "
+                f"{said['says']}{asks}\n  {said['command']}")
+    if said["state"] == "still":
+        return f"run {said['run']}: still working; watch it again"
+    return f"run {said['run']}: {said['state']}" + (f" ({said['result']})" if said.get("result") else "")
+
+
 def heard_words(heard: ops.Heard, now: float | None = None) -> str:
     """"42 min ago: a Bash call in flight", the age worked out from when it was heard as the line is drawn (`now`, the
     clock's by default), and that it is overdue by the bound its own call declared."""
@@ -90,6 +103,8 @@ async def cmd_status(client: Client, settings: EngineSettings, a: argparse.Names
     if lost := install.settings_problem(settings_mod.config_path()):
         print(status.text("failed", "Settings missing") + f" — {lost}")
     snap = await ops.snapshot(client, settings)
+    for line in health_lines(snap, await _live(client, settings, snap)):
+        print(line)
     for repo in snap.repos:  # what needs the principal first: a repo the engine can't read, and the fix
         if repo.problem is not None:
             print(f"{repo.project}: {status.text('failed', 'Can’t be read')} — {repo.problem}")
@@ -108,6 +123,33 @@ async def cmd_status(client: Client, settings: EngineSettings, a: argparse.Names
     print("what ships, and when: the factory's release gate on the Production page (auto or ask), like every product")
     print(desk_line(settings))
     return 0
+
+
+async def _live(client: Client, settings: EngineSettings, snap: ops.EngineSnapshot) -> Any:
+    """The engine's health reads, made once for every face (engine/health.py `read`): each read that fails is said."""
+    from engine import health
+
+    return await health.read(client, settings, snap)
+
+
+def health_lines(snap: ops.EngineSnapshot, live: Any) -> list[str]:
+    """The engine's health as every face shows it (engine/health.py): its word, each part, the runs that cannot move
+    (each named), and the starts waiting for a build that reads their repo."""
+    from engine import health
+
+    v = health.vitals(live)
+    word = {"running": "done", "degraded": "failed", "stopped": "failed"}.get(v.key, "unknown")
+    out = [f"engine: {status.text(word, v.word)}" + (f" — {v.why}" if v.why else ""),
+           "  " + " · ".join(f"{k}: {s}" for k, s in v.parts.items())]
+    if v.runs_why:
+        out.append(f"  runs: {v.runs_why}")
+    for st in live.stuck:
+        out.append(f"  {st.run or st.workflow} ({st.flow or 'no run recorded'}): {st.why}")
+    if snap.build_waiters_error:
+        out.append(f"starts waiting for a build: unknown ({snap.build_waiters_error})")
+    for w in snap.build_waiters:
+        out.append(f"{w['workflow']}: waits for the engine build that reads its repo (since {w['since'][:16]})")
+    return out
 
 
 def sweep_lines(sweeps: ops.TestServerSweeps) -> list[str]:
@@ -390,9 +432,30 @@ async def cmd_flow(client: Client, settings: EngineSettings, a: argparse.Namespa
         target, subject = _subject(a)
         wid = await ops.run_flow(client, settings, a.repo, a.process, target, subject, _pairs(a.data),
                                  person=not factory_flow.inside_step())  # a flow step's run is no person's
-        print(f"{wid}: started (it checks its budgets first; `factory engine inbox` shows what waits)")
+        await recorded.confirmed(client, wid)  # its start is in the run log: the run's id can be read
+        run = runlog.of_workflow(wid)
+        if run is None:
+            print(f"{wid}: started; it made no run yet (`factory engine status` says what it does)")
+            return 0
+        plan = ops.run_plan(settings, run)
+        print(f"run {run.id}: started in {wid}")
+        print("plan: " + (plan.problem or " → ".join(str(e.get("name") or e.get("id")) for e in plan.entries)))
+        print(f"watch it: factory engine flow watch {run.id}")
         if not settings_mod.load().unattended:
             print("the spend switch is off (factory engine spend on): the run waits at its first agent step")
+        return 0
+    if a.flow_action == "watch":  # until the run needs a person, ends or fails: the command that answers it
+        said = await ops.watch_run(client, settings, a.run)
+        print(json.dumps(said) if a.json else watch_words(said))
+        return 0
+    if a.flow_action in ("pause", "unpause"):
+        if a.flow_action == "pause":
+            said = await ops.pause_run(client, settings, a.run, note=a.note)
+            print(f"{said['pauses']}: {said.get('already') or said['effect']}")
+        else:
+            said = await ops.unpause_run(client, settings, a.run)
+            print(said.get("unpauses", "") and f"{said['unpauses']}: it goes on in its own session"
+                  or said.get("cleared", ""))
         return 0
     if a.flow_action == "stop":
         said = await ops.stop_run(client, settings, a.run)
@@ -426,14 +489,22 @@ async def cmd_inbox(client: Client, settings: EngineSettings, a: argparse.Namesp
             print(f"{i['project']} · {i['name']} · {i['subject'] or i['run']}: {i['step_name']} — whether it waits for "
                   f"you is unknown: {i['unread']}")
             continue
-        where = "" if i["executor"] == "engine" else " (in a developer's session: answer it there)"
+        head = f"{i['project']} · {i['name']} · {i['subject'] or i['run']}: {i['step_name']}"
+        said = factory_flow.late_words(factory_flow.item_wait(i), settings.zone)  # from the item's facts, as it prints
+        late = f" ({said})" if said else ""
+        if i.get("offers") == "unpause":  # a pause: what holds it, and the one command that lets it go on
+            print(f"{head} — {i['says']}{late}\n  {i['command']}")
+            continue
+        if i.get("kind") not in factory_flow.PERSON_KINDS:  # a hold: nothing is asked of the person
+            print(f"{head} — {i['says']}; it goes on by itself")
+            continue
         # an agent step blocked on a question: the question on one line; when your words are the only answer, the
         # command takes them, else its choices are listed (continue or stop, past a bound it was given) as a human
         # step's are
         asks = f" asks: {' '.join(str(i['question']).split())}" if i.get("question") else ""
         words = bool(asks) and i["outcomes"] == [factory_flow.ANSWERED]
-        print(f"{i['project']} · {i['name']} · {i['subject'] or i['run']}: {i['step_name']}{asks}"
-              + ("" if words else f" — {' / '.join(i['outcomes'])}") + f"{where}\n  factory brief {i['run']}\n"
+        print(f"{head}{asks}" + ("" if words else f" — {' / '.join(i['outcomes'])}") + late
+              + f"\n  factory brief {i['run']}\n"
               f"  factory engine flow answer {i['run']} {i['step']} "
               + (f"{factory_flow.ANSWERED} --note 'your answer'" if words else "OUTCOME")
               + (" (approving: --ticked, once every box of its form is)" if i.get("boxes") else ""))
@@ -665,7 +736,9 @@ def parser() -> argparse.ArgumentParser:
         q.add_argument("--repo", required=True)
         q.add_argument("--flow", required=True, help="the process id: all its schedules")
         q.add_argument("--note")
-    sub.add_parser("reconcile", help="make the schedules match every repo's .factory.toml")
+    rc = sub.add_parser("reconcile", help="make the schedules match every repo's .factory.toml, move what can move to "
+                        "the current build, open a workflow for each run that waits with none")
+    rc.add_argument("--preview", action="store_true", help="only list the runs it would open a workflow for")
     st = sub.add_parser("status", help="schedules and recent flow runs")
     st.add_argument("--recent", type=int, default=10)
     sp = sub.add_parser("spend", help="the spend switch: off stops new agent sessions, a running one finishes")
@@ -703,6 +776,14 @@ def parser() -> argparse.ArgumentParser:
     fs.add_parser("discuss", help="talk a waiting decision's revision through with the agent that wrote the work, "
                   "here; what you change together is recorded as Revise").add_argument("run")
     fs.add_parser("stop", help="end an open run where it is: its session stops, it ends stopped").add_argument("run")
+    fw = fs.add_parser("watch", help="wait until a run needs you, ends or fails; print what it asks and the command "
+                       "that answers it")
+    fw.add_argument("run")
+    fw.add_argument("--json", action="store_true", help="the read as JSON (state, kind, step, says, asks, command)")
+    fp = fs.add_parser("pause", help="pause a run's running step: its session stops, its work is kept")
+    fp.add_argument("run")
+    fp.add_argument("--note", default="", help="why, for whoever unpauses it")
+    fs.add_parser("unpause", help="go on with a paused step, in its own session").add_argument("run")
     fs.add_parser("resume", help="go on with a failed or interrupted run: the step that failed runs again").add_argument("run")
     fu = fs.add_parser("untrust", help="a trusted human step asks again, at once (D-8)")
     fu.add_argument("--repo", required=True)

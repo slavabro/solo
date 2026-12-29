@@ -1,5 +1,5 @@
 """How an agent step is scheduled and how its end is read (engine/workflows/flow.py): no wall time bounds a session;
-Temporal tries it once, and a world failure waits one pause before the flow runs it again."""
+Temporal retries it only after a person's pause, and a world failure waits one pause before the flow runs it again."""
 
 from __future__ import annotations
 
@@ -23,15 +23,20 @@ class Scheduling(unittest.TestCase):
         """A session runs until it ends: the client bounds its own requests, a call past the timeout it declared asks
         the person, and a person can stop the run. Temporal's own bound is only the heartbeat (a worker that died)."""
         o = flow.AGENT_OPTIONS
-        self.assertNotIn("schedule_to_close_timeout", o)  # one try: no window for retries
+        self.assertNotIn("schedule_to_close_timeout", o)  # no window: the pause guard bounds the attempts, not a time
         self.assertNotIn("start_to_close_timeout", o)  # every activity's, by the one rule (factory_runtime/temporal/liveness.py)
         self.assertFalse(any(hasattr(flow, name) for name in ("SETTLE_GRACE", "agent_options", "over_budget")))
 
-    def test_temporal_tries_a_session_once_and_the_flow_s_rule_takes_every_failure(self):
-        """A session the world failed (a crash, a signal, a worker that died) ends the step `failed` with the world's
-        class, and the flow's one rule runs it again once for each cause (sfactory/flow.py `_failed_again`): no count
-        of tries here."""
-        self.assertEqual(flow.AGENT_OPTIONS["retry_policy"].maximum_attempts, 1)
+    def test_temporal_retries_a_session_only_after_a_pause_and_the_flow_s_rule_takes_every_failure(self):
+        """The policy has no count (`maximum_attempts` 0) and `Lost` alone is non-retryable: Temporal's retry stays open
+        only for a person's pause (#789: Activity pause continues on the next attempt). What bounds it is state, not a
+        number: the pause guard refuses as `Lost` any attempt after the first that no pause made (its behaviour:
+        `EveryStepActivityIsBoundedByThePauseGuard` in test_flow_wait.py, and a lost session's next try in
+        test_flow_engine.py, `test_a_session_lost_with_no_sleep_in_it_is_the_worlds_failure`), and the worker's StepErrors makes every other error non-retryable, a broken guard's too
+        (`StepErrorsTest` in test_flow_hold.py). A session the world failed ends the step `failed` with the world's
+        class, and the flow's one rule runs it again once for each cause (sfactory/flow.py `_failed_again`)."""
+        policy = flow.AGENT_OPTIONS["retry_policy"]
+        self.assertEqual((policy.maximum_attempts, policy.non_retryable_error_types), (0, ["Lost"]))
         self.assertFalse(hasattr(flow, "WORLD_TRIES") or hasattr(flow, "INTERRUPT_RETRY"))
 
     def test_the_class_the_workflow_sets_is_the_run_logs(self):

@@ -37,6 +37,19 @@ class TableTest(unittest.TestCase):
         for a in api.ACTIONS.values():
             self.assertTrue(a.says and a.path.startswith("/"), a.name)
 
+    def test_pause_and_unpause_are_actions_of_the_one_table_offered_on_the_desk_with_the_note_on_pause(self):
+        pause, unpause = api.ACTIONS["flow-pause"], api.ACTIONS["flow-unpause"]
+        self.assertEqual([(f.name, f.required) for f in pause.fields], [("run", True), ("note", False)])
+        self.assertEqual([f.name for f in unpause.fields], ["run"])
+        self.assertIsNotNone(pause.preview)  # a pause is previewed first, as every confirmed change
+        self.assertLessEqual({"flow-pause", "flow-unpause"}, set(pages.ACTIONS))  # the Desk offers both
+        self.assertLessEqual({"flow-pause", "flow-unpause"}, set(pages.CONFIRM))
+
+    def test_the_watch_is_a_read_that_answers_still_at_the_faces_bound_and_no_other_read_does(self):
+        self.assertEqual(api.READS["flow-watch"].still, {"state": "still"})
+        self.assertEqual([r.name for r in api.READS.values() if r.still is not None], ["flow-watch"])
+        self.assertEqual(api.READS["waits"].settings, (api.setting("waits.*"),))
+
     def test_every_change_the_service_makes_has_an_action(self):
         import inspect
         source = inspect.getsource(api)
@@ -156,6 +169,25 @@ class ServedApiTest(unittest.TestCase, Isolated, Served):
         self.assertEqual(settings_mod.load().glance, 6)
         status, _, out = self.call("POST", "/api/v1/engine/settings", self.act, {"glance": ""})
         self.assertEqual((status, settings_mod.load().glance), (200, 4))  # empty: back to its default
+
+    def test_a_watch_says_still_at_the_faces_bound_and_is_refused_with_the_engine_off(self):
+        """The watch's long poll: when the face's bound passes before the run moves, it answers `still` (200), which
+        the CLI says as a line to watch again; any other read at its bound is a 504; with no engine answering, 503."""
+        from engine.desk import server as desk_server
+        from engine.factory import runlog
+
+        run = runlog.start("local/demo", "/repo", "demo", who="cli").id
+        status, _, out = self.call("GET", f"/api/v1/runs/{run}/watch", self.read)
+        self.assertEqual((status, out["error"]["code"]), (503, "engine-down"))  # no engine answering here: refused
+
+        def bound_passed(desk: Any, settings: Any, op: Any, *a: Any) -> Any:
+            raise TimeoutError
+        with mock.patch.object(desk_server.Desk, "on_engine", bound_passed):
+            status, _, out = self.call("GET", f"/api/v1/runs/{run}/watch", self.read)
+            self.assertEqual((status, out["data"]), (200, {"state": "still"}))
+            status, _, out = self.call("GET", "/api/v1/engine/feeds", self.read)
+            self.assertEqual((status, out["error"]["code"]), (504, "timeout"))
+        self.assertEqual(cli.watch_words({"run": "run-1", "state": "still"}), "run run-1: still working; watch it again")
 
     def test_a_token_is_needed_and_its_scope_decides(self):
         status, headers, out = self.call("GET", "/api/v1/machines", None)
@@ -423,7 +455,7 @@ class BaseFlowReadTest(unittest.TestCase, Isolated, Served):
         self.assertIn("factory:approve", refs)
         verify = refs["factory:verify"]
         self.assertEqual((verify["kind"], bool(verify["does"])), ("script", True))
-        self.assertTrue({"runs_in", "needs", "outcomes", "defaults"} <= set(verify))
+        self.assertTrue({"needs", "outcomes", "defaults"} <= set(verify))
 
 
 class ConfigOnTheTableTest(unittest.TestCase, Isolated, Served):

@@ -24,6 +24,13 @@
 - A flow step's agent returns its result through the client's structured output (agentresult.SCHEMA): done, or blocked
   with a question, which the workflow takes to the person. None is the contract's failure (runlog.CONTRACT), with the
   prompt that asks the same session once more (agentresult.ASK_AGAIN): the workflow asks it, once.
+- A person's pause is Temporal's Activity pause (ops.pause_run): the beat that returns it cancels the session with
+  `cancellation_details().paused`; the session stops as a cancel stops it, its digest settled, the attempt is beaten
+  once more with `paused_at` (Temporal carries heartbeat details to the next attempt), the pause mark turns `paused`,
+  the workflow is told (`step_paused`) and the retryable `Paused` ends the attempt; the server holds the retry until the
+  unpause. The only retry of a step is that one (workflows/flow.py `PAUSABLE`): an attempt after the first whose
+  previous one does not say `paused_at` is a lost try (`Lost`, before anything starts); one that does says
+  `step_unpaused` and goes on in the step's own session.
 """
 
 from __future__ import annotations
@@ -46,6 +53,7 @@ from factory_runtime.temporal.liveness import heard as said_now
 from engine.factory import (agentresult, agentsession, config, designscope, endings, endingsources, outputs, rulesguard,
                             runlog, runner)
 from engine.factory import flow as factory_flow
+from engine.activities.steppause import after_pause, lost, paused, stop_for_pause
 from engine.models import StepInput, StepResult
 
 
@@ -64,6 +72,10 @@ def _ended(step: str, how: str, lines: int, evidence: Path | None = None, result
 
 @activity.defn(name="run_agent_session")
 async def run_agent_session(inp: StepInput) -> StepResult:
+    if inp.run_id and inp.step and await after_pause(inp.run_id, inp.step):
+        inp = inp.model_copy(update={"resume": True})  # it goes on in its own session, told so
+    elif not (inp.run_id and inp.step) and activity.info().attempt > 1:  # a bare session has no pause: a lost try
+        lost(inp.step)
     worktree = Path(inp.paths.worktree)
     if not worktree.is_dir():
         _raise(f"no worktree at {worktree}", "WorktreeMissing", endingsources.StepSource().ending(endingsources.StepFact(
@@ -209,8 +221,10 @@ async def run_agent_session(inp: StepInput) -> StepResult:
                                 stop = "stuck"
                                 break
             except asyncio.CancelledError:
-                stop = "cancelled"  # a person or the engine cancelled
-                raise
+                if not (kept and paused()):
+                    stop = "cancelled"  # a person or the engine cancelled
+                    raise
+                stop = "paused"  # a person paused the step: stop the group, keep the work, wait to be run again
             finally:
                 result = settle()  # first: nothing awaited before it can be cancelled away
                 agentsession.withdraw(inp.run_id, inp.step, agentsession.OVERDUE)  # the session is over: none stands
@@ -218,6 +232,9 @@ async def run_agent_session(inp: StepInput) -> StepResult:
                 # Background processes the agent left behind (a dev server, a watcher) go with the session.
                 await asyncio.to_thread(process.kill_group, proc.pid, None if stop is None else 0.0)
                 await asyncio.to_thread(process.clear_pidfile, worktree, proc.pid)
+            if stop == "paused":
+                await stop_for_pause(inp.run_id, inp.step, f"output {out_path}",
+                                     said_now("paused by a person", out_path))
             if stop == "stuck":
                 with open(inp.paths.log, "a") as log:
                     log.write(f"\nfactory engine: {fact}\n")

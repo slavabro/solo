@@ -168,6 +168,7 @@ def show_brief(args: argparse.Namespace) -> int:
 
 def show_inbox(as_json: bool) -> int:
     from . import brief
+    from . import flow as flow_mod
 
     items = brief.waiting()
     if as_json:
@@ -181,11 +182,16 @@ def show_inbox(as_json: bool) -> int:
             print(f"{i['step_name']} · {i['name']} · {i['project']} · whether it waits for you is unknown: {i['unread']}")
             print(f"  run {i['run']}")
             continue
-        where = "the engine" if i["executor"] == "engine" else "a session"
+        kind = i.get("kind", "person")
+        late = flow_mod.late_words(flow_mod.item_wait(i))  # from the item's facts, as it prints
         print(f"{i['step_name']} · {i['name']} · {i['project']}" + (f" · {i['subject']}" if i["subject"] else "")
-              + f" · in {where} since {i['since']}")
-        print(f"  factory brief {i['run']}")
-        print(f"  {i['answer'].replace('OUTCOME', ' | '.join(i['outcomes'] or ['OUTCOME']))}")
+              + f" · {i.get('waits_for') or kind} since {i['since']}" + (f" ({late})" if late else ""))
+        if i.get("says") and kind not in flow_mod.ANSWER_KINDS:
+            print(f"  {i['says']}")
+        if kind in flow_mod.ANSWER_KINDS:
+            print(f"  factory brief {i['run']}")
+        if command := i.get("command"):  # what the kind offers (brief.command_for); a hold offers nothing
+            print(f"  {command.replace('OUTCOME', ' | '.join(i.get('outcomes') or ['OUTCOME']))}")
     return 0
 
 
@@ -400,7 +406,7 @@ def settings_change(cfg: config_mod.Config, run: Any, env: Mapping[str, str]) ->
     try:
         root = engine.checkout_of(run.project, cfg.root)
         made = settingskinds.publish(config_mod.load(root, run.project), given.get("kind", ""), given.get("name", ""),
-                                     values, run.id, who=run.who, why=given.get("why", ""), executor=run.executor)
+                                     values, run.id, who=run.who, why=given.get("why", ""))
     except (settingskinds.KindError, LookupError) as e:
         raise delivery.DeliveryError(str(e)) from None
     if not made.get("url"):  # a commit on the config branch: live for every run that starts now

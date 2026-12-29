@@ -26,8 +26,7 @@ from test_runlog import write_run  # noqa: E402
 BASE = dt.datetime(2026, 12, 1, tzinfo=dt.timezone.utc)  # the window: BASE to BASE + 6000 s
 UNTIL = BASE + dt.timedelta(seconds=6000)
 SHIP = {
-    "name": "Ship", "description": "Build, verify, approve, merge, watch.", "runs_in": ["engine"],
-    "triggers": [{"manual": True, "on": "task"}],
+    "name": "Ship", "description": "Build, verify, approve, merge, watch.", "triggers": [{"manual": True, "on": "task"}],
     "steps": [
         {"id": "build", "block": "repo:build"},
         {"id": "verify", "block": "factory:verify"},

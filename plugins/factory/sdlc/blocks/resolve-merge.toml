@@ -1,6 +1,5 @@
 kind = "agent"
 skill = "resolve-merge"
-runs_in = ["engine", "session"]
 merges_main = true
 
 [defaults]

@@ -11,7 +11,7 @@ from types import SimpleNamespace
 from typing import Any
 from unittest import mock
 
-from engine import health, settings as settings_mod
+from engine import health, ops, settings as settings_mod
 from engine.settings import EngineSettings
 from engine.desk import pages
 from engine.desk.server import Desk
@@ -25,14 +25,16 @@ POLLING = object()  # the default: the build's worker is polling
 
 
 def live(*, reachable: bool = True, build: str | None = "b1", server_current: bool = True,
-         pollers: Any = POLLING, pollers_error: str = "", snap: bool = True, reading: bool = False) -> pages.Live:
+         pollers: Any = POLLING, pollers_error: str = "", snap: bool = True, reading: bool = False,
+         stuck: tuple[Any, ...] = (), stuck_error: str = "") -> pages.Live:
     """What the Desk read from Temporal, as far as the vitals look at it."""
     builds = [SimpleNamespace(build_id="b1", server=SimpleNamespace(current=server_current))]
     shot = SimpleNamespace(current_build=build, builds=builds,
                            settings=SimpleNamespace(machine="home-mbp", repos=(), state=Path("/"),
                                                     heartbeat_timeout_seconds=EngineSettings.heartbeat_timeout_seconds))
     return SimpleNamespace(snap=shot if snap else None, error="refused", reachable=reachable, reading=reading,  # type: ignore[return-value]
-                           pollers={"b1": 0} if pollers is POLLING else pollers, pollers_error=pollers_error)
+                           pollers={"b1": 0} if pollers is POLLING else pollers, pollers_error=pollers_error,
+                           stuck=list(stuck), stuck_error=stuck_error)
 
 
 class VitalsTest(unittest.TestCase):
@@ -52,7 +54,17 @@ class VitalsTest(unittest.TestCase):
         for name, (given, status, parts) in cases.items():
             doc = health.document(health.vitals(given))
             self.assertEqual((doc["status"], doc["services"]), (status, parts), name)
+            self.assertEqual(doc["runs"]["state"], "healthy" if status == "healthy" else "unknown", name)
             self.assertEqual(bool(doc["says"]), status != "healthy", name)  # a reason whenever it is not healthy
+
+    def test_a_part_added_later_gates_a_deploy_without_a_second_list_and_only_runs_never_does(self):
+        """Which parts gate a deploy has one owner: every part `vitals` makes is a service the probe counts, but the
+        one `runs_part` makes, so a part added later reaches `services` by itself and is never silently left out."""
+        added = health.Vitals("degraded", "Engine degraded", "its disk is full",
+                              {"temporal": "healthy", "disk": "degraded", health.RUNS: "degraded"}, "1 run cannot move")
+        doc = health.document(added)
+        self.assertEqual(doc["services"], {"temporal": "healthy", "disk": "degraded"})
+        self.assertEqual(doc["runs"], {"state": "degraded", "says": "1 run cannot move"})
 
     def test_an_engine_being_read_is_neither_up_nor_degraded(self):
         v = health.vitals(live(snap=False, reading=True))  # the Desk's first read is past its wait: nothing known yet
@@ -91,6 +103,11 @@ class HealthEndpointTest(unittest.TestCase, Isolated, Served):
             got = deploy_health.probe(self.probe)
         self.assertEqual((got.state, got.parts["worker"]), ("degraded", "down"))  # which fact, in the probe's own words
         self.assertIn("worker: down", got.says)
+        stuck = live(stuck=(ops.Stuck("flow/w", "r-1", "demo", "its workflow task fails: boom"),))
+        for given in (stuck, live(stuck_error="visibility did not answer")):  # #789: never holds a deploy
+            with mock.patch.object(Desk, "_live_read", lambda desk, settings, given=given: Stamped(given, 0.0)):
+                got = deploy_health.probe(self.probe)
+            self.assertEqual(got.state, "healthy", got.says)
 
     def test_a_server_that_does_not_answer_reads_as_down_through_the_same_probe(self):
         assert self.probe is not None
@@ -103,7 +120,7 @@ class HealthEndpointTest(unittest.TestCase, Isolated, Served):
         self.assertEqual(status, 403)  # a page on another site can't read it through this machine's loopback
         status, headers, body = self.get("/api/v1/health", cookie="")
         self.assertEqual((status, headers["content-type"].split(";")[0]), (200, "application/json"))
-        self.assertEqual(set(__import__("json").loads(body)), {"status", "says", "services"})
+        self.assertEqual(set(__import__("json").loads(body)), {"status", "says", "services", "runs"})
         self.assertNotIn("token", body.lower())
 
 

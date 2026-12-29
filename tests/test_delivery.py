@@ -47,7 +47,7 @@ elif args[:2] == ["release", "create"]:
     print("https://github.com/o/shop/releases/tag/" + args[2])
 """
 PROCESS = {
-    "name": "Notes", "description": "Write, add, open.", "runs_in": ["session"], "triggers": [{"manual": True}],
+    "name": "Notes", "description": "Write, add, open.", "triggers": [{"manual": True}],
     "steps": [
         {"id": "write", "block": "repo:design", "stage": "Write", "makes": ["notes.md"]},
         {"id": "add", "block": "factory:add-to-file",
@@ -268,7 +268,7 @@ class Delivery(unittest.TestCase):
         """The class behind a review's filed task the same run then fixes: every later agent step is told the tasks the
         run filed and where to say its work closes one; what it leaves there, as told, is the run's record and the PR's
         body closes the task instead of leaving it for later."""
-        two = {"name": "Fix", "description": "File, then fix.", "runs_in": ["session"], "triggers": [{"manual": True}],
+        two = {"name": "Fix", "description": "File, then fix.", "triggers": [{"manual": True}],
                "steps": [{"id": "review", "block": "repo:design", "stage": "Review"},
                          {"id": "build", "block": "repo:design", "stage": "Build"}]}
         repo = make_project(self.base / "fix", {"fix": two})

@@ -1,4 +1,3 @@
 kind = "agent"
 skill = "sync-docs"
-runs_in = ["engine", "session"]
 edits_rules = true

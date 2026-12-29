@@ -5,6 +5,7 @@ Run: python3 -m unittest discover -s tests"""
 
 import contextlib
 import copy
+import dataclasses
 import datetime as dt
 import io
 import json
@@ -14,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -22,6 +24,7 @@ import isolation  # noqa: F401,E402 — the user's state is never touched (tests
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # test_cost's fixtures
 
+from sfactory import engine as engine_mod  # noqa: E402
 from sfactory import agentsession, causes, config, cost, endings, endingsources, flow, flowstats, identity, outputs, runlog, runner, sdlc, usage  # noqa: E402
 
 # a step the machine slept through, as the engine records it (flow.end's `lost`): what a test ends `interrupted` with
@@ -35,9 +38,9 @@ GIT = ["git", "-c", "user.name=t", "-c", "user.email=t@t"]
 
 BLOCKS = {
     "design.toml": 'kind = "agent"\nname = "Design"\ndoes = "Designs a task."\nskill = "design-task"\n'
-                   'runs_in = ["session", "engine"]\n',
+                   '',
     "build.toml": 'kind = "agent"\nname = "Build"\ndoes = "Builds a task."\nskill = "implement-feature"\n'
-                  'runs_in = ["session", "engine"]\n',
+                  '',
 }
 
 def ending_for(result: str, cause: str = "", words: str = "it failed") -> endings.Ending | None:
@@ -59,8 +62,7 @@ def told(run_id: str, step: str = "") -> str:
 
 
 FEATURE = {
-    "name": "Feature delivery", "description": "Design, approve, build, verify.", "runs_in": ["session"],
-    "triggers": [{"manual": True}],
+    "name": "Feature delivery", "description": "Design, approve, build, verify.", "triggers": [{"manual": True}],
     "steps": [
         {"id": "design", "block": "repo:design", "stage": "Design",
          "before": [{"name": "task is ready", "script": "scripts/ready.sh", "args": ["first"]}],
@@ -167,7 +169,7 @@ class PlanTests(Base):
         (repo / ".factory/blocks").mkdir(parents=True, exist_ok=True)
         (repo / ".factory/blocks/legacy.toml").write_text(
             'kind = "script"\nname = "Legacy"\ndoes = "Reads the old name."\nrun = ["echo $FACTORY_TASK"]\n'
-            'runs_in = ["session", "engine"]\n')
+            '')
         errors = sdlc.check(config.load(repo)).errors
         said = "\n".join(errors)
         self.assertIn("script `scripts/legacy.sh` reads $FACTORY_TASK, which the factory no longer sets: use "
@@ -193,7 +195,7 @@ class PlanTests(Base):
             self.assertEqual(library.catalog.models, sdlc.load_catalog().models)
             self.assertIn("feature-delivery", library.processes)
             library.processes["caller"] = {
-                "name": "Caller", "runs_in": ["session", "engine"], "triggers": [{"manual": True}],
+                "name": "Caller", "triggers": [{"manual": True}],
                 "steps": [{"id": "ok", "block": "factory:approve", "asks": "until-trusted",
                            "trusted_since": "2026-01-01"},
                           {"id": "health", "block": "factory:flow", "flow": "doctor"}]}
@@ -205,10 +207,6 @@ class PlanTests(Base):
             self.assertEqual(entries[0]["trusted_since"], "2026-01-01")
             self.assertNotIn("trust_lost", entries[0])
 
-    def test_a_session_cant_run_a_script_that_announces(self):
-        entries = [{"id": "a", "kind": "script", "announce": "x.done"}, {"id": "b", "kind": "script", "announce": ""},
-                   {"id": "c", "kind": "agent"}]
-        self.assertEqual(len(flow.session_problems(entries)), 1)
 
 
 class RunTests(Base):
@@ -328,22 +326,6 @@ class RunTests(Base):
         said = told(run.id, "design")
         self.assertIn("! Stopped: You stopped Design when it ran past its time.", said)  # a budget kind, not a note
         self.assertIn("answered “stop”", said)  # what it asked and what it was told, kept on the record
-
-    def test_a_session_step_blocked_on_a_question_waits_and_its_answer_goes_back_to_the_conversation(self):
-        run = runlog.start(SHOP, str(self.repo), "feature", target="task", subject="T-7", session="s9")
-        with self.merged() as p:
-            flow.begin(p, run.id, "design", model="opus")
-            with self.assertRaisesRegex(flow.FlowError, "--question"):
-                flow.block(p, run.id, "design", " ")
-            self.assertEqual(flow.block(p, run.id, "design", "Which table?")["result"], "blocked")
-            nxt = flow.session_next(p, runlog.get(run.id))
-            self.assertEqual((nxt["step"]["id"], nxt["open"], nxt["asks"]), ("design", True, "Which table?"))
-            self.assertEqual(flow.waiting(p, runlog.get(run.id))["outcomes"], ["answered"])
-            flow.answer(p, run.id, "design", "answered", who="cli", person=True, note="Orders")
-            nxt = flow.session_next(p, runlog.get(run.id))
-            self.assertIn("The person answered:\n\nOrders", nxt["answered"])
-            flow.end(p, run.id, "design", "ok")
-        self.assertEqual([(s.step, s.result) for s in runlog.get(run.id).steps], [("design", "ok")])
 
     def test_an_agent_step_that_returned_no_result_fails_with_the_contracts_cause_and_ends_the_run(self):
         run = runlog.start(SHOP, str(self.repo), "feature", target="task", subject="T-7", session="s9")
@@ -538,64 +520,343 @@ class RunTests(Base):
             self.assertEqual([b.project for b in p.cfg.cost.budgets], [SHOP])  # not the extracted folder's
             self.assertEqual(p.cfg.ci.targets["pool"].label, "shop-ci")
 
-    def test_a_session_run_works_in_a_worktree_and_branch_of_its_own_as_an_engine_run_does(self):
-        cfg = config.load(self.repo)
-        state, main_before = self.base / "state", git("rev-parse", "main", cwd=self.repo)
-        with mock.patch.dict(os.environ, {"FACTORY_ENGINE_STATE": str(state)}):
-            buf = io.StringIO()
-            with contextlib.redirect_stdout(buf):
-                self.assertEqual(sdlc.main(["run", "start", "feature"], cfg), 0)
-            started = json.loads(buf.getvalue())
-            rid = started["run"]
-            place = runner.run_place(state, SHOP, "feature", rid)  # the engine names its runs' places with it too
-            self.assertEqual((started["root"], started["branch"]), (str(place.worktree), f"factory/flow-feature/{rid}"))
-            self.assertEqual(runlog.get(rid).root, str(place.worktree))
-            self.assertEqual(git("rev-parse", "--abbrev-ref", "HEAD", cwd=place.worktree), place.branch)
-            with flow.at_ref(self.repo, config.Revision("origin/main", "")) as p:
-                flow.begin(p, rid, "design")
-                (place.worktree / "design.md").write_text("# plan\n")
-                self.assertTrue(flow.end(p, rid, "design", "ok")["ok"])
-        self.assertEqual(git("rev-parse", "--abbrev-ref", "HEAD", cwd=self.repo), "main")  # the checkout is not moved
-        self.assertIn("design.md", git("show", "--name-only", "--format=", place.branch, cwd=self.repo))
-        self.assertEqual(git("rev-parse", "main", cwd=self.repo), main_before)
-        self.assertNotIn("design.md", git("show", "--name-only", "--format=", "main", cwd=self.repo))
-
-    def test_the_cli_drives_a_run_with_json_and_exit_codes(self):
+    def test_the_cli_reads_a_run_and_a_flow_and_the_commands_that_drove_a_session_say_the_engine_runs_it(self):
         cfg = config.load(self.repo)
 
         def call(*argv):
-            buf = io.StringIO()
-            with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(io.StringIO()):
+            buf, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(err):
                 code = sdlc.main(list(argv), cfg)
-            return code, json.loads(buf.getvalue()) if buf.getvalue().strip().startswith(("{", "[")) else buf.getvalue()
+            out = buf.getvalue()
+            return code, json.loads(out) if out.strip().startswith(("{", "[")) else out + err.getvalue()
 
-        code, started = call("run", "start", "feature", "--session", "s1")
-        self.assertEqual((code, started["next"]["step"]["id"]), (0, "design"))
-        rid = started["run"]
-        code, refused = call("run", "start", "feature")  # one at a time: refused, and says so by its exit code
-        self.assertEqual((code, refused), (1, ""))
-        code, began = call("run", "begin", rid, "design", "--model", "opus")
-        self.assertEqual((code, began["ok"], began["next"]["open"]), (0, True, True))
-        code, ended = call("run", "end", rid, "design", "--result", "ok")
-        self.assertEqual((code, ended["next"]["how"]), (0, "ask"))
-        code, _ = call("run", "answer", rid, "approve", "approved")
-        code, _ = call("run", "begin", rid, "build")
-        code, _ = call("run", "end", rid, "build", "--result", "ok")
-        code, verified = call("run", "exec", rid, "verify")
-        self.assertEqual((code, verified["ok"], verified["next"]["step"]["id"]), (1, False, "build"))
-        code, status = call("run", "status", rid)
-        self.assertEqual((status["subject"], status["session"], len(status["steps"]), status["billing"]),
-                         ("", "s1", 4, "plan"))
-        code, stopped = call("run", "stop", rid)
-        self.assertEqual(stopped["result"], "stopped")
-        self.assertEqual(call("run", "next", "nope")[0], 1)
-        code, given = call("run", "start", "feature", "--data", "from=/tmp/moves.json", "--data", "note=a=b")
-        self.assertEqual(code, 0)
-        self.assertEqual(runlog.get(given["run"]).data, {"from": "/tmp/moves.json", "note": "a=b"})
-        self.assertEqual(call("run", "start", "feature", "--data", "From=x")[0], 1)  # named as an input is
+        run = runlog.start(SHOP, str(self.repo), "feature", session="s1")
+        with self.merged() as p:
+            flow.begin(p, run.id, "design", model="opus")
+            flow.end(p, run.id, "design", "ok")
+        code, status = call("run", "status", run.id)
+        self.assertEqual((code, status["subject"], status["session"], len(status["steps"]), status["billing"]),
+                         (0, "", "s1", 1, "plan"))
+        for gone in ("start", "next", "answer", "stop", "begin", "end", "exec"):
+            code, said = call("run", gone, run.id)
+            self.assertEqual(code, 1, gone)
+            self.assertIn(f"`factory sdlc run {gone}` is gone: every run executes in the engine", said)
+        self.assertIn("factory engine flow answer", call("run", "answer", run.id, "approve", "approved")[1])
         code, text = call("plan", "feature")
         self.assertIn("subagent · sonnet", text)
         self.assertIn("before: task is ready", text)
+
+
+class WaitOfTests(Base):
+    """flow.wait_of: the one answer to "does this run wait, on what", for any run whatever its subject, read from the
+    run log and files alone (a hook asks it: no Temporal), and flow.answer once per wait with the engine's Update id."""
+
+    def setUp(self):
+        super().setUp()
+        self.repo = make_project(self.base)
+
+    def test_a_wait_is_due_before_its_moment_and_late_since_after_and_never_late_before(self):
+        """The one owner of how late a wait reads (`flow.late_of`): the word turns at the moment `WaitOf.is_late`
+        turns, "due" up to it and "late since" past it, and the moment is said in the zone a face gives; the engine's
+        reminders are a recorded fact and say so whatever the clock."""
+        since = dt.datetime(2026, 12, 29, 14, 0, tzinfo=dt.timezone.utc)
+        wait = flow.WaitOf("person", "approve", "Approve the design", since.isoformat(), gap=3600.0)
+        at = since + dt.timedelta(hours=1)
+        for now, word in ((since + dt.timedelta(minutes=1), flow.DUE), (at, flow.DUE),
+                          (at + dt.timedelta(seconds=1), flow.LATE_SINCE)):
+            with self.subTest(now=now):
+                self.assertEqual(flow.late_of(wait, now), (word, at))
+                self.assertEqual(wait.is_late(now), word == flow.LATE_SINCE)  # the word and the verdict agree
+        self.assertEqual(flow.late_words(wait, dt.timezone.utc, since + dt.timedelta(minutes=1)), "due Tue 29 Dec 15:00")
+        self.assertEqual(flow.late_words(wait, dt.timezone(dt.timedelta(hours=2)), at + dt.timedelta(hours=1)),
+                         "late since Tue 29 Dec 17:00")
+        self.assertNotIn("late", flow.late_words(wait, dt.timezone.utc, since))  # not late: the word is never said
+        reminded = dataclasses.replace(wait, reminded=2)
+        self.assertEqual(flow.late_of(reminded, since), ("late: reminded 2 times", None))
+        self.assertEqual(flow.late_of(dataclasses.replace(wait, gap=0.0), at), ("", None))  # not judged
+
+    @contextlib.contextmanager
+    def merged(self):
+        with flow.at_ref(self.repo, config.Revision("origin/main", "")) as project:
+            yield project
+
+    def at_approve(self, subject: str = "T-7") -> runlog.Run:
+        run = runlog.start(SHOP, str(self.repo), "feature", target="task", subject=subject)
+        with self.merged() as p:
+            flow.begin(p, run.id, "design")
+            flow.end(p, run.id, "design", "ok")
+            flow.wait_for_person(run.id, "approve", p)
+        return runlog.get(run.id)
+
+    def test_a_decision_a_question_and_a_hold_each_say_their_kind(self):
+        run = self.at_approve()
+        with mock.patch.dict(sys.modules, {"temporalio": None}):  # any import of Temporal would fail: none is made
+            wait = flow.wait_of(run)
+        self.assertEqual((wait.kind, wait.step, wait.since, wait.asks), ("person", "approve", run.open_step.begun, ""))
+        self.assertIn(wait.kind, flow.PERSON_KINDS)
+        asked = runlog.start(SHOP, str(self.repo), "feature", target="task", subject="T-8")
+        with self.merged() as p:
+            flow.begin(p, asked.id, "design")
+            self.assertIsNone(flow.wait_of(runlog.get(asked.id)))  # an agent at work waits for nobody
+            flow.wait_for_person(asked.id, "design", p, question="Which table?")
+        wait = flow.wait_of(runlog.get(asked.id))
+        self.assertEqual((wait.kind, wait.step, wait.says, wait.asks), ("agent-question", "design", "Which table?",
+                                                                        "Which table?"))
+        held = runlog.start(SHOP, str(self.repo), "feature", target="task", subject="T-9")
+        runlog.hold(held.id, runlog.PLACE)
+        wait = flow.wait_of(runlog.get(held.id))
+        words = runlog.HOLDS[runlog.PLACE]  # said as a sentence: capitalised
+        self.assertEqual((wait.kind, wait.step, wait.says), (runlog.PLACE, "", words[:1].upper() + words[1:]))
+        self.assertNotIn(wait.kind, flow.PERSON_KINDS)  # the run goes on by itself
+        self.assertTrue({"person", "agent-question", "paused", *runlog.HOLDS} <= set(flow.WAIT_KINDS))
+
+    def test_one_wait_of_asks_the_run_log_as_often_for_a_thousand_past_waits_as_for_ten(self):
+        """781's test 22: a hook may ask `wait_of` (no Temporal, above); what it costs does not grow with the history
+        its lateness is judged by: the same statements reach the run log for 10 past answered waits and for 1,000."""
+        def answered(count: int) -> None:
+            for _ in range(count):
+                past = runlog.start(SHOP, str(self.repo), "feature", target="task", subject="T-1")
+                runlog.begin(past.id, "approve")
+                runlog.end(past.id, "approved", person=True)
+                runlog.finish(past.id, "ok")
+
+        def statements(run: runlog.Run) -> int:
+            said: list[str] = []
+            real = runlog.connect
+
+            def counted() -> Any:  # noqa: ANN401
+                con = real()
+                con.set_trace_callback(said.append)
+                return con
+
+            with mock.patch.object(runlog, "connect", counted):
+                self.assertIsNotNone(flow.wait_of(run))
+            return len(said)
+
+        run = self.at_approve()
+        answered(10)
+        ten = statements(runlog.get(run.id))
+        answered(990)
+        self.assertEqual(statements(runlog.get(run.id)), ten)
+
+    def aged(self, run_id: str, days: float) -> None:
+        """The open wait (its step row, and a pause mark when one stands) began `days` ago: rows with fixed times."""
+        then = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=days)).isoformat(timespec="microseconds")
+        con = runlog.connect()
+        try:
+            con.execute("UPDATE steps SET begun=? WHERE run=? AND ended IS NULL", (then, run_id))
+            data = json.loads(con.execute("SELECT data FROM runs WHERE id=?", (run_id,)).fetchone()[0])
+            if runlog.PAUSE in data:
+                data[runlog.PAUSE] = json.dumps({**json.loads(data[runlog.PAUSE]), "at": then})
+            con.execute("UPDATE runs SET data=? WHERE id=?", (json.dumps(data), run_id))
+            con.commit()
+        finally:
+            con.close()
+
+    def with_waits(self, waits: str) -> None:
+        """The project's `[waits]`, as its person set them: a project of its own, whose committed settings say so."""
+        self.repo = make_project(self.base / "own", toml='[verify]\ncommands = ["test -f built"]\n' + waits)
+
+    def answered_in(self, hours: float) -> None:
+        """A past run whose person answered its approval `hours` after it was asked: the history's own times."""
+        past = runlog.start(SHOP, str(self.repo), "feature", target="task", subject="T-1")
+        runlog.begin(past.id, "approve")
+        runlog.end(past.id, "approved", person=True)
+        runlog.finish(past.id, "ok")
+        ended = runlog.get(past.id).steps[-1].ended
+        begun = (runlog.parse_ts(ended) - dt.timedelta(hours=hours)).isoformat(timespec="microseconds")
+        con = runlog.connect()
+        try:
+            con.execute("UPDATE steps SET begun=? WHERE run=?", (begun, past.id))
+            con.commit()
+        finally:
+            con.close()
+
+    def test_a_wait_reads_late_after_its_window_from_state_with_no_reminder_sent(self):
+        """The waiver of workflows.human-deadline rests on this: a wait whose person set `[waits] remind = false` has no
+        reminder timer (the engine's gap is 0, "reminders off"), and its lateness is still read from state when asked
+        (flow.late_after past the wait's since): it reads late after its window on every face's one reader, and no
+        reminder is sent. With no answered wait in the history, the window is the history kept (retention_days)."""
+        self.with_waits("[waits]\nremind = false\n")
+        run = self.at_approve()
+        window = engine_mod.shared().retention_days
+        self.assertEqual(flow.remind_gap(run, "approve", flow.run_waits(run), window), (0.0, "reminders off"))
+        opened = flow.wait_of(run)  # just opened: not late, and every face already says the moment it turns late
+        self.assertEqual((opened.late, flow.late_of(opened)), (False, (flow.DUE, opened.late_at())))  # due, never late
+        self.assertEqual(opened.late_at(), runlog.parse_ts(opened.since) + dt.timedelta(days=window))
+        self.aged(run.id, window - 1)
+        self.assertFalse(flow.wait_of(runlog.get(run.id)).late)  # inside its window
+        self.aged(run.id, window + 1)
+        wait = flow.wait_of(runlog.get(run.id))
+        self.assertEqual((wait.kind, wait.late, wait.reminded), ("person", True, 0))
+        self.assertEqual(flow.late_of(wait), (flow.LATE_SINCE, wait.late_at()))  # past that moment: late, no reminder
+        self.assertLess(wait.late_at(), dt.datetime.now(dt.timezone.utc))
+        self.assertEqual(runlog.reminders(run.id, run.open_step.seq), 0)  # reading it sent nothing
+
+    def test_with_reminders_on_the_same_wait_says_how_often_it_was_reminded(self):
+        """The contrast: reminders on (the default), the engine's gap is the faces' gap, and once it has reminded, every
+        face says how often."""
+        run = self.at_approve()
+        window = engine_mod.shared().retention_days
+        self.assertEqual(flow.remind_gap(run, "approve", flow.run_waits(run), window)[0], flow.wait_of(run).gap)
+        self.aged(run.id, window + 1)
+        runlog.remind(run.id, run.open_step.seq, "approve", 60.0)
+        self.assertEqual(flow.late_words(flow.wait_of(runlog.get(run.id))), "late: reminded 1 time")
+
+    def test_lateness_has_one_owner_and_the_faces_and_the_engine_read_the_same_gap(self):
+        """flow.late_after takes the project's [waits] in its one signature: a person's `remind_after_seconds` wins
+        over a gap worked out from past answers, which wins over the window with no history; the faces' gap
+        (`WaitOf.gap`) and the engine's reminder gap (`remind_gap`, what `_gap` returns) are the same number."""
+        window = engine_mod.shared().retention_days
+        run = self.at_approve()
+        no_history = flow.late_after(run, "approve", flow.run_waits(run), window)
+        self.assertEqual(no_history, (dt.timedelta(days=window).total_seconds(),
+                                      "no history to judge lateness by yet: reminded once per history window"))
+        self.assertEqual(flow.wait_of(run).gap, no_history[0])
+        self.answered_in(2)
+        self.answered_in(0.5)
+        from_history = flow.late_after(run, "approve", flow.run_waits(run), window)
+        self.assertAlmostEqual(from_history[0], 7200.0, delta=1)  # the longest past answer
+        self.assertEqual(from_history[1], "")
+        self.aged(run.id, 1 / 24)
+        self.assertFalse(flow.wait_of(runlog.get(run.id)).late)  # an hour in, judged by two
+        self.aged(run.id, 3 / 24)
+        self.assertTrue(flow.wait_of(runlog.get(run.id)).late)
+        for waits in (config.Waits(), config.Waits(remind=False)):  # off or on, the same lateness
+            with self.subTest(remind=waits.remind):
+                self.assertEqual(flow.late_after(run, "approve", waits, window), from_history)
+        self.assertEqual(flow.late_after(run, "approve", config.Waits(remind_after_seconds=86400), window),
+                         (86400.0, ""))
+
+    def test_a_persons_gap_longer_than_the_history_holds_the_faces_as_it_holds_the_reminder(self):
+        """`remind_after_seconds = 86400` where past answers took two hours: three hours in, no face says late, as
+        the engine sends no reminder before a day."""
+        self.with_waits("[waits]\nremind_after_seconds = 86400\n")
+        self.answered_in(2)
+        run = self.at_approve()
+        window = engine_mod.shared().retention_days
+        self.assertEqual(flow.remind_gap(run, "approve", flow.run_waits(run), window), (86400.0, ""))
+        self.aged(run.id, 3 / 24)
+        wait = flow.wait_of(runlog.get(run.id))
+        self.assertEqual((wait.gap, wait.late), (86400.0, False))
+        self.assertEqual(flow.late_of(wait), (flow.DUE, runlog.parse_ts(wait.since) + dt.timedelta(days=1)))
+        self.aged(run.id, 1 + 1 / 24)
+        self.assertTrue(flow.wait_of(runlog.get(run.id)).late)
+
+    def test_a_since_or_engine_toml_that_cannot_be_read_leave_the_wait_not_late_and_settings_judge_by_the_window(self):
+        """Nothing is claimed from what could not be read: an unparseable since and an unreadable engine.toml each
+        leave the wait unjudged (gap 0), never late. Settings that cannot be read are judged over the history window,
+        as the engine's reminder judges them (`flow.wait_gap`, one decision)."""
+        run = self.at_approve()
+        con = runlog.connect()
+        try:
+            con.execute("UPDATE steps SET begun=? WHERE run=? AND ended IS NULL", ("not a time", run.id))
+            con.commit()
+        finally:
+            con.close()
+        wait = flow.wait_of(runlog.get(run.id))
+        self.assertEqual((wait.kind, wait.gap, wait.late), ("person", 0.0, False))
+        self.aged(run.id, engine_mod.shared().retention_days + 1)  # long past any window
+        broken = self.base / "engine.toml"
+        broken.write_text("retention_days = [")
+        unreadable = types.SimpleNamespace(shared=lambda: engine_mod.shared(broken), repo_of=engine_mod.repo_of)
+        with mock.patch.object(flow, "engine_mod", unreadable):  # engine.toml as lateness reads it (the run log,
+            wait = flow.wait_of(runlog.get(run.id))  # which reads it too, would refuse to open before)
+        self.assertEqual((wait.gap, wait.late, flow.late_words(wait)), (0.0, False, ""))
+        self.assertTrue(flow.wait_of(runlog.get(run.id)).late)  # read again, it is late: what was missing decided
+        with mock.patch.object(config, "load_committed", side_effect=config.ConfigError("unreadable")):
+            wait = flow.wait_of(runlog.get(run.id))  # settings unreadable: judged over the window, as the engine does
+        self.assertEqual((wait.gap, wait.late), (dt.timedelta(days=engine_mod.shared().retention_days).total_seconds(),
+                                                 True))
+
+    def test_a_paused_step_is_a_wait_saying_who_and_since_and_reads_late_like_any_other(self):
+        run = self.at_approve()
+        runlog.pause(run.id, "approve", "act-1", "desk", "lunch")
+        runlog.pause_stopped(run.id, "approve", "act-1")
+        wait = flow.wait_of(runlog.get(run.id))
+        self.assertEqual((wait.kind, wait.word, wait.late), ("paused", "Paused", False))
+        self.assertTrue(wait.says.startswith("Paused from the Desk: “lunch”"), wait.says)  # who paused it
+        self.assertEqual(wait.since, runlog.paused(runlog.get(run.id)).at)  # since when
+        self.aged(run.id, engine_mod.shared().retention_days + 1)
+        wait = flow.wait_of(runlog.get(run.id))
+        self.assertEqual((wait.kind, wait.late, flow.late_of(wait)), ("paused", True, (flow.LATE_SINCE, wait.late_at())))
+
+    def test_an_unreadable_pause_mark_is_decided_by_its_unread_fact_never_by_its_word(self):
+        """A mark that cannot be read is said, never judged late (nothing is claimed of it): what decides is the mark's
+        own state (`unread`), so rewording its word changes nothing."""
+        run = self.at_approve()
+        self.aged(run.id, engine_mod.shared().retention_days + 1)
+        con = runlog.connect()
+        try:
+            con.execute("UPDATE runs SET data=? WHERE id=?", (json.dumps({runlog.PAUSE: "{not json"}), run.id))
+            con.commit()
+        finally:
+            con.close()
+        wait = flow.wait_of(runlog.get(run.id))
+        self.assertEqual((wait.kind, wait.word, wait.gap, wait.late), ("paused", "Pause unreadable", 0.0, False))
+        self.assertIn("cannot be read", wait.unread)
+        # reworded, and given a since long past its window: a reader that decided by the word would judge this one and
+        # find it late (a gap, and past it); deciding by `unread`, it is still not judged
+        past = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=engine_mod.shared().retention_days + 1)).isoformat()
+        reworded = dataclasses.replace(flow.pause_wait(runlog.get(run.id)), word="Unreadable", since=past)
+        with mock.patch.object(flow, "pause_wait", lambda run: reworded):
+            moved = flow.wait_of(runlog.get(run.id))
+        self.assertEqual((moved.gap, moved.late, flow.late_of(moved)), (0.0, False, ("", None)))  # the decision did not
+        judged = flow._judged(runlog.get(run.id), reworded)  # what a reader deciding by the word would have said
+        self.assertTrue(judged.gap and judged.late)
+
+    def test_it_never_reads_the_runs_target_or_subject(self):
+        run = self.at_approve()
+        want = flow.wait_of(run)
+        for target, subject in (("project", ""), ("environment", "production"), ("pr", "12"), ("task", "T-1")):
+            with self.subTest(target=target):
+                self.assertEqual(flow.wait_of(dataclasses.replace(run, target=target, subject=subject)), want)
+
+    def test_a_pause_of_the_open_step_wins_over_its_decision_and_one_of_another_step_does_not(self):
+        run = self.at_approve()
+        runlog.pause(run.id, "build", "act-1", "pat")  # another step's mark: not this wait
+        self.assertEqual(flow.wait_of(runlog.get(run.id)).kind, "person")
+        runlog.unpause(run.id)
+        runlog.pause(run.id, "approve", "act-1", "pat", "lunch")
+        wait = flow.wait_of(runlog.get(run.id))
+        self.assertEqual((wait.kind, wait.step), ("paused", "approve"))
+        self.assertEqual((wait.word, wait.says), ("Pausing", "Asked to pause by pat: “lunch”; the step stops at its "
+                                                             "next check and keeps its work"))
+        runlog.pause_stopped(run.id, "approve", "act-1")
+        wait = flow.wait_of(runlog.get(run.id))
+        self.assertEqual((wait.word, wait.says), ("Paused", "Paused by pat: “lunch”; its session stopped and its work "
+                                                            "is kept"))
+        runlog.unpause(run.id, "approve")
+        self.assertEqual(flow.wait_of(runlog.get(run.id)).kind, "person")  # lifted: the decision again
+
+    def test_a_wait_that_cannot_be_read_is_unread_never_hidden(self):
+        run = runlog.start(SHOP, str(self.base / "gone"), "feature", target="task", subject="T-7")
+        runlog.begin(run.id, "approve")  # a human step open with no kept brief, and its checkout removed
+        wait = flow.wait_of(runlog.get(run.id))
+        self.assertEqual((wait.kind, wait.step), (flow.UNREAD, "approve"))
+        self.assertIn("removed", wait.says)
+        self.assertNotIn(flow.UNREAD, flow.WAIT_KINDS)  # never a kind a workflow carries
+
+    def test_an_ended_run_waits_for_nothing(self):
+        run = self.at_approve()
+        runlog.finish(run.id, "stopped")
+        self.assertIsNone(flow.wait_of(runlog.get(run.id)))
+
+    def test_the_answer_of_one_wait_is_written_once_however_often_its_update_comes(self):
+        run = self.at_approve()
+        attempt = run.open_step.attempt
+        with self.merged() as p:
+            done = flow.answer(p, run.id, "approve", "approved", who="pat", person=True, attempt=attempt,
+                               update_id="u-1")
+            self.assertEqual((done["result"], done.get("already")), ("approved", None))
+            steps = len(runlog.get(run.id).steps)
+            again = flow.answer(p, run.id, "approve", "approved", who="pat", person=True, attempt=attempt,
+                                update_id="u-1")  # the same Update, tried again after a lost worker
+            self.assertEqual((again["result"], again["already"], again["update_id"]), ("approved", True, "u-1"))
+            other = flow.answer(p, run.id, "approve", "changes", who="sam", person=True, attempt=attempt,
+                                update_id="u-2")  # a second answer to the same wait: the first stands
+            self.assertEqual((other["result"], other["already"], other["who"]), ("approved", True, "pat"))
+        self.assertEqual(len(runlog.get(run.id).steps), steps)  # nothing written either time
 
 
 class CutOffWorkTests(Base):
@@ -850,7 +1111,7 @@ class SpendTests(Sandbox):
         self.assertEqual(got["total"]["input"], 200)
 
 
-REVIEW = {"name": "Review", "runs_in": ["session"], "triggers": [{"manual": True}],
+REVIEW = {"name": "Review", "triggers": [{"manual": True}],
           "steps": [{"id": "look", "block": "repo:design", "stage": "Design"}]}  # shares design-task with feature
 NOW = dt.datetime(2026, 12, 16, 10, tzinfo=dt.timezone.utc)  # the window: from 16 Nov 10:00 (29 days back is 17 Nov)
 
@@ -1127,14 +1388,11 @@ class SettingTests(Base):
         flow.apply(project, "feature", [C("build", "instructions", None), C("verify", "description", "Run the checks")])
         self.assertNotIn("instructions", flow._find(project.processes["feature"], "build"))
         self.assertEqual(flow.plan(project, "feature")[3]["name"], "Run the checks")
-        # the flow's own settings: a cost cap, a time limit, where it runs; a schedule needs a schedule trigger
-        flow.apply(project, "feature", [C("", "limits.budget_usd", 5.0), C("", "runs_in", ["session", "engine"])])
+        # the flow's own settings: a cost cap, a time limit; a schedule needs a schedule trigger; where it runs is not
+        flow.apply(project, "feature", [C("", "limits.budget_usd", 5.0)])
         self.assertEqual(project.processes["feature"]["limits"]["budget_usd"], 5.0)
-        # the Desk's "Project default": the flow's own runs_in goes, and it runs where [sdlc] runs_in says
-        from sfactory import starts
-        path, _ = flow.apply(project, "feature", [C("", "runs_in", None)])
-        self.assertNotIn("runs_in", json.loads(path.read_text()))
-        self.assertEqual(starts.allowed(project.cfg, project.processes["feature"]), list(project.cfg.sdlc.runs_in))
+        with self.assertRaisesRegex(flow.FlowError, "not a flow setting"):  # every run executes in the engine
+            flow.preview(project, "feature", [C("", "runs_in", ["engine"])])
         with self.assertRaisesRegex(flow.FlowError, "this flow has no schedule 0"):
             flow.preview(project, "feature", [C("", "schedule.0", "0 6 * * 1")])
         with self.assertRaisesRegex(flow.FlowError, "not a flow setting"):
@@ -1182,7 +1440,7 @@ class SettingTests(Base):
             self.assertEqual(flow.op_from_dict(json.loads(json.dumps(flow.op_to_dict(op)))), op)
 
     def test_a_side_step_a_route_leads_to_is_removed_with_the_route(self):
-        flows = {"side": {"name": "Side", "runs_in": ["engine"], "triggers": [{"manual": True}], "steps": [
+        flows = {"side": {"name": "Side", "triggers": [{"manual": True}], "steps": [
             {"id": "work", "block": "factory:verify"},
             {"id": "asked", "block": "factory:changed-since", "inputs": {"step": "work"}, "exits": {"changed": "again"}},
             {"id": "again", "block": "factory:verify", "side": True, "exits": {"ok": "last"}},
@@ -1988,8 +2246,7 @@ class PreapprovedTests(Base):
 
 
 REVISING = {
-    "name": "Revising", "description": "Design, approve or revise, build.", "runs_in": ["session"],
-    "triggers": [{"manual": True}],
+    "name": "Revising", "description": "Design, approve or revise, build.", "triggers": [{"manual": True}],
     "steps": [
         {"id": "design", "block": "repo:design", "stage": "Design", "model": "opus", "makes": ["design.md"],
          "instructions": "Write the design."},
@@ -2005,8 +2262,7 @@ REVISING = {
 
 
 CHECKED = {
-    "name": "Checked", "description": "Build, then CI's checks.", "runs_in": ["session"],
-    "triggers": [{"manual": True}],
+    "name": "Checked", "description": "Build, then CI's checks.", "triggers": [{"manual": True}],
     "steps": [
         {"id": "build", "block": "repo:build", "stage": "Build"},
         {"id": "checks", "block": "factory:ci-checks", "on_fail": {"back_to": "build"}},
@@ -2053,8 +2309,7 @@ class InstructionsTests(Base):
     `advance` gives them filled in, so a session and the engine show the agent the same words."""
 
     def test_the_runs_facts_in_instructions_are_filled_in_and_others_are_left(self):
-        named = {"name": "Named", "description": "One agent step.", "runs_in": ["session"],
-                 "triggers": [{"manual": True}],
+        named = {"name": "Named", "description": "One agent step.", "triggers": [{"manual": True}],
                  "steps": [{"id": "design", "block": "repo:design",
                             "instructions": "The subject is task-$FACTORY_SUBJECT in ${FACTORY_PROCESS}, "
                                             "run $FACTORY_RUN; for $FACTORY_DATA_SIZE; $HOME and $NOT_OURS stay."}]}
@@ -2164,14 +2419,6 @@ class ReadOnlyKeepsItsWord(Base):
         self.assertTrue(done["ok"], done)  # nothing to compare with: not checked, so not failed on a guess
         self.assertEqual((git("rev-parse", "HEAD", cwd=self.repo), done["outputs"]["commit"]), (head, ""))
         self.assertEqual((self.repo / "notes.md").read_text(), "mine\n")  # nor put back
-
-    def test_a_session_run_ended_by_its_command_is_held_to_it_too(self):
-        run_id, base, head = self.look("T-cli", {"notes.md": "mine\n"})
-        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-            sdlc.main(["run", "end", run_id, "look", "--result", "ok"], config.load(self.repo))
-        row = runlog.get(run_id).steps[-1]
-        self.assertEqual((row.result, row.cause), ("failed", runlog.CONTRACT))
-        self.assertEqual((outputs.snapshot(self.repo), git("rev-parse", "HEAD", cwd=self.repo)), (base, head))
 
     def test_a_read_only_step_that_wrote_only_its_folder_passes_and_a_writer_is_committed_as_ever(self):
         run_id, _, head = self.look("T-own", {})
@@ -2346,7 +2593,7 @@ class DecisionsTest(unittest.TestCase):
         ]
         (self.repo / ".factory" / "processes").mkdir(parents=True)
         (self.repo / ".factory" / "processes" / "p.json").write_text(json.dumps(
-            {"name": "P", "description": "d", "runs_in": ["engine"], "steps": steps}))
+            {"name": "P", "description": "d", "steps": steps}))
         (self.repo / ".factory.toml").write_text("")
         self.project = sdlc.load(config.load(self.repo))
 
@@ -2383,7 +2630,7 @@ class DecisionsTest(unittest.TestCase):
     def check(self, steps):
         """`factory sdlc check` on a one-process project made of `steps`: its errors."""
         (self.repo / ".factory" / "processes" / "p.json").write_text(json.dumps(
-            {"name": "P", "description": "d", "runs_in": ["engine"], "steps": steps}))
+            {"name": "P", "description": "d", "steps": steps}))
         return sdlc.check(config.load(self.repo)).errors
 
     def test_the_check_accepts_a_requirement_and_a_decision_input_on_an_earlier_human_step(self):

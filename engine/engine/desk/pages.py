@@ -54,18 +54,7 @@ SYSTEM_TABS = (("Engine", "/engine"), ("Machines", "/fleet"), ("Rules", "/rules"
 DAYS = ("Sundays", "Mondays", "Tuesdays", "Wednesdays", "Thursdays", "Fridays", "Saturdays")
 
 
-@dataclass(frozen=True)
-class Live:
-    """What the engine's Temporal said for one page, or why it could not be read."""
-
-    snap: ops.EngineSnapshot | None
-    error: str = ""  # why there is no snapshot
-    reachable: bool = True  # False: the server did not answer at all
-    reading: bool = False  # True: its first read is under way, so nothing is known yet: neither up nor down
-    # build → when its worker last polled; None when that read failed (pollers_error says why)
-    pollers: dict[str, datetime] | None = field(default_factory=dict)
-    pollers_error: str = ""
-    read: Reading[Any] | None = field(default=None, compare=False)  # the kept read it came from: its age on the page
+Live = engine_health.Live  # what the engine said for one read: built once, in engine/health.py (`read`)
 
 
 # The design system (sfactory/ui) owns escaping, marks, the page parts and how figures read; the desk's pages build
@@ -264,12 +253,13 @@ ACTIONS = ("production-deploy", "production-approve", "production-rollback", "pr
            "fleet-code", "fleet-set", "fleet-remove", "spend-on", "spend-off", "deploy-source-set", "at-once-set", "pause", "resume", "add-repo",
            "remove-repo", "deploy", "flow-change",
            "draft-add", "draft-undo", "draft-discard", "draft-publish",
-           "sdlc-init", "answer", "discuss", "trust-stop", "flow-run", "flow-stop", "flow-resume", "template-override", "ci-use", "ci-tick", "ci-settings",
+           "sdlc-init", "answer", "discuss", "trust-stop", "flow-run", "flow-stop", "flow-resume", "flow-pause", "flow-unpause",
+           "template-override", "ci-use", "ci-tick", "ci-settings",
             "act", "flow-projects", "task-sync", "tasks-settings", "reading-set", "reading-again", "settings-set",
             "engine-set", "feed-set", "user-set", "practice-set", "config-revert", "endings-set")
 CONFIRM = ("production-deploy", "production-approve", "production-rollback", "production-pause", "production-retire",
            "production-resume", "production-settings", "deploy-source-set", "at-once-set", "fleet-remove", "spend-on", "remove-repo", "deploy", "flow-change", "sdlc-init", "flow-run", "flow-stop", "flow-resume",
-           "draft-publish", "template-override", "ci-use", "ci-settings", "act", "flow-projects", "tasks-settings",
+           "flow-pause", "flow-unpause", "draft-publish", "template-override", "ci-use", "ci-settings", "act", "flow-projects", "tasks-settings",
            "settings-set", "engine-set", "feed-set", "user-set", "practice-set", "config-revert", "endings-set")
 
 
@@ -918,8 +908,21 @@ def run_took(r: Any) -> float | None:
             if r.ended else None)
 
 
+def pause_sentence(p: factory_flow.WaitOf, settings: EngineSettings) -> str:
+    """A pause as `flow.pause_wait` words it, and since when (HTML): what a person reads before they unpause it."""
+    since = f" ({e(p.word.lower())} {when(datetime.fromisoformat(p.since), settings)})" if p.since else ""
+    return f"Step <strong>{e(p.step)}</strong>: {e(p.says)}{since}."
+
+
+RAN_IN = {runlog.ENGINE_EXECUTOR: "engine", runlog.SESSION_EXECUTOR: "a session (old run)",
+          runlog.DOCTOR_EXECUTOR: "factory doctor"}  # where a run executed, in the Runs list's words
+
+
 def logged_run_state(r: Any) -> str:
-    """A logged run's state as the Runs list says it: how it ended, else what holds it, waits for or runs."""
+    """A logged run's state as the Runs list says it: how it ended, else a pause of its step, what holds it, waits for
+    or runs."""
+    if (p := factory_flow.pause_wait(r)) is not None:
+        return mark("paused", p.word)
     return result_mark(r.result) if r.ended else (
         mark("paused", runlog_holds(r.held, r.data)) if r.held else
         mark("paused", "Waiting") if r.open_step is None else mark("running", "Running"))
@@ -971,7 +974,7 @@ def runs_columns(settings: EngineSettings, step: str = "",
             ui.ListCol("Flow", lambda r: f"{e(r.project)} · {e(r.process)}"),
             ui.ListCol("Started", lambda r: when(datetime.fromisoformat(r.started), settings), sort="started"),
             ui.ListCol("Result", logged_run_state),
-            ui.ListCol("Ran in", lambda r: e("engine" if r.executor == "engine" else "session")
+            ui.ListCol("Ran in", lambda r: e(RAN_IN.get(r.executor, r.executor))
                        + (f" · {e(r.event)}" if r.event else "")),
             ui.ListCol("Took", took_cell, num=True, sort="took")]
     if reasons is not None:
@@ -982,7 +985,7 @@ def runs_columns(settings: EngineSettings, step: str = "",
 def flow_runs_html(runs: list[Any], settings: EngineSettings, project: str = "",
                    args: Mapping[str, str] | None = None, step: str = "", reasons: Mapping[str, str] | None = None,
                    none: str = "", behind: bool = False) -> str:
-    """The latest flow runs (`project`: whose), from the run log: in a session or in the engine, newest first; narrowed,
+    """The latest flow runs (`project`: whose), from the run log (every run in the engine), newest first; narrowed,
     grouped and sorted through the list's toolbar (`args`: the address's choices). `step`: each run links to that step's
     latest attempt on its page; `reasons`: run id → the words kept with that step's bad attempt, a Reason column when
     given; `none`: what an empty list says instead of how to start a run; `behind`: a figure's runs, no toolbar."""
@@ -990,8 +993,8 @@ def flow_runs_html(runs: list[Any], settings: EngineSettings, project: str = "",
         if none:
             return f'<p class="note">{e(none)}</p>'
         on = f" on {e(project_label(project))}" if project else ""
-        return (f'<p class="note">No flow has run{on} yet. Start one with <code>/factory:run</code> in a session, or '
-                '<code>factory engine flow run</code>.</p>')
+        return (f'<p class="note">No flow has run{on} yet. Start one with <code>factory engine flow run</code> '
+                '(<code>/factory:run</code> in a session starts and watches one the same way).</p>')
     state = ui_list.State.read(runs_list(runs), {**({"project": project} if project else {}), **(args or {})})
     out = "" if behind else str(ui.toolbar(state, runs, "run", "Search runs"))
     page = state.paged(runs)
@@ -1057,6 +1060,27 @@ def build_rows(live: Live) -> str:
                      f"<code>{e(short(b.commit))}</code> · {worker}</div>")
     kept = ops.kept_words(snap.builds)
     return (f"<p>{e(kept)}</p>" if kept else "") + str(ui_detail.plain_list(items))
+
+
+def stuck_html(live: Live, runs: Mapping[str, Any] | None = None) -> str:
+    """The open runs that cannot move, as Temporal's visibility says them (ops.stuck_runs): each run linked to its page
+    (`runs`: the run log's runs by id, which say where its page is; a workflow with no run recorded is named by its id,
+    and says so), its flow and why, with what moves it. A read that failed says so, never "none"; nothing read yet is
+    being read."""
+    if live.reading:
+        return f'<p>{being_read("the open runs")}</p>'
+    if live.stuck_error:
+        return f"<p>{unread(f'whether open runs can move could not be read ({live.stuck_error})')}</p>"
+    if not live.stuck:
+        return '<p class="note">Every open run can move.</p>'
+    rows = []
+    for st in live.stuck:
+        run = (runs or {}).get(st.run) if st.run else None
+        who = (link(run_url_of(run.project, run.process, run.id), run.id) if run is not None
+               else e(st.run) if st.run else f"<code>{e(st.workflow)}</code> <span class=\"note\">(no run recorded)</span>")
+        rows.append([mark("degraded", "Cannot move") + " " + who, e(st.flow or "—"), e(st.why)])
+    return (f"<p>{e(plural(len(live.stuck), 'open run'))} cannot move.</p>"
+            + table([Col("Run"), Col("Flow"), Col("Why, and what moves it")], rows))
 
 
 DEPLOY_WORDS = {"running": ("running", "Deploying"), "done": ("done", "Deployed"), "failed": ("failed", "Failed"),
@@ -1236,8 +1260,9 @@ def at_once_html(counts: list[Any], form: str) -> str:
 def engine_page(settings: EngineSettings, live: Live, plan: ops.DeployPlan | None, deploys: list[ops.DeployRun],
                 form: str = "", feeds: list[Any] | None = None, feeds_read: Reading[list[Any]] | None = None,
                 readers: list[dict[str, Any]] | None = None, changeable: tuple[str, ...] = (),
-                notice_html: str = "", measures: Any = None) -> str:
-    """`feeds`: every running feed, or None when there is no table; `feeds_read`: the kept read they came from (its age
+                notice_html: str = "", stuck_runs: Mapping[str, Any] | None = None, measures: Any = None) -> str:
+    """`stuck_runs`: the run log's record of each run that cannot move (`Live.stuck`), by id. `feeds`: every running
+    feed, or None when there is no table; `feeds_read`: the kept read they came from (its age
     joins the page's "as of"), or the failed one, whose reason the Feeds part says in their place. `readers`: every
     reading the Desk keeps, as it is in force. `changeable`: the engine settings the engine-set action changes
     (api.ENGINE_SET), a form when signed in. `notice_html`: what a change just made said."""
@@ -1258,6 +1283,9 @@ def engine_page(settings: EngineSettings, live: Live, plan: ops.DeployPlan | Non
     finding = (f"{e(word)}" + (f": {e(why)}" if why else f": {FIRST_READ}" if live.reading
                                 else f" on {e(machine)}, build <code>{e(build or 'none')}</code>")
                + (f"; {deploy}" if deploy else "") + ".")
+    vit = engine_health.vitals(live)  # the runs part never decides the word: a stuck run is said beside it
+    if vit.runs_why and vit.parts.get("runs") in ("degraded", "unknown"):
+        finding += f' {e(vit.runs_why[:1].upper() + vit.runs_why[1:])}: <a href="#stuck">see below</a>.'
     settings_facts = facts([
         ("Spend switch", mark("active", "On") if settings.unattended else mark("paused", "Off")),
         ("Time zone", e(settings.time_zone)),
@@ -1280,7 +1308,8 @@ def engine_page(settings: EngineSettings, live: Live, plan: ops.DeployPlan | Non
         feeds_part = part("Feeds", f"<p>{unread(feeds_read.error or 'the engine did not answer')}</p>")
     else:
         feeds_part = ""
-    body = (system_tabs("/engine") + notice_html + lede(finding) + (as_of(*kept) if kept else "") + part("Builds", build_rows(live)) + part("Deploying new code", source_section(plan, deploys, form, settings.glance))
+    body = (system_tabs("/engine") + notice_html + lede(finding) + (as_of(*kept) if kept else "") + part("Builds", build_rows(live))
+            + part("Runs that cannot move", stuck_html(live, stuck_runs), anchor="stuck") + part("Deploying new code", source_section(plan, deploys, form, settings.glance))
             + feeds_part + (part("Readings", readings_html(readers, form)) if readers else "")
             + (part("Live pages", measures_html(measures), anchor="live") if measures is not None else "")
             + part("Upkeep", upkeep) + part("How many at once", at_once_html(ops.at_once(settings), form), anchor="at-once")
@@ -1290,7 +1319,6 @@ def engine_page(settings: EngineSettings, live: Live, plan: ops.DeployPlan | Non
 
 # ---- a process's flow -------------------------------------------------------------------------------------------
 
-HOW_WORDS = {"conversation": "Agent, in your conversation", "subagent": "Agent, on its own context"}
 FACE_WORDS = {"agent": "Agent", "script": "Script", "gate": "You decide", "production": "Touches production"}
 FACE_ICONS = {"agent": "◆", "script": "▸", "gate": "✋", "production": "⚠"}
 RESULT_MARKS = {"ok": ("done", "Done"), "approved": ("done", "Approved"), "failed": ("failed", "Failed"),
@@ -1355,6 +1383,19 @@ def since_words(iso: str | None) -> str:
     """Since when, as a moment (`ui.clock`): a part is redrawn only when what it shows changes, so an age would go
     untrue on a page left open."""
     return moment_of(iso) if iso else "—"
+
+
+def late_html(wait: factory_flow.WaitOf) -> str:
+    """How late a wait for a person is (`flow.late_of`, the one owner of its words), as HTML: "late: reminded 2 times",
+    or the moment it is or turns late (`ui.clock`) after its word as of the draw, "due" before that moment and "late
+    since" after (`flow.late_word`). The word carries the moment and both words (`data-turns`, `data-due`,
+    `data-late`), so the page's script makes the same switch when the moment comes: a page left open stays true with
+    nothing pushed. "" when it is not judged."""
+    words, at = factory_flow.late_of(wait)
+    if at is None:
+        return e(words)
+    return (f'<span data-turns="{e(ui_fmt.iso(at.timestamp()))}" data-due="{e(factory_flow.DUE)}" '
+            f'data-late="{e(factory_flow.LATE_SINCE)}">{e(words)}</span> {ui.clock(at.timestamp())}')
 
 
 def took(seconds: float | None) -> str:
@@ -1430,17 +1471,12 @@ def access_html(view: ops.FlowView, entry: dict[str, Any]) -> tuple[str, str]:
          if len(items) <= 8 else details(name, ui_detail.tags(items), str(len(items))))
         for name, items in tool_groups(allowed))
     kept = details("Kept from", ui_detail.tags(denied), str(len(denied))) if denied else ""
-    files = []
-    if view.engine:
-        files.append(f"In the engine: its own worktree of {e(project_label(view.project_id))}, fresh from the default branch, on a "
-                     f"branch of the run (<code>factory/flow-{e(view.process)}/…</code>); it pushes that branch and "
-                     "opens PRs through the repo’s landing, never merges.")
-    if view.session:
-        files.append("In your session: your checkout, with your session’s own permissions"
-                     + ("; the tools below are the engine’s." if view.engine else "."))
+    files = [f"In the engine: its own worktree of {e(project_label(view.project_id))}, fresh from the default branch, on a "
+             f"branch of the run (<code>factory/flow-{e(view.process)}/…</code>); it pushes that branch and "
+             "opens PRs through the repo’s landing, never merges."]
     env = ("REPO", "WORKTREE", "FACTORY_RUN", "FACTORY_BRANCH", "FACTORY_REPORT", "FACTORY_DEFAULT_BRANCH")
     body = (f'<h3>Files and where it works</h3>{"".join(f"<p>{x}</p>" for x in files)}'
-            f'<h3>{"Tools in the engine" if view.engine else "Tools it would have in the engine"}</h3>'
+            '<h3>Tools in the engine</h3>'
             f'{groups}{kept}'
             f'<h3>Environment</h3><p class="note">The engine’s own, with secrets left out, plus: '
             f'{", ".join(f"<code>{x}</code>" for x in env)}.</p>'
@@ -1459,9 +1495,8 @@ def step_sentence(view: ops.FlowView, entry: dict[str, Any], names: dict[str, st
     """What the step does, in one sentence a person reads first."""
     kind = entry["kind"]
     if kind == "agent":
-        own = entry.get("runs") == "subagent" or not view.session
-        where = (f"on {e(model_word(entry['model']))} in its own context" if own and entry.get("model")
-                 else "in its own context" if own else "in your conversation, on its model")
+        where = (f"on {e(model_word(entry['model']))} in its own context" if entry.get("model")
+                 else "in its own context")
         return f'Runs <code>/{e(entry.get("skill", ""))}</code> {where}.'
     if kind == "human":
         exits = {"approved": "next", **(entry.get("exits") or {})}
@@ -1611,13 +1646,9 @@ def prompt_html(view: ops.FlowView, entry: dict[str, Any]) -> str:
     if entry.get("instructions"):
         asked += "\n\n" + str(entry["instructions"])
     where = ("In the engine it is the session's whole prompt, with what started the run (an event's PR, branch …) "
-             "added." if view.engine else "")
-    where += (" On a task, code hands it the task first, as a file: its fields, its design file, the ask and its "
-              "comments (the source <code>task</code>).")
-    session = ("In your session, <code>/factory:run</code> runs it " +
-               ("as a fresh subagent." if entry.get("runs") == "subagent" else "in your conversation.")
-               if view.session else "")
-    return f'{ui_detail.codeblock(asked, small=True)}<p class="note">{session} {where}</p>'
+             "added. On a task, code hands it the task first, as a file: its fields, its design file, the ask and its "
+             "comments (the source <code>task</code>).")
+    return f'{ui_detail.codeblock(asked, small=True)}<p class="note">{where}</p>'
 
 
 def skill_html(view: ops.FlowView, entry: dict[str, Any]) -> str:
@@ -1757,7 +1788,7 @@ def ending_html(run: Mapping[str, Any], seq: int | None, told: Any, kept: Iterab
     evidence opened where it is kept (the step's kept files, else the run's log)."""
     evidence = told.evidence
     href = (kept_url(str(run["id"]), seq, evidence) if seq is not None and evidence in set(kept)
-            else "/log?" + urlencode({"run": run["id"]}) if evidence and run.get("executor") == "engine" else "")
+            else "/log?" + urlencode({"run": run["id"]}) if evidence else "")
     html: str = ui_detail.ending(told, lambda d, says: confirm_button(d.action, dict(d.fields), says), href)
     return html
 
@@ -2055,9 +2086,7 @@ def trigger_words(view: ops.FlowView) -> str:
             words.append(e(cron_words(str(t["schedule"]))))
         elif "event" in t:
             words.append(f'on <code>{e(t["event"])}</code>')
-    where = ("the engine or your session" if view.engine and view.session else "the engine" if view.engine
-             else "your session")
-    return f'Starts {", ".join(words) or "by hand"} · runs in {where}'
+    return f'Starts {", ".join(words) or "by hand"} · runs in the engine'
 
 
 def trigger_read_html(view: ops.FlowView) -> str:
@@ -2167,15 +2196,21 @@ def hook_line(a: dict[str, Any], settings: EngineSettings) -> str:
 def run_page(settings: EngineSettings, view: ops.FlowView, run: dict[str, Any], actions_done: list[dict[str, Any]],
              waits: Reading[ops.Waits], plan: ops.EntryPlan | None = None, slept: ops.Slept | None = None,
              heard: Reading[ops.Heard | None] | None = None,
-             runs_now: Reading[Any] | None = None, told: Mapping[int | None, Any] | None = None) -> str:
+             runs_now: Reading[Any] | None = None, told: Mapping[int | None, Any] | None = None,
+             wait: Reading[factory_flow.WaitOf | None] | None = None) -> str:
     """One run: its facts and its steps. `runs_now`: the project's open runs (`flow.runs`), which its live part names,
     so a step begun or ended, or the run's end, redraws it; `heard`: what its running step was last heard doing
     (`run.heard`), which the part names too, so a new heard record redraws it. `told`: how each step attempt and the run ended
     (ops.run_told, the one reader), drawn once each. `waits`: who waits on what (ops.waits, the one reader), read once
     by the request: the run's head, its question, its open step's result and its picture say it alike, and an open run
     says how current that read and its open runs' are (as_of, once: the one that says the most) and its live part
-    names it, so a wait begun or answered redraws it; one not read leaves the run's own state, and says why."""
+    names it, so a wait begun or answered redraws it; one not read leaves the run's own state, and says why. `wait`:
+    what it waits on as `flow.wait_of` says it (`run.wait`, a kept reading of facts: since when, the gap it is judged
+    by, how often it was reminded), which the live part names too, so a pause or a reminder redraws it: a pause (as
+    `flow.pause_wait` words it) is said with Unpause, and the page says how late from those facts (`late_html`: due, or
+    late since, the moment it is or turns late, true on a page left open with nothing pushed). An open run whose step works (no wait, not a human step) offers Pause."""
     told = told or {}
+    waiting_on = wait.value if wait is not None else None
     known = waits.value
     said = known.mark(run["id"]) if known is not None and not run["result"] else ""
     asked = known.asks_of(run["id"]) if known is not None and said else ""
@@ -2211,7 +2246,10 @@ def run_page(settings: EngineSettings, view: ops.FlowView, run: dict[str, Any], 
     length = (took((datetime.fromisoformat(run["ended"]) - datetime.fromisoformat(run["started"])).total_seconds())
               if run["ended"] else "still running")
     on = f'{run["target"]} {run["subject"]}' if run["subject"] else "the project"
-    if run.get("held") and not run["ended"]:
+    paused_now = waiting_on if waiting_on is not None and waiting_on.kind == "paused" and not run["ended"] else None
+    if paused_now is not None:
+        state = ui.pill("paused", paused_now.word)
+    elif run.get("held") and not run["ended"]:
         state = ui.pill("paused", runlog_holds(run["held"], run.get("data")))
     elif said:
         state = ui.pill("waiting", said)
@@ -2221,6 +2259,8 @@ def run_page(settings: EngineSettings, view: ops.FlowView, run: dict[str, Any], 
         state = ui.pill(*RESULT_MARKS.get(run["result"], ("unknown", run["result"])))
     facts_ = [("Flow", e(view.name)), ("On", f"<strong>{e(on)}</strong>"),
               *([("Asks you", e(asked))] if asked else []),  # what its agent step waits on, whole on its own page
+              *([("Lateness", late)] if waiting_on is not None and (late := late_html(waiting_on)) and not run["ended"]
+                else []),
               ("Started by", e(run.get("who") or "—")),
               ("Took", length), ("Cost", f'{usd(run["cost"])} <span class="note">({e(run["billing"])})</span>'),
               ("Tokens", count(run["tokens"]))]
@@ -2239,25 +2279,30 @@ def run_page(settings: EngineSettings, view: ops.FlowView, run: dict[str, Any], 
     whole = told.get(None)  # the run's own record (a stop, its cost cap, what it could not file): no step row tells it
     why = ending_html(run, None, whole) if whole is not None else ""
     because = f'<p class="note">Why it started: {e(run["started_because"])}</p>' if run.get("started_because") else ""
+    if paused_now is not None:  # a standing pause is a wait for a person: said first, with its one action
+        why = alert("paused", paused_now.word, pause_sentence(paused_now, settings)
+                    + actions(confirm_button("flow-unpause", {"run": run["id"]}, "Unpause…"))) + why
     steps = table([Col("#", num=True, phone=False), Col("Step", phone=False), Col("Kind"), Col("Started"),
                    Col("Took", num=True), Col("Model"), Col("Tokens", num=True), Col("Cost", num=True),
                    Col("Result")], rows)
     lost = figures.lost_words(run.get("lost"))
     open_ = not run["ended"]  # its state depends on who waits on what: how current that read is, and kept so
     moving = [r for r in (waits, runs_now) if r is not None] if open_ else []  # what an open run's part is drawn from
-    body = live_region("run", [runs_now, heard, waits if open_ else None],
+    body = live_region("run", [runs_now, heard, waits if open_ else None, wait if open_ else None],
                        (lede(e(lost)) if lost else "") + ui.facts(facts_, grid=True) + because + why
                        + part("Steps", as_of(*moving)
                               + (run_picture(plan, run["steps"], said) if plan else "") + steps,
                               ui_detail.info(RUN_EXPLAINED.format(id=e(run["id"])))))
-    menu_items = []
-    if run.get("executor") == "engine":  # its agent sessions' output stays where it ran, in the run's log
-        menu_items.append(link("/log?" + urlencode({"run": run["id"]}), "The run’s log"))
+    menu_items = [link("/log?" + urlencode({"run": run["id"]}), "The run’s log")]  # its sessions' output, where it ran
     if run.get("resumable"):
         menu_items.append(confirm_button("flow-resume", {"run": run["id"]}, "Resume…", quiet=True))
     if told:  # how its endings read is the project's to word: its settings
         from engine.desk.settings_pages import endings_url
         menu_items.append(link(endings_url(view.project_id), "Change how endings read"))
+    last = run["steps"][-1] if run["steps"] else None
+    working = last is not None and last.get("ended") is None and not said and not run.get("held") and waiting_on is None
+    if not run["ended"] and paused_now is None and working:  # a step at work can be paused; a wait has nothing to pause
+        menu_items.append(confirm_button("flow-pause", {"run": run["id"]}, "Pause…", quiet=True))
     if not run["ended"]:  # ending a run is never the page's main thing
         menu_items.append(confirm_button("flow-stop", {"run": run["id"]}, "Stop…", quiet=True))
     head = partial(ui_frame.page_head, status=state, more=menu_items)
@@ -2299,10 +2344,8 @@ def flow_settings_html(view: ops.FlowView, scheduled: list[ops.FlowSchedule], se
                        form: str) -> str:
     """The flow's own settings, closed to one line: when it runs, its limits, where it runs."""
     facts_ = [cron_words(str(t["schedule"])) for t in view.triggers if "schedule" in t]
-    if view.engine and view.limits.get("budget_usd"):
+    if view.limits.get("budget_usd"):
         facts_.append(f"cost cap ${float(view.limits['budget_usd']):g}")
-    facts_.append("engine or session" if view.engine and view.session else "engine only" if view.engine
-                  else "session only")
     reasons = "".join(f'<p class="note">{e(cron_words(str(t["schedule"])))}: why a person chooses it: {e(t["chosen"])}</p>'
                       for t in view.triggers if "schedule" in t and t.get("chosen"))  # sdlc.CHOSEN
     body = (reasons + schedule_words(scheduled, settings, form) + settings_form(view, None, form)
@@ -2446,9 +2489,8 @@ def flow_body(settings: EngineSettings, view: ops.FlowView, prs: Reading[tuple[P
             return ui.NodeFace(href=scope_flow_url(view, node.flow))
         entry = by_id.get(node.id, {})
         sub = ""
-        if entry.get("kind") == "agent":
-            own = entry.get("runs") == "subagent" or not view.session  # in the engine every step is its own session
-            sub = e(model_word(entry["model"])) if own else "your conversation"
+        if entry.get("kind") == "agent" and entry.get("model"):
+            sub = e(model_word(entry["model"]))  # in the engine every step is its own session, on its model
         notes = [mark("running", "change open")] if step_prs.get(node.id) else []
         if view.marks.get(node.id):
             notes.append(ui.pill("draft", view.marks[node.id]))
@@ -2591,7 +2633,7 @@ def confirm_setup(settings: EngineSettings, project_id: str, values: dict[str, s
         block = blocks.get(step["block"])  # a step is named by its block's kind and name; a skill is an agent step as is
         if block is None or block.kind == "agent":
             how = (f'Agent, on its own context · {e(model_word(step["model"]))}' if step.get("model")
-                   else "Agent, in your conversation")
+                   else "Agent, in its own context")
         elif block.kind == "human":
             how = e(block.name)
         else:
@@ -2702,8 +2744,9 @@ document.querySelectorAll("form[data-dirty]").forEach((f) => {
 });
 // live regions (ui.live): read-only parts of a page that name the reads they draw; the live module's regions.js (inlined
 // before this script by assets.py) keeps one stream for the page, and a push redraws the parts in place, never one a
-// person is using. This block names no stream and sets no timer: it formats times of day, keeps the Desk's folded
-// groups and ticks across a redraw, and draws the page's state word in the top bar.
+// person is using. This block names no stream and polls nothing: it formats times of day, switches a wait's word at the
+// moment it turns late (its one timer, set for that moment), keeps the Desk's folded groups and ticks across a redraw,
+// and draws the page's state word in the top bar.
 (() => {
   // the Desk's one formatter of a moment in the browser: the form of `fmt.clock` (HH:MM, 24-hour, today; else
   // "Thu 19 Nov 23:59"), in the zone the page names (`data-zone`, the engine's), so it says what the server says
@@ -2720,6 +2763,24 @@ document.querySelectorAll("form[data-dirty]").forEach((f) => {
   };
   const clocks = () => document.querySelectorAll("time[data-clock]").forEach(
     (t) => { t.textContent = clockText(Date.parse(t.dateTime) / 1000); });
+  // a wait's word before the moment it turns late (`flow.late_word`, which `late_html` draws): its "due" word until the
+  // moment passes, its "late since" word after. One timer, for the next such moment on the page, so the switch is made
+  // when it comes and nothing polls; a moment further off than a timer may wait (the browser's own limit) is looked at
+  // again then
+  const LONGEST = 2147483647;
+  let turning = null;
+  const lateWords = () => {
+    clearTimeout(turning);
+    turning = null;
+    const now = new Date().getTime();
+    let next = Infinity;
+    document.querySelectorAll("[data-turns]").forEach((el) => {
+      const at = Date.parse(el.dataset.turns);
+      el.textContent = now > at ? el.dataset.late : el.dataset.due;
+      if (at >= now) next = Math.min(next, at);
+    });
+    if (next !== Infinity) turning = setTimeout(lateWords, Math.min(next - now + 1, LONGEST));
+  };
   const keep = (region) => {  // the Desk's folded groups and ticks survive a redraw
     const folded = [...region.querySelectorAll("input[data-band]")].filter((b) => !b.checked).map((b) => b.dataset.band);
     const ticked = new Map([...region.querySelectorAll("input[data-keep]")].map((b) => [b.dataset.keep, b.checked]));
@@ -2739,12 +2800,14 @@ document.querySelectorAll("form[data-dirty]").forEach((f) => {
     }
   };
   clocks();
+  lateWords();
   show({state: "connecting", at: null});  // drawn hidden: a page read without this script claims no state
   const note = () => document.getElementById("live-updated").content.firstElementChild.cloneNode(true);
   const bound = Number(document.querySelector(".live-state")?.dataset.bound) || null;  // the page's, until a beat says it
   liveRegions({url: "/live", keep, onState: show, note, bound, clock: clockText,
                views: "summary, input[data-band]", viewKey: (el) => el.dataset.band || el.textContent});
   document.addEventListener("factory:updated", clocks);
+  document.addEventListener("factory:updated", lateWords);
 })();
 """
 
@@ -2958,6 +3021,25 @@ def confirm_stop_run(settings: EngineSettings, said: dict[str, Any], form: str, 
     body = (f"<p>Stop the run <strong>{e(said['flow'])}</strong> on {e(said['on'])} in {e(project_label(said['project']))}"
             f", now at <strong>{e(said['at'])}</strong>. Then {e(said['then'])}.</p>")
     return confirm_page(settings, f"Stop run {said['run']}?", body, "flow-stop", {"run": said["run"]}, "Stop the run",
+                        form, back)
+
+
+def confirm_pause_run(settings: EngineSettings, run_id: str, said: dict[str, Any], form: str, back: str) -> str:
+    """Pausing a running step (ops.pause_preview's words), with an optional note for whoever unpauses it."""
+    body = f"<p>Pause {e(said['pauses'])}: {e(said['effect'])}.</p>"
+    note = ui_form.field("Why (optional, for whoever unpauses it)",
+                         '<input type="text" name="note" id="pause-note" maxlength="500">', for_id="pause-note")
+    return confirm_page(settings, f"Pause run {run_id}?", body, "flow-pause", {"run": run_id}, "Pause the step", form,
+                        back, inputs=str(note))
+
+
+def confirm_unpause_run(settings: EngineSettings, run_id: str, pause: factory_flow.WaitOf | None, form: str,
+                        back: str) -> str:
+    """Unpausing a paused step: who paused it, why and since when, and that it goes on in its own session."""
+    said = pause_sentence(pause, settings) if pause is not None else e(f"Run {run_id} shows no pause.")
+    body = (f"<p>{said}</p><p>Unpause it: the step goes on in its own session, with the work it kept. If the step was "
+            "not really paused, the paused label is removed and nothing else changes.</p>")
+    return confirm_page(settings, f"Unpause run {run_id}?", body, "flow-unpause", {"run": run_id}, "Unpause the step",
                         form, back)
 
 

@@ -24,13 +24,21 @@ agent.py), under `flow-<process>` in the state's worktrees and logs.
     flow_exec    a script step's commands, then the event it announces (every flow listening starts) and the work it
                  hands over (engine/handover.py); a production block's act instead, through the deploy record, once
                  the safety rule lets it
-    flow_wait    a human step opens: the run waits for an answer from the inbox, and the workflow ends
-    flow_answer  the answer, when a new workflow continues the run; a run that takes a place waits for one again
+    flow_wait    a human step (or an agent's question) opens its wait through the one writer, or reads the wait that is
+                 already open; returns its facts (`flow.wait_of`), its reminder count and the gap to the next reminder:
+                 the workflow stays open and waits
+    flow_answer  the `answer` Update's one writer: asks the rule (flow.answer_refusal, through flow.answer) and records
+                 the answer once per wait; the answer already recorded is returned, never written twice; a run that takes
+                 a place waits for one again
+    flow_remind  a reminder of a wait for a person (or a standing pause): `run.late` for every run, kept in the run log,
+                 and the next gap, derived from past waits (runlog.gap) unless `[waits]` says otherwise
     flow_close   the run has ended (sfactory/flow.py `close`, the one end of every run), or the workflow failed
                  outside a step (an unreadable configuration, a lost repo) and it ends failed here, with why: a run of
                  failures pauses the flow's schedules, and its end is told as events; its agent session records go,
                  unless it failed (a failed run can be resumed). A person's stop (ops.stop_run) owes the same
-    flow_resume  a run the engine failed between steps opens again and goes on
+    flow_resume  the one take-over: a run the engine failed between steps, a waiting run `reconcile` opens a workflow for,
+                 a coalesced run handed to its own workflow, a run of the old session executor; it re-pins only a run it
+                 had to reopen
     flow_wake    a schedule's tick of a coalesced flow: its one run is asked to look
     emit_event   an event: every flow listening for it starts (to the catalog's chain depth)
 """
@@ -57,10 +65,11 @@ from temporalio.common import WorkflowIDConflictPolicy, WorkflowIDReusePolicy
 from temporalio.exceptions import ApplicationError, WorkflowAlreadyStartedError
 from temporalio.service import RPCError, RPCStatusCode
 
-from engine import attachments, attributes, behind, discuss, factory
+from engine import attachments, attributes, discuss, factory
 from engine import prlisten, process, sleeps
 from factory_runtime.temporal import liveness
 from engine.activities import upkeep
+from engine.activities.steppause import after_pause, paused, stop_for_pause
 from engine.activities.repo import gone_on
 from factory_runtime.temporal.liveness import heard
 from engine import settings as settings_mod
@@ -73,8 +82,10 @@ from engine.factory import flowstats, runlog, runner, targets, ui_fmt
 from engine.factory import outputs as factory_outputs
 from engine.factory import starts as factory_starts
 from engine.models import (
+    Answered,
     EmitInput,
     EmitResult,
+    FlowAnswerInput,
     FlowCheck,
     FlowInput,
     FlowHold,
@@ -86,6 +97,8 @@ from engine.models import (
     PrListenInput,
     PrListenResult,
     RunPaths,
+    WaitFacts,
+    flow_key,
 )
 from engine.settings import TASK_QUEUE, EngineSettings
 
@@ -123,14 +136,16 @@ def report_current(ref: FlowRef, run_id: str) -> None:
         activity.logger.warning("the report of run %s was not refreshed: %s", run_id, str(e)[:200])
 
 
-def _flow_error(e: Exception, inp: FlowStepInput | None = None) -> ApplicationError:
-    """The factory refused what the engine asked of it (a step that is not the open one, a run that is gone): the
-    contract's, with its record (`flow.move_refused`, at the step when there is one) and without its words, which
-    stay in the message: flow_close quotes them from the `problem` the workflow sends."""
+def _flow_error(e: Exception, inp: FlowStepInput | FlowAnswerInput | None = None, step: str = "",
+                type_: str = "FlowRefused") -> ApplicationError:
+    """The factory refused what the engine asked of it (a step that is not the open one, a run that is gone, an
+    answer the rule refuses: `Refused`): the contract's, with its record (`flow.move_refused`, at the step when there
+    is one) and without its words, which stay in the message: flow_close quotes them from the `problem` the workflow
+    sends."""
     refused = endingsources.FlowSource().ending(endingsources.RunFact(
         "move_refused", endingsources.excerpt_lines(Path(inp.ref.repo)) if inp else config.Logs().excerpt_lines,
-        step=inp.step if inp else "", cls=causes.CONTRACT))
-    return ApplicationError(str(e), endings.plain(refused, quote=False), type="FlowRefused", non_retryable=True)
+        step=step or getattr(inp, "step", ""), cls=causes.CONTRACT))
+    return ApplicationError(str(e), endings.plain(refused, quote=False), type=type_, non_retryable=True)
 
 
 def _wall_iso(seconds: float) -> str:
@@ -218,10 +233,6 @@ class FlowActivities:
     @activity.defn(name="flow_start")
     async def flow_start(self, inp: FlowInput) -> FlowStart:
         loop = asyncio.get_running_loop()
-        me = activity.info().workflow_id or ""
-
-        def running(workflow_id: str) -> bool:
-            return asyncio.run_coroutine_threadsafe(behind.is_open(self.client, workflow_id), loop).result()
 
         def go() -> FlowStart:
             ref = inp.ref
@@ -229,28 +240,26 @@ class FlowActivities:
             config.fetch(Path(ref.repo), branch)  # the pair: a change pushed from any machine is read by this run
             if not config.committed(Path(ref.repo), f"origin/{branch}"):
                 return FlowStart(ok=False, reason=f"not opted in: no .factory.toml on {branch}")
-            work = behind.flow_key(ref.project_id, ref.process, inp.target, inp.subject)
             try:
                 with merged(ref):
                     pass
             except Exception as e:  # noqa: BLE001 — a refused key, a flow field: the reader's own words
                 if install.newer_reads(Path(ref.repo), config.revision(Path(ref.repo), branch)):
-                    # one waiter per piece of work (a coalesced flow's next start looks again, so it never waits)
-                    if not inp.coalesce and (waiter := behind.wait(self.settings, work, me, running)):
-                        return FlowStart(ok=False, reason=f"an earlier start of {ref.process} on this waits for the "
-                                         f"engine's build that reads the repo ({waiter}): this one joins it")
+                    # no record of a waiter: the workflow starts the one waiter of this piece of work (`build-wait/<key>`,
+                    # a fixed id Temporal deduplicates), so two starts close together make one
                     return FlowStart(ok=False, behind=True, reason="the repo is ahead of this engine build: "
-                                     "it waits for the deploy that puts it right (" + str(e)[:200] + ")")
+                                     "it waits for the deploy that puts it right (" + str(e)[:200] + ")",
+                                     flow_key=flow_key(ref.project_id, ref.process, inp.target, inp.subject),
+                                     wants=str(e)[:200])
                 raise
-            behind.went_on(self.settings, work, me)  # the build reads it: no longer waits
             with merged(ref) as project:
                 if inp.coalesce and inp.trigger != "manual" and asyncio.run_coroutine_threadsafe(
                         switched_off(self.client, ref), loop).result():
                     return FlowStart(ok=False, reason="its schedule is paused: the flow is off")
                 kinds = ("event",) if inp.trigger == "event" else targets.BY_HAND
-                # every check a start passes (starts.check): the flow, the executor, the subject, what its blocks
-                # need: a schedule's or an event's start too, before any spend
-                if said := factory_starts.check(project, ref.process, "engine", inp.target, inp.subject, kinds):
+                # every check a start passes (starts.check): the flow, the subject, what its blocks need: a schedule's
+                # or an event's start too, before any spend
+                if said := factory_starts.check(project, ref.process, inp.target, inp.subject, kinds):
                     return FlowStart(ok=False, reason=said)
                 # a flow that decides at its trigger (sdlc.trigger_read): an event's or a schedule's start that its first
                 # step's own read finds idle records no run; any other answer, or a failed read, records it as before
@@ -294,12 +303,12 @@ class FlowActivities:
                           if inp.images else {})
                 try:  # one open run per subject (runlog.busy, checked with the insert): a person's or a schedule's
                     run = factory_starts.begin(
-                        project, ref.process, "engine", target=inp.target, subject=inp.subject, kinds=kinds, root="",
+                        project, ref.process, target=inp.target, subject=inp.subject, kinds=kinds, root="",
                         who=inp.who, session="", billing="plan", event=inp.event,
                         data={**inp.data, **record, **({runlog.SLOT: runlog.TAKES} if holds else {})},
                         depth=inp.depth,
                         workflow=activity.info().workflow_id,
-                        trigger="manual" if inp.trigger == "answer" else inp.trigger, person=inp.person,
+                        trigger=inp.trigger, person=inp.person,
                         execution=activity.info().workflow_run_id)
                 except (runlog.Busy, factory_starts.StartRefused) as e:
                     return FlowStart(ok=False, reason=str(e))
@@ -531,6 +540,7 @@ class FlowActivities:
                 except factory_flow.FlowError as e:
                     raise _flow_error(e, inp) from None
             discuss.done(inp.run_id, inp.step)  # its work is committed now: the discussion's record goes
+            runlog.unpause(inp.run_id, inp.step)  # a pause that landed as the step finished: no step of it is held now
             if not ended["ok"] and not ended.get("already") and ended["result"] in runlog.ENDED_BADLY:
                 run = runlog.get(inp.run_id)  # why, where the run's log is read (once): the sentence a person reads
                 row = next((r for r in reversed(run.steps) if r.step == inp.step), None) if run else None
@@ -672,20 +682,19 @@ class FlowActivities:
         await start_flow(self.client, inp, ONE)
 
     async def _freed(self, ref: FlowRef, run_id: str, event: str) -> None:
-        """Tell the runs waiting for a run place that a run ended or began to wait, and the listening flows when it is
-        on a task.
-        The id makes a retry start nothing twice; a run that is resumed and ends again has more steps, so another id.
-        News that can't be sent now never fails the run it is about: it is owed (`_tell`)."""
+        """Tell the runs waiting for a run place that a run ended or began to wait, and the listening flows: for a run on
+        any subject. The id makes a retry start nothing twice; a run that is resumed and ends again has more steps, so
+        another id. News that can't be sent now never fails the run it is about: it is owed (`_tell`)."""
         run = runlog.get(run_id)
         if run is None:
             return
         if run.data.get(runlog.SLOT):  # it held a place, or waited for one: whatever its subject, a place may be free
             await place_free(self.client)
-        if run.target != targets.TASK.key:
-            return
+        step = run.open_step.step if run.open_step else ""
         await self._tell(None, run, EmitInput(
             event=event, repo=ref.repo, id=f"{run.id}/{event}/{len(run.steps)}", depth=run.depth + 1,
-            data={"run": run.id, "task": run.subject, "flow": run.process, "result": run.result or ""}))
+            data={"run": run.id, "target": run.target, "subject": run.subject, "flow": run.process, "step": step,
+                  "result": run.result or ""}))
 
     async def _held_back(self, ref: FlowRef, run: Any) -> str:
         """Why the run may hand nothing over now, "" when it may: the chain of flows starting each other is at its
@@ -702,18 +711,25 @@ class FlowActivities:
 
     @activity.defn(name="flow_resume")
     async def flow_resume(self, inp: FlowStepInput) -> FlowStepResult:
-        """A run the engine failed between steps goes on in this workflow, on the flow as merged now (its pin went
-        when it ended). Tried again, it finds the run open and only says so again."""
+        """The one take-over (trigger `resume`): this workflow becomes the run's driver under the run log's lock. A run
+        that had ended (the engine failed it between steps) opens again on the flow as merged now, its pin having gone
+        with its end; an open run keeps the pin it has (a wait `reconcile` opens a workflow for, a coalesced run handed
+        to its own workflow). A run of the old session executor becomes the engine's. Tried again, it finds the run
+        open and its own, and changes nothing more."""
         workflow_id = activity.info().workflow_id
 
         def go() -> None:
             try:  # it takes the run over: a workflow still cleaning up after the run's end leaves it be (gone_on)
                 with factory_flow.taking_over(inp.run_id, workflow_id):
+                    run = runlog.get(inp.run_id)
+                    if run is not None and run.ended and runlog.resumable(run):  # an open run keeps the pin it has
+                        config.fetch(Path(inp.ref.repo))
+                        factory_flow.pin_run(Path(inp.ref.repo), inp.run_id, config.revision(Path(inp.ref.repo)))
                     runlog.reopen(inp.run_id)
+                    if run is not None and run.executor == runlog.SESSION_EXECUTOR:
+                        runlog.to_engine(inp.run_id)  # a session's run, open at the ship: the engine drives it now
             except runlog.RunLogError as e:
                 raise _flow_error(e, inp) from None
-            config.fetch(Path(inp.ref.repo))
-            factory_flow.pin_run(Path(inp.ref.repo), inp.run_id, config.revision(Path(inp.ref.repo)))
             report_current(inp.ref, inp.run_id)
 
         await asyncio.to_thread(go)
@@ -721,6 +737,11 @@ class FlowActivities:
 
     @activity.defn(name="flow_exec")
     async def flow_exec(self, inp: FlowStepInput) -> FlowStepResult:
+        """A script step's commands. The guard is first (steppause.after_pause: the only retry is a pause's). A person's
+        pause lets the commands end on their own, their result recorded (a command is not stopped half way: a retry
+        reads what it recorded, `flow.execute`), then the attempt stops as paused (steppause.stop_for_pause) and the run
+        goes on at the unpause."""
+        await after_pause(inp.run_id, inp.step)
         loop = asyncio.get_running_loop()
 
         def act(entry: dict[str, Any], run: Any, given: dict[str, str]) -> tuple[bool, str]:
@@ -767,11 +788,17 @@ class FlowActivities:
         # (factory_runtime/temporal/liveness.py), and a cancel (the run stopped, the worker shutting down) takes the command's whole group
         log = Path(flow_paths(self.settings, inp.ref, inp.run_id).log)
         liveness.says(lambda: heard(f"running {inp.step}'s commands", log))
+        work = asyncio.ensure_future(asyncio.to_thread(go))
         try:
-            done = await asyncio.to_thread(go)
+            done = await asyncio.shield(work)
         except asyncio.CancelledError:
-            await asyncio.to_thread(process.kill_stale, record)
-            raise
+            if not paused():
+                await asyncio.to_thread(process.kill_stale, record)
+                raise
+            with contextlib.suppress(Exception):  # its result, whatever it is, is recorded: the retry reads it
+                await work
+            await stop_for_pause(inp.run_id, inp.step, f"its commands ended; log {log}",
+                                 heard("paused by a person", log))
         await asyncio.to_thread(report_current, inp.ref, inp.run_id)
         run = runlog.get(inp.run_id)
         assert run is not None
@@ -820,46 +847,112 @@ class FlowActivities:
                 said=said)))
 
     @activity.defn(name="flow_wait")
-    async def flow_wait(self, inp: FlowStepInput) -> FlowStepResult:
-        """The human step opens through the one writer of a wait (flow.wait_for_person, the session's too): its brief is
-        written while the run's worktree is there (the same as `factory brief`; its written views come from one cheap
-        agent pass, kept per head commit), and the run waits in the inbox. Asking again (a retry) changes nothing. A
-        brief that can't be made never stops the run from waiting. With `note`, an agent step is blocked on that
-        question: the wait is its own open step, the same way. A question a step recorded as it ended (it
-        failed the same way again) may be answered before this wait: the answer took the run over in a workflow of its
-        own, and this one records nothing and tells nobody (not ok; its next read says where the run went)."""
+    async def flow_wait(self, inp: FlowStepInput) -> WaitFacts:
+        """The wait for a person opens through the one writer of a wait (flow.wait_for_person): its brief is written
+        while the run's worktree is there (the same as `factory brief`; its written views come from one cheap agent pass,
+        kept per head commit). A wait already open (a retry, a new execution after a move, a run `reconcile` opened a
+        workflow for) is only read again: the writer changes nothing then. A brief that can't be made never stops the
+        run from waiting. With `note`, an agent step is blocked on that question: the wait is its own open step, the same
+        way. Returns what `flow.wait_of` says of it (the one reader), the reminders already sent (the run log counts
+        them) and the seconds to the next reminder; not ok when another workflow took the run over first (it records
+        nothing and tells nobody; its next read says where the run went)."""
         workflow_id = activity.info().workflow_id
 
-        def go() -> FlowStepResult:
+        def go() -> WaitFacts:
             run = runlog.get(inp.run_id)
             assert run is not None
             if run.held == runlog.PLACE:  # answered and asking again before it worked: it waits for the person only
                 runlog.hold(run.id, "")
-            question = inp.note
             with contextlib.ExitStack() as stack:
                 flow: Any = None
                 try:  # only opening the merged flow falls back; any other error reaches Temporal and fails the run
                     flow = stack.enter_context(merged(inp.ref, inp.run_id))
                 except Exception as e:  # noqa: BLE001 — the flow can't be read: the run still waits, through the same writer
-                    unread = f": {str(e)[:200]}"
+                    unread = f"the flow could not be read: {str(e)[:200]}"
                 else:
                     unread = ""
                 on = flow is not None and settings_mod.load().unattended  # its written views are an agent pass
                 try:
-                    note = "; " + factory_flow.wait_for_person(
+                    factory_flow.wait_for_person(
                         run.id, inp.step, flow, write_views=on,
-                        unwritten="" if on or flow is None else factory_brief.SPEND_OFF, question=question,
-                        workflow=workflow_id) + unread
-                except factory_flow.Moved as e:
-                    return FlowStepResult(ok=False, message=f"answered before it waited: {e}")
+                        unwritten="" if on or flow is None else factory_brief.SPEND_OFF, question=inp.note,
+                        workflow=workflow_id)
+                except factory_flow.Moved:
+                    return WaitFacts(ok=False)
             report_current(inp.ref, inp.run_id)
-            return FlowStepResult(ok=True, message=f"waiting for an answer to {inp.step}{note}")
+            return self._facts(inp, unread)
 
-        waits = await asyncio.to_thread(go)
-        if waits.ok:
+        facts = await asyncio.to_thread(go)
+        if facts.ok:
             await self._freed(inp.ref, inp.run_id, "run.waiting")
             await self._asks_again(inp)
-        return waits
+        return facts
+
+    def _facts(self, inp: FlowStepInput, unread: str = "") -> WaitFacts:
+        """The open wait as `flow.wait_of` reads it, with its reminder count and the seconds to its next reminder."""
+        run = runlog.get(inp.run_id)
+        assert run is not None
+        row = run.open_step
+        wait = factory_flow.wait_of(run)
+        step = row.step if row else inp.step
+        attempt = row.attempt if row else inp.attempt
+        if wait is None:  # recorded and not readable as a person's wait: shown as unread, never hidden
+            return WaitFacts(kind=factory_flow.UNREAD, step=step, attempt=attempt, says=unread or "the wait cannot be read",
+                             since=row.begun if row else "", trouble=unread)
+        reminded = runlog.reminders(run.id, row.seq) if row else 0
+        gap, why = self._gap(inp.ref, run, step)
+        remind_after = 0.0
+        if gap:
+            begun = runlog.parse_ts(wait.since)
+            due = (begun.timestamp() + gap * (reminded + 1)) if begun else 0.0
+            # the next reminder, counted from when the wait began; one already due is sent at once (the smallest time a
+            # timer takes), so a wait that moved to a new execution goes on where it was
+            remind_after = max(due - dt.datetime.now(dt.timezone.utc).timestamp(), dt.timedelta.resolution.total_seconds())
+        trouble = "; ".join(t for t in (unread, why) if t)
+        return WaitFacts(kind=wait.kind, step=step, attempt=attempt, ask=factory_flow.ask_seq(run.id, step),
+                         says=wait.asks or wait.says, since=wait.since,
+                         trouble=trouble, reminded=reminded, remind_after=remind_after)
+
+    def _gap(self, ref: FlowRef, run: Any, step: str) -> tuple[float, str]:
+        """(seconds between reminders, what it is taken from when not the history): `flow.wait_gap` with `remind`, over
+        the project's `[waits]` as the engine's view of the run reads them (`merged`, the run's pinned pair: the read
+        every engine face makes through `ops._resolver`) and the window history is kept for, so a reminder comes when
+        every face says late, settings that cannot be read included. 0 only when a person turned reminders off, the one
+        wait with no deadline, by their choice."""
+        gap, why = factory_flow.wait_gap(run, step, lambda r: merged(ref, r.id), self.settings.retention_days,
+                                         remind=True)
+        return float(gap), str(why)
+
+    @activity.defn(name="flow_remind")
+    async def flow_remind(self, inp: FlowStepInput) -> float:
+        """A reminder of the run's open wait for a person (or of a standing pause): with `reminded` n, the nth reminder,
+        kept in the run log once (a retry finds it counted) and told as `run.late` for every run, whatever its subject;
+        with none, only the gap is read. Returns the seconds to the next one, read again from `[waits]` and the history,
+        so a change of either reaches a waiting run at its next reminder; 0 when there is none (no open step, or a
+        person turned reminders off)."""
+        def go() -> tuple[float, int, Any]:
+            run = runlog.get(inp.run_id)
+            row = run.open_step if run is not None and not run.ended else None
+            if run is None or row is None:
+                return 0.0, 0, None
+            gap, _ = self._gap(inp.ref, run, row.step)
+            count = runlog.reminders(run.id, row.seq)
+            if inp.reminded and count < inp.reminded:
+                count = runlog.remind(run.id, row.seq, row.step, gap)
+            return gap, count, run
+
+        gap, count, run = await asyncio.to_thread(go)
+        if inp.reminded and run is not None:
+            row = run.open_step
+            assert row is not None
+            begun = runlog.parse_ts(row.begun)
+            waited = int(dt.datetime.now(dt.timezone.utc).timestamp() - begun.timestamp()) if begun else 0
+            await self._tell(inp, run, EmitInput(
+                event="run.late", repo=inp.ref.repo, depth=run.depth + 1,
+                id=f"{run.id}/run.late/{row.step}-{row.attempt}/{count}",
+                data={"run": run.id, "target": run.target, "subject": run.subject, "flow": run.process,
+                      "step": row.step, "attempt": str(row.attempt), "reminded": str(count), "waited": str(waited)}))
+        return gap
 
     async def _asks_again(self, inp: FlowStepInput) -> None:
         """A run that waits on whether it goes on after failing the same way again (flow.asks_again) is news, as a
@@ -875,17 +968,28 @@ class FlowActivities:
                   "cause": factory_flow.again_class(run.id, step)}))
 
     @activity.defn(name="flow_answer")
-    async def flow_answer(self, inp: FlowStepInput) -> FlowStepResult:
-        def go() -> FlowStepResult:
+    async def flow_answer(self, inp: FlowAnswerInput) -> Answered:
+        """The answer the `answer` Update carries, checked by the one rule (flow.answer_refusal, asked by flow.answer)
+        and recorded by the one writer, once per wait: the answer already recorded for this wait (this Update's, or
+        the step attempt's) is returned and nothing is written, so a lost result or a second try never answers twice.
+        A refusal is the rule's, non-retryable `Refused`, in its own words."""
+        given = inp.answer
+        workflow_id = activity.info().workflow_id
+
+        def go() -> Answered:
             with merged(inp.ref, inp.run_id) as project:
-                try:  # the run goes on in this workflow now: the answer records it as the run's
-                    factory_flow.answer(project, inp.run_id, inp.step, inp.outcome, inp.who, inp.person, inp.note,
-                                        workflow=activity.info().workflow_id)
+                try:  # the run goes on in this workflow: the answer records it as the run's
+                    done = factory_flow.answer(project, inp.run_id, given.step, given.outcome, given.who, given.person,
+                                               given.note, workflow=workflow_id, attempt=given.attempt,
+                                               update_id=inp.update_id)
                 except factory_flow.FlowError as e:
-                    raise _flow_error(e, inp) from None
-            runlog.wait_for_place(inp.run_id)  # it goes on: it takes a run place again before it works (flow_place)
-            report_current(inp.ref, inp.run_id)
-            return FlowStepResult(ok=True, message=inp.outcome)
+                    raise _flow_error(e, inp, given.step, "Refused") from None
+            if not done.get("already"):
+                runlog.wait_for_place(inp.run_id)  # it goes on: it takes a run place again before it works (flow_place)
+                report_current(inp.ref, inp.run_id)
+            return Answered(run_id=inp.run_id, step=given.step, outcome=str(done.get("outcome") or done["result"]),
+                            who=str(done.get("who") or given.who), at=str(done.get("at") or runlog.now()),
+                            update_id=str(done.get("update_id") or ""), next=str(done.get("next") or ""))
 
         return await asyncio.to_thread(go)
 

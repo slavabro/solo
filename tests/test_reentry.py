@@ -23,7 +23,7 @@ from test_flow import FEATURE, SHOP, SLEPT, Base, git, make_project, told  # noq
 
 # design → review (an agent that edits the design) → approve, whose `changes` goes back to design
 LOOP = {
-    "name": "Design loop", "description": "Design, review, approve.", "runs_in": ["session"],
+    "name": "Design loop", "description": "Design, review, approve.",
     "triggers": [{"manual": True}],
     "steps": [
         {"id": "design", "block": "repo:design", "stage": "Design"},
@@ -33,7 +33,7 @@ LOOP = {
 }
 # a run that comes round to the agent step with nothing sending it back: `approved` leads to design again
 ROUND = {
-    "name": "Round", "description": "Design, then round again.", "runs_in": ["session"],
+    "name": "Round", "description": "Design, then round again.",
     "triggers": [{"manual": True}],
     "steps": [
         {"id": "design", "block": "repo:design", "stage": "Design"},
@@ -45,7 +45,7 @@ ROUND = {
 DESIGN_PLAN = [{"name": "plan the review", "run": 'factory lenses --plan "$FACTORY_OUT" --design design.md'}]
 # design → the shipped design review (`factory:review-design`) → approve, whose `changes` goes back to design
 REVIEWED = {
-    "name": "Reviewed", "description": "Design, the shipped review, approve.", "runs_in": ["session"],
+    "name": "Reviewed", "description": "Design, the shipped review, approve.",
     "triggers": [{"manual": True}],
     "steps": [
         {"id": "design", "block": "repo:design", "stage": "Design"},
@@ -56,7 +56,7 @@ REVIEWED = {
 }
 # build → the shipped review gate (`factory:review-code`) and its bar → the merge approval, whose `changes` goes back to build
 GATE = {
-    "name": "Gate", "description": "Build, the shipped review gate, the merge approval.", "runs_in": ["session"],
+    "name": "Gate", "description": "Build, the shipped review gate, the merge approval.",
     "triggers": [{"manual": True}],
     "steps": [
         {"id": "build", "block": "repo:build", "stage": "Build"},
@@ -104,8 +104,8 @@ def paragraph(context: str) -> str:
 
 
 class Session(Base):
-    """The session executor: the test does what the conversation does for an agent step (edits the work, then
-    `flow.end`)."""
+    """An engine run driven step by step: the test does what an agent step does (edits the work, then `flow.end`). A
+    step sent back is told of the factory's merge of main (`flow.catches_up`)."""
 
     def setUp(self):
         super().setUp()
@@ -156,7 +156,7 @@ class SentBackWithWords(Session):
         self.assertEqual((nxt["step"]["id"], nxt["attempt"]), ("design", 2))
         began = flow.begin(self.p, run_id, "design")
         folder = flow.inputs_folder(run_id, "design", 2) / "reentry"
-        want = expected(asked("Approve", "Name the table orders"))
+        want = expected(asked("Approve", "Name the table orders"), merged=True)
         self.assertEqual(paragraph(began["context"]), want)
         self.assertIn(f"Read also, in {folder}: previous.md", began["context"])
         files = files_of(run_id, "design", 2)
@@ -190,7 +190,7 @@ class Revised(Session):
         nxt = flow.advance(self.p, runlog.get(run_id))
         self.assertEqual((nxt["step"]["id"], nxt["attempt"]), ("revise-design", 1))
         began = flow.begin(self.p, run_id, "revise-design")
-        want = expected(asked("Approve", "Name the table orders"))  # worded as a change: skills match these words
+        want = expected(asked("Approve", "Name the table orders"), merged=True)  # worded as a change: skills match these words
         self.assertEqual(paragraph(began["context"]), want)
         folder = flow.inputs_folder(run_id, "revise-design", 1) / "reentry"
         self.assertIn(f"Read also, in {folder}: previous.md", began["context"])
@@ -368,7 +368,7 @@ class FailedOrInterrupted(Session):
         self.assertEqual((note.sentence, note.quote), ("At Verify, its check was not met.", ""))
         began = flow.begin(self.p, run_id, "build")
         log = outputs.folder(run_id, "verify", 1) / "log.txt"  # its kept output, where the step opens it
-        want = expected(f"- Verify failed: At Verify, its check was not met.\nOpen the whole output: {log}")
+        want = expected(f"- Verify failed: At Verify, its check was not met.\nOpen the whole output: {log}", merged=True)
         self.assertEqual(paragraph(began["context"]), want)
         self.assertEqual(files_of(run_id, "build", 2)["feedback.md"], want + "\n")
 
@@ -589,7 +589,7 @@ class Engine(Base):
         self.addCleanup(at.__exit__, None, None, None)
 
     def start(self, process: str) -> str:
-        return runlog.start(SHOP, str(self.tree), process, target="task", subject="T-7", executor="engine").id
+        return runlog.start(SHOP, str(self.tree), process, target="task", subject="T-7").id
 
     def main_moves(self, name: str, text: str) -> None:
         (self.seed / name).write_text(text)
@@ -629,15 +629,6 @@ class Engine(Base):
         self.assertIn("brought in 1 path(s) besides: not this branch's change.", files["changes.md"])  # the merge's
         self.assertNotIn("moved.md", files["changes.md"])  # counted, never listed as the branch's own
         self.assertTrue((self.tree / "moved.md").exists())
-
-    def test_a6_a_session_run_is_not_told_of_a_merge(self):
-        run_id = runlog.start(SHOP, str(self.repo), "loop", target="task", subject="T-8").id
-        for step in ("design", "review"):
-            flow.begin(self.p, run_id, step)
-            flow.end(self.p, run_id, step, "ok")
-        flow.answer(self.p, run_id, "approve", "changes", note="again")
-        context = flow.begin(self.p, run_id, "design")["context"]
-        self.assertEqual(paragraph(context), expected(asked("Approve", "again")))
 
     def test_a5_an_interrupted_attempt_does_not_merge_main(self):
         run_id = self.start("loop")

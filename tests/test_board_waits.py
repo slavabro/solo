@@ -46,7 +46,7 @@ class TheBoardMarksWaitsByTheReader(unittest.TestCase):
                            board.Filters(), {}, waits=waits, now=self.NOW)
 
     def at(self, key: str, step: str) -> runlog.Run:
-        r = runlog.start("o/r", "/x", FLOW.id, target="task", subject=key, executor="engine")
+        r = runlog.start("o/r", "/x", FLOW.id, target="task", subject=key)
         runlog.begin(r.id, step)
         got = runlog.get(r.id)
         assert got is not None

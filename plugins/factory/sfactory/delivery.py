@@ -317,8 +317,7 @@ def publish_release(cfg: Config, run: runlog.Run | None, tag: str, notes: Path, 
     tag = (tag or (run.data.get("tag", "") if run else "")).strip()
     if not TAG.fullmatch(tag):
         raise DeliveryError(f"`{tag}` is not a tag: give the step's input `tag` (e.g. v1.4.0), or start the run with "
-                            "it as its data (`factory sdlc run start … --data tag=v1.4.0`, `factory engine flow run "
-                            "… --data tag=v1.4.0`)")
+                            "it as its data (`factory engine flow run … --data tag=v1.4.0`)")
     if not notes.is_file():
         raise DeliveryError(f"no notes at {notes}")
     root = cfg.root

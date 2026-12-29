@@ -144,6 +144,9 @@ class Read:
     run: Callable[[Ctx, dict[str, str]], Any]
     scope: Scope = "read"
     settings: tuple[str, ...] = ()  # the settings it shows with their values, by name (above P)
+    # what it answers when the face's liveness bound passes before it returns (a long poll: its caller asks again);
+    # None for every other read, which answers 504 then
+    still: dict[str, Any] | None = None
     desk: bool = False  # answered only by the Desk's process (its live hub): every face outside it asks the Desk's API
 
 
@@ -817,6 +820,15 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
            lambda ctx, f: ctx.on_engine(lambda c: ops.resume_run(c, ctx.settings, _need(f, "run")[0], who=ctx.who)),
            (Field("run", "the run's id"),),
            preview=lambda ctx, f: ops.resume_preview(ctx.settings, _need(f, "run")[0])),
+    Action("flow-pause", "/runs/pause", "pause a run's running step: its session stops and its work is kept until you "
+           "unpause it", lambda ctx, f: ctx.on_engine(lambda c: ops.pause_run(c, ctx.settings, _need(f, "run")[0],
+                                                                                who=ctx.who, note=f.get("note", ""))),
+           (Field("run", "the run's id"), Field("note", "why, for whoever unpauses it", False)),
+           preview=lambda ctx, f: ops.pause_preview(ctx.settings, _need(f, "run")[0])),
+    Action("flow-unpause", "/runs/unpause", "go on with a paused step, in its own session",
+           lambda ctx, f: ctx.on_engine(lambda c: ops.unpause_run(c, ctx.settings, _need(f, "run")[0], who=ctx.who)),
+           (Field("run", "the run's id"),),
+           preview=lambda ctx, f: ops.unpause_preview(ctx.settings, _need(f, "run")[0])),
     Action("answer", "/decisions/answer", "answer a decision a run waits for", _answer,
            (Field("run", "the run's id"), STEP, Field("outcome", "the answer, as the decision lists it"),
             Field("note", "what to change, for the step that runs again", required=False))),
@@ -942,8 +954,23 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
                                                                      _all_but_project(f)),
                                          "live": ops.moved(ctx.settings, _project(ctx, f))}),
            settings=tuple(setting(f"deploy.{s.key}") for s in deploy_policy.at(deploy_policy.PROJECT))),
-    Action("reconcile", "/engine/reconcile", "make the schedules match every project's flows, as merged",
-           lambda ctx, f: {"report": ctx.on_engine(lambda c: ops.reconcile(c, ctx.settings, who=ctx.who))}),
+    Action("reconcile", "/engine/reconcile", "make the schedules match every project's flows, as merged, move the runs "
+           "that can move onto the current build, and open a workflow for each run that waits with none",
+           lambda ctx, f: {"report": ctx.on_engine(lambda c: ops.reconcile(c, ctx.settings, who=ctx.who))},
+           preview=lambda ctx, f: ctx.on_engine(lambda c: ops.reconcile_preview(c, ctx.settings))),
+    Action("release-waits", "/engine/release-waits", "before going back to a build older than open waits: each "
+           "workflow that waits for an answer lets its wait go and ends, its run log keeping the wait, so the older build "
+           "answers it; this build's reconcile opens none of them again, and a released run waits with no answer until "
+           "that build is made current or take-back-release opens it here again",
+           lambda ctx, f: {"report": ctx.on_engine(lambda c: ops.release_waits(c, ctx.settings, who=ctx.who))},
+           preview=lambda ctx, f: {"releases": ctx.on_engine(lambda c: ops.release_waits(c, ctx.settings,
+                                                                                         preview=True))}),
+    Action("take-back-release", "/engine/take-back-release", "when going back was dropped or the older build's deploy "
+           "failed: open a workflow on this build again for each run whose wait release-waits let go, so this build "
+           "answers it",
+           lambda ctx, f: {"report": ctx.on_engine(lambda c: ops.take_back_release(c, ctx.settings, who=ctx.who))},
+           preview=lambda ctx, f: {"opens": ctx.on_engine(lambda c: ops.take_back_release(c, ctx.settings,
+                                                                                         preview=True))}),
     Action("emit", "/events/emit", "send an event: every flow listening for it starts", _emit,
            (Field("event", "the event's name, e.g. pr.merged"), Field("project", "only this project's flows", False),
             Field("data", "a JSON object of strings", False))),
@@ -1198,6 +1225,12 @@ def _deploy(ctx: Ctx, p: dict[str, str]) -> Any:
     return found
 
 
+async def _stuck_runs(client: Any, settings: Any) -> dict[str, Any]:
+    from engine import health
+
+    return health.stuck_view(await health.read(client, settings))
+
+
 def _projects(ctx: Ctx, p: dict[str, str]) -> Any:
     snap = ctx.on_engine(lambda c: ops.snapshot(c, ctx.settings))
     return [{"id": r.project, "name": r.label, "checkout": r.entry, "problem": r.problem, "flows": r.processes,
@@ -1207,6 +1240,10 @@ def _projects(ctx: Ctx, p: dict[str, str]) -> Any:
 READS: dict[str, Read] = {r.name: r for r in (
     Read("engine", "/engine", "the engine: builds, workers, schedules, settings",
          lambda ctx, p: ctx.on_engine(lambda c: ops.snapshot(c, ctx.settings)), settings=("engine.toml:*",)),
+    Read("stuck-runs", "/engine/stuck-runs", "the open runs that cannot move (a workflow task that keeps failing, or a "
+         "run pinned to a build no worker polls): each run, its flow and why; `error` says why it could not be read "
+         "(unknown, never none), `says` the health's sentence for them",
+         lambda ctx, p: ctx.on_engine(lambda c: _stuck_runs(c, ctx.settings))),
     Read("deploy-source", "/engine/deploy-source", "where the engine's code comes from (deploy-source.toml): each "
          "setting's value, and the whole in words", lambda ctx, p: _deploy_source(), settings=("deploy-source.toml:*",)),
     Read("machines", "/machines", "the fleet: every machine and its roles", lambda ctx, p: ops.fleet(ctx.settings)),
@@ -1289,6 +1326,13 @@ READS: dict[str, Read] = {r.name: r for r in (
          "effect, whether it was set, and the default it is derived from", lambda ctx, p: ops.at_once(ctx.settings),
          settings=("engine.toml:max_parallel", "engine.toml:at_once")),
     Read("decisions", "/decisions", "every decision a run waits for", lambda ctx, p: ops.inbox(ctx.settings)),
+    Read("flow-watch", "/runs/{id}/watch", "wait until a run needs a person, ends or fails, then say which, what it asks and "
+         "the command that answers it (state: waits, ended, failed; still when the face's bound passed: ask again)",
+         lambda ctx, p: ctx.on_engine(lambda c: ops.watch_run(c, ctx.settings, _need(p, "id")[0])),
+         still={"state": "still"}),
+    Read("waits", "/projects/{project}/waits", "how long runs wait for a person and whether reminders help, by flow and "
+         "step, over the run log's window: waits, median, longest, reminders, helped; and the [waits] settings",
+         lambda ctx, p: ops.wait_report(ctx.settings, _project(ctx, p)), settings=(setting("waits.*"),)),
     Read("costs", "/costs", "agent spend, every day since the first or over the last `days`",
          lambda ctx, p: ops.costs_view(ctx.settings, days=_window(p))),
     Read("actions", "/actions", "every change made, by whom, newest first, a page at a time (per, page)",

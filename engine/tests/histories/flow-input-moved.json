@@ -1,0 +1,10 @@
+{
+ "payloads": [
+  {
+   "metadata": {
+    "encoding": "anNvbi9wbGFpbg=="
+   },
+   "data": "eyJyZWYiOnsicmVwbyI6Ii9wcml2YXRlL3RtcC9jbGF1ZGUtNTAxL3RtcGF4Ml9zZXd1L2RlbW8iLCJwcm9qZWN0X2lkIjoibG9jYWwvZGVtbyIsInByb2Nlc3MiOiJkZW1vIn0sInJ1bl9pZCI6ImRlbW8tMjAyNjEyMjgtMjMwODA2LW1hY2Jvb2stcHJvLTAwMDAiLCJ0YXJnZXQiOiJ0YXNrIiwic3ViamVjdCI6IlQtMSIsIndobyI6ImNsaSIsInBlcnNvbiI6dHJ1ZSwidHJpZ2dlciI6Im1vdmVkIiwiZXZlbnQiOiIiLCJkYXRhIjp7fSwiZGVwdGgiOjAsImNvYWxlc2NlIjpmYWxzZSwiaW1hZ2VzIjpbXSwiY2FycmllZCI6eyJhZ2VudHMiOnRydWUsImZhaWxlZCI6IiIsImFnYWluIjpmYWxzZSwiZmlyc3RfaWQiOiIiLCJ0cmlnZ2VyIjoibWFudWFsIn19"
+  }
+ ]
+}

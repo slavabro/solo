@@ -226,7 +226,7 @@ def timing() -> str:
         return HERE
 
     view = ops.FlowView("acme/shop", "", "feature-delivery", "Feature delivery", "origin/main", [], {},
-                        ("opus", "sonnet"), engine=True)
+                        ("opus", "sonnet"))
     build = {"id": "build", "kind": "agent", "settings": {"model": {"value": "sonnet"}}}
     approve = {"id": "approve", "kind": "human"}
     flow = "feature-delivery"

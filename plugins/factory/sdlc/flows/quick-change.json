@@ -3,10 +3,6 @@
   "description": "A small task (a colour, a touch-up, a copy fix), or any task you want built with no stop before the merge: a short design checked by code, one build that changes, tests what it touched and syncs the docs, a lighter review, the PR (opened held) and CI on it, and the reviewed work pushed with CI on it again. No design review and no design approval. Your approval of the merge stays (or the project's [landing] rules); the lane lands it, and the task closes once its rollout is healthy.",
   "simple": true,
   "department": "engineering",
-  "runs_in": [
-    "engine",
-    "session"
-  ],
   "triggers": [
     {
       "manual": true,

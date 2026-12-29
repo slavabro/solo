@@ -2,8 +2,8 @@
 
 Every layer is data, and none names a project (reference: docs/factory-sdlc.md; design: docs/designs/sdlc.md):
 
-- the factory catalog, `plugins/factory/sdlc/catalog.toml`: the vocabularies (models, ask modes, executors,
-  resources, events) and the defaults per block kind;
+- the factory catalog, `plugins/factory/sdlc/catalog.toml`: the vocabularies (models, ask modes, resources,
+  events) and the defaults per block kind;
 - factory blocks, `plugins/factory/sdlc/blocks/<id>.toml`, referenced as `factory:<id>`;
 - factory starters, `plugins/factory/sdlc/processes/<id>.json`, ready-made flows a project starts from;
 - the factory's action flows, `plugins/factory/sdlc/flows/<id>.json`: the default flow of each catalog action
@@ -45,7 +45,20 @@ from .ui import fmt as ui_fmt
 from .config import CONFIG_NAME, Config
 
 FACTORY_DIR = Path(__file__).resolve().parents[1] / "sdlc"
-KNOWN_EXECUTORS = ("session", "engine")  # where a skill can run as an agent step (CI runs checks only)
+RUNS_IN_GONE = "`runs_in` is gone: every run executes in the engine"  # why a flow or a block naming it is warned
+# keys a flow, a patch flow or a block once had and no longer reads: accepted, ignored, and `check` warns to delete them
+# (as RETIRED_SETTINGS), so one stale key never stops a project
+RETIRED_KEYS = {"runs_in": RUNS_IN_GONE}
+# the run news that once carried a `task` key: a run on any subject carries `target` and `subject` instead
+RUN_NEWS = ("run.waiting", "run.ended", "run.late")
+TASK_KEY_GONE = ("the run news ({}) carries no `task`: a run on any subject says it with `target` (task, project, …) and `subject` (its key)")
+# `factory sdlc run` commands that drove a session's run, gone with it: what to run instead (one spelling per action)
+RUN_GONE = {"start": "start it with `factory engine flow run PROCESS`, then `factory engine flow watch RUN`",
+            "next": "`factory engine flow watch RUN` says when it needs you and the command that answers it",
+            "answer": "answer with `factory engine flow answer RUN STEP OUTCOME`",
+            "stop": "stop it with `factory engine flow stop RUN`",
+            "begin": "the engine runs every step", "end": "the engine runs every step",
+            "exec": "the engine runs every step"}
 KINDS = ("agent", "script", "human", "flow")  # an AI runs a skill · code runs · a person decides (D-31) · a flow step runs
 # another flow's steps (callflow.py)
 ON_FAIL_WORDS = ("stop", "continue")  # a script's on_fail, besides going back: {"back_to": step}
@@ -56,8 +69,8 @@ EVENT = re.compile(r"[a-z][a-z0-9_]*(?:\.[a-z0-9_]+)+")
 REF = re.compile(r"(factory|repo|skill):([a-z][a-z0-9-]*)")
 EXIT_TARGETS = ("next", "end")  # besides a step id
 
-# Settings a step of each kind may carry (and its block may default), besides COMMON_KEYS. An agent step that (or
-# whose block) names a model runs on its own context in a session; without one it runs in the conversation.
+# Settings a step of each kind may carry (and its block may default), besides COMMON_KEYS. An agent step runs in the
+# engine on the project's `[agent]` client, on the model it (or its block) names.
 KIND_SETTINGS: dict[str, frozenset[str]] = {
     "agent": frozenset({"model", "instructions", "before", "after", "makes", "inputs", "exits", "resume",
                         "transient_retries", "budget_minutes"}),  # the last two: RETIRED_SETTINGS, accepted, not read
@@ -69,7 +82,7 @@ KIND_SETTINGS: dict[str, frozenset[str]] = {
 INHERITED = ("model", "inputs", "makes", "before", "after")
 COMMON_KEYS = frozenset({"id", "block", "stage", "description", "when", "requires", "side"})
 PARALLEL_KEYS = frozenset({"id", "steps", "stage", "description"})
-BLOCK_KEYS = frozenset({"kind", "name", "does", "skill", "run", "run_from", "runs_in", "needs", "reads", "touches", "takes",
+BLOCK_KEYS = frozenset({"kind", "name", "does", "skill", "run", "run_from", "needs", "reads", "touches", "takes",
                         "defaults", "checkout", "production", "edits_rules", "read_only", "merges_main", "changes_code",
                         "outcomes", "hands_over", "needs_after", "step_inputs", "waits", "role"})
 INPUT = re.compile(r"[a-z][a-z0-9_]*")  # an input's name: $FACTORY_IN_<NAME> for a script
@@ -108,9 +121,9 @@ PRODUCTION_ACTS = {"pause": "pauses releases into the run's environment",
                    "resume": "resumes releases into the run's environment",
                    "request": "asks the deploy record to roll a release out through the run's environment"}
 PRODUCTION = "production"  # the resource a production block touches: no other block may name it
-PROCESS_KEYS = frozenset({"name", "description", "department", "runs_in", "triggers", "limits", "steps", "copied_from", "parallel",
+PROCESS_KEYS = frozenset({"name", "description", "department", "triggers", "limits", "steps", "copied_from", "parallel",
                           "starts_at", "coalesce", "simple"})
-PATCH_FLOW_KEYS = frozenset({"extends", "patch", "name", "description", "department", "runs_in", "triggers", "limits"})
+PATCH_FLOW_KEYS = frozenset({"extends", "patch", "name", "description", "department", "triggers", "limits"})
 # A factory block or flow that was renamed keeps its old id here for a release, so a project's flow that names it still runs and
 # `check` says what to change: {"factory:old-id": "factory:new-id"}. Step ids and block ids of the shipped flows are a contract.
 BLOCK_ALIASES: dict[str, str] = {}
@@ -155,7 +168,6 @@ class Catalog:
     models: list[str]
     cheap_model: str
     asks: list[str]
-    executors: list[str]
     human_outcomes: list[str]
     binds: list[str]
     gated_resources: list[str]
@@ -189,7 +201,6 @@ class Block:
     skill: str = ""  # agent: the skill it runs
     run: list[str] = field(default_factory=list)  # script: the commands
     run_from: str = ""  # script: a .factory.toml setting holding the commands (e.g. "verify")
-    runs_in: list[str] = field(default_factory=list)
     needs: list[str] = field(default_factory=list)  # project settings that must be set (config.fact names: `ci.gate`)
     reads: list[str] = field(default_factory=list)  # project settings it uses when they are set; shown, never required
     touches: str = ""  # a resource its steps touch, shown with them (e.g. deploy)
@@ -263,7 +274,7 @@ def _strs(value: Any) -> bool:
 def load_catalog(directory: Path = FACTORY_DIR) -> Catalog:
     path = directory / "catalog.toml"
     raw = _toml(path)
-    lists = ("models", "asks", "executors", "human_outcomes", "binds", "gated_resources", "person_acts")
+    lists = ("models", "asks", "human_outcomes", "binds", "gated_resources", "person_acts")
     tables = ("resources", "events", "roles")
     ints = ("chain_depth",)
     known = set(lists) | set(tables) | set(ints) | {"defaults", "views", "review_sets", "actions", "cheap_model", "unattended", "windows"}
@@ -308,7 +319,7 @@ def load_catalog(directory: Path = FACTORY_DIR) -> Catalog:
     for aid, action in actions.items():
         problems += [f"[actions.{aid}]: {p}" for p in action_problems(action)]
     catalog = Catalog(
-        models=raw["models"], cheap_model=raw["cheap_model"], asks=raw["asks"], executors=raw["executors"], human_outcomes=raw["human_outcomes"], binds=raw["binds"],
+        models=raw["models"], cheap_model=raw["cheap_model"], asks=raw["asks"], human_outcomes=raw["human_outcomes"], binds=raw["binds"],
         gated_resources=raw["gated_resources"], person_acts=raw["person_acts"],
         chain_depth=raw["chain_depth"],
         resources=raw["resources"], events=raw["events"], defaults=defaults, views=views, review_sets=review_sets,
@@ -384,7 +395,7 @@ def load_block(path: Path, ref: str, catalog: Catalog) -> tuple[Block | None, li
         raw = _toml(path)
     except SdlcError as e:
         return None, [str(e)]
-    problems = [f"unknown key `{k}`" for k in sorted(set(raw) - BLOCK_KEYS)]
+    problems = [f"unknown key `{k}`" for k in sorted(set(raw) - BLOCK_KEYS - set(RETIRED_KEYS))]
     kind = raw.get("kind")
     if kind not in KINDS:
         return None, [f"{path}: `kind` must be one of {', '.join(KINDS)}"]
@@ -402,14 +413,11 @@ def load_block(path: Path, ref: str, catalog: Catalog) -> tuple[Block | None, li
                  if key in raw and (not isinstance(raw[key], bool) or kind != "agent")]
     if "changes_code" in raw and (not isinstance(raw["changes_code"], bool) or kind != "agent"):
         problems.append("`changes_code` is true or false, and only an agent block has it")
-    for key in ("runs_in", "needs", "reads", "run", "takes", "step_inputs"):
+    for key in ("needs", "reads", "run", "takes", "step_inputs"):
         if key in raw and not (isinstance(raw[key], list) and all(isinstance(v, str) and v for v in raw[key])):
             problems.append(f"`{key}` must be a list of text")
     if "needs_after" in raw and not _needs_after(raw):
         problems.append("`needs_after` names a block, or is a list of blocks")
-    problems += [f"unknown executor `{x}`" for x in raw.get("runs_in", []) if x not in catalog.executors]
-    if not raw.get("runs_in"):
-        problems.append("`runs_in` names where it can run")
     if raw.get("touches") and raw["touches"] not in catalog.resources:
         problems.append(f"touches unknown resource `{raw['touches']}`")
     if "role" in raw and raw["role"] not in catalog.roles:
@@ -436,7 +444,7 @@ def load_block(path: Path, ref: str, catalog: Catalog) -> tuple[Block | None, li
     block = Block(
         ref=ref, kind=kind, name=str(raw.get("name", "")), does=str(raw.get("does", "")), path=path,
         skill=str(raw.get("skill", "")), run=list(raw.get("run", [])), run_from=str(raw.get("run_from", "")),
-        runs_in=list(raw.get("runs_in", [])), needs=list(raw.get("needs", [])), reads=list(raw.get("reads", [])),
+        needs=list(raw.get("needs", [])), reads=list(raw.get("reads", [])),
         touches=str(raw.get("touches", "")),
         takes=list(raw.get("takes", [])), defaults=dict(defaults), checkout=raw.get("checkout", True) is not False,
         production=str(raw.get("production", "")) if ref.startswith("factory:") else "",
@@ -538,8 +546,6 @@ def _production_problems(raw: dict[str, Any], ref: str) -> list[str]:
         found.append(f'a production block touches "{PRODUCTION}"')
     if raw.get("kind") != "script" or raw.get("run") or raw.get("run_from"):
         found.append("a production block is a script with no commands: the engine runs it itself")
-    if raw.get("runs_in") != ["engine"]:
-        found.append('a production block runs only in the engine (runs_in = ["engine"])')
     return found
 
 
@@ -616,7 +622,7 @@ def skill_blocks(cfg: Config) -> dict[str, Block]:
                 continue
             out[f"skill:{name}"] = Block(ref=f"skill:{name}", kind="agent", name=name.replace("-", " ").capitalize(),
                                          does=skill_summary(name, md.read_text()), path=md,
-                                         skill=name, runs_in=list(KNOWN_EXECUTORS))
+                                         skill=name)
     return out
 
 
@@ -636,13 +642,13 @@ def action_flows() -> dict[str, Path]:
     return {p.stem: p for p in sorted(ACTION_FLOWS.glob("*.json"))}
 
 
-def catalog_table_problems(catalog: Catalog, cfg: Config) -> list[str]:
+def catalog_table_problems(catalog: Catalog) -> list[str]:
     """The catalog's department tables against the org and the factory's own flows (bindings.department_table_problems):
     the same check CI and `factory sdlc check` run, so a new department or flow cannot be left out."""
     from . import bindings, org
 
     flows = {pid: _json(path)[0] for pid, path in action_flows().items()}
-    return bindings.department_table_problems(cfg, catalog.actions, flows, [d.id for d in org.load().departments])
+    return bindings.department_table_problems(catalog.actions, flows, [d.id for d in org.load().departments])
 
 
 def shipped(flow_id: str, stack: tuple[str, ...] = ()) -> dict[str, Any] | None:
@@ -756,7 +762,7 @@ def apply_patch(base: dict[str, Any], top: dict[str, Any], label: str,
     if not isinstance(inserts, list):
         problems.append(f"{label}: patch.insert is a list of {{after|before: STEP, step: {{…}}}}")
         inserts = []
-    for key in ("name", "description", "department", "runs_in", "triggers", "limits"):
+    for key in ("name", "description", "department", "triggers", "limits"):
         if key in top:
             out[key] = top[key]
     steps = out.get("steps") if isinstance(out.get("steps"), list) else []
@@ -863,7 +869,7 @@ def base_flow(project: "Project", ref: str) -> dict[str, Any] | None:
     return got if isinstance(got, dict) else None
 
 
-PATCH_TOP = ("name", "description", "department", "runs_in", "triggers", "limits")
+PATCH_TOP = ("name", "description", "department", "triggers", "limits")
 
 
 def _dropped(steps: list[Any], gone: set[str]) -> list[Any]:
@@ -989,7 +995,7 @@ def resolve_patch_flows(processes: dict[str, Any], paths: dict[str, Path], repor
         if pid in stack:
             report.errors.append(f"{label}: extends itself ({' -> '.join((*stack, pid))})")
             return None
-        if bad := sorted(set(data) - PATCH_FLOW_KEYS):
+        if bad := sorted(set(data) - PATCH_FLOW_KEYS - set(RETIRED_KEYS)):
             report.errors.append(f"{label}: a flow that extends another has only {', '.join(sorted(PATCH_FLOW_KEYS))}; "
                                  f"unknown {', '.join(bad)}")
             return None
@@ -998,6 +1004,7 @@ def resolve_patch_flows(processes: dict[str, Any], paths: dict[str, Path], repor
         if not isinstance(base, dict):
             report.errors.append(f"{label}: extends `{ref}`, which is not a flow (factory:<id> or a flow of this project)")
             return None
+        report.warnings += [f"{label}: {RETIRED_KEYS[k]}: delete it" for k in RETIRED_KEYS if k in data]
         notes: list[str] = []
         merged, problems = apply_patch(base, data, label, gone_ok=pid in factory, notes=notes)
         report.warnings += [f"{label}: {n}" for n in notes]
@@ -1467,6 +1474,17 @@ def step_input_problems(steps: list[Any], project: Project) -> list[str]:
     return found
 
 
+def _data_read(process: dict[str, Any]) -> set[str]:
+    """The names of the run's data a flow reads: its steps' `{"data": name}` inputs and `starts_at`."""
+    names = {process["starts_at"]} if isinstance(process.get("starts_at"), str) else set()
+    for step in _all_steps(process):
+        inputs = step.get("inputs")
+        for given in inputs.values() if isinstance(inputs, dict) else ():
+            if isinstance(given, dict) and isinstance(given.get("data"), str):
+                names.add(given["data"])
+    return names
+
+
 def emitted(process: dict[str, Any], blocks: dict[str, Block]) -> set[str]:
     """Events a process may emit: what its scripts announce (the step's, else its block's default)."""
     found: set[str] = set()
@@ -1586,8 +1604,9 @@ def process_problems(process: Any, project: Project, known_events: set[str], pid
     id, for the calls it makes."""
     if not isinstance(process, dict):
         return ["must be an object"]
-    cat, problems = project.catalog, []
-    problems += [f"unknown key `{k}` (known: {', '.join(sorted(PROCESS_KEYS))})" for k in sorted(set(process) - PROCESS_KEYS)]
+    problems: list[str] = []
+    problems += [f"unknown key `{k}` (known: {', '.join(sorted(PROCESS_KEYS))})"
+                 for k in sorted(set(process) - PROCESS_KEYS - set(RETIRED_KEYS))]
     problems += [f"unknown key `{k}`: a step's stage is its own `stage`, and its kind is its block's"
                  for k in ("stages",) if k in process]
     if not isinstance(process.get("name"), str) or not process["name"].strip():
@@ -1598,14 +1617,6 @@ def process_problems(process: Any, project: Project, known_events: set[str], pid
         known = [d.id for d in org_mod.load().departments]
         if process["department"] not in known:
             problems.append(f"department: one of the org's ({', '.join(known)})")
-    runs_in = process.get("runs_in", [])
-    if "runs_in" in process and (not _strs(runs_in) or not runs_in):
-        problems.append(f"`runs_in` lists where it may run ({', '.join(cat.executors)}), or is left out for the project's default")
-        runs_in = []
-    problems += [f"runs_in: unknown executor `{x}`" for x in runs_in if x not in cat.executors]
-    runs_in = list(runs_in) or list(project.cfg.sdlc.runs_in)  # a flow that says nothing runs where the project says
-    if not runs_in:
-        problems.append("no executor can run this flow: its `runs_in` is empty and [sdlc] runs_in gives no default")
     problems += _trigger_problems(process.get("triggers"), known_events, project.cfg)
     if not isinstance(process.get("parallel", False), bool):
         problems.append("`parallel` is true or false: whether a run may start while another of this flow is open")
@@ -1615,6 +1626,9 @@ def process_problems(process: Any, project: Project, known_events: set[str], pid
         problems.append("`simple` is true or false: whether a simple task may take this flow besides its kind's own")
     coalesce = process.get("coalesce", False)
     triggers = [t for t in process.get("triggers") or [] if isinstance(t, dict)]
+    heard = sorted({t.get("event") for t in triggers if isinstance(t.get("event"), str)} & set(RUN_NEWS))
+    if heard and "task" in _data_read(process):
+        problems.append(TASK_KEY_GONE.format(", ".join(heard)))
     if not isinstance(coalesce, bool):
         problems.append("`coalesce` is true or false: one run at a time, and a start meanwhile makes it run once more")
     elif coalesce and (any("on" in t for t in triggers) or not any("schedule" in t for t in triggers)):
@@ -1648,7 +1662,7 @@ def process_problems(process: Any, project: Project, known_events: set[str], pid
     problems += [f"step id `{i}` is used twice" for i in sorted({i for i in all_ids if isinstance(i, str) and all_ids.count(i) > 1})]
     earlier: list[str] = []
     for step in steps:
-        problems += _step_problems(step, project, runs_in, earlier, top_ids, inside=False)
+        problems += _step_problems(step, project, earlier, top_ids, inside=False)
         if isinstance(step, dict) and isinstance(step.get("id"), str):
             earlier.append(step["id"])
     problems += input_problems(process, project)
@@ -1656,7 +1670,7 @@ def process_problems(process: Any, project: Project, known_events: set[str], pid
     problems += gate_problems(process, project)
     left = [s.get("id") for s in made.left_out]
     for step in made.left_out:  # a side step left out is still checked for what it says, if not for what it reaches
-        problems += _step_problems(step, project, runs_in, [*all_ids, *left], None, inside=False)
+        problems += _step_problems(step, project, [*all_ids, *left], None, inside=False)
     problems += lap_problems(steps, project)
     problems += resume_problems(process, project)
     return problems
@@ -2058,7 +2072,7 @@ def _stage_problems(steps: list[Any]) -> list[str]:
                                                                                                if names.count(n) > 1})]
 
 
-def _step_problems(step: Any, project: Project, runs_in: list[str], earlier: list[str], top_ids: list[Any] | None,
+def _step_problems(step: Any, project: Project, earlier: list[str], top_ids: list[Any] | None,
                    inside: bool) -> list[str]:
     """One step's problems. `top_ids` None: a side step left out (side_pruned), checked for what it says, not for the
     steps it routes to or the settings it needs (why it is left out, said by a warning)."""
@@ -2087,7 +2101,7 @@ def _step_problems(step: Any, project: Project, runs_in: list[str], earlier: lis
             inner = []
         problems = [f"{label}: {p}" for p in found]
         for sub in inner:
-            problems += _step_problems(sub, project, runs_in, earlier, top_ids, inside=True)
+            problems += _step_problems(sub, project, earlier, top_ids, inside=True)
         return problems
     ref = step.get("block")
     block = project.blocks.get(ref) if isinstance(ref, str) else None
@@ -2096,8 +2110,6 @@ def _step_problems(step: Any, project: Project, runs_in: list[str], earlier: lis
     kind = block.kind
     found += [f"unknown key `{k}` (a {kind} step has: {', '.join(sorted(COMMON_KEYS | KIND_SETTINGS[kind]))})"
               for k in sorted(set(step) - COMMON_KEYS - KIND_SETTINGS[kind])]
-    if missing := [x for x in runs_in if x not in block.runs_in]:
-        found.append(f"block `{ref}` can't run in {', '.join(missing)} (it runs in {', '.join(block.runs_in)})")
     for need in block.needs if top_ids is not None else ():
         got = config_mod.fact(project.cfg, need)
         if got is not None and not got[0]:
@@ -2189,12 +2201,16 @@ def retired_settings(project: Project) -> list[str]:
     for pid, proc in project.processes.items():
         if not isinstance(proc, dict):
             continue
+        found += [f"{project.paths[pid]}: {RETIRED_KEYS[k]}: delete it" for k in RETIRED_KEYS if k in proc]
         found += [f"{project.paths[pid]}: {said(k)}" for k in RETIRED_SETTINGS if k.startswith("limits.") and holds(proc, k)]
         for step in _all_steps(proc):
             found += [f"{project.paths[pid]}: step `{step.get('id')}`: {said(k)}" for k in RETIRED_SETTINGS
                       if not k.startswith("limits.") and holds(step, k)]
     for block in project.blocks.values():
         found += [f"{block.path}: {said(k)}" for k in RETIRED_SETTINGS if holds(block.defaults, k)]
+        if block.ref.startswith("repo:"):  # a project's own block file: the keys it still carries (read again here)
+            with contextlib.suppress(SdlcError, OSError):
+                found += [f"{block.path}: {RETIRED_KEYS[k]}: delete it" for k in RETIRED_KEYS if k in _toml(block.path)]
     return found
 
 
@@ -2295,8 +2311,6 @@ def check(cfg: Config) -> Report:
         endingsources.catalogue(cfg.root, strict=True)
     except endings.CatalogueError as e:
         report.errors.append(str(e))
-    report.errors += [f"{cfg.root / CONFIG_NAME}: [sdlc] runs_in: unknown executor `{x}` (one of "
-                      f"{', '.join(project.catalog.executors)})" for x in cfg.sdlc.runs_in if x not in project.catalog.executors]
     if cfg.review.form:
         from . import templates
 
@@ -2364,7 +2378,7 @@ def check(cfg: Config) -> Report:
                                    "can't move")
     report.errors += bindings.problems(cfg, project)
     report.errors += images_binding_problems(cfg, project)
-    report.errors += catalog_table_problems(project.catalog, cfg)
+    report.errors += catalog_table_problems(project.catalog)
     report.errors += [f"{cfg.root / CONFIG_NAME}: {p}" for p in supportsettings.problems(cfg.support)]
     report.errors += [f"{cfg.root / CONFIG_NAME}: support.flows: {kind} names {flow}, which is not a flow of this project"
                       for kind, flow in cfg.support.flows.items() if flow not in project.processes]
@@ -2396,8 +2410,6 @@ def live_problems(project: Project) -> list[str]:
         errors += [f"{project.paths[pid]}: floor broken: {p}" for _, p in landing_problems(project, pid)]
     own = {k: v for k, v in vars(cfg.review).items() if v}
     errors += [f"[review]: {p}" for p in review_shape_problems(own, project.catalog, "[review]")]
-    errors += [f"[sdlc] runs_in: unknown executor `{x}` (one of {', '.join(project.catalog.executors)})"
-               for x in cfg.sdlc.runs_in if x not in project.catalog.executors]
     errors += [f"[support]: {p}" for p in supportsettings.problems(cfg.support)]
     errors += [f"support.flows: {kind} names {flow}, which is not a flow of this project"
                for kind, flow in cfg.support.flows.items() if flow not in project.processes]
@@ -2579,14 +2591,14 @@ def card(project: Project, ref: str) -> dict[str, Any]:
         "edits_rules": block.edits_rules, "read_only": block.read_only, "merges_main": block.merges_main,
         "changes_code": block.changes_code,
         "run": block.run or ([f"[{block.run_from}] in .factory.toml"] if block.run_from else []),
-        "runs_in": block.runs_in, "needs": block.needs, "reads": block.reads, "touches": block.touches, "takes": block.takes,
+        "needs": block.needs, "reads": block.reads, "touches": block.touches, "takes": block.takes,
         "defaults": {**project.catalog.defaults.get(block.kind, {}), **block.defaults}, "used_by": used,
     }
 
 
 def _card_text(c: dict[str, Any]) -> str:
     lines = [f"{c['name']}  ({c['kind']}, {c['ref']})", f"  {c['does']}", ""]
-    for label, key in (("Role", "role"), ("Source", "source"), ("Skill", "skill"), ("Replaces", "replaces"), ("Guidance", "guidance"), ("Runs", "run"), ("Runs in", "runs_in"),
+    for label, key in (("Role", "role"), ("Source", "source"), ("Skill", "skill"), ("Replaces", "replaces"), ("Guidance", "guidance"), ("Runs", "run"),
                        ("Needs", "needs"), ("Reads", "reads"), ("Touches", "touches"), ("Takes", "takes"), ("Defaults", "defaults"),
                        ("Used by", "used_by")):
         value = c[key]
@@ -2624,7 +2636,7 @@ def write_process(project: Project, pid: str, process: dict[str, Any]) -> Path:
 
 
 def run_data(pairs: list[str]) -> dict[str, str]:
-    """`--data NAME=VALUE` pairs: what a session run is given, named as the action's inputs are."""
+    """`NAME=VALUE` pairs: what a run is given, named as the action's inputs are."""
     data = {}
     for pair in pairs:
         name, sep, value = pair.partition("=")
@@ -2678,41 +2690,14 @@ def main(argv: list[str], cfg: Config) -> int:
     ip.add_argument("--name", default="", help="its name (default from the id)")
     ip.add_argument("--pr", action="store_true", help="publish it: a PR off origin's default branch, or once the project "
                     "has moved a run of the flow.add action, live")
-    rp = sub.add_parser("run", help="run a process in this session, step by step (the /factory:run skill drives it)")
+    rp = sub.add_parser("run", help="a run's record, read from the run log (works with the engine off); every run "
+                        "executes in the engine: `factory engine flow run`, `watch`, `answer`, `stop`")
     rs = rp.add_subparsers(dest="run_action", required=True)
-    r1 = rs.add_parser("start", help="start a run of a process, as merged on the default branch")
-    r1.add_argument("process")
-    for target in targets.TARGETS:
-        if target.data:
-            r1.add_argument(f"--{target.data}", default="", help=f"the run is on {target.label}: {target.names}")
-    r1.add_argument("--billing", choices=["plan", "billed"], default="plan")
-    r1.add_argument("--session", default=os.environ.get("CLAUDE_CODE_SESSION_ID", ""))
-    r1.add_argument("--data", action="append", default=[], metavar="NAME=VALUE",
-                    help="what the run is given, as an engine run is given an action's inputs ($FACTORY_DATA_<NAME>)")
-    for name, help_text in (("next", "what the run does next"), ("status", "the run and its recorded steps"),
-                            ("outputs", "what each step left: result, commit, files by kind, kept files"),
-                            ("stop", "end the run where it is")):
+    for name, help_text in (("status", "the run and its recorded steps"),
+                            ("outputs", "what each step left: result, commit, files by kind, kept files")):
         rs.add_parser(name, help=help_text).add_argument("run")
-    rb = rs.add_parser("begin", help="an agent step starts: its `before` actions run")
-    rb.add_argument("run")
-    rb.add_argument("step")
-    rb.add_argument("--model", default="", help="the conversation's model, for a step that runs in it")
-    rb.add_argument("--session", default=os.environ.get("CLAUDE_CODE_SESSION_ID", ""))
-    re_ = rs.add_parser("end", help="an agent step ends: its `after` actions run when it is ok; blocked, it waits for a "
-                        "person's answer with the step open")
-    re_.add_argument("run")
-    re_.add_argument("step")
-    re_.add_argument("--result", choices=["ok", "failed", "blocked"], required=True)
-    re_.add_argument("--question", default="", help="with blocked: the one question only a person can answer")
-    rx = rs.add_parser("exec", help="a script step: its commands run, then what it announces")
-    rx.add_argument("run")
-    rx.add_argument("step")
-    ra = rs.add_parser("answer", help="a human step's answer, or `answered` to the question a blocked agent step asks")
-    ra.add_argument("run")
-    ra.add_argument("step")
-    ra.add_argument("outcome")
-    ra.add_argument("--note", default="", help="what to change (revise, changes), or a note for later steps with an approval")
-    ra.add_argument("--ticked", action="store_true", help="you ticked every box of the decision's form")
+    for name in RUN_GONE:  # a session's driver, gone: said with the engine's spelling, never an unknown word
+        rs.add_parser(name, help=argparse.SUPPRESS).add_argument("rest", nargs="*")
     sub.add_parser("starters", help="the factory's ready-made flows")
     np = sub.add_parser("new", help="start a flow from a starter: a copy (--from), or a patch that keeps following it (--extends)")
     np.add_argument("process")
@@ -2795,10 +2780,7 @@ def main(argv: list[str], cfg: Config) -> int:
         if args.json:
             print(json.dumps({"process": args.process, "name": proc.get("name"), "steps": steps}, indent=2))
         else:
-            from . import starts
-
-            default = "" if proc.get("runs_in") else " (project default)"
-            print(f"{proc.get('name')} ({args.process}), runs in {', '.join(starts.allowed(cfg, proc))}{default}")
+            print(f"{proc.get('name')} ({args.process})")
             for s in steps:
                 settings = ", ".join(f"{k} {v['value']} ({v['from']})" for k, v in s["settings"].items())
                 print(f"  {s['id']:<16} {s['type']:<8} {s['block'] or '':<26} {settings}")
@@ -3112,29 +3094,9 @@ def _flow_main(args: argparse.Namespace, cfg: Config, project: Project) -> int:
                 print(f"{flow.change_words(done[0])} in {path}")
             return 0
         # run …
-        if args.run_action == "start":
-            with flow.at_ref(cfg.root, config_mod.revision(cfg.root, cfg.default_branch)) as merged:
-                entries = flow.plan(merged, args.process)
-                if problems := flow.session_problems(entries):
-                    raise flow.FlowError("; ".join(problems))
-                on = [t for t in targets.TARGETS if t.data and getattr(args, t.data)]
-                if len(on) > 1:
-                    raise flow.FlowError("a run is on one subject: give one of " + ", ".join(
-                        f"--{t.data}" for t in on))
-                target = on[0].key if on else targets.PROJECT.key
-                subject = getattr(args, on[0].data) if on else ""
-                try:
-                    run = starts.begin(merged, args.process, "session", target=target, subject=subject,
-                                       root=str(cfg.root), who="cli", person=True, session=args.session,
-                                       billing=args.billing, data=run_data(args.data))
-                except starts.StartRefused as e:
-                    raise flow.FlowError(str(e)) from None
-                except runlog.Busy as e:
-                    raise flow.FlowError(f"{e} (`{e.stop_command}` ends it)") from None
-                run = flow.open_place(merged, run)  # its own worktree and branch, as an engine run has
-                out({"run": run.id, "root": run.root, "branch": flow.branch_of(run), "plan": entries,
-                     "next": flow.session_next(merged, run)})
-            return 0
+        if args.run_action in RUN_GONE:
+            raise flow.FlowError(f"`factory sdlc run {args.run_action}` is gone: every run executes in the engine; "
+                                 f"{RUN_GONE[args.run_action]}")
         run = runlog.get(args.run)
         if run is None:
             raise flow.FlowError(f"no run `{args.run}`")
@@ -3143,44 +3105,8 @@ def _flow_main(args: argparse.Namespace, cfg: Config, project: Project) -> int:
             out(run.as_dict() | {"actions": runlog.hooks(run.id), "outputs": runlog.outputs(run.id),
                                  "why": {**told.as_dict(), "text": told.text()} if told is not None else None})
             return 0
-        if args.run_action == "outputs":
-            print(flow.outputs_text(run))
-            return 0
-        if args.run_action == "stop":  # read at the checkout: a stop holds even when the run's worktree has gone
-            with flow.at_ref(cfg.root, config_mod.revision(cfg.root, cfg.default_branch)) as merged:
-                ended = flow.close(merged, run.id, "stopped", who="cli")
-            out(runlog.get(run.id).as_dict() | {"events": ended["events"]})
-            return 0
-        with flow.at_ref(Path(run.root), config_mod.revision(Path(run.root), cfg.default_branch)) as merged:
-            if args.run_action == "next":
-                out(flow.session_next(merged, run))
-                return 0
-            if args.run_action == "begin":
-                result = flow.begin(merged, run.id, args.step, args.model)
-                if result["ok"] and args.session:
-                    runlog.drive(run.id, args.session)
-            elif args.run_action == "end" and args.result == "blocked":
-                result = flow.block(merged, run.id, args.step, args.question)
-            elif args.run_action == "end":
-                result = flow.end(merged, run.id, args.step, args.result)
-            elif args.run_action == "exec":
-                result = flow.execute(merged, run.id, args.step)
-            else:
-                from . import brief
-
-                if left := brief.unticked(merged, run.process, args.step, args.outcome, bool(args.ticked)):
-                    raise flow.FlowError("tick every box of the form before you approve (then --ticked): "
-                                         + "; ".join(left))
-                if held := flow.inside_step():
-                    raise flow.FlowError(f"a flow step (run {held}) can't answer a decision: a person answers it")
-                if run.executor != "session":
-                    raise flow.FlowError(f"run {run.id} runs in the {run.executor}: answer it on the Desk, or with "
-                                         f"factory engine flow answer {run.id} {args.step} OUTCOME")
-                result = flow.answer(merged, run.id, args.step, args.outcome, who="cli", person=True, note=args.note)
-            fresh = runlog.get(run.id)
-            assert fresh is not None
-            out(result | {"next": flow.session_next(merged, fresh)})
-            return 0 if result.get("ok") or result.get("waits") else 1  # waiting is no failure: the step stays open
+        print(flow.outputs_text(run))  # outputs
+        return 0
     except (flow.FlowError, runlog.RunLogError, SdlcError) as e:
         print(f"factory sdlc: {e}", file=sys.stderr)
         return 1

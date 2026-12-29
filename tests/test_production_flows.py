@@ -35,7 +35,7 @@ ON_ENV = {"manual": True, "on": "environment"}
 
 
 def hold_flow(*triggers: dict, steps: list | None = None) -> dict:
-    return {"name": "Hold", "runs_in": ["engine"], "triggers": list(triggers) or [ON_ENV],
+    return {"name": "Hold", "triggers": list(triggers) or [ON_ENV],
             "steps": steps or [PAUSE]}
 
 
@@ -81,15 +81,15 @@ class StaticRule(Repo):
         blocks = sdlc.factory_blocks()
         for act in sdlc.PRODUCTION_ACTS:
             block = blocks[f"factory:production-{act}"]
-            self.assertEqual((block.kind, block.production, block.touches, block.runs_in, block.run),
-                             ("script", act, "production", ["engine"], []))
+            self.assertEqual((block.kind, block.production, block.touches, block.run),
+                             ("script", act, "production", []))
         self.assertEqual(blocks["factory:production-facts"].production, "")  # it only reads
 
     def test_no_block_of_a_projects_changes_production(self):
         self.flows(hold=hold_flow())
         for raw in ('touches = "production"\n', 'production = "pause"\ntouches = "production"\n'):
             self.write(".factory/blocks/deploy.toml", 'kind = "script"\nname = "Deploy"\ndoes = "x"\n'
-                                                      'run = ["./deploy.sh"]\nruns_in = ["engine"]\n' + raw)
+                                                      'run = ["./deploy.sh"]\n' + raw)
             self.assertTrue(any("only the factory's production blocks" in e for e in self.errors()), raw)
 
     def test_a_flow_started_by_hand_on_an_environment_may_change_it(self):
@@ -168,8 +168,7 @@ class RuntimeRule(Repo):
         return True, f"Paused releases into {run.subject}"
 
     def run_of(self, process: str, **kw) -> runlog.Run:
-        return runlog.start("local/shop", str(self.root), process, target="environment", subject="production",
-                            executor="engine", **kw)
+        return runlog.start("local/shop", str(self.root), process, target="environment", subject="production", **kw)
 
     def test_a_person_who_started_it_by_hand_lets_it_act(self):
         run = self.run_of("now", trigger="manual", person=True)
@@ -210,12 +209,10 @@ class RuntimeRule(Repo):
             self.assertFalse(flow.execute(p, auto.id, "hold", self.act)["ok"])
         self.assertEqual(len(self.acted), 1)
 
-    def test_a_session_never_changes_production(self):
+    def test_a_step_run_without_the_engine_s_act_never_changes_production(self):
         run = self.run_of("now", trigger="manual", person=True)
         with flow.at_ref(self.root, config.Revision("origin/main", "")) as p:
-            done = flow.execute(p, run.id, "hold")
-            self.assertEqual(flow.session_problems(flow.plan(p, "now")),
-                             ["step `hold`: it changes production, and only the engine does that"])
+            done = flow.execute(p, run.id, "hold")  # no act given: only the engine's worker passes one
         self.assertFalse(done["ok"])
         self.assertIn("only the engine changes production", done["outputs"]["summary"])
 
@@ -230,14 +227,14 @@ class RuntimeRule(Repo):
         self.assertEqual((done["ok"], self.acted), (False, []))
         self.assertIn("look at the Production page before running it again", done["outputs"]["summary"])
 
-    def test_a_flow_step_can_neither_answer_nor_act_through_the_cli(self):
+    def test_a_flow_step_runs_with_its_run_named_and_the_session_s_answer_is_gone(self):
         from sfactory import cli
         run = self.run_of("hold", trigger="manual", person=True)
         with mock.patch.dict(os.environ, {flow.IN_FLOW: "some-run"}), \
                 mock.patch("sys.stderr", new_callable=__import__("io").StringIO) as err:
             code = cli.main(["--repo", str(self.root), "sdlc", "run", "answer", run.id, "approve", "approved"])
         self.assertEqual(code, 1)
-        self.assertIn("a flow step (run some-run) can't answer a decision", err.getvalue())
+        self.assertIn("answer with `factory engine flow answer RUN STEP OUTCOME`", err.getvalue())
         self.assertEqual(runlog.get(run.id).steps, [])
         with flow.at_ref(self.root, config.Revision("origin/main", "")) as p:
             env = flow._env(runlog.get(run.id), "hold", "run", 1)
@@ -250,20 +247,12 @@ class RuntimeRule(Repo):
             os.environ.pop(flow.IN_FLOW, None)
             self.assertEqual(flow.inside_step(), "")
 
-    def test_a_session_cant_answer_an_engine_runs_step(self):
-        from sfactory import cli
-        run = self.run_of("hold", trigger="manual", person=True)  # an engine run
-        with mock.patch("sys.stderr", new_callable=__import__("io").StringIO) as err:
-            code = cli.main(["--repo", str(self.root), "sdlc", "run", "answer", run.id, "approve", "approved"])
-        self.assertEqual(code, 1)
-        self.assertIn("runs in the engine: answer it on the Desk", err.getvalue())
-
     def test_every_agent_is_denied_answering_and_production_and_the_brief_writer_has_no_bash(self):
         from sfactory import brief, runner
         cfg = config.load(self.root)
         for argv in (runner.agent_argv(cfg, "/x"), runner.agent_argv(cfg, "/x", tools=["Read"])):
             denied = argv[argv.index("--disallowedTools") + 1].split(",")
-            for rule in ("Bash(factory engine flow answer*)", "Bash(factory sdlc run answer*)",
+            for rule in ("Bash(factory engine flow answer*)", "Bash(factory engine do answer*)",
                          "Bash(factory engine do production-*)", "Bash(env *)", "Bash(*FACTORY_FLOW_RUN*)"):
                 self.assertIn(rule, denied)
         self.write(".factory.toml", DEPLOY + '\n[agent]\ndisallowed_tools = ["Bash(rm *)"]\n')  # a project's own list
