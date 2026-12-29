@@ -34,7 +34,7 @@ cat <<'JSON'
 JSON
 """
 PROCESS = {
-    "name": "Ship", "description": "Build, check, decide.", "runs_in": ["session"], "triggers": [{"manual": True}],
+    "name": "Ship", "description": "Build, check, decide.", "triggers": [{"manual": True}],
     "steps": [
         {"id": "build", "block": "repo:build", "stage": "Build", "makes": ["notes.md"]},
         {"id": "check", "block": "factory:verify"},
@@ -208,7 +208,7 @@ class Brief(unittest.TestCase):
             self.assertEqual(made["files"][0]["text"], "# Notes\n\nExport to CSV.\n")
             self.assertEqual(made["form"]["sections"][0], {"title": "Verdict", "answer": "Approve."})
             self.assertEqual(made["form"]["boxes"], ["Tests cover the change", "No rule of the repository is broken"])
-            self.assertEqual(made["answer"], f"factory sdlc run answer {run.id} approve OUTCOME --repo {self.repo}")
+            self.assertEqual(made["answer"], f"factory engine flow answer {run.id} approve OUTCOME")  # the engine's
             # the written pass ran once for this head commit; asking again reads what it kept
             brief.build(p, run, "approve", records=None)
             self.assertEqual(len(self.log.read_text().splitlines()), 1)
@@ -321,7 +321,7 @@ class Brief(unittest.TestCase):
         case = brief.case(run, made)
         self.assertEqual((made["finding"], case["finding"], case["headline"]), ("", "", "Adds export to CSV."))
 
-    def test_the_terminal_prints_the_brief_lists_the_inbox_and_asks_for_the_boxes(self):
+    def test_the_terminal_prints_the_brief_and_lists_the_inbox_with_the_engines_answer(self):
         run = self.waiting_run()
         factory = str(ROOT / "home/bin/factory")
         done = subprocess.run([factory, "brief", run.id], cwd=self.repo, capture_output=True, text=True)
@@ -330,16 +330,14 @@ class Brief(unittest.TestCase):
         self.assertTrue(brief.path_for(run.id, "approve").is_file())  # kept, for when the checkout is gone
         inbox = json.loads(subprocess.run([factory, "inbox", "--json"], cwd=self.base, capture_output=True,
                                           text=True).stdout)
-        self.assertEqual([(i["run"], i["step"], i["step_name"]) for i in inbox], [(run.id, "approve", "Approve")])
-        refused = subprocess.run([factory, "sdlc", "run", "answer", run.id, "approve", "approved"], cwd=self.repo,
-                                 capture_output=True, text=True)
-        self.assertEqual(refused.returncode, 1)
-        self.assertIn("tick every box of the form before you approve (then --ticked): Tests cover the change",
-                      refused.stderr)
-        sent_back = subprocess.run([factory, "sdlc", "run", "answer", run.id, "approve", "changes"], cwd=self.repo,
-                                   capture_output=True, text=True)
-        self.assertEqual(sent_back.returncode, 0, sent_back.stderr)  # only Approve needs the boxes
-        self.assertEqual(runlog.get(run.id).steps[-1].step, "approve")
+        self.assertEqual([(i["run"], i["step"], i["step_name"], i["command"]) for i in inbox],
+                         [(run.id, "approve", "Approve", f"factory engine flow answer {run.id} approve OUTCOME")])
+        # every run executes in the engine: the session's answer command is gone, and says which one answers
+        gone = subprocess.run([factory, "sdlc", "run", "answer", run.id, "approve", "approved"], cwd=self.repo,
+                              capture_output=True, text=True)
+        self.assertEqual(gone.returncode, 1)
+        self.assertIn("answer with `factory engine flow answer RUN STEP OUTCOME`", gone.stderr)
+        self.assertEqual((runlog.get(run.id).steps[-1].step, runlog.get(run.id).steps[-1].result), ("approve", None))
 
     def test_a_run_with_no_checkout_shows_the_brief_kept_when_it_started_waiting(self):
         run = self.waiting_run()
@@ -356,8 +354,7 @@ class Brief(unittest.TestCase):
     def test_a_revisions_kept_file_is_shown_once_in_the_place_of_the_work_it_revises(self):
         """#456: a `revise-write` that resumes `write` keeps a new incident.md: the brief and the deliverables show
         its text once, as write's; `revised` is the revision's summary, "" before it."""
-        process = {"name": "Incident", "description": "Write, approve or revise.", "runs_in": ["session"],
-                   "triggers": [{"manual": True}], "steps": [
+        process = {"name": "Incident", "description": "Write, approve or revise.",                    "triggers": [{"manual": True}], "steps": [
                        {"id": "write", "block": "repo:build", "stage": "Write", "makes": ["incident.md"]},
                        {"id": "approve", "block": "factory:approve",
                         "exits": {"revise": "revise-write", "changes": "write", "rejected": "end"},

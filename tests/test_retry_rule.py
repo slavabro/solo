@@ -295,8 +295,8 @@ class SupportOn(Base):
                                  f'[verify]\ncommands = ["{CHECK}"]\n\n[support]\nenabled = true\n')
         self.p = flow.at_ref(self.repo, config.Revision("origin/main", "")).__enter__()
 
-    def asking(self, executor: str) -> str:
-        run = runlog.start(SHOP, str(self.repo), "feature", executor=executor, subject=executor)
+    def asking(self) -> str:
+        run = runlog.start(SHOP, str(self.repo), "feature", subject="engine")
         flow.begin(self.p, run.id, "design")
         flow.end(self.p, run.id, "design", "ok")
         flow.answer(self.p, run.id, "approve", "approved")
@@ -308,15 +308,10 @@ class SupportOn(Base):
         return run.id
 
     def test_the_engine_s_run_waits_on_its_case_and_its_question_is_not_listed_beside_it(self):
-        engine = self.asking("engine")
+        engine = self.asking()
         self.assertEqual((brief.waiting(), brief.waiting_runs()), ([], {engine}))  # it waits: its place is free
         [item] = brief.waiting(handled=True)
         self.assertEqual((item["run"], item["handled"]), (engine, "support"))
-
-    def test_a_session_s_run_asks_the_person_itself(self):
-        session = self.asking("session")  # support takes the engine's runs only: their signals are the engine's
-        [item] = brief.waiting()
-        self.assertEqual((item["run"], item["handled"]), (session, ""))
 
 
 class RetryAfter(unittest.TestCase):

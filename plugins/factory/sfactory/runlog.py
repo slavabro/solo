@@ -1,8 +1,9 @@
 """Process runs: which run of which process ran which step, when, on which model, with what result, and the
-deterministic commands around its steps. The one record every executor writes (a developer's session through
-`factory sdlc run …` now, the engine later); spend per step joins it with the usage records (docs/designs/flow-slice.md).
+deterministic commands around its steps. The one record the engine writes (every run executes there; a closed run of
+the old session executor keeps `session` in its history); spend per step joins it with the usage records
+(docs/designs/flow-slice.md).
 
-    start(project, root, process, *, target, subject, who, session, executor, billing, event, data, depth) -> Run
+    start(project, root, process, *, target, subject, who, session, billing, event, data, depth) -> Run
     set_root(run_id, root)                      a run's checkout, once known (the engine names its worktree after the run)
     set_subject(run_id, target, subject)        what a run acts on, once it has it (a run that made its task)
     set_workflow(run_id, workflow) / hold(run_id, why)   the engine's workflow running it; what it waits for besides a
@@ -14,6 +15,9 @@ deterministic commands around its steps. The one record every executor writes (a
                                                 endings.py), or a human step's outcome
     add_ending(run_id, seq, ending)             words kept with a step after it ended (a person's note), as a record
     hook(run_id, seq, phase, name, kind, code, seconds)   a command or script around a step, or a script step's command
+    waits(project, by_step=) / gap / late / remind / wait_report   past waits for a person, the gap a wait is late
+                                                after, the reminders sent, and whether they helped
+    pause / pause_stopped / unpause / paused(run)   the projection of Temporal's pause of the running step
     output_begin / output_end / outputs(run_id)   what each step attempt left (D-31; sfactory/outputs.py finds it)
     finish(run_id, result, says=) -> Run        the run ends: ok, failed, stopped, or a human outcome that ended it;
                                                 `says` its own record when no step says why
@@ -281,11 +285,12 @@ class Wait:
 
 def waiting(run: Run) -> Wait | None:
     """The event the run waits for, while it is open and held EVENT; None otherwise."""
-    return None if run.ended else wait_of(run.held, run.data)
+    return None if run.ended else event_wait(run.held, run.data)
 
 
-def wait_of(held: str, data: dict[str, str]) -> Wait | None:
-    """The wait a run's hold and data record (a page that has the run as a dict reads it too); None when not held EVENT."""
+def event_wait(held: str, data: dict[str, str]) -> Wait | None:
+    """The event wait a run's hold and data record (a page that has the run as a dict reads it too); None when not held
+    EVENT. Whether a run waits at all, on anything, is `flow.wait_of`'s to say."""
     if held != EVENT:
         return None
     try:
@@ -299,7 +304,7 @@ def wait_of(held: str, data: dict[str, str]) -> Wait | None:
 def holds_words(held: str, data: dict[str, str] | None = None) -> str:
     """What holds an open run, in words: a wait for an event names it and since when ("waits for lane.landed or
     lane.out on pr 12, since …"); another hold says HOLDS' words."""
-    wait = wait_of(held, data or {})
+    wait = event_wait(held, data or {})
     return wait.words if wait else HOLDS.get(held, held)
 
 
@@ -544,9 +549,8 @@ class Busy(RunLogError):
 
     @property
     def stop_command(self) -> str:
-        """How to end the run that keeps this one back: an engine run in the engine, a session's in a session."""
-        return (f"factory engine flow stop {self.run.id}" if self.run.executor == "engine"
-                else f"factory sdlc run stop {self.run.id}")
+        """How to end the run that keeps this one back: every run is stopped in the engine."""
+        return f"factory engine flow stop {self.run.id}"
 
 
 def _exclusive(target: str) -> bool:
@@ -578,21 +582,30 @@ def busy(project: str, process: str, target: str, subject: str, trigger: str = "
         con.close()
 
 
+ENGINE_EXECUTOR = "engine"  # where every run executes; a closed run of the old session executor keeps "session"
+SESSION_EXECUTOR = "session"  # the old session executor: a run of it open at the change is taken over by the engine
+DOCTOR_EXECUTOR = "doctor"  # `factory doctor`'s scratch run, driven in its own process: no workflow holds it, and the
+# engine's readers leave it alone
+EXECUTORS = (ENGINE_EXECUTOR, DOCTOR_EXECUTOR)  # what a new run may record
+
+
 def start(project: str, root: str, process: str, *, target: str = "project", subject: str = "", who: str = "",
-          session: str = "", executor: str = "session", billing: str = "plan", event: str = "",
+          session: str = "", billing: str = "plan", event: str = "",
           data: dict[str, str] | None = None, depth: int = 0, workflow: str = "", trigger: str = "manual",
-          person: bool = False, execution: str = "", parallel: bool = False) -> Run:
-    """A new run, in one transaction with the one-at-a-time rule (`busy`): Busy when an open run keeps it back. An
-    engine start names its workflow `execution`: started again by a retry of the same execution (an attempt that
-    died after it recorded the run), it gets that run back, never Busy on itself. A run that takes a run place takes
-    it later, before its first step that works (`take`)."""
+          person: bool = False, execution: str = "", parallel: bool = False, executor: str = ENGINE_EXECUTOR) -> Run:
+    """A new run, in one transaction with the one-at-a-time rule (`busy`): Busy when an open run keeps it back. Every
+    run executes in the engine, but `factory doctor`'s, which says so (DOCTOR_EXECUTOR). A start names its workflow `execution`: started again by a retry of the same execution
+    (an attempt that died after it recorded the run), it gets that run back, never Busy on itself. A run that takes a
+    run place takes it later, before its first step that works (`take`)."""
     if billing not in BILLING:
         raise RunLogError(f"billing is one of {', '.join(BILLING)}")
     if trigger not in TRIGGERS:
         raise RunLogError(f"trigger is one of {', '.join(TRIGGERS)}")
-    run = _new(project, root, process, target=target, subject=subject, who=who, session=session, executor=executor,
-               billing=billing, event=event, data=data, depth=depth, workflow=workflow, trigger=trigger,
-               person=person, execution=execution)
+    if executor not in EXECUTORS:
+        raise RunLogError(f"executor is one of {', '.join(EXECUTORS)}")
+    run = _new(project, root, process, target=target, subject=subject, who=who, session=session,
+               executor=executor, billing=billing, event=event, data=data, depth=depth, workflow=workflow,
+               trigger=trigger, person=person, execution=execution)
     con = connect()
     try:
         con.execute("BEGIN IMMEDIATE")  # the check and the insert hold the write lock together
@@ -678,6 +691,12 @@ def _set(run_id: str, **values: str) -> None:
         con.close()
 
 
+def to_engine(run_id: str) -> None:
+    """A run of the old session executor, open when the engine took every run, is the engine's from now on (flow_resume,
+    under the run's lock); a closed one keeps `session` in its history."""
+    _set(run_id, executor=ENGINE_EXECUTOR)
+
+
 def set_subject(run_id: str, target: str, subject: str) -> None:
     """What a run acts on, once it has it (a run that created its task names it then)."""
     _set(run_id, target=target, subject=subject)
@@ -715,6 +734,121 @@ def hold(run_id: str, why: str) -> None:
     if why and why not in HOLDS:
         raise RunLogError(f"a run is held by one of {', '.join(HOLDS)}")
     _set(run_id, held=why)
+
+
+def _change(run_id: str, fn: Callable[[dict[str, str]], dict[str, str] | None], refuse_ended: bool = False) -> bool:
+    """Read the run's data and write `fn(data)` in one BEGIN IMMEDIATE transaction, as `take` does, so two writers acting
+    at the same moment never lose each other's write. `fn` returning None writes nothing. Whether it wrote; an ended
+    run with `refuse_ended` is left as it is."""
+    con = connect()
+    try:
+        con.execute("BEGIN IMMEDIATE")
+        row = con.execute("SELECT data, ended FROM runs WHERE id=?", (run_id,)).fetchone()
+        if row is None:
+            con.execute("ROLLBACK")
+            raise RunLogError(f"no run `{run_id}`")
+        if refuse_ended and row[1] is not None:
+            con.execute("ROLLBACK")
+            return False
+        new = fn(json.loads(row[0] or "{}"))
+        if new is None:
+            con.execute("ROLLBACK")
+            return False
+        con.execute("UPDATE runs SET data=? WHERE id=?", (json.dumps(new), run_id))
+        con.execute("COMMIT")
+        return True
+    finally:
+        con.close()
+
+
+# ---- a person's pause of the running step: the projection of Temporal's Activity pause (Temporal owns the pause) ---
+
+PAUSE = "pause"  # run data: the projection of Temporal's pause of the running step; absent when none stands
+
+
+@dataclass(frozen=True)
+class Pause:
+    step: str
+    activity: str
+    state: str  # "pausing" (asked, the step still runs) | "paused" (the step has stopped)
+    who: str
+    why: str
+    at: str
+    unread: str = ""  # why the mark could not be read; "" when it could
+
+
+def paused(run: Run) -> Pause | None:
+    """The pause mark on this run: None when there is none; a Pause with `unread` set when one stands but cannot be read."""
+    if PAUSE not in run.data:
+        return None
+    try:
+        raw = json.loads(run.data[PAUSE])
+        return Pause(str(raw["step"]), str(raw["activity"]), str(raw["state"]), str(raw["who"]),
+                     str(raw.get("why", "")), str(raw["at"]))
+    except (ValueError, KeyError, TypeError) as e:
+        return Pause("", "", "", "", "", "", unread=f"the run's pause mark cannot be read ({e})")
+
+
+def _mark(step: str, activity: str, state: str, who: str, why: str) -> str:
+    return json.dumps({"step": step, "activity": activity, "state": state, "who": who, "why": why, "at": now()})
+
+
+def pause(run_id: str, step: str, activity: str, who: str, why: str = "") -> bool:
+    """A person asks to pause the running step: mark it `pausing`, once; False when a mark already stands for it."""
+    def change(data: dict[str, str]) -> dict[str, str] | None:
+        return None if PAUSE in data else {**data, PAUSE: _mark(step, activity, "pausing", who, why)}
+    return _change(run_id, change, refuse_ended=True)
+
+
+def pause_stopped(run_id: str, step: str, activity: str) -> None:
+    """The step activity stopped for a pause: mark it `paused` (a pause made in Temporal's UI gets its first mark here)."""
+    def change(data: dict[str, str]) -> dict[str, str]:
+        try:
+            old = json.loads(data[PAUSE]) if PAUSE in data else {"who": "Temporal's UI", "why": ""}
+        except (ValueError, TypeError):
+            old = {"who": "Temporal's UI", "why": ""}  # an unreadable mark: what Temporal holds is written anew
+        return {**data, PAUSE: _mark(step, activity, "paused", str(old.get("who", "")), str(old.get("why", "")))}
+    _change(run_id, change)
+
+
+def unpause(run_id: str, step: str = "") -> None:
+    """The pause is lifted (of `step`, or whatever stands); a run with no mark is left as it is."""
+    def change(data: dict[str, str]) -> dict[str, str] | None:
+        if PAUSE not in data:
+            return None
+        if step:
+            try:
+                if json.loads(data[PAUSE]).get("step") not in ("", step):
+                    return None  # a mark of another step: not this caller's
+            except (ValueError, TypeError, AttributeError):
+                pass  # an unreadable mark is cleared by whoever lifts the pause
+        return {k: v for k, v in data.items() if k != PAUSE}
+    _change(run_id, change)
+
+
+ANSWER = "answer"  # run data: the last answer the engine's `answer` Update recorded ({step, attempt, update_id, ...})
+
+
+def keep_answer(run_id: str, step: str, attempt: int, update_id: str, outcome: str, who: str) -> dict[str, str]:
+    """The answer of the wait `update_id` names is recorded: kept with the run, so a second try of the same Update (a
+    worker lost after the write) finds it (`answer_of`) and writes nothing. Called under the run's lock with the answer."""
+    kept = {"step": step, "attempt": str(attempt), "update_id": update_id, "outcome": outcome, "who": who, "at": now()}
+    _change(run_id, lambda data: {**data, ANSWER: json.dumps(kept)})
+    return kept
+
+
+def answer_of(run: Run, update_id: str, step: str, attempt: int) -> dict[str, str] | None:
+    """The answer already recorded for this wait: the one the same Update recorded, else the step attempt's own row
+    once a person's answer ended it (a human step answered another way). None while the wait has no answer."""
+    with contextlib.suppress(ValueError, TypeError, KeyError):
+        kept = json.loads(run.data.get(ANSWER, ""))
+        if kept["update_id"] == update_id:
+            return {k: str(v) for k, v in kept.items()}
+    row = next((s for s in run.steps if s.step == step and s.attempt == attempt and s.ended), None)
+    if row is not None and row.result not in (None, "skipped") and (row.who or row.auto):
+        return {"step": step, "attempt": str(attempt), "update_id": "", "outcome": row.result or "",
+                "who": row.who or "the flow", "at": row.ended or ""}
+    return None
 
 
 def begin(run_id: str, step: str, model: str = "") -> StepRow:
@@ -764,7 +898,6 @@ def end(run_id: str, result: str, auto: bool = False, who: str = "", person: boo
         con.close()
     if run.held == EVENT:  # the step that waited has ended: nothing holds the run now
         _set(run_id, held="", data=json.dumps({k: v for k, v in run.data.items() if k != WAITS}))
-    undrive(run_id)
     return row
 
 
@@ -800,7 +933,8 @@ def hook(run_id: str, seq: int, phase: str, name: str, kind: str, code: int, sec
 
 
 WAITED = "waited"  # a hook phase: inside an agent step, a person's answer to its question was waited for (`seconds`)
-NOT_CHECKS = (WAITED,)  # hook phases that record a step's time, not a command it ran
+REMINDED = "reminded"  # a hook phase: the engine reminded a person of the open wait (`seconds`: the gap it waited)
+NOT_CHECKS = (WAITED, REMINDED)  # hook phases that record a step's time, not a command it ran
 
 
 def checks(hooks: list[dict]) -> list[dict]:
@@ -808,9 +942,13 @@ def checks(hooks: list[dict]) -> list[dict]:
     return [h for h in hooks if h["phase"] not in NOT_CHECKS]
 
 
-def waits(project: str, since: dt.datetime | None = None) -> dict[tuple[str, int], float]:
+def waits(project: str, since: dt.datetime | None = None, *, by_step: bool = False) -> Any:
     """How long each step attempt of a project's runs waited for a person inside it (an agent step blocked on a
-    question, or past its budget): (run id, step seq) → seconds, only where it did. One query, as `reasons`."""
+    question, or past its budget): (run id, step seq) → seconds, only where it did. One query, as `reasons`.
+    `by_step`: every answered wait for a person, a human step's included, by (flow, step) → [seconds] (`_answer_times`):
+    what a reminder's gap is derived from (`gap`)."""
+    if by_step:
+        return _answer_times(project, since)
     con = connect()
     try:
         sql, args = ("SELECT h.run, h.seq, SUM(h.seconds) FROM hooks h JOIN runs r ON r.id = h.run "
@@ -821,6 +959,99 @@ def waits(project: str, since: dt.datetime | None = None) -> dict[tuple[str, int
         return {(run, seq): float(total or 0) for run, seq, total in con.execute(sql + " GROUP BY h.run, h.seq", args)}
     finally:
         con.close()
+
+
+def _iso(when: dt.datetime) -> str:
+    return when.astimezone(dt.timezone.utc).isoformat(timespec="microseconds")
+
+
+def _answer_times(project: str, since: dt.datetime | None = None) -> dict[tuple[str, str], list[float]]:
+    """How long each answered wait for a person took, by (flow, step): a human step a person answered (from its opening
+    to the answer) and an agent step's question (`waits`' rows). The facts a reminder's gap is derived from (`gap`); the
+    rows' own times, never the clock. Two queries, whatever the log's length within the window."""
+    since_iso = _iso(since) if since else ""
+    con = connect()
+    try:
+        found: dict[tuple[str, str], list[float]] = {}
+        for process, step, begun, ended in con.execute(
+                "SELECT r.process, s.step, s.begun, s.ended FROM steps s JOIN runs r ON r.id = s.run "
+                "WHERE r.project=? AND r.started >= ? AND s.ended IS NOT NULL AND s.person = 1 AND s.auto = 0",
+                (project, since_iso)):
+            b, x = parse_ts(begun), parse_ts(ended)
+            if b is not None and x is not None:
+                found.setdefault((process, step), []).append(max(0.0, (x - b).total_seconds()))
+        for process, step, total in con.execute(
+                "SELECT r.process, s.step, SUM(h.seconds) FROM hooks h JOIN runs r ON r.id = h.run "
+                "JOIN steps s ON s.run = h.run AND s.seq = h.seq WHERE r.project=? AND r.started >= ? AND h.phase=? "
+                "GROUP BY h.run, h.seq", (project, since_iso, WAITED)):
+            found.setdefault((process, step), []).append(float(total or 0))
+        return found
+    finally:
+        con.close()
+
+
+def gap(project: str, process: str, step: str, since: dt.datetime | None = None,
+        times: Mapping[tuple[str, str], list[float]] | None = None) -> float | None:
+    """Seconds after which a wait at `step` is late: the longest past answer time of the step itself; with none, of the
+    flow's other steps; with none, of the project's. None with no answered wait anywhere in the project: there is no
+    history to judge lateness by, and no number is made up."""
+    found = times if times is not None else _answer_times(project, since)
+    for chosen in ([v for (p, s), v in found.items() if (p, s) == (process, step)],
+                   [v for (p, _), v in found.items() if p == process],
+                   list(found.values())):
+        flat = [x for v in chosen for x in v]
+        if flat:
+            return max(flat)
+    return None
+
+
+def reminders(run_id: str, seq: int) -> int:
+    """How many times the engine reminded a person of the wait at step row `seq`: a new execution goes on counting."""
+    return sum(1 for h in hooks(run_id) if h["seq"] == seq and h["phase"] == REMINDED)
+
+
+def remind(run_id: str, seq: int, step: str, gap_seconds: float) -> int:
+    """One reminder of the open wait at row `seq`, kept with the step (every face shows "late: reminded n times").
+    Returns how many there are now."""
+    hook(run_id, seq, REMINDED, step, "reminder", 0, gap_seconds)
+    return reminders(run_id, seq)
+
+
+def wait_report(project: str, since: dt.datetime | None = None) -> dict[str, Any]:
+    """How long runs wait for a person and whether reminders help, by flow and step, from the run log alone: the number
+    of answered waits, the median and the longest, the reminders sent, and of the reminded waits whether the answer came
+    within one gap after the last reminder (`helped`) or not. "no reminders yet" until a reminded wait has ended."""
+    times = _answer_times(project, since)
+    since_iso = _iso(since) if since else ""
+    con = connect()
+    try:
+        reminded = con.execute(
+            "SELECT r.process, s.step, h.run, h.seq, COUNT(*), MAX(h.ts), MAX(h.seconds), s.ended "
+            "FROM hooks h JOIN runs r ON r.id = h.run JOIN steps s ON s.run = h.run AND s.seq = h.seq "
+            "WHERE r.project=? AND r.started >= ? AND h.phase=? GROUP BY h.run, h.seq",
+            (project, since_iso, REMINDED)).fetchall()
+    finally:
+        con.close()
+    rows: dict[tuple[str, str], dict[str, Any]] = {}
+    for key, values in times.items():
+        ordered = sorted(values)
+        mid = len(ordered) // 2
+        median = ordered[mid] if len(ordered) % 2 else (ordered[mid - 1] + ordered[mid]) / 2
+        rows[key] = {"flow": key[0], "step": key[1], "waits": len(values), "median": median, "longest": ordered[-1],
+                     "reminders": 0, "helped": 0, "not_helped": 0}
+    ended_reminded = 0
+    for process, step, _run, _seq, count, last, gap_seconds, ended in reminded:
+        row = rows.setdefault((process, step), {"flow": process, "step": step, "waits": 0, "median": 0.0,
+                                                "longest": 0.0, "reminders": 0, "helped": 0, "not_helped": 0})
+        row["reminders"] += int(count)
+        if ended is None:
+            continue
+        ended_reminded += 1
+        b, x = parse_ts(last), parse_ts(ended)
+        within = b is not None and x is not None and (x - b).total_seconds() <= float(gap_seconds or 0)
+        row["helped" if within else "not_helped"] += 1
+    return {"rows": [rows[k] for k in sorted(rows)], "since": since.isoformat() if since else "",
+            "says": "" if ended_reminded else "no reminders yet"}
 
 
 def hooks(run_id: str) -> list[dict]:
@@ -905,39 +1136,7 @@ def finish(run_id: str, result: str, says: endings.Ending | None = None) -> Run:
         con.commit()
     finally:
         con.close()
-    undrive(run_id)
     return run
-
-
-def driven_dir() -> Path:
-    """One file per chat that has an agent step of a session run open, named by the chat's id and holding the run's:
-    the guard's hook looks here before it starts any code. Empty when no chat drives a step."""
-    return stores.place(stores.state_dir(), "driven")
-
-
-def drive(run_id: str, session: str) -> None:
-    """`session` has the run's agent step open now; a run resumed in another chat is that chat's."""
-    undrive(run_id)
-    if re.fullmatch(r"[\w-]+", session):
-        driven_dir().mkdir(parents=True, exist_ok=True)
-        (driven_dir() / session).write_text(run_id)
-
-
-def undrive(run_id: str) -> None:
-    """The run's agent step is closed: no chat is held to it."""
-    for mark in driven_dir().glob("*"):
-        with contextlib.suppress(OSError):
-            if mark.read_text() == run_id:
-                mark.unlink(missing_ok=True)
-
-
-def driven(session: str) -> Run | None:
-    """The run whose agent step this chat has open, else None (a marker left behind by a closed step counts for nothing)."""
-    mark = driven_dir() / session
-    if not re.fullmatch(r"[\w-]+", session) or not mark.is_file():
-        return None
-    run = get(mark.read_text())
-    return run if run and not run.ended and run.open_step else None
 
 
 # ---- the one reader of how a step or a run ended (endings.py; tests/test_one_reader.py holds it the only one) --------
@@ -1066,12 +1265,13 @@ def run_ending(run: Run) -> endings.Ending | None:
     return _run_ending(run, endings_of([run]))
 
 
-def _waits(run: Run) -> bool:
-    """Whether the open run waits for a person's answer: the one reader of waits the inbox and every face use
-    (brief.waits), asked here so no face tells it on its own."""
-    from . import brief
+def _waits(run: Run) -> Any:
+    """What the open run waits for when it is a person (a decision, an agent's question, a pause), else None: the one
+    reader of waits every face uses (flow.wait_of), asked here so no face tells it on its own."""
+    from . import flow
 
-    return brief.waits(run)
+    wait = flow.wait_of(run)
+    return wait if wait is not None and wait.kind in flow.PERSON_KINDS else None
 
 
 def _next(run: Run, row: StepRow | None) -> endings.Next:
@@ -1083,7 +1283,9 @@ def _next(run: Run, row: StepRow | None) -> endings.Next:
                  else "again_failed")
         return endings.Next(state, at=later.begun)
     if not run.ended:
-        if _waits(run):
+        if (wait := _waits(run)) is not None:
+            if wait.kind == "paused":  # only an unpause moves it: its words are the one reader's (flow.pause_wait)
+                return endings.Next("held_paused", what=f"step {wait.step}, {wait.says[:1].lower()}{wait.says[1:]}")
             step = run.open_step
             return endings.Next("held_person", what=f"an answer at {step.step}" if step else "an answer")
         return endings.Next("held_by_system", what=holds_words(run.held, run.data)) if run.held else endings.Next("")
@@ -1097,7 +1299,9 @@ def _can_do(run: Run, row: StepRow | None, nxt: endings.Next) -> tuple[endings.D
     if nxt.state == "held_person":
         step = run.open_step
         return (endings.Do("answer", "answer", {"run": run.id, **({"step": step.step} if step else {})}),)
-    if run.executor != "engine":
+    if nxt.state == "held_paused":
+        return (endings.Do("flow-unpause", "flow-unpause", {"run": run.id}),)
+    if run.executor != ENGINE_EXECUTOR:  # a closed run of the old session executor: its history only
         return ()
     stopped = _failed_step(run)
     here = row is None or (stopped is not None and row.seq == stopped.seq)

@@ -1,4 +1,3 @@
 kind = "script"
 name = "Announce"
 does = "Tells other flows something happened: every flow that starts on the event runs, and runs waiting for it wake."
-runs_in = ["session", "engine"]

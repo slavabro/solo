@@ -27,7 +27,7 @@ from test_flow_pin import Remote, commit_all, git  # noqa: E402
 
 MOVED = f'[repo]\nconfig = "{confighome.BRANCH}"\n\n[verify]\ncommands = ["true"]\n'  # a moved project's code
 TASKS = '[tracker]\nkind = "github"\nrepo = "o/{repo}"\n\n[[kinds]]\nid = "feature"\ndepartment = "engineering"\n'
-DEMO = {"name": "Demo", "runs_in": ["engine"], "triggers": [{"manual": True}],
+DEMO = {"name": "Demo", "triggers": [{"manual": True}],
         "steps": [{"id": "efficiency", "block": "factory:efficiency", "model": "opus"}]}
 GUIDANCE = "Name every table's owner."
 

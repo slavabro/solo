@@ -9,8 +9,8 @@
     kept(folder) -> list                    the files a step kept: name, bytes, sha256
     sort_rules(cfg) / kind_of(path, rules)  code, tests, docs, config or schema: the project's globs, then the defaults
 
-The same functions serve every executor: a developer's session (`factory sdlc run`) and the engine. Folders live in
-the factory's state folder beside the run log, never in the repo; the run log keeps what was found in them.
+Every run executes in the engine, which calls these. Folders live in the factory's state folder beside the run log,
+never in the repo; the run log keeps what was found in them.
 """
 
 from __future__ import annotations

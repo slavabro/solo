@@ -1,8 +1,8 @@
 """Activities of SupportSignal: a signal into its project's case log, then a sweep of that project (engine/support).
 
     support_take   the event read as a signal by the project's merged `[support]`, and written; safe twice: the log
-                   keeps each signal's id; `behind` when that config needs a newer engine build, its wait
-                   recorded first (engine/behind.py)
+                   keeps each signal's id; `behind` when that config needs a newer engine build: the signal's
+                   own workflow waits for it (FactoryWait `build`), with no record of its own
     support_sweep  one look at the project's cases; safe twice: a woken case is leased, and a run starts once per key
 """
 
@@ -16,7 +16,6 @@ from temporalio import activity
 from temporalio.client import Client
 from temporalio.exceptions import ApplicationError
 
-from engine import behind
 from engine.factory import config, install
 from engine.models import BEHIND, SignalInput, SweepInput
 from engine.settings import EngineSettings
@@ -33,9 +32,6 @@ class SupportActivities:
         which the workflow takes to the next build; a config that this build refuses fails at once, and trouble reading it
         (git, the disk) is tried again. Settings that read but have a
         problem (an unknown operation id) still record the signal: none is lost while they are mended."""
-        me = activity.info().workflow_id or ""
-        work = f"support\n{me}"  # each signal waits on its own: none is another's
-
         def go() -> str:
             root = Path(inp.repo)
             try:
@@ -44,12 +40,10 @@ class SupportActivities:
             except Exception as e:  # noqa: BLE001 — the reader's own words
                 if install.newer_reads(root, config.revision(root)):
                     activity.logger.info("the repo is ahead of this engine build: %s", str(e)[:300])
-                    behind.wait(self.settings, work, me, lambda _: True)
                     return BEHIND
                 if isinstance(e, ValueError):  # the config itself (its TOML, a refused key): a retry cannot change it
                     raise ApplicationError(str(e)[:500], non_retryable=True) from e
                 raise  # passing trouble (git, the disk): tried again
-            behind.went_on(self.settings, work, me)
             if wrong:  # still recorded: the sweep acts on no case while the settings have a problem
                 activity.logger.warning("support settings have problems: %s", "; ".join(wrong)[:500])
             got = service.signal_of(support, inp.event, inp.data, inp.id, dt.datetime.fromisoformat(inp.at), root)

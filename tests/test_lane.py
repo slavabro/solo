@@ -490,7 +490,7 @@ class WaitForTheLanding(LaneCase):
 
     def waiting_run(self, number):
         """A delivery run whose `landed` step waits for the lane's word on #number."""
-        run = runlog.start(self.project, str(self.work), "quick-change", executor="engine")
+        run = runlog.start(self.project, str(self.work), "quick-change")
         runlog.begin(run.id, "landed")
         runlog.await_event(run.id, lane.TOLD, {"pr": str(number)}, f"#{number} waits for the lane")
         return run.id
@@ -645,8 +645,8 @@ class TheYesAfterARepair(LaneCase):
 class TheLiveConfig(LaneCase):
     """A candidate is read with the config branch's head as it lands: a code change that would break the live flows is
     put out naming what breaks, in any project; with no config branch nothing is read."""
-    BLOCK = 'kind = "script"\nname = "Mine"\ndoes = "the project\'s own step"\nrun = ["true"]\nruns_in = ["engine"]\n'
-    FLOW = json.dumps({"name": "Mine", "runs_in": ["engine"], "triggers": [{"manual": True}],
+    BLOCK = 'kind = "script"\nname = "Mine"\ndoes = "the project\'s own step"\nrun = ["true"]\n'
+    FLOW = json.dumps({"name": "Mine", "triggers": [{"manual": True}],
                        "steps": [{"id": "mine", "block": "repo:mine"}]})
 
     def setUp(self):
@@ -701,7 +701,7 @@ class TheLiveConfig(LaneCase):
         self.assertEqual(self.entry(1).state, queue.LANDED)
 
     def test_a_config_already_broken_on_the_base_puts_out_no_candidate_that_did_not_cause_it(self):
-        broken = json.dumps({"name": "Gone", "runs_in": ["engine"], "triggers": [{"manual": True}],
+        broken = json.dumps({"name": "Gone", "triggers": [{"manual": True}],
                              "steps": [{"id": "gone", "block": "repo:gone"}]})
         (self.work / ".factory" / "processes" / "gone.json").write_text(broken)  # on the config checkout still
         git(self.work, "add", "-A")

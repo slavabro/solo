@@ -59,7 +59,7 @@ class AnAgentsQuestionWaitsOnEveryFace(unittest.TestCase, Isolated, Served):
             key=KEY, title="Task 1", kind="feature", status="in_progress", updated="2026-12-01T00:00:00Z")])
         self.ref = FlowRef(repo=str(self.repo), project_id=PROJECT, process="demo")
         with flow_acts.merged(self.ref) as project:
-            self.run_id = factory_starts.begin(project, "demo", "engine", target="task", subject=KEY,
+            self.run_id = factory_starts.begin(project, "demo", target="task", subject=KEY,
                                                root=str(self.repo), who="cli").id
         runlog.begin(self.run_id, "plan")  # its agent step: it works, then stops to ask
         self.serve(self, self.settings)
@@ -71,7 +71,7 @@ class AnAgentsQuestionWaitsOnEveryFace(unittest.TestCase, Isolated, Served):
         acts = flow_acts.FlowActivities(None, self.settings)  # type: ignore[arg-type]
         done = asyncio.run(as_workflow("").run(acts.flow_wait, FlowStepInput(
             ref=self.ref, run_id=self.run_id, step="plan", note=QUESTION)))
-        self.assertTrue(done.ok, done.message)
+        self.assertTrue(done.ok, done)  # the wait opened (WaitFacts)
         self.assertEqual(agentsession.asked(self.run_id, "plan"), QUESTION)
 
     def answer(self) -> None:
@@ -132,7 +132,9 @@ class AnAgentsQuestionWaitsOnEveryFace(unittest.TestCase, Isolated, Served):
         [item] = [i for i in ops.inbox(self.settings) if i["run"] == self.run_id]
         self.assertEqual((item["step"], item["question"], item["case"]["headline"]), ("plan", QUESTION, QUESTION))
         lines = self.engine_inbox().splitlines()
-        self.assertTrue(any(line.endswith(f"asks: {LINE}") for line in lines), lines)  # the question, on one line
+        # the question, on one line, then when the wait is due, the moment it turns late (`flow.late_words`, from the
+        # item's facts): just asked, it is not late, and never says so
+        self.assertTrue(any(re.search(f"asks: {re.escape(LINE)} \\(due [^)]+\\)$", line) for line in lines), lines)
         self.assertIn(f"  factory brief {self.run_id}", lines)  # where to read it first
         self.assertIn(f"  factory engine flow answer {self.run_id} plan answered --note 'your answer'", lines)
         self.assertIn(asked, self.get("/inbox")[2])
@@ -153,7 +155,8 @@ class AnAgentsQuestionWaitsOnEveryFace(unittest.TestCase, Isolated, Served):
         bounded = {**item, "outcomes": [factory_flow.CONTINUE, factory_flow.STOP]}
         with mock.patch.object(ops, "inbox", return_value=[bounded]):
             lines = self.engine_inbox().splitlines()
-        self.assertTrue(any(line.endswith(f"asks: {LINE} — continue / stop") for line in lines), lines)
+        self.assertTrue(any(re.search(f"asks: {re.escape(LINE)} — continue / stop \\(due [^)]+\\)$", line)
+                            for line in lines), lines)
         self.assertIn(f"  factory brief {self.run_id}", lines)
         self.assertIn(f"  factory engine flow answer {self.run_id} plan OUTCOME", lines)
 
@@ -244,6 +247,33 @@ class AnAgentsQuestionWaitsOnEveryFace(unittest.TestCase, Isolated, Served):
             board = self.api(f"/api/v1/projects/{PROJECT}/backlog")
             [task] = [t for t in board["tasks"] if t["key"] == KEY]  # type: ignore[index]
             self.assertEqual((task["waits_for_you"], board["counts"]["waits"]), (False, 0))  # type: ignore[index]
+
+
+class EngineInboxSaysEachKindsOffer(unittest.TestCase):
+    """`factory engine inbox` branches on what a wait's kind offers (brief.OFFERS), as the Desk and `factory inbox` do:
+    a pause prints its sentence and its unpause command, a hold what it waits for and that it goes on by itself; neither
+    is sent to the answer command, which cannot move it."""
+
+    BASE = {"project": PROJECT, "name": "Demo", "subject": KEY, "step": "build", "step_name": "Build", "outcomes": []}
+
+    def inbox(self, *items: dict[str, object]) -> str:
+        out = io.StringIO()
+        with mock.patch.object(ops, "inbox", return_value=list(items)), contextlib.redirect_stdout(out):
+            self.assertEqual(asyncio.run(cmd_inbox(None, EngineSettings(), argparse.Namespace())), 0)  # type: ignore[arg-type]
+        return out.getvalue()
+
+    def test_a_pause_prints_its_unpause_and_a_hold_nothing_to_run(self):
+        paused = {**self.BASE, "run": "r-1", "kind": "paused", "offers": "unpause", "reminded": 2,
+                  "says": "Paused from the Desk: “the sandbox is down”; its session stopped and its work is kept",
+                  "command": "factory engine flow unpause r-1"}
+        held = {**self.BASE, "run": "r-2", "kind": "spend", "offers": "", "command": "",
+                "says": "Waits for the spend switch"}
+        said = self.inbox(paused, held)
+        self.assertIn("Build — Paused from the Desk: “the sandbox is down”", said)
+        self.assertIn("(late: reminded 2 times)\n  factory engine flow unpause r-1", said)
+        self.assertIn("Build — Waits for the spend switch; it goes on by itself", said)
+        self.assertNotIn("factory engine flow answer", said)  # neither is answered
+        self.assertNotIn("factory brief", said)
 
 
 if __name__ == "__main__":

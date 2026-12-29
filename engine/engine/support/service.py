@@ -378,7 +378,7 @@ def _left_asking(cfg: Any, log: Any) -> list[tuple[Any, str, model.Case]]:
     """The project's runs whose question about failing the same way again support took (flow.asks_again,
     `SupportSettings.takes`), while the case it took it by (`_about`) has closed with no answer to it: (run, step, the
     case). While the case is being opened there is none, and the run is left as it is."""
-    asking = [(r, step) for r in runlog.open_runs() if r.project == cfg.project and r.executor == "engine"
+    asking = [(r, step) for r in runlog.open_runs() if r.project == cfg.project
               and cfg.support.takes(r.process) and (step := factory_flow.asks_again(r))]
     cases = log.cases(cfg.project, closed=True) if asking else []
     out = []
@@ -413,10 +413,10 @@ async def _end_left_asking(client: Client, settings: EngineSettings, cfg: Any, l
 
 
 def _stuck(settings: EngineSettings, support: Any, project: str, minutes: int, now: dt.datetime) -> list[EmitInput]:
-    """The project's open engine runs that stand still: a step no person is asked for that began `minutes` ago or
+    """The project's open runs that stand still: a step no person is asked for that began `minutes` ago or
     more, or one held that long for a spend switch that is on (from its hold: its last step's end, or its start). A
     step that waits for an event is not standing still: the event moves it."""
-    open_ = [r for r in runlog.open_runs() if r.project == project and r.executor == "engine"
+    open_ = [r for r in runlog.open_runs() if r.project == project
              and support.takes(r.process)]
     waiting, on = ops.waiting_ids(settings) if open_ else frozenset(), settings_mod.load().unattended
     out = []

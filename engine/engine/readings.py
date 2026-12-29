@@ -147,6 +147,8 @@ READERS: dict[str, Reader] = {r.kind: r for r in (
            fresh=15),  # chosen: notices bring a read forward: how late a change none told may show is a person's
     INBOX,
     replace(INBOX, kind="run.waits"),  # who waits on what, for every face's mark of a run (ops.waits): the inbox's read
+    replace(INBOX, kind="run.wait", scope=Scope.NEEDED),  # what one run waits on, with the facts its lateness is said
+    # from (ops.run_wait: since when, the gap it is judged by, how often reminded), never late itself: the same read
     Reader("answered", scope=Scope.OPTIONAL, source="the action log", local=True,  # decisions answered, by days back
            fresh=15),  # chosen: notices bring a read forward: how late a change none told may show is a person's
     Reader("overview.runs", "the run log", local=True,  # the Overview's run trend

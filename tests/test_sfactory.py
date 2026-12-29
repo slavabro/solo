@@ -511,8 +511,8 @@ class GuardTests(unittest.TestCase):
 
 
 class TheFullSuiteIsRefusedInAnAgentStep(Repo):
-    """The guard's second rule (suite.py), by where the call comes from: an unattended run, or a chat that has an agent
-    step of a run open. Every other session runs what it likes."""
+    """The guard's second rule (suite.py): an agent step of a run (FACTORY_RUN set, as the engine runs every step) is
+    refused the whole suite. Every other session runs what it likes, and the hook starts no Python for it."""
     SUITE = "python3 -m unittest discover -s tests"
     PLUGIN = Path(__file__).resolve().parents[1] / "plugins" / "factory"
 
@@ -520,18 +520,12 @@ class TheFullSuiteIsRefusedInAnAgentStep(Repo):
         super().setUp()
         write(self.root, ".factory.toml", '[verify]\ncommands = ["make ci"]\n[agent.sandbox]\nmust_run = ["make ci"]\n')
         subprocess.run(["git", "init", "-q", "-b", "main", str(self.root)], check=True)
-        self.addCleanup(lambda: [m.unlink() for m in runlog.driven_dir().glob("*")])
 
     def verdict(self, command: str, session: str = "", tool: str = "Bash") -> tuple[int, str]:
         event = json.dumps({"tool_name": tool, "tool_input": {"command": command}, "session_id": session, "cwd": str(self.root)})
         err = io.StringIO()
         with mock.patch.object(sys, "stdin", io.StringIO(event)), contextlib.redirect_stderr(err):
             return guard.main(), err.getvalue()
-
-    def open_step(self) -> str:
-        run = runlog.start("shop", str(self.root), "feature", subject=self.id())
-        runlog.begin(run.id, "build", "m")
-        return run.id
 
     def test_an_unattended_step_is_refused_and_told_to_name_its_tests(self):
         with mock.patch.dict(os.environ, {"FACTORY_RUN": "x"}):
@@ -543,41 +537,17 @@ class TheFullSuiteIsRefusedInAnAgentStep(Repo):
             self.assertEqual(self.verdict("make ci")[0], 0)  # the project lists it under must_run
             self.assertEqual(self.verdict("make ci V=1")[0], 2)  # that very command only
 
-    def test_a_chat_is_refused_while_it_has_an_agent_step_open_and_says_how_to_end_it(self):
-        run = self.open_step()
-        runlog.drive(run, "chat-1")
-        code, said = self.verdict(self.SUITE, "chat-1")
-        self.assertEqual(code, 2)
-        self.assertIn(f"factory sdlc run stop {run}", said)
-        self.assertEqual(self.verdict(self.SUITE, "chat-2")[0], 0)
-        self.assertEqual(self.verdict("git push origin main", "chat-1")[0], 0)  # the git rules are the unattended run's
-        runlog.end(run, "ok")
-        self.assertEqual(self.verdict(self.SUITE, "chat-1")[0], 0)  # a human step, or none, is open now
-        self.assertEqual(list(runlog.driven_dir().glob("*")), [])
+    def test_a_chat_outside_a_run_runs_what_it_likes(self):
+        with mock.patch.dict(os.environ, {"FACTORY_RUN": ""}):
+            self.assertEqual(self.verdict(self.SUITE, "chat-1")[0], 0)
 
-    def test_a_run_resumed_in_another_chat_is_that_chats(self):
-        run = self.open_step()
-        runlog.drive(run, "chat-1")
-        runlog.drive(run, "chat-2")
-        self.assertEqual([self.verdict(self.SUITE, s)[0] for s in ("chat-1", "chat-2")], [0, 2])
-
-    def test_an_ended_run_and_a_marker_left_behind_hold_no_chat(self):
-        run = self.open_step()
-        runlog.drive(run, "chat-1")
-        runlog.finish(run, "stopped")
-        self.assertEqual(self.verdict(self.SUITE, "chat-1")[0], 0)
-        (runlog.driven_dir() / "chat-1").write_text(run)  # as a crash would leave it
-        self.assertEqual(self.verdict(self.SUITE, "chat-1")[0], 0)
-        (runlog.driven_dir() / "chat-1").write_text("no-such-run")
-        self.assertEqual(self.verdict(self.SUITE, "chat-1")[0], 0)
-
-    def test_the_hook_starts_no_python_until_a_chat_drives_a_step(self):
+    def test_the_hook_starts_no_python_outside_a_run(self):
         hooks = json.loads((self.PLUGIN / "hooks/hooks.json").read_text())["hooks"]["PreToolUse"]
         command = hooks[0]["hooks"][0]["command"]
         fake, ran = self.root / "plugin", self.root / "ran"
         fake.mkdir()
         (fake / "launch").write_text(f'echo "$@" >> "{ran}"\n')
-        env = {**os.environ, "CLAUDE_PLUGIN_ROOT": str(fake)}
+        env = {k: v for k, v in os.environ.items() if k != "FACTORY_RUN"} | {"CLAUDE_PLUGIN_ROOT": str(fake)}
 
         def hook(**more: str) -> None:
             done = subprocess.run(["sh", "-c", command], env={**env, **more}, input="{}", capture_output=True, text=True)
@@ -587,9 +557,6 @@ class TheFullSuiteIsRefusedInAnAgentStep(Repo):
         self.assertFalse(ran.exists())
         hook(FACTORY_RUN="x")
         self.assertEqual(ran.read_text(), "sfactory.guard\n")
-        runlog.drive(self.open_step(), "chat-1")
-        hook()
-        self.assertEqual(ran.read_text(), "sfactory.guard\n" * 2)
 
     def test_the_hook_starts_python_for_a_tracker_write_shape_and_passes_the_event_on(self):
         command = json.loads((self.PLUGIN / "hooks/hooks.json").read_text())["hooks"]["PreToolUse"][0]["hooks"][0]["command"]

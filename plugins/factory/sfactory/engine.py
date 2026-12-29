@@ -182,10 +182,21 @@ def shared(path: Path | None = None) -> Shared:
 def checkout_of(project: str, cwd: Path) -> Path:
     """The project's checkout: where a step runs when that is one (a session, a run's worktree), else the engine's
     registered repo of that project (a light run has no checkout of its own). LookupError when there is neither."""
-    from . import identity, outputs
+    from . import outputs
 
     if outputs.is_repo(cwd):
         return cwd
+    try:
+        return repo_of(project)
+    except LookupError:
+        raise LookupError(f"no checkout of {project} here or among the engine's repos") from None
+
+
+def repo_of(project: str) -> Path:
+    """The engine's registered repo of `project` (engine.toml `repos`): where a run the engine started is read from,
+    since it records no checkout of its own. LookupError when the engine has none."""
+    from . import identity
+
     try:
         repos = settings().get("repos", [])  # the one reader of engine.toml
     except (OSError, tomllib.TOMLDecodeError):
@@ -194,7 +205,7 @@ def checkout_of(project: str, cwd: Path) -> Path:
         path = Path(entry).expanduser()
         if path.is_dir() and identity.of(path) == project:
             return path
-    raise LookupError(f"no checkout of {project} here or among the engine's repos")
+    raise LookupError(f"no checkout of {project} among the engine's repos")
 
 
 DEFAULT_LISTEN = "127.0.0.1:8245"  # engine/settings.py's default `listen`: its one owner there; a test holds the two equal
@@ -627,27 +638,6 @@ def newer_reads(root: Path, rev: config_mod.Revision) -> bool:
     """True when the deploy source's code reads `rev` (the pair, config.revision) of the repo at `root` and the running
     build does not: the repo moved ahead of the engine (`source_reads`)."""
     return source_reads(root, rev) is not None
-
-
-def reads_change(project: str, code: str, files: dict[str, str]) -> list[str] | None:
-    """Whether the engine that serves `project` reads a config change with its running build: the table's
-    `config-check` read (the code commit `code`, the changed branch's files as text), which the engine answers by
-    laying them over its checkout of that commit. [] when it reads them, its problems when it does not; None when no
-    engine here serves the project (none installed, or the project is not one of its). An engine that gives no answer
-    (restarting, busy) is the world's, not the change's: configbranch.Transient, so the step's one rerun asks again."""
-    from . import configbranch
-
-    if current_build() is None:
-        return None
-    answer, said = _table("get", f"/projects/{project}/config-check", {"code": code, "files": json.dumps(files)})
-    if answer is None:
-        raise configbranch.Transient(f"the engine could not be asked whether its build reads the change: {said}")
-    if isinstance(error := answer.get("error"), dict):
-        if error.get("code") == "not-found":
-            return None
-        return [str(error.get("message") or error)]
-    data = answer.get("data")
-    return [str(p) for p in data.get("problems", [])] if isinstance(data, dict) else []
 
 
 def deploy_source_config() -> enginesource.Config:

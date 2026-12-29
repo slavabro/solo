@@ -3,6 +3,7 @@ Pure (no I/O), so workflows import it through the sandbox as a passthrough modul
 
 from __future__ import annotations
 
+import hashlib
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field, model_validator
@@ -50,7 +51,9 @@ class StepResult(BaseModel):
     ending: dict[str, Any] = Field(default_factory=dict)
 
 
-Trigger = Literal["manual", "schedule", "event", "answer", "resume"]
+# resume: the one take-over of a run (a run the engine failed between steps, reconcile's workflow for a run that waits
+# with none, a coalesced flow's hand-off); moved: the same run going on in a new execution after continue-as-new
+Trigger = Literal["manual", "schedule", "event", "resume", "moved"]
 
 
 class FlowRef(BaseModel):
@@ -84,10 +87,21 @@ class Image(BaseModel):
     file: str  # the stored file's name (`attachments.names`)
 
 
+class Carried(BaseModel):
+    """What the run's workflow knew that the run log does not hold, carried across continue-as-new."""
+    agents: bool = False  # a step of this run ran an agent session: the run delivers its report when it ends
+    failed: str = ""  # the failure the run ends with, once one is decided
+    again: bool = False  # a coalesced flow was asked to look once more
+    first_id: str = ""  # a start held behind the repo: the workflow id the start first had, which its run takes
+    trigger: str = ""  # what started the pass, once it went on as new (`moved`): a coalesced flow's next pass keeps it
+    asks: str = ""  # an agent's question a coalesced pass handed over with the run: the run's own workflow opens its wait
+    asks_step: str = ""  # the step that asked it
+
+
 class FlowInput(BaseModel):
     ref: FlowRef
-    run_id: str = ""  # "" starts a new run; set when an answer continues one
-    target: str = "project"  # what the run acts on (sfactory/targets.py): project, task, environment
+    run_id: str = ""  # "" starts a new run; set when a run is taken over or goes on as new
+    target: str = "project"  # what the run acts on (sfactory/targets.py): project, task, environment, ...
     subject: str = ""  # which one: a task's id, an environment's name
     who: str = ""  # who started it: the action log's principal; "factory" for a schedule or an event no person sent
     person: bool = False  # a person started it (the Desk, the CLI, a person's API token), not a script or a trigger
@@ -96,16 +110,13 @@ class FlowInput(BaseModel):
     data: dict[str, str] = Field(default_factory=dict)
     depth: int = 0  # flows started by events from flows: stops at the catalog's chain_depth
     coalesce: bool = False  # one run of the flow at a time: a start while it is open makes it run once more
-    # trigger "resume": a run the engine failed between steps goes on (runlog.resumable)
-    answer_step: str = ""  # with trigger "answer": the human step answered, and how
-    answer: str = ""
-    answer_note: str = ""  # what the person said with it, for the step that runs again
     images: list[Image] = Field(default_factory=list)  # the references of what an action's `images` input carried
     upload: str = ""  # the staged folder those files wait in until `flow_start` moves them into the run's folder
     # a start recorded before images travelled by reference (task 754) carried each one's base64 in `images`: only such
-    # a start, continued as new on this build (a `behind` wait), has any here, and `flow_start` writes them as it did then
+    # a start, continued as new on this build (a build wait), has any here, and `flow_start` writes them as it did then
     # (it goes, with its validator, as the note below `outputs.restore_images` says)
     old_images: list[dict[str, str]] = Field(default_factory=list)
+    carried: Carried = Field(default_factory=Carried)  # what a continue-as-new hands the next execution
 
     @model_validator(mode="before")
     @classmethod
@@ -116,10 +127,87 @@ class FlowInput(BaseModel):
         return raw
 
 
+class AnswerInput(BaseModel):
+    """What the `answer` Update takes: one object, so a field can be added without breaking an open run."""
+    run_id: str
+    step: str
+    attempt: int
+    outcome: str
+    who: str
+    note: str = ""
+    person: bool = True
+    ask: int = 0  # which question of the attempt an agent's wait is (flow.ask_seq): 0 at a human step's decision
+
+
+class Answered(BaseModel):
+    """What the Update returns once the run log shows the answer."""
+    run_id: str
+    step: str
+    outcome: str
+    who: str
+    at: str  # the run log's time
+    update_id: str  # the Update the answer was recorded under: another one means this wait was already answered
+    next: str = ""  # what the run does next, in words
+
+
+class WaitFacts(BaseModel):
+    """What `flow_wait` reads of the wait from `flow.wait_of`, for the workflow's Temporal-side copy and its reminders."""
+    ok: bool = True  # False: another workflow took the run over before this one waited (it records nothing and ends)
+    kind: str = ""  # one of sfactory.flow.WAIT_KINDS
+    step: str = ""
+    attempt: int = 0
+    ask: int = 0  # which question of the attempt it is (flow.ask_seq): the wait's identity is (step, attempt, ask)
+    says: str = ""  # one line: what it asks
+    since: str = ""
+    trouble: str = ""  # why the wait has no brief or no reminder timer; "" when nothing is wrong (shown on every face)
+    reminded: int = 0  # reminders already sent for this wait (the run log's count: a new execution goes on counting)
+    remind_after: float = 0.0  # seconds from now to the next reminder; 0: none (a person turned reminders off)
+
+
+class FlowAnswerInput(BaseModel):
+    """What the `answer` Update hands `flow_answer`: the run, the Update it is recorded under, and the answer."""
+    ref: FlowRef
+    run_id: str
+    update_id: str
+    answer: AnswerInput
+
+
+class SettledInput(BaseModel):
+    """What a watch asks `settled` about: the run it watches (the validator refuses another execution's run)."""
+    run_id: str
+
+
+class Settling(BaseModel):
+    """What the `settled` Update returns: why a watch ends. The facts of the wait are read from the run log, never from here."""
+    state: Literal["waits", "moving", "ended"]  # moving: the run goes on in a new execution: ask again
+    run_id: str
+
+
+class PauseNote(BaseModel):
+    """What a step activity tells its workflow of a pause: the step, and the words a face shows."""
+    step: str
+    says: str = ""
+
+
+def flow_key(project: str, process: str, target: str, subject: str) -> str:
+    """The piece of work a flow's start is for: a second start of it joins the first's wait for the build."""
+    return f"flow\n{project}\n{process}\n{target}\n{subject}"
+
+
+def build_wait_id(key: str) -> str:
+    """The one workflow that waits for the build for a piece of work (`flow_key`): two starts of it make one waiter."""
+    return "build-wait/" + hashlib.sha256(key.encode()).hexdigest()[:32]
+
+
+BUILD_WAIT = "build-wait/"  # the prefix of every start held behind the repo (ops.build_waiters lists them)
+
+
 class FlowStart(BaseModel):
     ok: bool
     reason: str = ""  # why it didn't start
     behind: bool = False  # not started because the repo is ahead of this build (a deploy puts it right): ask again
+    flow_key: str = ""  # with `behind`: the piece of work it is for (`flow_key`), whose one waiter it joins
+    wants: str = ""  # with `behind`: what of the repo this build cannot read, in words
     idle: bool = False  # not started because the flow's trigger read found nothing to do (sdlc.trigger_read)
     said: str = ""  # what the flow's read at its trigger said, and why no run started after it; "" no read was made
     run_id: str = ""
@@ -127,7 +215,7 @@ class FlowStart(BaseModel):
 
 
 class FlowNext(BaseModel):
-    state: Literal["step", "done", "moved"]  # moved: a person's answer took the run over in another workflow
+    state: Literal["step", "done", "moved"]  # moved: another workflow took the run over (a resume)
     result: str = ""  # with done
     workflow: str = ""  # with moved: the workflow the run goes on in
     step: str = ""
@@ -177,6 +265,7 @@ class FlowStepInput(BaseModel):
     checked: bool = False  # the step's `after` checks already ran (`flow_check`): end it on their result
     permanent: bool = False  # with flow_close's problem: trying again cannot help (`StepResult.permanent`, a non-retryable error)
     discussed: bool = False  # a person's own session did the step's work (engine/discuss.py): `flow_check` asks for its files
+    reminded: int = 0  # flow_remind: which reminder of the open wait this is (the run log counts them)
 
 
 class FlowStepResult(BaseModel):

@@ -30,7 +30,7 @@ import subprocess
 from pathlib import Path
 from typing import Any, Callable
 
-from . import agentresult, causes, designscope, keptpage, lenses, outputs, runlog, sdlc, status, templates
+from . import agentresult, agentsession, causes, designscope, keptpage, lenses, outputs, runlog, sdlc, status, templates
 from .ui import fmt as ui_fmt
 
 DIFF_LIMIT = {"short": 0, "everything": 150_000}  # a code diff's bytes in the brief (short: the stat only)
@@ -426,9 +426,29 @@ def written(project: sdlc.Project, run: runlog.Run, rec: dict[str, Any], kept: l
 # ---- the brief ----------------------------------------------------------------------------------------------------
 
 def answer_command(run: runlog.Run, step: str) -> str:
-    if run.executor == "engine":
-        return f"factory engine flow answer {run.id} {step} OUTCOME"
-    return f"factory sdlc run answer {run.id} {step} OUTCOME --repo {run.root}"
+    """The one command that answers a run's decision, from any shell: the engine's (every run executes there)."""
+    return f"factory engine flow answer {run.id} {step} OUTCOME"
+
+
+def unpause_command(run: runlog.Run) -> str:
+    """The one command that lifts a person's pause of the run's step."""
+    return f"factory engine flow unpause {run.id}"
+
+
+def command_for(wait: Any, run: runlog.Run) -> str:
+    """What a wait of this kind offers, as the command that does it: the one table both inboxes (the CLI's and the
+    Desk's) and a session's watch read. A decision or an agent's question: its answer; a pause: its unpause; a hold or a
+    wait that could not be read: nothing (the run goes on by itself, or the reason names what to mend)."""
+    from . import flow
+
+    if wait.kind in flow.ANSWER_KINDS:
+        return answer_command(run, wait.step)
+    if wait.kind == "paused":
+        return unpause_command(run)
+    return ""
+
+
+OFFERS = {"person": "answer", "agent-question": "answer", "paused": "unpause"}  # what a face offers per kind; else none
 
 
 SPEND_OFF = "not written: the spend switch was off when the decision opened (its written views are an agent pass)"
@@ -682,16 +702,17 @@ def case(run: runlog.Run, brief: dict[str, Any] | None) -> dict[str, Any]:
 def waiting(resolve: Callable[[runlog.Run], Any] | None = None,
             extra: Callable[[sdlc.Project, runlog.Run, dict[str, Any]], None] | None = None,
             handled: bool = False) -> list[dict[str, Any]]:
-    """Every decision that waits, oldest first, from sessions and the engine: a run waits when its open step is a human
-    step (flow.waiting). It reads only. `resolve(run)` is a context manager giving the project as merged (default: the
-    run's own checkout on origin's default branch; the engine passes its own); `extra` adds what a face shows to each
-    item. Without `extra` a kept brief answers without opening the checkout. A run whose wait can't be read (its
-    checkout is gone, its project won't load) is listed too, as unknown: its `unread` says why, and it offers no answer.
-    It is never hidden, and never taken for one that waits (`waiting_runs`). A wait support's case asks the person
+    """Every run that waits, oldest first, as the inbox lists it: whatever `flow.wait_of` says each waits on, its
+    `kind` named and what the kind offers (`command`, `offers`: one table, `command_for`). A decision or an agent's
+    question is the decision's item (flow.waiting, or its kept brief); a pause says who, why and since when; a hold
+    says what it waits for and offers nothing. It reads only. `resolve(run)` is a context manager giving the project as
+    merged (default: the run's own checkout on origin's default branch; the engine passes its own); `extra` adds what a
+    face shows to a decision's item. A run whose wait can't be read is listed too (`unread` says why, it offers no
+    answer): never hidden, and never taken for one that waits (`waiting_runs`). A wait support's case asks the person
     about instead (its `handled`) is left out unless `handled`: it waits, and the person is asked once, by the case."""
     found = []
     for run in runlog.open_runs():
-        if (item := _wait_of(run, resolve, extra)) is None:
+        if (item := _item(run, resolve, extra)) is None:
             continue
         if item.get("handled") and not handled:
             continue
@@ -699,51 +720,42 @@ def waiting(resolve: Callable[[runlog.Run], Any] | None = None,
     return found
 
 
-def _wait_of(run: runlog.Run, resolve: Callable[[runlog.Run], Any] | None = None,
-             extra: Callable[[sdlc.Project, runlog.Run, dict[str, Any]], None] | None = None) -> dict[str, Any] | None:
-    """The decision one run waits for (an item of `waiting`), else None: its open step's kept brief, else the merged
-    flow read (`resolve`, else the run's own checkout); one whose wait can't be read is `_unread`."""
-    from . import config, flow
+def _item(run: runlog.Run, resolve: Callable[[runlog.Run], Any] | None,
+          extra: Callable[[sdlc.Project, runlog.Run, dict[str, Any]], None] | None) -> dict[str, Any] | None:
+    """The inbox's item for one run, by the kind `flow.wait_of` gives it, from the one read it made; None when it does
+    not wait."""
+    from . import flow
 
-    def own(run: runlog.Run) -> Any:
-        root = Path(run.root)
-        if not root.is_dir():
-            raise FileNotFoundError(f"its checkout {root} is removed")
-        return flow.at_ref(root, config.revision(root, config.load(root).default_branch))
-
-    open_step = run.open_step
-    if run.ended or open_step is None:
-        return None
-    saved = load(run.id, open_step.step) if extra is None else None
-    if saved is None:
-        try:
-            opened = (resolve(run) if resolve else None) or own(run)
-            with opened as project:
-                item = flow.waiting(project, run)
-                if item is None:
-                    return None
-                if extra is not None:
-                    extra(project, run, item)
-        except Exception as e:  # noqa: BLE001 — one unreadable run hides no other, and is itself listed as unknown
-            return _unread(run, open_step.step, f"{type(e).__name__}: {e}"[:300])
-        saved = {**item, "answer": answer_command(run, item["step"])}
-    return {**saved, "since": open_step.begun}
+    wait = flow.wait_of(run, resolve, extra)
+    if wait is None:
+        # an overdue session works on while it asks (no wait), and the person is still asked: stop it, or keep waiting
+        step = run.open_step.step if run.open_step else ""
+        if not step or agentsession.waiting_kind(run.id, step) != agentsession.OVERDUE:
+            return None
+        if (item := flow.decision_item(run, resolve, extra)) is None:
+            return None
+        asked = flow.WaitOf("agent-question", step, str(item.get("question", "")), str(item.get("since", "")))
+        return {**item, "kind": asked.kind, "says": asked.says, "since": asked.since,
+                "command": command_for(asked, run), "offers": OFFERS[asked.kind]}
+    item = dict(wait.item) if wait.item is not None else {k: v for k, v in unread_item(run, wait.step, "").items()
+                                                          if k != "unread"}
+    return {**item, "kind": wait.kind, "says": wait.says, "word": wait.word, "since": wait.since or item.get("since", ""),
+            "gap": wait.gap, "reminded": wait.reminded, "waits_for": flow.wait_words(wait),
+            "command": command_for(wait, run), "offers": OFFERS.get(wait.kind, "")}
 
 
 def waits(run: runlog.Run, resolve: Callable[[runlog.Run], Any] | None = None) -> bool:
-    """Whether `run` waits for a person, as `waiting_runs` says it: the one reader of that fact (runlog.why asks it,
-    so every face tells the same)."""
-    return _counted(_wait_of(run, resolve)) is not None
+    """Whether `run` waits for a person (a decision, an agent's question, a pause), as `waiting_runs` says it: asked of
+    the one reader, `flow.wait_of`."""
+    from . import flow
+
+    wait = flow.wait_of(run, resolve)
+    return wait is not None and wait.kind in flow.PERSON_KINDS
 
 
-def _counted(item: dict[str, Any] | None) -> dict[str, Any] | None:
-    """The item when it counts as a wait: it can be read and its session does not work on (what `wait_marks` keeps)."""
-    return item if item is not None and str(item["run"]) in wait_marks([item]) else None
-
-
-def _unread(run: runlog.Run, step: str, why: str) -> dict[str, Any]:
+def unread_item(run: runlog.Run, step: str, why: str) -> dict[str, Any]:
     """A run whose wait could not be read, as an item of `waiting`: where the run log says it stands and why it is
-    unknown; nothing to answer."""
+    unknown; nothing to answer. (A pause's and a hold's item start from it, without `unread`.)"""
     return {"run": run.id, "project": run.project, "process": run.process, "name": run.process, "target": run.target,
             "subject": run.subject, "step": step, "step_name": step, "executor": run.executor, "shows": "",
             "outcomes": [], "exits": {}, "since": next((s.begun for s in reversed(run.steps) if s.step == step), ""),
@@ -751,16 +763,21 @@ def _unread(run: runlog.Run, step: str, why: str) -> dict[str, Any]:
 
 
 def waiting_runs(resolve: Callable[[runlog.Run], Any] | None = None) -> set[str]:
-    """The runs known to wait for a person: a run whose wait can't be read is not one (it holds its place), nor one whose
-    session works on while it asks (`working`: overdue)."""
+    """The runs known to wait for a person (a decision, an agent's question, a pause): a run whose wait can't be read is
+    not one (it holds its place), nor one whose session works on while it asks (`working`: overdue), nor one a hold
+    keeps (it goes on by itself)."""
     return set(wait_marks(waiting(resolve, handled=True)))
 
 
 def wait_marks(items: list[dict[str, Any]]) -> dict[str, str]:
-    """Run id → what the run asks, for the runs that wait for a person: an agent step's question, "" at a human step.
-    Items whose wait can't be read, or whose session works on (`working`), are no wait. What every face's mark of a run
-    is built from."""
-    return {str(i["run"]): str(i.get("question", "")) for i in items if not i.get("unread") and not i.get("working")}
+    """Run id → what the run asks, for the runs that wait for a person: an agent step's question, "" at a human step,
+    the pause's words for a paused one ("paused by …"). Items whose wait can't be read, whose session works on
+    (`working`), or that a hold keeps are no wait for a person. What every face's mark of a run is built from."""
+    from . import flow
+
+    return {str(i["run"]): str(i.get("says", "")) if i.get("kind") == "paused" else str(i.get("question", ""))
+            for i in items if i.get("kind", "person") in flow.PERSON_KINDS and not i.get("unread")
+            and not i.get("working")}
 
 
 WAITS_FOR_YOU = status.status("waiting").word  # the design system's words for a run at a person's decision
@@ -777,13 +794,16 @@ def wait_says(item: dict[str, Any]) -> str:
     support's case asks the person about is the case's: left out, as every face leaves it out (`ops.Waits.asks_of`)."""
     if item.get("handled"):
         return f"{support_words(0)} at {item.get('step_name') or item['step']}"
+    if item.get("kind") == "paused":
+        return f"{item.get('step_name') or item['step']}: {item.get('says', '')}"
     question = " ".join(str(item.get("question", "")).split())
     return f"{WAITS_FOR_YOU} at {item.get('step_name') or item['step']}" + (f": {question}" if question else "")
 
 
 def person_wait(project: sdlc.Project, run: runlog.Run) -> dict[str, Any] | None:
-    """The reader's item for `run` when it counts as a wait, read as `waits` reads it (`_wait_of`, on the project the
-    caller holds): one that can't be read, or whose session works on (`working`), is none, and the run is running."""
+    """The reader's item for `run` when it waits for a person (`wait_marks` keeps it), read as `waits` reads it, on the
+    project the caller holds: one that can't be read, whose session works on (`working`) or that a hold keeps is none."""
     from contextlib import nullcontext
 
-    return _counted(_wait_of(run, lambda _run: nullcontext(project)))
+    item = _item(run, lambda _run: nullcontext(project), None)
+    return item if item is not None and str(item["run"]) in wait_marks([item]) else None

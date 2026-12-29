@@ -151,12 +151,10 @@ LOOK = '''kind = "agent"
 name = "Look"
 does = "Reads and reports."
 skill = "design-task"
-runs_in = ["session", "engine"]
 read_only = true
 '''
 MERGE = LOOK.replace("read_only", "merges_main").replace("Look", "Settle")
-FLOW = {"name": "On a branch", "description": "Works on a branch that is there.", "runs_in": ["engine"],
-        "starts_at": "branch", "triggers": [{"manual": True}],
+FLOW = {"name": "On a branch", "description": "Works on a branch that is there.", "starts_at": "branch", "triggers": [{"manual": True}],
         "steps": [{"id": "look", "block": "repo:look"}, {"id": "settle", "block": "repo:settle"}]}
 
 
@@ -180,7 +178,7 @@ class Keys(Base):
 
     def test_a_bad_key_is_a_problem_that_names_it(self):
         path = self.repo / ".factory/blocks/look.toml"
-        script = 'kind = "script"\nname = "S"\ndoes = "x"\nrun = ["true"]\nruns_in = ["engine"]\n'
+        script = 'kind = "script"\nname = "S"\ndoes = "x"\nrun = ["true"]\n'
         for text, key in ((LOOK.replace("= true", '= "yes"'), "read_only"), (script + "read_only = true", "read_only"),
                           (script + "merges_main = true", "merges_main")):
             with self.subTest(text):
@@ -233,7 +231,7 @@ class Keys(Base):
             git("commit", "-qm", text, cwd=tree)
         git("push", "-q", "origin", "main", cwd=self.base / "seed")
         project = sdlc.load(self.cfg)
-        run = runlog.start(SHOP, str(self.repo), "on-branch", executor="engine")
+        run = runlog.start(SHOP, str(self.repo), "on-branch")
         runlog.begin(run.id, "look")
         runlog.end(run.id, "ok")
         self.assertTrue(flow.begin(project, run.id, "settle", own_session=True)["ok"])

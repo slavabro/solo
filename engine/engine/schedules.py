@@ -48,7 +48,7 @@ from temporalio.api.common.v1 import Payload
 from temporalio.service import RPCError, RPCStatusCode
 
 from engine import attributes
-from engine.factory import config, deploy_records, events, flow, identity, install, starts, targets, ui_fmt
+from engine.factory import config, deploy_records, events, flow, identity, install, targets, ui_fmt
 from engine.models import FlowInput, FlowRef, schedule_of
 from engine.settings import TASK_QUEUE, EngineSettings
 from engine.support import catalog
@@ -220,11 +220,10 @@ def desired(settings: EngineSettings) -> Wanted:
         out.delivery |= repo.cfg.deploy.declared and record is not None and "request" in record.can
         out.delivery |= repo.cfg.deploy.declared and bool(wanted & set(events.PRODUCTION_EVENTS))  # production's events
         for pid, n, trigger in flow.scheduled(repo.processes):  # each flow's `schedule:` triggers, as merged
-            if "engine" in starts.allowed(repo.cfg, repo.processes[pid]):  # its runs_in, else the project's
-                fref = FlowRef(repo=str(root), project_id=repo.project, process=pid)
-                on, subject = targets.scheduled_on(trigger)
-                out.schedules[fref.schedule_id(n)] = Desired(
-                    fref, n, trigger["schedule"], on, subject, bool(repo.processes[pid].get("coalesce")))
+            fref = FlowRef(repo=str(root), project_id=repo.project, process=pid)
+            on, subject = targets.scheduled_on(trigger)
+            out.schedules[fref.schedule_id(n)] = Desired(
+                fref, n, trigger["schedule"], on, subject, bool(repo.processes[pid].get("coalesce")))
     return out
 
 

@@ -1,6 +1,5 @@
 kind = "agent"
 skill = "support-diagnose"
-runs_in = ["engine"]
 read_only = true
 
 [defaults]

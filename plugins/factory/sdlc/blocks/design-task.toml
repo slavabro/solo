@@ -1,6 +1,5 @@
 kind = "agent"
 skill = "design-task"
-runs_in = ["engine", "session"]
 
 [defaults]
 # the design's own rules, after every step that writes it (design, revision, review): a failing check goes back to the

@@ -42,7 +42,7 @@ Not applicable: nothing users relied on changed.
 Nothing to do.
 """
 PROCESS = {
-    "name": "Notes", "description": "Write, then check.", "runs_in": ["session"], "triggers": [{"manual": True}],
+    "name": "Notes", "description": "Write, then check.", "triggers": [{"manual": True}],
     "steps": [
         {"id": "write", "block": "repo:design", "stage": "Write", "makes": ["notes.md"],
          "inputs": {"template": {"template": "release-notes"}, "facts": {"source": "task"}, "audience": "users"}},
@@ -277,7 +277,7 @@ class Inputs(unittest.TestCase):
         """`factory sdlc check`: an action with an `images` input bound (by the project, its catalog default or its
         department's table) to a flow with no step that reads them, or to one that runs one at a time, is refused, by
         the rule the faces offer the input by (`sdlc.images_refusal`)."""
-        reads = {"name": "Reads", "runs_in": ["engine"], "triggers": [{"manual": True}],
+        reads = {"name": "Reads", "triggers": [{"manual": True}],
                  "steps": [{"id": "look", "block": "factory:approve", "inputs": {"shots": {"images": True}}}]}
         (self.repo / ".factory/processes/reads.json").write_text(json.dumps(reads))
         (self.repo / ".factory/processes/reads-one.json").write_text(json.dumps({**reads, "coalesce": True}))

@@ -15,7 +15,7 @@ from temporalio.client import Client
 from temporalio.common import VersioningBehavior
 
 from factory_runtime.temporal import data_converter
-from factory_runtime.testing import local_env
+from tests.devserver import local_env
 from engine import attributes
 from engine import schedules
 from engine import ops

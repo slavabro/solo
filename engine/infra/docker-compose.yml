@@ -10,6 +10,12 @@ x-logging: &logging
     max-size: "10m"
     max-file: "3"
 
+# The Temporal CLI the engine's tests start as their dev server (engine/tests/devserver.py reads it from here): the one
+# whose embedded server is the `temporalio/server` tag below, so the tests run on production's server. The SDK can name a
+# CLI version, never the server's: move the two together. engine/tests/test_flow_wait.py's
+# Pauses.test_these_tests_run_on_the_pinned_server_which_lists_a_paused_step_by_its_pause_info fails when they differ.
+x-dev-server: v1.10.2
+
 services:
   db:
     image: postgres:16-alpine

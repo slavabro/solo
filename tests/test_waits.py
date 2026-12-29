@@ -1,15 +1,12 @@
-"""A run that waits for a person, in a session (docs/factory-sdlc.md, "Where a run executes"): the wait is recorded
-when the run reaches the decision, by the one writer both executors use (flow.wait_for_person), and read by the one
-reader every face uses (brief.waiting), so `factory inbox` lists it after the conversation that reached it is gone.
+"""A run that waits for a person (docs/factory-sdlc.md, "Where a run executes: the engine"): the wait is recorded
+when the run reaches the decision, by the one writer (flow.wait_for_person), and read by the one reader every face
+uses (brief.waiting), so `factory inbox` lists it with the engine's command that answers it.
 Every repo here is local and synthetic; the brief's agent pass is never run.
 Run: python3 -m unittest discover -s tests"""
 
 import contextlib
 import io
-import json
 import os
-import shlex
-import subprocess
 import sys
 import tempfile
 import unittest
@@ -21,12 +18,11 @@ import isolation  # noqa: F401,E402 — the user's state is never touched (tests
 sys.path.insert(0, str(ROOT / "plugins" / "factory"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from sfactory import brief, config, flow, runlog, sdlc  # noqa: E402
+from sfactory import brief, config, flow, runlog  # noqa: E402
 from test_flow import make_project  # noqa: E402
 
 SHIP = {
-    "name": "Ship", "description": "Build, then a person decides.", "runs_in": ["session"],
-    "triggers": [{"manual": True}],
+    "name": "Ship", "description": "Build, then a person decides.", "triggers": [{"manual": True}],
     "steps": [
         {"id": "build", "block": "repo:build", "stage": "Build"},
         {"id": "approve", "block": "factory:approve", "exits": {"changes": "build", "rejected": "end"}},
@@ -48,38 +44,38 @@ class WaitBase(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def call(self, *argv: str) -> tuple[int, dict]:
-        """`factory sdlc ARGV` in this process, as a session's conversation runs it: (exit code, its JSON)."""
-        buf = io.StringIO()
-        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(io.StringIO()):
-            code = sdlc.main(list(argv), self.cfg)
-        text = buf.getvalue().strip()
-        return code, json.loads(text) if text.startswith("{") else {}
+    @contextlib.contextmanager
+    def merged(self):
+        with flow.at_ref(self.repo, config.Revision("origin/main", "")) as project:
+            yield project
+
+    def at_the_build_end(self) -> runlog.Run:
+        run = runlog.start(self.cfg.project, str(self.repo), "ship")
+        runlog.begin(run.id, "build")
+        runlog.end(run.id, "ok")
+        return runlog.get(run.id)
 
     def at_the_decision(self) -> str:
-        """A session run started, its agent step done, `next` reached the decision: the conversation stops there."""
-        code, started = self.call("run", "start", "ship", "--session", "s1")
-        self.assertEqual(code, 0)
-        rid = started["run"]
-        self.assertEqual(self.call("run", "begin", rid, "build")[0], 0)
-        code, ended = self.call("run", "end", rid, "build", "--result", "ok")
-        self.assertEqual((code, ended["next"]["step"]["id"], ended["next"]["how"]), (0, "approve", "ask"))
-        return rid
+        """A run's agent step done and the engine's wait recorded at the decision (`wait_for_person`)."""
+        run = self.at_the_build_end()
+        with self.merged() as p:
+            self.assertEqual(flow.advance(p, run)["step"]["id"], "approve")
+            flow.wait_for_person(run.id, "approve", p)
+        return run.id
 
 
-class SessionWaitIsListed(WaitBase):
-    def test_a_session_run_at_a_decision_is_in_the_inbox_after_its_conversation_ended(self):
-        """#365: a session run waited 50 minutes at "Approve the merge" and no face listed it."""
+class WaitIsListed(WaitBase):
+    def test_a_run_at_a_decision_is_in_the_inbox_with_the_engine_s_answer(self):
+        """#365: a run waited 50 minutes at "Approve the merge" and no face listed it."""
         rid = self.at_the_decision()
         found = [i for i in brief.waiting() if i["run"] == rid]
-        self.assertEqual([(i["step"], i["executor"]) for i in found], [("approve", "session")])
-        answer = found[0]["answer"].replace("OUTCOME", "changes")
-        self.assertIn(f"--repo {runlog.get(rid).root}", answer)  # the run's own worktree, a checkout of the repo
-        done = subprocess.run(shlex.split(answer), cwd=self.base, capture_output=True, text=True)
-        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual([(i["step"], i["executor"]) for i in found], [("approve", runlog.ENGINE_EXECUTOR)])
+        self.assertEqual(found[0]["answer"], f"factory engine flow answer {rid} approve OUTCOME")
+        with self.merged() as p:
+            flow.answer(p, rid, "approve", "changes", who="pat", person=True)
+            self.assertEqual(flow.advance(p, runlog.get(rid))["step"]["id"], "build")  # where the answer sends it
         run = runlog.get(rid)
         self.assertEqual([(s.step, s.result) for s in run.steps], [("build", "ok"), ("approve", "changes")])
-        self.assertEqual(json.loads(done.stdout)["next"]["step"]["id"], "build")  # the run goes on where the answer sends it
         self.assertEqual([i for i in brief.waiting() if i["run"] == rid], [])
 
 
@@ -93,36 +89,27 @@ def steps_table() -> list[tuple]:
 
 
 class OneWriter(WaitBase):
-    """flow.wait_for_person, the session side: `session_next` records the wait; `advance` alone never does."""
-
-    def at_the_build_end(self) -> runlog.Run:
-        code, started = self.call("run", "start", "ship")
-        rid = started["run"]
-        runlog.begin(rid, "build")
-        runlog.end(rid, "ok")
-        return runlog.get(rid)
+    """flow.wait_for_person records the wait; `advance` alone never does."""
 
     def test_advance_alone_writes_no_wait(self):
         run = self.at_the_build_end()
-        with flow.at_ref(self.repo, config.Revision("origin/main", "")) as p:
+        with self.merged() as p:
             nxt = flow.advance(p, run)
         self.assertEqual((nxt["step"]["id"], nxt["how"], nxt["open"]), ("approve", "ask", False))
         self.assertIsNone(runlog.get(run.id).open_step)
         self.assertIsNone(brief.load(run.id, "approve"))
 
-    def test_session_next_opens_the_decision_and_keeps_its_brief_once(self):
+    def test_the_wait_opens_the_decision_and_keeps_its_brief_once(self):
         run = self.at_the_build_end()
-        with flow.at_ref(self.repo, config.Revision("origin/main", "")) as p:
-            nxt = flow.session_next(p, run)
-            self.assertEqual((nxt["step"]["id"], nxt["open"], nxt["attempt"]), ("approve", True, 1))
+        with self.merged() as p:
+            flow.wait_for_person(run.id, "approve", p)
             opened = runlog.get(run.id).open_step
-            self.assertEqual((opened.step, opened.attempt), ("approve", 1))  # the view and the row agree
+            self.assertEqual((opened.step, opened.attempt), ("approve", 1))
             kept = brief.load(run.id, "approve")
-            self.assertEqual((kept["step"], kept["executor"]), ("approve", "session"))
+            self.assertEqual((kept["step"], kept["executor"]), ("approve", runlog.ENGINE_EXECUTOR))
             before = steps_table()
-            again = flow.session_next(p, runlog.get(run.id))
-        self.assertEqual((again["step"]["id"], again["open"]), ("approve", True))
-        self.assertEqual(steps_table(), before)  # asked again: nothing more is opened
+            flow.wait_for_person(run.id, "approve", p)  # asked again (the engine's retry): nothing more is opened
+        self.assertEqual(steps_table(), before)
 
     def test_with_no_flow_the_step_still_opens_without_a_brief(self):
         run = self.at_the_build_end()
@@ -189,9 +176,8 @@ class Reader(WaitBase):
         self.assertIn("unknown", out.getvalue())
         self.assertNotIn("answer", out.getvalue())
 
-    def test_only_an_open_decision_is_listed_in_every_state_of_a_session_run(self):
-        code, started = self.call("run", "start", "ship")
-        rid = started["run"]
+    def test_only_an_open_decision_is_listed_in_every_state_of_a_run(self):
+        rid = runlog.start(self.cfg.project, str(self.repo), "ship").id
         self.assertEqual(self.listed(), [])  # between steps: not started on any
         runlog.begin(rid, "build")
         self.assertEqual(self.listed(), [])  # an agent step open
@@ -199,10 +185,12 @@ class Reader(WaitBase):
         self.assertEqual(self.listed(), [])
         self.assertEqual(steps_table(), before)
         runlog.end(rid, "ok")
-        self.assertEqual(self.listed(), [])  # between steps, before `next` reaches the decision
-        self.assertEqual(self.call("run", "next", rid)[0], 0)
-        self.assertEqual(self.listed(), [rid])  # the decision is open
-        self.assertEqual(self.call("run", "answer", rid, "approve", "rejected")[0], 0)
+        self.assertEqual(self.listed(), [])  # between steps, before the run reaches the decision
+        with self.merged() as p:
+            flow.wait_for_person(rid, "approve", p)
+            self.assertEqual(self.listed(), [rid])  # the decision is open
+            flow.answer(p, rid, "approve", "rejected", who="pat", person=True)
+            flow.advance(p, runlog.get(rid))
         self.assertIsNotNone(runlog.get(rid).ended)
         self.assertEqual(self.listed(), [])  # ended
 

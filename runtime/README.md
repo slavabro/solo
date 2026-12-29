@@ -38,6 +38,11 @@ would run for weeks. Through the kit, a watcher stops the server the moment its 
 with its run, and the first server a run starts sweeps leftovers from earlier runs first.
 `factory_runtime.testing.servers.sweep()` is the same sweep for a long-running host to call on a timer (the factory
 engine does, every 10 minutes). Only an SDK-downloaded test server of this user whose run is gone is ever stopped.
+The dev server's version is the product's: pass `local_env(dev_server_download_version=...)` the Temporal CLI that
+embeds your production's server (the SDK can name a CLI, never a server), and the same to
+`python -m factory_runtime.testing.binaries provision|check --dev-server VERSION`; without one the SDK starts its moving
+`default`. The kit has no version of its own. The download folder is shared by every repo on the machine: a provision
+prunes only old SDK versions' downloads, never a dev server another repo pinned.
 
 The package never reads a product's config: everything comes in as arguments. `TemporalSettings` covers a local
 server and Temporal Cloud (`tls`, `api_key`); anything else `Client.connect` takes goes through `get_client`.

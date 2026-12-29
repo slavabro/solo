@@ -309,7 +309,7 @@ class GuidanceIsAddedNotSwapped(unittest.TestCase):
         (cfg.root / ".factory/processes").mkdir(parents=True, exist_ok=True)
         step = {"id": "audit", "block": "factory:skills-review", **({"instructions": instructions} if instructions else {})}
         (cfg.root / ".factory/processes/p.json").write_text(json.dumps(
-            {"name": "P", "runs_in": ["engine"], "triggers": [{"manual": True}], "steps": [step]}))
+            {"name": "P", "triggers": [{"manual": True}], "steps": [step]}))
         project = sdlc.load(cfg)
         return next(e for e in flow.plan(project, "p") if e["id"] == "audit"), project
 
@@ -560,7 +560,7 @@ class ARenamedBlockKeepsRunningForARelease(unittest.TestCase):
     def test_the_old_id_resolves_and_check_says_what_to_change(self):
         from unittest import mock
         cfg = repo_with(self, '[verify]\ncommands = ["true"]\n', files={".factory/processes/p.json": json.dumps({
-            "name": "P", "runs_in": ["engine"], "triggers": [{"manual": True}], "steps": [{"id": "v", "block": "factory:the-old-name"}]})})
+            "name": "P", "triggers": [{"manual": True}], "steps": [{"id": "v", "block": "factory:the-old-name"}]})})
         with mock.patch.dict(sdlc.BLOCK_ALIASES, {"factory:the-old-name": "factory:verify"}):
             report = sdlc.check(cfg)
             self.assertEqual(report.errors, [])
@@ -1337,11 +1337,11 @@ class BlockRoles(unittest.TestCase):
 
     def test_a_role_the_catalog_does_not_know_is_refused(self):
         cfg = repo_with(self, files={".factory/blocks/judge.toml": 'kind = "agent"\nname = "J"\ndoes = "d"\n'
-                                     'skill = "judge"\nruns_in = ["session"]\nrole = "judge"\n'})
+                                     'skill = "judge"\nrole = "judge"\n'})
         self.assertTrue(any("role `judge`" in e for e in sdlc.check(cfg).errors), sdlc.check(cfg).errors)
 
     def test_a_block_that_replaces_one_with_a_role_takes_its_role_and_may_not_say_another(self):
-        review = 'kind = "agent"\nname = "R"\ndoes = "d"\nskill = "my-review"\nruns_in = ["session", "engine"]\n'
+        review = 'kind = "agent"\nname = "R"\ndoes = "d"\nskill = "my-review"\n'
         cfg = repo_with(self, '[sdlc]\nreplace = { "factory:review-code" = "repo:mine" }\n',
                         skills=("my-review",), files={".factory/blocks/mine.toml": review})
         self.assertEqual(sdlc.load(cfg).blocks["factory:review-code"].role, "review")

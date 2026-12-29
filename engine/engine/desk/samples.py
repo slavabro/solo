@@ -4,6 +4,7 @@ reads a field a type no longer has fails here, not on a screen."""
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
@@ -48,7 +49,7 @@ def _bucket(**over: Any) -> dict[str, Any]:
             "cost": {"plan": 0.0, "billed": 0.0}, "models": {}, "sessions": 0, "runs": 0, **over}
 
 
-def run_record(ended: bool = True, resumable: bool = False, executor: str = "session") -> dict[str, Any]:
+def run_record(ended: bool = True, resumable: bool = False, executor: str = "engine") -> dict[str, Any]:
     """A feature-delivery run on task T-7: design done, approval given, the build failed on its second attempt."""
     steps = [
         {"seq": 1, "step": "design", "attempt": 1, "begun": _at(-40), "ended": _at(-31), "result": "ok",
@@ -97,7 +98,7 @@ def flow_view() -> ops.FlowView:
              "outside": _bucket(), "total": spent, "runs": [run_record()], "lost": run_record()["lost"]}
     return ops.FlowView(PROJECT, "/srv/acme/shop", "feature-delivery", "Feature delivery", "origin/main", plan, spend,
                         ("opus", "sonnet", "haiku"), stages=(("Design", ("design", "approve")), ("Build", ("build",))),
-                        triggers=({"manual": True},), engine=True, default_runs_in=("engine",))
+                        triggers=({"manual": True},))
 
 
 def run_told() -> dict[int | None, Any]:
@@ -115,10 +116,53 @@ def run() -> str:
 
 
 def run_going() -> str:
-    """A run still going and resumable: the page shows Stop, Resume and the log behind "More actions"."""
+    """A run still going and resumable: the page shows Pause, Stop, Resume and the log behind "More actions"."""
     heard = ops.Heard("build", "a Bash call in flight: make test", (NOW - timedelta(minutes=3)).isoformat())
     return pages.run_page(settings(), flow_view(), run_record(ended=False, resumable=True, executor="engine"), [],
                           Reading(ops.Waits(), _read_now()), None, heard=Reading(heard, _read_now()))
+
+
+def _pause(state: str) -> factory_flow.WaitOf:
+    """A person's pause of the sample run's Build, asked from the Desk a few minutes ago (`pausing`: the step still
+    stops), as the one reader words it (`flow.pause_wait`) from the run log's mark."""
+    mark = {"step": "build", "activity": "7", "state": state, "who": "desk",
+            "why": "the payment sandbox is down until noon", "at": _at(-4)}
+    run = runlog.Run("r-sample", PROJECT, "", "feature-delivery", "task", "42", "desk", "", "engine", "plan",
+                     _at(-30), data={runlog.PAUSE: json.dumps(mark)},
+                     steps=[runlog.StepRow(1, "build", 1, _at(-20))])
+    found = factory_flow.pause_wait(run)
+    assert found is not None
+    return found
+
+
+def run_paused() -> str:
+    """A run whose Build a person paused: the paused word on its pill, who, why and since when, how late it is (judged
+    over an hour, as the one owner of the words says it: `flow.late_of`), and Unpause."""
+    return pages.run_page(settings(), flow_view(), run_record(ended=False), [], Reading(ops.Waits(), _read_now()),
+                          None, wait=Reading(replace(_pause("paused"), gap=3600.0), _read_now()))
+
+
+def run_pausing() -> str:
+    """A run whose pause was asked and whose step still stops at its next check: the pausing word, and Unpause."""
+    return pages.run_page(settings(), flow_view(), run_record(ended=False), [], Reading(ops.Waits(), _read_now()),
+                          None, wait=Reading(_pause("pausing"), _read_now()))
+
+
+def confirm_pause() -> str:
+    """Pausing a running step: what it does, from ops.pause_preview's words, and the note for whoever unpauses it."""
+    run = run_record(ended=False)
+    said = {"pauses": f"step build of run {run['id']}",
+            "effect": "its session stops at its next check, its work is kept, and unpause continues it in the same "
+                      "session"}
+    return pages.confirm_pause_run(settings(), run["id"], said, TOKEN, pages.run_url(flow_view(), run["id"]))
+
+
+def pause_refused() -> str:
+    """Pause asked of a run that waits for a decision: the refusal, worded by the code the preview words it with
+    (`flow.pause_refusal`), over a sample run that waits."""
+    run = run_record(ended=False)
+    waits = factory_flow.WaitOf("person", "approve", "Approve the design", run["started"])
+    return pages.error_page(settings(), "Pause", factory_flow.pause_refusal(run["id"], waits), "/runs")
 
 
 # ---- the flow designer and the pages under it -------------------------------------------------------------------
@@ -134,7 +178,7 @@ def flow() -> str:
     changed = factory_flow.Done(factory_flow.Change("build", "model", "opus"), "sonnet", "Runs on · Build", "Sonnet",
                                 "Opus")
     view = replace(view, draft=(changed,), marks={"build": "changed"}, triggers=({"schedule": "0 6 * * 1"},),
-                   limits={"budget_usd": 5}, session=True, live=True,
+                   limits={"budget_usd": 5}, live=True,
                    tools=(("Read", "Edit", "Write", "Grep", "Bash(make test)", "WebFetch", "Skill"), ("WebSearch",)))
     weekly = ops.FlowSchedule(PROJECT, "feature-delivery", 0, ops.ScheduleView(
         "schedule/acme-shop/flow-feature-delivery-0", PROJECT, "flow-feature-delivery-0", False, "",
@@ -379,7 +423,13 @@ def _builds() -> pages.Live:
     builds = (ops.BuildView("b7", _COMMIT, True, ops.BuildStatus("b7", True, True)),
               ops.BuildView("b6", "5b10c2e9aa01", False, ops.BuildStatus("b6", True, False, pinned=2)))
     snap = ops.EngineSnapshot(EngineSettings(time_zone="UTC"), (), (), builds, "b7")
-    return pages.Live(snap, pollers={"b7": NOW, "b6": NOW - timedelta(minutes=3)})
+    stuck = [ops.Stuck("flow/acme-shop/feature-delivery/feature-delivery-20261130-170000-9f8e",
+                       "feature-delivery-20261130-170000-9f8e", "feature-delivery",
+                       "its workflow task fails: non-determinism in step build"),
+             ops.Stuck("flow/acme-shop/upgrade/upgrade-20261129-060000-1c2d", "upgrade-20261129-060000-1c2d", "upgrade",
+                       "it is pinned to build b5, which no worker polls: the next `factory engine reconcile` moves it to "
+                       "the current build, or start that build's worker")]
+    return pages.Live(snap, pollers={"b7": NOW, "b6": NOW - timedelta(minutes=3)}, stuck=stuck)
 
 
 def _deploy(state: str = "done", code: int | None = 0) -> ops.DeployRun:
@@ -392,14 +442,17 @@ def _deploy(state: str = "done", code: int | None = 0) -> ops.DeployRun:
 
 
 def engine() -> str:
-    """The System page, signed in: two builds (one draining), newer code to deploy, one deploy done, two feeds."""
+    """The System page, signed in: two builds (one draining), two open runs that cannot move, newer code to deploy, one
+    deploy done, two feeds."""
     from engine import feeds
     plan = ops.DeployPlan("~/.local/state/factory-engine/deploy-source", _NEWER, "main", "b7", _COMMIT, None)
     running = [feeds.FeedView("delivery", "studio", "every product's record and health", 30, 600, True, "", 2,
                               _T - 40, False, "the control plane has no public address"),
                feeds.FeedView("tasks", PROJECT, "the project's tasks", 60, 900, False, "GitHub answered 502", 0,
                               _T - 300, True, "")]
-    return pages.engine_page(settings(), _builds(), plan, [_deploy()], TOKEN, running)
+    stuck = runlog.Run("feature-delivery-20261130-170000-9f8e", PROJECT, f"/srv/{PROJECT}", "feature-delivery", "task",
+                       "T-6", "desk", "", "engine", "plan", _at(-960), None, None)
+    return pages.engine_page(settings(), _builds(), plan, [_deploy()], TOKEN, running, stuck_runs={stuck.id: stuck})
 
 
 def deploy() -> str:
@@ -846,10 +899,33 @@ def rules() -> str:
     return review_pages.rules_page(settings(), ops.rules_view())
 
 
+def inbox() -> str:
+    """The Inbox with a decision and a paused run: the decision offers its answers, the pause who, why, since when and
+    Unpause; a run held for the spend switch says what it waits for and offers nothing."""
+    base = {"project": PROJECT, "process": "feature-delivery", "name": "Feature delivery", "target": "task",
+            "exits": {}, "since": _at(-50)}
+    decision = {**base, "run": "feature-delivery-20261201-085000-1a2b", "subject": "7", "step": "approve",
+                "step_name": "Approve the design", "shows": "the design and its review",
+                "outcomes": ["approved", "revise", "rejected"], "kind": "person", "says": "", "offers": "answer",
+                "author": "Design", "gap": 1800.0,  # judged over half an hour, never reminded: late since, by its facts
+                "command": "factory engine flow answer feature-delivery-20261201-085000-1a2b approve OUTCOME",
+                "case": {"headline": "Approve the checkout total's design: one owner of rounding."}}
+    pause = _pause("paused")  # the one reader's words for a pause (flow.pause_wait), and for a hold (runlog.holds_words)
+    paused = {**base, "run": "feature-delivery-20261201-081000-3c4d", "subject": "8", "step": "build",
+              "step_name": "build", "shows": "", "outcomes": [], "kind": "paused", "offers": "unpause",
+              "says": pause.says, "since": _at(-25), "reminded": 1,  # facts: the panel says how late from them
+              "command": "factory engine flow unpause feature-delivery-20261201-081000-3c4d"}
+    spend = factory_flow.WaitOf("spend", "build", runlog.holds_words("spend").capitalize(), _at(-10))
+    held = {**base, "run": "feature-delivery-20261201-083000-5e6f", "subject": "9", "step": "build",
+            "step_name": "build", "shows": "", "outcomes": [], "kind": "spend", "offers": "", "command": "",
+            "says": spend.says, "waits_for": factory_flow.wait_words(spend), "since": _at(-10)}
+    return inbox_pages.inbox_page(settings(), [decision, paused, held], [], TOKEN)
+
+
 def decide() -> str:
     """A merge approval with the report's page, a form's answers and its one box to tick before Approve."""
     b = {"run": "feature-delivery-20261201-085000-1a2b", "project": PROJECT, "process": "feature-delivery",
-         "name": "Feature delivery", "target": "task", "subject": "7", "who": "desk", "executor": "engine",
+         "name": "Feature delivery", "target": "task", "subject": "7", "who": "desk",
          "step": "approve-merge", "step_name": "Approve the merge", "shows": "the change and its review",
          "set_name": "Code review", "detail": "short", "written": "", "outcomes": ["approved", "changes", "rejected"],
          "answer": "factory engine flow answer feature-delivery-20261201-085000-1a2b approve-merge OUTCOME",
@@ -873,7 +949,9 @@ def live_states() -> str:
 
 
 # one entry per moved page; the build adds each as its page moves. A page that reads the clock takes NOW.
-PAGES: dict[str, Callable[[], str]] = {"run": run, "run-going": run_going, "flow": flow, "add-step": add_step,
+PAGES: dict[str, Callable[[], str]] = {"run": run, "run-going": run_going, "run-paused": run_paused,
+                                       "run-pausing": run_pausing, "confirm-pause": confirm_pause,
+                                       "pause-refused": pause_refused, "inbox": inbox, "flow": flow, "add-step": add_step,
                                        "skill": skill, "setup": setup, "templates": templates,
                                        "overview": overview, "flows": flows,
                                        "ci": ci, "ci-pipeline": ci_pipeline, "report": report,

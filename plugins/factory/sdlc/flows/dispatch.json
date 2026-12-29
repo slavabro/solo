@@ -2,7 +2,6 @@
   "name": "Dispatch approved tasks",
   "description": "Takes the top approved tasks while there is capacity, judges each one and starts it in the flow that fits. Resume its schedule to turn dispatch on; pause it to turn it off.",
   "department": "cos",
-  "runs_in": ["engine"],
   "coalesce": true,
   "triggers": [
     {"manual": true},

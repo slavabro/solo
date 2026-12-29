@@ -2,7 +2,6 @@
   "name": "Support: diagnose",
   "description": "Takes a case no known operation fixes: triages it, then does the operation chosen, or finds the cause and files a ticket that waits.",
   "department": "upkeep",
-  "runs_in": ["engine"],
   "parallel": true,
   "triggers": [{"event": "support.due"}],
   "steps": [

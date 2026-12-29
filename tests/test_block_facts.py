@@ -52,7 +52,7 @@ class Project(unittest.TestCase):
         for name, text in (blocks or {}).items():
             (self.repo / ".factory" / "blocks" / f"{name}.toml").write_text(text)
         (self.repo / ".factory" / "processes" / "p.json").write_text(json.dumps(
-            {"name": "P", "description": "d", "runs_in": ["engine"], "triggers": [{"manual": True, "on": "project"}],
+            {"name": "P", "description": "d", "triggers": [{"manual": True, "on": "project"}],
              "steps": steps or [{"id": "gate", "block": "factory:lane"}]}))
         return config.load(self.repo)
 
@@ -67,20 +67,20 @@ class CheckTests(Project):
         self.assertEqual(sdlc.check(self.write("")).errors, [])
 
     def test_a_block_naming_a_setting_that_does_not_exist_is_refused(self):
-        block = ('kind = "script"\nname = "X"\ndoes = "d"\nrun = ["true"]\nruns_in = ["engine"]\n'
+        block = ('kind = "script"\nname = "X"\ndoes = "d"\nrun = ["true"]\n'
                  'needs = ["ci.gat"]\nreads = ["merge.docs_onl"]\n')
         errors = "\n".join(sdlc.check(self.write("", {"x": block}, [{"id": "x", "block": "repo:x"}])).errors)
         self.assertIn("`ci.gat` is not a .factory.toml setting", errors)
         self.assertIn("`merge.docs_onl` is not a .factory.toml setting", errors)
 
     def test_reads_are_never_required(self):
-        block = ('kind = "script"\nname = "X"\ndoes = "d"\nrun = ["true"]\nruns_in = ["engine"]\nreads = ["merge.light_check"]\n')
+        block = ('kind = "script"\nname = "X"\ndoes = "d"\nrun = ["true"]\nreads = ["merge.light_check"]\n')
         self.assertEqual(sdlc.check(self.write("", {"x": block}, [{"id": "x", "block": "repo:x"}])).errors, [])
 
     def test_it_is_the_same_for_a_block_of_any_kind(self):
-        agent = ('kind = "agent"\nname = "A"\ndoes = "d"\nskill = "s"\nruns_in = ["engine"]\n'
+        agent = ('kind = "agent"\nname = "A"\ndoes = "d"\nskill = "s"\n'
                  'needs = ["ci.gate"]\nreads = ["merge.light_check"]\n')
-        human = 'kind = "human"\nname = "H"\ndoes = "d"\nruns_in = ["engine"]\nneeds = ["ci.gate"]\n'
+        human = 'kind = "human"\nname = "H"\ndoes = "d"\nneeds = ["ci.gate"]\n'
         (self.repo / ".claude" / "skills" / "s").mkdir(parents=True)
         (self.repo / ".claude" / "skills" / "s" / "SKILL.md").write_text("---\nname: s\ndescription: x\n---\n")
         for name, text in (("a", agent), ("h", human)):

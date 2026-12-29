@@ -20,7 +20,8 @@ from typing import Any
 from urllib.parse import urlencode
 
 from engine.desk.pages import (Col, actions, alert, change_started, confirm_button, e, empty, info, layout, lede,
-                               link, part, plural, project_label, run_url_of)
+                               link, part, plural, project_label, run_url_of, table, took, unread)
+from engine.factory import config as factory_config
 from engine.factory import confighome, ui, ui_fmt, ui_form, ui_list
 from engine.settings import EngineSettings
 
@@ -191,9 +192,36 @@ def branch_problem(found: dict[str, Any] | None) -> str:
     return alert("failed" if problem["saves_refused"] else "waiting", problem["heading"], e(problem["said"]))
 
 
+WAITS_INFO = ("How long runs of this project wait for a person (a decision, an agent's question, a pause), by flow and "
+              "step, over the history the engine keeps, and whether a reminder helped: answered within one gap of it. "
+              f"Whether a person is reminded is “{factory_config.WRITABLE_FACTS['waits.remind'].label}” above; the gap "
+              f"is “{factory_config.WRITABLE_FACTS['waits.remind_after_seconds'].label}”, or derived from these waits "
+              "when it is empty.")
+
+
+def waits_part(waits: dict[str, Any] | None, error: str) -> str:
+    """The `waits` read (ops.wait_report): how long runs waited for a person, by flow and step, the reminders sent and
+    whether they helped. A read that failed says why, never "none"."""
+    if waits is None:
+        body = f"<p>{unread(error or 'the waits could not be read')}</p>"
+    elif not waits["rows"]:
+        body = '<p class="note">No run of this project has waited for a person in the history the engine keeps.</p>'
+    else:
+        rows = [[e(r["flow"]), e(r["step"]), str(r["waits"]), took(r["median"]) if r["waits"] else "—",
+                 took(r["longest"]) if r["waits"] else "—", str(r["reminders"]),
+                 f'{r["helped"]} of {r["helped"] + r["not_helped"]}' if r["helped"] + r["not_helped"] else "—"]
+                for r in waits["rows"]]
+        body = ((lede(e(waits["says"][:1].upper() + waits["says"][1:]) + ".") if waits["says"] else "")  # the finding first
+                + table([Col("Flow"), Col("Step"), Col("Answered", num=True), Col("Median", num=True),
+                         Col("Longest", num=True), Col("Reminders", num=True), Col("Helped", num=True)], rows))
+    return part("How long runs wait for you", body, info(WAITS_INFO), anchor="waits")
+
+
 def settings_page(settings: EngineSettings, project: str, view: dict[str, Any] | None, error: str, form: str,
                   done: str, workflow: str = "", found: dict[str, Any] | None = None,
-                  args: Mapping[str, str] | None = None) -> str:
+                  args: Mapping[str, str] | None = None, waits: dict[str, Any] | None = None,
+                  waits_error: str = "") -> str:
+    """`waits`: the `waits` read (ops.wait_report), or None with `waits_error` saying why it could not be read."""
     title = f"{project_label(project)} · Settings"
     top = branch_problem(found)
     if view is None:  # a branch whose kind refuses every read is the cause the settings read refused with: said once
@@ -216,6 +244,7 @@ def settings_page(settings: EngineSettings, project: str, view: dict[str, Any] |
         else:
             body += section(project, title_, listed, form, listed[0]["label"] if moved and listed else "")
     body += history(project, found, args or {}, form)
+    body += waits_part(waits, waits_error)
     body += part("How runs end, in your words", f'<p>Every sentence a run can end with, and the project\'s own words '
                  f'for any of them: <a href="{e(endings_url(project))}">read and change them</a>.</p>')
     return layout(title, "/projects", settings, None, body, project=project, tab="settings")

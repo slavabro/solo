@@ -20,13 +20,13 @@ from sfactory import config, flow, outputs, runlog, sdlc  # noqa: E402
 from test_flow import git, make_project, told  # noqa: E402
 
 PROCESS = {
-    "name": "Notes", "description": "Write, then publish.", "runs_in": ["session"], "triggers": [{"manual": True}],
+    "name": "Notes", "description": "Write, then publish.", "triggers": [{"manual": True}],
     "steps": [
         {"id": "write", "block": "repo:design", "stage": "Write", "makes": ["notes.md"]},
         {"id": "publish", "block": "repo:publish", "on_fail": "stop"},
     ],
 }
-PUBLISH = ('kind = "script"\nname = "Publish"\ndoes = "Publishes."\nruns_in = ["session", "engine"]\nrun = ['
+PUBLISH = ('kind = "script"\nname = "Publish"\ndoes = "Publishes."\nrun = ['
            '"printf \'# Notes\\\\n\' > CHANGELOG.md", "cp \\"$FACTORY_OUT\\"/../write-1/notes.md \\"$FACTORY_OUT\\"/'
            'published.md", "printf \'{\\"summary\\": \\"published\\", \\"links\\": [{\\"label\\": \\"PR #3\\", '
            '\\"url\\": \\"https://example.com/pr/3\\"}]}\' > \\"$FACTORY_RESULT\\""]\n')

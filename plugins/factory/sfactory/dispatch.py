@@ -147,7 +147,7 @@ def of_project(project: sdlc.Project, open_runs: list[runlog.Run], waiting: Coll
     slots = runlog.Slots(cfg.max_parallel, machine_max, frozenset(waiting))
     return queue(cards, lambda kind: bindings.flow("task.start", kind, default), default, settings.kind_ids, cfg,
                  lambda pid, key: pid in project.processes
-                 and not starts.check(project, pid, "engine", "task", key),
+                 and not starts.check(project, pid, "task", key),
                  lambda pid: any(designscope.approves_design(project, e) for e in flow.plan(project, pid)),
                  slots.free(open_runs, name), slots.used(open_runs, name), slots.limit, limits.read(project).says())
 

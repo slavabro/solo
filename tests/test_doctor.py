@@ -84,18 +84,19 @@ class DoctorTest(unittest.TestCase):
         self.assertRegex(text, r"(?s)A project with a UI can be looked at +FAILS .*\[look\] serve")  # with what says why
         self.assertRegex(lines[-1], r"\n3 of \d+ failed")  # the gate, the flows and the look; the commands check passed
 
-    FLOW = '{"name": "P", "description": "d", "runs_in": ["engine"], "triggers": [{"manual": true, "on": "project"}], "steps": [{"id": "s", "block": "factory:verify"%s}]}'
+    FLOW = '{"name": "P", "description": "d", "triggers": [{"manual": true, "on": "project"}], "steps": [{"id": "s", "block": "factory:verify"%s}]}'
 
-    def test_the_self_test_starts_its_flow_where_the_flow_may_run_and_records_it(self):
+    def test_the_self_test_starts_its_flow_and_records_it(self):
         cfg = self.repo('[repo]\ndefault_branch = "main"\n[verify]\ncommands = ["true"]\n')
         code, lines = self.diagnose(cfg)
         self.assertEqual(code, 0, "\n".join(lines))
-        self.assertEqual([(r.process, r.executor) for r in runlog.recent()], [("doctor", "session")])
+        # driven in its own process, never the engine's: its run log says so
+        self.assertEqual([(r.process, r.executor) for r in runlog.recent()], [("doctor", runlog.DOCTOR_EXECUTOR)])
 
     def test_the_self_test_runs_the_flow_the_project_binds_to_its_action(self):
         """The doctor is the catalog's `project.doctor` action: a project's binding names the flow it runs."""
         cfg = self.repo('[repo]\ndefault_branch = "main"\n[verify]\ncommands = ["true"]\n',
-                        {".factory/processes/p.json": self.FLOW.replace('["engine"]', '["engine", "session"]') % "",
+                        {".factory/processes/p.json": self.FLOW % "",
                          ".factory/actions.toml": '["project.doctor"]\n"*" = "p"\n'})
         code, lines = self.diagnose(cfg)
         self.assertEqual(code, 0, "\n".join(lines))
@@ -118,8 +119,8 @@ class DoctorTest(unittest.TestCase):
 
     def test_a_flow_that_calls_a_tool_that_is_not_there_fails_the_commands_check_and_names_the_step(self):
         step = ', "block": "repo:x"'
-        block = 'kind = "script"\nname = "X"\ndoes = "d"\nrun = ["no-such-tool-anywhere --go"]\nruns_in = ["engine"]\n'
-        flow_json = ('{"name": "P", "description": "d", "runs_in": ["engine"], "triggers": [{"manual": true, "on": "project"}], '
+        block = 'kind = "script"\nname = "X"\ndoes = "d"\nrun = ["no-such-tool-anywhere --go"]\n'
+        flow_json = ('{"name": "P", "description": "d", "triggers": [{"manual": true, "on": "project"}], '
                      '"steps": [{"id": "s"%s}]}' % step)
         cfg = self.repo('[repo]\ndefault_branch = "main"\n[verify]\ncommands = ["true"]\n',
                         {".factory/processes/p.json": flow_json, ".factory/blocks/x.toml": block})
@@ -180,12 +181,11 @@ class DoctorTest(unittest.TestCase):
         self.assertIn("slow tier broke", text)
 
     def test_a_project_adds_a_check_by_a_flow_of_its_own(self):
-        own = json.dumps({"name": "Health", "description": "d", "runs_in": ["engine", "session"],
-                          "triggers": [{"manual": True, "on": "project"}], "steps": [
+        own = json.dumps({"name": "Health", "description": "d", "triggers": [{"manual": True, "on": "project"}], "steps": [
                               {"id": "gate", "block": "factory:verify", "on_fail": "continue"},
                               {"id": "db", "block": "repo:db", "description": "The database answers", "on_fail": "continue"},
                               {"id": "report", "block": "factory:health-report"}]})
-        block = 'kind = "script"\nname = "DB"\ndoes = "d"\nrun = ["echo no route to db >&2; exit 4"]\nruns_in = ["engine", "session"]\n'
+        block = 'kind = "script"\nname = "DB"\ndoes = "d"\nrun = ["echo no route to db >&2; exit 4"]\n'
         cfg = self.repo('[repo]\ndefault_branch = "main"\n[verify]\ncommands = ["true"]\n',
                         {".factory/processes/doctor.json": own, ".factory/blocks/db.toml": block})
         code, lines = self.diagnose(cfg)
@@ -196,8 +196,7 @@ class DoctorTest(unittest.TestCase):
         self.assertNotIn("The flows are valid", text)  # the project dropped the factory's other checks
 
     def test_a_flow_with_a_step_that_is_not_a_script_is_refused_not_half_run(self):
-        own = json.dumps({"name": "Health", "description": "d", "runs_in": ["session"],
-                          "triggers": [{"manual": True, "on": "project"}],
+        own = json.dumps({"name": "Health", "description": "d", "triggers": [{"manual": True, "on": "project"}],
                           "steps": [{"id": "ask", "block": "factory:approve"}]})
         cfg = self.repo('[repo]\ndefault_branch = "main"\n', {".factory/processes/doctor.json": own})
         code, lines = self.diagnose(cfg)
@@ -214,7 +213,7 @@ class DoctorTest(unittest.TestCase):
     def test_the_verdict_step_ends_failed_when_any_check_failed(self):
         cfg = self.repo('[repo]\ndefault_branch = "main"\n')
         project = sdlc.load(cfg)
-        run = runlog.start(cfg.project, str(cfg.root), "doctor", executor="session")
+        run = runlog.start(cfg.project, str(cfg.root), "doctor")
         for step, result in (("gate", "failed"), ("commands", "ok"), ("sandbox", "skipped")):
             runlog.begin(run.id, step)
             failed = endingsources.CheckSource().ending(endingsources.CheckFact(
@@ -227,7 +226,7 @@ class DoctorTest(unittest.TestCase):
         self.assertIn("its check was not met", text)  # why, as the record tells it (runlog.why)
         self.assertIn("2 tests failed", text)
         runlog.finish(run.id, "failed")
-        ok = runlog.start(cfg.project, str(cfg.root), "doctor", executor="session")
+        ok = runlog.start(cfg.project, str(cfg.root), "doctor")
         runlog.begin(ok.id, "gate")
         runlog.end(ok.id, "ok")
         self.assertEqual(doctor.report(cfg, ok.id, [].append), 0)
@@ -329,8 +328,8 @@ class RunEnvTest(unittest.TestCase):
 
     def test_a_flows_script_step_that_calls_a_missing_tool_is_refused_by_the_preflight(self):
         from sfactory import config, runenv
-        block = 'kind = "script"\nname = "Check"\ndoes = "d"\nrun = ["ruff-not-installed check ."]\nruns_in = ["engine"]\n'
-        flow = ('{"name": "P", "description": "d", "runs_in": ["engine"], "triggers": [{"manual": true, "on": "project"}], '
+        block = 'kind = "script"\nname = "Check"\ndoes = "d"\nrun = ["ruff-not-installed check ."]\n'
+        flow = ('{"name": "P", "description": "d", "triggers": [{"manual": true, "on": "project"}], '
                 '"steps": [{"id": "lint", "block": "repo:check"}]}')
         (self.tree / ".factory" / "blocks").mkdir(parents=True)
         (self.tree / ".factory" / "processes").mkdir(parents=True)

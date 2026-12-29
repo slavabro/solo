@@ -2,10 +2,6 @@
   "name": "Skills review",
   "description": "Keeps the repo's skills and CLAUDE.md files true to the code: code takes the inventory, an agent reviews, you approve the fixes, an agent applies them and opens the PR.",
   "department": "upkeep",
-  "runs_in": [
-    "engine",
-    "session"
-  ],
   "triggers": [
     {
       "schedule": "0 7 * * 1",

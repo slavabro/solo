@@ -1,6 +1,5 @@
 kind = "agent"
 skill = "review-design"
-runs_in = ["engine", "session"]
 
 [defaults]
 # its report (code builds it from the lenses' answers; the agent marks each finding applied or not, by its id) and the

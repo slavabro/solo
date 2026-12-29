@@ -34,7 +34,7 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Literal
 
@@ -179,15 +179,6 @@ def plan(project: sdlc.Project, pid: str) -> list[dict[str, Any]]:
             lost = runlog.trust_lost(project.cfg.project, *entry["home"])
             entry["trust_lost"] = lost if lost and lost["at"][:10] >= str(entry["trusted_since"]) else None
     return out
-
-
-def session_problems(entries: list[dict[str, Any]]) -> list[str]:
-    """What a developer's session can't run: a script that announces an event (the engine delivers events), or one
-    that changes production (the engine runs it, through the deploy record)."""
-    return [f"step `{e['id']}`: it announces `{e['announce']}`, and only the engine delivers events" for e in entries
-            if e.get("announce")] + [
-        f"step `{e['id']}`: it changes production, and only the engine does that" for e in entries
-        if e.get("production")]
 
 
 IN_FLOW = config_mod.FLOW_RUN  # set in every flow step's environment (its commands, actions and agent): the run's id
@@ -841,7 +832,7 @@ def _expected(nxt: dict[str, Any], run: runlog.Run, step: str, kinds: Iterable[s
         raise FlowError(f"run `{run.id}` has ended ({nxt['result']})")
     entry = nxt["step"]
     if entry["id"] != step:
-        raise FlowError(f"the run's next step is `{entry['id']}`, not `{step}` (factory sdlc run next {run.id})")
+        raise FlowError(f"the run's next step is `{entry['id']}`, not `{step}` (factory engine flow watch {run.id})")
     if entry["kind"] not in kinds:
         raise FlowError(f"step `{step}` is a {entry['kind']} step")
     return entry
@@ -908,42 +899,6 @@ def used_checkout(project: sdlc.Project, run: runlog.Run) -> bool:
 def needs_checkout(project: sdlc.Project, pid: str) -> bool:
     """Whether a run of the flow ever needs a checkout. A flow that needs none (task blocks and decisions) is light."""
     return any(step_needs_checkout(project, entry) for entry in plan(project, pid))
-
-
-def open_place(project: sdlc.Project, run: runlog.Run) -> runlog.Run:
-    """A session run's worktree on a branch of its own, made and named by the code that makes an engine run's
-    (`runner.run_place`, `runner.prepare_run`), so its steps work and commit there and never on the checkout's branch.
-    The run's root becomes that worktree. A light flow needs none and keeps the checkout; a run whose place cannot be
-    made ends failed, and FlowError says why."""
-    if not needs_checkout(project, run.process):
-        return run
-    repo = Path(run.root)
-    place = runner.run_place(stores.state_dir(), run.project, run.process, run.id)
-    ref = start_ref(project, run.process, run.data)
-    if ref is None:
-        said = (f"{run.process} starts at the branch in `{project.processes[run.process]['starts_at']}`, "
-                "and it was given none")
-        close(project, run.id, "failed", says=_unprepared(project, said, runlog.CONTRACT), cause=runlog.CONTRACT)
-        raise FlowError(said)
-    cfg = config_mod.load_committed(repo, run.id)
-    env = {**runenv.start(cfg, place.worktree, run.id, place.branch), IN_FLOW: run.id}
-    code, said = runner.prepare_run(cfg, place, env, process=run.process, ref=ref)
-    if code:
-        close(project, run.id, "failed", says=_unprepared(project, said, runlog.WORLD), cause=runlog.WORLD)
-        raise FlowError(f"the run's worktree: {said}")
-    runlog.set_root(run.id, str(place.worktree))
-    return _reload(run.id)
-
-
-def _unprepared(project: sdlc.Project, said: str, cls: str) -> endings.Ending:
-    """The record of a run whose worktree could not be made before its first step: the setup's own words quoted."""
-    return endingsources.StepSource().ending(endingsources.StepFact(endingsources.THE_RUN, "unprepared", cls,
-                                                                    project.cfg.logs.excerpt_lines, said=said))
-
-
-def branch_of(run: runlog.Run) -> str:
-    """The branch the run's steps commit on: its own (`open_place`), or the checkout's for a light flow."""
-    return _git(["rev-parse", "--abbrev-ref", "HEAD"], Path(run.root))
 
 
 def has_agents(project: sdlc.Project, pid: str) -> bool:
@@ -2306,7 +2261,7 @@ class TriggerAnswer:
     said: str  # its summary; for a read that failed, which command and its exit
 
 
-def read_at_trigger(project: sdlc.Project, pid: str, *, executor: str = "engine", target: str = targets.PROJECT.key,
+def read_at_trigger(project: sdlc.Project, pid: str, *, target: str = targets.PROJECT.key,
                     subject: str = "", data: dict[str, str] | None = None, who: str = "factory",
                     trigger: str = "event", event: str = "") -> TriggerAnswer | None:
     """The answer of a flow that decides at its trigger (sdlc.trigger_read), read before a run of it is recorded: its
@@ -2320,7 +2275,7 @@ def read_at_trigger(project: sdlc.Project, pid: str, *, executor: str = "engine"
     entry = {e["id"]: e for e in plan(project, pid)}[read["id"]]
     with tempfile.TemporaryDirectory(prefix="factory-trigger-") as tmp:
         probe = runlog.Run(id="", project=project.cfg.project, root=tmp, process=pid, target=target, subject=subject,
-                           who=who, session="", executor=executor, billing="plan", started="", event=event,
+                           who=who, session="", executor=runlog.ENGINE_EXECUTOR, billing="plan", started="", event=event,
                            data=dict(data or {}), trigger=trigger)
         out = Path(tmp) / f"{entry['id']}-1"
         out.mkdir()
@@ -2471,15 +2426,24 @@ def answer_refusal(outcomes: Sequence[str], approve_note: bool, outcome: str, pe
 
 
 def answer(project: sdlc.Project, run_id: str, step: str, outcome: str, who: str = "",
-           person: bool = False, note: str = "", workflow: str = "") -> dict[str, Any]:
+           person: bool = False, note: str = "", workflow: str = "", *, attempt: int = 0,
+           update_id: str = "") -> dict[str, Any]:
     """A human step's answer: one of the step's outcomes, which picks its exit; recorded with who gave it and whether
     a person did (what a production step relies on). `note`: the person's words, kept with the step. With `approved`
     they go to later agent steps (not at a decision bound to the head: nothing is changed after it); `revise` needs
-    them and a person; with the others they are for the step that runs again (`feedback`). An answer is given once: a
-    second finds nothing waiting and is refused. `workflow`: the engine's workflow the run goes on in from here; an answer it takes records it as the run's, under the run's lock with the answer itself, so the one that
-    drove the run before reads it gone on (Moved) whichever comes first: its wait, or the answer."""
+    them and a person; with the others they are for the step that runs again (`feedback`). The one writer of an answer.
+    `update_id`: the engine's `answer` Update it comes in (`flow_answer`): written once per wait, so the answer already
+    recorded for this wait (the same Update, or the step attempt already answered) is returned with `already` and
+    nothing is written, under the run's lock with the answer itself. `workflow`: the engine's workflow the run is
+    driven by, which takes it over (`taking_over`)."""
     with taking_over(run_id, workflow):
-        return _answer(project, _reload(run_id), step, outcome, who, person, note)
+        run = _reload(run_id)
+        if update_id and (kept := runlog.answer_of(run, update_id, step, attempt)) is not None:
+            return {"step": step, "ok": True, "result": kept["outcome"], "already": True, **kept}
+        done = _answer(project, run, step, outcome, who, person, note)
+        if update_id:
+            done = {**done, **runlog.keep_answer(run_id, step, attempt, update_id, outcome, who)}
+        return done
 
 
 def _answer(project: sdlc.Project, run: runlog.Run, step: str, outcome: str, who: str, person: bool,
@@ -2496,6 +2460,13 @@ def _answer(project: sdlc.Project, run: runlog.Run, step: str, outcome: str, who
     row = runlog.end(run_id, outcome, who=who, person=person, basis=basis)
     _keep_words(project, run, row, outcome, note)
     return {"step": step, "ok": True, "result": outcome}
+
+
+def ask_seq(run_id: str, step: str) -> int:
+    """Which question of its step an agent's wait is: n for the nth the step's session asked (agentsession.asks), 0
+    when none waits (a human step's decision). Part of the wait's identity (run, step, attempt, ask), so a second
+    question in one attempt is its own wait, answered by its own Update."""
+    return len(agentsession.asks(run_id, step)) if agentsession.asked(run_id, step) else 0
 
 
 def asked_outcomes(run_id: str, step: str) -> list[str]:
@@ -3055,9 +3026,9 @@ class Change:
     value: Any
 
 
-PROCESS_SETTINGS = ("limits.budget_usd", "runs_in")  # and schedule.<n> (schedule_triggers)
+PROCESS_SETTINGS = ("limits.budget_usd",)  # and schedule.<n> (schedule_triggers)
 # Every key of a flow (sdlc.PROCESS_KEYS) a Change sets, besides PROCESS_SETTINGS; FLOW_FIXED says why the rest are not
-FLOW_SETTINGS = ("name", "description", "runs_in", "triggers", "starts_at", "coalesce", "simple")
+FLOW_SETTINGS = ("name", "description", "triggers", "starts_at", "coalesce", "simple")
 FLOW_FIXED = {"department": "read, not set from a page: a library flow's is the library's, which a project's patch "
                             "or copy can't move (flowlib.department); a project's own flow names it in its file",
               "steps": "its steps change one at a time: added, removed, moved (Insert, Remove, Move)",
@@ -3109,7 +3080,7 @@ def _set(process: dict[str, Any], change: Change, project: sdlc.Project) -> None
         else:
             limits[change.key.split(".", 1)[1]] = change.value
     elif change.key in FLOW_SETTINGS:
-        if change.value is None:  # back to the default: `runs_in` gone is the project's [sdlc] runs_in
+        if change.value is None:  # back to the default: the key goes
             process.pop(change.key, None)
         else:
             process[change.key] = change.value
@@ -3556,23 +3527,17 @@ def moved(cfg: Config) -> bool:
     return bool(config_mod.revision(cfg.root).config)
 
 
-def commit_change(cfg: Config, change: Any, key: str, *, kind: str, who: str, why: str, executor: str,
+def commit_change(cfg: Config, change: Any, key: str, *, kind: str, who: str, why: str,
                   settings: tuple[str, ...] = ()) -> dict[str, str]:
     """`change(tree) -> (paths it may touch, title, body)` as one checked commit on the config branch, under `key`
     (the run's id, its `Factory-Run` too: a retried step commits once). The check is `sdlc.live_problems` on the folder the change wrote into,
-    which holds the code's files beside the branch's (`config.load` reads its `<dir>/settings.toml`), and, when the
-    run's executor is not the engine, the engine's own answer to `config-check` (none when no engine serves the
-    project). {sha, branch, title}. Transient passes up (the remote, or an engine that gives no answer): the step
-    exits 75."""
+    which holds the code's files beside the branch's (`config.load` reads its `<dir>/settings.toml`): the step runs
+    in the engine, so its build is the one that checks. {sha, branch, title}. Transient passes up (the remote): the
+    step exits 75."""
     code = _commit(cfg.root, config_mod.revision(cfg.root).code)  # a commit: the engine checks against the same code
 
     def check(tree: Path) -> list[str]:
-        problems = [p.replace(f"{tree}/", "") for p in sdlc.live_problems(sdlc.load(config_mod.load(tree, cfg.project)))]
-        if not problems and executor != "engine":
-            said = engine_mod.reads_change(cfg.project, code, configbranch.files(tree, cfg.sdlc.dir))
-            if said:  # None: no engine serves the project; []: its build reads the change
-                problems += [f"{p}: deploy the engine first" for p in said]
-        return problems
+        return [p.replace(f"{tree}/", "") for p in sdlc.live_problems(sdlc.load(config_mod.load(tree, cfg.project)))]
 
     try:
         return configbranch.commit(cfg.root, cfg.sdlc.dir, code, change, check,
@@ -3649,11 +3614,10 @@ def parse_steps(spec: str) -> list[tuple[str, str]]:
 
 
 def script_blocks(project: sdlc.Project) -> dict[str, str]:
-    """The script blocks a new flow can use (ref -> what it does): the factory's and the repo's own that run in a
-    session, where a flow `init` builds runs. A step code can do is one of these, never an agent (engineering rules
-    §7)."""
+    """The script blocks a new flow can use (ref -> what it does): the factory's and the repo's own. A step code can
+    do is one of these, never an agent (engineering rules §7)."""
     return {ref: b.does for ref, b in sorted(project.blocks.items())
-            if b.kind == "script" and not ref.startswith("skill:") and "session" in b.runs_in}
+            if b.kind == "script" and not ref.startswith("skill:")}
 
 
 def build_process(pid: str, name: str, steps: list[tuple[str, str]], skills: dict[str, str],
@@ -3701,7 +3665,7 @@ def build_process(pid: str, name: str, steps: list[tuple[str, str]], skills: dic
     if "open-pr" not in {s["id"] for s in proc_steps}:
         proc_steps.append({"id": "open-pr", "block": SPECIAL_BLOCKS["open-pr"]})  # a flow delivers through a PR
     process = {"name": name, "description": f"{name}: " + " → ".join(s["id"] for s in proc_steps) + ".",
-               "runs_in": ["session"], "triggers": [{"manual": True}], "steps": proc_steps}
+               "triggers": [{"manual": True}], "steps": proc_steps}
     return process
 
 
@@ -3913,16 +3877,23 @@ def at_library() -> Iterator[sdlc.Project]:
 
 def listeners(project: sdlc.Project, event: str, data: dict[str, str] | None = None) -> list[tuple[str, str, str]]:
     """(flow id, target, subject) of each flow that starts on `event` with this data, by id. An `event:` trigger on a
-    target (`on`) acts on the subject the event's data names under its target's data name (`task`, `environment`):
-    an event that names none starts nothing there, and the trigger's filter lets in only the subjects it names."""
+    target (`on`) acts on the subject the event's data names under its target's data name (`task`, `environment`), or
+    under `subject` when its `target` is that target (a run's own news: `run.waiting`, `run.ended`, `run.late` name any
+    subject so): an event that names none starts nothing there, and the trigger's filter lets in only the subjects it
+    names."""
     data = data or {}
     out = []
     for pid, proc in sorted(project.processes.items()):
+        if proc.get("coalesce") and data.get("run") and data.get("flow") == pid:
+            # a run's own news (`run.ended`, `run.waiting`) never wakes its own coalesced flow: its next pass reads
+            # everything anew, and a wake is no deeper in the chain, so the chain's depth would never stop it
+            continue
         for trigger in proc.get("triggers", []):
             if not (isinstance(trigger, dict) and trigger.get("event") == event):
                 continue
             target = targets.trigger_target(trigger)
-            subject = data.get(target.data, "") if target.data else ""
+            subject = (data.get(target.data, "") or (data.get("subject", "") if data.get("target") == target.key else "")
+                       if target.data else "")
             if target.data and not subject:
                 continue
             if target.filter and trigger.get(target.filter):
@@ -4023,6 +3994,291 @@ def waiting(project: sdlc.Project, run: runlog.Run) -> dict[str, Any] | None:
             "executor": run.executor, **answer_facts(project, run, entry)}
 
 
+@dataclass(frozen=True)
+class WaitOf:
+    """Whether and on what one run waits: the one answer every face and the workflow's copies are made from."""
+    kind: str  # one of WAIT_KINDS, or "unread" when it could not be told (with the reason in `says`)
+    step: str  # the open step; "" for a hold with no step
+    says: str  # one sentence, capitalised: what it asks, or what it waits for
+    since: str  # ISO time
+    asks: str = ""  # the question of an agent step, "" otherwise
+    word: str = ""  # the state in a word or two, beside its mark's colour (a pause's: Paused, Pausing, Pause unreadable)
+    reminded: int = 0  # how many times the engine reminded a person of it (runlog.reminders)
+    # the seconds after `since` it is late (`late_after`, from the project's [waits] and the history): a fact of the
+    # wait, the same the engine's reminder is timed by; 0 when it is not judged (not a wait only a person moves,
+    # PERSON_KINDS, or its since or settings could not be read: nothing is claimed). Late itself is read against the
+    # clock when it is drawn (`late`), never kept: late with no reminder too (reminders off)
+    gap: float = 0.0
+    unread: str = ""  # why it could not be read ("" when it was): what decides an unreadable wait, never its words
+    item: dict[str, Any] | None = field(default=None, compare=False)  # the decision read, for the inbox: never read twice
+
+    def late_at(self) -> dt.datetime | None:
+        """The moment it is, or turns, late: `since` plus its `gap`; None when it is not judged."""
+        if not self.gap or not self.since:
+            return None
+        try:
+            since = runlog.parse_ts(self.since)
+        except ValueError:
+            return None
+        if since is None:
+            return None
+        return (since if since.tzinfo else since.replace(tzinfo=dt.timezone.utc)) + dt.timedelta(seconds=self.gap)
+
+    def is_late(self, now: dt.datetime | None = None) -> bool:
+        """Whether it is past its gap at `now` (the clock when not given)."""
+        at = self.late_at()
+        return at is not None and (now or dt.datetime.now(dt.timezone.utc)) > at
+
+    @property
+    def late(self) -> bool:
+        return self.is_late()
+
+
+# a person's decision, an agent's question, what holds a run besides a step (`runlog.HOLDS`) and a person's pause
+# the kinds a person answers (a decision, an agent's question): what a workflow holds open for an answer, so the one
+# set `keep_waits` opens a workflow for, `release_waits` lets go, and every face offers an answer to
+ANSWER_KINDS = ("person", "agent-question")
+WAIT_KINDS = (*ANSWER_KINDS, *runlog.HOLDS, "paused")
+PERSON_KINDS = (*ANSWER_KINDS, "paused")  # the kinds only a person moves: the run waits for you
+UNREAD = "unread"  # the reader's answer when it cannot tell: never a kind a workflow carries
+# who acted, by the principal's channel (ops.Who), in a person's words; a token is said by its name
+CHANNELS = {"desk": "from the Desk", "cli": "from the command line", "engine": "by the engine",
+            "factory": "by the factory", "Temporal's UI": "in Temporal's UI"}
+# what each kind waits for, in words: every face's line for it (a hold says its own words, `runlog.holds_words`)
+KIND_WORDS = {"person": "waits for your decision", "agent-question": "waits for your answer to the agent's question",
+              "paused": "paused", UNREAD: "its wait could not be read"}
+
+
+def who_words(who: str) -> str:
+    """Who did it, in words a person reads: the channel ("from the Desk"), a token's name, else the name kept."""
+    if who in CHANNELS:
+        return CHANNELS[who]
+    if who.startswith("token:"):
+        return f"through the API (token {who.removeprefix('token:')})"
+    return f"by {who}" if who else "by someone"
+
+
+# the word before the moment a wait turns late (`late_word`): when it will be judged late, said without the word late,
+# until that moment passes; late, since then, from it
+DUE = "due"
+LATE_SINCE = "late since"
+
+
+def late_word(at: dt.datetime, now: dt.datetime | None = None) -> str:
+    """The word before a wait's late moment `at`, as of `now` (None: the clock): DUE until the moment passes,
+    LATE_SINCE after it, as `WaitOf.is_late` judges. A terminal says it as it prints; a page draws it and gives its
+    script both words and the moment (`pages.late_html`), which makes the same switch when the moment comes, so a page
+    left open never says late before a wait is, nor due after."""
+    return LATE_SINCE if (now or dt.datetime.now(dt.timezone.utc)) > at else DUE
+
+
+def late_of(wait: WaitOf, now: dt.datetime | None = None) -> tuple[str, dt.datetime | None]:
+    """How late a wait for a person is, the one owner of its words: once the engine reminded, a recorded fact, ("late:
+    reminded n times", None); else the moment it is or turns late, with its word as of `now` (`late_word`: "due"
+    before it, "late since" after), with reminders off or before the engine's first; ("", None) when it is not judged.
+    The kept facts (since, gap, reminded) never hold the words, so a kept reading does not move with the clock. Each
+    face says the moment its own way: `late_words` as every stored moment reads, a page through `ui.clock`."""
+    if wait.reminded:
+        return f"late: reminded {wait.reminded} time{'' if wait.reminded == 1 else 's'}", None
+    at = wait.late_at()
+    return (late_word(at, now), at) if at is not None else ("", None)
+
+
+def late_words(wait: WaitOf, zone: dt.tzinfo | None = None, now: dt.datetime | None = None) -> str:
+    """`late_of` in words a terminal or a reading prints: "late: reminded 2 times", "due Tue 29 Dec 14:03", "late since
+    Tue 29 Dec 14:03" (in `zone`, None: this machine's), or ""."""
+    words, at = late_of(wait, now)
+    return f"{words} {ui_fmt.moment(at, zone)}" if at is not None else words
+
+
+def item_wait(item: Mapping[str, Any]) -> WaitOf:
+    """The wait an inbox item was made from, rebuilt from the facts it keeps (`brief._item`: kind, step, says, since,
+    gap, reminded), so a face says how late from them as it draws (`late_of`) and the kept item holds no verdict."""
+    return WaitOf(str(item.get("kind", "")), str(item.get("step", "")), str(item.get("says", "")),
+                  str(item.get("since", "")), reminded=int(item.get("reminded") or 0), gap=float(item.get("gap") or 0.0))
+
+
+def run_root(run: runlog.Run) -> Path:
+    """The checkout a run's project is read from: the run's own (a run started in one), else the engine's registered
+    repo of its project (a run the engine started records none). LookupError when there is neither."""
+    return Path(run.root) if run.root else engine_mod.repo_of(run.project)
+
+
+def run_waits(run: runlog.Run, resolve: Callable[[runlog.Run], Any] | None = None) -> config_mod.Waits:
+    """The project's `[waits]` a run is judged by, at the run's pinned pair (config.revision): through `resolve` when a
+    face has the engine's view of the run's project (the read the engine's reminder makes, `merged`), else as committed
+    in `run_root`. Raises when they cannot be read: each caller says what then."""
+    opened = resolve(run) if resolve else None
+    if opened is not None:
+        with opened as project:
+            return project.cfg.waits
+    return config_mod.load_committed(run_root(run), run=run.id).waits
+
+
+def late_after(run: runlog.Run, step: str, waits: config_mod.Waits, window_days: int) -> tuple[float, str]:
+    """Seconds after which a wait for a person at `step` is late, and, when not from the history, what it is taken from:
+    the one owner of lateness. Every face's "late" (`wait_of`, `WaitOf.gap`) and the engine's reminder (`remind_gap`)
+    ask it with the project's `[waits]` (`run_waits`), which its signature requires so no caller judges without them,
+    and the history window (engine.toml `retention_days`). A person's `remind_after_seconds` when set; else the longest
+    past answer time in the window (`runlog.gap`); with none, the window itself: a wait that long is late by any
+    history the engine could hold, and no number is made up. Reminders off change no lateness, only whether a reminder
+    is sent (`remind_gap`)."""
+    if waits.remind_after_seconds:
+        return float(waits.remind_after_seconds), ""
+    window = dt.timedelta(days=window_days)
+    found = runlog.gap(run.project, run.process, step, dt.datetime.now(dt.timezone.utc) - window)
+    return (found, "") if found else (window.total_seconds(),
+                                      "no history to judge lateness by yet: reminded once per history window")
+
+
+def remind_gap(run: runlog.Run, step: str, waits: config_mod.Waits, window_days: int) -> tuple[float, str]:
+    """Seconds between the engine's reminders of a wait, and what they are taken from: `late_after`'s, so a reminder
+    comes when every face says late; 0 and "reminders off" when a person turned them off (the one wait with no timer,
+    late all the same by `late_after`)."""
+    if not waits.remind:
+        return 0.0, "reminders off"
+    return late_after(run, step, waits, window_days)
+
+
+def wait_gap(run: runlog.Run, step: str, resolve: Callable[[runlog.Run], Any] | None, window_days: int, *,
+             remind: bool = False) -> tuple[float, str]:
+    """The one judgement of a wait's gap, the engine's reminder (`remind`: `remind_gap`) and every face (`late_after`)
+    alike: over the project's `[waits]` as `run_waits` reads them. Settings that cannot be read are decided here once:
+    the history window, and why. A wait that long is late by any history the engine could hold, so no number is made
+    up, the engine reminds by it and every face says late by it, and neither leaves the wait silent."""
+    try:
+        waits = run_waits(run, resolve)
+    except Exception as e:  # noqa: BLE001 — the settings can't be read: the history window, and why
+        return (dt.timedelta(days=window_days).total_seconds(),
+                f"the project's [waits] could not be read ({str(e)[:200]}): judged over the history window")
+    return (remind_gap if remind else late_after)(run, step, waits, window_days)
+
+
+def _judged(run: runlog.Run, wait: WaitOf, resolve: Callable[[runlog.Run], Any] | None = None) -> WaitOf:
+    """The wait with the gap it is late after (`wait_gap`, the engine's own judgement): a fact, so a kept reading of it
+    is the same until the wait or its settings change; late itself is said from it as a moment (`late_of`). A since or
+    an engine.toml that cannot be read leave it unjudged, never late (nothing is claimed)."""
+    if not wait.step:
+        return wait
+    try:
+        since = runlog.parse_ts(wait.since) if wait.since else None
+    except ValueError:
+        return wait
+    if since is None:
+        return wait
+    try:
+        window = engine_mod.shared().retention_days
+    except Exception:  # noqa: BLE001 — engine.toml unreadable: the history window is unknown, lateness is not claimed
+        return wait
+    gap, _ = wait_gap(run, wait.step, resolve, window)
+    return replace(wait, gap=gap)
+
+
+def wait_words(wait: WaitOf) -> str:
+    """What a run waits for, in a few words for a list's line: the kind's words, a hold's own words."""
+    return KIND_WORDS.get(wait.kind) or wait.says[:1].lower() + wait.says[1:]
+
+
+def pause_refusal(run_id: str, wait: WaitOf | None) -> str:
+    """Why a pause of the run is refused, in a sentence with its subject, the one wording every face shows (the
+    preview's refusal and the /design sample): a run that waits, or one already paused, has no step at work. Decided
+    from the wait's state, never its words: one that could not be read says so and claims nothing more."""
+    if wait is None:
+        return f"run {run_id} is not running a step, so there is nothing to pause"
+    if wait.unread:
+        said = f"what it waits for could not be read ({wait.unread})"
+    elif wait.kind == "paused":
+        said = "it is paused already"
+    else:
+        said = f"it {wait_words(wait)}"
+    return f"run {run_id} is not running a step: {said}, so there is nothing to pause"
+
+
+def pause_wait(run: runlog.Run) -> WaitOf | None:
+    """A person's pause of the run's open step, worded once for every face (the run page, the Runs list, the inbox, the
+    CLI); None when none stands, the run has ended, or the mark names another step (a stale one never shows on a later
+    step). A mark that cannot be read is said, never hidden."""
+    if run.ended or (pause := runlog.paused(run)) is None:
+        return None
+    step = run.open_step.step if run.open_step else ""
+    if pause.unread:
+        return WaitOf("paused", step, f"The pause mark could not be read: {pause.unread}", pause.at,
+                      word="Pause unreadable", unread=pause.unread)
+    if not step or pause.step not in ("", step):
+        return None
+    by, why = who_words(pause.who), f": “{pause.why}”" if pause.why else ""
+    if pause.state == "pausing":
+        return WaitOf("paused", step, f"Asked to pause {by}{why}; the step stops at its next check and keeps its work",
+                      pause.at, word="Pausing")
+    return WaitOf("paused", step, f"Paused {by}{why}; its session stopped and its work is kept", pause.at,
+                  word="Paused")
+
+
+def wait_of(run: runlog.Run, resolve: Callable[[runlog.Run], Any] | None = None,
+            extra: Callable[[sdlc.Project, runlog.Run, dict[str, Any]], None] | None = None) -> WaitOf | None:
+    """The one answer to "does this run wait, on what": for any run, whatever its subject (it never reads the run's
+    target or subject). A pause of the open step wins (a person holds the run: `pause_wait`); then a person's decision
+    or an agent's question (the kept brief first, then the merged flow through `resolve`, else the run's own checkout;
+    the item read rides along as `item`); then a hold. A wait that cannot be read is "unread", never hidden. An agent
+    step whose session works on past its budget (`working`) is no wait. `extra` adds what a face shows to the decision
+    item (`decision_item`). Reads the run log and files only: no Temporal, so a hook may ask it."""
+    if run.ended:
+        return None
+    step = run.open_step.step if run.open_step else ""
+    reminded = runlog.reminders(run.id, run.open_step.seq) if run.open_step else 0
+    if (pause := pause_wait(run)) is not None:  # who paused it and since when, late like any wait for a person
+        return pause if pause.unread else _judged(run, replace(pause, reminded=reminded), resolve)
+    if (item := decision_item(run, resolve, extra)) is not None and not item.get("working"):
+        if item.get("unread"):
+            return WaitOf(UNREAD, str(item.get("step", step)), str(item["unread"]), str(item.get("since", "")),
+                          unread=str(item["unread"]), item=item)
+        question = str(item.get("question", ""))
+        return _judged(run, WaitOf("agent-question" if question else "person", str(item["step"]),
+                                   question or str(item.get("step_name") or item["step"]), str(item["since"]),
+                                   question, reminded=reminded, item=item), resolve)
+    if run.held == runlog.EVENT and (event := runlog.event_wait(run.held, run.data)) is not None:
+        return WaitOf(runlog.EVENT, step, _capital(event.words), event.since)
+    if run.held:
+        return WaitOf(run.held, step, _capital(runlog.holds_words(run.held, run.data)), run.started)
+    return None
+
+
+def _capital(words: str) -> str:
+    return words[:1].upper() + words[1:]
+
+
+def decision_item(run: runlog.Run, resolve: Callable[[runlog.Run], Any] | None = None,
+                  extra: Callable[[sdlc.Project, runlog.Run, dict[str, Any]], None] | None = None) -> dict[str, Any] | None:
+    """The decision one run waits for (an item of the inbox, brief.waiting), else None: its open step's kept brief, else
+    the merged flow read (`resolve`, else the run's own checkout); one whose wait can't be read is unread (its `unread`
+    says why). `extra` adds what a face shows to the item (it opens the flow, never the kept brief)."""
+    from . import brief
+
+    def own(run: runlog.Run) -> Any:
+        root = run_root(run)  # an engine run records no checkout: its project's registered repo, never this folder
+        if not root.is_dir():
+            raise FileNotFoundError(f"its checkout {root} is removed")
+        return at_ref(root, config_mod.revision(root, config_mod.load(root).default_branch))
+
+    open_step = run.open_step
+    if run.ended or open_step is None:
+        return None
+    saved = brief.load(run.id, open_step.step) if extra is None else None
+    if saved is None:
+        try:
+            opened = (resolve(run) if resolve else None) or own(run)
+            with opened as project:
+                item = waiting(project, run)
+                if item is None:
+                    return None
+                if extra is not None:
+                    extra(project, run, item)
+        except Exception as e:  # noqa: BLE001 — one unreadable run hides no other, and is itself listed as unread
+            return brief.unread_item(run, open_step.step, f"{type(e).__name__}: {e}"[:300])
+        saved = {**item, "answer": brief.answer_command(run, item["step"])}
+    return {**saved, "since": open_step.begun}
+
+
 def wait_for_person(run_id: str, step: str, project: sdlc.Project | None = None, *, write_views: bool = False,
                     unwritten: str = "", question: str = "", workflow: str = "") -> str:
     """The one place a run comes to wait for a person, in either executor: its human step opens first (an open human
@@ -4051,29 +4307,3 @@ def wait_for_person(run_id: str, step: str, project: sdlc.Project | None = None,
     except Exception as e:  # noqa: BLE001 — the decision is still asked; the brief is built on request
         return f"no brief: {str(e)[:200]}"
     return f"its brief is kept{' (' + made['written'] + ')' if made['written'] else ''}"
-
-
-def session_next(project: sdlc.Project, run: runlog.Run) -> dict[str, Any]:
-    """What a session run does next (`advance`), and when that is a human step that asks, the wait is recorded now,
-    so any face lists it, not only this conversation. The engine records its wait in `flow_wait`, not here."""
-    nxt = advance(project, run)
-    if nxt["state"] == "step" and nxt["how"] == "ask" and not nxt["open"]:
-        wait_for_person(run.id, nxt["step"]["id"], project)
-        return {**nxt, "open": True}
-    if nxt["state"] == "step" and nxt["step"]["kind"] == "agent" and nxt["open"]:  # blocked: it asks, or goes on
-        if question := agentsession.asked(run.id, nxt["step"]["id"]):
-            return {**nxt, "asks": question}
-        if answered := answer_prompt(run.id, nxt["step"]["id"]):
-            return {**nxt, "answered": answered}
-    return nxt
-
-
-def block(project: sdlc.Project, run_id: str, step: str, question: str) -> dict[str, Any]:
-    """A session's agent step returned blocked with `question`: the step stays open and the run waits for the person,
-    as the engine's does (`wait_for_person`); their answer (`answer` ... `answered`) goes back to the same session."""
-    if not question.strip():
-        raise FlowError("blocked needs the one question only a person can answer (--question)")
-    run = _reload(run_id)
-    _expect(project, run, step, ("agent",))
-    wait_for_person(run_id, step, project, question=question.strip())
-    return {"step": step, "ok": True, "result": "blocked", "question": question.strip()}

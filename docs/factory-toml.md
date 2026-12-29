@@ -161,7 +161,6 @@ dir = ".factory"              # repo-relative folder: processes/*.json, gates.js
 skills_dirs = [".claude/skills"]  # where a repo agent block's skill lives
 extra_models = []             # model aliases beyond the factory catalog's
 extra_events = []             # event names this repo's sources deliver, beyond the catalog's
-runs_in = ["engine"]          # where a flow with no runs_in of its own may run (docs/factory-sdlc.md, "Where a run executes")
 replace = { "factory:design-task" = "skill:my-design" }  # a factory block the repo's own runs in place of, on purpose; checked, shown
 
 # The reviewers the delivery flow runs on a design and on a diff (docs/designs/delivery-flow.md). The factory ships the general
@@ -302,9 +301,10 @@ Every key has one home, owned by `confighome.py` (one registry; nothing else lis
 | `[landing]` | `ask_after_repair`, `candidates`, `unasked` | live: config branch |
 | `[commits]` | `style` | with the code: by PR |
 | `[logs]` | `excerpt_lines` | live: config branch |
+| `[waits]` | `remind`, `remind_after_seconds` | live: config branch |
 | `[specs]` | `dir`, `resolver` | with the code: by PR |
 | `[sdlc]` | `dir`, `skills_dirs` | with the code: by PR |
-| `[sdlc]` | `extra_events`, `extra_models`, `replace`, `runs_in` | live: config branch |
+| `[sdlc]` | `extra_events`, `extra_models`, `replace` | live: config branch |
 | `[files]` | `code`, `config`, `docs`, `schema`, `tests` | with the code: by PR |
 | `[review]` | `detail`, `form`, `lenses_at_once`, `set`, `views` | live: config branch |
 | `[efficiency]` | `corrections`, `disabled`, `expensive_models`, `ignore`, `poll_commands`, `projects_dir`, `repos`, `runtime_usage`, `scope`, `since`, `sources`, `thresholds` | live: config branch |
@@ -651,6 +651,30 @@ excerpt_lines = 150   # the lines of an excerpt
 ```
 
 What a cause is (whether a step failed the same way twice) never depends on this number.
+
+## Reminders of a run that waits for a person (`[waits]`)
+
+A run that waits for a person (a decision, an agent's question, a standing pause) stays open in the engine and reminds
+on a durable timer: each reminder is kept in the run log ("late: reminded n times" on every face; before the first, or with reminders
+off, "due <moment>" until the moment its gap passes and "late since <moment>" after it, the moment worked out from the wait's facts,
+and a page left open switching the word when the moment comes) and told as the event
+`run.late` for every run, whatever its subject, which any flow may listen to (docs/factory-sdlc.md, "One wait
+mechanism"). Reminders never decide: a run waits until it is answered.
+
+How long before a reminder is derived, never guessed: the longest past answer time of the same step, else of its flow's
+other steps, else of the project's, over the window history is kept for (the engine's `retention_days`). Each next
+reminder comes after the same gap again. With no answered wait anywhere in the project the gap is that window itself
+(a wait that long is late by any history the engine could hold), and Temporal's view of the run says "no history to
+judge lateness by yet". Only `remind = false` leaves a wait with no timer.
+
+```toml
+[waits]
+remind = true                 # false: a person's explicit "reminders off", shown on every face
+remind_after_seconds = 3600   # the first gap and each next one; leave it out (empty): derived from past waits
+```
+
+Both live on the factory's config branch and change at once through `settings.change` (the Desk, the API, the CLI);
+a waiting run reads them again at its next reminder.
 
 ## Merged branches (`[branches]`)
 

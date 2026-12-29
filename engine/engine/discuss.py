@@ -134,8 +134,6 @@ def refusal(settings: EngineSettings, run_id: str) -> str:
     run = runlog.get(run_id)
     if run is None:
         return f"no run {run_id}"
-    if run.executor != "engine":
-        return "this run is in a developer's session: you are already talking to it"
     try:
         with flow_acts.merged(_ref(settings, run), run.id) as project:
             found = _target(project, run)

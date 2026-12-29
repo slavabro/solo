@@ -13,7 +13,6 @@ branch (or the config branch's head) and applies the fields to that, never to a 
     deploy-policy  the delivery policy in .factory.toml (sfactory/deploy/write.py)
     verify         [verify] commands in .factory.toml, one per line (`commands`)
     template       a copy of one of the factory's document templates, for the project to change (`name`)
-    executors      [sdlc] runs_in in .factory.toml: where a flow that does not say may run (`runs_in`, space-separated)
     support        [support] in .factory.toml: `enabled` (yes or no), its numbers, and `operations` (id=mode,
                    space-separated)
     dispatch       [dispatch] in .factory.toml: what the dispatch flow may start (numbers, max_parallel empty for
@@ -48,7 +47,6 @@ from pathlib import Path
 from . import config as config_mod
 from . import flow as flow_mod
 from . import configbranch, confighome, endings, endingsources, identity, practices, supportsettings, templates, tomledit
-from . import sdlc as sdlc_mod
 from .ci import control as ci_control
 from .ci import write as ci_write
 from .ci.settings import CiSettingsError
@@ -180,33 +178,6 @@ def _verify(cfg: Config, name: str, fields: dict[str, str]) -> Change:
         return [CONFIG_NAME], "verify: the commands that prove the code works", (
             f"Sets `[verify] commands` in `{CONFIG_NAME}`:\n\n```\n{shown}\n```\n\nRuns read the default branch, "
             "so it applies once this merges.")
-    return change
-
-
-def _executors(cfg: Config, name: str, fields: dict[str, str]) -> Change:
-    _no_name("executors", name)
-    if set(fields) - {"runs_in"}:
-        raise KindError(f"an executors change takes only `runs_in` (given {', '.join(sorted(set(fields) - {'runs_in'}))})")
-    chosen = fields.get("runs_in", "").split()
-    known = sdlc_mod.load_catalog().executors  # the one list of executors
-    if not chosen or set(chosen) - set(known):
-        raise KindError(f"executors: give runs_in as one or both of {', '.join(known)}, space-separated")
-
-    rel = _rel(cfg)
-
-    def change(tree: Path) -> tuple[list[str], str, str]:
-        path = tree / rel
-        text = path.read_text() if path.is_file() else ""
-        new = tomledit.set_key(text, ("sdlc",), "runs_in", chosen, create=True)
-        _check(tree, rel, new)  # what is written is what every run reads
-        if new == text:
-            raise KindError("nothing to change: [sdlc] runs_in already says that")
-        path.write_text(new)
-        title = f"sdlc.runs_in: {' '.join(chosen)}" if rel != CONFIG_NAME else \
-            f"sdlc: flows with no runs_in run in {' and '.join(chosen)}"
-        return [rel], title, (
-            f"Sets `[sdlc] runs_in` in `{rel}`: where a flow that does not say may run.\n\n"
-            f"Runs already open finish where they started. {applies(rel)}")
     return change
 
 
@@ -653,7 +624,6 @@ KINDS: dict[str, Kind] = {k.key: k for k in (
     Kind("deploy-policy", "factory/deploy-policy", _deploy_policy, lambda cfg, name: (_rel(cfg),)),
     Kind("verify", "factory/verify-settings", _verify, lambda cfg, name: (CONFIG_NAME,)),
     Kind("template", "factory/template", _template, lambda cfg, name: (f"{cfg.sdlc.dir}/templates/{name}.md",)),
-    Kind("executors", "factory/executors-settings", _executors, lambda cfg, name: (_rel(cfg),)),
     Kind("support", "factory/support-settings", _support, lambda cfg, name: (_rel(cfg),)),
     Kind("dispatch", "factory/dispatch-settings", _dispatch, lambda cfg, name: (_rel(cfg),)),
     Kind("limits", "factory/limits-settings", _limits, lambda cfg, name: (_rel(cfg),)),
@@ -685,7 +655,7 @@ def home_of(cfg: Config, found: Kind, name: str, fields: dict[str, str]) -> str:
 
 
 def publish(cfg: Config, kind: str, name: str, fields: dict[str, str], key: str, *, gh: str = "gh",
-            who: str = "", why: str = "", executor: str = "") -> dict[str, str]:
+            who: str = "", why: str = "") -> dict[str, str]:
     """The kind's change: a commit on the config branch when it describes how the factory works here (live for the
     next run), a PR off the default branch when it describes the code or the project has not moved yet. {url or sha,
     branch, title}; KindError with the reason when it can't be made; configbranch.Transient passes up (the step exits
@@ -705,7 +675,7 @@ def publish(cfg: Config, kind: str, name: str, fields: dict[str, str], key: str,
             return flow_mod.publish_change(cfg, prefix, change, key, gh=gh)
         settings = _entry(cfg, name).settings if kind == "revert" else tuple(sorted(
             fields if kind == "settings" else (f"{kind}.{f}" for f in fields) if kind in SECTION_KINDS else ()))
-        return flow_mod.commit_change(cfg, change, key, kind=kind, who=who, why=why, executor=executor,
+        return flow_mod.commit_change(cfg, change, key, kind=kind, who=who, why=why,
                                       settings=settings)
     except REFUSALS as e:
         raise KindError(str(e)) from None

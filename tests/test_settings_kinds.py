@@ -23,7 +23,6 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "plugins" / "factory"))
 
 from sfactory import cli, config, configbranch, confighome, delivery, settingskinds  # noqa: E402
-from sfactory import engine as engine_mod  # noqa: E402
 from sfactory.ci import write as ci_write  # noqa: E402
 
 GIT = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
@@ -51,7 +50,6 @@ CASES = {
     "deploy-policy": ("", {"production.gate": "ask"}, {"production.nope": "x"}),
     "template": ("release-notes", {}, {"body": "anything"}),
     "verify": ("", {"commands": "make test\nmake lint"}, {"command": "make test"}),
-    "executors": ("", {"runs_in": "engine session"}, {"runs_in": "engine ci"}),
     "support": ("", {"enabled": "yes", "max_handling": "3", "operations": "resume-run=ask rerun-ci=off"},
                 {"max_sessions": "2"}),
     "dispatch": ("", {"max_parallel": "2", "ask_kinds": "product money"}, {"max_parallel": "many"}),
@@ -184,19 +182,6 @@ class EveryKindKeepsOneContract(Fixture):
         with self.assertRaisesRegex(settingskinds.KindError, "takes no name"):
             settingskinds.publish(self.cfg, "tasks", "x", {"designs": "d/{key}.md"}, "k", gh=str(self.gh))
         self.assertEqual(self.creates(), [])
-
-    def test_an_executors_change_writes_the_project_default_and_refuses_what_no_executor_is(self):
-        tree = self.base / "tree"
-        git("worktree", "add", "-q", "--detach", str(tree), "origin/main", cwd=self.repo)
-        paths, title, _ = settingskinds.KINDS["executors"].change(self.cfg, "", {"runs_in": "session"})(tree)
-        self.assertEqual((paths, title), ([".factory.toml"], "sdlc: flows with no runs_in run in session"))
-        self.assertEqual(config.load(tree).sdlc.runs_in, ["session"])
-        for fields, said in (({"runs_in": "mars"}, "one or both of"), ({"runs_in": " "}, "one or both of"),
-                             ({"runs_in": "engine", "default": "x"}, "takes only `runs_in`")):
-            with self.subTest(fields), self.assertRaisesRegex(settingskinds.KindError, said):
-                settingskinds.KINDS["executors"].change(self.cfg, "", fields)
-        with self.assertRaisesRegex(settingskinds.KindError, "already says that"):
-            settingskinds.KINDS["executors"].change(self.cfg, "", {"runs_in": "session"})(tree)
 
     def test_a_support_change_writes_what_support_reads_and_refuses_bad_values_in_words(self):
         tree = self.base / "tree"
@@ -542,7 +527,7 @@ class ByHome(Fixture):
 
 class TheStep(Fixture):
     def run_step(self, data: dict[str, str]) -> tuple[str, list[dict[str, str]]]:
-        run = SimpleNamespace(project=self.cfg.project, id="run-9", who="cli", executor="session")
+        run = SimpleNamespace(project=self.cfg.project, id="run-9", who="cli")
         env = {f"FACTORY_DATA_{k.upper()}": v for k, v in data.items()}
         real = settingskinds.publish
         with mock.patch.object(settingskinds, "publish", lambda *a, **k: real(*a, **k, gh=str(self.gh))):  # the stand-in gh
@@ -559,8 +544,7 @@ class TheStep(Fixture):
             settingskinds.publish(self.cfg, "move", "", {}, "run-move", gh=str(self.gh), who="pat", why="go live")
         self.cfg = config.load(self.repo)
         prs = len(self.creates())
-        with mock.patch.object(engine_mod, "reads_change", return_value=None):  # no engine serves it here
-            summary, links = self.run_step({"kind": "limits", "values": json.dumps({"window": "12"}), "why": "w"})
+        summary, links = self.run_step({"kind": "limits", "values": json.dumps({"window": "12"}), "why": "w"})
         self.assertTrue(summary.startswith(f"{configbranch.COMMITTED} "), summary)
         self.assertIn("every run that starts now reads it", summary)
         self.assertEqual(links, [])
@@ -573,7 +557,7 @@ class TheStep(Fixture):
         """`factory step settings-change` as a flow runs it (cli.main, its run in the run log): its exit and result."""
         from sfactory import runlog
 
-        run = runlog.start(self.cfg.project, str(self.repo), "settings-change", who="pat", executor="engine")
+        run = runlog.start(self.cfg.project, str(self.repo), "settings-change", who="pat")
         result = self.base / "result.json"
         env = {"FACTORY_RUN": run.id, "FACTORY_RESULT": str(result),
                **{f"FACTORY_DATA_{k.upper()}": v for k, v in data.items()}}

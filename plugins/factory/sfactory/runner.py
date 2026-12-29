@@ -181,7 +181,7 @@ def _without_progress(text: str) -> str:
 # those, and runs. A guard against a step acting by accident or by a prompt injection,
 # not a sandbox: the agent runs as the user (docs/factory-sdlc.md, "Who counts as a person").
 FLOW_DENIED = (
-    "Bash(factory engine flow answer*)", "Bash(factory sdlc run answer*)", "Bash(factory engine do answer*)",
+    "Bash(factory engine flow answer*)", "Bash(factory engine do answer*)",
     "Bash(factory engine flow discuss*)", "Bash(factory engine do discuss*)",  # a person's session, never an agent's
     "Bash(factory engine do production-*)", "Bash(factory engine do flow-*)", "Bash(env *)", "Bash(env)",
     "Bash(printenv*)", "Bash(unset *)", "Bash(export)", "Bash(export -*)", "Bash(*FACTORY_FLOW_RUN*)",
@@ -358,7 +358,8 @@ def agent_raw_path(log_path: Path) -> Path:
 
 STOPS = {"cancelled": "the step was cancelled before the agent finished",
          "signal": "the agent was stopped by a signal (a shutdown or a restart)",
-         "stuck": "it made a failing call again with nothing changed between, and was stopped"}
+         "stuck": "it made a failing call again with nothing changed between, and was stopped",
+         "paused": "a person paused the step: its session stopped, its work is kept, and unpause continues it"}
 
 
 def attempt_evidence(log_path: Path, label: str, since: int | None = None, text: str = "",
@@ -446,7 +447,7 @@ def deliver(cfg: Config, report: Path, worktree: Path, env: dict, log_path: Path
 @dataclass(frozen=True)
 class RunPlace:
     """Where a flow run works: its worktree on a branch of its own, and its log and report, all named after the run.
-    The one owner of these names: an engine run and a session run get them here (`run_place`)."""
+    The one owner of these names: every run gets them here (`run_place`)."""
     worktree: Path
     branch: str
     log: Path
@@ -465,8 +466,7 @@ def prepare_run(cfg: Config, place: RunPlace, env: dict, *, process: str = "", r
                 who: str = "factory") -> tuple[int, str]:
     """A run's worktree, made and set up (`prepare_worktree`), then the preflight of its flow: a tool the flow's steps
     call that the run cannot find is refused here, in one line, not found an hour in by the step that needs it.
-    Returns (0, "") or (a code, what went wrong in words, naming the log). The engine's prepare step and a session's
-    `factory sdlc run start` both call it."""
+    Returns (0, "") or (a code, what went wrong in words, naming the log). The engine's prepare step calls it."""
     place.worktree.parent.mkdir(parents=True, exist_ok=True)
     place.log.parent.mkdir(parents=True, exist_ok=True)
     with open(place.log, "a") as log:

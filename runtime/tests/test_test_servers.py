@@ -24,6 +24,7 @@ from factory_runtime.testing.servers import Proc, Record, leftovers
 ME = os.getuid()
 SERVER = "/var/folders/x/T/temporal-sdk-python-1.36.0 server start-dev --port 5"
 TEST_SERVER = "/tmp/temporal-test-server-sdk-python-1.35.0 50654"
+FIXED = "/Users/x/.cache/factory-runtime/temporal/temporal-v1.10.2 server start-dev --port 6"  # a fixed CLI version
 
 
 class ReadsTheTableWithoutPs(unittest.TestCase):
@@ -53,6 +54,10 @@ class RulesTest(unittest.TestCase):
         stop, stale = leftovers(procs, [], ME)
         self.assertEqual([p.pid for p, _ in stop], [10])
         self.assertEqual(stale, [])
+
+    def test_a_dev_server_at_a_fixed_version_is_a_server_too(self):
+        procs = table(proc(10, 1, FIXED), proc(11, 1, "/tmp/temporal-vim"))  # `v` then no digit: not a download
+        self.assertEqual([p.pid for p, _ in leftovers(procs, [], ME)[0]], [10])
 
     def test_an_orphan_under_systemd_or_init_is_stopped_too(self):
         for reaper in ("/usr/lib/systemd/systemd --user", "/sbin/init"):

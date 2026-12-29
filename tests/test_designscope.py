@@ -29,8 +29,7 @@ def design(files: str, blocked: str = "") -> str:
 
 
 APPROVED_DESIGN = {
-    "name": "Feature delivery", "description": "Design, approve, build.", "runs_in": ["session"],
-    "triggers": [{"manual": True}],
+    "name": "Feature delivery", "description": "Design, approve, build.", "triggers": [{"manual": True}],
     "steps": [
         {"id": "design", "block": "repo:design", "stage": "Design"},
         {"id": "approve", "block": "factory:approve", "exits": {"changes": "design", "rejected": "end"},

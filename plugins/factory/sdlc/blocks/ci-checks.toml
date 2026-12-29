@@ -5,7 +5,6 @@ does = "Reads CI on the run's pull request, on the exact head the forge has (`fa
 outcomes = ["merged", "conflict"]
 run = ["factory pr checks \"$(gh pr view --json number -q .number)\""]
 waits = ["ci.branch_passed", "ci.branch_failed", "pr.merged", "pr.closed", "pr.conflicted"]
-runs_in = ["session", "engine"]
 reads = ["ci.gate", "merge.docs_only", "ci.plumbing"]
 
 [defaults]

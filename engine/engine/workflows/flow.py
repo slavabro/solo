@@ -19,7 +19,7 @@ flow_next activity), so what runs next (the same step again, a person's answer, 
                      result). A step a person's discussion already did (engine/discuss.py) runs no first session.
                      Every session returns the step's result: none, and the same session is asked once more, then the
                      step fails `contract`; blocked, and flow_wait opens the wait with the step still open and the
-                     workflow ends: the answer goes back to that session (flow_next's `resume`). Past its budget the
+                     workflow waits for it: the answer goes back to that session (flow_next's `resume`). Past its budget the
                      same way: the session is stopped where it was and kept, and the person says continue (the same
                      session goes on with a fresh budget) or stop (the step fails `budget`). A session the world
                      failed (a crash, a signal, a hang, a worker that died: Temporal tries it once) waits the world's
@@ -28,25 +28,42 @@ flow_next activity), so what runs next (the same step again, a person's answer, 
         script step: flow_exec (its commands; then what it announces starts the flows listening). A step whose
                      command says it waits for an event stays open: the run holds no place, its record says what it
                      waits for, and the workflow waits for the `event` signal (no timer), then runs it again
-        human step:  flow_wait, and the workflow ends — the run waits in the inbox, holding nothing open; the answer
-                     starts a new FlowWorkflow on the same run (trigger "answer"), which goes on from there
+        human step:  flow_wait opens the wait in the run log and the workflow waits for it, open, on `wait_condition`
+                     (an agent's question the same way): the answer is the `answer` Update (its validator refuses on
+                     the workflow's state; `flow_answer` checks the rule and writes it, once per wait), a durable timer
+                     reminds after the gap past waits give (`flow_remind`, `run.late`), and FactoryWait and the
+                     current details show the wait in Temporal's tools while it lasts
+        a person's pause of a running step: Temporal's Activity pause; the step activity stops its work, signals
+                     `step_paused` (a wait for a person, shown and reminded as one) and the server holds its retry
+                     until the unpause; the retry resumes the step's own session (activities/agent.py)
+    the run goes on in a new execution (continue-as-new, trigger "moved") at a step boundary or a wait when a newer
+    build is current (the `build_current` signal, the deployment flag) or Temporal suggests it: same id, same run
     done → deliver_report (once, when an agent ran) → remove_worktree (unpushed work is kept) → flow_close (a run of
            failures pauses the flow's schedules)
     An agent session that times out while the machine slept ends the step `interrupted`: no verdict, it runs again.
 
 Started by hand (`factory engine flow run`), by a Temporal Schedule (a `schedule:` trigger, engine/schedules.py) or
 by an event (`emit_event`: an `event:` trigger). A `coalesce` flow has one workflow, `<prefix>/one`: a start while it
-is open signals `again`, and it continues as new once its pass ends (flow_wake hands a Schedule's tick to it)."""
+is open signals `again`, and it continues as new once its pass ends (flow_wake hands a Schedule's tick to it); a run of
+it that reaches a person is handed to its own child workflow, `<prefix>/<run>` (ParentClosePolicy.ABANDON), so the
+flow's next pass is never held by one run's wait. A start that finds the repo ahead of this build hands its wait to the
+one `build-wait/<key>` child of its piece of work, which waits for the build and then starts the run under the id the
+start first had.
+
+Work that must live on without its starter is a child with ABANDON; work the starter waits on is a child with
+REQUEST_CANCEL; short effects are activities."""
 
 from __future__ import annotations
 
+import asyncio
 from datetime import timedelta
 from collections.abc import Callable
-from typing import Any
+from typing import Any, NoReturn
 
 from temporalio import workflow
-from temporalio.common import VersioningBehavior
-from temporalio.exceptions import ActivityError, ApplicationError, CancelledError, TimeoutError, TimeoutType
+from temporalio.common import RetryPolicy, VersioningBehavior
+from temporalio.exceptions import (ActivityError, ApplicationError, CancelledError, TimeoutError, TimeoutType,
+                                   WorkflowAlreadyStartedError)
 
 with workflow.unsafe.imports_passed_through():
     from factory_runtime.process import STEP_RETRY
@@ -54,6 +71,11 @@ with workflow.unsafe.imports_passed_through():
     # the endings core alone (the runtime's byte-identical copy): no I/O at import or in what the workflow calls
     from factory_runtime.endings.core import EngineFact, EngineSource, plain
     from engine.models import (
+        BUILD_WAIT,
+        AnswerInput,
+        Answered,
+        Carried,
+        FlowAnswerInput,
         FlowCheck,
         FlowHold,
         FlowInput,
@@ -63,9 +85,14 @@ with workflow.unsafe.imports_passed_through():
         FlowStart,
         FlowStepInput,
         FlowStepResult,
+        PauseNote,
         RunPaths,
+        SettledInput,
+        Settling,
         StepInput,
         StepResult,
+        WaitFacts,
+        build_wait_id,
     )
 
 # Temporal tries each of the flow's activities once: a failure is the flow's to decide (a step's failure by the one rule,
@@ -75,9 +102,19 @@ with workflow.unsafe.imports_passed_through():
 WORLD = "world"  # the failure class the workflow sets (sfactory/causes.py; a test keeps them equal); `budget` is a person's
 
 
+# the memo key a workflow released for an older build keeps the moment in (`release`): read with no worker (describe),
+# so this build's reconcile never opens that wait again (ops.runs_without_workflow)
+RELEASED_AT = "released_at"
+STEP_ACTIVITIES = ("run_agent_session", "flow_exec")  # a step's running work: the one list (ops and worker.py import it)
+# no count: the only retry is a person's pause (activities/agent.py, the guard): an attempt after the first runs only when
+# the previous attempt's last heartbeat says it stopped for a pause, else it is refused `Lost` before anything starts
+PAUSABLE = RetryPolicy(non_retryable_error_types=["Lost"])
+
+
 def is_lost(e: ActivityError) -> bool:
-    """The session was lost to a timeout: its heartbeat stopped (a worker that died, or a machine that slept)."""
-    return isinstance(e.cause, TimeoutError)
+    """The session was lost: its heartbeat stopped (a worker that died, or a machine that slept), or the retry of it was
+    refused as `Lost` (a retry exists only for a pause)."""
+    return isinstance(e.cause, TimeoutError) or isinstance(e.cause, ApplicationError) and e.cause.type == "Lost"
 
 
 def carried(e: ActivityError) -> dict[str, Any]:
@@ -121,12 +158,12 @@ def run_ending(e: ActivityError | None = None) -> dict[str, Any]:
 
 # How an agent step is scheduled. No wall time bounds a session: the client bounds its own requests, a call past the
 # timeout it declared asks the person (activities/agent.py), and a person can stop the run. Temporal's own bound is the
-# heartbeat alone (a worker that died), as for every activity (factory_runtime/temporal/liveness.py). Temporal tries a session once:
-# whatever ends it otherwise (the agent crashed or a signal stopped it, its worker died) ends the step failed with the
-# world's class, and the flow's rule runs it again once for each cause, in its own session (sfactory/flow.py
-# `_failed_again`, `world_retry`).
+# heartbeat alone (a worker that died), as for every activity (factory_runtime/temporal/liveness.py). Temporal runs a
+# session's next attempt only after a person's pause (PAUSABLE): whatever ends it otherwise (the agent crashed or a signal
+# stopped it, its worker died) ends the step failed with the world's class, and the flow's rule runs it again once for
+# each cause, in its own session (sfactory/flow.py `_failed_again`, `world_retry`).
 AGENT_OPTIONS: dict[str, Any] = {
-    "retry_policy": STEP_RETRY,
+    "retry_policy": PAUSABLE,
     "cancellation_type": workflow.ActivityCancellationType.WAIT_CANCELLATION_COMPLETED,
 }
 
@@ -142,7 +179,7 @@ def turn_ended(activity: str, result: object) -> bool:
     if activity == "flow_next":
         return isinstance(result, FlowNext) and result.state == "moved"
     if activity == "flow_wait":
-        return isinstance(result, FlowStepResult) and result.ok
+        return isinstance(result, WaitFacts) and result.ok
     if activity == "flow_exec":  # a script step that waits for an event: the run holds nothing until it comes
         return isinstance(result, FlowStepResult) and bool(result.waits)
     return isinstance(result, FlowHold) and not result.go or isinstance(result, FlowStart) and result.behind
@@ -152,21 +189,34 @@ def turn_ended(activity: str, result: object) -> bool:
 class FlowWorkflow:
     @workflow.init
     def __init__(self, inp: FlowInput) -> None:
+        self.inp = inp
         self.recording = False  # its memo says its state (once its run is made: `_record`)
         self.state = "starting"
-        self.run_id = inp.run_id
+        self.run_id = inp.run_id  # known before the first task, so the validator of an Update sees it
         self.spend_on = False  # the `spend_on` signal came while the run was held for the switch
         self.place_free = False  # the `place_free` signal came while the run waited for a run place
         self.again = False  # the `again` signal came: a coalesced flow runs once more after this pass
         self.looks = 0  # how many times it came: a step that waits for an event reads again on each
         self.woken = False  # the `event` signal came: an event the run's script step waits for
-        self.build_current = False  # the `build_current` signal came: a new build is current (engine/behind.py)
-        # what `recorded` answers by: the start, answer or resume is written; the wait the run is at, and whether what
-        # woke it is still being read; the workflow ends (it has written all it will)
+        self.build_current = False  # the `build_current` signal came: a new build is current
+        # what `recorded` answers by: the start or resume is written; the wait the run is at, and whether what woke it
+        # is still being read; the workflow ends (it has written all it will)
         self.written = False
         self.waking: Callable[[], bool] | None = None
         self.reading = False
         self.done = False
+        self.lock = asyncio.Lock()  # one answer at a time (Temporal's advice for concurrent handlers)
+        self.wait: WaitFacts | None = None  # set while the run waits for a person (a decision, an agent's question)
+        self.answered: Answered | None = None
+        self.released = False  # a person released the wait for an older build (`release`): the workflow ends here
+        self.moving = False  # go on as new at the next safe point: a newer build is current, or the history is long
+        self.leaving = False  # this execution is handing the run to a new one: a refusal says `Moving`
+        self.ending = ""  # why handlers can no longer be served; set before every drain, so a handler ends
+        self.carried = inp.carried  # what the run log does not hold, carried across continue-as-new
+        self.kind, self.says = "", ""  # what the run waits for now (FactoryWait), and its words: the `status` Query
+        self.turns = 0  # how many times what it waits for changed in this execution: a watch's Update id (`status`)
+        self.paused_step = ""  # the step a person's pause holds (`step_paused`), "" when none
+        self.pause_reminder: asyncio.Task[None] | None = None
 
     @workflow.signal(name="spend_on")
     def spend_switch_on(self) -> None:
@@ -180,8 +230,10 @@ class FlowWorkflow:
 
     @workflow.signal(name="build_current")
     def a_new_build_is_current(self) -> None:
-        """The deploy made a new build current (engine/behind.py): a start that waits for one goes on as new on it."""
+        """The deploy made a new build current (ops.move_upkeep, at every reconcile): a start that waits for one, and a
+        run that waits, go on as new on it."""
         self.build_current = True
+        self.moving = True
 
     @workflow.signal(name="event")
     def an_event_came(self, came: dict[str, Any] | None = None) -> None:
@@ -209,20 +261,214 @@ class FlowWorkflow:
 
     @workflow.query
     def status(self) -> dict[str, str]:
-        return {"state": self.state, "run": self.run_id}
+        """What it does, the run it drives and what it waits for (`wait`, one of flow.WAIT_KINDS or "build"; "" when it
+        does not wait): a copy of what the run log says, for Temporal's tools. Faces read the run log."""
+        return {"state": self.state, "run": self.run_id, "wait": self.kind, "waits_for": self.says,
+                "turns": str(self.turns)}
 
     @workflow.update(name="recorded")
     async def recorded(self) -> None:
-        """Answers once the run log shows what this workflow was told: its start, answer or resume is written, and a
-        signal that woke the wait it is at has been read (engine/recorded.py `confirmed`: a face reads its own write).
-        A step at work is not waited for: it was told nothing. No time decides it: the workflow's own state does."""
+        """Answers once the run log shows what this workflow was told: its start or resume is written, and a signal
+        that woke the wait it is at has been read (engine/recorded.py `confirmed`: a face reads its own write). A step
+        at work is not waited for: it was told nothing. No time decides it: the workflow's own state does."""
         await workflow.wait_condition(lambda: self.done or self.written and not self.reading
                                       and not (self.waking is not None and self.waking()))
 
-    async def _until(self, woke: Callable[[], bool]) -> None:
-        """Wait until `woke`; the read that follows is unread until it returns (`recorded`)."""
+    # ---- the answer: an Update with a validator, written once per wait by `flow_answer` ----------------------------
+
+    def _refusal(self, inp: AnswerInput) -> str:
+        """Why this answer cannot be taken now, from the workflow's own state alone; "" when it can."""
+        if self.ending:
+            return self.ending
+        if inp.run_id != self.run_id:
+            return f"this workflow drives run {self.run_id}, not {inp.run_id}"
+        if self.wait is None or (self.wait.step, self.wait.attempt, self.wait.ask) != (inp.step, inp.attempt, inp.ask):
+            return f"run {self.run_id} is not waiting for {inp.step}" + (" (that question was answered)" if
+                                                                         self.wait is not None and
+                                                                         self.wait.step == inp.step else "")
+        if self.answered is not None:
+            return f"already answered by {self.answered.who}: {self.answered.outcome}"
+        return ""
+
+    def _refuse(self, why: str) -> ApplicationError:
+        return ApplicationError(why, type="Moving" if self.leaving else "Refused", non_retryable=True)
+
+    @workflow.update(name="answer")
+    async def answer(self, inp: AnswerInput) -> Answered:
+        """A person's answer to the wait the run is at. The rule is `flow_answer`'s (answer_refusal), and the run log is
+        written there, once per wait: the answer already recorded for it is returned, never written twice. A failure
+        that is not the rule's (a worker lost under it) is tried once more, since the write is idempotent on the wait;
+        failing again, the run goes on as new, so the same Update (its id is the wait's) reaches a fresh execution."""
+        update = workflow.current_update_info()
+        assert update is not None
+        async with self.lock:
+            if why := self._refusal(inp):  # again, under the lock: an earlier handler may have answered meanwhile
+                raise self._refuse(why)
+            given: Answered | None = None
+            failure: ActivityError | None = None
+            for _ in ("now", "once more"):
+                try:
+                    given = await workflow.execute_activity(
+                        "flow_answer", FlowAnswerInput(ref=self._ref, run_id=self.run_id,
+                                                       update_id=update.id, answer=inp),
+                        result_type=Answered, retry_policy=STEP_RETRY, summary="check and record the answer")
+                    break
+                except ActivityError as e:  # the rule's refusal comes wrapped: the face gets its words, nothing else
+                    if isinstance(e.cause, ApplicationError) and e.cause.type == "Refused":
+                        raise ApplicationError(e.cause.message, type="Refused", non_retryable=True) from None
+                    if isinstance(e.cause, CancelledError):
+                        raise
+                    failure = e
+            if given is None:
+                self.moving = True  # a fresh execution takes the same Update anew
+                raise ApplicationError(f"the answer could not be recorded: {failure and (failure.cause or failure)}"[:500],
+                                       type="Failed", non_retryable=True)
+            self.answered = given  # the wait closes on the recorded answer, whichever Update recorded it
+            self.turns += 1
+            if given.update_id != update.id:
+                raise ApplicationError(f"already answered by {given.who}: {given.outcome}", type="Refused",
+                                       non_retryable=True)
+            return given
+
+    @answer.validator
+    def _answer_state(self, inp: AnswerInput) -> None:
+        # state only: a validator cannot be async or read the run log; a refusal here never reaches history
+        if why := self._refusal(inp):
+            raise self._refuse(why)
+
+    # ---- going back to an older build: the workflow lets its wait go itself (ops.release_waits) ---------------------
+
+    def _unreleasable(self) -> str:
+        """Why this workflow cannot let its wait go now, from its own state alone; "" when it can: only a run that waits
+        for an answer still unanswered, in an execution that is not leaving, is released."""
+        if self.released:
+            return f"run {self.run_id} was released already"
+        if self.ending:
+            return self.ending
+        if self.wait is None:
+            return f"run {self.run_id} does not wait for an answer now: it goes on on this build"
+        if self.answered is not None:
+            return f"run {self.run_id} was answered by {self.answered.who}: it goes on on this build"
+        return ""
+
+    @workflow.update(name="release")
+    async def release(self) -> str:
+        """Going back to a build older than this wait (ops.release_waits): the workflow lets its wait go and ends,
+        leaving the run log as it is (the one record of the wait, which the older build answers its own way). An answer
+        being recorded is let finish first (the lock) and wins: the wait is then answered and the run goes on here. Once
+        released, every answer is refused with why, and the moment is kept in the memo (RELEASED_AT), which
+        `ops.runs_without_workflow` reads so this build's reconcile never opens the wait again, unless a person takes
+        the release back (`ops.take_back_release`, which opens a new execution for it here)."""
+        async with self.lock:
+            if why := self._unreleasable():  # again, under the lock: an answer may have been recorded meanwhile
+                raise ApplicationError(why, type="Refused", non_retryable=True)
+            self.released = True
+            self.ending = f"run {self.run_id} was released for an older build: answer it once that build is current"
+            workflow.upsert_memo({RELEASED_AT: workflow.now().isoformat()})
+        return f"run {self.run_id} keeps its wait in the run log"
+
+    @release.validator
+    def _release_state(self) -> None:
+        # state only, as the answer's: a refusal here never reaches history
+        if why := self._unreleasable():
+            raise ApplicationError(why, type="Refused", non_retryable=True)
+
+    # ---- a session's watch: a long-poll Update the workflow's own state answers ------------------------------------
+
+    @workflow.update(name="settled")
+    async def settled(self, asked: SettledInput) -> Settling:
+        """Returns when the run needs a person (a wait is open, or a pause holds its step), goes on in a new execution,
+        or has ended: what a session's `watch` waits for. No time decides it: the workflow's own state does."""
+        def waits_now() -> bool:  # an answered wait is over, though the run has not yet left it
+            return self.wait is not None and self.answered is None or bool(self.paused_step)
+
+        await workflow.wait_condition(lambda: waits_now() or bool(self.ending) or self.done)
+        waits = waits_now() and not self.ending
+        return Settling(state="waits" if waits else "moving" if self.leaving else "ended", run_id=self.run_id)
+
+    @settled.validator
+    def _settled_for(self, asked: SettledInput) -> None:
+        if asked.run_id != self.run_id:
+            raise ValueError(f"this execution runs {self.run_id}, not {asked.run_id}")
+
+    # ---- a person's pause of the running step (Temporal's Activity pause; the step activity tells) ----------------
+
+    @workflow.signal(name="step_paused")
+    async def step_paused(self, note: PauseNote) -> None:
+        """The step activity stopped for a pause: the run waits for a person's unpause, shown and reminded as any wait."""
+        self.paused_step = note.step
+        self._show_kind("paused", note.says or f"step {note.step} is paused")
+        if self.pause_reminder is None and self.run_id:
+            self.pause_reminder = asyncio.create_task(self._remind_person(
+                FlowStepInput(ref=self._ref, run_id=self.run_id, step=note.step)))
+
+    @workflow.signal(name="step_unpaused")
+    async def step_unpaused(self, note: PauseNote) -> None:
+        """The step goes on: the wait is over (also told when the step's activity ends, paused or not)."""
+        self._pause_over()
+
+    def _pause_over(self) -> None:
+        if self.paused_step:
+            self.paused_step = ""
+            self._show_kind("", "")
+        if self.pause_reminder is not None:
+            self.pause_reminder.cancel()
+            self.pause_reminder = None
+
+    async def _remind_person(self, step_in: FlowStepInput) -> None:
+        """The reminder of a wait for a person beside work the workflow awaits (a standing pause): the gap past waits
+        give (`flow_remind` with no reminder yet reads it), then `flow_remind` each time it passes (`run.late`). A
+        reminder that fails never ends the run; only a person's `[waits] remind = false` leaves it with no timer."""
+        reminded = 0
+        try:
+            gap = await workflow.execute_activity("flow_remind", step_in, result_type=float, retry_policy=STEP_RETRY,
+                                                  summary="the gap a pause is reminded after")
+        except ActivityError as e:
+            if isinstance(e.cause, CancelledError):
+                raise
+            self._show_kind("paused", f"step {step_in.step} is paused (reminders unavailable: {e.cause})")
+            return
+        while gap > 0:
+            await workflow.sleep(timedelta(seconds=gap))
+            reminded += 1
+            try:
+                gap = await workflow.execute_activity(
+                    "flow_remind", step_in.model_copy(update={"reminded": reminded}), result_type=float,
+                    retry_policy=STEP_RETRY, summary="remind a person of the pause")
+            except ActivityError as e:  # a reminder that fails keeps the pause and its gap
+                if isinstance(e.cause, CancelledError):
+                    raise
+                self._show_kind("paused", f"step {step_in.step} is paused (a reminder could not be sent: {e.cause})")
+
+    # ---- what Temporal's tools show while the run waits -------------------------------------------------------------
+
+    def _show_kind(self, kind: str, says: str) -> None:
+        """FactoryWait and the current details: what the run waits for, set only while it waits (copies of the run
+        log's facts, for Temporal's own tools). A change of kind is a turn: a wait opened or closed (`turns`)."""
+        if kind != self.kind:
+            self.turns += 1
+        self.kind, self.says = kind, says if kind else ""
+        workflow.upsert_search_attributes([attributes.WAIT.value_set(kind) if kind else attributes.WAIT.value_unset()])
+        workflow.set_current_details(f"waiting for {kind}: {says}" if kind else "")
+
+    def _show_wait(self, facts: WaitFacts | None, trouble: str = "") -> None:
+        """A person's wait, from the facts `flow_wait` read through `flow.wait_of`; None once it is over."""
+        if facts is None:
+            self._show_kind("", "")
+            return
+        first = (facts.says.splitlines() or [facts.step])[0][:200]
+        note = trouble or facts.trouble
+        self._show_kind(facts.kind, f"{first}, since {facts.since}" + (f" ({note})" if note else ""))
+
+    async def _until(self, woke: Callable[[], bool], kind: str = "", says: str = "") -> None:
+        """Wait until `woke`; the read that follows is unread until it returns (`recorded`). `kind` and `says`: what the
+        run waits for, shown in Temporal's tools while it does."""
         self.waking = woke
+        if kind:
+            self._show_kind(kind, says)
         await workflow.wait_condition(woke)
+        if kind:
+            self._show_kind("", "")
         self.waking, self.reading = None, True
 
     async def _state(self, name: str, arg: object, result_type: type) -> object:
@@ -239,6 +485,66 @@ class FlowWorkflow:
         self.again = True
         self.looks += 1
 
+    # ---- going on in a new execution ------------------------------------------------------------------------------
+
+    async def _go_on_as_new(self, inp: FlowInput) -> NoReturn:
+        """The one way a run goes on in a new execution: handlers are told, drained, then continue-as-new carries what
+        the run log does not hold, onto the current build. Never called from a handler."""
+        self.leaving = True
+        self.ending = f"run {self.run_id} is moving to new code"
+        self.carried = self.carried.model_copy(update={"again": self.carried.again or self.again,
+                                                       "trigger": self.carried.trigger or inp.trigger})
+        await workflow.wait_condition(workflow.all_handlers_finished)
+        self._show_kind("", "")  # a continue-as-new copies search attributes: the next execution sets its own wait
+        workflow.continue_as_new(
+            inp.model_copy(update={"trigger": "moved", "run_id": self.run_id, "carried": self.carried}),
+            initial_versioning_behavior=workflow.ContinueAsNewVersioningBehavior.AUTO_UPGRADE)
+
+    def _should_move(self) -> bool:
+        info = workflow.info()
+        return self.moving or info.is_target_worker_deployment_version_changed() or info.is_continue_as_new_suggested()
+
+    async def _wait_for_person(self, step_in: FlowStepInput, facts: WaitFacts, inp: FlowInput) -> FlowResult | None:
+        """The run waits here for its answer, in this workflow, with a durable timer for the reminder. Returns None once
+        answered: the loop goes on and flow_next reads where the run is. Goes on as new when `moving`. Released for an
+        older build (`release`): its handlers drain and the workflow ends with the run log as it was."""
+        self.wait, self.answered = facts, None
+        reminded, gap = facts.reminded, facts.remind_after
+        self._show_wait(facts)
+        self.state = f"waiting for {facts.step}"
+        while self.answered is None:
+            try:
+                await workflow.wait_condition(lambda: self.answered is not None or self.moving or self.released,
+                                              timeout=timedelta(seconds=gap) if gap > 0 else None)
+            except asyncio.TimeoutError:
+                reminded += 1
+                try:
+                    reminder = await self._state("flow_remind", step_in.model_copy(update={"reminded": reminded}), float)
+                    assert isinstance(reminder, float)
+                    gap = reminder
+                except ActivityError as e:  # a reminder that fails never ends a run that waits for a person
+                    if isinstance(e.cause, CancelledError):
+                        raise
+                    self._show_wait(facts, trouble=f"a reminder could not be sent: {e.cause}")
+                self.moving = self.moving or workflow.info().is_continue_as_new_suggested()
+                continue
+            if self.released:
+                await workflow.wait_condition(workflow.all_handlers_finished)
+                self.wait = None
+                self._show_wait(None)
+                self.state = "released for an older build"
+                return FlowResult(state="released", run_id=self.run_id,
+                                  summary="released for an older build: the run log keeps its wait")
+            if self.answered is None and self.moving:
+                await self._go_on_as_new(inp)
+        self.wait = None
+        self._show_wait(None)
+        return None
+
+    @property
+    def _ref(self) -> FlowRef:
+        return self.inp.ref
+
     async def _unprepared(self, ref: FlowRef, paths: RunPaths, step_in: FlowStepInput, why: str,
                           permanent: bool, ending: dict[str, Any] | None = None) -> FlowResult:
         """The worktree could not be made: its worktree goes (unpushed work is kept), and the run ends failed (an open
@@ -250,8 +556,10 @@ class FlowWorkflow:
     async def run(self, inp: FlowInput) -> FlowResult:
         try:
             return await self._run(inp)
-        finally:  # it has written all it will: every `recorded` asked of it answers before it ends or goes on as new
+        finally:  # it has written all it will: every handler asked of it answers before it ends or goes on as new
             self.done = True
+            self.ending = self.ending or f"run {self.run_id} has ended"
+            self._pause_over()
             await workflow.wait_condition(workflow.all_handlers_finished)
 
     async def _run(self, inp: FlowInput) -> FlowResult:
@@ -260,15 +568,56 @@ class FlowWorkflow:
             await self._state("flow_wake", inp, type(None))
             return FlowResult(state="skipped", summary="handed to the flow's one run")
         result = await self._once(inp)
-        if inp.coalesce and self.again:  # a new execution: history stays small; the server replays on a late signal
+        if inp.coalesce and (self.again or self.carried.again):  # a new execution: history stays small
+            began = inp.carried.trigger or inp.trigger  # what started this pass, before any move onto a new build
             workflow.continue_as_new(inp.model_copy(update={
-                "run_id": "", "trigger": "schedule" if inp.trigger == "manual" else inp.trigger, "person": False,
-                "who": "factory", "data": {}}),
+                "run_id": "", "trigger": "schedule" if began == "manual" else began, "person": False,
+                "who": "factory", "data": {}, "carried": Carried()}),
                 initial_versioning_behavior=workflow.ContinueAsNewVersioningBehavior.AUTO_UPGRADE)  # on the current build
         return result
 
+    async def _held_behind(self, inp: FlowInput, started: FlowStart) -> FlowResult:
+        """The repo is ahead of this build: the start hands its wait to the one waiter of its piece of work, the child
+        `build-wait/<key>` (ABANDON; Temporal deduplicates its id, so two starts make one waiter and "already started"
+        is a join). The waiter waits for the build with FactoryWait `build`, goes on as new on the current one, and then
+        starts the run under the id the start first had. No time ends it; it holds nothing; it has no record of its own."""
+        me = workflow.info().workflow_id
+        waiter = build_wait_id(started.flow_key)
+        if me != waiter:
+            try:
+                await workflow.start_child_workflow(
+                    FlowWorkflow.run, inp.model_copy(update={"carried": Carried(first_id=me)}),
+                    id=waiter, parent_close_policy=workflow.ParentClosePolicy.ABANDON)
+            except WorkflowAlreadyStartedError:
+                pass  # a waiter for this piece of work stands: this start joins it
+            self.state = f"joined {waiter}"
+            return FlowResult(state="skipped", summary=f"joined {waiter}: the repo is ahead of this engine build")
+        return await self._wait_for_build(inp, started.wants)
+
+    async def _wait_for_build(self, inp: FlowInput, wants: str) -> NoReturn:
+        """The waiter of a piece of work waits for the build that reads the repo, then goes on as new on it."""
+        self.state = "waiting: the engine is catching up with this repo"
+        if not workflow.info().is_target_worker_deployment_version_changed():
+            await self._until(lambda: self.build_current, "build", f"the build that reads the repo ({wants})")
+        self.ending = "the start goes on as new on the current build"
+        await workflow.wait_condition(workflow.all_handlers_finished)
+        workflow.continue_as_new(  # its first task goes to the current build, and is pinned there
+            inp, initial_versioning_behavior=workflow.ContinueAsNewVersioningBehavior.AUTO_UPGRADE)
+
     async def _once(self, inp: FlowInput) -> FlowResult:
         ref = inp.ref
+        info = workflow.info()
+        if not inp.run_id and info.workflow_id.startswith(BUILD_WAIT) and info.continued_run_id \
+                and inp.carried.first_id:
+            # the waiter woke on the current build: the start goes on under the id it first had, and the waiter's id
+            # is free for the next piece of work
+            try:
+                await workflow.start_child_workflow(
+                    FlowWorkflow.run, inp.model_copy(update={"carried": Carried()}), id=inp.carried.first_id,
+                    parent_close_policy=workflow.ParentClosePolicy.ABANDON)
+            except WorkflowAlreadyStartedError:  # another start of the same work holds its id: it runs there
+                return FlowResult(state="skipped", summary=f"{inp.carried.first_id} is already running this work")
+            return FlowResult(state="skipped", summary=f"started again as {inp.carried.first_id} on the current build")
         if not inp.run_id:
             asked = self.looks  # before the start reads: an `again` that comes while its trigger read runs is kept
             started = await self._state("flow_start", inp, FlowStart)
@@ -279,19 +628,26 @@ class FlowWorkflow:
                 workflow.upsert_memo({"read": started.said})
             self.written = True  # the run is in the run log, or why it made none is the result
             if started.behind and not inp.coalesce:  # a coalesced flow's next start looks again
-                # the repo is ahead of this build: its wait is recorded (engine/behind.py), and the deploy that makes a
-                # new build current tells it, unless the server says one already is. No time ends it; it holds nothing.
-                self.state = "waiting: the engine is catching up with this repo"
-                if not workflow.info().is_target_worker_deployment_version_changed():
-                    await self._until(lambda: self.build_current)
-                workflow.continue_as_new(  # its first task goes to the current build, and is pinned there
-                    inp, initial_versioning_behavior=workflow.ContinueAsNewVersioningBehavior.AUTO_UPGRADE)
+                return await self._held_behind(inp, started)
             # what asked until here is read by this pass; a refused start never repeats itself. A trigger read that
             # found nothing to do read only what came before it: one that came while it read reads again
             self.again = started.idle and self.looks != asked
             if not started.ok or started.paths is None:
                 return FlowResult(state="skipped", summary=started.reason)
             self.run_id = started.run_id
+            if info.workflow_id.startswith(BUILD_WAIT) and inp.carried.first_id and workflow.patched("waiter-hands-over"):
+                # the repo became readable before the waiter waited (a deploy came between): the run it started goes on
+                # under the id the start first had, so no working run is listed as a start that waits for a build
+                try:
+                    await workflow.start_child_workflow(
+                        FlowWorkflow.run, inp.model_copy(update={"trigger": "resume", "run_id": self.run_id,
+                                                                 "carried": Carried()}),
+                        id=inp.carried.first_id, parent_close_policy=workflow.ParentClosePolicy.ABANDON)
+                    self.state = f"goes on in {inp.carried.first_id}"
+                    return FlowResult(state="skipped", run_id=self.run_id,
+                                      summary=f"the run goes on in {inp.carried.first_id}")
+                except WorkflowAlreadyStartedError:
+                    pass  # another start of the same work holds that id: this waiter drives the run it started
         if workflow.patched("flow-record"):  # an execution begun before keeps no memo
             self._record()
         step_in = FlowStepInput(ref=ref, run_id=self.run_id)
@@ -315,7 +671,7 @@ class FlowWorkflow:
         assert isinstance(placed, FlowHold)
         while not placed.go:
             self.state = placed.says
-            await self._until(lambda: self.place_free)
+            await self._until(lambda: self.place_free, "place", placed.says)
             self.place_free = False
             placed = await self._state("flow_place", step_in, FlowHold)
             assert isinstance(placed, FlowHold)
@@ -324,10 +680,11 @@ class FlowWorkflow:
         self.reading = False  # the step takes up what woke it: its work is not what a face waits for
         try:
             done: FlowStepResult = await workflow.execute_activity(
-                "flow_exec", this, result_type=FlowStepResult, retry_policy=STEP_RETRY,
+                "flow_exec", this, result_type=FlowStepResult, retry_policy=PAUSABLE,
                 cancellation_type=workflow.ActivityCancellationType.WAIT_CANCELLATION_COMPLETED,
                 summary="flow exec")
         except ActivityError as e:
+            self._pause_over()
             if not (is_lost(e) and workflow.patched("script-step-lost")):
                 raise  # not a lost heartbeat, or a history from before: the run's outer handler, as it was
             # a heartbeat that stopped: the machine may have slept through the step; as for an agent step, flow_end
@@ -344,6 +701,7 @@ class FlowWorkflow:
                 # and its place) is flow_exec's, asked again for the same attempt, which reads the try's record
                 return await self._exec(this)
             return ended
+        self._pause_over()
         return done
 
     async def _exec_until_done(self, this: FlowStepInput, code: bool, placed: bool) -> bool:
@@ -365,7 +723,7 @@ class FlowWorkflow:
                 recorded = (done.waits.get("events"), done.waits.get("match"))
                 continue
             self.state = f"{this.step}: {done.message}"
-            await self._until(lambda: self.woken or self.looks != looked)
+            await self._until(lambda: self.woken or self.looks != looked, "event", done.message)
             if code:
                 await self._place(this)
                 placed, recorded = True, None  # held for a place meanwhile: its wait is recorded and read again
@@ -381,29 +739,63 @@ class FlowWorkflow:
         self.state = "failed"
         return FlowResult(state="failed", run_id=self.run_id, summary=problem)
 
+    async def _ask(self, inp: FlowInput, this: FlowStepInput, question: str) -> FlowResult | None:
+        """The run needs a person at `this` (a human step, an agent's question, a step that failed the same way again).
+        A coalesced flow's run is handed to its own workflow first (the flow's `/one` id stays free; the child records
+        the wait itself, so an answer never reaches a run whose workflow does not exist). Else the wait opens in the run
+        log (`flow_wait`) and the run waits here, open, until it is answered. A FlowResult when this workflow ends."""
+        if inp.coalesce:
+            child = f"{inp.ref.workflow_prefix}/{self.run_id}"
+            # an agent's question rides along: it lives in no record yet, and the child opens its wait with it
+            handed = self.carried.model_copy(update={"again": False, "asks": question,
+                                                     "asks_step": this.step if question else ""})
+            try:
+                await workflow.start_child_workflow(
+                    FlowWorkflow.run, inp.model_copy(update={"trigger": "resume", "coalesce": False, "run_id": self.run_id,
+                                                             "carried": handed}),
+                    id=child, parent_close_policy=workflow.ParentClosePolicy.ABANDON)
+            except WorkflowAlreadyStartedError:
+                pass  # handed over once already: the run waits there
+            self.state = f"goes on in {child}"
+            return FlowResult(state="waiting", run_id=self.run_id, summary=f"the run waits in {child}")
+        facts = await self._state("flow_wait", this.model_copy(update={"note": question}) if question else this,
+                                  WaitFacts)
+        assert isinstance(facts, WaitFacts)
+        if not facts.ok:  # another workflow took the run over, or it was answered first: the next read says which
+            return None
+        return await self._wait_for_person(this, facts, inp)
+
     async def _drive(self, inp: FlowInput, step_in: FlowStepInput) -> FlowResult:
         ref = inp.ref
         if inp.trigger == "resume":
-            await self._state("flow_resume", step_in, FlowStepResult)
-        if inp.trigger == "answer" and inp.answer_step:
-            await self._state("flow_answer", step_in.model_copy(update={
-                "step": inp.answer_step, "outcome": inp.answer, "who": inp.who, "person": inp.person, "note": inp.answer_note}), FlowStepResult)
-        self.written = True  # the resume or the answer is in the run log
+            await self._state("flow_resume", step_in, FlowStepResult)  # "moved" runs no take-over: the id is the run's
+        self.written = True  # the resume is in the run log
         paths: RunPaths | None = None
         placed = False  # the run took its run place in this workflow (flow_place)
-        agents = 0  # agent sessions this workflow ran: a run that had one delivers its report
-        failed = ""  # why the last agent step failed: the run's summary when it ends there
         while True:
+            if self._should_move():  # a step boundary: the run goes on as new onto the current build
+                await self._go_on_as_new(inp)
             nxt = await self._state("flow_next", step_in, FlowNext)
             assert isinstance(nxt, FlowNext)
             paths = nxt.paths or paths
             this = step_in.model_copy(update={"step": nxt.step, "attempt": nxt.attempt})
-            if nxt.state == "moved":  # a person's answer took the run over in its own workflow: the run, its worktree
-                self.state = f"goes on in {nxt.workflow}"  # and its report are that one's now
+            if nxt.state == "moved":  # another workflow took the run over: the run, its worktree and its report are
+                self.state = f"goes on in {nxt.workflow}"  # that one's now
                 return FlowResult(state="moved", run_id=self.run_id, summary=f"the run goes on in {nxt.workflow}")
+            if self.carried.asks and nxt.step == self.carried.asks_step:
+                # an agent's question a coalesced pass handed over: its wait opens here, the session is not run again
+                # (a person's step asks through flow_next itself)
+                asks = self.carried.asks
+                self.carried = self.carried.model_copy(update={"asks": "", "asks_step": ""})
+                if nxt.how != "ask":
+                    ended = await self._ask(inp, this, asks)
+                    if ended is not None:
+                        return ended
+                    placed = False
+                    continue
             if nxt.state == "done":
                 self.state = "cleaning"
-                if paths is not None and agents:  # the run's report, once
+                if paths is not None and self.carried.agents:  # the run's report, once
                     try:
                         await workflow.execute_activity(
                             "deliver_report", StepInput(repo=ref.repo, paths=paths, run_id=self.run_id),
@@ -420,7 +812,8 @@ class FlowWorkflow:
                         summary="remove the run's worktree (keeps unpushed work)")
                 await self._state("flow_close", step_in, FlowStepResult)
                 self.state = nxt.result
-                return FlowResult(state=nxt.result, run_id=self.run_id, summary=failed if nxt.result == "failed" else "")
+                return FlowResult(state=nxt.result, run_id=self.run_id,
+                                  summary=self.carried.failed if nxt.result == "failed" else "")
             if workflow.patched("places-follow-the-code"):  # a run takes a place at its first step that needs the code
                 if nxt.how != "ask" and nxt.code and not placed:  # and keeps it until it waits (a person, an event)
                     placed = True
@@ -454,14 +847,12 @@ class FlowWorkflow:
                     return await self._unprepared(ref, paths, step_in, unready, permanent)
             self.state = f"{nxt.step} ({nxt.how})"
             if nxt.how == "ask":  # a person's step, or a step that failed the same way again (what it asks)
-                waited = await self._state("flow_wait", this.model_copy(update={"note": nxt.question})
-                                           if nxt.question else this, FlowStepResult)
-                assert isinstance(waited, FlowStepResult)
-                if not waited.ok:
-                    continue  # nothing waits: it was answered first, and the next read says where the run went
-                self.state = f"waiting for {nxt.step}"
-                return FlowResult(state="waiting", run_id=self.run_id, summary=f"waiting for an answer to {nxt.step}")
-            failed = ""  # another step runs: the run no longer ends on the failed one
+                ended = await self._ask(inp, this, nxt.question)
+                if ended is not None:
+                    return ended
+                placed = False  # flow_answer put the run back to wait for a place, as an event wait does
+                continue
+            self.carried = self.carried.model_copy(update={"failed": ""})  # another step runs: not the failed one
             if nxt.after_world:  # the world failed its last try: a pause first, then the same step (no try of the change)
                 self.state = f"{nxt.step}: tried again after a failure outside the change"
                 await workflow.sleep(timedelta(seconds=nxt.world_pause))
@@ -477,7 +868,7 @@ class FlowWorkflow:
             assert isinstance(held, FlowHold)
             while not held.go:
                 self.state = f"{nxt.step}: {held.says}"
-                await self._until(lambda: self.spend_on)  # a missed one: the upkeep pass sends it again
+                await self._until(lambda: self.spend_on, "spend", held.says)  # a missed one: the upkeep pass sends it again
                 self.spend_on = False
                 held = await self._state("flow_hold", this, FlowHold)
                 assert isinstance(held, FlowHold)
@@ -488,7 +879,7 @@ class FlowWorkflow:
                 continue  # a blocking action failed (the step is recorded failed) or the cost cap ended the run
             this = this.model_copy(update={"discussed": began.discussed})  # flow_check and flow_end read it too
             assert paths is not None
-            agents += 1
+            self.carried = self.carried.model_copy(update={"agents": True})
             problem, cause, asks = "", "", ""
             ending: dict[str, Any] = {}  # why the step ended badly, as its record (`ending-record`)
             lost, gave_up = False, ""
@@ -511,6 +902,7 @@ class FlowWorkflow:
                                       fallback_prompt=fallback, resume=resume),
                             result_type=StepResult, **AGENT_OPTIONS,
                             summary=f"agent: {prompt.splitlines()[0][:80]}")
+                        self._pause_over()
                         if not session.ok and session.feedback and not asked_again:  # no result: once more, same session
                             asked_again = True
                             prompt, fallback, resume = session.feedback, f"{nxt.prompt}\n\n{session.feedback}", True
@@ -521,6 +913,7 @@ class FlowWorkflow:
                             ending = named(session.ending, nxt.step)
                         asks = session.question if session.status == "blocked" else ""
                     except ActivityError as e:  # the world's (not the change's)
+                        self._pause_over()
                         result = "failed"
                         lost = is_lost(e)  # a heartbeat that stopped: the machine may have slept through it
                         gave_up = workflow.now().isoformat()
@@ -557,17 +950,16 @@ class FlowWorkflow:
                     break
                 prompt, fallback, resume = checked.feedback, f"{nxt.prompt}\n\n{checked.feedback}", True
             if asks:  # blocked: the run waits for the person's answer with the step open, as at a human step
-                waited = await self._state("flow_wait", this.model_copy(update={"note": asks}), FlowStepResult)
-                assert isinstance(waited, FlowStepResult)
-                if not waited.ok:
-                    continue  # nothing waits: it was answered first, and the next read says where the run went
-                self.state = f"waiting for an answer to {nxt.step}"
-                return FlowResult(state="waiting", run_id=self.run_id, summary=f"{nxt.step} asks: {asks[:300]}")
-            ended = await self._state("flow_end", this.model_copy(update={
+                ended = await self._ask(inp, this, asks)
+                if ended is not None:
+                    return ended
+                placed = False
+                continue
+            ended_step = await self._state("flow_end", this.model_copy(update={
                 "result": result, "problem": problem, "ending": ending, "cause": cause, "lost": lost,
                 "gave_up": gave_up, "checked": result == "ok" or bool(problem) or bool(ending)}),
                 FlowStepResult)
-            assert isinstance(ended, FlowStepResult)
-            if ended.interrupted:
+            assert isinstance(ended_step, FlowStepResult)
+            if ended_step.interrupted:
                 continue  # the machine slept through it: no verdict; flow_next runs the step again
-            failed = problem if result != "ok" else ""
+            self.carried = self.carried.model_copy(update={"failed": problem if result != "ok" else ""})

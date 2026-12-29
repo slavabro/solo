@@ -87,3 +87,44 @@ class Ends(Interceptor):
                     raise AssertionError(f"never came: {says} (nothing was heard for {bound:g} s)") from None
         finally:
             self._waiting.discard(me)
+
+
+PERSON = ("person", "agent-question", "paused")
+SETTLE = 120.0  # seconds: the bound a test's wait for a workflow's result has always had  # flow.PERSON_KINDS: the waits only a person moves
+
+
+async def settled(client: Client, ends: Ends, workflow_id: str, bound: float) -> dict[str, Any]:
+    """How a workflow's run stands once it settles: the workflow's result once it ends, or, while its run waits for a
+    person, `{"state": "waiting", "run_id", "step", "kind"}` as `flow.wait_of` reads it: a waiting run's workflow stays
+    open until the run ends, so its result is not what tells a wait. Each is an event (the workflow's close, an activity's
+    end); `bound` is the one liveness bound `Ends.until` takes."""
+    from engine.factory import flow, runlog
+
+    def waits() -> dict[str, Any] | None:
+        run = runlog.of_workflow(workflow_id)
+        if run is None or run.ended:
+            return None
+        wait = flow.wait_of(run)
+        if wait is None or wait.kind not in PERSON:
+            return None
+        return {"state": "waiting", "run_id": run.id, "step": wait.step, "kind": wait.kind, "summary": wait.says}
+
+    async def waited() -> dict[str, Any]:
+        while True:
+            try:
+                got: dict[str, Any] = await ends.until(waits, f"{workflow_id} to wait for a person", bound)
+                return got
+            except AssertionError:  # a silence as long as the bound: a step whose heartbeat was lost is one, until
+                continue            # Temporal's own timeout ends it and the workflow goes on (its close ends this)
+
+    ended = asyncio.ensure_future(client.get_workflow_handle(workflow_id).result())
+    waiting = asyncio.ensure_future(waited())
+    try:  # the bound `result` always had: a workflow that neither ends nor waits fails the test, never hangs it
+        done, _ = await asyncio.wait((ended, waiting), timeout=SETTLE, return_when=asyncio.FIRST_COMPLETED)
+        if not done:
+            raise AssertionError(f"{workflow_id} neither ended nor waited for a person in {SETTLE:g} s")
+        got = (ended if ended in done else waiting).result()
+    finally:
+        for task in (ended, waiting):
+            task.cancel()
+    return got.model_dump() if hasattr(got, "model_dump") else dict(got)

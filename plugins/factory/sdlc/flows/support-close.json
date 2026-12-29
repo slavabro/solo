@@ -2,7 +2,6 @@
   "name": "Close a support case",
   "description": "Closes one support case by hand, with the reason you give.",
   "department": "upkeep",
-  "runs_in": ["engine"],
   "parallel": true,
   "triggers": [{"manual": true}],
   "steps": [

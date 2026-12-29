@@ -41,6 +41,7 @@ def all_activities(client: Client, settings: EngineSettings) -> list[Callable[..
         flows.pr_poke,
         flows.flow_wait,
         flows.flow_answer,
+        flows.flow_remind,
         flows.flow_resume,
         flows.flow_wake,
         flows.emit_event,

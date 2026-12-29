@@ -315,7 +315,7 @@ class EngineFact:
     it: in a workflow too, so it lives in the core, which does no I/O."""
 
     step: str
-    how: str  # silent | out_of_time | slept | between_steps | anything else: the fallback, with the step named
+    how: str  # silent | out_of_time | slept | paused | between_steps | anything else: the fallback, with the step named
     permanent: bool = False  # the typed failure's non_retryable
     since: str = ""  # instants, as the run log stores times
     until: str = ""
@@ -323,13 +323,13 @@ class EngineFact:
 
 class EngineSource:
     id = "engine"
-    kinds = ("engine.silent", "engine.out_of_time", "engine.slept", "engine.between_steps")
+    kinds = ("engine.silent", "engine.out_of_time", "engine.slept", "engine.paused", "engine.between_steps")
 
     def ending(self, fact: EngineFact) -> Ending:
         kind = f"engine.{fact.how}" if f"engine.{fact.how}" in self.kinds else FALLBACK
         names = {**({"step": fact.step} if fact.step else {}),
                  **({"from": fact.since, "to": fact.until} if fact.how == "slept" else {})}
-        cls = "" if fact.how == "slept" else CONTRACT if fact.permanent else WORLD
+        cls = "" if fact.how in ("slept", "paused") else CONTRACT if fact.permanent else WORLD  # no one's failure
         return Ending(kind, cls, names)
 
     def requote(self, e: Ending, kept: str, lines: int) -> Quote | None:

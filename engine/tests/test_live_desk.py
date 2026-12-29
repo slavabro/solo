@@ -687,6 +687,7 @@ class ClockTest(unittest.TestCase, Isolated, Served):
             with self.subTest(kind), self.assertRaises(UnknownRead):  # never pushed: read inside another's read
                 specs(kind)
         self.assertIn("run.heard", served)  # a walk over nothing proves nothing
+        self.assertIn("run.wait", served)  # the run page's wait: since when, its gap, its reminders, never late itself
         self.assertIn("overview.runs", served)
 
         def read_all() -> dict[str, Reading[Any]]:
@@ -708,6 +709,8 @@ class ClockTest(unittest.TestCase, Isolated, Served):
                                  f"{kind}: the same facts read {self.MOVE:.0f} s later are a new version: a field "
                                  "measures the read's moment (carry the fact, or declare the field in Reader.clock)")
         self.assertIsNotNone(first["run.heard"].value)  # the open run's activity was heard: the instance is read
+        self.assertEqual((first["run.wait"].value.kind, first["run.wait"].value.asks), ("agent-question", "Which branch?"))
+        self.assertGreater(first["run.wait"].value.gap, 0)  # judged: the gap it is late after is one of its facts
         self.assertEqual([i["run"] for i in first["inbox"].value[0]], [self.open.id])  # a wait, since a moment
         self.assertEqual(first["overview.runs"].value.counted.open.keys(), again["overview.runs"].value.counted.open.keys())
         [product] = first["production"].value.products  # its parts were read, each with facts, inside its version
@@ -725,6 +728,57 @@ class ClockTest(unittest.TestCase, Isolated, Served):
         # delivery decided its next release from them, inside the same version: PR #44's rollout soaks in production
         self.assertEqual([(n.environment, n.state, n.version, n.label) for n in product.next],
                          [("production", "rolling", "4" * 40, "#44")])
+
+    def test_a_reminder_recorded_for_an_open_runs_wait_is_a_new_version_the_run_part_is_pushed(self):
+        """The run page's wait (`run.wait`, which its live part names) holds facts: read again over the same facts it
+        is the same version; a reminder the engine records is a new one, and the run log's write is a notice that
+        brings its read forward (a local reader), so an open run page says "late: reminded 1 time" without a reload."""
+        kept = self.desk.readings.of("run.wait")
+        first = kept.reread(self.open.id, kept.fetch_of(self.open.id))
+        self.assertEqual(kept.reread(self.open.id, kept.fetch_of(self.open.id)).version, first.version)
+        runlog.remind(self.open.id, runlog.get(self.open.id).open_step.seq, "check", 60.0)
+        again = kept.reread(self.open.id, kept.fetch_of(self.open.id))
+        self.assertNotEqual(again.version, first.version)
+        self.assertEqual((first.value.reminded, again.value.reminded), (0, 1))
+        self.assertTrue(READERS["run.wait"].local)
+
+    def test_a_wait_that_turns_late_with_no_new_fact_is_the_same_inbox_version_and_its_panel_says_when(self):
+        """786's rule for the inbox (`brief.waiting`'s items): an item keeps facts (since when, the gap it is judged
+        by, how often it was reminded), never late words worked out from the clock, so the open wait read again once
+        the clock has passed its gap is the same version (nothing new, nothing pushed), and the panel drawn from it
+        already says the moment it is late (a `ui.clock` moment, after a word that carries it and both its words, which
+        the page's script switches from "due" to "late since" when the moment comes): drawn before the moment it says
+        "due", drawn after it "late since", the same moment on both."""
+        from engine.desk import inbox_pages
+        from engine.factory import flow as factory_flow
+
+        self.desk.readings.read("frame")
+        kept = self.desk.readings.of("inbox")
+        def drawn(read: Any) -> str:
+            return inbox_pages.inbox_page(EngineSettings(time_zone="UTC"), read.value[0], [],
+                                          open_=inbox_pages.key_of(read.value[0][0]))
+
+        def moment(word: str) -> str:
+            return (f'<span data-turns="{ui_fmt.iso(at.timestamp())}" data-due="due" data-late="late since">{word}'
+                    f'</span> <time datetime="{ui_fmt.iso(at.timestamp())}" data-clock>')
+
+        offset = [0.0]
+        with moved_clock(offset):
+            first = kept.reread(None, kept.fetch_of(None))
+            [item] = first.value[0]
+            at = factory_flow.item_wait(item).late_at()
+            self.assertIsNotNone(at)  # judged: its gap is one of the item's facts
+            before = drawn(first)  # the clock before its moment
+            offset[0] = (at - REAL_DATETIME.now(timezone.utc)).total_seconds() + self.MOVE  # the clock past its gap
+            again = kept.reread(None, kept.fetch_of(None))
+            [later] = again.value[0]
+            self.assertTrue(factory_flow.item_wait(later).is_late(REAL_DATETIME.now(timezone.utc)
+                                                                  + timedelta(seconds=offset[0])))
+            after = drawn(again)  # the clock past its moment
+        self.assertEqual(again.version, first.version)  # the same facts: a Still, never a push
+        self.assertNotIn("late", item)  # no verdict is kept
+        self.assertIn(moment("due"), before)
+        self.assertIn(moment("late since"), after)  # the same moment, its word as of the draw
 
     def test_a_declared_clock_field_is_left_out_of_the_version_and_nothing_else(self):
         """The declaration is what the change test reads: the open steps' times move between two reads of the run

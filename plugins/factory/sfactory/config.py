@@ -136,7 +136,6 @@ class Sdlc:
     skills_dirs: list[str] = field(default_factory=lambda: [".claude/skills"])  # where `repo:` agent skills live
     extra_models: list[str] = field(default_factory=list)  # model aliases beyond the factory catalog's
     extra_events: list[str] = field(default_factory=list)  # event names this repo's sources deliver
-    runs_in: list[str] = field(default_factory=lambda: ["engine"])  # where a flow that has no `runs_in` of its own may run
     replace: dict = field(default_factory=dict)  # a factory block -> the repo's own block that runs in its place (explicit, checked)
 
 
@@ -281,6 +280,15 @@ class Logs:
     excerpt_lines: int = 150  # chosen: a test run's failures and its summary, with room for a traceback each
 
 
+@dataclass
+class Waits:
+    """`[waits]`: reminders of a run that waits for a person (docs/factory-toml.md#waits). The gap is derived from the
+    project's past waits (runlog.gap): the longest past answer time of the step, else its flow's, else the project's;
+    with none anywhere there is no timer. The engine reads these at each wait and each reminder, never live."""
+    remind: bool = True  # false: a person's explicit choice, shown on every face as "reminders off"
+    remind_after_seconds: int | None = None  # the first gap, and each next one; empty: derived from past waits
+
+
 COMMIT_STYLES = ("plain", "conventional")
 ASK_AFTER_REPAIR = ("beyond", "always")  # beyond: only when the resolution changed more than the conflicting lines
 
@@ -356,6 +364,7 @@ class Config:
     landing: Landing = field(default_factory=Landing)  # [landing]
     commits: Commits = field(default_factory=Commits)  # [commits]
     logs: Logs = field(default_factory=Logs)  # [logs]
+    waits: Waits = field(default_factory=Waits)  # [waits]
     specs: Specs = field(default_factory=Specs)
     sdlc: Sdlc = field(default_factory=Sdlc)
     files: Files = field(default_factory=Files)
@@ -383,6 +392,7 @@ class ConfigError(ValueError):
 # one loads and the value is ignored (an unknown key is an error, which would stop every command of that project), and
 # `factory sdlc check` names it, as RETIRED_ENV (sdlc.py) does for a step's variables. Add a row when a key is removed.
 RETIRED_KEYS = {
+    "sdlc.runs_in": "every run executes in the engine: there is nothing left to choose",
     "merge.watch_deploy": "the lane waits for the rollout that carries each change through [deploy] (`factory:landed`)",
     "merge.risky": "the lane waits for the rollout of every change it lands, risky or not",
     "merge.method": "the lane lands each change as the commit its checks passed on",
@@ -416,6 +426,7 @@ SECTIONS = {
     "landing": {f.name for f in fields(Landing)},
     "commits": {f.name for f in fields(Commits)},
     "logs": {f.name for f in fields(Logs)},
+    "waits": {f.name for f in fields(Waits)},
     "specs": {f.name for f in fields(Specs)},
     "sdlc": {f.name for f in fields(Sdlc)},
     "files": {f.name for f in fields(Files)},
@@ -533,7 +544,7 @@ def _check(raw: dict, path: Path) -> None:
     for section, defaults in (("upgrade", Upgrade()), ("merge", Merge()), ("specs", Specs()), ("sdlc", Sdlc()), ("files", Files()),
                               ("review", Review()), ("efficiency", Efficiency()), ("practices", Practices()),
                               ("dispatch", Dispatch()), ("limits", Limits()), ("landing", Landing()),
-                              ("commits", Commits()), ("logs", Logs())):
+                              ("commits", Commits()), ("logs", Logs()), ("waits", Waits())):
         for key, value in raw.get(section, {}).items():
             if getattr(defaults, key) is None:  # an optional count: checked as a whole number of its own, below
                 continue
@@ -566,7 +577,7 @@ def _check(raw: dict, path: Path) -> None:
                 and isinstance(new, str) and re.fullmatch(r"(repo|skill):[a-z][a-z0-9-]*", new)):
             raise ConfigError(f"{path}: sdlc.replace must map a factory block to the repo's own, "
                               f'e.g. {{ "factory:design-task" = "skill:my-design" }}; got {old!r} = {new!r}')
-    for key in ("skills_dirs", "extra_models", "extra_events", "runs_in"):
+    for key in ("skills_dirs", "extra_models", "extra_events"):
         if not all(isinstance(v, str) and v.strip() for v in sdlc.get(key, [])):
             raise ConfigError(f"{path}: sdlc.{key} must be a list of non-empty strings")
     if not all(_inside(d) for d in sdlc.get("skills_dirs", [])):
@@ -646,7 +657,11 @@ WRITABLE_FACTS = {"verify": WritableFact(("verify",), "commands", "Commands that
                                                            "resolved, ask again: beyond the conflicting lines, or always",
                                                            "landing"),
                   "landing.unasked": WritableFact(("landing",), "unasked", "Flows whose changes land without asking",
-                                                  "landing", many=True)}
+                                                  "landing", many=True),
+                  "waits.remind": WritableFact(("waits",), "remind", "Remind a person of a run that waits for them",
+                                               "settings"),
+                  "waits.remind_after_seconds": WritableFact(("waits",), "remind_after_seconds", "Seconds before "
+                                                             "the first reminder (empty: from past waits)", "settings")}
 
 
 def fact(cfg: "Config", name: str) -> tuple[Any, str] | None:
@@ -1248,6 +1263,11 @@ def parse(root: Path, text: str | None, path: Path, project: str | None = None,
         setattr(cfg.commits, key, value)
     for key, value in raw.get("logs", {}).items():
         setattr(cfg.logs, key, value)
+    for key, value in raw.get("waits", {}).items():
+        setattr(cfg.waits, key, value)
+    if cfg.waits.remind_after_seconds is not None and (type(cfg.waits.remind_after_seconds) is not int
+                                                       or cfg.waits.remind_after_seconds < 1):
+        raise ConfigError(f"{path}: waits.remind_after_seconds is a whole number of at least 1, or empty (derived)")
     if cfg.logs.excerpt_lines < 1:
         raise ConfigError(f"{path}: logs.excerpt_lines is at least 1")
     if cfg.commits.style not in COMMIT_STYLES:
