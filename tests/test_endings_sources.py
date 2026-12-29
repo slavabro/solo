@@ -124,6 +124,8 @@ class Step(SourceContract, unittest.TestCase):
              "step.changed_repo", causes.CONTRACT, {"step": "Report"}, "put back: a.md", reword("said")),
         Case("not committed", es.StepFact("Docs", "not_committed", causes.CHANGE, LINES, said="cannot lock ref"),
              "step.not_committed", causes.CHANGE, {"step": "Docs"}, "cannot lock ref", reword("said")),
+        Case("left uncommitted", es.StepFact("Build", "left_uncommitted", causes.CONTRACT, LINES, files="notes.txt"),
+             "step.left_uncommitted", causes.CONTRACT, {"step": "Build", "files": "notes.txt"}, "", reword("said")),
         Case("not done", es.StepFact("Deploy", "not_done", causes.WORLD, LINES, said="Not done: held"),
              "step.not_done", causes.WORLD, {"step": "Deploy"}, "Not done: held", reword("said")),
         Case("said failed", es.StepFact("Build", "said_failed", causes.CHANGE, LINES), "step.said_failed",

@@ -249,6 +249,15 @@ sample = { step = "Docs" }
 sample_said = "error: cannot lock ref 'HEAD'"
 
 [[kind]]
+id = "step.left_uncommitted"
+source = "engine"
+classes = ["contract"]
+names = ["step", "files"]
+tone = "failed"
+says = "{step} ended with {files} uncommitted in the worktree, which no step's commit holds: commit or remove them before the run goes on."
+sample = { step = "Build", files = "notes.txt" }
+
+[[kind]]
 id = "step.not_done"
 source = "command"
 classes = ["change", "world", "budget", "contract"]

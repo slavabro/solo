@@ -67,6 +67,25 @@ class Isolation(unittest.TestCase):
                       and not name.startswith(("FACTORY_IN_", "FACTORY_DATA_")))
         self.assertEqual(kept, [], "a run's environment sets these, and tests/isolation.py does not clear them")
 
+    def test_no_test_reads_this_machines_git_config(self):
+        """A person's global and system git settings (here core.hooksPath, init.defaultBranch) never reach a test's git,
+        nor a process it starts: tests/isolation.py hands them an empty global config and no system one."""
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            hooks, system = Path(tmp, "the-persons-hooks"), Path(tmp, "system")
+            Path(tmp, "global").write_text(f"[core]\n\thooksPath = {hooks}\n")
+            system.write_text("[init]\n\tdefaultBranch = the-systems\n")
+            env = {**os.environ, "GIT_CONFIG_GLOBAL": str(Path(tmp, "global")), "GIT_CONFIG_SYSTEM": str(system)}
+            env.pop("GIT_CONFIG_NOSYSTEM", None)
+            asks = ["git", "config", "--get-regexp", r"^(core\.hookspath|init\.defaultbranch)$"]
+            seen = subprocess.run(asks, cwd=tmp, env=env, capture_output=True, text=True).stdout.split()
+            self.assertEqual(seen, ["init.defaultbranch", "the-systems", "core.hookspath", str(hooks)])  # the stand-ins, system first
+            code = (f"import sys, subprocess; sys.path.insert(0, {str(ROOT / 'tests')!r}); import isolation; "
+                    f"print(repr(subprocess.run({asks!r}, capture_output=True, text=True).stdout))")
+            out = subprocess.run([sys.executable, "-c", code], cwd=tmp, env=env, capture_output=True, text=True)
+            self.assertEqual(out.stdout.strip(), "''", out.stderr)
+        self.assertEqual((os.environ["GIT_CONFIG_GLOBAL"], os.environ["GIT_CONFIG_NOSYSTEM"]), (isolation.GIT_CONFIG, "1"))
+
     def test_the_run_log_the_tasks_and_the_engine_state_resolve_outside_the_users_state(self):
         for path in (runlog.db_path(), store.db_path(), stores.state_dir()):
             self.assertFalse(path.resolve().is_relative_to(USERS.resolve()), path)
