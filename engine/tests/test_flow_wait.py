@@ -338,8 +338,8 @@ class GoingBack(EngineCase):
             self.assertEqual([kw["rpc_timeout"] for kw in sent],
                              [timedelta(seconds=self.settings.heartbeat_timeout_seconds)])
             self.assertEqual(len(said), 1)
-            self.assertRegex(said[0], f"^could not release {wid}: its worker did not answer within .+; a release it "
-                                      "takes later still holds, and release-waits again says$")
+            self.assertRegex(said[0], f"^could not release {wid}: its worker did not answer within .+; if it releases "
+                                      "later the release still holds; run release-waits again to see$")
             self.assertEqual((await self.client.get_workflow_handle(wid).describe()).status,
                              WorkflowExecutionStatus.RUNNING)
 
@@ -357,6 +357,26 @@ class GoingBack(EngineCase):
             self.assertEqual((await self.client.get_workflow_handle(wid).describe()).status,
                              WorkflowExecutionStatus.RUNNING)
             logged.assert_not_called()
+
+    async def test_a_take_back_whose_read_fails_opens_nothing_and_logs_nothing(self):
+        """`take-back-release` on a Temporal it cannot read: its preview raises with the reason, the act says it in one
+        line, and neither opens a workflow or logs the action."""
+        async with self.worker:
+            await self.current()
+            wid, _ = await self.waiting()
+            await ops.release_waits(self.client, self.settings)
+            logged = self.logged()
+
+            def broken(query: str) -> Any:  # noqa: ANN401
+                raise RPCError("the frontend is down", RPCStatusCode.UNAVAILABLE, b"")
+            with mock.patch.object(self.client, "list_workflows", broken):
+                with self.assertRaisesRegex(ops.OpError, "^could not read Temporal: the frontend is down$"):
+                    await ops.take_back_release(self.client, self.settings, preview=True)
+                said = await ops.take_back_release(self.client, self.settings, who="cli")
+            self.assertEqual(said, ["could not read Temporal, so no waiting run was checked: the frontend is down"])
+            logged.assert_not_called()
+            self.assertEqual((await self.client.get_workflow_handle(wid).describe()).status,
+                             WorkflowExecutionStatus.COMPLETED)  # still released: nothing was opened
 
     async def test_an_answer_being_recorded_wins_over_a_release(self):
         """The person's answer is in flight (its `flow_answer` has not returned) when the release comes: the release
@@ -636,19 +656,21 @@ class Pauses(HeldStepCase):
 
     async def test_these_tests_run_on_the_pinned_server_which_lists_a_paused_step_by_its_pause_info(self):
         """The design's assumptions, proved on the server version the engine is pinned to: the dev server these tests
-        start is the CLI `local_env` names (`factory_runtime.testing.binaries.DEV_SERVER`; the SDK can name a CLI
-        version, never the server's), and this fails when the server it embeds is not engine/infra's compose tag. On
+        start is the CLI the compose file pins beside the server's tag (`x-dev-server`, given to the kit by
+        tests/devserver.py; the SDK can name a CLI version, never the server's), and this fails when the server it
+        embeds is not that compose tag. On
         it, the server holds a paused step's retry (Temporal's describe says PAUSED and no attempt begins) and lists
         it by `TemporalPauseInfo`, which `keep_pauses` reads; `TemporalReportedProblems` and
         `TemporalWorkerDeploymentVersion` are read on the same server by test_run_health."""
         import re
         from temporalio.api.workflowservice.v1 import GetSystemInfoRequest
 
-        compose = (Path(__file__).resolve().parents[1] / "infra" / "docker-compose.yml").read_text()
-        [pinned] = set(re.findall(r"image:\s*temporalio/server:(\S+)", compose))
+        from tests import devserver
+
+        [pinned] = set(re.findall(r"image:\s*temporalio/server:(\S+)", devserver.COMPOSE.read_text()))
         info = await self.client.workflow_service.get_system_info(GetSystemInfoRequest())
-        self.assertEqual(info.server_version, pinned, "the dev server's CLI (binaries.DEV_SERVER) embeds another "
-                         "server than production's: move the two together")
+        self.assertEqual(info.server_version, pinned, f"the dev server's CLI (x-dev-server {devserver.pinned()}) "
+                         "embeds another server than production's: move the two together")
         async with self.worker:
             await self.current()
             wid, run_id = await self.working()
@@ -955,6 +977,29 @@ class EveryStepActivityIsBoundedByThePauseGuard(unittest.TestCase):
         for name, first in found.items():
             calls = {c.func.id for c in ast.walk(first) if isinstance(c, ast.Call) and isinstance(c.func, ast.Name)}
             self.assertIn("after_pause", calls, f"{name}: its first statement is not the pause guard")
+
+    def test_every_activity_a_workflow_schedules_under_pausable_is_named_in_step_activities(self):
+        """The other half: an activity scheduled to retry after a pause (`retry_policy=PAUSABLE`, or AGENT_OPTIONS which
+        holds it) and not listed in STEP_ACTIVITIES would escape the check above, and retry without end."""
+        import ast
+        from engine.workflows.flow import STEP_ACTIVITIES
+
+        scheduled: dict[str, str] = {}
+        for path in sorted((Path(__file__).parents[1] / "engine/workflows").glob("*.py")):
+            for call in ast.walk(ast.parse(path.read_text())):
+                if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
+                        and call.func.attr.startswith("execute_activity")):
+                    continue
+                pausable = any((k.arg == "retry_policy" and isinstance(k.value, ast.Name) and k.value.id == "PAUSABLE")
+                               or (k.arg is None and isinstance(k.value, ast.Name) and k.value.id == "AGENT_OPTIONS")
+                               for k in call.keywords)
+                if pausable:
+                    first = call.args[0] if call.args else None
+                    name = first.value if isinstance(first, ast.Constant) else ast.unparse(first) if first else "?"
+                    scheduled[name] = f"{path.name}:{call.lineno}"
+        self.assertTrue(scheduled)  # the reader finds them: an empty read proves nothing
+        self.assertEqual({n: at for n, at in scheduled.items() if n not in STEP_ACTIVITIES}, {},
+                         "an activity retried after a pause is a step activity: add it to STEP_ACTIVITIES, with the guard")
 
 
 PROJECT = "local/demo"  # make_flow_repo's id: its origin is a local path, so its folder names it

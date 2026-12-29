@@ -750,7 +750,7 @@ class ASaveIsAFlowRun(unittest.IsolatedAsyncioTestCase):
 
     async def asyncSetUp(self):
         from factory_runtime.temporal import data_converter
-        from factory_runtime.testing import local_env
+        from tests.devserver import local_env
         from engine.settings import NAMESPACE
         from engine.worker import make_worker
         from tests.test_desk import Isolated

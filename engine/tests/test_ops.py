@@ -20,7 +20,7 @@ from temporalio.client import Client
 from temporalio.service import RPCError
 
 from factory_runtime.temporal import data_converter
-from factory_runtime.testing import local_env
+from tests.devserver import local_env
 from engine import attributes
 from engine import cli, ops, schedules, settings as settings_mod
 from engine.activities import upkeep

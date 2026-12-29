@@ -256,12 +256,10 @@ def _binaries() -> str:
 
 
 async def local_env(**kwargs: Any) -> WorkflowEnvironment:
-    """`WorkflowEnvironment.start_local(**kwargs)`, guarded; the shared data converter, START_WAIT and the dev server's
-    fixed version (`binaries.DEV_SERVER`) unless others are passed."""
-    from factory_runtime.testing import binaries
-
+    """`WorkflowEnvironment.start_local(**kwargs)`, guarded; the shared data converter and START_WAIT unless others are
+    passed. The dev server's version is the caller's (`dev_server_download_version`, the Temporal CLI that embeds its
+    production's server): the kit has none of its own, and without one the SDK starts its moving `default`."""
     kwargs.setdefault("data_converter", data_converter())
-    kwargs.setdefault("dev_server_download_version", binaries.DEV_SERVER)
     kwargs.setdefault("download_dest_dir", _binaries())  # one folder per user: the SDK downloads only what is missing
     kwargs.setdefault("dev_server_startup_timeout", START_WAIT)
     return await guarded(lambda: WorkflowEnvironment.start_local(**kwargs))

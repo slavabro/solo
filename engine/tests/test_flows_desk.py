@@ -29,7 +29,7 @@ from zoneinfo import ZoneInfo
 from temporalio.client import Client
 
 from factory_runtime.temporal import data_converter
-from factory_runtime.testing import local_env
+from tests.devserver import local_env
 from engine import attributes
 from engine import actions, api, ops, schedules
 from engine.cli import COMMANDS, cmd_table, parser

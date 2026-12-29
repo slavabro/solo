@@ -22,7 +22,7 @@ from temporalio.service import RPCError
 from temporalio.worker import Worker
 
 from factory_runtime.temporal import data_converter
-from factory_runtime.testing import local_env
+from tests.devserver import local_env
 from engine import attributes
 from engine import ops
 from engine.models import CiControlResult, FeedRef, FeedResult, FeedState

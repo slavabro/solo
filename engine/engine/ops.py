@@ -3605,8 +3605,8 @@ async def release_waits(client: Client, settings: EngineSettings, preview: bool 
                 continue
             except WorkflowUpdateRPCTimeoutOrCancelledError:
                 lines.append(f"could not release {wf.id}: its worker did not answer within "
-                             f"{ui_fmt.duration(bound.total_seconds())}; a release it takes later still holds, and "
-                             "release-waits again says")
+                             f"{ui_fmt.duration(bound.total_seconds())}; if it releases later the release still "
+                             "holds; run release-waits again to see")
                 continue
             except RPCError as e:
                 if e.status == RPCStatusCode.NOT_FOUND:  # closed since it was described: nothing waits there

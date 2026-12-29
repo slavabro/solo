@@ -19,7 +19,7 @@ from unittest import mock
 from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit
 
 from factory_runtime.temporal import data_converter
-from factory_runtime.testing import local_env
+from tests.devserver import local_env
 from engine import attributes
 from engine import ops
 from engine import settings as settings_mod

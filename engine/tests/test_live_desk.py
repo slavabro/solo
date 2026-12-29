@@ -747,32 +747,38 @@ class ClockTest(unittest.TestCase, Isolated, Served):
         by, how often it was reminded), never late words worked out from the clock, so the open wait read again once
         the clock has passed its gap is the same version (nothing new, nothing pushed), and the panel drawn from it
         already says the moment it is late (a `ui.clock` moment, after a word that carries it and both its words, which
-        the page's script switches from "due" to "late since" when the moment comes), true before and after with no
-        redraw."""
+        the page's script switches from "due" to "late since" when the moment comes): drawn before the moment it says
+        "due", drawn after it "late since", the same moment on both."""
         from engine.desk import inbox_pages
         from engine.factory import flow as factory_flow
 
         self.desk.readings.read("frame")
         kept = self.desk.readings.of("inbox")
+        def drawn(read: Any) -> str:
+            return inbox_pages.inbox_page(EngineSettings(time_zone="UTC"), read.value[0], [],
+                                          open_=inbox_pages.key_of(read.value[0][0]))
+
+        def moment(word: str) -> str:
+            return (f'<span data-turns="{ui_fmt.iso(at.timestamp())}" data-due="due" data-late="late since">{word}'
+                    f'</span> <time datetime="{ui_fmt.iso(at.timestamp())}" data-clock>')
+
         offset = [0.0]
         with moved_clock(offset):
             first = kept.reread(None, kept.fetch_of(None))
             [item] = first.value[0]
             at = factory_flow.item_wait(item).late_at()
             self.assertIsNotNone(at)  # judged: its gap is one of the item's facts
+            before = drawn(first)  # the clock before its moment
             offset[0] = (at - REAL_DATETIME.now(timezone.utc)).total_seconds() + self.MOVE  # the clock past its gap
             again = kept.reread(None, kept.fetch_of(None))
             [later] = again.value[0]
             self.assertTrue(factory_flow.item_wait(later).is_late(REAL_DATETIME.now(timezone.utc)
                                                                   + timedelta(seconds=offset[0])))
+            after = drawn(again)  # the clock past its moment
         self.assertEqual(again.version, first.version)  # the same facts: a Still, never a push
         self.assertNotIn("late", item)  # no verdict is kept
-        moment = (f'<span data-turns="{ui_fmt.iso(at.timestamp())}" data-due="due" data-late="late since">due</span> '
-                  f'<time datetime="{ui_fmt.iso(at.timestamp())}" data-clock>')  # drawn before its moment: due
-        for read in (first, again):  # drawn before its moment or after it: the same true words
-            page = inbox_pages.inbox_page(EngineSettings(time_zone="UTC"), read.value[0], [],
-                                          open_=inbox_pages.key_of(read.value[0][0]))
-            self.assertIn(moment, page)
+        self.assertIn(moment("due"), before)
+        self.assertIn(moment("late since"), after)  # the same moment, its word as of the draw
 
     def test_a_declared_clock_field_is_left_out_of_the_version_and_nothing_else(self):
         """The declaration is what the change test reads: the open steps' times move between two reads of the run

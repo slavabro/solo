@@ -30,7 +30,7 @@ from urllib.parse import urlencode
 from temporalio.client import Client
 
 from factory_runtime.temporal import data_converter
-from factory_runtime.testing import local_env
+from tests.devserver import local_env
 from engine import attributes
 from engine import feeds, actions, api, backlog, ops, schedules, tokens
 from engine import reports as engine_reports
