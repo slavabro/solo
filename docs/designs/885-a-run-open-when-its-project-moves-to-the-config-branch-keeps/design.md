@@ -131,20 +131,23 @@ def load(root: Path, project: str | None = None) -> Config:
     """The checkout's config. `project`: its repository's id when `root` is not a checkout of it (an extracted tree).
     The factory's settings: `<dir>/settings.toml` where the project's factory files are read (`factory_folder`: the
     folder when it holds them, a run's pinned config commit, the config branch as last fetched, the code commit of a
-    run pinned before the move), else `.factory.toml` alone (not moved). A run refused here that has no pin in `root`
-    is named, so the words say which run it is."""
+    run pinned before the move), else `.factory.toml` alone (not moved). A run refused because its reader found nothing
+    to read (`refuse_unread`) and that has no pin in `root` is named, so the words say which run it is; every other
+    refusal keeps its own words."""
     path = root.resolve() / CONFIG_NAME
     code = path.read_text() if path.is_file() else None
     folder = sdlc_folder(code)
     own = factory_folder(root, folder) / confighome.SETTINGS_FILE  # a laid commit's side always has one
+    settings = own.read_text() if own.is_file() else None
     try:
-        return parse_pair(root, code, path, project, settings=own.read_text() if own.is_file() else None)
+        refuse_unread(settings is not None, code)  # parse_pair's own check, asked here so its cause is known
     except ConfigError as e:
         run = os.environ.get(FLOW_RUN, "")
         if run and not pinned(root, run):
             raise ConfigError(f"run {run} has no pin in {root}, neither its code commit nor its config commit: "
                               f"{e}") from None
         raise
+    return parse(root, code, path, project, settings=settings)
 
 
 def laid(root: Path, commit: str, folder: str) -> Path:
@@ -374,7 +377,8 @@ class OpenAtTheMove(unittest.TestCase):
         git("update-ref", "-d", projectfacts.FETCHED, cwd=self.one)
         with mock.patch.dict(os.environ, {config.FLOW_RUN: "r9"}), self.assertRaises(config.ConfigError) as caught:
             config.load(self.one, "o/shop")
-        self.assertIn("run r9 has no pin", str(caught.exception))
+        self.assertEqual(str(caught.exception), f"run r9 has no pin in {self.one}, neither its code commit nor its "
+                                                f"config commit: {confighome.read_state(False, True).words}")
 ```
 
 The docs paragraph in `docs/factory-toml.md` ("Every reader reads the same place") becomes:
@@ -446,7 +450,8 @@ without `--pr` is refused once moved: it would write a copy nothing reads.
 | 2 | `test_the_same_on_a_second_clone_reads_that_runs_own_code_commit` | `tests/test_factory_side.py` | tools | A second clone's run `r2`, pinned at a later main (window 8, repo two), merges the move and answers from its own code commit. |
 | 3 | `test_a_run_started_after_the_move_reads_its_config_pin_while_the_branch_moves_on` | `tests/test_factory_side.py` | tools | `r3` started after the move has a config pin. A live change then lands (window 40). `r3` reads 30, `r1` reads 7, outside reads 40. |
 | 4 | `test_a_run_pinned_before_the_move_that_never_merges_main_reads_its_checkout_as_before` | `tests/test_factory_side.py` | tools | `r1` without the merge reads its checkout's `.factory`; nothing is laid. |
-| 5 | `test_a_run_with_no_pin_that_finds_nothing_is_refused_naming_it` | `tests/test_factory_side.py` | tools | After the merge and with no fetched branch, an unpinned `r9` is refused with "run r9 has no pin". |
+| 5 | `test_a_run_with_no_pin_that_finds_nothing_is_refused_naming_it` | `tests/test_factory_side.py` | tools | After the merge and with no fetched branch, an unpinned `r9` is refused with "run r9 has no pin" followed by the reader's own reason. |
+| 6 | `test_a_run_with_no_pin_that_reads_the_fetched_branch_is_refused_in_the_settings_own_words`, `test_a_tree_that_is_no_checkout_is_refused_in_the_settings_own_words`, `test_a_pinned_run_whose_factory_toml_breaks_after_the_move_is_refused_in_the_parsers_words` | `tests/test_factory_side.py` | tools | A refusal that is not "the reader found nothing" (a bad setting in the fetched branch or in a tree that is no checkout; a broken `.factory.toml` in a pinned run) keeps its own words, with no "has no pin", and lays nothing. |
 
 The existing tests that cover what moves: `tests/test_factory_side.py` (`Moved`, `ItsOwnFolder`: a config commit is
 laid as before), `tests/test_settings_kinds.py` (the move's tests: `_moving` through `lay_branch` carries the same
