@@ -96,11 +96,11 @@ file's problems are named in the next send-back, so the build can fix them.
 
 ### The bound
 
-`[review] finding_returns`: how many times one finding may go to the build unanswered before the person is asked. Its
-default is **derived**, not chosen. The bar sends a finding back for one of two causes (`SENDS_BACK`: new, then not
-answered). The engine runs work again once for each distinct cause of a failure before it asks the person
+`[review] finding_returns`: how many times the bar may send the build findings, since the person last answered, before
+the rest go to the person (so one finding goes no more often than that, whatever its key). Its default is **derived**,
+not chosen. The bar sends a finding back for one of two causes (`config.BAR_SENDS_BACK`: new, then not answered). The engine runs work again once for each distinct cause of a failure before it asks the person
 (`flow._failed_again`, and `principles.no-magic-values`: "one retry per distinct cause"). So the default is
-`len(SENDS_BACK)`, which is 2. 0 is allowed: nothing goes to the build, and every finding at the bar reaches the person
+`len(BAR_SENDS_BACK)` (`Review.returns()`), which is 2. 0 is allowed: nothing goes to the build, and every finding at the bar reaches the person
 as new.
 
 The setting lives in the existing `[review]` section (`config.Review`, home `factory`: live on the config branch). That
@@ -113,7 +113,7 @@ and the `settings-set` action and the `review` settings kind change it. `IN_FORC
 | Decision | Choice | Rationale |
 |---|---|---|
 | Unit of the loop | The finding's key, scoped to the time since the person's last answer | This is the fact the ask names. A person's `changes` or `revise` starts a new round for every finding, as it does today: they have seen the findings and their words go to the build. |
-| How the key crosses rounds | The lens names `again: <key>`, and code checks it against that lens's own earlier keys | A finding's words change from one review to the next, so a digest of the words cannot be the key. A key the lens makes up is dropped (the finding counts as new and goes to the build), so the worst case is one more round with the build, never a finding wrongly sent to the person. |
+| How the key crosses rounds | The lens names `again: <key>`, and code checks it against that lens's own earlier keys | A finding's words change from one review to the next, so a digest of the words cannot be the key. A key the lens makes up is dropped (the finding counts as new and goes to the build), so the worst case is one more round with the build, never a finding wrongly sent to the person. A lens that rewords a finding and names no `again` gets a new key each round, so the bound also counts the bar's own sends (below): the loop ends after `finding_returns` rounds whatever the keys. |
 | Where the answers live | `answers.json` in the build's kept files, read from the run's record | It is typed, so code reads it (`principles.code-over-agent`). Reading the record works for `build`, `revise-merge` and the quick flow's build without a flow input, which `sdlc check` would refuse because the file is not in `makes`. |
 | Where sends are recorded | `bar.json` kept by each bar attempt | This is the run's own record, the same way `_gate_reports` reads `review.json`. Replaying the routing from older reports would re-derive state that was already decided. |
 | Answered and still held | Goes to the person straight away | This is what the ask says: the build answered it, so the person judges the answer, which is shown beside the finding. |
@@ -146,15 +146,8 @@ ANSWERS_SHAPE = ('{"answers": [{"key": "<the finding\'s key>", "answer": "fixed|
 SENT = "bar.json"  # what the bar keeps at each attempt: {"sent": the keys of the findings it sent to the build}
 BUILD, PERSON = "build", "person"  # where a finding at the bar goes
 NEW, UNANSWERED, ANSWERED, BOUND = "new", "not answered", "answered", "at the bound"  # why it goes there
-SENDS_BACK = (NEW, UNANSWERED)  # the causes the bar sends a finding to the build for
-
-
-def returns(cfg: config_mod.Config) -> int:
-    """How many times one finding may go to the build unanswered before the person is asked: `[review]
-    finding_returns`, else one for each cause the bar sends a finding back for (SENDS_BACK: new, then not answered),
-    as the engine runs work again once for each distinct cause of a failure before it asks (flow._failed_again)."""
-    given = cfg.review.finding_returns
-    return given if given is not None else len(SENDS_BACK)
+# NEW, UNANSWERED = config.BAR_SENDS_BACK: the causes the bar sends a finding to the build for; the bound in force is
+# `cfg.review.returns()` (config.Review), not a function here
 
 
 def key(finding: dict[str, Any]) -> str:
@@ -192,7 +185,7 @@ def read_answers(path: Path) -> tuple[dict[str, dict[str, str]], list[str]]:
     return answers, problems
 
 
-def sent_of(run: Any, step: str, since: int) -> tuple[dict[str, int], dict[str, int]]:
+def sent_of(run: Any, step: str, since: int) -> tuple[dict[str, int], dict[str, int], int]:
     """From the run's record after its place `since`: the times the bar `step` sent each finding to the build (the keys
     in each SENT file its attempts kept), and the place (a step row's `seq`) of the last time."""
     from . import outputs, runlog
@@ -503,7 +496,7 @@ def review_bar(cfg: config_mod.Config, run: Any, given: Callable[[str], str]) ->
     the run's record since the person last answered (`lenses.answered_at`): the times the bar sent it to the build
     (`lenses.sent_of`, the SENT file each attempt keeps) and the build's answer to it since the last time
     (`lenses.answers_of`). One the build has not answered goes back, new or not answered, until it went back
-    `lenses.returns(cfg)` times; one the build answered that the review still holds, or one at the bound, is the
+    the bar sent the build findings `cfg.review.returns()` times since the person last answered; one the build answered that the review still holds, or one at the bound, is the
     person's. Any finding for the build fails the step, listed by key, so its `on_fail` sends them back; that
     failure's facts are the keys and their counts, so no two sends are one cause and the engine's rule never asks for
     one. With none for the build it passes, the person's findings open at the head of the `## Review gate` block
@@ -523,11 +516,11 @@ def review_bar(cfg: config_mod.Config, run: Any, given: Callable[[str], str]) ->
     bar = lenses.bar_of(given("fix"))
     step = os.environ.get("FACTORY_STEP", "")
     since = lenses.answered_at(run)
-    sent, last = lenses.sent_of(run, step, since)
+    sent, last, rounds = lenses.sent_of(run, step, since)  # rounds: the bar's own sends since the person last answered
     found, problems = lenses.answers_of(run, since)
     answered = {k: a for k, (seq, a) in found.items() if seq > last.get(k, since)}  # given since it last went back
-    bound = lenses.returns(cfg)
-    routes = lenses.route(lenses.at_bar(report, bar), sent, answered, bound)
+    bound = cfg.review.returns()
+    routes = lenses.route(lenses.at_bar(report, bar), sent, answered, bound, rounds)
     back = [r for r in routes if r.to == lenses.BUILD]
     out = Path(os.environ.get("FACTORY_OUT") or Path.cwd())
     (out / lenses.SENT).write_text(json.dumps({"sent": [r.key for r in back]}) + "\n")
@@ -566,20 +559,16 @@ class Review:
     form: str = ""
     lenses_at_once: int | None = None  # lenses a review runs at once (`factory lenses --changed`); none: every one chosen
     finding_returns: int | None = None  # times one finding goes to the build unanswered before the person is asked
-    # (`factory step bar`); none: derived, lenses.returns
+    # (`factory step bar`); none: derived, `Review.returns()`
 ```
 
 ```python
 # plugins/factory/sfactory/config.py — just above IN_FORCE (new), and one entry added to IN_FORCE after "budgets"
-def _finding_returns(c: "Config") -> int:
-    """`[review] finding_returns` in force: as set, else derived (lenses.returns)."""
-    from . import lenses  # lenses reads config: imported when asked
-
-    return lenses.returns(c)
+# built: Review.returns() holds the derived default and BAR_SENDS_BACK the causes; config imports nothing from lenses
 
 
 #   inside IN_FORCE, after the "budgets" entry:
-#   "review.finding_returns": lambda c, raw: _finding_returns(c),
+#   "review.finding_returns": lambda c, raw: c.review.returns(),
 ```
 
 ```python
@@ -601,7 +590,7 @@ The module docstring's `review` line in `settingskinds.py` becomes:
 `review-bar.toml` `does` becomes: "Reads the review gate's report (input `review`, its review.json) and holds it to the
 bar: every finding on a file the change touched, and those of the severities in input `fix` anywhere (blocking always).
 It changes nothing in the work. Each finding at the bar is routed by its key from the run's record: one the build has
-not answered goes back to the build (new, or not answered) until it went back `[review] finding_returns` times; one the
+not answered goes back to the build (new, or not answered) while the bar has sent the build findings fewer than `[review] finding_returns` times; one the
 build answered by its key in answers.json that the review still holds, or one at that bound, goes to the person.
 Findings for the build fail it and print, so its `on_fail` sends them back. With none for the build it passes, the
 person's findings open at the head of the `## Review gate` block (review-gate.md), each with why. It keeps bar.json
@@ -664,7 +653,7 @@ The "where each setting lives" row becomes `` | `[review]` | `detail`, `finding_
 - principles.decision-first: The block leads with the open findings. Each one says why it is the person's (answered
   and still held, with the build's answer; at the bound; new), before the lens verdicts.
 - principles.no-magic-values: Routing follows the run's record (sends, answers, the person's last answer). The bound's
-  default is derived: one per distinct cause the bar sends a finding back for (`len(SENDS_BACK)`), the same "one retry
+  default is derived: one per distinct cause the bar sends a finding back for (`len(config.BAR_SENDS_BACK)`), the same "one retry
   per distinct cause" rule the engine applies (`flow._failed_again`). The tests write records and do not sleep.
 - principles.code-over-agent: Code decides where each finding goes, counts the sends, reads the answers and shows each
   earlier finding with its answer in the lens's prompt. The build agent keeps only the judgment (fix it, or say why it
@@ -673,13 +662,13 @@ The "where each setting lives" row becomes `` | `[review]` | `detail`, `finding_
 ## Constraints & Verification
 
 - Names: `lenses.ANSWERS = "answers.json"`, `lenses.SENT = "bar.json"`, `lenses.Route`, `lenses.route`,
-  `lenses.routed`, `lenses.counted`, `lenses.returns`, `lenses.key`, `lenses.answered_at`, `lenses.sent_of`,
+  `lenses.routed`, `lenses.counted`, `Review.returns`, `lenses.key`, `lenses.answered_at`, `lenses.sent_of`,
   `lenses.answers_of`, `lenses.read_answers`, `lenses._keyed`; setting `[review] finding_returns`.
 - `cli.answered_at` and `cli.sent_back` are deleted, not re-exported. `cli.review_bar` calls `lenses.answered_at`.
 - `lenses.render`'s third parameter becomes `open_lines: list[str] | None`, replacing `open_at_bar: bool`. Every caller
   is updated (`cli.review_bar`, `lenses.main --render`, the tests).
 - `runlog`, `outputs` and `flow` are imported lazily inside the functions that read the record, as `_rereview` does
-  today. `config.py` imports `lenses` only inside `_finding_returns` (lenses imports config).
+  today. `config.py` imports nothing from `lenses`: `lenses` reads `config.BAR_SENDS_BACK`.
 - Errors:
   - A missing or unreadable `answers.json` counts as no answer. Its problems (newest file only) go at the end of the
     send-back.
