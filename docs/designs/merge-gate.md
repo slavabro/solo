@@ -65,7 +65,9 @@ the lane with each reason.
   commit carries the result with no run of its own. The change's branch is not touched, so the yes still stands for
   its head. A change already current with the default branch is its own candidate and lands on its own checks, wherever
   they ran; started when it has none. A commit that reached the default branch outside the lane (a merge by hand) and
-  has no tests has them started under `lane/<default branch>`, holding nothing.
+  has no tests has them started under the default branch's name, holding nothing, unless it reads as the step reads a
+  commit with none (docs-only, or no CI here). What a start left is dropped through the port (`Provider.forget`) once
+  its change lands, is put out or is closed.
 - **Facts are about one commit.** A conflict is what git says when it merges the two, never the forge's stored
   `mergeable`; checks not known yet mean wait.
 - **Put out, and the lane goes on.** A conflict, red checks (after their one re-run: one flaky test does not eject a
@@ -120,7 +122,7 @@ the lane with each reason.
   (`factory pr unasked`) applies the `[landing]` rules: after the lane put the change out for its tests and the build
   fixed it, your yes stands whatever files the fix needed (`ask_after_failed_tests`, default false); after a sync whose resolution stayed within the conflicting
   lines (`gitrepo.within`) your yes stands (`ask_after_repair`), and a flow named in `unasked` lands without asking
-  on green checks, a clean review and no protected file. The approval then passes as automatic; otherwise you are asked.
+  on a clean review and no protected file (its full tests are the landing's: only what passes lands). The approval then passes as automatic; otherwise you are asked.
 - **A conflict the forge reports is confirmed by git** before a repair starts: `pr.conflicted` fires only when git
   conflicts merging the head into the base (`events.py`).
 - **A merged pull request is the goal.** One the person merged by hand has landed: the lane records it so, at the

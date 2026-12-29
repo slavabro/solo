@@ -2232,6 +2232,12 @@ class DeclaredCauseTest(Base):
         flow._keep_cause(other, "landed", {"cause": "change\nabc", "attempt": 1, "try": 1})
         flow._keep_cause(other, "landed", {"cause": "change\nabc", "attempt": 2, "try": 2})
         self.assertTrue(flow.asked_again(other, "landed"))  # the same cause twice
+        runlog.finish(other, "ok")
+        rounds = runlog.start(SHOP, str(repo), "feature").id
+        flow._keep_cause(rounds, "landed", {"cause": "change\nr1", "attempt": 1, "try": 1, "unbounded": True})
+        self.assertFalse(flow.asked_again(rounds, "landed"))  # a script's round with nothing else to end it, its first
+        flow._keep_cause(rounds, "landed", {"cause": "change\nr2", "attempt": 2, "try": 2, "unbounded": True})
+        self.assertTrue(flow.asked_again(rounds, "landed"))  # past its first try: the question was asked
 
 
 class PreapprovedTests(Base):

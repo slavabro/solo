@@ -16,7 +16,9 @@ head. Each fact is about one exact commit:
 - a change already current with the base lands on its own head's checks, without a second run (the port starts
   nothing on a commit that has a run of them);
 - a start the CI system refused for good is kept on the entry and the lane holds, trying it again first on each pass;
-- the base's newest commit with no tests (it reached the base outside the lane) has them started, holding nothing;
+- the base's newest commit with no tests (it reached the base outside the lane) has them started, holding nothing,
+  unless it reads as the step reads a commit with none (docs-only, or no CI here: `untested`);
+- what the CI port's starts left under a change's names is dropped (`Provider.forget`) once it lands or leaves;
 - failed checks are run again once before the change is put out, so one flaky test does not eject it, and checks
   that fail on their own re-run put it out;
 - the base moved by someone outside the lane: the candidate is built again on it;
@@ -58,7 +60,7 @@ from .checks import STEP_NAME, Reading, Say, State, judge, newest_failed, withou
 from .decide import Policy, permits, short
 from .forge import Forge, ForgeError
 from .gitrepo import Git, GitError
-from .model import MERGED, PullRequest
+from .model import MERGED, BaseCi, PullRequest
 
 QUEUED = "lane.queued"  # the event a change entering the lane leaves: the landing flow starts on it
 LANDED_EVENT = "lane.landed"  # the lane's word that a change landed and its rollout is final: a run waiting on it goes on
@@ -130,6 +132,8 @@ class Lane:
     # whether CI runs here (merge/cli.py ci_configured, as the checks step reads it): a commit with no checks is read
     # by checks.without_checks
     configured: Callable[[], bool] = lambda: True
+    # the CI port's other half of `start` (Provider.forget): drops what a start left under a name; None: nothing to drop
+    forget: Callable[[str], None] | None = None
 
     # ---- entry -------------------------------------------------------------------------------------------------
 
@@ -209,12 +213,14 @@ class Lane:
                 queue.put(entry, outcome="", state=queue.TESTING, reason=f"testing {short(entry.candidate)}")
         waiting = queue.waiting(self.project)
         base = self.forge.base_ci(self.base)
-        if base.untested and self.start is not None:  # it reached the default branch outside the lane (a merge by
-            try:  # hand): its tests start here, and no change waits on them, so a start that fails is said and the
-                self.start(base.untested, self.base)  # queue goes on
+        if self.start is not None and (tip := untested(base, self.policy, self.configured)):  # it reached the default
+            try:  # branch outside the lane (a merge by hand): its tests start here, and no change waits on them, so a
+                self.start(tip, self.base)  # start that fails is said and the queue goes on
             except ProviderError as e:
-                self.say(f"LANE: the tests on {self.base}'s newest commit {short(base.untested)} could not be "
-                         f"started: {e} (the next pass tries again)")
+                self.say(f"LANE: the tests on {self.base}'s newest commit {short(tip)} could not be started: {e} (the "
+                         "next pass tries again)")
+        elif base.untested == "":  # the newest commit has its checks: what its start left is no longer read
+            self.drop(self.base)
         if base.red:  # whether or not a change waits: a red base is the lane's fact
             holds.append(f"{self.base}'s checks are red ({base.url}): nothing lands on top of it but a change marked to "
                          "go first")
@@ -261,6 +267,7 @@ class Lane:
             return Turn.AGAIN
         if pr.state != "OPEN":
             queue.put(entry, state=queue.GONE, reason=f"{pr.state.lower()} outside the lane")
+            self.drop(*names(entry.pr))
             return Turn.AGAIN
         if pr.head != entry.head:
             return self.put_out(entry, "rules", f"pushed since the yes (now {short(pr.head)}, the yes was for "
@@ -412,8 +419,8 @@ class Lane:
                   rollout_state=rollouts_mod.WAITING if self.rollouts else rollouts_mod.NONE,
                   reason=f"landed on {self.base} as {short(entry.candidate)}")
         self.say(f"LANDED #{entry.pr} as {short(entry.candidate)}  {entry.title}")
-        for branch_ in (f"{BRANCH}{entry.pr}", f"{BRANCH}{STEP_NAME.format(entry.pr)}"):  # the landing's, a test step's
-            self.git.delete(branch_)  # one already gone is no error
+        self.git.delete(f"{BRANCH}{entry.pr}")  # its published candidate; one already gone is no error
+        self.drop(*names(entry.pr))
         try:
             self.forge.set_label(entry.pr, LABEL, False)
         except ForgeError:
@@ -430,6 +437,7 @@ class Lane:
                   rollout_state=rollouts_mod.WAITING if self.rollouts else rollouts_mod.NONE,
                   reason=f"merged by hand on {self.base} as {short(at)}")
         self.say(f"LANDED #{entry.pr} as {short(at)}: merged by hand  {entry.title}")
+        self.drop(*names(entry.pr))
 
     def put_out(self, entry: queue.Entry, outcome: str, reason: str, log: str = "", against: str | None = None) -> Turn:
         """Out of the lane, with the reason (and the log) on the pull request and in the record; its run takes it back.
@@ -453,11 +461,35 @@ class Lane:
         except ForgeError as e:
             self.say(f"#{entry.pr}: the forge was not told ({e}); the lane's record says it")
         self.git.delete(f"{BRANCH}{entry.pr}")
+        self.drop(*names(entry.pr))
         return Turn.AGAIN
+
+    def drop(self, *names_: str) -> None:
+        """Drop what the CI port's starts left under these names (`forget`): nothing reads it any more. One that
+        cannot be dropped is said, never raised: the next landing or put-out of the name drops it."""
+        for name in names_ if self.forget is not None else ():
+            try:
+                self.forget(name)  # type: ignore[misc]
+            except ProviderError as e:
+                self.say(f"LANE: what the tests' start left under {name} could not be dropped: {e}")
 
     def rebuild(self, entries: list[queue.Entry]) -> None:
         for e in entries:
             queue.put(e, state=queue.QUEUED, candidate="", base="", reruns=0, reason="waiting its turn")
+
+
+def names(pr: int) -> tuple[str, str]:
+    """The names the full tests of a change are started under: the landing's (its number) and a flow's test step's."""
+    return str(pr), STEP_NAME.format(pr)
+
+
+def untested(base: BaseCi, policy: Policy, configured: Callable[[], bool]) -> str:
+    """The base's newest commit when it has no checks and is the lane's to test; "" when it has checks, or when it
+    reads as the "Run the full tests" step reads a commit with none (checks.without_checks: docs-only, or no CI here),
+    which is no work for the lane. Whether CI runs here is asked only of a commit that is not docs-only."""
+    if not base.untested or policy.is_docs_only(base.untested_files):
+        return ""
+    return base.untested if without_checks(base.untested, policy, base.untested_files, configured()) is None else ""
 
 
 def live_at(root: Path, rev: config_mod.Revision) -> list[str]:
@@ -493,11 +525,11 @@ def carried(project: str, found: list[rollouts_mod.Rollout], contains: rollouts_
     return out
 
 
-def pending(project: str, base: str, forge: Forge, rollouts: rollouts_mod.Read | None = None,
-            contains: rollouts_mod.Contains | None = None) -> str:
+def pending(project: str, base: str, forge: Forge, policy: Policy, configured: Callable[[], bool],
+            rollouts: rollouts_mod.Read | None = None, contains: rollouts_mod.Contains | None = None) -> str:
     """What the lane has to do, in words; "" when it has nothing: no change waits, no landed change's rollout ended
-    without the lane recording it, it holds nothing, the base's checks are not red, and no pull request is labelled for
-    it by hand. Read from the lane's record, the rollout record (`rollouts`, with `contains` to tell which rollout
+    without the lane recording it, it holds nothing, the base's checks are not red, its newest commit is not one the
+    lane is to test (`untested`, with `policy` and `configured`), and no pull request is labelled for it by hand. Read from the lane's record, the rollout record (`rollouts`, with `contains` to tell which rollout
     carries a change) and the forge, with no checkout: a landing that has nothing to do starts no run. A rollout not
     begun or still going is no work: only its own event (`rollout.succeeded`, `rollout.failed`) can end it, and that
     starts the landing. A red base is work: the lane's run records the hold, which shows where a person looks."""
@@ -519,8 +551,8 @@ def pending(project: str, base: str, forge: Forge, rollouts: rollouts_mod.Read |
     base_ci = forge.base_ci(base)
     if base_ci.red:
         return f"{base}'s checks are red ({base_ci.url}): the lane records the hold"
-    if base_ci.untested:
-        return f"{base}'s newest commit {short(base_ci.untested)} has no tests: the lane starts them"
+    if tip := untested(base_ci, policy, configured):
+        return f"{base}'s newest commit {short(tip)} has no tests: the lane starts them"
     if labelled := unknown_labelled(project, forge):
         return "labelled by hand: " + ", ".join(f"#{n}" for n in labelled)
     return ""

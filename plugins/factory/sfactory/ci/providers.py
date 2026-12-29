@@ -135,9 +135,27 @@ class Provider(ABC):
         added argument whose default is all, so no caller changes."""
 
     @abstractmethod
+    def started_as(self, pipeline: Pipeline) -> str | None:
+        """The name `start` was given for the run `pipeline` (a pull request's number, `pr-<number>`, the default
+        branch's name); None for a run `start` did not start (a push, a pull request's own trigger). The measure tells
+        where a run happened by it, never by how this CI system starts one."""
+
+    @abstractmethod
+    def forget(self, name: str) -> None:
+        """Drop whatever `start` left under `name` once nothing reads it (a pull request landed, put out or closed): the
+        other half of `start`. Nothing left under it is no error; ProviderError when the CI system could not be
+        reached."""
+
+    @abstractmethod
+    def full_tests_rule(self) -> str:
+        """What makes a workflow count as the full tests in this CI system, and how to make one so, in words (one
+        clause, no full stop): what a face says when none is known."""
+
+    @abstractmethod
     def attempts(self, pipeline: Pipeline) -> tuple[Attempt, ...]:
         """The earlier attempts of a run the CI system ran again (`pipeline.attempt` > 1), oldest first: how each
-        ended, its failed jobs, its job-minutes and its failed jobs' log. () for a first attempt."""
+        ended, its failed jobs, its job-minutes and its failed jobs' log (read once: the memory keeps only the tests it
+        names). () for a first attempt."""
 
     @abstractmethod
     def plumbing(self) -> tuple[str, ...]:

@@ -187,7 +187,7 @@ def ci_project_page(settings: EngineSettings, name: str, read: Reading[Snapshot]
     note_line = alert("unknown", "Note", e(snap.error)) if snap.error else ""
     body = note + live_region("ci-now", [read], note_line + lede(finding(snap)) + as_of(read))
     if tests is not None:
-        body += tests_part(name, tests, form)
+        body += tests_part(name, tests, form, settings.zone)
     body += targets_section(snap, name, form, read)
     body += settings_section(snap, name, form)  # forms are never in a live region: nothing moves under a click
     if snap.stuck:
@@ -212,21 +212,24 @@ def ci_project_page(settings: EngineSettings, name: str, read: Reading[Snapshot]
 
 # ---- the full tests: one unit (sfactory/ci/fulltests.py) -------------------------------------------------------------
 
-PLACES_INFO = ("To place \"Run the full tests\" earlier (before the merge question), open the flow's page, Add a step, "
-               "pick \"Run the full tests\", put it after the step that opens the pull request, add it to the draft, "
-               "then Review and change it live. To move it, use the step's panel: Earlier, Later or Move to stage. To "
-               "take it out, use the step's panel: Remove. The landing's run cannot be removed.")
+PLACES_INFO = ("To place \"Run the full tests\" earlier (before the merge question), open the flow's page, choose \"Add "
+               "a step\", pick \"Run the full tests\", put it after the step that opens the pull request, and choose "
+               "\"Add to the draft\"; then review the draft (it goes live, or opens a pull request for a project that "
+               "has not moved). To move it, use the step's panel: \"↑ Earlier\", \"↓ Later\", or a stage in its picker "
+               "and \"Move\". To take it out, use the step's panel: \"Remove from the flow\". The landing's run cannot "
+               "be removed.")
 NOT_READ = "Not read"
 
 
-def _not_read(words: str) -> str:
+def _not_read(why: str) -> str:
     """A figure that could not be read: the mark and the reason, never a number."""
-    return mark("unknown", NOT_READ) + f' <span class="note">{e(words.removeprefix("not read: "))}</span>'
+    return mark("unknown", NOT_READ) + f' <span class="note">{e(why)}</span>'
 
 
-def tests_part(name: str, read: Reading[Tests], form: str) -> str:
+def tests_part(name: str, read: Reading[Tests], form: str, zone: Any = None) -> str:
     """The project's full tests (ci_fulltests.read): the week's headline first, then what they are, where they run,
-    this week's figures and re-runs, and the settings that steer them, each in a group by its home."""
+    this week's figures and re-runs, and the settings that steer them, each in a group by its home; moments in `zone`
+    (the engine's; None: this machine's)."""
     t = read.value
     if t is None:
         return part("Tests", alert("unknown", NOT_READ, e(read.error or "the full tests have not been read yet"))
@@ -250,9 +253,8 @@ def tests_part(name: str, read: Reading[Tests], form: str) -> str:
         where += empty("No flow lands changes here: the full tests run only where a flow places them")
     body += f"<h3>Where they run {info(PLACES_INFO)}</h3>{where}"
     measures = table([Col("Measure"), Col("This week"), Col("From", phone=False)],
-                     [[e(what), _not_read(words) if words.startswith("not read") else e(words),
-                       f'<span class="note">{e(source)}</span>'] for what, words, source in
-                      ci_measure.lines(week, t.default_branch)])
+                     [[e(x.what), _not_read(x.unread) if x.unread is not None else e(x.words),
+                       f'<span class="note">{e(x.source)}</span>'] for x in ci_measure.lines(week, t.default_branch)])
     if week.places is None:
         places = _not_read(week.why(ci_measure.CI_SOURCE))
     else:
@@ -272,7 +274,7 @@ def tests_part(name: str, read: Reading[Tests], form: str) -> str:
                         mark("cancelled", "The world ended it") if r.world else mark("failed", "Flaky"),
                         f"{r.times:,}", f"{r.commits:,}"]
                        for r in sorted(week.reruns, key=lambda r: (r.world, -r.times, r.check, r.test))])
-    body += (f"<h3>This week ({e(ci_measure.window_words(week))})</h3>{measures}{places}"
+    body += (f"<h3>This week ({e(ci_measure.window_words(week, zone))})</h3>{measures}{places}"
              "<h3>Re-runs this week: flaky checks (failed, then passed on the same commit) and jobs the world "
              f"ended</h3>{again}")
     body += f"<h3>Settings</h3>{tests_settings(name, t, form)}"
@@ -290,14 +292,13 @@ def tests_settings(name: str, t: Tests, form: str) -> str:
     def control(s: Any) -> str:
         key = s.setting.name
         fid = "tests-" + key.replace(".", "-").replace("_", "-")
-        if s.value in ("true", "false"):
-            options = "".join(f'<option value="{v}"{" selected" if v == s.value else ""}>{e(w)}</option>'
-                              for v, w in (("false", "Off: your yes stands"), ("true", "On: ask again")))
+        if s.setting.choices:  # its choices in its owner's words (ci_fulltests.Setting.choices), as every face says
+            options = "".join(f'<option value="{e(v)}"{" selected" if v == s.value else ""}>{e(w)}</option>'
+                              for v, w in s.setting.choices)
             box = f'<select id="{fid}" name="{e(key)}">{options}</select>'
         else:
             box = f'<input type="number" min="1" id="{fid}" name="{e(key)}" value="{e(s.value)}">'
-        return str(ui_form.field(ci_fulltests.label(s.setting), box, help=f"{s.setting.does} {s.home}.",
-                                 for_id=fid))
+        return str(ui_form.field(ci_fulltests.label(s.setting), box, help=s.setting.does, for_id=fid))
 
     if form:
         submit = '<button type="submit">Review changes…</button>'
@@ -316,9 +317,10 @@ def tests_settings(name: str, t: Tests, form: str) -> str:
 
 
 def facts_list(shown: list[Any]) -> str:
-    """Settings as values with what each does and its home."""
-    return str(ui_detail.plain_list(f"<strong>{e(ci_fulltests.label(s.setting))}</strong>: <code>{e(s.value)}</code> "
-                                    f'<span class="note">{e(s.setting.does)} {e(s.home)}.</span>' for s in shown))
+    """Settings as values with what each does; the group's heading says their home."""
+    return str(ui_detail.plain_list(f"<strong>{e(ci_fulltests.label(s.setting))}</strong>: "
+                                    f"<code>{e(s.value_words())}</code> "
+                                    f'<span class="note">{e(s.setting.does)}</span>' for s in shown))
 
 
 def targets_section(snap: Snapshot, name: str, form: str, read: Reading[Snapshot]) -> str:

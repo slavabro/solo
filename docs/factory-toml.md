@@ -620,7 +620,8 @@ ask_after_repair = "beyond"   # after a conflict is resolved, ask again only whe
                               # conflicting lines; "always": ask again after every repair
 ask_after_failed_tests = false   # after the lane put a change out for its full tests and the build fixed it, your
                                  # yes stands whatever files the fix needed; true: you are asked again
-unasked = []     # flows whose changes land without asking (a clean review, green checks, no protected file): off
+unasked = []     # flows whose changes land without asking (a clean review, no protected file; the landing runs the
+                 # full tests, and only what passes lands): off
 ```
 
 Changed through the `settings.change` action, kind `landing`; in force once its pull request merges. The project's CI

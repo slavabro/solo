@@ -357,6 +357,24 @@ class GitHubActions(Provider):
             raise kind(f"the full tests on {commit[:12]} could not be started (a push to {branch}): {refused}")
         return True  # pushed, or the branch was already at the commit and its run has not shown yet: nothing new
 
+    def started_as(self, pipeline: Pipeline) -> str | None:
+        from ..events import LANE_HEADS
+
+        return pipeline.branch[len(LANE_HEADS):] if pipeline.branch.startswith(LANE_HEADS) else None  # start pushes there
+
+    def forget(self, name: str) -> None:
+        from ..events import LANE_HEADS
+        from ..merge.gitrepo import GitError, PlainGit
+
+        try:
+            PlainGit(self.root).delete(f"{LANE_HEADS}{name}")  # the branch `start` pushed; one already gone is no error
+        except GitError as e:
+            raise ProviderError(f"what the full tests' start left under {name} could not be dropped: {e}") from None
+
+    def full_tests_rule(self) -> str:
+        return ("a workflow counts as them when a push to the lane's branches (lane/**) starts it: add 'lane/**' to the "
+                "push branches of the workflow that runs them (`factory ci check` says which)")
+
     def attempts(self, pipeline: Pipeline) -> tuple[Attempt, ...]:
         out = []
         for n in range(1, pipeline.attempt):

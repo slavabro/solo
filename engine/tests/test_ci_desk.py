@@ -13,7 +13,7 @@ from engine import ops
 from engine.desk import ci_pages, pages, samples
 from engine.desk.pages import e, lede, mark
 from engine.readings import Reading
-from engine.factory import ci, ci_fulltests, ci_measure, ci_model, ci_settings, ci_view, ci_write, display
+from engine.factory import ci, ci_fulltests, ci_measure, ci_model, ci_settings, ci_view, ci_write, display, ui_fmt
 from engine.settings import EngineSettings
 from tests.repo_fixture import make_repo
 from tests.test_desk import Isolated, Served
@@ -186,8 +186,17 @@ class CiRenderTest(unittest.TestCase):
         self.assertNotIn("latest run", ci_pages.finding(snap(tip=TIP, tip_ci="passed")))  # no run of main stands for it
         self.assertNotIn("<script", ci_pages.finding(snap(tip=SCRIPT, tip_ci="passed")))  # escaped as it comes
 
-    def render_tests(self, t, form="x") -> str:
-        return ci_pages.tests_part("demo", Reading(t, NOW), form)
+    def render_tests(self, t, form="x", zone=None) -> str:
+        return ci_pages.tests_part("demo", Reading(t, NOW), form, zone)
+
+    def test_the_weeks_start_reads_as_every_moment_in_the_engines_zone(self):
+        from datetime import datetime, timezone
+        from zoneinfo import ZoneInfo
+        t = samples.ci_tests()
+        zone = ZoneInfo("Asia/Tokyo")
+        html = self.render_tests(t, zone=zone)
+        start = ui_fmt.moment(datetime.fromtimestamp(t.week.since, timezone.utc), zone)
+        self.assertIn(f"<h3>This week (since {e(start)})</h3>", html)
 
     def test_the_tests_part_leads_with_the_weeks_headline_in_each_of_its_sentences(self):
         t = samples.ci_tests()
@@ -222,7 +231,7 @@ class CiRenderTest(unittest.TestCase):
         self.assertIn("<code>.github/workflows/test.yml</code>", html)
         rows = html.split("<h3>Where they run", 1)[1].split("<h3>", 1)[0].split("<tr")
         always = next(r for r in rows if "Always, because" in r)
-        self.assertIn(f"Always, because {e(ci_fulltests.ALWAYS)}", always)
+        self.assertIn(f"Always, because {e(ci_fulltests.always('main'))}", always)  # the project's own branch
         self.assertNotIn("data-state", always)  # a plain word, no state mark
         self.assertNotIn("<a ", always)  # the landing's run is no step a flow author placed
         placed = next(r for r in rows[1:] if "Run the full tests" in r)
@@ -262,6 +271,9 @@ class CiRenderTest(unittest.TestCase):
         self.assertNotIn("Flaky", week)
         cells = [c.split(">", 1)[1].split("</td>", 1)[0] for c in week.split('<td data-label="This week"')[1:]]
         self.assertTrue(cells)
+        self.assertEqual(sum(ci_pages.NOT_READ in c for c in cells),
+                         sum(x.unread is not None for x in ci_measure.lines(unread, "main")))  # by the read's field
+        self.assertTrue(all("not read:" not in c for c in cells))  # the reason alone, beside its mark
         for cell in cells:  # each figure's cell: its words, or Not read and why; a zero never stands for unread
             with self.subTest(cell):
                 if ci_pages.NOT_READ in cell:
@@ -289,8 +301,13 @@ class CiRenderTest(unittest.TestCase):
         self.assertEqual({s.setting.name for s in t.settings if s.action == "ci-settings"},
                          {"ci.provider", "ci.order", "ci.gate"})
         self.assertIn('href="#settings"', code)
-        self.assertIn("Off: your yes stands", live)
+        asked = next(s for s in t.settings if s.setting.name == "landing.ask_after_failed_tests")
+        for value, words in asked.setting.choices:  # the setting's own words, the same the API and the CLI carry
+            self.assertIn(f'<option value="{value}"', live)
+            self.assertIn(e(words), live)
         self.assertIn('type="number"', live)
+        for home in {s.home for s in t.settings if s.action}:  # each group's heading says it: never on each line
+            self.assertNotIn(e(home), settings)
         signed_out = self.render_tests(t, form="")
         self.assertNotIn('action="/act/settings-set"', signed_out)
         self.assertIn("Sign in", signed_out)

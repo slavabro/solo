@@ -208,7 +208,7 @@ def snapshot(root: Path, provider: Provider | None = None, now: float | None = N
     found = will_rescue(policy.stuck(r.pipelines, s.targets, r.health, r.live.get("target", ""), now,
                                      s.stall_minutes * 60), r.pipelines)
     plumbing = provider.plumbing()
-    tip, tip_ci, tip_error = tip_of(proj.root, proj.default_branch)
+    tip, tip_ci, tip_error = tip_of(proj.root, proj.default_branch, provider)
     return Snapshot(proj.name, s.provider, r.order, r.order_source, r.live.get("target", ""), ok, s.declared,
                     tuple(problems), dict(s.targets), r.health, tuple(r.runners), tuple(r.pipelines), tuple(found),
                     s.gate, moves(proj.name), error=r.note,
@@ -217,29 +217,47 @@ def snapshot(root: Path, provider: Provider | None = None, now: float | None = N
                     tip=tip, tip_ci=tip_ci, tip_error=tip_error)
 
 
-def tip_of(root: Path, branch: str) -> tuple[str, str, str]:
+def tip_of(root: Path, branch: str, provider: Provider) -> tuple[str, str, str]:
     """(the default branch's newest commit, its tests as a release reads them: passed, failed, running or none, why
     either could not be read): the commit's own checks, whichever branch they ran on, judged by the one verdict
-    (deploy/releases.py `ci`), so a commit the lane tested on its candidate branch reads passed with no run on main."""
+    (deploy/releases.py `ci`), so a commit the lane tested on its candidate branch reads passed with no run on main. A
+    commit with none is read as the lane reads it (merge/lane.py `untested`): `none` when the landing starts them,
+    DOCS_ONLY when it changes only what CI skips, NO_CI when no CI runs here, so no sentence promises a start that never
+    comes."""
     from ..deploy import releases
     from ..gh import GhError
+    from ..merge import lane as lane_mod
     from ..merge.github import GitHubForge
     from ..merge.forge import ForgeError
+    from ..merge.model import BaseCi
     from ..merge.settings import policy as policy_of
+    from . import fulltests
 
     try:
-        sha = GitHubForge(root).pushed(branch) or ""
+        forge = GitHubForge(root)
+        sha = forge.pushed(branch) or ""
         if not sha:
             return "", "", f"the forge has no branch {branch}"
-        return sha, releases.ci(root, sha, policy_of(config_mod.load_committed(root))), ""
-    except (ForgeError, GhError, config_mod.ConfigError, OSError) as e:
+        policy = policy_of(config_mod.load_committed(root))
+        said = releases.ci(root, sha, policy)
+        if said != "none":
+            return sha, said, ""
+        base = BaseCi(False, untested=sha, untested_files=forge.commit_files(sha))
+        if policy.is_docs_only(base.untested_files):
+            return sha, DOCS_ONLY, ""
+        runs = lambda: fulltests.runs_here(provider, forge, branch)[0]  # noqa: E731 — asked only when not docs-only
+        return sha, "none" if lane_mod.untested(base, policy, runs) else NO_CI, ""
+    except (ForgeError, GhError, ProviderError, config_mod.ConfigError, OSError) as e:
         return "", "", str(e)
 
 
+DOCS_ONLY, NO_CI = "docs-only", "no-ci"  # a newest commit with no tests that the landing will not start (tip_of)
 # (the sentence, its mark key: sfactory/status.py) for the default branch's newest commit, by its tests
 TIP_WORDS = {"passed": ("passed its tests.", "passed"), "failed": ("failed its tests.", "failed"),
              "running": ("is being tested.", "running"),
-             "none": ("has no tests yet: the landing starts them.", "unknown")}
+             "none": ("has no tests yet: the landing starts them.", "unknown"),
+             DOCS_ONLY: ("has no tests, and needs none: it changes only paths CI skips ([merge] docs_only).", "passed"),
+             NO_CI: ("has no tests: no CI runs here, so nothing starts them.", "unknown")}
 
 
 def tip_words(snap: Snapshot) -> tuple[str, str]:
@@ -325,25 +343,24 @@ def _jobs_of(kept: object) -> tuple[Job, ...] | None:
 ATTEMPTS = "attempts"  # the memory's key for the finished runs' earlier attempts the week's re-runs read
 
 
-def held_attempts(name: str, provider: Provider, runs: list[Pipeline],
-                  since: float) -> list[tuple[Pipeline, tuple[Attempt, ...]]]:
+def held_attempts(name: str, provider: Provider, runs: list[Pipeline], since: float,
+                  named: Callable[[str], tuple[tuple[str, str], ...]] = lambda log: (),
+                  ) -> list[tuple[Pipeline, tuple[Attempt, ...]]]:
     """`runs` (finished, each on its second attempt or more), each with its earlier attempts. Finished attempts never
     change, so each run's are asked of the CI system once and held in the memory, keyed by the run and its attempt,
-    until the run is older than `since` (the record's window), as held_jobs holds its jobs."""
+    until the run is older than `since` (the record's window), as held_jobs holds its jobs. A log is read once, as it
+    comes: what is held is the (job, test) pairs `named` finds in it, never the log itself, so the memory stays small."""
     held = read_memory(name).get(ATTEMPTS, {})
     held = held if isinstance(held, dict) else {}
     got: dict[str, dict] = {}
     out = []
     for p in runs:
         key = f"{p.id}/{p.attempt}"
-        kept = held.get(key)
-        try:
-            attempts = tuple(Attempt(int(n), str(c), tuple(f), float(m), str(log))
-                             for n, c, f, m, log in kept["attempts"])  # type: ignore[index]
-        except (TypeError, KeyError, ValueError):
-            attempts = provider.attempts(p)
-            got[key] = {"at": p.created, "attempts": [[a.number, a.conclusion, list(a.failed), a.minutes, a.log]
-                                                      for a in attempts]}
+        attempts = _attempts_of(held.get(key))
+        if attempts is None:
+            attempts = tuple(replace(a, log="", tests=named(a.log)) for a in provider.attempts(p))
+            got[key] = {"at": p.created, "attempts": [[a.number, a.conclusion, list(a.failed), a.minutes,
+                                                       [list(t) for t in a.tests]] for a in attempts]}
         out.append((p, attempts))
     if got:
         def keep(m: dict) -> dict:
@@ -352,6 +369,24 @@ def held_attempts(name: str, provider: Provider, runs: list[Pipeline],
                                     if isinstance(v, dict) and (v.get("at") or 0) >= since}}
         update_memory(name, keep)
     return out
+
+
+def _attempts_of(kept: object) -> tuple[Attempt, ...] | None:
+    """A held run's earlier attempts; None when they aren't held, or what is held can't be read (asked again)."""
+    if not isinstance(kept, dict) or not isinstance(kept.get("attempts"), list):
+        return None
+    try:
+        return tuple(Attempt(int(n), str(c), tuple(str(x) for x in f), float(m),
+                             tests=tuple((str(j), str(t)) for j, t in _listed(tests)))
+                     for n, c, f, m, tests in kept["attempts"])
+    except (TypeError, ValueError):
+        return None  # held in another shape (an earlier one kept the log itself): asked again
+
+
+def _listed(value: object) -> list:
+    if not isinstance(value, list):
+        raise TypeError("not a list")
+    return value
 
 
 

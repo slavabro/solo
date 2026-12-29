@@ -173,8 +173,11 @@ build's, not this unit: nothing here starts, waits on or measures them.
 Each case reads in one sentence on every face: the usual ("The full tests are 1 workflow (CI), 14 checks; every check
 decides."), a gate, no CI configured ("a change has no full tests: it lands on its review"; with a gate, it can never
 pass), CI in a system the factory has no port for (its checks on the default branch's newest commit decide, but the
-factory cannot start, measure or move them; the step and the lane wait on them), a CI that runs but has no workflow a
-lane push starts (add `lane/**` to its push branches; until then every run on a commit counts), and not read.
+factory cannot start, measure or move them; the step and the lane wait on them), a CI that runs but has no workflow
+known as them (the CI system's own advice, `Provider.full_tests_rule`: on GitHub Actions, add `lane/**` to the
+workflow's push branches; until then every run on a commit counts), and not read. Whether CI runs here is one rule
+(`fulltests.runs_here`: the port's answer, else checks on the default branch's newest commit), which the step and the
+lane act on and every face shows.
 
 ### Starting them
 
@@ -184,12 +187,18 @@ the lane, an earlier test step or a pull request's own trigger is kept. Running 
 never `start`'s. GitHub Actions starts them by force-pushing the commit to `lane/<name>`, which the test workflows'
 `lane/**` push trigger runs on. A refusal for good (a branch rule, no permission: `merge/gitrepo.py` `refused`, the one
 reading of git's words) is `StartRefused`; a CI system it could not reach is a `ProviderError`, and the step runs again.
+Its other half, `Provider.forget(name)`, drops what a start left under a name once nothing reads it (on GitHub Actions,
+the `lane/<name>` branch): the lane calls it for a change's names when it lands, is put out or is closed, and for the
+default branch's name once its newest commit has checks; "Run the full tests" calls it for its own name when the pull
+request is merged or closed. `Provider.started_as(run)` reads a run back to the name it was started under, which is
+how the measures tell where a run happened, never by a CI system's branches.
 
 Who calls it:
 
 - **the lane** (`factory pr lane`), under the pull request's number: each built candidate (published to `lane/<n>`, then
   started), a head already current with main, and the default branch's newest commit when it has no tests (it reached
-  main outside the lane), without holding the queue on it. A start the CI system refused for good is kept on the
+  main outside the lane) and reads as work by the rule below (not docs-only, and CI runs here), without holding the
+  queue on it. A start the CI system refused for good is kept on the
   queue's entry and the lane holds, trying that start again first on each pass until it goes through.
 - **"Run the full tests"** (`factory:ci-checks`, `factory pr checks`), under `pr-<number>` (`lane/pr-<number>`): the
   pull request's head when it has no checks, then it waits on that commit (`{"commit": <head>}`). A refusal for good
@@ -197,7 +206,8 @@ Who calls it:
 
 A commit with no checks is read one way by both (`merge/checks.py` `without_checks`): docs-only (`[merge] docs_only`)
 passes, no CI configured passes unless `[ci] gate` names a check (which can then never pass), and otherwise its tests
-are started.
+are started. The default branch's newest commit is read by it too (`merge/lane.py` `untested`, its files against the
+commit before it), so a docs-only commit or a project with no CI is no work for the lane.
 
 ### Where they run, and how to move them
 
@@ -241,13 +251,14 @@ not be read says "not read" and why, never 0.
 |---|---|
 | Test runs per landed change (the aim: 1, plus 1 for each fix round) and job-minutes, by place: landing, test step, pull request, the default branch, elsewhere | the CI system's runs, jobs and earlier attempts; the lane's queue (which commits the landing judged, how many landed) |
 | On the clock and waiting for a runner (median, slowest) | the CI system's runs and jobs |
-| From your yes to landed (median, slowest) | the lane's queue and the run log (the person's yes) |
+| From your yes to landed (median, slowest) | the lane's queue and the run log (the person's last yes at the approval the change was queued on; one that passed on its own is left out) |
 | Landings whose tests failed, fix rounds per landed change, runs that reached "go on or stop" | the CI system's runs; the run log and each step's kept causes |
 | Re-runs: the flaky list (a check that failed and then passed on the same commit, by check and by the test its log names) and the jobs the world ended | the CI system's earlier attempts (whoever asked for the re-run) |
 | The lane now (waiting, the longest wait) and landings an hour it can do (`[landing] candidates` × an hour ÷ the median test at landing) | the lane's queue, the clock figure and the setting |
 
 The flaky list names a test by the failure lines of the runners in `sfactory/ci/testnames.toml` (unittest, pytest, go
-test, jest). A runner it does not hold gets the list by check only, until an entry is added there.
+test, jest), read once when the attempt is first read: the CI memory holds the tests a log names, never the log. A
+runner it does not hold gets the list by check only, until an entry is added there.
 
 ### The settings that steer them
 
@@ -277,7 +288,9 @@ A commit merged by the forge's button or pushed by hand has no checks. Releases 
 deploy keeps the newest commit that passed); the lane does not hold on it (`base_ci` reads the commit before); the CI
 page and `factory ci status` say "main's newest commit (abc1234) has no tests yet: the landing starts them", and the
 API's `ci` read carries `tip` and `tip_ci = "none"`. The landing flow's next pass (a change queued, a rollout's end,
-or its hourly net) starts its tests under `lane/<default branch>`. A commit the lane landed carries its candidate's
+or its hourly net) starts its tests under the default branch's name (`lane/<default branch>` on GitHub Actions). A
+commit the landing will not start says why instead: `docs-only` ("has no tests, and needs none") or `no-ci` ("no CI
+runs here, so nothing starts them"). A commit the lane landed carries its candidate's
 result, because main moves by fast-forward to the commit the lane tested: main's newest commit reads passed with no
 run on main.
 
@@ -285,14 +298,14 @@ run on main.
 
 `tests/ci_contract.py` `StartContract` holds every CI system's `start` to one contract, run against the stand-in CI
 system and against GitHub Actions over real git: a commit started once under one name, a commit with a result never
-started, a refusal for good told apart from a CI system it could not reach, and a start that needs only a commit and
-a name.
+started, a refusal for good told apart from a CI system it could not reach, a start that needs only a commit and
+a name, a run read back to the name it was started under, and `forget` dropping what a start left.
 
 ## Adding
 
 - **A CI system:** a `Provider` subclass in `sfactory/ci/` (reads: pipelines, jobs, runners, health, the routing
   state; changes: route, set the order, re-run; the router files and their check; the full tests: `full_tests`,
-  `start`, `attempts`) and its name in `PROVIDERS`. Its `start` passes `StartContract` (`tests/ci_contract.py`). The
+  `full_tests_rule`, `start`, `started_as`, `forget`, `attempts`) and its name in `PROVIDERS`. Its `start` passes `StartContract` (`tests/ci_contract.py`). The
   model, policy, graph, CLI, engine and Desk need no change.
 - **A test runner the flaky list reads:** one `[[runner]]` entry in `sfactory/ci/testnames.toml` (its pattern, a sample
   failure line and the test it names); `tests/test_ci_measure.py` holds every entry to its sample.

@@ -21,6 +21,7 @@ from . import lane as lane_mod
 from . import queue as lane_queue
 from . import rollouts
 from . import unasked as unasked_mod
+from ..ci.providers import ProviderError
 from .forge import ForgeError
 from .github import GitHubForge
 from .gitrepo import PlainGit
@@ -33,18 +34,12 @@ IDLE = "idle"  # `queued`'s word in a flow step: the lane has nothing to do
 
 
 def ci_configured(cfg: config_mod.Config) -> Callable[[], bool]:
-    """Whether CI runs here at all: asked when a head has no checks. The project's CI system says so (`[ci]`), or the
-    forge shows checks on the default branch's newest commit (a CI app the factory has no port for reports there):
-    then a commit with no checks waits for them, and is never passed as "no CI configured"."""
-    from ..ci import providers
+    """Whether CI runs here at all, asked when a head has no checks: the one rule every face shows too
+    (ci/fulltests.py `runs_here`), on the default branch."""
+    from ..ci import fulltests, providers
 
-    def configured() -> bool:
-        if providers.for_project(cfg.root, cfg.ci).configured():
-            return True
-        forge = GitHubForge(cfg.root)
-        return bool(forge.commit_checks(forge.pushed(cfg.default_branch) or cfg.default_branch))
-
-    return configured
+    return lambda: fulltests.runs_here(providers.for_project(cfg.root, cfg.ci), GitHubForge(cfg.root),
+                                       cfg.default_branch)[0]
 
 
 def ci_log(cfg: config_mod.Config) -> Callable[[str], str]:
@@ -122,11 +117,11 @@ def main(argv: list[str], repo: Path | None = None) -> int:
 
         from ..ci import providers
 
-        ci = providers.for_project(cfg.root, cfg.ci)
+        ci, name = providers.for_project(cfg.root, cfg.ci), head_checks.STEP_NAME.format(args.number)
         code, head, url = head_checks.check_once(forge, args.number, pol, print, ci_log(cfg), git_conflicts(cfg.root),
                                                  hold, lambda seen: head_checks.keep(out, seen, args.number), out,
                                                  ci_configured(cfg), failed_on, ended,
-                                                 start=lambda sha: ci.start(sha, head_checks.STEP_NAME.format(args.number)))
+                                                 start=lambda sha: ci.start(sha, name), forget=lambda: ci.forget(name))
         if code is not None:
             return code
         return waits(f"#{args.number} waits for the full tests on {head[:12]}", {"commit": commit_of(head)}, about=url)
@@ -164,9 +159,9 @@ def lane_command(args: argparse.Namespace, cfg: config_mod.Config, pol, forge: G
             print(f"   #{e.pr:<6} {e.state:<8} {e.reason}  {e.title}")
         if result := os.environ.get("FACTORY_RESULT"):  # a flow step routes on the word (its `exits`)
             try:
-                work = lane_mod.pending(cfg.project, cfg.default_branch, forge, rollouts.reader(cfg),
-                                        PlainGit(cfg.root).contains)
-            except ForgeError as e:  # the lane's own run says what it cannot read
+                work = lane_mod.pending(cfg.project, cfg.default_branch, forge, pol, ci_configured(cfg),
+                                        rollouts.reader(cfg), PlainGit(cfg.root).contains)
+            except (ForgeError, ProviderError) as e:  # the lane's own run says what it cannot read
                 work = f"the forge could not be read ({e})"
             Path(result).write_text(json.dumps({"summary": work or "nothing to do", "outcome": "" if work else IDLE}))
         return 0
@@ -182,9 +177,10 @@ def lane_command(args: argparse.Namespace, cfg: config_mod.Config, pol, forge: G
         return waits(f"#{args.number} waits for the lane's word on it", {"pr": str(args.number)})
     from ..ci import providers
 
+    ci = providers.for_project(cfg.root, cfg.ci)
     lane = lane_mod.Lane(cfg.project, cfg.default_branch, forge, PlainGit(cfg.root), pol, cfg.landing, ci_log(cfg),
                          print, rollouts.reader(cfg), live=lambda rev: lane_mod.live_at(cfg.root, rev),
-                         start=providers.for_project(cfg.root, cfg.ci).start, configured=ci_configured(cfg))
+                         start=ci.start, configured=ci_configured(cfg), forget=ci.forget)
     if args.action in ("queue", "land"):
         code = lane.enter(args.number, os.environ.get("FACTORY_RUN") or "cli", args.first)
         if code == 0 and (result := os.environ.get("FACTORY_RESULT")):  # the runner delivers it: landing starts now

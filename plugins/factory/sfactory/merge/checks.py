@@ -39,8 +39,8 @@ Say = Callable[[str], None]
 
 MERGED_WORD = "merged"  # the step's outcome for a pull request the person merged (blocks/ci-checks.toml `outcomes`)
 CONFLICT_WORD = "conflict"  # the word it fails with for a head that conflicts with its base: CI never runs on one
-STEP_NAME = "pr-{}"  # the name a flow's test step starts the full tests under (lane/pr-<number>): the measure tells
-# them from the landing's own run (lane/<number>) by it
+STEP_NAME = "pr-{}"  # the name a flow's test step starts the full tests under: the measure tells them from the
+# landing's own run (its number) by it, read back through the CI port (Provider.started_as)
 REFUSED_WORD = "refused"  # the step's outcome when the CI system refused to start the tests for good: no code change
 # fixes it, so a flow routes it to where a person sees it, never back to an agent step
 ENDS = {MERGED_WORD: "is merged", CONFLICT_WORD: "conflicts with its base, so CI never runs on it",
@@ -146,7 +146,8 @@ def check_once(forge: Forge, number: int, policy: Policy, say: Say, log: Callabl
                configured: Callable[[], bool] = lambda: True,
                failed_on: Callable[[str], None] = lambda head: None,
                outcome: Callable[[str], None] = lambda word: None,
-               start: Callable[[str], bool] = lambda head: False) -> tuple[int | None, str, str]:
+               start: Callable[[str], bool] = lambda head: False,
+               forget: Callable[[], None] = lambda: None) -> tuple[int | None, str, str]:
     """One read of the full tests on the pull request's head: (exit, the head, its url). The head is the commit its
     branch points at on the forge now (the pull request's own view can lag a push), and its checks are the commit's,
     whichever branch they ran on. 0 passed, or merged by the person (the goal: `outcome(MERGED_WORD)`, which the
@@ -164,7 +165,8 @@ def check_once(forge: Forge, number: int, policy: Policy, say: Say, log: Callabl
     once before they count, so one flaky test does not send the work back, and checks red on their own re-run count; a
     job the world ended has its own one re-run. Whether a head was re-run, and for which kind, is the CI system's
     record (`forge.reran`); `out` keeps only that a re-run asked for has not shown yet. Red, `failed_on(head)` is told
-    the commit it failed on: the step's cause names it."""
+    the commit it failed on: the step's cause names it. A pull request merged or closed has nothing more tested under
+    the step's name: `forget()` (the CI port's) drops what its start left, and one that cannot be dropped is said."""
     try:
         pr = forge.pull_request(number)
         head = (None if pr.cross_repo or pr.state != "OPEN" else forge.pushed(pr.branch)) or pr.head
@@ -177,10 +179,14 @@ def check_once(forge: Forge, number: int, policy: Policy, say: Say, log: Callabl
     if seen.state is State.PASSED:
         passed(seen)
         return 0, seen.head, pr.url
-    if seen.state is State.MERGED:
-        outcome(MERGED_WORD)
-        return 0, seen.head, pr.url
-    if seen.state is State.GONE:
+    if seen.state in (State.MERGED, State.GONE):
+        try:
+            forget()
+        except Exception as e:  # noqa: BLE001 — whatever the CI system's drop raises: said, the step still ends
+            say(f"CHECKS #{number}: what its tests' start left could not be dropped ({e})")
+        if seen.state is State.MERGED:
+            outcome(MERGED_WORD)
+            return 0, seen.head, pr.url
         return 1, seen.head, pr.url
     if seen.state is State.NONE:
         try:

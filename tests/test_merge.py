@@ -304,7 +304,8 @@ def run_checks(forge, reads=None, log=lambda head: "FAILED tests/test_x.py::test
                                        out=out, configured=kw.get("configured", lambda: True),
                                        outcome=kw.get("outcome", lambda word: None),
                                        failed_on=kw.get("failed_on", lambda head: None),
-                                       start=kw.get("start", lambda head: False))
+                                       start=kw.get("start", lambda head: False),
+                                       forget=kw.get("forget", lambda: None))
         n += 1
     return code, "\n".join(said)
 
@@ -589,6 +590,23 @@ class ChecksStartTests(unittest.TestCase):
         self.assertIn("the full tests could not be started on aaaaaaa, because the CI system refused: lane/pr-7 is a "
                       "protected branch", said)
 
+    def test_a_pull_request_merged_or_closed_has_what_its_start_left_dropped(self):
+        for state, code in (("MERGED", 0), ("CLOSED", 1)):
+            with self.subTest(state):
+                dropped = []
+                self.assertEqual(run_checks(FakeForge(pr(state=state, checks=())), reads=1,
+                                            forget=lambda: dropped.append(state))[0], code)
+                self.assertEqual(dropped, [state])
+
+                def unreachable():
+                    raise RuntimeError("the CI system could not be reached")
+                got, said = run_checks(FakeForge(pr(state=state, checks=())), reads=1, forget=unreachable)
+                self.assertEqual(got, code)  # said, and the step still ends as its pull request did
+                self.assertIn("could not be dropped", said)
+        kept = []
+        run_checks(FakeForge(pr(checks=(ok("Tests"), Check("CI OK", False)))), reads=1, forget=lambda: kept.append(1))
+        self.assertEqual(kept, [])  # open: its tests still run under the step's name
+
     def test_a_commit_with_no_checks_is_read_by_the_rule_the_lane_shares_and_checks_from_any_branch_pass(self):
         never = lambda head: self.fail("started where no CI runs")  # noqa: E731
         none = run_checks(FakeForge(pr(checks=())), reads=1, configured=lambda: False, start=never,
@@ -608,26 +626,31 @@ class ChecksCliTest(unittest.TestCase):
         from sfactory.events import commit_of
 
         class Ci:
-            started: list = []
+            def __init__(self):
+                self.started: list = []  # this one stand-in's starts alone
 
             def start(self, commit, name):
                 self.started.append((commit, name))
                 return True
 
+            def forget(self, name):
+                raise AssertionError("an open pull request's start is not dropped")
+
             def configured(self):
                 return True
 
+        ci = Ci()
         with tempfile.TemporaryDirectory() as tmp:
             repo, result = Path(tmp), Path(tmp) / "result.json"
             (repo / ".factory.toml").write_text('[ci]\ngate = "CI OK"\n')
             forge = FakeForge(pr(checks=()))
             with mock.patch.object(merge_cli, "GitHubForge", lambda *a, **k: forge), \
-                    mock.patch.object(ci_providers, "for_project", lambda root, s: Ci()), \
+                    mock.patch.object(ci_providers, "for_project", lambda root, s: ci), \
                     mock.patch.object(merge_cli, "git_conflicts", lambda root: lambda base, head: False), \
                     mock.patch.dict("os.environ", {"FACTORY_RESULT": str(result)}), \
                     contextlib.redirect_stdout(io.StringIO()) as out:
                 self.assertEqual(merge_cli.main(["checks", "7", "--repo", str(repo)]), 0, out.getvalue())
-            self.assertEqual(Ci.started, [(HEAD, "pr-7")])
+            self.assertEqual(ci.started, [(HEAD, "pr-7")])
             self.assertEqual(json.loads(result.read_text())["waits"], {"commit": commit_of(HEAD)})
 
 
@@ -639,6 +662,8 @@ class BaseCiTest(unittest.TestCase):
             path = args[-1]
             if "/commits?sha=" in path:
                 return [{"sha": "c1"}, {"sha": "c2"}] if "page=1" in path else []
+            if path.endswith("/commits/c1"):  # the untested commit's own files, against the one before it
+                return {"files": [{"filename": "docs/a.md"}, {"filename": "b.py", "previous_filename": "a.py"}]}
             return {"check_runs": (newest if "/commits/c1/" in path else older) if "page=1" in path else []}
         with mock.patch.object(gh, "api", api):
             return github.GitHubForge(Path("."), policy=d.Policy(gate_check="CI OK")).base_ci("main")
@@ -647,9 +672,10 @@ class BaseCiTest(unittest.TestCase):
         passed = [{"name": "CI OK", "status": "completed", "conclusion": "success"}]
         red = [{"name": "CI OK", "status": "completed", "conclusion": "failure", "html_url": "u"}]
         running = [{"name": "CI OK", "status": "in_progress"}]
-        self.assertEqual(self.base([], passed), BaseCi(False, untested="c1"))
+        files = ("docs/a.md", "b.py", "a.py")
+        self.assertEqual(self.base([], passed), BaseCi(False, untested="c1", untested_files=files))
         self.assertEqual(self.base(running, passed), BaseCi(False))
-        self.assertEqual(self.base([], red), BaseCi(True, "u", untested="c1"))
+        self.assertEqual(self.base([], red), BaseCi(True, "u", untested="c1", untested_files=files))
         self.assertEqual(self.base(passed, red), BaseCi(False))
 
 

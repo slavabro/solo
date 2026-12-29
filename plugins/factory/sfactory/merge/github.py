@@ -93,8 +93,9 @@ class GitHubForge:
         its first failed check. One CI still runs on, skipped, or whose every red check the world ended (cancelled,
         timed out: a newer push replaced it, or a person stopped it) says nothing of the code, and the one before it
         is read: the base's commits are paged down to the first with a verdict. `untested`: the newest commit, when it
-        has no checks at all (it reached the base outside the lane, whose commits always have them)."""
-        untested, first = "", True
+        has no checks at all (it reached the base outside the lane, whose commits always have them), with the files it
+        changes (`commit_files`), which the lane reads as the "Run the full tests" step reads a commit with none."""
+        untested, first, files = "", True, ()
         try:
             for page in gh.pages(self.root, f"{REPO}/commits?sha={quote(base, safe='')}", run_=self.runner):
                 for commit in page:  # newest first, down to the first CI has a verdict on
@@ -102,16 +103,24 @@ class GitHubForge:
                     seen = judge(found, self.policy)
                     if first and seen.state is State.NONE:
                         untested = commit["sha"]
+                        files = self.commit_files(untested)
                     first = False
                     if seen.state is State.RED:
                         return BaseCi(red=True, url=next((c.url for c in standing(found) if self.policy.gating(c.name)
                                                           and c.conclusion in FAILED_CONCLUSIONS), ""),
-                                      untested=untested)
+                                      untested=untested, untested_files=files)
                     if seen.state is State.PASSED:
-                        return BaseCi(red=False, untested=untested)
+                        return BaseCi(red=False, untested=untested, untested_files=files)
         except gh.GhError as e:
             raise ForgeError(str(e)) from None
-        return BaseCi(red=False, untested=untested)
+        return BaseCi(red=False, untested=untested, untested_files=files)
+
+    def commit_files(self, sha: str) -> tuple[str, ...]:
+        """The files a commit changes against the commit before it (its first parent), as `files` reads a pull
+        request's: a file moved counts under its old name too."""
+        found = self._api(f"{REPO}/commits/{quote(sha, safe='')}") or {}
+        return tuple(dict.fromkeys(n for f in found.get("files") or [] for n in (f.get("filename"),
+                                                                                 f.get("previous_filename")) if n))
 
     def pushed(self, branch: str) -> str | None:
         try:

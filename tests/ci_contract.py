@@ -35,6 +35,28 @@ class StartContract:
         """Make the CI system impossible to reach."""
         raise NotImplementedError
 
+    def left(self, name: str) -> bool:
+        """Whether anything a start under `name` left is still in the CI system (on GitHub Actions, its branch)."""
+        raise NotImplementedError
+
+    def test_a_run_reads_back_as_the_name_it_was_started_under(self) -> None:
+        tc: unittest.TestCase = self  # type: ignore[assignment]
+        ci, sha, other = self.provider(), self.commit(), self.commit()
+        ci.start(sha, "pr-16")
+        tc.assertEqual({ci.started_as(p) for p in ci.pipelines_where(commit=sha)}, {"pr-16"})
+        self.finish(other)  # started by nothing the factory did
+        tc.assertEqual({ci.started_as(p) for p in ci.pipelines_where(commit=other)}, {None})
+
+    def test_forget_drops_what_a_start_left_and_forgetting_nothing_is_no_error(self) -> None:
+        tc: unittest.TestCase = self  # type: ignore[assignment]
+        ci, sha = self.provider(), self.commit()
+        ci.start(sha, "17")
+        tc.assertTrue(self.left("17"))
+        ci.forget("17")
+        tc.assertFalse(self.left("17"))
+        ci.forget("17")  # nothing left under it
+        ci.forget("never-started")
+
     def test_a_commit_is_started_once_under_one_name(self) -> None:
         tc: unittest.TestCase = self  # type: ignore[assignment]
         ci, sha = self.provider(), self.commit()

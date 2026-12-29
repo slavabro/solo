@@ -9,8 +9,10 @@ the approval passes on its own (recorded as automatic) only when the project's o
 - **A yes that still stands.** The person said yes at the approval, and since that head the branch gained only merges
   of the default branch whose resolution stayed within the lines the two sides conflicted on (gitrepo.beyond), with
   `[landing] ask_after_repair = "beyond"` (the default). A resolution that went beyond them asks again.
-- **A flow that lands without asking** (`[landing] unasked`, none by default): the checks on the head passed, the merge
-  gate's rules pass (the review block), and no path is one of the project's protected files.
+- **A flow that lands without asking** (`[landing] unasked`, none by default): the merge gate's rules pass (the review
+  block), and no path is one of the project's protected files. Its full tests are the landing's: the lane runs them on
+  the change with the default branch as it is and lands only what passes, so the head's own checks (none, or still
+  running, when the flows test at landing) are not asked here.
 
 Anything else asks: the person is the default.
 """
@@ -24,7 +26,6 @@ from .. import config as config_mod
 from .. import runlog, sdlc
 from ..ui import fmt
 from . import lane as lane_mod
-from .checks import State, judge
 from .decide import Policy, permits, short
 from .forge import Forge, ForgeError
 from .gitrepo import Git, GitError
@@ -83,7 +84,8 @@ def fixed(run: runlog.Run | None, step: str) -> str:
 
 
 def unasked(cfg: config_mod.Config, policy: Policy, forge: Forge, number: int, process: str) -> str:
-    """Why this flow's change lands without asking (`[landing] unasked`); "" when it asks."""
+    """Why this flow's change lands without asking (`[landing] unasked`); "" when it asks. The full tests are not
+    asked of the head: the landing runs them, and only what passes lands."""
     if process not in cfg.landing.unasked:
         return ""
     try:
@@ -93,11 +95,10 @@ def unasked(cfg: config_mod.Config, policy: Policy, forge: Forge, number: int, p
         return ""
     if permits(pr, files, replace(policy, hold_label="")) is not None:  # its hold is the approval's to release
         return ""
-    if judge(pr.checks, policy, pr.head).state is not State.PASSED:
-        return ""
     if any(p.match(f) for p in policy.protected for f in files):
         return ""
-    return f"{process} lands without asking ([landing] unasked): a clean review, green checks, no protected file"
+    return (f"{process} lands without asking ([landing] unasked): a clean review and no protected file; the landing "
+            "runs its full tests, and only what passes lands")
 
 
 def decide(cfg: config_mod.Config, policy: Policy, forge: Forge, git: Git, number: int, step: str,

@@ -1,10 +1,11 @@
 # The test runners whose failed-test lines the flaky list reads (ci/measure.py `failed_tests`).
-# Another runner is one entry: its pattern names the test in `test` (and its module in `where` when printed apart),
-# and its sample is a line it must read, with the test that line names (`names`; tests/test_ci_measure.py holds each).
+# Another runner is one entry: its pattern names the test in `test` (and its module in `where` when printed apart; a
+# `where` that already ends with the test is its whole name), and its sample is a line it must read, with the test that
+# line names (`names`; tests/test_ci_measure.py holds each).
 [[runner]]
-name = "unittest"
+name = "unittest"  # Python 3.11 and later print the test's whole id in the parentheses; earlier ones, its class
 pattern = '\b(?:FAIL|ERROR): (?P<test>\w+) \((?P<where>[A-Za-z_][\w.]*)\)'
-sample = "FAIL: test_x (tests.test_lane.LaneStartsTests)"
+sample = "FAIL: test_x (tests.test_lane.LaneStartsTests.test_x)"
 names = "tests.test_lane.LaneStartsTests.test_x"
 
 [[runner]]

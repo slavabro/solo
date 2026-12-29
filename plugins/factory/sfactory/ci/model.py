@@ -111,7 +111,8 @@ class Attempt:
     conclusion: str  # the CI system's word for how it ended (failure, cancelled, timed_out: merge.model's words)
     failed: tuple[str, ...]  # its failed jobs' names
     minutes: float  # what its jobs ran, in minutes
-    log: str = ""  # its failed jobs' log; "" when none failed or none was kept
+    log: str = ""  # its failed jobs' log as the CI system gave it; "" when none failed or none was kept (never held)
+    tests: tuple[tuple[str, str], ...] = ()  # (job, test) its log names (ci/measure.py failed_tests): what is held
 
 
 @dataclass(frozen=True)
@@ -177,7 +178,7 @@ class Snapshot:
     superseded: tuple[str, ...] = ()  # workflows a pull request starts whose older runs a new push leaves going
     default_branch: str = ""  # the project's default branch: its runs say how the project's code stands
     tip: str = ""  # the default branch's newest commit ("" when it could not be read)
-    tip_ci: str = ""  # its tests: passed, failed, running, none; "" not read (control.tip_words says each)
+    tip_ci: str = ""  # its tests: passed, failed, running, none, docs-only, no-ci; "" not read (control.tip_words)
     tip_error: str = ""  # why the tip or its tests could not be read, when tip_ci is ""
 
 

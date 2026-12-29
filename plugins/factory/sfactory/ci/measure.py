@@ -6,19 +6,19 @@ face; never 0."""
 
 from __future__ import annotations
 
+import functools
 import re
 import sqlite3
 import statistics
 import tomllib
 from collections import Counter
 from dataclasses import dataclass, replace
-from datetime import datetime, timezone
+from datetime import datetime, timezone, tzinfo
 from pathlib import Path
 from typing import Any
 
 from .. import engine as install
 from .. import flow, runlog
-from ..events import LANE_HEADS
 from ..merge import lane as lane_mod
 from ..merge import queue as lane_queue
 from ..merge.checks import STEP_NAME
@@ -28,9 +28,9 @@ from . import control
 from .model import Attempt, Pipeline, State
 from .providers import Provider, ProviderError
 
-# where a test ran: at landing (a commit the lane judged, or a run on lane/<n>), a test step a flow placed
-# (lane/pr-<n>), a pull request's own trigger, the default branch (its push, or the lane's start of a commit merged by
-# hand), anything else
+# where a test ran: at landing (a commit the lane judged, or a run started under a pull request's number), a test step
+# a flow placed (started under pr-<n>), a pull request's own trigger, the default branch (its push, or the lane's start
+# of a commit merged by hand), anything else
 PLACES = ("landing", "test step", "pull request", "default branch", "elsewhere")
 # a GitHub log line starts "<job>\t<step>\t"
 JOB = re.compile(r"^(?P<job>[^\t\n]+)\t[^\t\n]*\t", re.MULTILINE)
@@ -38,10 +38,11 @@ RUNNERS = Path(__file__).with_name("testnames.toml")  # the runners whose failed
 CI_SOURCE, LANE_SOURCE = "the CI system", "the lane's queue and the run log"  # the two sources a figure is read from
 
 
+@functools.cache
 def runners() -> tuple[tuple[str, re.Pattern[str]], ...]:
-    """(runner, pattern) of each entry of the registry (testnames.toml): data, so another runner is one entry with a
-    sample line, which tests/test_ci_measure.py holds. A pattern names the test in `test`, and its module in `where`
-    when the runner prints it apart."""
+    """(runner, pattern) of each entry of the registry (testnames.toml), read once a process: data, so another runner
+    is one entry with a sample line, which tests/test_ci_measure.py holds. A pattern names the test in `test`, and its
+    module in `where` when the runner prints it apart (a `where` that already ends with the test is its whole name)."""
     with RUNNERS.open("rb") as f:
         return tuple((r["name"], re.compile(r["pattern"], re.MULTILINE)) for r in tomllib.load(f)["runner"])
 
@@ -112,18 +113,20 @@ class Week:
         return next((w for s, w in self.errors if s == source), "")
 
 
-def place(p: Pipeline, default_branch: str, judged: frozenset[str] = frozenset()) -> str:
+def place(p: Pipeline, default_branch: str, judged: frozenset[str] = frozenset(), started: str | None = None) -> str:
     """Where a run of the full tests ran. At landing when its commit is one the lane judged (`judged`, from the lane's
     queue: the queue owns which commit the landing judged), whatever branch it ran on, so a head current with main
-    and tested once on its pull request's run counts at landing; else by the name the factory started it under."""
+    and tested once on its pull request's run counts at landing; else by the name the factory started it under
+    (`started`, as the CI port reads it back: `Provider.started_as`), never by how a CI system starts one; a run the
+    factory did not start, by its own branch and event."""
     if p.commit in judged:
         return "landing"
-    if p.branch in (default_branch, f"{LANE_HEADS}{default_branch}"):
+    if started is not None:
+        if started == default_branch:
+            return "default branch"
+        return "test step" if started.startswith(STEP_NAME.format("")) else "landing"
+    if p.branch == default_branch:
         return "default branch"
-    if p.branch.startswith(LANE_HEADS + STEP_NAME.format("")):
-        return "test step"
-    if p.branch.startswith(LANE_HEADS):
-        return "landing"
     if p.event == "pull_request":
         return "pull request"
     return "elsewhere"
@@ -132,12 +135,14 @@ def place(p: Pipeline, default_branch: str, judged: frozenset[str] = frozenset()
 def failed_tests(log: str) -> tuple[tuple[str, str], ...]:
     """(job, test) for each test a failed log names, the job from the line's own prefix ("" when it has none)."""
     found: list[tuple[str, str]] = []
+    patterns = runners()
     for line in log.splitlines():
         job = m.group("job") if (m := JOB.match(line)) else ""
-        for _, pattern in runners():
+        for _, pattern in patterns:
             for t in pattern.finditer(line):
-                name = f"{t.group('where')}.{t.group('test')}" if "where" in pattern.groupindex else t.group("test")
-                found.append((job, name.strip()))
+                test, where = t.group("test"), t.group("where") if "where" in pattern.groupindex else ""
+                found.append((job, (where if where.endswith(f".{test}") else f"{where}.{test}" if where
+                                    else test).strip()))
     return tuple(dict.fromkeys(found))
 
 
@@ -151,7 +156,7 @@ def reruns(runs: list[tuple[Pipeline, tuple[Attempt, ...]]]) -> tuple[Rerun, ...
             world = a.conclusion in WORLD_CONCLUSIONS
             if not world and p.state is not State.PASSED:
                 continue
-            named = failed_tests(a.log) if not world else ()
+            named = a.tests if not world else ()
             for job in a.failed:
                 tests = [t for j, t in named if j in ("", job)] or [""]
                 for test in tests:
@@ -190,7 +195,7 @@ def week(name: str, default_branch: str, provider: Provider, workflows: set[str]
         done = [p for p in runs if p.state.finished]
         counted = [*control.held_jobs(name, provider, done, window),
                    *(replace(p, jobs=provider.jobs(p)) for p in runs if not p.state.finished)]
-        again = control.held_attempts(name, provider, [p for p in done if p.attempt > 1], window)
+        again = control.held_attempts(name, provider, [p for p in done if p.attempt > 1], window, failed_tests)
         earlier = {p.id: sum(a.minutes for a in attempts) for p, attempts in again}
         groups: dict[tuple[str, str], list[Pipeline]] = {}
         for p in counted:
@@ -200,7 +205,7 @@ def week(name: str, default_branch: str, provider: Provider, workflows: set[str]
         waits: list[float] = []
         tested = failed = 0
         for group in groups.values():
-            where = place(group[0], default_branch, judged)
+            where = place(group[0], default_branch, judged, provider.started_as(group[0]))
             totals[where][0] += 1
             totals[where][1] += sum(_minutes(p, now) + earlier.get(p.id, 0.0) for p in group)
             if not all(p.state in (State.PASSED, State.FAILED) for p in group):
@@ -227,8 +232,12 @@ def week(name: str, default_branch: str, provider: Provider, workflows: set[str]
         for entry in out:
             run = runlog.get(entry.by) if entry.by else None
             rows = run.steps if run else []
-            yes_row = next((s for s in reversed(rows) if s.person and s.result == "approved" and s.ended
-                            and s.ended <= entry.landed_at), None)
+            # the approval it was queued on (the step `queue` requires: the last one decided before it was queued),
+            # then the person's last yes there; none (it passed on its own) leaves the change out, never a yes elsewhere
+            asked = next((s.step for s in reversed(rows) if s.result == "approved" and s.ended
+                          and s.ended <= entry.queued), None)
+            yes_row = next((s for s in reversed(rows) if s.step == asked and s.person and s.result == "approved"
+                            and s.ended and s.ended <= entry.landed_at), None)
             if yes_row is not None and yes_row.ended:
                 yes_samples.append(_at(entry.landed_at) - _at(yes_row.ended))
             rounds += sum(1 for s in rows if s.result == "failed" and s.cause == lane_mod.CHECKS)
@@ -280,80 +289,88 @@ def lede(w: Week) -> str:
             f"{said_failed}; {said_flaky}.")
 
 
-def window_words(w: Week) -> str:
-    """Where the week starts, in this machine's zone: "since 22 Dec 14:00"."""
-    return "since " + datetime.fromtimestamp(w.since).strftime("%-d %b %H:%M")
+def window_words(w: Week, zone: tzinfo | None = None) -> str:
+    """Where the week starts, as every moment reads (`fmt.moment`), in `zone` (None: this machine's; the Desk gives
+    the engine's): "since Tue 22 Dec 14:00"."""
+    return "since " + fmt.moment(datetime.fromtimestamp(w.since, timezone.utc), zone)
 
 
 def _spread(f: Figure) -> str:
     return f"median {fmt.duration(f.median)}, slowest {fmt.duration(f.slowest)}"
 
 
-def lines(w: Week, default_branch: str) -> list[tuple[str, str, str]]:
-    """(what, words, source) for each figure of the week, in the order every face shows them; an unread figure says
-    "not read: <why>" and never reads as zero, and one with nothing to measure says that in words."""
-    ci, lane = f"not read: {w.why(CI_SOURCE)}", f"not read: {w.why(LANE_SOURCE)}"
-    out: list[tuple[str, str, str]] = []
+@dataclass(frozen=True)
+class Line:
+    """One figure of the week as every face shows it: what it is, its words, where it is read from, and, when its
+    source could not be read, why (`unread`; None when it was read): a face marks an unread figure by this field, never
+    by its words."""
+    what: str
+    words: str
+    source: str
+    unread: str | None = None
+
+
+def lines(w: Week, default_branch: str) -> list[Line]:
+    """Each figure of the week, in the order every face shows it; an unread figure says "not read: <why>" and never
+    reads as zero, and one with nothing to measure says that in words."""
+    ci, lane = w.why(CI_SOURCE), w.why(LANE_SOURCE)
+    out: list[Line] = []
+
+    def add(what: str, source: str, unread: str | None, words: str = "") -> None:
+        out.append(Line(what, f"not read: {unread}" if unread is not None else words, source, unread))
+
     if w.tests is None:
-        ratio = ci
+        add("Test runs per landed change", "the CI system's runs; the lane's queue", ci)
     elif w.landed is None:
-        ratio = lane
-    elif not w.landed:
-        ratio = f"none landed ({_runs(w.tests)})"
+        add("Test runs per landed change", "the CI system's runs; the lane's queue", lane)
     else:
-        ratio = (f"{w.per_landed():.1f} ({_runs(w.tests)}, {w.landed:,} landed; the aim is 1, plus 1 for each fix "
-                 "round)")
-    out.append(("Test runs per landed change", ratio, "the CI system's runs; the lane's queue"))
-    out.append(("On the clock", ci if w.clock is None else "no test run finished" if not w.clock.n else
-                f"{_spread(w.clock)} ({_runs(w.clock.n)})", "the CI system's runs and jobs"))
-    out.append(("Waiting for a runner", ci if w.waited is None else "no test run finished" if not w.waited.n else
-                f"{_spread(w.waited)} ({_runs(w.waited.n)} whose jobs gave their times)", "the CI system's jobs"))
+        add("Test runs per landed change", "the CI system's runs; the lane's queue", None,
+            f"none landed ({_runs(w.tests)})" if not w.landed else
+            f"{w.per_landed():.1f} ({_runs(w.tests)}, {w.landed:,} landed; the aim is 1, plus 1 for each fix round)")
+    add("On the clock", "the CI system's runs and jobs", ci if w.clock is None else None,
+        "" if w.clock is None else "no test run finished" if not w.clock.n else
+        f"{_spread(w.clock)} ({_runs(w.clock.n)})")
+    add("Waiting for a runner", "the CI system's jobs", ci if w.waited is None else None,
+        "" if w.waited is None else "no test run finished" if not w.waited.n else
+        f"{_spread(w.waited)} ({_runs(w.waited.n)} whose jobs gave their times)")
     if w.yes_to_landed is None or w.landed is None:
-        yes = lane
-    elif not w.landed:
-        yes = "none landed"
-    elif not w.yes_to_landed.n:
-        yes = "no change landed on a person's yes"
+        add("From your yes to landed", "the lane's queue and the run log", lane)
     else:
-        yes = f"{_spread(w.yes_to_landed)} ({fmt.plural(w.yes_to_landed.n, 'change')})"
-    out.append(("From your yes to landed", yes, "the lane's queue and the run log"))
+        add("From your yes to landed", "the lane's queue and the run log", None,
+            "none landed" if not w.landed else "no change landed on a person's yes" if not w.yes_to_landed.n else
+            f"{_spread(w.yes_to_landed)} ({fmt.plural(w.yes_to_landed.n, 'change')})")
     if w.tested_at_landing is None or w.failed_at_landing is None:
-        failed = ci
-    elif not w.tested_at_landing:
-        failed = "none tested at landing"
+        add("Landings whose tests failed", "the CI system's runs; the lane's queue", ci)
     else:
-        failed = (f"{w.failed_at_landing:,} of {w.tested_at_landing:,} tested at landing "
-                  f"({fmt.share(w.failed_at_landing, w.tested_at_landing)})")
-    out.append(("Landings whose tests failed", failed, "the CI system's runs; the lane's queue"))
+        add("Landings whose tests failed", "the CI system's runs; the lane's queue", None,
+            "none tested at landing" if not w.tested_at_landing else
+            f"{w.failed_at_landing:,} of {w.tested_at_landing:,} tested at landing "
+            f"({fmt.share(w.failed_at_landing, w.tested_at_landing)})")
     if w.fix_rounds is None or w.landed is None:
-        rounds = lane
-    elif not w.landed:
-        rounds = "none landed"
+        add("Fix rounds per landed change", "the run log", lane)
     else:
-        rounds = f"{w.fix_rounds / w.landed:.1f} ({fmt.plural(w.fix_rounds, 'round')}, {w.landed:,} landed)"
-    out.append(("Fix rounds per landed change", rounds, "the run log"))
-    out.append(('Runs that reached "go on or stop"', lane if w.asked_again is None else f"{w.asked_again:,}",
-                "the run log and each step's kept causes"))
+        add("Fix rounds per landed change", "the run log", None, "none landed" if not w.landed else
+            f"{w.fix_rounds / w.landed:.1f} ({fmt.plural(w.fix_rounds, 'round')}, {w.landed:,} landed)")
+    add('Runs that reached "go on or stop"', "the run log and each step's kept causes",
+        lane if w.asked_again is None else None, "" if w.asked_again is None else f"{w.asked_again:,}")
     if w.reruns is None:
-        again = ci
-    elif not w.reruns:
-        again = "none"
+        add("Re-runs", "the CI system's attempts", ci)
     else:
         flaky = _flaky(w)
         world = sum(r.times for r in w.reruns if r.world)
-        again = (f"{sum(r.times for r in w.reruns):,}: {sum(r.times for r in flaky):,} flaky "
-                 f"({fmt.plural(len({r.check for r in flaky}), 'check')}), {world:,} the world ended (listed below)")
-    out.append(("Re-runs", again, "the CI system's attempts"))
-    out.append(("The lane now", lane if w.waiting is None else "none waiting" if not w.waiting else
-                f"{w.waiting:,} waiting, the longest {fmt.duration(w.longest_wait)}", "the lane's queue"))
+        add("Re-runs", "the CI system's attempts", None, "none" if not w.reruns else
+            f"{sum(r.times for r in w.reruns):,}: {sum(r.times for r in flaky):,} flaky "
+            f"({fmt.plural(len({r.check for r in flaky}), 'check')}), {world:,} the world ended (listed below)")
+    add("The lane now", "the lane's queue", lane if w.waiting is None else None,
+        "" if w.waiting is None else "none waiting" if not w.waiting else
+        f"{w.waiting:,} waiting, the longest {fmt.duration(w.longest_wait)}")
     if w.landing_clock is None:
-        hour = ci
-    elif not w.landing_clock.median:
-        hour = "not known: no test run finished at landing"
+        add("Landings an hour it can do", "[landing] candidates and the time on the clock at landing", ci)
     else:
-        hour = (f"at most {w.per_hour():.1f} ({w.candidates:,} at a time, {fmt.duration(w.landing_clock.median)} a "
-                "test run at landing)")
-    out.append(("Landings an hour it can do", hour, "[landing] candidates and the time on the clock at landing"))
+        add("Landings an hour it can do", "[landing] candidates and the time on the clock at landing", None,
+            "not known: no test run finished at landing" if not w.landing_clock.median else
+            f"at most {w.per_hour():.1f} ({w.candidates:,} at a time, {fmt.duration(w.landing_clock.median)} a "
+            "test run at landing)")
     return out
 
 

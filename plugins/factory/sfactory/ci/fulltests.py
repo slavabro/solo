@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass
+from datetime import tzinfo
 from pathlib import Path
 from typing import Any
 
@@ -16,20 +17,25 @@ from .. import engine as install
 from ..ui import fmt
 from . import control, measure, write
 from .model import Pipeline
+from ..merge.forge import Forge, ForgeError
 from .providers import Provider, ProviderError, for_project
 
 LANDS, CI = "lands", sdlc.CI  # the roles (catalog [roles]) of the step that lands changes and of a test step
-ALWAYS = ("every change lands through the lane, and only the lane's run, on the change on top of main as it is now, "
-          "proves what lands; factory sdlc check refuses flows that queue changes with no lane")  # shown as plain text
+
+
+def always(default_branch: str) -> str:
+    """Why the landing's place cannot be removed, naming the project's own default branch: shown as plain text."""
+    return (f"every change lands through the lane, and only the lane's run, on the change on top of {default_branch} "
+            "as it is now, proves what lands")
 
 
 @dataclass(frozen=True)
 class FullTests:
     """What a project's full tests are: the CI system, whether it runs anything here (None: it could not be asked),
     the workflows it names as them, the checks those reported on their newest finished run, the gate, and the checks
-    a CI with no port reports on the default branch (`outside`, read only when the port runs nothing here). Every
-    start runs all of them today; naming groups of them later is an added argument whose default is all, so no
-    caller changes."""
+    a CI with no port reports on the default branch (`outside`, read only when the port runs nothing here), and what
+    makes a workflow count as them in this CI system (`rule`, the port's words). Every start runs all of them today;
+    naming groups of them later is an added argument whose default is all, so no caller changes."""
     provider: str
     configured: bool | None
     workflows: tuple[tuple[str, str], ...]  # (the name its runs carry, its file)
@@ -37,6 +43,7 @@ class FullTests:
     gate: str = ""  # [ci] gate: the one check the verdict waits on; "" every check decides
     error: str = ""
     outside: tuple[str, ...] = ()  # the checks on the default branch's newest commit when the port runs nothing here
+    rule: str = ""  # Provider.full_tests_rule: what makes a workflow count as them, said when none is known
 
     def sentence(self) -> str:
         if self.configured is None:
@@ -49,9 +56,8 @@ class FullTests:
             return ("No CI is configured here, so a change has no full tests: it lands on its review"
                     + (f"; and the gate '{self.gate}' ([ci] gate) can never pass." if self.gate else "."))
         if not self.workflows:
-            return ("CI runs here, but no workflow runs on a push to the lane's branches (lane/**), so none is known as "
-                    "the full tests: add 'lane/**' to the push branches of the workflow that runs them (`factory ci "
-                    "check` says which). Until then every CI run on a commit counts as them.")
+            return (f"CI runs here, but no workflow is known as the full tests: {self.rule}. Until then every CI run on "
+                    "a commit counts as them.")
         names = ", ".join(n for n, _ in self.workflows)
         checks = fmt.plural(len(self.checks), "check") if self.checks else "no finished run yet to name its checks"
         gate = f"the gate is '{self.gate}' ([ci] gate)" if self.gate else "every check decides"
@@ -59,14 +65,26 @@ class FullTests:
                 "always run whole: no step runs a part of them.")
 
 
-def of(provider: Provider, files: dict[str, str], gate: str, since: float, tip_checks: tuple[str, ...] = ()) -> FullTests:
+def runs_here(provider: Provider, forge: Forge, branch: str) -> tuple[bool, tuple[str, ...]]:
+    """Whether CI runs here at all, and the checks of a CI the factory has no port for: the one rule the "Run the full
+    tests" step and the lane act on (`merge/cli.py` `ci_configured`) and every face shows (`of`). The project's CI
+    system says so (its port's `configured`), or the forge shows checks on `branch`'s newest commit (a CI app with no
+    port reports there): (True, those checks' names), and a commit with no checks then waits for them, never passed as
+    "no CI configured". ProviderError or ForgeError when it could not be asked: never taken for no."""
+    if provider.configured():
+        return True, ()
+    outside = tuple(sorted({c.name for c in forge.commit_checks(forge.pushed(branch) or branch) if c.name}))
+    return bool(outside), outside
+
+
+def of(provider: Provider, files: dict[str, str], gate: str, since: float, forge: Forge, branch: str) -> FullTests:
     """The project's full tests as its CI system names them (`Provider.full_tests`), their checks from each workflow's
-    newest finished run since `since` on any branch, and the gate. `tip_checks`: the check names the forge shows on the
-    default branch's newest commit, which say a CI with no port runs here when the port runs nothing."""
+    newest finished run since `since` on any branch, and the gate; whether CI runs here is `runs_here`'s (`forge`,
+    `branch`: the default branch, whose newest commit's checks say a CI with no port runs here)."""
     try:
-        configured = provider.configured()
-        if not configured:
-            return FullTests(provider.name, False, (), (), gate, outside=tuple(sorted(set(tip_checks))))
+        runs, outside = runs_here(provider, forge, branch)
+        if not runs or outside:
+            return FullTests(provider.name, False, (), (), gate, outside=outside, rule=provider.full_tests_rule())
         workflows = provider.full_tests(files)
         names = {n for n, _ in workflows}
         newest: dict[str, Pipeline] = {}
@@ -75,9 +93,9 @@ def of(provider: Provider, files: dict[str, str], gate: str, since: float, tip_c
             if p.workflow in names and p.state.finished and p.workflow not in newest:
                 newest[p.workflow] = p
         checks = tuple(sorted({f"{w} / {j.name}" for w, p in newest.items() for j in provider.jobs(p)}))
-    except ProviderError as e:
+    except (ProviderError, ForgeError) as e:
         return FullTests(provider.name, None, (), (), gate, str(e))
-    return FullTests(provider.name, configured, workflows, checks, gate)
+    return FullTests(provider.name, True, workflows, checks, gate, rule=provider.full_tests_rule())
 
 
 @dataclass(frozen=True)
@@ -105,8 +123,8 @@ def places(project: sdlc.Project) -> tuple[Place, ...]:
             after = next((s for s in steps[n + 1:] if not s.get("side")), None)
             after_block = project.blocks.get(str(after.get("block", ""))) if after else None
             found.append(Place(pid, str(proc.get("name") or pid), str(step.get("id")), shown_name(step, block),
-                               str(after.get("id")) if after else "",
-                               shown_name(after, after_block) if after else "", ALWAYS if block.role == LANDS else ""))
+                               str(after.get("id")) if after else "", shown_name(after, after_block) if after else "",
+                               always(project.cfg.default_branch) if block.role == LANDS else ""))
     return tuple(sorted(found, key=lambda p: (not p.always, p.flow)))
 
 
@@ -140,11 +158,13 @@ def flow_sentence(project: sdlc.Project, found: tuple[Place, ...], pid: str) -> 
 @dataclass(frozen=True)
 class Setting:
     """A setting of the full tests, as every face shows it: the setting, what changing it does (the one thing this
-    module adds: its name for a person is its owner's, `label`), and, for a rule no face changes, its name and why."""
+    module adds: its name for a person is its owner's, `label`), the words for each of its choices when it has a few,
+    and, for a rule no face changes, its name and why."""
     name: str  # "<section>.<key>"; "" for a rule that is no key
     does: str  # whole sentences, each with a capital and a full stop
     fixed: str = ""
     rule: str = ""  # the name of a rule that is no key
+    choices: tuple[tuple[str, str], ...] = ()  # (a value as `_words` says it, its words): every face shows the same
 
 
 def label(s: Setting) -> str:
@@ -163,7 +183,8 @@ SETTINGS = (
     Setting("ci.gate", "The one check the verdict waits on; with none, every check decides. Changing it changes what "
             "passes a change at landing and at a test step."),
     Setting("landing.ask_after_failed_tests", "Off: your yes stands after the build fixed failed landing tests, "
-            "whatever files the fix needed. On: you are asked again."),
+            "whatever files the fix needed. On: you are asked again.",
+            choices=(("false", "Off: your yes stands"), ("true", "On: ask again"))),
     Setting("landing.candidates", "More changes land sooner when they pass, and CI is spent on runs thrown away when "
             "one below fails."),
 )
@@ -184,6 +205,10 @@ class Shown:
     value: str
     home: str
     action: str  # "" for a rule no face changes
+
+    def value_words(self) -> str:
+        """The value as every face says it: a choice's own words when the setting names its choices."""
+        return dict(self.setting.choices).get(self.value, self.value)
 
 
 def _words(value: Any) -> str:
@@ -218,21 +243,14 @@ class Tests:
     error: str = ""  # the project's flows could not be read: `places` is empty for that reason, not for none
 
 
-def tip_checks(root: Path, branch: str) -> tuple[str, ...]:
-    """The names of the checks on `branch`'s newest commit as the forge shows them (any CI that reports there, with a
-    port or not); () when it has none or the forge could not be read (the unit then reads as the port says). The same
-    read `merge/cli.py` `ci_configured` makes, through the forge port as `releases.ci` builds it."""
-    from ..merge import github as forge_mod
-    from ..merge.forge import ForgeError
+def forge_of(root: Path) -> Forge:
+    """The project's forge, as the merge commands build it (merge/github.py)."""
+    from ..merge.github import GitHubForge
 
-    forge = forge_mod.GitHubForge(root)
-    try:
-        return tuple(c.name for c in forge.commit_checks(forge.pushed(branch) or branch))
-    except ForgeError:
-        return ()
+    return GitHubForge(root)
 
 
-def read(root: Path, provider: Provider | None = None, now: float | None = None) -> Tests:
+def read(root: Path, provider: Provider | None = None, now: float | None = None, forge: Forge | None = None) -> Tests:
     """The project's full tests now. A part that cannot be read says why in its own place; the rest is read."""
     now = time.time() if now is None else now
     proj = control.project(root)  # a project whose settings cannot be read raises ConfigError, as every read says it
@@ -243,8 +261,8 @@ def read(root: Path, provider: Provider | None = None, now: float | None = None)
         files = provider.ci_files(config_mod.revision(proj.root, proj.default_branch).code)
     except ProviderError as e:
         files, unit = {}, FullTests(provider.name, None, (), (), proj.settings.gate, str(e))
-    else:  # the checks on the default branch's newest commit, as the forge shows them (the read releases.ci makes)
-        unit = of(provider, files, proj.settings.gate, window, tip_checks(proj.root, proj.default_branch))
+    else:
+        unit = of(provider, files, proj.settings.gate, window, forge or forge_of(proj.root), proj.default_branch)
     try:
         found, error = places(sdlc.load(cfg)), ""
     except (config_mod.ConfigError, sdlc.SdlcError, OSError) as e:
@@ -260,16 +278,21 @@ def summary(t: Tests) -> dict[str, Any]:
     return {"project": t.project, "default_branch": t.default_branch, "lede": measure.lede(t.week),
             "unit": {"sentence": t.unit.sentence(), "provider": t.unit.provider, "configured": t.unit.configured,
                      "workflows": [{"name": n, "file": f} for n, f in t.unit.workflows], "checks": list(t.unit.checks),
-                     "gate": t.unit.gate, "outside": list(t.unit.outside), "error": t.unit.error},
+                     "gate": t.unit.gate, "outside": list(t.unit.outside), "rule": t.unit.rule,
+                     "error": t.unit.error},
             "places": [vars(p) for p in t.places], "places_error": t.error,
             "week": measure.summary(t.week, t.default_branch),
-            "settings": [{"name": s.setting.name, "label": label(s.setting), "value": s.value, "home": s.home,
-                          "does": s.setting.does, "fixed": s.setting.fixed, "change": s.action} for s in t.settings]}
+            "settings": [{"name": s.setting.name, "label": label(s.setting), "value": s.value,
+                          "value_words": s.value_words(), "choices": [{"value": v, "words": w}
+                                                                      for v, w in s.setting.choices],
+                          "home": s.home, "does": s.setting.does, "fixed": s.setting.fixed, "change": s.action}
+                         for s in t.settings]}
 
 
-def text(t: Tests) -> str:
+def text(t: Tests, zone: tzinfo | None = None) -> str:
     """The read as `factory ci status` prints it, the decision first: the week's headline (`measure.lede`), then what
-    the full tests are, where they run, the week's figures and re-runs, and the settings."""
+    the full tests are, where they run, the week's figures and re-runs, and the settings; moments in `zone` (None:
+    this machine's)."""
     out = [measure.lede(t.week), t.unit.sentence(), "Where they run:"]
     out += [f"    {p.flow_name} · {p.step_name}" + (f" (before {p.before_name or p.before})" if p.before else "")
             + (f": always, because {p.always}" if p.always else ": placed in the flow") for p in t.places]
@@ -277,12 +300,12 @@ def text(t: Tests) -> str:
         out.append(f"    the flows could not be read: {t.error}")
     elif not any(p.always for p in t.places):
         out.append("    no flow lands changes here: the full tests run only where a flow places them")
-    out.append(f"This week ({measure.window_words(t.week)}):")
-    out += [f"    {what}: {words}  [{source}]" for what, words, source in measure.lines(t.week, t.default_branch)]
+    out.append(f"This week ({measure.window_words(t.week, zone)}):")
+    out += [f"    {x.what}: {x.words}  [{x.source}]" for x in measure.lines(t.week, t.default_branch)]
     out += [f"    {line}" for line in measure.place_lines(t.week, t.default_branch)]
     out += [f"    {line}" for line in measure.rerun_lines(t.week)]
     out.append("Settings:")
     out += [f"    {label(s.setting)}" + (f" ([{s.setting.name.replace('.', '] ', 1)})" if s.setting.name else "")
-            + f": {s.value}; {s.home}" + (f"; change with `factory engine do {s.action}`." if s.action else ".")
+            + f": {s.value_words()}; {s.home}" + (f"; change with `factory engine do {s.action}`." if s.action else ".")
             + f" {s.setting.does}" + (f" Fixed: {s.setting.fixed}" if s.setting.fixed else "") for s in t.settings]
     return "\n".join(out)

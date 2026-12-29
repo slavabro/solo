@@ -2594,3 +2594,18 @@ re-runs and both settings groups; the unread and nothing-landed cases are held b
   out at landing, goes to the build with the log and lands with its yes kept; the case of a `checks` step hearing a
   conflict while it waits is gone with the step, its conflict now found by the lane, as the lane's conflict case shows).
   Recommended: accept, because they test the flows this task changes.
+- [ ] The review's bar (build round 2) asked for changes beyond the design's code; each is recorded here with what was
+  built. (1) The CI port gains three methods beside `start`: `started_as(run)` (the name a run was started under,
+  which `measure.place` reads instead of `lane/` prefixes), `forget(name)` (drops what a start left, called by the lane
+  when a change lands, is put out or is closed, and for the default branch's name once its newest commit has checks,
+  and by "Run the full tests" on a merged or closed pull request), and `full_tests_rule()` (the advice in the "none
+  known" sentence, carried as `FullTests.rule`). `StartContract` holds the first two. (2) "CI runs here" is one function,
+  `fulltests.runs_here(provider, forge, branch)`, which `merge/cli.ci_configured` and `fulltests.of` both call;
+  `fulltests.tip_checks` is gone. (3) The lane reads the default branch's untested newest commit through
+  `without_checks` (`lane.untested`; `BaseCi.untested_files`, read by `GitHubForge.commit_files`), and `pending` takes
+  the policy and `configured`. `control.tip_of` reads it the same way, and `tip_ci` gains `docs-only` and `no-ci`. (4)
+  `[landing] unasked` no longer asks for green checks on the head (the landing's run guards what lands). (5) The
+  measure keeps the tests a log names, not the log (`Attempt.tests`), reads the runner registry once, names a unittest
+  test by its whole id as Python 3.11+ prints it, measures "from your yes" only from the approval the change was
+  queued on, and returns `Line` rows with their read state. (6) `fulltests.always(default_branch)` replaces `ALWAYS`,
+  `Setting.choices` carries a setting's choice words, and `window_words` takes the zone. Recommended: keep all six.

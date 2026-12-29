@@ -54,3 +54,4 @@ class BaseCi:
     red: bool
     url: str = ""
     untested: str = ""  # the base's newest commit when it has no checks at all (it reached the base outside the lane)
+    untested_files: tuple[str, ...] = ()  # the files `untested` changes against the commit before it (docs-only reads)

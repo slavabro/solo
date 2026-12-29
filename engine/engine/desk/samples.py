@@ -304,7 +304,7 @@ def ci_tests() -> Any:
                                              *(f"engine / shard ({k})" for k in range(1, 7)), "CI OK"))
     unit = ci_fulltests.FullTests("github-actions", True, (("Tests", ".github/workflows/test.yml"),), checks, "CI OK")
     places = (ci_fulltests.Place("landing", "Landing", "land", "Land what is queued, one after another", "", "",
-                                 ci_fulltests.ALWAYS),
+                                 ci_fulltests.always("main")),
               ci_fulltests.Place("feature-delivery", "Feature delivery", "tests", "Run the full tests",
                                  "approve-merge", "Approve the merge"))
     cfg = factory_config.Config(project=PROJECT, root=Path("/sample"))

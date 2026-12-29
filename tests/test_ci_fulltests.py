@@ -22,6 +22,9 @@ from sfactory import config, sdlc  # noqa: E402
 from sfactory.ci import fulltests, github, measure, write  # noqa: E402
 from sfactory.ci.model import Attempt, Pipeline, State  # noqa: E402
 from sfactory.ci.providers import ProviderError  # noqa: E402
+from sfactory.merge import cli as merge_cli  # noqa: E402
+from sfactory.merge.forge import ForgeError  # noqa: E402
+from sfactory.merge.model import Check  # noqa: E402
 
 CI_TOML = """[ci]
 provider = "github-actions"
@@ -69,6 +72,23 @@ class Stub(FakeProvider):
         return super().pipelines_where(commit, branch, since, failed, enough)
 
 
+class TipForge:
+    """The forge's two reads `runs_here` makes: a branch's newest commit, and that commit's checks (or a refusal)."""
+
+    def __init__(self, checks=(), broken=""):
+        self.checks, self.broken, self.asked = tuple(checks), broken, []
+
+    def pushed(self, branch):
+        self.asked.append(branch)
+        return f"tip-of-{branch}"
+
+    def commit_checks(self, sha):
+        if self.broken:
+            raise ForgeError(self.broken)
+        self.asked.append(sha)
+        return tuple(Check(n, True, "success") for n in self.checks)
+
+
 class StateCase(unittest.TestCase):
     """Its own state folder: the CI memory, the lane's queue and the run log a read writes and reads."""
 
@@ -84,9 +104,9 @@ class UnitTest(unittest.TestCase):
             run("older", jobs=[job("gone")], created=NOW - 7200),
             run("scan", workflow="CodeQL", jobs=[job("analyze")])]
 
-    def of(self, gate="", tip=(), **kw):
+    def of(self, gate="", tip=(), forge=None, **kw):
         p = Stub(settings(), {}, self.RUNS, full=kw.pop("full", (("CI", ".github/workflows/ci.yml"),)), **kw)
-        return fulltests.of(p, {}, gate, NOW - 86400, tip)
+        return fulltests.of(p, {}, gate, NOW - 86400, forge or TipForge(tip), "trunk")
 
     def test_each_case_reads_in_words(self):
         usual = self.of()
@@ -109,11 +129,46 @@ class UnitTest(unittest.TestCase):
                                              "cannot start, measure or move them.")
         none = self.of(full=())
         self.assertEqual((none.configured, none.workflows), (True, ()))
-        self.assertIn("no workflow runs on a push to the lane's branches (lane/**)", none.sentence())
-        self.assertIn("Until then every CI run on a commit counts as them.", none.sentence())
+        self.assertEqual(none.sentence(), "CI runs here, but no workflow is known as the full tests: a workflow "
+                                          "counts as them when the fake says so. Until then every CI run on a commit "
+                                          "counts as them.")  # the port's own words, never another CI system's
         broken = self.of(broken="gh: could not resolve host")
         self.assertEqual((broken.configured, broken.sentence()),
                          (None, "What the full tests are could not be read: gh: could not resolve host."))
+        unread = self.of(runs_here=False, forge=TipForge(broken="HTTP 502"))
+        self.assertEqual((unread.configured, unread.error), (None, "HTTP 502"))  # never taken for "no CI here"
+
+
+class RunsHereTest(unittest.TestCase):
+    """The one rule for "CI runs here": the port's answer, else checks on the default branch's newest commit."""
+
+    def test_the_port_then_the_default_branchs_newest_commit(self):
+        forge = TipForge(("ci/circleci: test",))
+        self.assertEqual(fulltests.runs_here(Stub(settings(), {}), forge, "trunk"), (True, ()))
+        self.assertEqual(forge.asked, [])  # the port said yes: the forge is not asked
+        self.assertEqual(fulltests.runs_here(Stub(settings(), {}, runs_here=False), forge, "trunk"),
+                         (True, ("ci/circleci: test",)))
+        self.assertEqual(forge.asked, ["trunk", "tip-of-trunk"])  # the default branch's newest commit
+        self.assertEqual(fulltests.runs_here(Stub(settings(), {}, runs_here=False), TipForge(), "trunk"), (False, ()))
+        with self.assertRaises(ForgeError):
+            fulltests.runs_here(Stub(settings(), {}, runs_here=False), TipForge(broken="HTTP 502"), "trunk")
+
+    def test_the_step_and_the_lane_ask_the_same_rule_on_the_projects_default_branch(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (root / config.CONFIG_NAME).write_text('[repo]\ndefault_branch = "trunk"\n\n' + CI_TOML)
+        cfg = config.load(root)
+        port = Stub(settings(), {}, runs_here=False)
+        for checks, expected in ((("ci/circleci: test",), True), ((), False)):
+            forge = TipForge(checks)
+            with self.subTest(checks=checks), \
+                    mock.patch("sfactory.ci.providers.for_project", lambda root, s: port), \
+                    mock.patch.object(merge_cli, "GitHubForge", lambda root: forge):
+                self.assertIs(merge_cli.ci_configured(cfg)(), expected)
+                self.assertEqual(forge.asked[0], "trunk")
+        with mock.patch("sfactory.ci.providers.for_project", lambda root, s: port), \
+                mock.patch.object(merge_cli, "GitHubForge", lambda root: TipForge(broken="HTTP 502")), \
+                self.assertRaises(ForgeError):
+            merge_cli.ci_configured(cfg)()  # not known: the step and the lane run again, never pass it
 
 
 class PlacesTest(unittest.TestCase):
@@ -125,7 +180,9 @@ class PlacesTest(unittest.TestCase):
     def test_the_landing_first_always_and_each_placed_step(self):
         shipped = fulltests.places(shipped_project())
         self.assertEqual((shipped[0].flow, shipped[0].step), ("landing", "land"))
-        self.assertEqual(shipped[0].always, fulltests.ALWAYS)
+        self.assertEqual(shipped[0].always, fulltests.always(shipped_project().cfg.default_branch))
+        self.assertIn("on top of trunk as it is now", fulltests.always("trunk"))
+        self.assertNotIn("sdlc check", fulltests.always("trunk"))
         self.assertNotIn("feature-delivery", [p.flow for p in shipped])
         found = fulltests.places(self.placed())
         self.assertEqual(found[0].flow, "landing")
@@ -190,9 +247,9 @@ class ReadTest(StateCase):
         super().setUp()
         base = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.root = make_project(base, toml='[verify]\ncommands = ["true"]\n\n' + CI_TOML)
-        tip = mock.patch.object(fulltests, "tip_checks", lambda root, branch: ())  # no forge
-        tip.start()
-        self.addCleanup(tip.stop)
+        forge = mock.patch.object(fulltests, "forge_of", lambda root: TipForge())  # no forge
+        forge.start()
+        self.addCleanup(forge.stop)
 
     def provider(self, **kw):
         return Stub(settings(), {}, [run("r1", jobs=[job("engine", created=NOW - 3500, started=NOW - 3490,
@@ -302,7 +359,8 @@ class FamilyOfficeShapeTest(StateCase):
         retry = run("x1", workflow="CI retry", branch="main", event="workflow_run", commit="f3", jobs=[job("retry")])
         p = GitHubShaped(s, {}, [tests, docs, retry], files=FAMILY_OFFICE, attempts={"t1": (
             Attempt(1, "failure", ("Tests / unit",), 7.0, "Tests / unit\tRun\tFAILED tests/test_cart.py::test_total"),)})
-        unit = fulltests.of(p, p.ci_files(None), s.gate, NOW - 86400)
+        p.started_as = github.GitHubActions.started_as.__get__(p)  # type: ignore[method-assign]
+        unit = fulltests.of(p, p.ci_files(None), s.gate, NOW - 86400, TipForge(), "main")
         self.assertEqual(unit.workflows, (("Tests", ".github/workflows/test.yml"),))  # a lane push starts it alone
         self.assertIn("1 workflow (Tests)", unit.sentence())
         self.assertIn("the gate is 'CI OK' ([ci] gate)", unit.sentence())

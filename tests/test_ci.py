@@ -20,7 +20,7 @@ from ci_contract import StartContract  # noqa: E402
 
 from sfactory import config  # noqa: E402
 from sfactory import engine as install  # noqa: E402
-from sfactory.ci import cli, control, github, graph, policy, providers, view, write  # noqa: E402
+from sfactory.ci import cli, control, github, graph, measure, policy, providers, view, write  # noqa: E402
 from sfactory.ui import fmt  # noqa: E402
 from sfactory.ci.model import Attempt, Health, Job, Kind, Pipeline, Runner, Snapshot, State, queue  # noqa: E402
 from sfactory.ci.providers import Provider, ProviderError, StartRefused  # noqa: E402
@@ -649,6 +649,8 @@ class FakeProvider(Provider):
         self._attempts = dict(attempts or {})  # pipeline id → its earlier attempts
         self.refused: set[str] = set()  # the names a start under is refused for good
         self.unreachable = False  # every start raises ProviderError
+        self.left: set[str] = set()  # the names a start left something under (forget drops it)
+        self.forgot: list[str] = []  # the names forget was asked for, in order
 
     def full_tests(self, files):
         return self._full
@@ -662,7 +664,20 @@ class FakeProvider(Provider):
             return False  # a run of them is on the commit: tested once
         self._pipelines.append(Pipeline(f"start-{len(self._pipelines)}", self._full[0][0] if self._full else "Tests",
                                         State.QUEUED, f"lane/{name}", commit, "push", name, NOW, NOW, jobs=()))
+        self.left.add(name)
         return True
+
+    def started_as(self, pipeline):
+        return pipeline.branch.removeprefix("lane/") if pipeline.branch.startswith("lane/") else None
+
+    def forget(self, name):
+        if self.unreachable:
+            raise ProviderError(f"the CI system could not be reached to drop {name}")
+        self.left.discard(name)
+        self.forgot.append(name)
+
+    def full_tests_rule(self):
+        return "a workflow counts as them when the fake says so"
 
     def attempts(self, pipeline):
         return tuple(self._attempts.get(pipeline.id, ()))
@@ -750,6 +765,9 @@ class FakeStartContract(StartContract, unittest.TestCase):
     def unreachable(self):
         self.ci.unreachable = True
 
+    def left(self, name):
+        return name in self.ci.left
+
 
 def sh(cwd, *args):
     return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=cwd, check=True,
@@ -818,6 +836,9 @@ class GitHubOverGit:
 
     def unreachable(self):
         sh(self.work, "remote", "set-url", "origin", str(self.tmp / "no-such-remote"))
+
+    def left(self, name):
+        return bool(sh(self.origin, "for-each-ref", f"refs/heads/lane/{name}"))
 
 
 class GitHubStartContract(GitHubOverGit, StartContract, unittest.TestCase):
@@ -984,7 +1005,7 @@ class ControlTest(unittest.TestCase):
         patcher = mock.patch.object(control, "project", lambda root: self.proj)
         patcher.start()
         self.addCleanup(patcher.stop)
-        tip = mock.patch.object(control, "tip_of", lambda root, branch: ("", "", "not read in a test"))  # no forge
+        tip = mock.patch.object(control, "tip_of", lambda root, branch, provider: ("", "", "not read in a test"))  # no forge
         tip.start()
         self.addCleanup(tip.stop)
 
@@ -1147,14 +1168,21 @@ class Counting(FakeProvider):
 
 class HeldAttemptsTest(OwnState, unittest.TestCase):
     def test_asked_once_then_held_and_pruned_with_the_window(self):
-        earlier = (Attempt(1, "failure", ("engine",), 4.0, "FAIL: test_x (tests.test_a.A)"),)
+        log = "engine\tRun tests\tFAIL: test_x (tests.test_a.A.test_x)\n" + "a line of the log\n" * 1000
+        earlier = (Attempt(1, "failure", ("engine",), 4.0, log),)
         new, old = replace(pipe("n", created=NOW - 100), attempt=2), replace(pipe("o", created=NOW - 9000), attempt=2)
         p = Counting(settings(), {}, [new, old], attempts={"n": earlier, "o": earlier})
-        first = control.held_attempts("acme/App", p, [new, old], NOW - 10_000)
-        again = control.held_attempts("acme/App", p, [new, old], NOW - 10_000)
+        first = control.held_attempts("acme/App", p, [new, old], NOW - 10_000, measure.failed_tests)
+        again = control.held_attempts("acme/App", p, [new, old], NOW - 10_000, measure.failed_tests)
         self.assertEqual(first, again)
-        self.assertEqual(first[0], (new, earlier))
+        named = (Attempt(1, "failure", ("engine",), 4.0, tests=(("engine", "tests.test_a.A.test_x"),)),)
+        self.assertEqual(first[0], (new, named))  # the tests its log names, read once; the log itself is not held
+        self.assertNotIn("a line of the log", json.dumps(control.read_memory("acme/App")))
         self.assertEqual(p.asked_attempts, ["n", "o"])  # each asked once, then held
+        control.update_memory("acme/App", lambda m: {**m, control.ATTEMPTS: {"n/2": {"at": NOW, "attempts": [
+            [1, "failure", ["engine"], 4.0, log]]}}})  # held as an earlier build kept it, with the log
+        control.held_attempts("acme/App", p, [new], NOW - 10_000, measure.failed_tests)
+        self.assertEqual(p.asked_attempts, ["n", "o", "n"])  # not served: asked again
         newer = replace(pipe("m", created=NOW - 50), attempt=3)
         control.held_attempts("acme/App", p, [newer], NOW - 1000)  # a new one written prunes what left the window
         self.assertEqual(sorted(control.read_memory("acme/App")[control.ATTEMPTS]), ["m/3", "n/2"])
@@ -1194,11 +1222,49 @@ class TipTest(OwnState, unittest.TestCase):
     CASES = {"passed": ("main's newest commit (5d1e0c2) passed its tests.", "passed"),
              "failed": ("main's newest commit (5d1e0c2) failed its tests.", "failed"),
              "running": ("main's newest commit (5d1e0c2) is being tested.", "running"),
-             "none": ("main's newest commit (5d1e0c2) has no tests yet: the landing starts them.", "unknown")}
+             "none": ("main's newest commit (5d1e0c2) has no tests yet: the landing starts them.", "unknown"),
+             control.DOCS_ONLY: ("main's newest commit (5d1e0c2) has no tests, and needs none: it changes only paths "
+                                 "CI skips ([merge] docs_only).", "passed"),
+             control.NO_CI: ("main's newest commit (5d1e0c2) has no tests: no CI runs here, so nothing starts them.",
+                             "unknown")}
+
+    def test_a_newest_commit_with_no_tests_is_read_as_the_lane_reads_it(self):
+        """Only a commit the landing will start says it does: a docs-only one needs none, and where no CI runs
+        nothing starts them (the forge shows no checks on it from any CI either)."""
+        import re as re_
+        from sfactory.deploy import releases
+        from sfactory.merge import github as forge_github, settings as merge_settings
+        from sfactory.merge.decide import Policy
+
+        class Forge:
+            def __init__(self, root):
+                pass
+
+            def pushed(self, branch):
+                return "5d1e0c2" + "0" * 33
+
+            def commit_files(self, sha):
+                return files
+
+            def commit_checks(self, sha):
+                return ()
+
+        class Off(FakeProvider):
+            def configured(self):
+                return False
+        docs = Policy(docs_only=(re_.compile(r"docs/.*"),))
+        for why, files, provider, word in (("docs-only", ("docs/a.md",), FakeProvider(settings(), {}), control.DOCS_ONLY),
+                                           ("no CI here", ("src/a.py",), Off(settings(), {}), control.NO_CI),
+                                           ("CI runs here", ("src/a.py",), FakeProvider(settings(), {}), "none")):
+            with self.subTest(why), mock.patch.object(forge_github, "GitHubForge", Forge), \
+                    mock.patch.object(releases, "ci", lambda root, sha, policy: "none"), \
+                    mock.patch.object(merge_settings, "policy", lambda cfg: docs), \
+                    mock.patch.object(control.config_mod, "load_committed", lambda root: None):
+                self.assertEqual(control.tip_of(Path("."), "main", provider), ("5d1e0c2" + "0" * 33, word, ""))
 
     def snap(self, tip):
         p = FakeProvider(settings(), {"pool": True, "hosted": True})
-        with mock.patch.object(control, "tip_of", lambda root, branch: tip):
+        with mock.patch.object(control, "tip_of", lambda root, branch, provider: tip):
             return control.snapshot(Path("."), p, NOW)
 
     def test_the_snapshot_reads_the_newest_commit_and_its_tests(self):

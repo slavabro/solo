@@ -168,13 +168,16 @@ class WeekTest(StateCase):
                                   ("landed", "failed", lane.CHECKS, False, NOW - 8000),
                                   ("landed", "failed", lane.CHECKS, False, NOW - 6000)], causes=("k2", "k2"))
         old = a_run(NOW - 9 * 86400, [("approve-merge", "approved", "", True, NOW - 9 * 86400 + 60)])
+        unasked = a_run(NOW - 30000, [("approve-design", "approved", "", True, NOW - 29000),  # a person's yes, at
+                                      ("approve-merge", "approved", "", False, NOW - 3200)])  # design only
         self.clock.at = NOW - 3000
         self.landed(1, "l1", NOW - 2000, by=one)  # 3000 s after its yes
         self.landed(2, "l2", NOW - 1000, by=two)  # 8000 s after its yes
         self.landed(3, "l3", NOW - 8 * 86400, by=old)  # before the week
         self.landed(4, "l4", NOW - 500)  # queued by hand: no run, no yes to measure from
-        w = self.week()
-        self.assertEqual(w.landed, 3)
+        self.landed(5, "l5", NOW - 400, by=unasked)  # the merge question passed on its own: left out, never measured
+        w = self.week()  # from the design's yes
+        self.assertEqual(w.landed, 4)
         self.assertEqual(w.yes_to_landed, Figure(2, 5500.0, 8000.0))
         self.assertEqual(w.fix_rounds, 3)
         self.assertEqual(w.asked_again, 1)  # the same cause twice asked go on or stop
@@ -193,7 +196,7 @@ class WeekTest(StateCase):
         self.assertEqual((w.tested_at_landing, w.failed_at_landing), (3, 1))
         self.assertEqual((w.waiting, w.longest_wait), (2, 1500.0))
         self.assertEqual(w.per_hour(), 2 * 3600 / 800)  # 9 an hour: two at a time, 800 s the median
-        lines = dict((what, words) for what, words, _ in measure.lines(w, "main"))
+        lines = {x.what: x.words for x in measure.lines(w, "main")}
         self.assertEqual(lines["Landings whose tests failed"], "1 of 3 tested at landing (33%)")
         self.assertEqual(lines["The lane now"], "2 waiting, the longest 25 min")
         self.assertEqual(lines["Landings an hour it can do"],
@@ -207,14 +210,16 @@ class WeekTest(StateCase):
                           w.reruns), (None,) * 7)
         self.assertEqual((w.landed, w.yes_to_landed, w.fix_rounds, w.asked_again, w.waiting), (None,) * 5)
         self.assertEqual([s for s, _ in w.errors], [measure.CI_SOURCE, measure.LANE_SOURCE])
-        for what, words, _ in measure.lines(w, "main"):
-            with self.subTest(what=what):
-                self.assertTrue(words.startswith("not read: "), words)
-                self.assertIsNone(re.search(r"\b0\b", words), words)
+        for line in measure.lines(w, "main"):
+            with self.subTest(what=line.what):
+                self.assertIsNotNone(line.unread)  # the read state is a field a face branches on, never the words
+                self.assertTrue(line.words.startswith("not read: "), line.words)
+                self.assertIsNone(re.search(r"\b0\b", line.words), line.words)
+        self.assertTrue(all(x.unread is None for x in measure.lines(sample(), "main")))
         self.assertEqual(measure.place_lines(w, "main"), ["Where they ran: not read: gh: no answer"])
         nothing = self.week([run(f"m{i}", "main", f"cm{i}", secs=59 * MIN) for i in range(3)])
         self.assertIsNone(nothing.per_landed())
-        lines = dict((what, words) for what, words, _ in measure.lines(nothing, "main"))
+        lines = {x.what: x.words for x in measure.lines(nothing, "main")}
         self.assertEqual(lines["Test runs per landed change"], "none landed (3 test runs)")
         self.assertEqual(measure.lede(nothing), "No change landed this week: 3 test runs, 177 job-minutes.")
         summary = measure.summary(w, "main")
@@ -253,7 +258,7 @@ class LedeTest(unittest.TestCase):
                          "This week's landings could not be read: locked; 23 test runs, 1,357 job-minutes.")
 
     def test_the_sample_weeks_lines(self):
-        got = {what: words for what, words, _ in measure.lines(sample(), "main")}
+        got = {x.what: x.words for x in measure.lines(sample(), "main")}
         self.assertEqual(got["Test runs per landed change"],
                          "2.1 (23 test runs, 11 landed; the aim is 1, plus 1 for each fix round)")
         self.assertEqual(got["On the clock"], "median 10 min, slowest 14 min (23 test runs)")  # fmt.duration
@@ -274,8 +279,8 @@ class LedeTest(unittest.TestCase):
 
 class RerunsTest(unittest.TestCase):
     def test_the_flaky_list_by_check_and_test(self):
-        log = "engine\tRun tests\tFAIL: test_x (tests.test_lane.LaneStartsTests)"
-        failed = Attempt(1, "failure", ("engine",), 3.0, log)
+        log = "engine\tRun tests\tFAIL: test_x (tests.test_lane.LaneStartsTests.test_x)"
+        failed = Attempt(1, "failure", ("engine",), 3.0, tests=measure.failed_tests(log))
 
         def p(pid, state, commit):
             return run(pid, "lane/1", commit, state)
@@ -298,6 +303,20 @@ class FailedTestsTest(unittest.TestCase):
                 self.assertEqual(measure.failed_tests(f"shard (3)\tRun tests\t{r['sample']}"),
                                  (("shard (3)", r["names"]),))
         self.assertEqual(measure.failed_tests("engine\tRun tests\tall 412 tests passed\nok"), ())
+
+    def test_unittest_names_a_test_by_its_whole_id_as_each_python_prints_it(self):
+        whole = (("", "tests.test_lane.LaneStartsTests.test_x"),)
+        self.assertEqual(measure.failed_tests("FAIL: test_x (tests.test_lane.LaneStartsTests.test_x)"), whole)  # 3.11+
+        self.assertEqual(measure.failed_tests("ERROR: test_x (tests.test_lane.LaneStartsTests.test_x) (case=1)"),
+                         whole)  # a subTest
+        self.assertEqual(measure.failed_tests("FAIL: test_x (tests.test_lane.LaneStartsTests)"), whole)  # before 3.11
+
+    def test_the_registry_is_read_once(self):
+        measure.runners.cache_clear()
+        with mock.patch.object(measure.tomllib, "load", wraps=tomllib.load) as load:
+            measure.failed_tests("\n".join(["FAIL: test_x (a.B.test_x)"] * 50))
+            measure.failed_tests("FAIL: test_y (a.B.test_y)")
+        self.assertEqual(load.call_count, 1)
 
 
 if __name__ == "__main__":
