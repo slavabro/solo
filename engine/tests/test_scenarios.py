@@ -89,7 +89,7 @@ if skill == "review-code":  # the lenses the factory planned each answer in thei
             Path(lens["answer"]).write_text(json.dumps({"findings": found if lens["name"] == "code" else [],
                                                         "looked_at": "the diff"}))
     done()
-if "resolve the open merge" in prompt:
+if skill == "support-resolve":  # the sync: the factory merged main in and left the merge open
     for path in Path(".").rglob("*.txt"):
         text = path.read_text()
         if "<<<<<<<" in text:
