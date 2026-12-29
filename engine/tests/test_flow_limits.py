@@ -142,23 +142,36 @@ class SignalBehindTheRepo(EngineCase):
         sid = f"support-signal/local-demo/{uuid.uuid4().hex[:8]}"
         inp = SignalInput(repo=str(self.repo), project="local/demo", event="ci.failed", data={}, id=sid,
                           at="2026-12-29T10:00:00+00:00")
+        state = Path(self.settings.state)
+
+        def kept() -> list[str]:  # every file the engine's state holds: a record of the wait would be one
+            return sorted(str(p.relative_to(state)) for p in state.rglob("*")) if state.exists() else []
         with mock.patch.object(support_acts.config, "load_committed", load_committed), \
                 mock.patch.object(support_acts.install, "newer_reads", side_effect=lambda *a: ahead.is_set()):
             async with self.worker:
                 await self.current()
+                before = kept()
                 held = await self.client.start_workflow(SupportSignal.run, inp, id=sid, task_queue=TASK_QUEUE)
 
                 async def shown() -> bool:
                     return (await held.describe()).typed_search_attributes.get(attributes.WAIT) == "build"
                 await self.until(shown, "the signal to wait for the build")
+                self.assertEqual(kept(), before)  # held with no record of its own: its open workflow is the record
+                self.assertEqual(runlog.recent(project="local/demo"), [])  # and no run of the run log
                 old, self.build = self.build, f"test-{uuid.uuid4().hex[:8]}"
                 ahead.clear()  # build B reads the repo
                 async with make_worker(self.client, self.settings, build=self.build, interceptors=[self.ends]):
                     await self.current()
                     told = await ops.move_upkeep(self.client)
                     self.assertTrue(any(sid in line for line in told), told)
-                    said = await self.client.get_workflow_handle(sid).result()
-                    self.assertNotEqual(said, BEHIND)  # taken on B (here, no `[support]`: not a signal here)
+                    woken = self.client.get_workflow_handle(sid)
+                    said = await woken.result()
+                    self.assertEqual(said, "not a signal here")  # taken on B: support_take read the repo (no
+                    # `[support]` in it, so nothing to record), never `behind` again
+                    history = await woken.fetch_history()  # the run on B: it took the signal, then looked at the cases
+                    ran = [e.activity_task_scheduled_event_attributes.activity_type.name for e in history.events
+                           if e.HasField("activity_task_scheduled_event_attributes")]
+                    self.assertEqual(ran, ["support_take", "support_sweep"])
                     described = await self.client.get_workflow_handle(sid).describe()
                     self.assertEqual(
                         described.raw_description.workflow_execution_info.versioning_info.deployment_version.build_id,
@@ -416,7 +429,13 @@ class NoSilentFallback(EngineCase):
                 wid = await ops.run_flow(self.client, self.settings, str(self.repo), "demo", "task", "T-1")
                 first = await self.result(wid)
                 handle = self.client.get_workflow_handle(wid)
-                says = (await handle.query("status"))["waits_for"]
+                said: list[str] = []
+
+                async def told() -> bool:  # the run log settles first; the workflow's copy follows its activity's end
+                    said[:] = [(await handle.query("status"))["waits_for"]]
+                    return bool(said[0])
+                await self.until(told, "the workflow to say what it waits for")
+                says = said[0]
                 self.assertIn("the flow could not be read: flow.json: no such file", says)
                 self.assertIn("reminders read no settings (flow.json: no such file): one per history window", says)
                 events = list((await handle.fetch_history()).events)

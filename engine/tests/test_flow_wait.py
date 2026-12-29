@@ -9,9 +9,11 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import os
 import threading
 import unittest
 from unittest import mock
+from datetime import timedelta
 from pathlib import Path
 from typing import Any, get_args
 
@@ -23,7 +25,8 @@ from temporalio.worker import (ActivityInboundInterceptor, ActivityOutboundInter
 
 from factory_runtime.temporal import build_workflow_runner, data_converter
 from factory_runtime.temporal.liveness import Liveness
-from engine.models import FlowInput
+from engine.activities import flows as flow_acts
+from engine.models import FlowInput, FlowRef
 from engine.settings import EngineSettings
 from engine.worker import PASSTHROUGH, make_worker
 from engine.workflows.flow import FlowWorkflow
@@ -33,7 +36,7 @@ from temporalio.client import WorkflowExecutionStatus, WorkflowUpdateRPCTimeoutO
 
 from engine import attributes, ops
 from engine.factory import flow as factory_flow
-from engine.factory import runlog
+from engine.factory import install, runlog
 from tests.repo_fixture import git
 from tests.test_flow_engine import AGENT, HEARS, EngineCase, light, make_flow_repo
 
@@ -133,6 +136,44 @@ class Waits(EngineCase):
 
 GATE = {"name": "Gate", "coalesce": True, "triggers": [{"manual": True}],
         "steps": [{"id": "approve", "block": "factory:approve"}]}
+
+
+class GoingBack(EngineCase):
+    """This change reverted: `release-waits`, run on this build before an older one is made Current, ends the workflow
+    of each run waiting for an answer and leaves its run log as it was, so the older build answers it its own way and
+    nothing is left pinned to this build."""
+
+    async def test_release_ends_each_open_wait_and_leaves_the_run_log_as_it_was(self):
+        async with self.worker:
+            await self.current()
+            first = await self.result(await ops.run_flow(self.client, self.settings, str(self.repo), "demo", "task",
+                                                         "T-1"))
+            run_id = first["run_id"]  # at a person's decision, waiting open in its workflow
+            before = runlog.get(run_id)
+            wid = ops.run_workflow(self.settings, before)
+
+            preview: list[str] = []
+
+            async def listed() -> bool:
+                preview[:] = await ops.release_waits(self.client, self.settings, preview=True)
+                return any(run_id in line for line in preview)
+            await self.until(listed, "the open wait to be listed")
+            self.assertEqual(preview, [f"would end {wid}: run {run_id} keeps its wait in the run log"])
+            handle = self.client.get_workflow_handle(wid)
+            self.assertEqual((await handle.describe()).status, WorkflowExecutionStatus.RUNNING)  # a preview ends nothing
+            said = await ops.release_waits(self.client, self.settings, who="cli")
+            self.assertEqual(said, [f"released {wid}: run {run_id} keeps its wait in the run log"])
+            self.assertEqual((await handle.describe()).status, WorkflowExecutionStatus.TERMINATED)
+            after = runlog.get(run_id)
+            self.assertEqual((after.ended, after.steps), (before.ended, before.steps))  # the run log, as it was
+            self.assertEqual(factory_flow.wait_of(after).kind, "person")  # still the older build's to answer
+
+            async def gone() -> bool:
+                return not any(run_id in line for line in await ops.release_waits(self.client, self.settings,
+                                                                                  preview=True))
+            await self.until(gone, "the ended workflow to leave the listing")
+            self.assertEqual(await ops.release_waits(self.client, self.settings),
+                             ["no run waits for an answer in a workflow: nothing to release"])
 
 
 class HandOff(EngineCase):
@@ -363,6 +404,36 @@ class HeldStepCase(EngineCase):
 class Pauses(HeldStepCase):
     """Temporal's Activity pause, from a face, on a step at work."""
 
+    async def test_these_tests_run_on_the_pinned_server_which_lists_a_paused_step_by_its_pause_info(self):
+        """The design's assumptions, proved on the server version the engine is pinned to (engine/infra's compose tag,
+        test_pins): the server holds a paused step's retry (Temporal's describe says PAUSED and no attempt begins)
+        and lists it by `TemporalPauseInfo`, which `keep_pauses` reads; `TemporalReportedProblems` and
+        `TemporalWorkerDeploymentVersion` are read on the same server by test_run_health."""
+        import re
+        from temporalio.api.workflowservice.v1 import GetSystemInfoRequest
+
+        compose = (Path(__file__).resolve().parents[1] / "infra" / "docker-compose.yml").read_text()
+        [pinned] = set(re.findall(r"image:\s*temporalio/server:(\S+)", compose))
+        info = await self.client.workflow_service.get_system_info(GetSystemInfoRequest())
+        self.assertEqual(info.server_version, pinned)
+        async with self.worker:
+            await self.current()
+            wid, run_id = await self.working()
+            await ops.pause_run(self.client, self.settings, run_id, "cli")
+
+            async def held() -> bool:  # the session stopped at its beat, and the server holds the step
+                states = [p.state for p in await self.pending(wid) if p.activity_type.name == "run_agent_session"]
+                return states == [PendingActivityState.PENDING_ACTIVITY_STATE_PAUSED]
+            await self.until(held, "Temporal to hold the paused step")
+
+            async def listed() -> bool:
+                return wid in await ops._paused_in_temporal(self.client)
+            await self.until(listed, "the server to list the paused step by TemporalPauseInfo")
+            self.assertEqual(len(self.prompts()), 1)  # held: no other attempt began
+            self.release()
+            await ops.unpause_run(self.client, self.settings, run_id, "cli")
+            self.assertEqual((await self.result(wid))["state"], "ok")
+
     async def test_a_pause_stops_the_session_and_unpause_continues_it_in_the_same_session(self):
         async with self.worker:
             await self.current()
@@ -438,7 +509,7 @@ class Pauses(HeldStepCase):
             first = await self.result(await ops.run_flow(self.client, self.settings, str(self.repo), "demo", "task",
                                                          "T-1"))
             waiting = first["run_id"]  # at a person's decision: no step runs
-            with self.assertRaisesRegex(ops.OpError, "not running a step: waits for your decision, and a wait has "
+            with self.assertRaisesRegex(ops.OpError, "not running a step: it waits for your decision, so there is "
                                                      "nothing to pause"):
                 ops.pause_preview(self.settings, waiting)  # the confirm page is never reached for a wait
             with self.assertRaisesRegex(ops.OpError, "not running a step"):
@@ -641,6 +712,64 @@ class EveryStepActivityIsBoundedByThePauseGuard(unittest.TestCase):
         for name, first in found.items():
             calls = {c.func.id for c in ast.walk(first) if isinstance(c, ast.Call) and isinstance(c.func, ast.Name)}
             self.assertIn("after_pause", calls, f"{name}: its first statement is not the pause guard")
+
+
+PROJECT = "local/demo"  # make_flow_repo's id: its origin is a local path, so its folder names it
+
+
+class LatenessHasOneOwner(unittest.TestCase):
+    """The engine's reminder gap (`FlowActivities._gap`) and every face's lateness (`flow.wait_of`'s gap, through the
+    engine's view of the project, `ops._resolver`, and without it, as `factory inbox` reads a run the engine started)
+    ask `flow.late_after` with the same `[waits]` and window: one owner, one number."""
+
+    def setUp(self) -> None:
+        from tests.test_desk import Isolated
+
+        self.base = Isolated().isolate(self).resolve()
+        self.repo = make_flow_repo(self.base)
+        install.SETTINGS.write_text(f'repos = ["{self.repo}"]\ntime_zone = "UTC"\n')
+        env = mock.patch.dict(os.environ, {"FACTORY_ENGINE_STATE": str(self.base / "state"),
+                                           "FACTORY_RUNS_DB": str(self.base / "runs.db")})
+        env.start()
+        self.addCleanup(env.stop)
+        self.settings = EngineSettings(repos=(str(self.repo),), time_zone="UTC")
+        self.ref = FlowRef(repo=str(self.repo), project_id=PROJECT, process="demo")
+        self.acts = flow_acts.FlowActivities(None, self.settings)  # type: ignore[arg-type]
+        self.window = timedelta(days=self.settings.retention_days).total_seconds()
+
+    def waits(self, text: str) -> None:
+        """The project's `[waits]` as its person set them, committed and pushed."""
+        toml = self.repo / ".factory.toml"
+        toml.write_text(toml.read_text() + text)
+        git("commit", "-qam", "waits", cwd=self.repo)
+        git("push", "-q", "origin", "main", cwd=self.repo)
+
+    def waiting(self) -> runlog.Run:
+        """A run the engine started (no checkout of its own) at a person's decision."""
+        run = runlog.start(PROJECT, "", "demo", target="task", subject="T-1", executor="engine")
+        runlog.begin(run.id, "approve")
+        return runlog.get(run.id)
+
+    def faces(self, run: runlog.Run) -> tuple[float, float]:
+        return (factory_flow.wait_of(run, ops._resolver(self.settings)).gap, factory_flow.wait_of(run).gap)
+
+    def test_with_no_history_the_engine_and_every_face_read_the_window(self) -> None:
+        run = self.waiting()
+        self.assertEqual(self.acts._gap(self.ref, run, "approve"),
+                         (self.window, "no history to judge lateness by yet: reminded once per history window"))
+        self.assertEqual(self.faces(run), (self.window, self.window))
+
+    def test_a_persons_remind_after_seconds_is_the_engines_gap_and_every_faces(self) -> None:
+        self.waits("\n[waits]\nremind_after_seconds = 7200\n")
+        run = self.waiting()
+        self.assertEqual(self.acts._gap(self.ref, run, "approve"), (7200.0, ""))
+        self.assertEqual(self.faces(run), (7200.0, 7200.0))
+
+    def test_reminders_off_time_no_reminder_and_every_face_still_judges_the_wait(self) -> None:
+        self.waits("\n[waits]\nremind = false\n")
+        run = self.waiting()
+        self.assertEqual(self.acts._gap(self.ref, run, "approve"), (0.0, "reminders off"))
+        self.assertEqual(self.faces(run), (self.window, self.window))  # late after its window, read from state
 
 
 if __name__ == "__main__":

@@ -378,6 +378,8 @@ class Desk:
         declare("production", lambda key: self.production_read(now()))
         declare("inbox", lambda key: self._inbox_read(now()))
         declare("run.waits", lambda key: ops.waits(now()))
+        declare("run.wait", lambda key: ops.run_wait(now(), key or ""),
+                lambda key: runlog.get(key) is not None)  # a run the run log holds
         declare("answered", lambda key: ops.answered(now(), days=days_of(key)), is_days)
         declare("overview.runs", lambda key: self._runs_read(now().retention_days))
         declare("overview.plan", lambda key: ops.deploy_plan(now()))
@@ -443,11 +445,14 @@ class Desk:
             return await op(client)
         return self._on_loop(settings, run())
 
-    @staticmethod
-    def _wait(run_id: str) -> factory_flow.WaitOf | None:
-        """What the run waits on, as the one reader says it (`flow.wait_of`): its pause and how late it is."""
-        run = runlog.get(run_id)
-        return factory_flow.wait_of(run) if run is not None else None
+    def _wait(self, run_id: str) -> Reading[factory_flow.WaitOf | None]:
+        """What the run waits on (`run.wait`, read through its declared fetch, so the run part names it and a pause or a
+        reminder recorded is pushed): its pause, and the facts its lateness is said from as the page draws. A read that
+        failed is forgotten: the page says the rest without it, and the next look asks again."""
+        got: Reading[factory_flow.WaitOf | None] = self.readings.read("run.wait", run_id)
+        if got.error:
+            self.readings.of("run.wait").forget(run_id)
+        return got
 
     def _heard(self, settings: EngineSettings, run: Any) -> Reading[ops.Heard | None] | None:
         """What the run's running activity was last heard doing, kept behind the page (`run.heard`, read through its

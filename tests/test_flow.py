@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -632,21 +633,115 @@ class WaitOfTests(Base):
         finally:
             con.close()
 
+    def with_waits(self, waits: str) -> None:
+        """The project's `[waits]`, as its person set them: a project of its own, whose committed settings say so."""
+        self.repo = make_project(self.base / "own", toml='[verify]\ncommands = ["test -f built"]\n' + waits)
+
+    def answered_in(self, hours: float) -> None:
+        """A past run whose person answered its approval `hours` after it was asked: the history's own times."""
+        past = runlog.start(SHOP, str(self.repo), "feature", target="task", subject="T-1")
+        runlog.begin(past.id, "approve")
+        runlog.end(past.id, "approved", person=True)
+        runlog.finish(past.id, "ok")
+        ended = runlog.get(past.id).steps[-1].ended
+        begun = (runlog.parse_ts(ended) - dt.timedelta(hours=hours)).isoformat(timespec="microseconds")
+        con = runlog.connect()
+        try:
+            con.execute("UPDATE steps SET begun=? WHERE run=?", (begun, past.id))
+            con.commit()
+        finally:
+            con.close()
+
     def test_a_wait_reads_late_after_its_window_from_state_with_no_reminder_sent(self):
-        """Lateness is read from state when asked (flow.late_after past the wait's since), not from reminders: a wait
-        whose person turned reminders off reads late all the same, on every face's one reader, and no reminder is sent.
-        With no answered wait in the history, the window is the history kept (engine.toml retention_days)."""
+        """The waiver of workflows.human-deadline rests on this: a wait whose person set `[waits] remind = false` has no
+        reminder timer (the engine's gap is 0, "reminders off"), and its lateness is still read from state when asked
+        (flow.late_after past the wait's since): it reads late after its window on every face's one reader, and no
+        reminder is sent. With no answered wait in the history, the window is the history kept (retention_days)."""
+        self.with_waits("[waits]\nremind = false\n")
         run = self.at_approve()
+        window = engine_mod.shared().retention_days
+        self.assertEqual(flow.remind_gap(run, "approve", flow.run_waits(run), window), (0.0, "reminders off"))
         self.assertEqual((flow.wait_of(run).late, flow.late_words(flow.wait_of(run))), (False, ""))  # just opened
-        self.aged(run.id, engine_mod.shared().retention_days - 1)
+        self.aged(run.id, window - 1)
         self.assertFalse(flow.wait_of(runlog.get(run.id)).late)  # inside its window
-        self.aged(run.id, engine_mod.shared().retention_days + 1)
+        self.aged(run.id, window + 1)
         wait = flow.wait_of(runlog.get(run.id))
         self.assertEqual((wait.kind, wait.late, wait.reminded), ("person", True, 0))
         self.assertEqual(flow.late_words(wait), "late: no reminder sent")
         self.assertEqual(runlog.reminders(run.id, run.open_step.seq), 0)  # reading it sent nothing
-        runlog.remind(run.id, run.open_step.seq, "approve", 60.0)  # once the engine has reminded, it says how often
+
+    def test_with_reminders_on_the_same_wait_says_how_often_it_was_reminded(self):
+        """The contrast: reminders on (the default), the engine's gap is the faces' gap, and once it has reminded, every
+        face says how often."""
+        run = self.at_approve()
+        window = engine_mod.shared().retention_days
+        self.assertEqual(flow.remind_gap(run, "approve", flow.run_waits(run), window)[0], flow.wait_of(run).gap)
+        self.aged(run.id, window + 1)
+        runlog.remind(run.id, run.open_step.seq, "approve", 60.0)
         self.assertEqual(flow.late_words(flow.wait_of(runlog.get(run.id))), "late: reminded 1 time")
+
+    def test_lateness_has_one_owner_and_the_faces_and_the_engine_read_the_same_gap(self):
+        """flow.late_after takes the project's [waits] in its one signature: a person's `remind_after_seconds` wins
+        over a gap worked out from past answers, which wins over the window with no history; the faces' gap
+        (`WaitOf.gap`) and the engine's reminder gap (`remind_gap`, what `_gap` returns) are the same number."""
+        window = engine_mod.shared().retention_days
+        run = self.at_approve()
+        no_history = flow.late_after(run, "approve", flow.run_waits(run), window)
+        self.assertEqual(no_history, (dt.timedelta(days=window).total_seconds(),
+                                      "no history to judge lateness by yet: reminded once per history window"))
+        self.assertEqual(flow.wait_of(run).gap, no_history[0])
+        self.answered_in(2)
+        self.answered_in(0.5)
+        from_history = flow.late_after(run, "approve", flow.run_waits(run), window)
+        self.assertAlmostEqual(from_history[0], 7200.0, delta=1)  # the longest past answer
+        self.assertEqual(from_history[1], "")
+        self.aged(run.id, 1 / 24)
+        self.assertFalse(flow.wait_of(runlog.get(run.id)).late)  # an hour in, judged by two
+        self.aged(run.id, 3 / 24)
+        self.assertTrue(flow.wait_of(runlog.get(run.id)).late)
+        for waits in (config.Waits(), config.Waits(remind=False)):  # off or on, the same lateness
+            with self.subTest(remind=waits.remind):
+                self.assertEqual(flow.late_after(run, "approve", waits, window), from_history)
+        self.assertEqual(flow.late_after(run, "approve", config.Waits(remind_after_seconds=86400), window),
+                         (86400.0, ""))
+
+    def test_a_persons_gap_longer_than_the_history_holds_the_faces_as_it_holds_the_reminder(self):
+        """`remind_after_seconds = 86400` where past answers took two hours: three hours in, no face says late, as
+        the engine sends no reminder before a day."""
+        self.with_waits("[waits]\nremind_after_seconds = 86400\n")
+        self.answered_in(2)
+        run = self.at_approve()
+        window = engine_mod.shared().retention_days
+        self.assertEqual(flow.remind_gap(run, "approve", flow.run_waits(run), window), (86400.0, ""))
+        self.aged(run.id, 3 / 24)
+        wait = flow.wait_of(runlog.get(run.id))
+        self.assertEqual((wait.gap, wait.late, flow.late_words(wait)), (86400.0, False, ""))
+        self.aged(run.id, 1 + 1 / 24)
+        self.assertTrue(flow.wait_of(runlog.get(run.id)).late)
+
+    def test_a_since_or_settings_that_cannot_be_read_leave_the_wait_not_late(self):
+        """Nothing is claimed from what could not be read: an unparseable since, an unreadable engine.toml, and
+        settings that cannot be read each leave the wait unjudged (gap 0), never late."""
+        run = self.at_approve()
+        con = runlog.connect()
+        try:
+            con.execute("UPDATE steps SET begun=? WHERE run=? AND ended IS NULL", ("not a time", run.id))
+            con.commit()
+        finally:
+            con.close()
+        wait = flow.wait_of(runlog.get(run.id))
+        self.assertEqual((wait.kind, wait.gap, wait.late), ("person", 0.0, False))
+        self.aged(run.id, engine_mod.shared().retention_days + 1)  # long past any window
+        broken = self.base / "engine.toml"
+        broken.write_text("retention_days = [")
+        unreadable = types.SimpleNamespace(shared=lambda: engine_mod.shared(broken), repo_of=engine_mod.repo_of)
+        with mock.patch.object(flow, "engine_mod", unreadable):  # engine.toml as lateness reads it (the run log,
+            wait = flow.wait_of(runlog.get(run.id))  # which reads it too, would refuse to open before)
+        self.assertEqual((wait.gap, wait.late, flow.late_words(wait)), (0.0, False, ""))
+        with mock.patch.object(config, "load_committed", side_effect=config.ConfigError("unreadable")):
+            wait = flow.wait_of(runlog.get(run.id))
+        self.assertEqual((wait.gap, wait.late), (0.0, False))
+        self.assertTrue(flow.wait_of(runlog.get(run.id)).late)  # read again, it is late: what was missing decided
 
     def test_a_paused_step_is_a_wait_saying_who_and_since_and_reads_late_like_any_other(self):
         run = self.at_approve()
@@ -659,6 +754,24 @@ class WaitOfTests(Base):
         self.aged(run.id, engine_mod.shared().retention_days + 1)
         wait = flow.wait_of(runlog.get(run.id))
         self.assertEqual((wait.kind, wait.late, flow.late_words(wait)), ("paused", True, "late: no reminder sent"))
+
+    def test_an_unreadable_pause_mark_is_decided_by_its_unread_fact_never_by_its_word(self):
+        """A mark that cannot be read is said, never judged late (nothing is claimed of it): what decides is the mark's
+        own state (`unread`), so rewording its word changes nothing."""
+        run = self.at_approve()
+        self.aged(run.id, engine_mod.shared().retention_days + 1)
+        con = runlog.connect()
+        try:
+            con.execute("UPDATE runs SET data=? WHERE id=?", (json.dumps({runlog.PAUSE: "{not json"}), run.id))
+            con.commit()
+        finally:
+            con.close()
+        wait = flow.wait_of(runlog.get(run.id))
+        self.assertEqual((wait.kind, wait.word, wait.gap, wait.late), ("paused", "Pause unreadable", 0.0, False))
+        self.assertIn("cannot be read", wait.unread)
+        reworded = dataclasses.replace(flow.pause_wait(runlog.get(run.id)), word="Unreadable")
+        with mock.patch.object(flow, "pause_wait", lambda run: reworded):
+            self.assertEqual(flow.wait_of(runlog.get(run.id)).gap, 0.0)  # the word moved; the decision did not
 
     def test_it_never_reads_the_runs_target_or_subject(self):
         run = self.at_approve()

@@ -11,6 +11,7 @@ import asyncio
 from datetime import timedelta
 import unittest
 import uuid
+from unittest import mock
 
 from temporalio import activity, workflow
 from temporalio.common import RetryPolicy
@@ -708,6 +709,40 @@ class StepErrorsTest(unittest.IsolatedAsyncioTestCase):
                          {"type": "Spawn", "message": "the commands could not start", "lost": False})
         self.assertEqual(got["flow_check"], {"type": "", "message": "", "lost": False})
         self.assertEqual([calls.count(n) for n in ("run_agent_session", "flow_exec", "flow_check")], [1, 1, 3])
+
+    async def test_a_pause_guard_that_fails_ends_the_step_once_and_is_never_retried(self):
+        """What bounds PAUSABLE when the guard itself fails: PAUSABLE retries every error but `Lost`, and the guard
+        (steppause.after_pause) raises nothing else by design, but a guard that broke would raise its own error. The
+        worker's StepErrors makes every error of a step activity but `Paused` non-retryable before the server sees
+        it, so the broken guard ends the step on its first attempt with its own cause, and no paid session starts."""
+        from engine.activities import steppause
+
+        env = await time_skipping_env(search_attributes=attributes.KEYS)
+        self.addAsyncCleanup(env.shutdown)
+        started: list[int] = []
+
+        async def broken(run_id: str, step: str) -> bool:
+            raise RuntimeError("the pause guard could not read its attempt")
+
+        @activity.defn(name="run_agent_session")
+        async def session(name: str) -> None:
+            await steppause.after_pause("r-1", "work")  # the guard, first, as every step activity
+            started.append(activity.info().attempt)  # the paid session would start here
+
+        queue = f"guard-{uuid.uuid4().hex[:6]}"
+        with mock.patch.object(steppause, "after_pause", broken):
+            async with Worker(env.client, task_queue=queue, workflows=[StepErrorsProbe], activities=[session],
+                              interceptors=[Liveness.of(EngineSettings()), StepErrors()]):  # as engine/worker.py
+                handle = await env.client.start_workflow(StepErrorsProbe.run, "run_agent_session",
+                                                         id=f"probe-guard-{queue}", task_queue=queue)
+                got = await handle.result()
+                history = await handle.fetch_history()
+        attempts = [e.activity_task_started_event_attributes.attempt for e in history.events
+                    if e.HasField("activity_task_started_event_attributes")]
+        self.assertEqual(attempts, [1])  # the server ended it on its first attempt: no retry
+        self.assertEqual(got, {"type": "RuntimeError", "message": "the pause guard could not read its attempt",
+                               "lost": False})
+        self.assertEqual(started, [])  # no session started
 
 
 if __name__ == "__main__":

@@ -21,6 +21,7 @@ from urllib.parse import urlencode
 
 from engine.desk.pages import (Col, actions, alert, change_started, confirm_button, e, empty, info, layout, lede,
                                link, part, plural, project_label, run_url_of, table, took, unread)
+from engine.factory import config as factory_config
 from engine.factory import confighome, ui, ui_fmt, ui_form, ui_list
 from engine.settings import EngineSettings
 
@@ -193,7 +194,9 @@ def branch_problem(found: dict[str, Any] | None) -> str:
 
 WAITS_INFO = ("How long runs of this project wait for a person (a decision, an agent's question, a pause), by flow and "
               "step, over the history the engine keeps, and whether a reminder helped: answered within one gap of it. "
-              "The gap between reminders is the [waits] settings above, or derived from these waits when not set.")
+              f"Whether a person is reminded is “{factory_config.WRITABLE_FACTS['waits.remind'].label}” above; the gap "
+              f"is “{factory_config.WRITABLE_FACTS['waits.remind_after_seconds'].label}”, or derived from these waits "
+              "when it is empty.")
 
 
 def waits_part(waits: dict[str, Any] | None, error: str) -> str:
@@ -208,9 +211,9 @@ def waits_part(waits: dict[str, Any] | None, error: str) -> str:
                  took(r["longest"]) if r["waits"] else "—", str(r["reminders"]),
                  f'{r["helped"]} of {r["helped"] + r["not_helped"]}' if r["helped"] + r["not_helped"] else "—"]
                 for r in waits["rows"]]
-        body = (table([Col("Flow"), Col("Step"), Col("Answered", num=True), Col("Median", num=True),
-                       Col("Longest", num=True), Col("Reminders", num=True), Col("Helped", num=True)], rows)
-                + (f'<p class="note">{e(waits["says"][:1].upper() + waits["says"][1:])}.</p>' if waits["says"] else ""))
+        body = ((lede(e(waits["says"][:1].upper() + waits["says"][1:]) + ".") if waits["says"] else "")  # the finding first
+                + table([Col("Flow"), Col("Step"), Col("Answered", num=True), Col("Median", num=True),
+                         Col("Longest", num=True), Col("Reminders", num=True), Col("Helped", num=True)], rows))
     return part("How long runs wait for you", body, info(WAITS_INFO), anchor="waits")
 
 

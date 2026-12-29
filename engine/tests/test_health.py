@@ -57,6 +57,15 @@ class VitalsTest(unittest.TestCase):
             self.assertEqual(doc["runs"]["state"], "healthy" if status == "healthy" else "unknown", name)
             self.assertEqual(bool(doc["says"]), status != "healthy", name)  # a reason whenever it is not healthy
 
+    def test_a_part_added_later_gates_a_deploy_without_a_second_list_and_only_runs_never_does(self):
+        """Which parts gate a deploy has one owner: every part `vitals` makes is a service the probe counts, but the
+        one `runs_part` makes, so a part added later reaches `services` by itself and is never silently left out."""
+        added = health.Vitals("degraded", "Engine degraded", "its disk is full",
+                              {"temporal": "healthy", "disk": "degraded", health.RUNS: "degraded"}, "1 run cannot move")
+        doc = health.document(added)
+        self.assertEqual(doc["services"], {"temporal": "healthy", "disk": "degraded"})
+        self.assertEqual(doc["runs"], {"state": "degraded", "says": "1 run cannot move"})
+
     def test_an_engine_being_read_is_neither_up_nor_degraded(self):
         v = health.vitals(live(snap=False, reading=True))  # the Desk's first read is past its wait: nothing known yet
         self.assertEqual((v.key, v.word, v.why), ("reading", "Engine being read", ""))  # neutral, and no alert

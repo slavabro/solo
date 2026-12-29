@@ -446,11 +446,16 @@ def waits_finding(read: list[dict[str, Any]], oldest: bool = True) -> str:
         verb = "waits" if len(decisions) + len(paused) == 1 else "wait"
         asked = f"; the oldest was asked at {since_words(decisions[0].get('since'))}" if decisions and oldest else ""
         said = f"{' and '.join(parts)} {verb} for you{asked}."
-    if held:
-        one = len({i.get("kind") for i in held}) == 1
-        what = (held[0].get("waits_for") or "what holds it") if one else "what holds it"
-        said += (" " if said else "") + (f"{plural(len(held), 'run', 'runs')} {'waits' if len(held) == 1 else 'wait'}"
-                                         f" for {e(str(what).removeprefix('waits for '))}: "
+    if held:  # each kind of hold named with its count, the first with its verb: "1 run waits for … and 2 for …"
+        kinds: dict[str, int] = {}
+        for i in held:
+            what = str(i.get("waits_for") or "what holds it").removeprefix("waits for ")
+            kinds[what] = kinds.get(what, 0) + 1
+        (first, n), *rest = kinds.items()
+        named = [f"{plural(n, 'run', 'runs')} {'waits' if n == 1 else 'wait'} for {e(first)}",
+                 *(f"{count} for {e(what)}" for what, count in rest)]
+        listed = named[0] if len(named) == 1 else f"{', '.join(named[:-1])} and {named[-1]}"
+        said += (" " if said else "") + (f"{listed}: "
                                          f"{'it goes on by itself' if len(held) == 1 else 'they go on by themselves'}.")
     return said
 

@@ -182,10 +182,21 @@ def shared(path: Path | None = None) -> Shared:
 def checkout_of(project: str, cwd: Path) -> Path:
     """The project's checkout: where a step runs when that is one (a session, a run's worktree), else the engine's
     registered repo of that project (a light run has no checkout of its own). LookupError when there is neither."""
-    from . import identity, outputs
+    from . import outputs
 
     if outputs.is_repo(cwd):
         return cwd
+    try:
+        return repo_of(project)
+    except LookupError:
+        raise LookupError(f"no checkout of {project} here or among the engine's repos") from None
+
+
+def repo_of(project: str) -> Path:
+    """The engine's registered repo of `project` (engine.toml `repos`): where a run the engine started is read from,
+    since it records no checkout of its own. LookupError when the engine has none."""
+    from . import identity
+
     try:
         repos = settings().get("repos", [])  # the one reader of engine.toml
     except (OSError, tomllib.TOMLDecodeError):
@@ -194,7 +205,7 @@ def checkout_of(project: str, cwd: Path) -> Path:
         path = Path(entry).expanduser()
         if path.is_dir() and identity.of(path) == project:
             return path
-    raise LookupError(f"no checkout of {project} here or among the engine's repos")
+    raise LookupError(f"no checkout of {project} among the engine's repos")
 
 
 DEFAULT_LISTEN = "127.0.0.1:8245"  # engine/settings.py's default `listen`: its one owner there; a test holds the two equal

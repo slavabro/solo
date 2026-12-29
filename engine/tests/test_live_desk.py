@@ -687,6 +687,7 @@ class ClockTest(unittest.TestCase, Isolated, Served):
             with self.subTest(kind), self.assertRaises(UnknownRead):  # never pushed: read inside another's read
                 specs(kind)
         self.assertIn("run.heard", served)  # a walk over nothing proves nothing
+        self.assertIn("run.wait", served)  # the run page's wait: since when, its gap, its reminders, never late itself
         self.assertIn("overview.runs", served)
 
         def read_all() -> dict[str, Reading[Any]]:
@@ -708,6 +709,8 @@ class ClockTest(unittest.TestCase, Isolated, Served):
                                  f"{kind}: the same facts read {self.MOVE:.0f} s later are a new version: a field "
                                  "measures the read's moment (carry the fact, or declare the field in Reader.clock)")
         self.assertIsNotNone(first["run.heard"].value)  # the open run's activity was heard: the instance is read
+        self.assertEqual((first["run.wait"].value.kind, first["run.wait"].value.asks), ("agent-question", "Which branch?"))
+        self.assertGreater(first["run.wait"].value.gap, 0)  # judged: the gap it is late after is one of its facts
         self.assertEqual([i["run"] for i in first["inbox"].value[0]], [self.open.id])  # a wait, since a moment
         self.assertEqual(first["overview.runs"].value.counted.open.keys(), again["overview.runs"].value.counted.open.keys())
         [product] = first["production"].value.products  # its parts were read, each with facts, inside its version
@@ -725,6 +728,19 @@ class ClockTest(unittest.TestCase, Isolated, Served):
         # delivery decided its next release from them, inside the same version: PR #44's rollout soaks in production
         self.assertEqual([(n.environment, n.state, n.version, n.label) for n in product.next],
                          [("production", "rolling", "4" * 40, "#44")])
+
+    def test_a_reminder_recorded_for_an_open_runs_wait_is_a_new_version_the_run_part_is_pushed(self):
+        """The run page's wait (`run.wait`, which its live part names) holds facts: read again over the same facts it
+        is the same version; a reminder the engine records is a new one, and the run log's write is a notice that
+        brings its read forward (a local reader), so an open run page says "late: reminded 1 time" without a reload."""
+        kept = self.desk.readings.of("run.wait")
+        first = kept.reread(self.open.id, kept.fetch_of(self.open.id))
+        self.assertEqual(kept.reread(self.open.id, kept.fetch_of(self.open.id)).version, first.version)
+        runlog.remind(self.open.id, runlog.get(self.open.id).open_step.seq, "check", 60.0)
+        again = kept.reread(self.open.id, kept.fetch_of(self.open.id))
+        self.assertNotEqual(again.version, first.version)
+        self.assertEqual((first.value.reminded, again.value.reminded), (0, 1))
+        self.assertTrue(READERS["run.wait"].local)
 
     def test_a_declared_clock_field_is_left_out_of_the_version_and_nothing_else(self):
         """The declaration is what the change test reads: the open steps' times move between two reads of the run

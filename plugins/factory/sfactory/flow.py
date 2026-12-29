@@ -4003,11 +4003,35 @@ class WaitOf:
     since: str  # ISO time
     asks: str = ""  # the question of an agent step, "" otherwise
     word: str = ""  # the state in a word or two, beside its mark's colour (a pause's: Paused, Pausing, Pause unreadable)
-    reminded: int = 0  # how many times the engine reminded a person of it (runlog.reminders): "late" once it has
-    # past the time answers here take (`late_after`), read from state when asked: late with no reminder too (reminders
-    # off). Only a wait only a person moves (PERSON_KINDS) is ever late
-    late: bool = False
+    reminded: int = 0  # how many times the engine reminded a person of it (runlog.reminders)
+    # the seconds after `since` it is late (`late_after`, from the project's [waits] and the history): a fact of the
+    # wait, the same the engine's reminder is timed by; 0 when it is not judged (not a wait only a person moves,
+    # PERSON_KINDS, or its since or settings could not be read: nothing is claimed). Late itself is read against the
+    # clock when it is drawn (`late`), never kept: late with no reminder too (reminders off)
+    gap: float = 0.0
+    unread: str = ""  # why it could not be read ("" when it was): what decides an unreadable wait, never its words
     item: dict[str, Any] | None = field(default=None, compare=False)  # the decision read, for the inbox: never read twice
+
+    def late_at(self) -> dt.datetime | None:
+        """The moment it is, or turns, late: `since` plus its `gap`; None when it is not judged."""
+        if not self.gap or not self.since:
+            return None
+        try:
+            since = runlog.parse_ts(self.since)
+        except ValueError:
+            return None
+        if since is None:
+            return None
+        return (since if since.tzinfo else since.replace(tzinfo=dt.timezone.utc)) + dt.timedelta(seconds=self.gap)
+
+    def is_late(self, now: dt.datetime | None = None) -> bool:
+        """Whether it is past its gap at `now` (the clock when not given)."""
+        at = self.late_at()
+        return at is not None and (now or dt.datetime.now(dt.timezone.utc)) > at
+
+    @property
+    def late(self) -> bool:
+        return self.is_late()
 
 
 # a person's decision, an agent's question, what holds a run besides a step (`runlog.HOLDS`) and a person's pause
@@ -4031,50 +4055,90 @@ def who_words(who: str) -> str:
     return f"by {who}" if who else "by someone"
 
 
-def late_words(wait: WaitOf) -> str:
+def late_words(wait: WaitOf, now: dt.datetime | None = None) -> str:
     """How late a wait for a person is, in words every face shows: "late: reminded n times"; "late: no reminder sent"
     when it is past its time with none (reminders off, or before the engine's first); "" while it is not late."""
     if wait.reminded:
         return f"late: reminded {wait.reminded} time{'' if wait.reminded == 1 else 's'}"
-    return "late: no reminder sent" if wait.late else ""
+    return "late: no reminder sent" if wait.is_late(now) else ""
 
 
-def late_after(run: runlog.Run, step: str, window_days: int, after: float = 0.0) -> tuple[float, str]:
+def run_root(run: runlog.Run) -> Path:
+    """The checkout a run's project is read from: the run's own (a run started in one), else the engine's registered
+    repo of its project (a run the engine started records none). LookupError when there is neither."""
+    return Path(run.root) if run.root else engine_mod.repo_of(run.project)
+
+
+def run_waits(run: runlog.Run, resolve: Callable[[runlog.Run], Any] | None = None) -> config_mod.Waits:
+    """The project's `[waits]` a run is judged by, at the run's pinned pair (config.revision): through `resolve` when a
+    face has the engine's view of the run's project (the read the engine's reminder makes, `merged`), else as committed
+    in `run_root`. Raises when they cannot be read: each caller says what then."""
+    opened = resolve(run) if resolve else None
+    if opened is not None:
+        with opened as project:
+            return project.cfg.waits
+    return config_mod.load_committed(run_root(run), run=run.id).waits
+
+
+def late_after(run: runlog.Run, step: str, waits: config_mod.Waits, window_days: int) -> tuple[float, str]:
     """Seconds after which a wait for a person at `step` is late, and, when not from the history, what it is taken from:
-    the one owner of lateness (the engine's reminder gap, `flow_remind`, and every face's "late", `wait_of`). `after`
-    (a person's `[waits] remind_after_seconds`) when set; else the longest past answer time in the history window
-    (`runlog.gap`); with none, the window itself: a wait that long is late by any history the engine could hold, and
-    no number is made up."""
-    if after:
-        return float(after), ""
+    the one owner of lateness. Every face's "late" (`wait_of`, `WaitOf.gap`) and the engine's reminder (`remind_gap`)
+    ask it with the project's `[waits]` (`run_waits`), which its signature requires so no caller judges without them,
+    and the history window (engine.toml `retention_days`). A person's `remind_after_seconds` when set; else the longest
+    past answer time in the window (`runlog.gap`); with none, the window itself: a wait that long is late by any
+    history the engine could hold, and no number is made up. Reminders off change no lateness, only whether a reminder
+    is sent (`remind_gap`)."""
+    if waits.remind_after_seconds:
+        return float(waits.remind_after_seconds), ""
     window = dt.timedelta(days=window_days)
     found = runlog.gap(run.project, run.process, step, dt.datetime.now(dt.timezone.utc) - window)
     return (found, "") if found else (window.total_seconds(),
                                       "no history to judge lateness by yet: reminded once per history window")
 
 
-def _late(run: runlog.Run, wait: WaitOf) -> WaitOf:
-    """The wait with whether it is late now (`late_after` past its `since`), read when asked: a wait whose reminders are
-    off reads late all the same. A since or settings that cannot be read leave it not late (nothing is claimed)."""
+def remind_gap(run: runlog.Run, step: str, waits: config_mod.Waits, window_days: int) -> tuple[float, str]:
+    """Seconds between the engine's reminders of a wait, and what they are taken from: `late_after`'s, so a reminder
+    comes when every face says late; 0 and "reminders off" when a person turned them off (the one wait with no timer,
+    late all the same by `late_after`)."""
+    if not waits.remind:
+        return 0.0, "reminders off"
+    return late_after(run, step, waits, window_days)
+
+
+def _judged(run: runlog.Run, wait: WaitOf, resolve: Callable[[runlog.Run], Any] | None = None) -> WaitOf:
+    """The wait with the gap it is late after (`late_after`, with the project's `[waits]` and the history window): a
+    fact, so a kept reading of it is the same until the wait or its settings change; late itself is read against the
+    clock as it is drawn. A since, settings or engine.toml that cannot be read leave it unjudged, never late (nothing
+    is claimed)."""
+    if not wait.step:
+        return wait
     try:
         since = runlog.parse_ts(wait.since) if wait.since else None
     except ValueError:
         return wait
-    if since is None or not wait.step:
+    if since is None:
         return wait
-    since = since if since.tzinfo else since.replace(tzinfo=dt.timezone.utc)
     try:
         window = engine_mod.shared().retention_days
-    except (OSError, ValueError, TypeError):  # engine.toml unreadable: lateness is not claimed
+        waits = run_waits(run, resolve)
+    except Exception:  # noqa: BLE001 — engine.toml or the project's settings unreadable: lateness is not claimed
         return wait
-    after, _ = late_after(run, wait.step, window)
-    waited = (dt.datetime.now(dt.timezone.utc) - since).total_seconds()
-    return replace(wait, late=True) if waited > after else wait
+    gap, _ = late_after(run, wait.step, waits, window)
+    return replace(wait, gap=gap)
 
 
 def wait_words(wait: WaitOf) -> str:
     """What a run waits for, in a few words for a list's line: the kind's words, a hold's own words."""
     return KIND_WORDS.get(wait.kind) or wait.says[:1].lower() + wait.says[1:]
+
+
+def pause_refusal(run_id: str, wait: WaitOf | None) -> str:
+    """Why a pause of the run is refused, in a sentence with its subject, the one wording every face shows (the
+    preview's refusal and the /design sample): a run that waits, or one already paused, has no step at work."""
+    if wait is None:
+        return f"run {run_id} is not running a step, so there is nothing to pause"
+    said = "it is paused already" if wait.kind == "paused" else f"it {wait_words(wait)}"
+    return f"run {run_id} is not running a step: {said}, so there is nothing to pause"
 
 
 def pause_wait(run: runlog.Run) -> WaitOf | None:
@@ -4086,7 +4150,7 @@ def pause_wait(run: runlog.Run) -> WaitOf | None:
     step = run.open_step.step if run.open_step else ""
     if pause.unread:
         return WaitOf("paused", step, f"The pause mark could not be read: {pause.unread}", pause.at,
-                      word="Pause unreadable")
+                      word="Pause unreadable", unread=pause.unread)
     if not step or pause.step not in ("", step):
         return None
     by, why = who_words(pause.who), f": “{pause.why}”" if pause.why else ""
@@ -4110,15 +4174,15 @@ def wait_of(run: runlog.Run, resolve: Callable[[runlog.Run], Any] | None = None,
     step = run.open_step.step if run.open_step else ""
     reminded = runlog.reminders(run.id, run.open_step.seq) if run.open_step else 0
     if (pause := pause_wait(run)) is not None:  # who paused it and since when, late like any wait for a person
-        return _late(run, replace(pause, reminded=reminded)) if pause.word != "Pause unreadable" else pause
+        return pause if pause.unread else _judged(run, replace(pause, reminded=reminded), resolve)
     if (item := decision_item(run, resolve, extra)) is not None and not item.get("working"):
         if item.get("unread"):
             return WaitOf(UNREAD, str(item.get("step", step)), str(item["unread"]), str(item.get("since", "")),
-                          item=item)
+                          unread=str(item["unread"]), item=item)
         question = str(item.get("question", ""))
-        return _late(run, WaitOf("agent-question" if question else "person", str(item["step"]),
-                                 question or str(item.get("step_name") or item["step"]), str(item["since"]), question,
-                                 reminded=reminded, item=item))
+        return _judged(run, WaitOf("agent-question" if question else "person", str(item["step"]),
+                                   question or str(item.get("step_name") or item["step"]), str(item["since"]),
+                                   question, reminded=reminded, item=item), resolve)
     if run.held == runlog.EVENT and (event := runlog.event_wait(run.held, run.data)) is not None:
         return WaitOf(runlog.EVENT, step, _capital(event.words), event.since)
     if run.held:
@@ -4138,7 +4202,7 @@ def decision_item(run: runlog.Run, resolve: Callable[[runlog.Run], Any] | None =
     from . import brief
 
     def own(run: runlog.Run) -> Any:
-        root = Path(run.root)
+        root = run_root(run)  # an engine run records no checkout: its project's registered repo, never this folder
         if not root.is_dir():
             raise FileNotFoundError(f"its checkout {root} is removed")
         return at_ref(root, config_mod.revision(root, config_mod.load(root).default_branch))

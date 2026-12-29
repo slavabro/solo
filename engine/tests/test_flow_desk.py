@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import dataclasses
 import hashlib
+import html
 import importlib.util
 import inspect
 import json
@@ -457,7 +458,7 @@ class FlowRenderTest(unittest.TestCase):
         self.assertNotIn("Pause…", pages.run_page(settings, v, going, [], asked, plan))
         for kind in ("person", "agent-question", "spend"):
             wait = factory_flow.WaitOf(kind=kind, step="build", says="Waits", since="2026-12-01T00:00")
-            self.assertNotIn("Pause…", pages.run_page(settings, v, going, [], known(ops.Waits()), plan, wait=wait), kind)
+            self.assertNotIn("Pause…", pages.run_page(settings, v, going, [], known(ops.Waits()), plan, wait=known(wait)), kind)
 
     def test_the_run_page_says_the_question_and_its_open_step_reads_as_its_head(self):
         """The run's question is on its page, whole; the open step's Result cell says the run's mark, as its head and
@@ -561,6 +562,26 @@ class FlowRenderTest(unittest.TestCase):
                          ["flow.runs:demo@r1", "run.heard:feature-1@h1", "run.waits@w1"])
         ended = pages.run_page(settings, v, v.spend["runs"][0], [], **reads)
         self.assertEqual(sorted(named(ended)), ["flow.runs:demo@r1", "run.heard:feature-1@h1"])
+
+    def test_the_late_fact_is_said_from_the_kept_waits_facts_as_the_page_draws(self):
+        """The run's wait is a kept reading of facts (`run.wait`: since when, the gap it is judged by, how often it was
+        reminded) that the open run's live part names, so a pause or a reminder recorded pushes it; whether it is late
+        is said from those facts as the page draws, never kept."""
+        settings = settings_mod.EngineSettings(time_zone="UTC")
+        v = view()
+        going = {**v.spend["runs"][0], "ended": None, "result": None}
+        since = (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat()
+        wait = factory_flow.WaitOf("person", "approve", "Approve the design", since, gap=3600.0)
+
+        def drawn(w: factory_flow.WaitOf) -> str:
+            return pages.run_page(settings, v, going, [], known(ops.Waits()),
+                                  wait=Reading(w, 1.0, wire="run.wait:feature-1", version="x1"))
+        page = drawn(wait)
+        self.assertIn("<dt>Late</dt><dd>late: no reminder sent</dd>", page)  # two hours in, judged by one
+        self.assertRegex(page, r'id="live-run" data-live data-reads="[^"]*run\.wait:feature-1@x1')
+        self.assertNotIn("<dt>Late</dt>", drawn(replace(wait, gap=3 * 3600.0)))  # its gap not yet past
+        self.assertIn("<dt>Late</dt><dd>late: reminded 2 times</dd>", drawn(replace(wait, reminded=2)))
+        self.assertNotIn("<dt>Late</dt>", drawn(replace(wait, gap=0.0)))  # not judged: nothing is claimed
 
     def test_a_run_sleep_held_up_says_so_beside_how_long_it_took(self):
         settings = settings_mod.EngineSettings(time_zone="UTC")
@@ -960,6 +981,28 @@ class InboxRenderTest(unittest.TestCase):
         self.assertNotIn("decision", held.split("</p>")[0])
         self.assertNotIn('action="/act/answer"', held)
         self.assertNotIn("Unpause", held)
+
+    def test_mixed_holds_name_each_kind_with_its_count(self):
+        """Runs held for different things are each named with their count, never "what holds it"."""
+        def hold(kind: str) -> dict[str, Any]:
+            wait = factory_flow.WaitOf(kind, "", runlog.holds_words(kind).capitalize(), "")
+            return {"kind": kind, "offers": "", "waits_for": factory_flow.wait_words(wait)}
+        said = inbox_pages.waits_finding([hold("spend"), hold(runlog.PLACE), hold(runlog.PLACE)])
+        self.assertEqual(said, "1 run waits for the spend switch and 2 for a run place: they go on by themselves.")
+        self.assertEqual(inbox_pages.waits_finding([hold(runlog.PLACE), hold(runlog.PLACE)]),
+                         "2 runs wait for a run place: they go on by themselves.")
+
+    def test_how_long_runs_wait_opens_on_its_finding_and_names_settings_by_their_labels(self):
+        from engine.desk import settings_pages
+        from engine.factory import config as factory_config
+
+        row = {"flow": "feature", "step": "approve", "waits": 5, "median": 10800.0, "longest": 43200.0,
+               "reminders": 5, "helped": 2, "not_helped": 3}
+        part = settings_pages.waits_part({"rows": [row], "says": "approve the design waits longest"}, "")
+        self.assertLess(part.index("Approve the design waits longest."), part.index("<table"))  # the finding first
+        self.assertNotIn("[waits]", part)
+        for name in ("waits.remind", "waits.remind_after_seconds"):
+            self.assertIn(factory_config.WRITABLE_FACTS[name].label, html.unescape(part))
 
     PAUSED = {"kind": "paused", "offers": "unpause", "outcomes": [],
               "says": "Paused by ana: “the vendor sandbox is down”; its session stopped and its work is kept",

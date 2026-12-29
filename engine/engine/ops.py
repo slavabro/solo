@@ -2732,6 +2732,16 @@ class Waits:
         return self.asks.get(run_id, "") if self.for_you(run_id) else ""
 
 
+def run_wait(settings: EngineSettings, run_id: str) -> Any:
+    """What one run waits on (`run.wait`), as the one reader says it with the engine's view of the run's project
+    (`flow.wait_of` through `_resolver`, the read the engine's reminder makes): facts only (since when, the gap it is
+    judged by, how often it was reminded), so a re-read of the same facts is the same version and a face says late as
+    it draws. The decision item read along is not kept. None when it does not wait or the run log has no such run."""
+    run = factory_runlog.get(run_id)
+    wait = factory_flow.wait_of(run, _resolver(settings)) if run is not None else None
+    return replace(wait, item=None) if wait is not None else None
+
+
 def waits(settings: EngineSettings) -> Waits:
     from engine.support import service as support_service  # it reads ops: imported where it is used
 
@@ -3212,10 +3222,9 @@ def pause_preview(settings: EngineSettings, run_id: str) -> dict[str, Any]:
     (for a person, or held: flow.wait_of says) has no step at work: refused with what it waits for."""
     run = factory_runlog.get(run_id)
     if run is None or run.ended or run.open_step is None:
-        raise OpError(f"run {run_id} is not running a step: there is nothing to pause")
+        raise OpError(factory_flow.pause_refusal(run_id, None))
     if (wait := factory_flow.wait_of(run)) is not None:
-        said = "it is already paused" if wait.kind == "paused" else factory_flow.wait_words(wait)
-        raise OpError(f"run {run_id} is not running a step: {said}, and a wait has nothing to pause")
+        raise OpError(factory_flow.pause_refusal(run_id, wait))
     return {"pauses": f"step {run.open_step.step} of run {run_id}",
             "effect": "its session stops at its next check, its work is kept, and unpause continues it in the same session"}
 
@@ -3402,7 +3411,7 @@ async def watch_run(client: Client, settings: EngineSettings, run_id: str) -> di
     assert fresh is not None
     if fresh.ended:
         return {"run": run_id, "state": "failed" if fresh.result == "failed" else "ended", "result": fresh.result or ""}
-    wait = factory_flow.wait_of(fresh)
+    wait = factory_flow.wait_of(fresh, _resolver(settings))  # judged late as every engine face judges it
     if wait is None or wait.kind not in factory_flow.PERSON_KINDS:  # it goes on by itself (a hold, or between steps)
         return {"run": run_id, "state": "still"}
     return {"run": run_id, "state": "waits", "kind": wait.kind, "waits_for": factory_flow.wait_words(wait),
@@ -3485,6 +3494,43 @@ async def reconcile_preview(client: Client, settings: EngineSettings) -> dict[st
     except RPCError as e:
         raise OpError(f"could not read Temporal: {e.message}") from e
     return {"opens": without_workflow_lines(found)}
+
+
+RELEASED = "released for an older build: the run log keeps its wait"  # the terminate reason, in Temporal's history
+
+
+async def release_waits(client: Client, settings: EngineSettings, preview: bool = False, who: Who = "cli") -> list[str]:
+    """Going back to a build older than open waits (this change reverted): run on this build before the older one is
+    made Current. Each run that waits in its workflow for a person's answer (FactoryWait `person` or
+    `agent-question`, what `keep_waits` and every wait since opened) has that workflow ended, and its run log is left as
+    it is: the run log is the one record of the wait, so the older build answers it its own way (a workflow per
+    answer) and no workflow is left pinned to this build, which then drains and is retired as any build is. A paused
+    step is named, never released: unpause it first (an older build has no unpause). A start or a support signal
+    waiting for a build, a hold and a step at work finish on this build, which stays up while they do. `preview`:
+    what it would end, ending nothing. A read of Temporal that fails is said, and nothing is ended."""
+    try:
+        found = [wf async for wf in client.list_workflows(
+            f"WorkflowType = 'FlowWorkflow' AND ExecutionStatus = 'Running' AND {attributes.WAIT.name} IS NOT NULL")]
+    except RPCError as e:
+        return [f"could not read Temporal, so no wait was released: {e.message}"]
+    lines, ended = [], []
+    for wf in found:
+        kind = wf.typed_search_attributes.get(attributes.WAIT) or ""
+        run_id = wf.typed_search_attributes.get(attributes.RUN) or ""
+        if kind == "paused":
+            lines.append(f"left {wf.id}: run {run_id} is paused: unpause it before going back")
+            continue
+        if kind not in ("person", "agent-question") or not run_id:
+            continue
+        if preview:
+            lines.append(f"would end {wf.id}: run {run_id} keeps its wait in the run log")
+            continue
+        await client.get_workflow_handle(wf.id, run_id=wf.run_id).terminate(reason=RELEASED)
+        ended.append(wf.id)
+        lines.append(f"released {wf.id}: run {run_id} keeps its wait in the run log")
+    if ended:
+        log_action(settings, who, "release-waits", "workflows", None, ended)
+    return lines or ["no run waits for an answer in a workflow: nothing to release"]
 
 
 async def stray_waits(client: Client) -> list[str]:

@@ -2184,7 +2184,7 @@ def run_page(settings: EngineSettings, view: ops.FlowView, run: dict[str, Any], 
              waits: Reading[ops.Waits], plan: ops.EntryPlan | None = None, slept: ops.Slept | None = None,
              heard: Reading[ops.Heard | None] | None = None,
              runs_now: Reading[Any] | None = None, told: Mapping[int | None, Any] | None = None,
-             wait: factory_flow.WaitOf | None = None) -> str:
+             wait: Reading[factory_flow.WaitOf | None] | None = None) -> str:
     """One run: its facts and its steps. `runs_now`: the project's open runs (`flow.runs`), which its live part names,
     so a step begun or ended, or the run's end, redraws it; `heard`: what its running step was last heard doing
     (`run.heard`), which the part names too, so a new heard record redraws it. `told`: how each step attempt and the run ended
@@ -2192,9 +2192,12 @@ def run_page(settings: EngineSettings, view: ops.FlowView, run: dict[str, Any], 
     by the request: the run's head, its question, its open step's result and its picture say it alike, and an open run
     says how current that read and its open runs' are (as_of, once: the one that says the most) and its live part
     names it, so a wait begun or answered redraws it; one not read leaves the run's own state, and says why. `wait`:
-    what it waits on as `flow.wait_of` says it: a pause (as `flow.pause_wait` words it) is said with Unpause, and a
-    wait reminded of says how late it is. An open run whose step works (no wait, not a human step) offers Pause."""
+    what it waits on as `flow.wait_of` says it (`run.wait`, a kept reading of facts: since when, the gap it is judged
+    by, how often it was reminded), which the live part names too, so a pause or a reminder redraws it: a pause (as
+    `flow.pause_wait` words it) is said with Unpause, and the page says late from those facts as it draws
+    (`flow.late_words`). An open run whose step works (no wait, not a human step) offers Pause."""
     told = told or {}
+    waiting_on = wait.value if wait is not None else None
     known = waits.value
     said = known.mark(run["id"]) if known is not None and not run["result"] else ""
     asked = known.asks_of(run["id"]) if known is not None and said else ""
@@ -2230,7 +2233,7 @@ def run_page(settings: EngineSettings, view: ops.FlowView, run: dict[str, Any], 
     length = (took((datetime.fromisoformat(run["ended"]) - datetime.fromisoformat(run["started"])).total_seconds())
               if run["ended"] else "still running")
     on = f'{run["target"]} {run["subject"]}' if run["subject"] else "the project"
-    paused_now = wait if wait is not None and wait.kind == "paused" and not run["ended"] else None
+    paused_now = waiting_on if waiting_on is not None and waiting_on.kind == "paused" and not run["ended"] else None
     if paused_now is not None:
         state = ui.pill("paused", paused_now.word)
     elif run.get("held") and not run["ended"]:
@@ -2243,7 +2246,7 @@ def run_page(settings: EngineSettings, view: ops.FlowView, run: dict[str, Any], 
         state = ui.pill(*RESULT_MARKS.get(run["result"], ("unknown", run["result"])))
     facts_ = [("Flow", e(view.name)), ("On", f"<strong>{e(on)}</strong>"),
               *([("Asks you", e(asked))] if asked else []),  # what its agent step waits on, whole on its own page
-              *([("Late", e(factory_flow.late_words(wait)))] if wait is not None and factory_flow.late_words(wait)
+              *([("Late", e(late))] if waiting_on is not None and (late := factory_flow.late_words(waiting_on))
                 and not run["ended"] else []),
               ("Started by", e(run.get("who") or "—")),
               ("Took", length), ("Cost", f'{usd(run["cost"])} <span class="note">({e(run["billing"])})</span>'),
@@ -2272,7 +2275,7 @@ def run_page(settings: EngineSettings, view: ops.FlowView, run: dict[str, Any], 
     lost = figures.lost_words(run.get("lost"))
     open_ = not run["ended"]  # its state depends on who waits on what: how current that read is, and kept so
     moving = [r for r in (waits, runs_now) if r is not None] if open_ else []  # what an open run's part is drawn from
-    body = live_region("run", [runs_now, heard, waits if open_ else None],
+    body = live_region("run", [runs_now, heard, waits if open_ else None, wait if open_ else None],
                        (lede(e(lost)) if lost else "") + ui.facts(facts_, grid=True) + because + why
                        + part("Steps", as_of(*moving)
                               + (run_picture(plan, run["steps"], said) if plan else "") + steps,
@@ -2284,7 +2287,7 @@ def run_page(settings: EngineSettings, view: ops.FlowView, run: dict[str, Any], 
         from engine.desk.settings_pages import endings_url
         menu_items.append(link(endings_url(view.project_id), "Change how endings read"))
     last = run["steps"][-1] if run["steps"] else None
-    working = last is not None and last.get("ended") is None and not said and not run.get("held") and wait is None
+    working = last is not None and last.get("ended") is None and not said and not run.get("held") and waiting_on is None
     if not run["ended"] and paused_now is None and working:  # a step at work can be paused; a wait has nothing to pause
         menu_items.append(confirm_button("flow-pause", {"run": run["id"]}, "Pause…", quiet=True))
     if not run["ended"]:  # ending a run is never the page's main thing

@@ -138,13 +138,13 @@ def _pause(state: str) -> factory_flow.WaitOf:
 def run_paused() -> str:
     """A run whose Build a person paused: the paused word on its pill, who, why and since when, and Unpause."""
     return pages.run_page(settings(), flow_view(), run_record(ended=False), [], Reading(ops.Waits(), _read_now()),
-                          None, wait=_pause("paused"))
+                          None, wait=Reading(_pause("paused"), _read_now()))
 
 
 def run_pausing() -> str:
     """A run whose pause was asked and whose step still stops at its next check: the pausing word, and Unpause."""
     return pages.run_page(settings(), flow_view(), run_record(ended=False), [], Reading(ops.Waits(), _read_now()),
-                          None, wait=_pause("pausing"))
+                          None, wait=Reading(_pause("pausing"), _read_now()))
 
 
 def confirm_pause() -> str:
@@ -157,10 +157,11 @@ def confirm_pause() -> str:
 
 
 def pause_refused() -> str:
-    """Pause asked of a run that waits for a decision: the refusal, in the preview's words."""
+    """Pause asked of a run that waits for a decision: the refusal, worded by the code the preview words it with
+    (`flow.pause_refusal`), over a sample run that waits."""
     run = run_record(ended=False)
-    return pages.error_page(settings(), "Pause", f"run {run['id']} is not running a step: it waits for your decision, "
-                            "and a wait has nothing to pause", "/runs")
+    waits = factory_flow.WaitOf("person", "approve", "Approve the design", run["started"])
+    return pages.error_page(settings(), "Pause", factory_flow.pause_refusal(run["id"], waits), "/runs")
 
 
 # ---- the flow designer and the pages under it -------------------------------------------------------------------
