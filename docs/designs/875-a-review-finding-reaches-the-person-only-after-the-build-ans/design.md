@@ -742,7 +742,7 @@ explicit `id` on each finding, so a later review can hold the same key.
     `test_after_the_person_sends_the_work_back_the_bar_may_send_back_once_more`.
 14. [x] Add the config test to `tests/test_gate_lenses.py`.
 15. [x] Add the `finding_returns` cases to `tests/test_settings_kinds.py`.
-16. Run the tests named in Testing Approach (`python3 -m unittest tests.test_gate_contract tests.test_gate_lenses
+16. [x] Run the tests named in Testing Approach (`python3 -m unittest tests.test_gate_contract tests.test_gate_lenses
     tests.test_settings_kinds tests.test_confighome`, and `(cd engine && python -m unittest tests.test_every_face)`)
     and fix what they report.
 
@@ -782,3 +782,9 @@ explicit `id` on each finding, so a later review can hold the same key.
       changed, and the ruler shows the repeated time.
 - [ ] Split? Recommended: no. The task is one capability over 13 files, and its parts (key, answers, routing,
       setting) do not work apart.
+- [ ] The engine scenario `test_a_build_that_answers_a_finding_in_its_build_md_has_the_review_judge_the_answer`
+      (`engine/tests/test_scenarios.py`, not in the Files table) had its stand-in build answer in `build.md` prose
+      only, the contract this design retires, so its bar now sent the finding back as not answered and the run never
+      reached the merge question. Recommended, and done in the build: the stand-in also answers each finding by the
+      key the bar lists, in `answers.json` (`stands`), as the updated build skills say. Nothing else in the scenario
+      changed, and it passes.
