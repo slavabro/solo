@@ -1550,6 +1550,101 @@ class EventTests(Base):
         self.assertIn("belongs only to a step that asks until-trusted", errors)
 
 
+PLAN = {"name": "Plan", "runs_in": ["session", "engine"], "triggers": [{"manual": True, "on": "task"}],
+        "steps": [{"id": "plan", "block": "repo:design", "makes": ["plan.md", "architecture.md"],
+                   "inputs": {"write_to": {"path": "docs/architecture.md"}}}]}
+# the first prompt's context for PLAN's step on a task, as it was before its attempt's lines had an owner of their own
+FIRST_PROMPT = (
+    "The task this run works on: {out}.in/task.md (its fields, its design file, the ask and its comments; read it "
+    "there, not from the tracker).\n"
+    "Your inputs:\n"
+    "- write_to: {repo}/docs/architecture.md (a path in the repo)\n"
+    "Save any file worth keeping (for a later step, or for the person who decides) in {out}; repo changes stay in the "
+    "repo, where the factory commits them after this step: never save a copy of a repo file there, the commit is its "
+    "record.\n"
+    "This step must save there: plan.md.\n"
+    "This step must write in the repo: docs/architecture.md; the factory keeps it as committed after this step.")
+
+
+class AttemptToldTests(Base):
+    """What an attempt owns (its folder, the files it must make there or in the repo) has one owner, `flow.to_make`
+    and `flow.attempt_lines`: the first prompt tells it as it always did, every prompt that continues a session into a
+    new attempt tells the new attempt's, and a file not made is told with the place it was looked for in."""
+
+    def setUp(self):
+        super().setUp()
+        self.repo = make_project(self.base, {"plan": PLAN})
+        self.p = sdlc.load(config.load(self.repo))
+        self.run_id = runlog.start(SHOP, str(self.repo), "plan", target="task", subject="T-1").id
+        self.entry = {e["id"]: e for e in flow.plan(self.p, "plan")}["plan"]
+
+    def ended(self, result: str, cause: str = "") -> runlog.Run:
+        """The step's first attempt ends `result`: what its next attempt goes on after."""
+        runlog.begin(self.run_id, "plan")
+        runlog.end(self.run_id, result, cause=cause, ending=ending_for(result, cause))
+        return runlog.get(self.run_id)
+
+    def test_the_first_prompt_is_as_it_was_byte_for_byte(self):
+        run = runlog.get(self.run_id)
+        self.assertEqual(flow.context(self.p, self.entry, run, 2),
+                         FIRST_PROMPT.format(out=outputs.folder(self.run_id, "plan", 2), repo=self.repo))
+
+    def test_a_session_going_on_after_the_world_or_a_sleep_is_told_its_new_attempts_folder_and_files(self):
+        for result, cause, go_on, said in (
+                ("failed", runlog.WORLD, flow.go_on_after_world, "Your session was stopped by a failure outside the "
+                 "change (the machine slept, a network, the engine), not by your work. Go on with the step from where "
+                 "you stopped."),
+                ("interrupted", "", flow.go_on_after_sleep, "Your session was cut off while the machine slept, not by "
+                 "your work. Go on with the step from where you stopped.")):
+            with self.subTest(result):
+                run = self.ended(result, cause)
+                attempt = run.steps[-1].attempt + 1
+                out = outputs.folder(self.run_id, "plan", attempt)
+                self.assertEqual(go_on(self.p, self.entry, run, attempt), "\n".join([
+                    said,
+                    f"Attempt {attempt}: save any file worth keeping (for a later step, or for the person who decides) "
+                    f"in {out}; repo changes stay in the repo, where the factory commits them after this step: never "
+                    "save a copy of a repo file there, the commit is its record.",
+                    "This step must save there: plan.md.",
+                    "This step must write in the repo: docs/architecture.md; the factory keeps it as committed after "
+                    "this step."]))
+
+    def looked(self, attempt: int) -> str:
+        """What the engine says it looked in for PLAN's two files in `attempt`, the home folder written `~`."""
+        return endings.redact(f"Looked for plan.md in {outputs.folder(self.run_id, 'plan', attempt)} and "
+                              f"docs/architecture.md in {self.repo}.", endingsources.HOME)
+
+    def test_each_file_not_made_is_told_with_the_place_it_was_looked_for_in(self):
+        run = runlog.get(self.run_id)
+        e = flow.not_made("Plan", 20, flow.to_make(run, self.entry, 3))
+        told = endingsources.catalogue(Path("")).told(e)
+        self.assertEqual((told.sentence, told.quote), ("Plan did not leave plan.md in its folder and "
+                                                       "docs/architecture.md in the repo, which it must make.",
+                                                       self.looked(3)))
+        # the names are its identity (what failures are grouped by): the same in another attempt, the folder only quoted
+        self.assertEqual(flow.not_made("Plan", 20, flow.to_make(run, self.entry, 4)).facts(), e.facts())
+
+    def test_a_discussed_step_that_left_no_file_is_told_the_attempt_it_checked(self):
+        """The engine's check of a step a person's session did (`check` then `check_record`, as flow_check calls
+        them): the files missing in the attempt it checked, never another's; an attempt not said names no folder."""
+        runlog.begin(self.run_id, "plan")
+        runlog.end(self.run_id, "failed", cause=runlog.CHANGE, ending=ending_for("failed", runlog.CHANGE))
+        runlog.begin(self.run_id, "plan")  # attempt 2, open: its session says it is done and left nothing
+        done = flow.check(self.p, self.run_id, "plan", discussed=True)
+        self.assertEqual((done["ok"], done["missing"], done["attempt"]), (False, ["plan.md", "architecture.md"], 2))
+        e = flow.check_record(self.p, self.run_id, "plan", done, False)
+        told = endingsources.catalogue(Path("")).told(e)
+        self.assertEqual((e.kind, told.sentence, told.quote),
+                         ("step.missing_file", "Design did not leave plan.md in its folder and "
+                          "docs/architecture.md in the repo, which it must make.", self.looked(2)))  # its block's name
+        unsaid = flow.check_record(self.p, self.run_id, "plan", {k: v for k, v in done.items() if k != "attempt"},
+                                   False)
+        # absent: its folder is not named (never attempt 0's); the worktree, which no attempt changes, still is
+        self.assertEqual((unsaid.names, unsaid.said.text if unsaid.said else ""),
+                         (e.names, endings.redact(f"Looked for docs/architecture.md in {self.repo}.",
+                                                  endingsources.HOME)))
+
+
 class PreapprovedTests(Base):
     """A human step a run was started to pass (its data says so) and an earlier step agreed to (it kept a file): through
     `flow.advance` on the shipped flows' own plans and a real run log; nothing runs."""
@@ -1668,15 +1763,18 @@ class PreapprovedTests(Base):
         run = runlog.get(run_id)
         build = {e["id"]: e for e in flow.plan(self.p, "feature-delivery")}["build"]
         self.assertEqual(flow.unmet(self.p, run, build), "")  # the latest yes is the one that counts
-        said = flow.goes_on(self.p, run, build)
+        said = flow.goes_on(self.p, run, build, 2)
         self.assertIn("`.factory.toml`, which the approved design did not", said)
+        self.assertIn(f"\nAttempt 2: save any file worth keeping (for a later step, or for the person who decides) in "
+                      f"{outputs.folder(run_id, 'build', 2)};", said)  # its own session, told the new attempt's folder
+        self.assertNotIn(str(outputs.folder(run_id, "build", 1)), said)
         self.assertFalse(flow.catches_up(self.p, run, build))  # nothing was sent back: no merge before it
         # a build that is sent back (a failure, a person's changes) starts afresh, told why
         row = runlog.begin(run_id, "build")
         runlog.end(run_id, "ok")
         runlog.begin(run_id, "approve-merge")
         runlog.end(run_id, "changes", person=True)
-        self.assertEqual(flow.goes_on(self.p, runlog.get(run_id), build), "")
+        self.assertEqual(flow.goes_on(self.p, runlog.get(run_id), build, 3), "")
 
     def test_which_shipped_approvals_carry_the_rule(self):
         def rules(pid: str) -> dict:

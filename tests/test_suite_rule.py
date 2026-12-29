@@ -121,7 +121,7 @@ class NobodyAsksForIt(unittest.TestCase):
             self.assertNotRegex(path.read_text(), r"(?i)run the (project's )?checks", path.name)
 
     def test_every_flow_was_read(self):
-        self.assertIn("flow feature-delivery, step sync", texts())
+        self.assertIn("flow feature-delivery, step gate", texts())
         self.assertTrue(json.loads((FACTORY / "sdlc/flows/feature-delivery.json").read_text())["steps"])
 
 

@@ -15,6 +15,7 @@ from pathlib import Path
 from ..causes import TEMPFAIL
 from .. import config as config_mod
 from .. import engine as install
+from ..events import git_conflicts
 from . import checks as head_checks
 from . import lane as lane_mod
 from . import queue as lane_queue
@@ -106,13 +107,14 @@ def main(argv: list[str], repo: Path | None = None) -> int:
                 Path(result).write_text(json.dumps({"summary": f"#{args.number} is red at {head[:7]}",
                                                     "facts": {"head": head}}))
 
-        def merged(word: str) -> None:  # a flow step routes on the word (its `exits`): to the landing
+        def ended(word: str) -> None:  # a flow step routes on the word (its `exits`): merged to the landing, conflict to the step that resolves it
             if result := os.environ.get("FACTORY_RESULT"):
-                Path(result).write_text(json.dumps({"summary": f"#{args.number} is merged", "outcome": word}))
+                Path(result).write_text(json.dumps({"summary": f"#{args.number} {head_checks.ENDS[word]}",
+                                                    "outcome": word}))
 
-        code, branch, url = head_checks.check_once(forge, args.number, pol, print, ci_log(cfg), hold,
-                                                   lambda seen: head_checks.keep(out, seen, args.number), out,
-                                                   ci_configured(cfg), failed_on, merged)
+        code, branch, url = head_checks.check_once(forge, args.number, pol, print, ci_log(cfg), git_conflicts(cfg.root),
+                                                   hold, lambda seen: head_checks.keep(out, seen, args.number), out,
+                                                   ci_configured(cfg), failed_on, ended)
         if code is not None:
             return code
         return waits(f"#{args.number} waits for CI to finish on {branch}", {"branch": branch}, about=url)
