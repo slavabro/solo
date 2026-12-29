@@ -40,7 +40,7 @@ not once in fifty runs somewhere else.
 - `tests/test_hostos.py`
   Contract test for `holders` on the host OS, the macOS `lsof` output read from a sample on every OS (CI runs only Linux), a test of `reaped`, and `HOLDERS` added to the every-OS table check.
 - `engine/tests/test_desk.py`
-  `Isolated.isolate` makes its folder with `leftovers.Folder`. `Served.serve` stops what it starts: it joins its serving thread, closes the Desk, and `server_close` joins every request thread. Deploy tests wait for their deploys with `hostos.reaped`. A test that the reads behind the pages end when asked.
+  `Isolated.isolate` makes its folder with `leftovers.Folder`. `Served.serve` stops what it starts: it joins its serving thread, closes the Desk, and `server_close` joins every request thread. Deploy tests hold each upgrade on a pipe they own, let it go and wait for its process to exit, then `hostos.reaped` (departure from the first design, which only reaped: the deploy ran in a unit or session of its own and outlived the test on a CI runner). A test that the reads behind the pages end when asked.
 - `engine/tests/repo_fixture.py`
   `make_repo` makes its folder with `leftovers.Folder` and registers its removal as soon as it makes it.
 - `engine/tests/test_activities.py`, `test_ci_desk.py`, `test_desk_design.py`, `test_desk_links.py`, `test_flow_desk.py`, `test_line_desk.py`, `test_live_reads.py`, `test_ops.py`, `test_production.py`, `test_rescue.py`, `test_server.py`
