@@ -250,6 +250,7 @@ class Kept(Generic[T]):
         self._key_locks: dict[Key, threading.Lock] = {}
         self._refreshing: set[Key] = set()
         self._threads: list[threading.Thread] = []  # the reads it started behind the pages: `close` joins them
+        self._closed = False  # `shut`: no read starts from then on, so `close` waits for every read there will be
         self._expired: set[Key] = set()  # changed since it was read: the next look reads it again (a local one waits for it)
         self._dirty: set[Key] = set()  # changed while its read ran: that read may be from before, so it reads again
 
@@ -399,10 +400,11 @@ class Kept(Generic[T]):
         return self.peek(key)
 
     def refresh(self, key: Key, fetch: Callable[[], T | Stamped[T]]) -> None:
-        """Read `key` again behind the pages (inline when `background` is off, as in tests); one at a time."""
+        """Read `key` again behind the pages (inline when `background` is off, as in tests); one at a time. Once shut
+        (`shut`), nothing is read: a page asking meanwhile gets what is kept, or the reading of a key never read."""
         thread: threading.Thread | None = None
         with self._lock:
-            if key in self._refreshing:
+            if self._closed or key in self._refreshing:
                 return
             self._refreshing.add(key)
             if self.background:  # kept with its key marked, started after: `close` waits for the mark to go
@@ -413,9 +415,17 @@ class Kept(Generic[T]):
         else:
             thread.start()
 
+    def shut(self) -> int:
+        """Start no read from now on (`refresh`): closed is a state, so a page request still running after the close
+        starts none. How many reads are under way, which `close` waits for."""
+        with self._lock:
+            self._closed = True
+            return len(self._refreshing)
+
     def close(self) -> None:
-        """Return once every read it started behind the pages has ended, its thread joined, and any started meanwhile.
-        Only a read's own thread unmarks its key, so once none is marked every thread kept has started."""
+        """Shut (`shut`), then return once every read it started behind the pages has ended, its thread joined. Only a
+        read's own thread unmarks its key, so once none is marked every thread kept has started."""
+        self.shut()
         while True:
             with self._settled:
                 self._settled.wait_for(lambda: not self._refreshing)
@@ -575,8 +585,12 @@ class Readings:
                 for key in picked:
                     self._on_change(name, key or "")
 
-    def close(self) -> None:
-        """Return once every read behind the pages has ended (`Kept.close`): what the Desk waits for as it closes."""
+    def close(self, waiting: Callable[[int], None] = lambda reads: None) -> None:
+        """Shut every reader, so no read starts after this, then return once every read behind the pages has ended
+        (`Kept.close`): what the Desk waits for as it closes. `waiting(reads)` is told first how many are still under
+        way, when any is (the Desk says it, so a stop that waits is not taken for a hang)."""
+        if reads := sum(kept.shut() for kept in self._kept.values()):
+            waiting(reads)
         for kept in self._kept.values():
             kept.close()
 

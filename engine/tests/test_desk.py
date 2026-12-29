@@ -311,6 +311,38 @@ class KeptTest(unittest.TestCase):
         self.assertEqual(kept.peek("k").value, 1)
         kept.close()  # nothing left to wait for: at once
 
+    def test_a_read_asked_for_after_close_starts_no_thread(self):
+        """Closed is a state, not only a wait: a page request still running after the close (accepted before the server
+        stopped) reads nothing and starts no thread, and gets what is kept or the reading of a key never read."""
+        kept: Kept[int] = Kept(Reader("t", "a test", fresh=0, bound=60))
+        calls: list[str] = []
+        kept.close()
+        others = set(threading.enumerate())
+        kept.refresh("k", lambda: calls.append("refresh") or 1)
+        got = kept.get("k", lambda: calls.append("get") or 1, until_read=True)
+        self.assertEqual((calls, set(threading.enumerate()) - others), ([], set()))
+        self.assertIsNone(got.read_at)
+        self.assertFalse(kept.under_way())
+
+    def test_the_readings_say_how_many_reads_the_close_waits_for_and_nothing_when_none(self):
+        """What the Desk says as it stops while reads are under way, so a stop that waits is not taken for a hang."""
+        readings = Readings(readers={"t": Reader("t", "a test", fresh=0, bound=60)})
+        told: list[int] = []
+        reading, go = threading.Event(), threading.Event()
+
+        def fetch() -> int:
+            reading.set()
+            go.wait()
+            return 1
+
+        readings.of("t").refresh("k", fetch)
+        reading.wait()
+        readings.close(lambda reads: (told.append(reads), go.set()))  # told first; the read ends while it waits
+        self.assertEqual(told, [1])
+        quiet: list[int] = []
+        Readings(readers={"t": Reader("t", "a test", fresh=0, bound=60)}).close(quiet.append)
+        self.assertEqual(quiet, [])
+
     def test_a_failed_refresh_keeps_the_last_answer_with_why(self):
         kept: Kept[str] = Kept(Reader("t", "a test", fresh=0, bound=60), background=False)
         self.assertEqual(kept.get("k", lambda: "good").value, "good")

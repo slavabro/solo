@@ -409,12 +409,14 @@ class Desk:
 
     def close(self) -> None:
         """End every open live stream (each one's thread returns once its view has left the hub; one opened later ends
-        at once), wait for the reads behind the pages to end (the loop still runs for those that need it), then stop
+        at once), shut the reads behind the pages and wait for those under way to end, saying how many when any is (the
+        loop still runs for those that need it; none starts after), then stop
         the engine loop and return once its thread has ended (the loop's own stop, waited for), and the threads of its
         default executor too (a name lookup of a connect), as asyncio.run ends its own."""
         self._closing.set()
         self.hub.close()
-        self.readings.close()
+        self.readings.close(lambda reads: print(
+            f"factory desk: stopping; waiting for {pages.plural(reads, 'page read')} still under way", file=sys.stderr))
         if self._stop_notices is not None:
             self._stop_notices()
             self._stop_notices = None
