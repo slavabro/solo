@@ -25,7 +25,7 @@ WAIT = """if [ "$(cat "$STATE")" = "not yet" ]; then
   printf '{"summary": "#7 is not settled", "waits": {"pr": "7"}}' > "$FACTORY_RESULT"
 fi
 """
-FLOW = {"name": "Wait", "description": "Waits for the lane.", "runs_in": ["session"], "triggers": [{"manual": True}],
+FLOW = {"name": "Wait", "description": "Waits for the lane.", "triggers": [{"manual": True}],
         "steps": [{"id": "landed", "block": "repo:wait"}, {"id": "after", "block": "repo:ok"}]}
 
 
@@ -37,8 +37,8 @@ class StepWaits(Base):
         script.write_text(WAIT)
         blocks = {
             "wait.toml": f'kind = "script"\nname = "Wait"\ndoes = "Waits."\nrun = ["sh {script}", "touch {self.ran}"]\n'
-                         'runs_in = ["session"]\nwaits = ["lane.landed", "lane.out"]\ncheckout = false\n',
-            "ok.toml": 'kind = "script"\nname = "Ok"\ndoes = "Passes."\nrun = ["true"]\nruns_in = ["session"]\n',
+                         'waits = ["lane.landed", "lane.out"]\ncheckout = false\n',
+            "ok.toml": 'kind = "script"\nname = "Ok"\ndoes = "Passes."\nrun = ["true"]\n',
         }
         for name, text in blocks.items():
             (self.repo / ".factory/blocks" / name).write_text(text)
@@ -89,7 +89,7 @@ class StepWaits(Base):
 
     def test_a_block_whose_events_are_not_the_catalogs_is_refused(self):
         (self.repo / ".factory/blocks/bad.toml").write_text(
-            'kind = "script"\nname = "Bad"\ndoes = "Waits."\nrun = ["true"]\nruns_in = ["session"]\n'
+            'kind = "script"\nname = "Bad"\ndoes = "Waits."\nrun = ["true"]\n'
             'waits = ["lane.nowhere"]\n')
         errors = sdlc.check(config.load(self.repo)).errors
         self.assertTrue(any("unknown event `lane.nowhere`" in e for e in errors), errors)

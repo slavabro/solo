@@ -108,6 +108,12 @@ A validator that gets stricter is a behaviour change too: every run checks its d
 an open run whose (already accepted) definition the new rule refuses fails on replay. In production mode a tightened
 check goes behind a patch like any other change (the old rule for runs already started).
 
+**Where runs are pinned and move by continue-as-new** (the factory's engine, [engine.md](engine.md) §6), a new build's
+code reaches an open run as a new execution at its next step boundary or wait (`AUTO_UPGRADE`), never by replaying
+changed code, so a change there is made directly. Patch markers are the fallback for an open run on an old build only:
+one that cannot move yet (it began before continue-as-new moved runs, or its build still has a poller), kept until
+`patches` reports none on the old side, then removed by the lifecycle above.
+
 ## 4. CI side
 
 - Golden runs (synthetic, in each repo) prove options and payloads per step type, both sides of every live patch.

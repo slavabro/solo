@@ -1,6 +1,5 @@
 kind = "agent"
 skill = "complete-feature"
-runs_in = ["engine", "session"]
 
 [defaults]
 # it writes the design (its checklist, and the Files table when the build needs more): the design's rules after it,

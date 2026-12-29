@@ -1,7 +1,8 @@
 """SupportSignal: one failure signal written into its project's case log, then the log looked at (engine/support.py).
 Its id is the signal's, so a signal sent again writes nothing. A repo whose config needs a newer engine build is waited
-for: its wait is recorded (engine/behind.py), and once a new build is current (the deploy tells it, or the server says
-so) it goes on as new on that build. No time ends the wait; it holds nothing meanwhile."""
+for in this workflow, with FactoryWait `build` set while it waits (Temporal's tools show it; no record of its own), and
+once a new build is current (every reconcile's `move_upkeep` signals `build_current` to a workflow on an older build, or
+the server says so) it goes on as new on that build. No time ends the wait; it holds nothing meanwhile."""
 
 from __future__ import annotations
 
@@ -11,6 +12,7 @@ from temporalio.exceptions import ActivityError, CancelledError
 
 with workflow.unsafe.imports_passed_through():
     from factory_runtime.process import STEP_RETRY
+    from engine import attributes
     from engine.models import BEHIND, SignalInput, SweepInput
 
 
@@ -24,7 +26,7 @@ def turn_ended(activity: str, result: object) -> bool:
 class SupportSignal:
     @workflow.init
     def __init__(self, inp: SignalInput) -> None:
-        self.build_current = False  # the `build_current` signal came: a new build is current (engine/behind.py)
+        self.build_current = False  # the `build_current` signal came: a new build is current (ops.move_upkeep)
 
     @workflow.signal(name="build_current")
     def a_new_build_is_current(self) -> None:
@@ -40,7 +42,10 @@ class SupportSignal:
         # run page, where a person can stop it.
         if said == BEHIND:
             if not workflow.info().is_target_worker_deployment_version_changed():
+                workflow.upsert_search_attributes([attributes.WAIT.value_set("build")])
+                workflow.set_current_details("waiting for build: the repo needs a newer engine build")
                 await workflow.wait_condition(lambda: self.build_current)
+                workflow.upsert_search_attributes([attributes.WAIT.value_unset()])  # the next run starts with none
             # The next run's first task goes to the current build (and is pinned there): how the signal reaches it.
             workflow.continue_as_new(inp, initial_versioning_behavior=workflow.ContinueAsNewVersioningBehavior.AUTO_UPGRADE)
         try:

@@ -2,7 +2,6 @@
   "name": "Change a project's flows",
   "description": "The factory's one way a face changes a flow (attach, detach, a flow's setting, a step's model, a route, an added or removed step): one step that checks the change and commits it on the config branch. Every run that starts after it reads it; runs already open keep the flows they started with.",
   "department": "cos",
-  "runs_in": ["engine", "session"],
   "parallel": true,
   "triggers": [{"manual": true}],
   "steps": [

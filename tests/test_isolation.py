@@ -55,7 +55,7 @@ class Isolation(unittest.TestCase):
         # launched inside a flow step that step's own run, step or project.
         import tempfile
         with tempfile.TemporaryDirectory() as tmp:
-            run = runlog.start("shop", tmp, "feature", target="task", subject="7", data={"pr": "7"}, executor="engine")
+            run = runlog.start("shop", tmp, "feature", target="task", subject="7", data={"pr": "7"})
             self.addCleanup(runlog.finish, run.id, "stopped")  # it leaves no open run for the tests after it
             had = dict(os.environ)
             sets = {**runenv.start(config.load(Path(tmp)), Path(tmp), run.id, "factory/a-branch"),

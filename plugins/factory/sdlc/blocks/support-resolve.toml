@@ -1,6 +1,5 @@
 kind = "agent"
 skill = "support-resolve"
-runs_in = ["engine"]
 merges_main = true
 
 [defaults]

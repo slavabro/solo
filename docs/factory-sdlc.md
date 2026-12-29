@@ -44,16 +44,17 @@ factory sdlc sources                     # the sources a step can be given as an
 factory sdlc init --steps a,b:opus,approve,factory:skillcheck,verify [--process ID] [--name N] [--pr]   # a flow from the repo's own skills and scripts, ending in open-pr (ID: default the flow task.start runs); --pr: a PR, or once moved a run of flow.add (live)
 factory step open-pr | publish-release | add-to-file | production-facts | settings-change   # the delivery Scripts, as a step runs them (below)
 factory sdlc diff BASE [HEAD] [--json] [--require settings]   # settings only, or what runs (exit 1 past --require)
-factory sdlc plan PROCESS [--json]       # the steps in the order they run, and how each runs (conversation, subagent, exec, ask)
+factory sdlc plan PROCESS [--json]       # the steps in the order they run, and how each runs (an agent session, exec, ask)
 factory sdlc show PROCESS --spend [--since 30d|all] [--json]   # tokens and cost per step (plan vs billed), runs and sessions
 factory sdlc ruler [--process P] [--since 7d|all] [--until DATE] [--json]   # per flow: each task's time (machine, waiting for a person, in a queue), failed runs by class, rework, failed rollouts, each step's time and failures, and the settings changes that landed; the engine's /projects/{project}/ruler, from the run log
 factory sdlc set PROCESS STEP KEY=VALUE [--pr]             # one setting, through the one writer; --pr: as a PR off the default branch, or once moved a run of flow.change (live)
-factory sdlc run start PROCESS [--task ID] [--data NAME=VALUE …] [--billing plan|billed]   # a run in this session, of the process as merged; --data: what it is given, as an action's inputs
-factory sdlc run next|status|stop RUN                     # what comes next; the run as recorded; end it
-factory sdlc run begin|end RUN STEP …                     # an agent step: its before / after actions run here
-factory sdlc run exec RUN STEP                            # a script step: its commands run here
+factory sdlc run status RUN                               # the run as recorded (the run log: works with the engine off)
 factory sdlc run outputs RUN                              # what each step left: result, commit, files by kind, kept files
-factory sdlc run answer RUN STEP OUTCOME                  # a human step's answer, which picks its exit
+factory engine flow run --repo R --process P [--task ID] [--data NAME=VALUE …]   # start a run in the engine; prints its id and plan
+factory engine flow watch RUN                             # returns when the run waits for you, ends or fails: what it asks and the command that answers it
+factory engine flow answer RUN STEP OUTCOME [--note "…"]  # a wait's answer, which picks its exit
+factory engine flow pause|unpause RUN [--note "…"]        # pause the running step (its work is kept), or go on with it
+factory engine flow stop RUN                              # end it where it is
 ```
 
 `init` writes `.factory.toml` when missing and the process, through the one writer (each skill is a step as it
@@ -70,45 +71,57 @@ in the same order behind the same people. **runs**: anything else in the SDLC fo
 code. **outside**: a file outside the folder. A product's CI runs `factory sdlc check` and gates a light path on
 `factory sdlc diff origin/<default> --require settings`.
 
-**Where a run executes.** A flow is defined once and two executors carry it: the engine (unattended, below) and a
-session (`factory sdlc run`, which `/factory:run` drives in a conversation). Where a flow may run is said at two
-levels: its own `runs_in`, else the project's `[sdlc] runs_in` in `.factory.toml` (default `["engine"]`; the Desk saves
-it through the `settings.change` kind `executors`). When both may, the starter names which, and nothing guesses:
-`factory sdlc run start` is a session; the Desk, `factory task run`, a schedule, an event and `factory engine flow run`
-are the engine. Every starter asks one check (`sfactory/starts.py`: `allowed`, `check`, `begin`), so a start in an
-executor the flow lacks is refused, and the refusal names the command that starts it where it may run; `factory sdlc
-check` reports a flow no executor can run and an unknown name in `[sdlc] runs_in`. The check is made at the start only:
-a run already open finishes where it began, whatever the setting says later. **A wait is one record.** When a run
-reaches a human step that asks, its executor opens that step at once and keeps its brief (`flow.wait_for_person`: the
-engine's `flow_wait`; a session's `run start`, `next` and `answer`, without the written views, which `factory brief
-RUN` writes on request). The open human step is the wait: `factory inbox`, the Desk's Inbox and Waiting for you and
-`factory engine status` all read it through one reader (`brief.waiting`), so a session run that waits is listed after
-its conversation has ended, and is answered with its printed command (`factory sdlc run answer RUN STEP OUTCOME --repo
-ROOT`) from any shell. A wait has no deadline in either executor; the inbox shows how long it has waited. The board,
-`factory task show` and the Desk's task page mark a run as waiting (with the step and, at an agent step, its question)
-from that same reader's answer (`brief.wait_marks`), never from a step's kind; a wait support's case asks the person
+**Where a run executes: the engine.** A flow is defined once and the engine carries every run of it (below), however it
+started: the Desk, `factory task run`, `factory engine flow run`, a schedule, an event, or a session through
+`/factory:run`, which drives an engine run with the engine's own commands. There is nothing to choose: a flow or block
+that still carries `runs_in` is refused by `factory sdlc check` and the loader ("`runs_in` is gone: every run executes
+in the engine"). Every starter asks one check (`sfactory/starts.py`: `check`, `begin`). A run of the old session
+executor that was open when this changed is taken over by the engine (`reconcile`'s `keep_waits`, previewed first); a
+closed one keeps "Ran in a session" in its history. **A wait is one record.** When a run reaches a human step that
+asks, or an agent step is blocked on a question, the engine opens that wait at once and keeps its brief
+(`flow.wait_for_person`, through `flow_wait`). Whether a run waits, on what and since when is said by one function,
+`flow.wait_of`, for every kind and every subject: a person's decision, an agent's question, a hold (the spend switch, a
+run place, an event) and a person's pause; a wait it cannot read is listed as `unread` with why, never hidden.
+`factory inbox`, the Desk's Inbox and Waiting for you, `factory engine status`, the board, `factory task show` and the
+Desk's task page all read it (`brief.waiting`, `brief.wait_marks`), each item offering what its kind offers: a decision
+its answer command, a pause its unpause, a hold nothing (it goes on by itself). A wait support's case asks the person
 about is the case's, so they leave it out, as the inbox does.
 **Every run works on a branch of its own.** A run of a flow that needs the code (below) gets a fresh worktree of the
 default branch (or of its `starts_at` branch) on the branch `factory/flow-<process>/<run>`, made, set up and checked
-by one piece of code in either executor (`runner.run_place`, `runner.prepare_run`): the engine before the first step
-that needs it, a session at `run start` (`flow.open_place`), which prints it as `root` and `branch` and records it as
+by one piece of code (`runner.run_place`, `runner.prepare_run`) before the first step that needs it, and recorded as
 the run's root. Its steps work and commit there; the checkout it was started from is never moved or committed to. A
 place that cannot be made ends the run failed, with why.
 
-**In the engine** (`runs_in` has `engine`, or the project's default does), a flow runs unattended as `FlowWorkflow` (engine/workflows/flow.py): the same
+**In the engine**, a flow runs unattended as `FlowWorkflow` (engine/workflows/flow.py): the same
 plan, state machine, actions and run log, in a fresh worktree of the default branch (made before the first step that
 needs the code: an agent's, or a script's unless its block says `checkout = false`, so a run that ends earlier makes none; one that
 can't be made ends the run failed), each agent step its own session on its model (`[agent] model_args`). It starts by hand (`factory engine flow run --repo R --process P`, with
 `--task T` or `--environment E` for a run on one, `--data NAME=VALUE` for what it is given), through a catalog action (below), on a
 `schedule:` trigger (a Temporal Schedule, created paused until the flow has run once by hand) or on an `event:`
-trigger (`factory engine emit EVENT`, a script step that announces it, or the event reader). A human step makes the run wait in the
-inbox (`factory engine inbox`, the Desk's Waiting for you) and ends the workflow; the answer (`factory engine flow
-answer RUN STEP OUTCOME`, or one click on the Desk) continues it in a workflow of its own. A run moves in one workflow at
-a time, the one its log names: the answer records its workflow as the run's, under the run's lock, so a question a step
-recorded as it ended (it failed the same way again), answered before the workflow that ran the step came to its wait,
-leaves that workflow nothing to move: its wait and its next read find the run gone on, and it ends. A resume takes
-the run over the same way, so a workflow still cleaning up after the run's end (its report, worktree removal and close)
-leaves the resumed run be. An answer may carry
+trigger (`factory engine emit EVENT`, a script step that announces it, or the event reader). **One wait mechanism.** A
+run that waits for a person stays open in Temporal: its one workflow waits on its own state, holding nothing, and Temporal's
+tools show what it waits for (the search attribute `FactoryWait`, its current details and its `status` Query, copies of
+what `flow.wait_of` says). The answer (`factory engine flow answer RUN STEP OUTCOME`, or one click on the Desk) is the
+workflow's `answer` Update: its validator refuses at once an answer for another step, another run or a wait already
+answered, and its handler records the answer through the one rule and writer (`flow.answer_refusal`, `flow.answer`,
+in the activity `flow_answer`) and returns only once the run log shows it. The Update's id is the wait's own,
+`answer/<run>/<step>/<attempt>` (and `/q<n>` for an agent's nth question in one attempt), so a double click and a
+client's retry after a timeout are one Update, and a different answer to the same wait is refused "already answered by
+X": the first decision wins. A wait reminds on a durable timer after the gap past waits give (`[waits]`,
+docs/factory-toml.md): each reminder is kept in the run log and told as the event `run.late`, and never decides. A run
+follows a new engine build by continue-as-new at a step boundary or a wait (same workflow id, same run; the deploy's
+`move_upkeep` signals `build_current`), never in the middle of a step. A coalesced flow's run that reaches a person
+hands itself to its own workflow (a child with `ABANDON`), so the flow's id stays free for its next pass. A run moves
+in one workflow at a time, the one its log names (`taking_over`, under the run's lock), so a resume or a take-over
+leaves a workflow still cleaning up after the run's end be. **Pause and unpause.** A person pauses a running step
+(`factory engine flow pause RUN`, the run page's Pause, with an optional note) with Temporal's Activity pause: the
+agent's session stops at its next beat, its work kept, and the run waits; unpause (`factory engine flow unpause RUN`)
+goes on in the step's own session. A script step's pause takes effect when its commands end: their result is kept, and
+the run goes on from there at the unpause. Temporal owns the pause, wherever it was made (a face or Temporal's own UI);
+the run log's mark ("pausing", then "paused by X since T") is its projection, which `reconcile` makes equal to
+Temporal's at every pass. A standing pause is a wait for a person like any other: shown, reminded and late the same
+way. The only retry of a step is the one a pause makes: any other error ends the step once with its own cause. An
+answer may carry
 a note (`--note`, the Desk's “What to change”): the step that runs again is told those words. Every agent step that runs again also gets the re-entry
 files (`flow.REENTRY_FILES`, named in its prompt: that paragraph, its last attempt, and what changed in the work since;
 `flow.reentry_files` owns them). The design review (`factory:review-design`) and the review gate (`factory:review-code`)
@@ -194,9 +207,12 @@ and its block on the Desk say why. **Stop trusting** on the block (or `factory e
 P STEP`) does the same by hand. A run stopped by hand or by its cost cap is not a miss. The streak starts again after
 the loss; trust comes back through a new `trusted_since` later than it.
 
-`/factory:run PROCESS --task ID` drives a run with these commands (the session executor). Each `run` command prints
-JSON with the step it did and `next`, and exits 1 when a step or a blocking action failed or the request was refused
-(a step that isn't the run's next). Runs are recorded in `runs.v<N>.db` (its schema version in its name) in the factory's state folder (`sfactory/runlog.py`:
+`/factory:run PROCESS --task ID` drives an engine run from a conversation: it starts it (`factory engine flow run`),
+watches it in the background (`factory engine flow watch`, the workflow's long-poll `settled` Update, deduplicated so a
+repeated or abandoned watch attaches to the one in flight), asks you each question the watch returns and runs the
+command it returned with your reply, until the run ends; its agent steps run in the engine on the project's `[agent]`
+client. With the engine off, `watch` and `answer` are refused with why ("the engine's worker is not running: `factory
+engine start`"); `status` and `outputs` read the run log. Runs are recorded in `runs.v<N>.db` (its schema version in its name) in the factory's state folder (`sfactory/runlog.py`:
 steps with their attempts, models and results; each action's exit code and time, never its output), which
 `show --spend` joins with the usage store: a turn inside a recorded run belongs to the step open at its time, billed
 as the run says; any other turn belongs to the step whose skill is its stage; turns in the same sessions that match
@@ -210,7 +226,6 @@ dir = ".factory"                 # the project's folder: processes/, blocks/
 skills_dirs = [".claude/skills"] # where a repo agent's `skill` lives (<dir>/<skill>/SKILL.md)
 extra_models = []                # model aliases beyond the catalog's
 extra_events = []                # event names this repo's sources deliver, beyond the catalog's
-runs_in = ["engine"]             # where a flow with no `runs_in` of its own may run (Where a run executes, above)
 ```
 
 ### A project makes a shipped flow its own (docs/designs/delivery-flow.md)
@@ -324,7 +339,6 @@ does = "One paragraph in plain words."
 skill = "upgrade"                # agent: the skill it runs
 run = ["skillcheck . --strict"]  # script: its commands …
 run_from = "verify"              # … or the .factory.toml setting that holds them
-runs_in = ["engine", "session"]
 needs = ["verify", "ci.gate"]    # project settings (.factory.toml, by name) that must be set: `check` says where to set one
 reads = ["merge.docs_only"]      # project settings it uses when they are set: shown, never required
 touches = "deploy"               # what its steps touch (its steps name their env)
@@ -356,7 +370,6 @@ says the same role; one that replaces a factory block (`[sdlc] replace`) takes i
 {
   "name": "Feature delivery",
   "description": "…",
-  "runs_in": ["engine", "session"],
   "triggers": [{"schedule": "0 6 * * 1"}, {"event": "pr.merged"}, {"manual": true}],
   "limits": {"budget_usd": 20},
   "steps": [
@@ -460,11 +473,10 @@ read-only tools, `agentresult.READ_ONLY_TOOLS`), stops the session, which goes o
 again in the step asks you. A client whose record format declares no read-only tools is not read this way. The same record says what the session is doing, and the step's heartbeat carries it to Temporal, where every face reads any running step's last word (a setup's or a script's too: its log's last write): the run page, the API's run (`heard`) and `factory engine status` show what it was last heard doing and how long ago, and the ruler counts sessions a person stopped. The factory sets no bound of its own on a session's silence: the client bounds its own requests. Only a state that declares its own bound is ever overdue: a tool call with its `timeout` input, or the client's cited default for it (`agentresult.DECLARED_TIMEOUTS`, Bash: `BASH_DEFAULT_TIMEOUT_MS`). Past it with nothing heard, you are asked once for that call, stop the run or keep waiting; the session works on meanwhile and the run keeps its place, and the session heard again takes the question away. A model response streaming, a retry the client announced, or a call that declares nothing is never overdue. A step that still fails keeps the check's name, exit code and output (its last 25 lines) as its note, in the
 run's engine log and in the workflow's result. They see `$FACTORY_RUN`, `$FACTORY_PROCESS`, `$FACTORY_STEP`, `$FACTORY_PHASE`,
 `$FACTORY_TARGET`, `$FACTORY_SUBJECT` (the run's task id, environment name, or empty) and `$FACTORY_ATTEMPT`. A
-script must exist in the repo and be executable. An agent step's `instructions` may name the same facts (`$FACTORY_SUBJECT`, `${FACTORY_DATA_<NAME>}`, and the rest but `$FACTORY_PHASE`): the agent reads them filled in, the same in a session and the engine (`flow.instructions`); any other `$` is left as written. `factory sdlc check` also fails a script or command that reads a variable the factory used to give and no longer does (`sdlc.RETIRED_ENV`, e.g. `$FACTORY_TASK`, now `$FACTORY_SUBJECT`), so a rename shows in a project's CI, not on its first run.
+script must exist in the repo and be executable. An agent step's `instructions` may name the same facts (`$FACTORY_SUBJECT`, `${FACTORY_DATA_<NAME>}`, and the rest but `$FACTORY_PHASE`): the agent reads them filled in, as the engine runs the step (`flow.instructions`); any other `$` is left as written. `factory sdlc check` also fails a script or command that reads a variable the factory used to give and no longer does (`sdlc.RETIRED_ENV`, e.g. `$FACTORY_TASK`, now `$FACTORY_SUBJECT`), so a rename shows in a project's CI, not on its first run.
 
-**A model means its own context.** In a session, an agent step whose step or block names a model runs as a fresh
-subagent on it; one without runs in the conversation on its model. The engine runs every step as its own session, on
-its model or the catalog's default.
+**A model means its own context.** The engine runs every agent step as its own session, on its model or the catalog's
+default.
 
 A step's value wins over its block's default, which wins over the catalog's `[defaults.<kind>]`. `factory sdlc show`
 says which one each value came from.
@@ -621,9 +633,8 @@ cannot end while a lens still runs.
 No wall time bounds an agent step: the client bounds its own requests, a call past the timeout it declared asks you
 whether to stop the run or keep waiting (above), and you can stop a run. A question about a time budget that an earlier
 build asked is still answered "continue or stop" (`factory engine flow answer RUN STEP continue`): continue goes on in
-the same session; stop fails the step with the class `budget`. In a session (`/factory:run`) a step that is
-blocked ends with `factory sdlc run end RUN STEP --result blocked --question "…"`; the answer
-(`factory sdlc run answer RUN STEP answered --note "…"`) goes back to the same conversation or subagent. The time a
+the same session; stop fails the step with the class `budget`. An agent step that is blocked returns its question
+as its result; the answer (`factory engine flow answer RUN STEP answered --note "…"`) goes back to the same session. The time a
 step waited for an answer is the person's, not the machine's: it is kept in the run log (a `waited` action of the
 step) and the ruler counts it so; a question still waiting is counted to the window's end, and one never answered
 before its step ended (a stop) is kept up to that end.
@@ -714,7 +725,7 @@ function (a clock time, a temporary path, a random id, a memory address, a numbe
 lane put the change out against, and `factory:ci-checks` the head CI was red on, so a conflict with a main that moved
 is another cause whatever its commit's characters. A cause the step did not
 have before in the run runs the work again. A cause it already had asks you on the step itself (the Inbox, the Desk,
-`factory sdlc run answer RUN STEP continue|stop`), naming both tries, their attempts and why: continue forgives that
+`factory engine flow answer RUN STEP continue|stop`), naming both tries, their attempts and why: continue forgives that
 cause and the run goes on as the failure routes; stop stops the run there. A step the machine slept through never
 asks: each sleep is a new one. A run whose every try fails some new way goes on while the way round changes the work
 (the ruler shows the machine time spent on repeated steps); when it comes back to an agent step that would read
@@ -855,7 +866,7 @@ world's (the step's one rerun). Every run that starts after it reads it: no PR, 
 keeps the pair of commits it started on (`refs/factory/flows/<run>` and `refs/factory/config-pins/<run>`); following a
 change at a step's boundary is #695. A kind whose files are the code's, or any kind on a project that has not moved,
 opens one PR off the default branch on `<prefix>-<run id>`, as before. The kinds (`settings`, `tasks`, `ci`,
-`deploy-policy`, `verify`, `template`, `executors`, `dispatch`, `support`, `limits`, `landing`, `practice`, and `revert`
+`deploy-policy`, `verify`, `template`, `dispatch`, `support`, `limits`, `landing`, `practice`, and `revert`
 and `move`, which act on the branch itself) live in `sfactory/settingskinds.py`: each takes fields, never a path, and
 touches only its own files. A setting the Flows page writes (`flow.configure`, or `flow.attach` with a setting) is
 written by its kind too (`config.WRITABLE_FACTS` names it).
@@ -1027,7 +1038,7 @@ injection**:
 - `$FACTORY_FLOW_RUN` is set in every flow step: its commands, its `before`/`after` actions, its agent and its
   setup in the engine, and a decision's brief writer. While it is there at all (even empty), the CLIs refuse to
   answer a decision and to change production, and a run or an event the CLI starts is no person's.
-- Every agent the factory runs is denied `factory engine flow answer`, `factory sdlc run answer`,
+- Every agent the factory runs is denied `factory engine flow answer`,
   `factory engine do answer`, `factory engine do production-*`, `factory engine do flow-*`, `env`, `printenv`,
   a bare `export` and its options (`export -n` un-exports; setting a variable, `export NAME=value`, runs), `unset`, any `factory engine` command naming support (`support`, `do support-close`, `act --action
   support.close`) and anything naming `FACTORY_FLOW_RUN`
@@ -1036,8 +1047,8 @@ injection**:
   and replies.
 
 They are **not a security boundary**: steps run as the user on the engine's machine and aren't sandboxed, so code a
-step writes and runs (a Makefile, a script) can get around them. `factory sdlc run answer` answers only a session's
-run; an engine run's decision is answered on the Desk or with `factory engine flow answer`. `factory sdlc check` checks what
+step writes and runs (a Makefile, a script) can get around them. A run's decision is answered on the Desk or with
+`factory engine flow answer`. `factory sdlc check` checks what
 the files show: every trigger of a flow with a production step is on an environment, and when a schedule or an event
 can start it, a human step that always asks comes before the production step.
 
@@ -1095,9 +1106,9 @@ The catalog owns both lists (`[views]`, `[review_sets]`); a project picks from t
   what does not fit is given as its path and size, with the change's stat always inline;
 - a view that doesn't apply says so.
 
-Either executor keeps the brief when a run starts waiting, while its worktree is there (Where a run executes, above). Where it shows:
+The engine keeps the brief when a run starts waiting, while its worktree is there (Where a run executes, above). Where it shows:
 - `factory brief RUN` prints it;
-- `factory inbox` lists every decision that waits, from sessions and the engine, each with its answer command;
+- `factory inbox` lists every run that waits, each with its kind and what the kind offers (its answer command, or the unpause);
 - the Desk's decision page (`/decide`, linked from the overview) shows the same brief; a page under review is drawn at the top and
   the rest is folded;
 - the run skill shows it before it asks.
@@ -1266,7 +1277,7 @@ step (on the Desk, or with `patch.skip`).
   where.
 - An agent step may not run the full suite, unattended or in a chat that has the step open: the plugin's guard hook
   refuses it (`sfactory/suite.py` says what counts) and the agent runs the tests it names. An ordinary chat runs what it
-  likes. A chat left with a step open is freed by `factory sdlc run stop RUN`.
+  likes.
 - An unattended agent step cannot change what lands: the guard refuses the lane's whole CLI (`factory pr`, every
   subcommand, a new one included) and the forge's writes to a pull request (`gh pr merge`, `ready`, `edit`, `close`,
   `reopen`, `create`, `revert`, `update-branch`; `guard.PR_WRITES`). The flow's script steps land (`queue`, `landed`,

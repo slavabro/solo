@@ -13,9 +13,12 @@ from pathlib import Path
 from collections.abc import Sequence
 from typing import Any, Callable
 
+from temporalio import activity
 from temporalio.client import Client
 from temporalio.common import VersioningBehavior, WorkerDeploymentVersion
-from temporalio.worker import Interceptor, Worker, WorkerDeploymentConfig
+from temporalio.exceptions import ApplicationError
+from temporalio.worker import (ActivityInboundInterceptor, ExecuteActivityInput, Interceptor, Worker,
+                               WorkerDeploymentConfig)
 
 from factory_runtime.temporal import build_workflow_runner, get_client
 from engine import settings as settings_mod
@@ -26,6 +29,7 @@ from engine.awake import Awake, still_open
 from engine.factory import install
 from engine.settings import DEPLOYMENT, TASK_QUEUE, EngineSettings
 from engine.workflows import WORKFLOWS
+from engine.workflows.flow import STEP_ACTIVITIES
 
 REPO = Path(__file__).resolve().parents[2]
 PASSTHROUGH = ("engine.models",)
@@ -35,6 +39,30 @@ def build_id(root: Path = REPO) -> str:
     """The Build ID of the code at `root` (one owner: sfactory/engine.py, which install and upgrade also use)."""
     result: str = install.build_id(root)
     return result
+
+
+class StepErrors(Interceptor):
+    """Every exception of a step activity but `Paused` ends the step once, with its own type and message: the only retry
+    of a step is the one a pause makes (workflows/flow.py PAUSABLE), so a bug is never retried into a false `Lost`."""
+
+    def intercept_activity(self, next: ActivityInboundInterceptor) -> ActivityInboundInterceptor:
+        return _StepErrorsInbound(next)
+
+
+class _StepErrorsInbound(ActivityInboundInterceptor):
+    async def execute_activity(self, input: ExecuteActivityInput) -> Any:
+        try:
+            return await super().execute_activity(input)
+        except ApplicationError as e:
+            if e.type == "Paused" or e.non_retryable or activity.info().activity_type not in STEP_ACTIVITIES:
+                raise
+            raise ApplicationError(e.message, *e.details, type=e.type, non_retryable=True) from e
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:  # noqa: BLE001 — any other failure ends the step with its cause
+            if activity.info().activity_type not in STEP_ACTIVITIES:
+                raise
+            raise ApplicationError(str(e), type=type(e).__name__, non_retryable=True) from e
 
 
 def make_worker(
@@ -67,6 +95,7 @@ def make_worker(
         deployment_config=deployment,
         # every activity: the one liveness bound and no time of its own, beaten for while it runs (factory_runtime/temporal/liveness.py)
         interceptors=[Liveness.of(settings),
+                      StepErrors(),  # a step activity's failure ends the step once; only a pause retries it
                       # the machine is held while a run has work in flight (engine/awake.py)
                       Awake(still_open(client), sleeps.Record(settings.state, settings.retention_days), at_once=settings.at_once.temporal),
                       *interceptors],

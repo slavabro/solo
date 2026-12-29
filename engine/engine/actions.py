@@ -206,7 +206,7 @@ def plan(settings: EngineSettings, project_id: str, action: str, subject: str = 
         elif not refused and process is not None and (taken := _takes(cfg, process, chosen, target.key, subject)):
             refused = taken
         elif not refused and process is not None and (
-                said := factory_starts.check(project, chosen, "engine", target.key, subject)):
+                said := factory_starts.check(project, chosen, target.key, subject)):
             refused = said  # the executor, the subject, what its blocks need: what the run's own start checks
         elif not refused and bad_images:
             refused = bad_images

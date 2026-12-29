@@ -337,6 +337,12 @@ class Desk:
             return await op(client)
         return self._on_loop(settings, run())
 
+    @staticmethod
+    def _pause(run_id: str) -> runlog.Pause | None:
+        """The pause mark of the run's open step, as the run log projects Temporal's pause (`pages.pause_of`)."""
+        run = runlog.get(run_id)
+        return pages.pause_of(run) if run is not None else None
+
     def _heard(self, settings: EngineSettings, run: Any) -> ops.Heard | None:
         """What the run's running activity was last heard doing, kept behind the page (`run.heard`) as every engine
         read is, its age counted on to now; None when the engine can't say (the page says the rest without it, and the
@@ -373,7 +379,11 @@ class Desk:
             pollers_error = ""
         except Exception as e:  # noqa: BLE001
             pollers, pollers_error = None, _short(e)
-        return pages.Live(snap, pollers=pollers, pollers_error=pollers_error)
+        try:  # the open runs that cannot move: a failed read is "unknown" on the page, never "none"
+            stuck, stuck_error = await ops.stuck_runs(client, settings), ""
+        except Exception as e:  # noqa: BLE001
+            stuck, stuck_error = [], _short(e)
+        return pages.Live(snap, pollers=pollers, pollers_error=pollers_error, stuck=stuck, stuck_error=stuck_error)
 
     def _live_read(self, settings: EngineSettings) -> Stamped[pages.Live]:
         try:
@@ -939,7 +949,7 @@ class Desk:
                                                 ops.run_plan(settings, runlog.get(run["id"])),
                                                 ops.run_slept(settings, run["id"]),
                                                 self._heard(settings, runlog.get(run["id"])),
-                                                ops.run_told(settings, run_id)))
+                                                ops.run_told(settings, run_id), self._pause(run_id)))
         if path == "/flow":
             try:
                 view = self.flow(settings, args.get("project", ""), args.get("process", ""), ui_list.window(args.get("days")))
@@ -1043,7 +1053,9 @@ class Desk:
             return Response(200, pages.engine_page(settings, live, ops.deploy_plan(settings),
                                                    ops.recent_deploys(settings), form, running.value, running,
                                                    readers=self.readings.overview(), changeable=api.ENGINE_SET,
-                                                   notice_html=said))
+                                                   notice_html=said, stuck_runs={
+                                                       r.id: r for st in live.stuck if st.run
+                                                       and (r := runlog.get(st.run)) is not None}))
         if path == "/deploy":
             run = ops.read_deploy(settings, args.get("id", ""))
             if run is None:
@@ -1177,6 +1189,22 @@ class Desk:
                 return Response(409, pages.error_page(settings, "Stop", str(e), "/runs"))
             return Response(200, pages.confirm_stop_run(settings, said, form, pages.run_url_of(
                 said["project"], said["flow"], said["run"])))
+        if action == "flow-pause":  # the refusal when no step runs is the preview's words
+            try:
+                said = ops.pause_preview(settings, args.get("run", ""))
+            except ops.OpError as e:
+                return Response(409, pages.error_page(settings, "Pause", str(e), "/runs"))
+            run = runlog.get(args.get("run", ""))
+            assert run is not None  # the preview found it
+            return Response(200, pages.confirm_pause_run(settings, run.id, said, form, pages.run_url_of(
+                run.project, run.process, run.id)))
+        if action == "flow-unpause":
+            run = runlog.get(args.get("run", "")) if 0 < len(args.get("run", "")) <= 200 else None
+            if run is None or run.ended:
+                return Response(409, pages.error_page(settings, "Unpause", f"run {args.get('run', '')} is not paused",
+                                                      "/runs"))
+            return Response(200, pages.confirm_unpause_run(settings, run.id, runlog.paused(run), form, pages.run_url_of(
+                run.project, run.process, run.id)))
         if action == "flow-resume":
             try:
                 said = ops.resume_preview(settings, args.get("run", ""))
@@ -1469,6 +1497,9 @@ class Desk:
             return "/runs?" + urlencode({"done": "flow-run"})
         if action in ("flow-stop", "flow-resume"):
             return pages.run_url_of(result["project"], result["flow"], result["run"])
+        if action in ("flow-pause", "flow-unpause"):  # the run page reads its own write: the mark is in the run log
+            run = runlog.get(f.get("run", ""))
+            return pages.run_url_of(run.project, run.process, run.id) if run is not None else "/runs"
         if action == "add-repo":
             return "/projects?" + urlencode({"done": "add-repo", "about": result.project}) + "#" + pages.anchor(result.project)
         if action == "remove-repo":
@@ -1641,8 +1672,12 @@ class Desk:
         except EngineDown as e:
             status, text = 503, api.error_json(api.Refused(str(e), 503, "engine-down"))
         except TimeoutError:
-            status, text = 504, api.error_json(api.Refused("the engine took too long to answer; try again", 504,
-                                                           "timeout"))
+            still = getattr(entry, "still", None) if isinstance(entry, api.Read) else None
+            if still is not None:  # a long poll (`flow-watch`): at the liveness bound it says so; its caller asks again
+                status, text = 200, api.body_json(still)
+            else:
+                status, text = 504, api.error_json(api.Refused("the engine took too long to answer; try again", 504,
+                                                               "timeout"))
         except Exception as e:  # noqa: BLE001 — a bug: said in words, never a traceback; the log has its kind
             sys.stderr.write(f"factory desk: api {entry.name} failed: {type(e).__name__}\n")
             status, text = 500, api.error_json(api.Refused("this failed in the Desk; see its log", 500, "failed"))
@@ -1687,10 +1722,10 @@ class Desk:
                                              "", markdown=suffix == ".md"))
 
     def log(self, run_id: str, settings: EngineSettings) -> Response:
-        """An engine flow run's agent log, found from its run in the run log, never from a client path."""
+        """A flow run's agent log, found from its run in the run log, never from a client path."""
         run = runlog.get(run_id) if 0 < len(run_id) <= 200 else None
-        if run is None or run.executor != "engine":
-            return Response(404, pages.message_page(settings, "Not found", "No such engine run."))
+        if run is None:
+            return Response(404, pages.message_page(settings, "Not found", "No such run."))
         ref = FlowRef(repo=run.root, project_id=run.project, process=run.process)
         file, within = Path(flow_acts.flow_paths(settings, ref, run.id).log), stores.place(settings.state, "logs")
         back = pages.run_url_of(run.project, run.process, run.id)

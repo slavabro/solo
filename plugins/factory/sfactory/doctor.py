@@ -11,7 +11,7 @@ the last step ends failed when any did, so the run's own result is the project's
     sandbox   the agent's safety box does what the config says (`factory agent probe`), `factory:probe-sandbox`
     report    the verdict, in words, for every check before it, `factory:health-report`
 
-This module is the session driver: it prepares a scratch worktree off the default branch exactly as a run prepares it
+This module drives a scratch run here: it prepares a scratch worktree off the default branch exactly as a run prepares it
 (`runner.prepare_worktree`: the repo's setup and its shared environments), then runs the project's `doctor` flow in it,
 step by step, with the same functions the engine uses (`flow.advance`, `flow.execute`). Run it after changing
 `.factory.toml`, the pinned factory, a machine, or the client's version, and before the first ticket of a new project;
@@ -143,7 +143,7 @@ def run(cfg: config_mod.Config, agent: bool = True, model: str = "", keep: bool 
         os.environ["PATH"] = f"{_shim(tmp / 'bin')}{os.pathsep}{old_path}"
         data = {"sandbox": "yes", **({"model": model} if model else {})} if agent else {}
         try:
-            run_ = starts.begin(project, process, "session", root=str(tree), data=data)
+            run_ = starts.begin(project, process, root=str(tree), data=data)  # the one start
         except (starts.StartRefused, runlog.Busy) as e:
             out(f"factory doctor: {e}")
             return 1

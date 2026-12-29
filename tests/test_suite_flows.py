@@ -3,9 +3,7 @@ runs it (CI is the one full run), and a flow of a project's own that calls it ge
 the condition after a step that changed files, the deprecation step, removing a call, and the log of a failed command. Every repo
 and `gh` here is local and synthetic. Run: python3 -m unittest discover -s tests"""
 
-import contextlib
 import dataclasses
-import io
 import json
 import os
 import sys
@@ -19,18 +17,18 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "plugins" / "factory"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # test_flow's fixtures
 
-from sfactory import callflow, causes, cli, config, flow, outputs, runlog, sdlc, upgrade  # noqa: E402
+from sfactory import callflow, causes, config, flow, outputs, runlog, sdlc, upgrade  # noqa: E402
 from sfactory.ui import flowgraph  # noqa: E402
 from test_flow import SHOP, Base, git, make_project  # noqa: E402
 
 MANUAL = [{"manual": True}]
-OK = 'kind = "script"\nname = "Ok"\ndoes = "Passes."\nrun = ["true"]\nruns_in = ["session", "engine"]\n'
+OK = 'kind = "script"\nname = "Ok"\ndoes = "Passes."\nrun = ["true"]\n'
 GATE = '[verify]\ncommands = ["test ! -f broken"]\n'
 CALLERS = ("feature-delivery", "quick-change", "upgrade")  # the delivery flows: CI's checks prove their change
 
 
 def flow_of(*steps, **over):
-    return {"name": "A flow", "runs_in": ["session", "engine"], "triggers": MANUAL, "steps": list(steps), **over}
+    return {"name": "A flow", "triggers": MANUAL, "steps": list(steps), **over}
 
 
 def call(sid, target, **over):
@@ -286,23 +284,6 @@ class Condition(Suite):
         run = runlog.start(SHOP, str(self.base), "proved")  # no repository there
         with self.assertRaisesRegex(flow.FlowError, "git cannot tell what changed against main"):
             flow.branch_changed(self.project(), run)
-
-
-class ChatDriven(Suite):
-    def test_beginning_and_ending_an_agent_step_from_a_chat_holds_and_frees_that_chat(self):
-        self.make({"proved": PROVED})
-        self.start("proved")
-        self.assertEqual(self.next(), "build")
-
-        def sdlc_run(*argv: str) -> None:
-            with contextlib.redirect_stdout(io.StringIO()):
-                self.assertEqual(cli.main(["--repo", str(self.repo), "sdlc", "run", *argv]), 0)
-
-        sdlc_run("begin", self.run_id, "build", "--session", "chat-1")
-        held = runlog.driven("chat-1")
-        self.assertEqual(held.id if held else "", self.run_id)
-        sdlc_run("end", self.run_id, "build", "--result", "ok")
-        self.assertIsNone(runlog.driven("chat-1"))
 
 
 NOTHING_KEPT = {"tasks.json": '{"tasks": []}\n'}  # the upgrade step's kept tasks: none

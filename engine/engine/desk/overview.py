@@ -380,7 +380,7 @@ def failed_runs(r: Reads, settings: EngineSettings, form: str) -> list[Problem]:
         if on(run) in seen:
             continue
         seen.add(on(run))
-        if run.executor != "engine" or run.result != "failed":
+        if run.result != "failed":
             continue
         where = link(pages.run_url_of(run.project, run.process, run.id),
                      f"{pages.project_label(run.project)} · {run.process} {run.about}".strip())

@@ -2,5 +2,4 @@ kind = "script"
 name = "Commit the flow change"
 does = "Checks the run's flow change (an attach, a detach, a flow's setting, or a flow and its ops) against the running build and commits it on the config branch: live for every run that starts after it, one commit that says who, why and which run. A setting the code needs opens a PR instead. A refusal or a conflict ends the step failed with its words; a git or network failure exits 75."
 run = ["factory flows step"]
-runs_in = ["session", "engine"]
 checkout = false

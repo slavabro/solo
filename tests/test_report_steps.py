@@ -108,7 +108,7 @@ class ReportStepRun(unittest.TestCase):
                                            "PATH": f"{bin_dir}:{os.environ['PATH']}"})
         env.start()
         self.addCleanup(env.stop)
-        process = {"name": "Show", "description": "Show a page.", "runs_in": ["session"], "triggers": [{"manual": True}],
+        process = {"name": "Show", "description": "Show a page.", "triggers": [{"manual": True}],
                    "steps": [{"id": "report", "block": "factory:report", "stage": "Show"}]}
         self.repo = make_project(base, {"show": process})
 

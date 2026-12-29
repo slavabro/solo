@@ -202,9 +202,9 @@ class Board(unittest.TestCase):
 
     def test_a_board_reads_the_runs_on_its_tasks_and_no_others(self):
         with runs_db():
-            on_task = runlog.start("o/r", "/x", "feature-delivery", target="task", subject="1", executor="engine")
-            runlog.start("o/r", "/x", "dispatch", executor="engine")  # on the project: not the board's
-            runlog.start("o/other", "/x", "feature-delivery", target="task", subject="1", executor="engine")
+            on_task = runlog.start("o/r", "/x", "feature-delivery", target="task", subject="1")
+            runlog.start("o/r", "/x", "dispatch")  # on the project: not the board's
+            runlog.start("o/other", "/x", "feature-delivery", target="task", subject="1")
             self.assertEqual([r.id for r in board.runs_of("o/r", None, tasks=[task("1")])], [on_task.id])
 
     def test_a_board_reads_the_runs_of_open_work_and_its_window_however_long_the_log(self):
@@ -217,7 +217,7 @@ class Board(unittest.TestCase):
                  task("4", status="done", closed=lately)]
 
         def ran(key: str, ended: bool = True) -> str:
-            r = runlog.start("o/r", "/x", "feature-delivery", target="task", subject=key, executor="engine")
+            r = runlog.start("o/r", "/x", "feature-delivery", target="task", subject=key)
             runlog.begin(r.id, "build")
             if ended:
                 runlog.end(r.id, "ok")
@@ -269,7 +269,7 @@ class Board(unittest.TestCase):
         end = head.index("Approved · To do") + len("Approved · To do")
         self.assertEqual((len(row), row[end - 1]), (len(head), "1"))  # the figure stands under its column's name
         with runs_db():
-            r = runlog.start("o/r", "/x", "feature-delivery", target="task", subject="1", executor="engine")
+            r = runlog.start("o/r", "/x", "feature-delivery", target="task", subject="1")
             runlog.begin(r.id, "start")
             b = self.make([task("1", status="approved")], [runlog.get(r.id)])
             self.assertEqual((b.card("1").column, b.counts["approved"]), ("stage:Design", 0))
@@ -282,7 +282,7 @@ class Board(unittest.TestCase):
         with runs_db():
             runs = []
             for key, pid in (("1", "feature-delivery"), ("2", "quality-fix")):
-                r = runlog.start("o/r", "/x", pid, target="task", subject=key, executor="engine")
+                r = runlog.start("o/r", "/x", pid, target="task", subject=key)
                 runlog.begin(r.id, "start")
                 runlog.end(r.id, "ok")
                 runlog.begin(r.id, "approve")
@@ -309,7 +309,7 @@ class Board(unittest.TestCase):
         self.assertEqual([n for n in names([]) if n != "In progress"], stages)
         for pid, step, column in (("own", "check", "Sign-off"), ("plain", "s", "Plain"), ("quality-fix", "start", None)):
             with self.subTest(pid), runs_db():
-                r = runlog.start("o/r", "/x", pid, target="task", subject="1", executor="engine")
+                r = runlog.start("o/r", "/x", pid, target="task", subject="1")
                 runlog.begin(r.id, step)
                 got = names([runlog.get(r.id)])
                 self.assertEqual(got, stages[:5] + ([column] if column else []) + stages[5:])
@@ -322,7 +322,7 @@ class Board(unittest.TestCase):
     def test_a_task_left_in_progress_stays_in_the_stage_its_run_reached(self):
         for result, stopped in (("failed", "failed"), ("ok", None)):
             with self.subTest(result), runs_db():
-                r = runlog.start("o/r", "/x", "feature-delivery", target="task", subject="1", executor="engine")
+                r = runlog.start("o/r", "/x", "feature-delivery", target="task", subject="1")
                 runlog.begin(r.id, "build")
                 runlog.finish(r.id, result)
                 card = self.make([task("1", status="in_progress")], [runlog.get(r.id)]).card("1")
@@ -330,11 +330,11 @@ class Board(unittest.TestCase):
 
     def test_only_the_newest_ended_engine_run_that_can_go_on_is_resumable(self):
         def run(result: str | None, executor: str = "engine", started: str = "2026-12-01T00:00:00+00:00"):
-            r = runlog.start("o/r", "/x", "feature-delivery", target="task", subject="1", executor=executor)
+            r = runlog.start("o/r", "/x", "feature-delivery", target="task", subject="1")
             runlog.begin(r.id, "build")
             if result:
                 runlog.finish(r.id, result)
-            return dataclasses.replace(runlog.get(r.id), started=started)
+            return dataclasses.replace(runlog.get(r.id), started=started, executor=executor)  # a closed session run: history
 
         for name, result, executor, want in (("failed on the engine", "failed", "engine", True),
                                              ("ok", "ok", "engine", False), ("still open", None, "engine", False),
@@ -350,7 +350,7 @@ class Board(unittest.TestCase):
 
     def test_a_failed_run_marks_an_open_task_stopped(self):
         with runs_db():
-            r = runlog.start("o/r", "/x", "feature-delivery", target="task", subject="1", executor="engine")
+            r = runlog.start("o/r", "/x", "feature-delivery", target="task", subject="1")
             runlog.finish(r.id, "failed")
             b = self.make([task("1")], [runlog.get(r.id)])
         self.assertEqual((b.card("1").column, b.card("1").stopped.result), ("open", "failed"))

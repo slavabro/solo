@@ -68,16 +68,18 @@ engine/                        its own pyproject + lockfile: factory-runtime (..
 
 ## 3. The flow workflow
 
-### `FlowWorkflow`: one run of a flow, alive only while it has work
+### `FlowWorkflow`: one workflow per run, open across its waits
 
-A thin durable loop over the same state machine a developer's session uses (`sfactory/flow.py` `advance`, read in
+A thin durable loop over the flow's state machine (`sfactory/flow.py` `advance`, read in
 the `flow_next` activity), so what runs next (retries, a person's answer, the end) has one owner. Every step reads
 the project from its default branch as fetched, so a run follows what is merged (D-14). The run itself is a row in
 the run log (`sfactory/runlog.py`, `runs.v<schema>.db`), not Temporal state.
 
 Workflow ID `flow/<repo>/<process>/<key>`: `manual-<8 hex>` by hand, `schedule-<n>` from a schedule (Temporal
-appends the time), `<event>-<8 hex>` from an event, `<run id>/<step>-<attempt>` for an answer. Reuse policy
-`ALLOW_DUPLICATE`.
+appends the time), `<event>-<8 hex>` from an event, `<run id>/resume-<n>` for a resume; a run that `reconcile` opens a
+workflow for, or a coalesced flow's run handed to its own workflow, is `<prefix>/<run id>`. Reuse policy
+`ALLOW_DUPLICATE`. A run keeps that one workflow from its start to its end, across every wait: an answer never starts
+another.
 
 ### The steps of one run
 
@@ -93,7 +95,7 @@ by the one rule, once for each cause (`_failed_again`); one outside a step ends 
 | agent step | `flow_begin` → `run_agent_session` → `flow_end` | begin/end once; the session: no wall time, one attempt (the world failed: `AgentFailed`, the agent exited non-zero; `AgentInterrupted`, a signal; a heartbeat that stopped): the step fails `world` and runs again once for each cause, in its own session; a call past the timeout it declared asks the person; `WAIT_CANCELLATION_COMPLETED`; non-retryable: `AgentMissing` | begin checks the run's cost cap (`limits.budget_usd`) and runs `before` actions; end runs `after` actions and records the result in the run log; one session per worktree (an exclusive lock); the pidfile records pid and start time, so a stale agent is stopped and a reused pid never is |
 | check / command | `flow_exec` | once | each command has its own timeout; a production block runs no command: the activity checks the safety rule, then asks the deploy record through engine/production.py (a release starts its rollout on this engine, whose gates still ask); that it is acting is recorded first, so a retried attempt never acts twice, and a failure is said in the step's result |
 | event step | `flow_emit` | once | starts every flow listening for the event, one level deeper (section 5) |
-| human step | `flow_wait` | once | opens the step in the run log and the workflow ends (below); asking again changes nothing |
+| human step | `flow_wait` → the `answer` Update | once | opens the wait in the run log (or reads one already open) and returns its facts; the workflow waits open, with a durable timer for its reminder (`flow_remind`, `run.late`), until the `answer` Update records the answer (`flow_answer`) (below) |
 | deliver | `deliver_report` | once | once, when the run had an agent step: collects the run's digest and sends it (`[report] with`); a report that can't be sent never changes the run's result. PRs are opened by the agent's skill through the repo's own landing |
 | clean | `remove_worktree` | once | stops any agent still in the worktree first; keeps unpushed work; a missing worktree is success |
 | close | `flow_close` | once | after three failed engine runs of the flow in a row (`runlog.failed_in_a_row`, `PAUSE_AFTER_FAILURES`), pauses the flow's schedules with a note naming the last run |
@@ -158,10 +160,23 @@ plan has none.
 **Large output stays out of history:** logs, diffs and reports live on disk, the run in the run log; payloads carry
 paths and short summaries.
 
-**People don't hold the run.** A human step opens in the inbox (`factory engine inbox`, the Desk) and the workflow
-ends, holding nothing open. The answer (`factory engine flow answer`, or the Desk) starts a new `FlowWorkflow` on the
-same run (trigger `answer`), which records it (`flow_answer`) and goes on. Who is asked, and when a step approves
-itself, is trust (D-7, D-8: [factory-sdlc.md](../factory-sdlc.md)).
+**People don't hold a worker.** A wait for a person (a human step, an agent's question, a standing pause) is the run's
+own workflow waiting on its state, holding no activity and no worker slot: it shows in the inbox (`factory engine
+inbox`, the Desk) and in Temporal's tools (the search attribute `FactoryWait`, the current details, the `status`
+Query). The answer (`factory engine flow answer`, or the Desk) is the workflow's `answer` Update: a validator refuses on
+the workflow's state at once, and the handler records the answer through `flow_answer` (the one rule and writer) and
+returns once the run log shows it. Its Update id is the wait's own (`answer/<run>/<step>/<attempt>`, `/q<n>` for an
+agent's nth question in one attempt), so a double click or a retried request is one Update. A wait reminds after the
+gap past waits give (`[waits]`), each reminder kept in the run log and told as `run.late`; it never decides. A person
+may pause a running step (Temporal's Activity pause; the run log keeps its projection, which `reconcile` repairs), and
+a standing pause is a wait like any other. Who is asked, and when a step approves itself, is trust (D-7, D-8:
+[factory-sdlc.md](../factory-sdlc.md)).
+
+**Children.** Work that must live on without its starter is a child workflow with `ParentClosePolicy.ABANDON` and a
+fixed id: a coalesced flow's run that reaches a person hands itself to `<prefix>/<run id>` (trigger `resume`), so the
+flow's `/one` id stays free; a start that finds the repo ahead of this build starts `build-wait/<key>` (a hash of the
+project, flow, target and subject), and "already started" is a join, so two starts close together make one waiter.
+Work the starter waits on would be a child with `REQUEST_CANCEL`; short effects are activities.
 
 ## 4. Schedules and pausing
 
@@ -186,9 +201,9 @@ itself, is trust (D-7, D-8: [factory-sdlc.md](../factory-sdlc.md)).
   it, then (once the engine has deployed that merge, which delivery does by itself) the config that uses it. Landing
   both together leaves a window in which the engine's own build refuses the repo; the rescue (D-52) closes that window
   faster but cannot remove it. A run that starts in the window **waits, it does not fail**: `flow_start` asks the code
-  (`install.newer_reads`) whether the repo is only ahead of this build, and if so the workflow says "waiting: the
-  engine is catching up with this repo", asks again every 2 minutes, and is skipped with the reason only after 2
-  hours without a deploy. A repo's own mistake still fails at once.
+  (`install.newer_reads`) whether the repo is only ahead of this build, and if so the start hands its wait to the one
+  waiter of its piece of work (the child `build-wait/<key>`, `FactoryWait` `build`), which goes on as new on the current
+  build when the deploy's `move_upkeep` signals `build_current`. A repo's own mistake still fails at once.
   **The engine's own release is not upkeep:** it is a rollout of delivery control, like any product's (§6, "The deploy
   source" and "How the engine ships"); there is no schedule for it (`reconcile` removes an older engine's
   `upkeep/auto-deploy`). An unchanged schedule is left alone and not reported: the server keeps a cron as calendars, so
@@ -250,8 +265,13 @@ newcomer (sfactory/locks.py). The sweep removes only a file no one holds.
 
 ## 6. Deploying new engine code: Worker Versioning
 
-Every workflow type is **Pinned**: a run finishes on the code it started with, so changing workflow code never
-breaks a run in flight and needs no patching. A run that waits for a person has already ended, so it holds no build.
+Every workflow type is **Pinned**: an execution runs only the code of the build it started on, so changing workflow
+code never breaks a run in flight. A run follows a newer build by **continue-as-new** with `AUTO_UPGRADE`, at a step
+boundary or a wait, never in the middle of a step: the deploy's `move_upkeep` (at every `reconcile`) signals
+`build_current` to every Running workflow whose build is not current, and a run also moves when Temporal suggests it
+(a long history). The new execution keeps the workflow id and the run; what the run log does not hold travels in
+`FlowInput.carried`. The patch markers remain only for an open run on an old build
+([safe-deploys.md](safe-deploys.md) §3).
 
 - **Build ID** = a hash of every file the build contains (the paths of `SNAPSHOT`: `engine/`, `runtime/`,
   `plugins/factory/`, minus caches and tests), so what the worker and the Desk read at run time (a report template, a
@@ -402,7 +422,8 @@ breaks a run in flight and needs no patching. A run that waits for a person has 
 
 ## 7. Observability and failure
 
-- The run log is the record of every run, the engine's and developers' sessions alike: `factory engine status`
+- The run log is the record of every run (every run executes in the engine; a closed run of the old session executor
+  keeps "Ran in a session"): `factory engine status`
   prints the schedules (paused or not, and why), recent runs and the spend switch; the Desk's Runs page reads the
   same, and an engine run's log is at `/log?run=<run id>`.
 - The Temporal UI (port 8243) shows every workflow, its activities and their summaries, under the IDs above.
@@ -416,7 +437,7 @@ breaks a run in flight and needs no patching. A run that waits for a person has 
   replacement; a cancel that kills the setup and the agent's group; stale-agent kill, lock, reused pids; retried vs
   failed agents; sleep detection and when a sleep excuses a timeout.
 - **Flows in the engine**, against a local Temporal server with a Pinned worker set Current: a run that waits for a
-  person and goes on after the answer; a rejection; events reaching listeners and a chain stopped at its depth; the
+  person, open, and goes on after the `answer` Update in the same workflow; a pause and its unpause; a rejection; events reaching listeners and a chain stopped at its depth; the
   spend switch off holding a run at its agent step until it is on (and, on a time-skipping server, the signal and
   no timer beside it: the upkeep pass sends a missed one again); a merged PR read from GitHub starting its flow once; `schedule:` triggers
   becoming schedules; three failures in a row pausing them.

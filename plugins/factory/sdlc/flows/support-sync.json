@@ -2,7 +2,6 @@
   "name": "Bring a branch up to date",
   "description": "Merges the default branch into a factory pull request's branch, resolves conflicts, runs the project's gate and pushes.",
   "department": "upkeep",
-  "runs_in": ["engine"],
   "parallel": true,
   "starts_at": "branch",
   "triggers": [{"manual": true}],

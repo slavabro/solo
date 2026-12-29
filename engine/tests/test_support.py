@@ -26,35 +26,32 @@ from temporalio import activity
 from temporalio.client import WorkflowFailureError, WorkflowHistory
 from temporalio.exceptions import ActivityError, ApplicationError, CancelledError
 from temporalio.testing import ActivityEnvironment
-from temporalio.worker import Replayer
 from factory_runtime.support.bindings.sqlite.store import SqliteCaseLog
 from factory_runtime.support.core import model
 from factory_runtime.support.core.operations import Operation, Outcome, applies
 from factory_runtime.support.core.signals import read, stamp
 from factory_runtime.support.testing.cases import NotifierCases, OperatorCases, TicketCases
-from factory_runtime.temporal import build_workflow_runner, data_converter
+from factory_runtime.temporal import data_converter
 from factory_runtime.testing import make_worker as make_test_worker, time_skipping_env
 
 from engine import attributes
-from engine import api, behind, feeds, ops, schedules, steps, watch
+from engine import api, feeds, ops, schedules, steps, watch
 from engine.activities import flows as flow_acts
 from engine.activities.flows import FlowActivities
 from engine.activities.support import SupportActivities
 from engine.factory import (config, endingsources, flow, hostos, identity, install, outputs, runlog, runner, stores,
                             supportsettings, tasks_store)
-from engine.models import (BEHIND, EmitInput, EmitResult, FeedRef, FlowRef, FlowStepInput, RunPaths, SignalInput,
-                           SweepInput)
+from engine.models import (BEHIND, EmitInput, EmitResult, FeedRef, FlowInput, FlowRef, FlowStepInput, RunPaths,
+                           SignalInput, SweepInput)
 from factory_runtime.temporal.liveness import Liveness
 from engine.settings import EngineSettings
 from engine.cli import parser
 from engine.support import adapters, catalog, cli as support_cli, service
-from engine.worker import PASSTHROUGH
-from engine.workflows.flow import FlowWorkflow
 from engine.workflows.support import SupportSignal
 from tests import test_flow_engine as flow_engine
 from tests.repo_fixture import PROJECT, git
 
-WORKS = {"name": "Works", "runs_in": ["engine"], "triggers": [{"manual": True}],
+WORKS = {"name": "Works", "triggers": [{"manual": True}],
          "steps": [{"id": "check", "block": "factory:verify"}]}
 
 ON_BRANCH = {**WORKS, "name": "On a branch", "starts_at": "branch"}
@@ -146,7 +143,7 @@ print(found if isinstance(found, str) else json.dumps(found))
 """
 BROKEN = {**WORKS, "name": "Broken", "steps": [{"id": "check", "block": "repo:check"}]}
 FLAKY = {**WORKS, "name": "Flaky", "steps": [{"id": "check", "block": "repo:world"}]}
-BLOCK = 'kind = "script"\nname = "{0}"\ndoes = "Checks."\nrun = [{1}]\nruns_in = ["engine"]\n'
+BLOCK = 'kind = "script"\nname = "{0}"\ndoes = "Checks."\nrun = [{1}]\n'
 FIX = {"cause": "the check is wrong", "recommendation": "Mend it", "unknown": "", "person_first": False,
        "fix": {"title": "Mend the check", "body": "**Problem.** It fails.", "kind": "bug"}}
 NO_FIX = {"cause": "the account is closed", "recommendation": "Open the account", "unknown": "since when",
@@ -583,7 +580,7 @@ class SyncABranch(Department):
 
     async def test_a_branch_that_is_not_the_factorys_or_that_an_open_run_owns_is_left_alone(self) -> None:
         person = self.branch("someone/work")
-        owning = runlog.start(PROJECT, str(self.repo), "works", executor="engine")
+        owning = runlog.start(PROJECT, str(self.repo), "works")
         owned = adapters.branch_of(self.settings, owning)
         self.publish(owned)
         self.merge({"text": "more of main\n"})
@@ -597,7 +594,7 @@ class SyncABranch(Department):
                     self.assertEqual(self.origin("rev-parse", branch), head)
 
     async def test_a_run_resumed_on_the_branch_during_the_gate_stops_the_push(self) -> None:
-        owning = runlog.start(PROJECT, str(self.repo), "works", executor="engine")
+        owning = runlog.start(PROJECT, str(self.repo), "works")
         runlog.finish(owning.id, "failed")
         branch = self.branch(adapters.branch_of(self.settings, owning))
         (self.base / "reopen.py").write_text(
@@ -734,7 +731,7 @@ class Guards(Department):
         self.assertEqual((len(paused), len({e.id for e in paused}), paused[0].data["cause"]), (2, 2, "change"))
 
     async def test_a_run_whose_repo_moved_ahead_of_the_build_keeps_its_result_and_its_signal(self) -> None:
-        run = runlog.start(PROJECT, str(self.repo), "broken", executor="engine")
+        run = runlog.start(PROJECT, str(self.repo), "broken")
         runlog.finish(run.id, "failed")
         self.merge({".factory.toml": (self.repo / ".factory.toml").read_text().replace(
             "[support]", "[tomorrow]\nx = 1\n\n[support]")})  # a table this build does not know
@@ -778,7 +775,7 @@ class Guards(Department):
 
     def test_a_paused_schedule_is_the_worlds_only_when_the_world_failed_every_run(self) -> None:
         def failed(process: str, cause: str) -> Any:
-            run = runlog.start(PROJECT, str(self.repo), process, executor="engine")
+            run = runlog.start(PROJECT, str(self.repo), process)
             if cause == "engine":
                 return runlog.finish(run.id, "failed", says=endingsources.EngineSource().ending(
                     endingsources.EngineFact("", "between_steps")))
@@ -1068,7 +1065,7 @@ class Sweeps(Department):
             {**WORKS, "name": "Asks", "steps": [{"id": "approve", "block": "factory:approve"}]}),
             ".factory/processes/mine.json": json.dumps({**WORKS, "name": "Mine"}),
             ".factory.toml": (self.repo / ".factory.toml").read_text() + '\n[support.flows]\nrun = "mine"\n'})
-        stuck, held, asks, mine = (runlog.start(PROJECT, str(self.repo), p, executor="engine")
+        stuck, held, asks, mine = (runlog.start(PROJECT, str(self.repo), p)
                                    for p in ("broken", "flaky", "asks", "mine"))
         runlog.begin(stuck.id, "check")
         runlog.begin(mine.id, "check")  # support's own flow, by the project's [support.flows]: support takes none of it
@@ -1158,7 +1155,7 @@ class Sweeps(Department):
         self.assertEqual((got.ok, got.changed, self.case(case.id).wakes), (True, 1, 1))
         self.merge({".factory.toml": (self.repo / ".factory.toml").read_text().replace("enabled = true", "")})
         self.assertEqual(await kind.subjects(self.settings), [])
-        asking = runlog.start(PROJECT, str(self.repo), "support", executor="engine", event=service.DUE,
+        asking = runlog.start(PROJECT, str(self.repo), "support", event=service.DUE,
                               data={"case": str(case.id)})
         runlog.begin(asking.id, model.QUESTION)  # a question still open, with support off
         self.assertEqual(await kind.subjects(self.settings), [feeds.Subject(PROJECT, str(self.repo))])
@@ -1174,7 +1171,7 @@ class Sweeps(Department):
         self.assertEqual(self.case(case.id).closed_why, model.GONE)
 
     async def test_a_conflict_on_an_open_runs_branch_waits_and_wakes_when_that_run_fails(self) -> None:
-        run = runlog.start(PROJECT, str(self.repo), "works", executor="engine")
+        run = runlog.start(PROJECT, str(self.repo), "works")
         branch = adapters.branch_of(self.settings, run)
         git("push", "-q", "origin", f"HEAD:refs/heads/{branch}", cwd=self.repo)
         case = self.took("pr.conflicted", pr="7", branch=branch)
@@ -1207,7 +1204,7 @@ class Sweeps(Department):
 
     async def test_a_question_whose_run_is_still_open_is_being_handled_on_the_board(self) -> None:
         case = self.took("support.reported", key="bill", title="The bill bounced")
-        run = runlog.start(PROJECT, str(self.repo), "support", executor="engine")
+        run = runlog.start(PROJECT, str(self.repo), "support")
         self.log.move(case.id, lambda c: dataclasses.replace(c, state=model.WAITING, waiting_on=model.PERSON,
                                                              run=run.id, since=stamp(service.now())))
         [line] = service.board(self.settings, self.repo, frozenset()).lines or ()
@@ -1236,7 +1233,7 @@ class Sweeps(Department):
 
     async def test_a_support_run_nothing_runs_any_more_frees_its_case(self) -> None:
         case = self.took("support.reported", key="bill", title="The bill bounced")
-        run = runlog.start(PROJECT, str(self.repo), "support", executor="engine", workflow="flow/local/demo/support/gone")
+        run = runlog.start(PROJECT, str(self.repo), "support", workflow="flow/local/demo/support/gone")
         self.log.move(case.id, lambda c: model.claimed(c, run.id, service.now()))
         self.assertEqual((await self.facts()).ended, {(case.id, run.id)})
         with mock.patch.object(service, "_alive", mock.AsyncMock(return_value=None)):  # Temporal could not be asked
@@ -1245,7 +1242,7 @@ class Sweeps(Department):
         self.assertEqual((self.case().run, self.levels()), (run.id, [model.CRASH]))
 
     async def test_what_a_mend_watches_ends_with_its_run_its_pipeline_or_the_next_one(self) -> None:
-        run = runlog.start(PROJECT, str(self.repo), "works", executor="engine")
+        run = runlog.start(PROJECT, str(self.repo), "works")
         pipe = {"id": 5, "name": "CI", "status": "in_progress", "conclusion": None, "head_branch": "main", "head_sha": "a",
                 "event": "push", "created_at": stamp(service.now() + dt.timedelta(minutes=1))}
         (self.base / "gh.json").write_text(json.dumps({"actions/runs": {"workflow_runs": [pipe]}, "actions/runs/5": pipe}))
@@ -1363,7 +1360,7 @@ class TheEnginesTickets(Adapters, TicketCases):
         git("add", "-A", cwd=self.repo)
         git("commit", "-q", "-m", "tasks", cwd=self.repo)
         git("push", "-q", "origin", "main", cwd=self.repo)
-        self.run_id = runlog.start(PROJECT, str(self.repo), "support", executor="engine").id
+        self.run_id = runlog.start(PROJECT, str(self.repo), "support").id
 
     def make(self) -> Any:
         return adapters.TrackerTickets(PROJECT, self.repo, {"FACTORY_RUN": self.run_id})
@@ -1391,7 +1388,9 @@ class Signal(unittest.IsolatedAsyncioTestCase):
                          cancel: bool = False, said: tuple[str, ...] = ("opened",),
                          build_after: float = 0.0, busy_for: float = 0.0) -> tuple[Any, list[str]]:
         """`said`: what each take answers in turn (the last repeats). `build_after`: seconds of the clock after which
-        a new build is made current and the waiting signal told (engine/behind.py), each time it waits. `busy_for`:
+        a new build is made current and the waiting signal told `build_current` (as ops.move_upkeep tells it), each
+        time it waits; what its FactoryWait says just before each is kept in `self.waits`, and on its last run once it
+        ended in `self.last_wait`. `busy_for`:
         seconds of the clock from the first take during which every take fails as passing trouble (a busy log)."""
         called: list[str] = []
         sweeping, released = asyncio.Event(), asyncio.Event()
@@ -1421,16 +1420,22 @@ class Signal(unittest.IsolatedAsyncioTestCase):
                                         activities=[support_take, support_sweep],
                                         interceptors=[Liveness.of(EngineSettings())]):
                 handle = await env.client.start_workflow(SupportSignal.run, given, id="s", task_queue="t")
+                self.waits: list[str | None] = []
                 if build_after:
                     for _ in range(said.count(BEHIND)):
                         await env.sleep(build_after)
                         self.takes_before_told = called.count("take")
-                        await env.client.get_workflow_handle("s").signal(behind.SIGNAL)
+                        held = env.client.get_workflow_handle("s")
+                        self.waits.append((await held.describe()).typed_search_attributes.get(attributes.WAIT))
+                        await held.signal("build_current")
                 if cancel:
                     await sweeping.wait()
                     await handle.cancel()
                 try:
-                    return await handle.result(), called
+                    got = await handle.result()
+                    last = await env.client.get_workflow_handle("s").describe()  # the latest run, not the first
+                    self.last_wait = last.typed_search_attributes.get(attributes.WAIT)
+                    return got, called
                 except WorkflowFailureError as e:
                     return e.cause, called
                 finally:
@@ -1458,6 +1463,9 @@ class Signal(unittest.IsolatedAsyncioTestCase):
         got, called = await self.run_signal(said=(BEHIND, BEHIND, "opened"), build_after=week)
         self.assertEqual((got, called), ("opened", ["take", "take", "take", "sweep"]))
         self.assertEqual(self.takes_before_told, 2)  # a week went by on the second wait with no take
+        # each wait is the workflow's own (no record, no folder): Temporal's tools find it by FactoryWait `build`
+        self.assertEqual(self.waits, ["build", "build"])
+        self.assertIsNone(self.last_wait)  # the run that went on, on the new build, has none set
 
 
 class Preparation(SupportTest):
@@ -1653,15 +1661,16 @@ class WatchClears(Department):
 
 
 class OpenRuns(unittest.IsolatedAsyncioTestCase):
-    async def test_a_run_begun_before_support_goes_on_under_this_code(self) -> None:
+    async def test_a_run_begun_before_support_starts_under_this_code(self) -> None:
+        """An older build's open run keeps its own code (pinned), and replay_check proves its history replays on the
+        build that wrote it; this build's part is that the start input it recorded still decodes into the new FlowInput,
+        the removed answer fields ignored (test 34)."""
         kept = json.loads((Path(__file__).parent / "histories" / "flow-417.json").read_text())
         history = WorkflowHistory.from_json(kept["workflow_id"], {"events": kept["events"]})
-        replayer = Replayer(workflows=[FlowWorkflow], data_converter=data_converter(),
-                            workflow_runner=build_workflow_runner(PASSTHROUGH),
-                            # as the worker runs it: its activities' times are the one rule's now, not the history's
-                            interceptors=[Liveness.of(EngineSettings())])
-        got = await replayer.replay_workflow(history, raise_on_replay_failure=False)
-        self.assertIsNone(got.replay_failure)
+        started = history.events[0].workflow_execution_started_event_attributes.input.payloads
+        [inp] = await data_converter().decode(started, [FlowInput])
+        self.assertIsInstance(inp, FlowInput)
+        self.assertTrue(inp.ref.process)
 
 
 class Environment(unittest.TestCase):

@@ -18,14 +18,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))  # test_flow's fixtures
 from sfactory import callflow, config, flow, runlog, sdlc  # noqa: E402
 from test_flow import SHOP, make_project  # noqa: E402
 
-MAKE = 'kind = "script"\nname = "Make"\ndoes = "Makes a file."\nrun = ["true"]\nruns_in = ["session", "engine"]\n'
-DEPLOY = ('kind = "script"\nname = "Ship"\ndoes = "Ships it."\nrun = ["true"]\nruns_in = ["session", "engine"]\n'
+MAKE = 'kind = "script"\nname = "Make"\ndoes = "Makes a file."\nrun = ["true"]\n'
+DEPLOY = ('kind = "script"\nname = "Ship"\ndoes = "Ships it."\nrun = ["true"]\n'
           'touches = "deploy"\n')
 MANUAL = [{"manual": True}]
 
 
 def flow_of(*steps, triggers=None, name="A flow"):
-    return {"name": name, "runs_in": ["session", "engine"], "triggers": triggers or MANUAL, "steps": list(steps)}
+    return {"name": name, "triggers": triggers or MANUAL, "steps": list(steps)}
 
 
 # The called flow: one step for each reference kind `_rewrite` re-points, and a parallel group with one inside it.
@@ -116,7 +116,7 @@ class ExpansionTests(Base):
         blocks = self.base / "p" / ".factory" / "blocks"
         blocks.mkdir(parents=True)
         (blocks / "author.toml").write_text('kind = "agent"\nname = "Author"\ndoes = "Writes a report."\n'
-                                            'skill = "fill-template"\nruns_in = ["session", "engine"]\n')
+                                            'skill = "fill-template"\n')
         report = flow_of(
             {"id": "facts", "block": "repo:make", "makes": ["facts.md"]},
             {"id": "write", "block": "repo:author", "model": "opus", "makes": ["report.md"],
@@ -239,7 +239,7 @@ class RuleTests(Base):
         (root / ".factory/blocks").mkdir(parents=True)
         (root / ".factory.toml").write_text("")
         (root / ".factory/blocks/sub.toml").write_text(
-            'kind = "flow"\nname = "Sub"\ndoes = "Runs a flow."\nruns_in = ["session"]\n')
+            'kind = "flow"\nname = "Sub"\ndoes = "Runs a flow."\n')
         project = sdlc.load(config.load(root))
         self.assertTrue(any("belongs to factory:flow alone" in p for p in project.report.errors))
         self.assertNotIn("repo:sub", project.blocks)
@@ -260,10 +260,10 @@ class RuleTests(Base):
 
 
 class RunThroughACallTests(Base):
-    REV = {"name": "Review", "runs_in": ["session"], "triggers": MANUAL, "steps": [
+    REV = {"name": "Review", "triggers": MANUAL, "steps": [
         {"id": "write", "block": "repo:design"},
         {"id": "approve", "block": "factory:approve", "exits": {"changes": "write", "rejected": "end"}}]}
-    OUTER = {"name": "Outer", "runs_in": ["session"], "triggers": MANUAL, "steps": [
+    OUTER = {"name": "Outer", "triggers": MANUAL, "steps": [
         {"id": "review", "block": "factory:flow", "flow": "rev"}, {"id": "verify", "block": "factory:verify"}]}
 
     def setUp(self):

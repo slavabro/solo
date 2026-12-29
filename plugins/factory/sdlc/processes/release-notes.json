@@ -2,10 +2,6 @@
   "name": "Release notes",
   "description": "Writes a release's notes from what merged since the last one, checks every section is answered, asks you, adds them to the changelog, opens the PR, lands it through the lane and publishes the release once it has landed. Start it with the release's tag as its data: `--data tag=v1.4.0`.",
   "department": "release",
-  "runs_in": [
-    "engine",
-    "session"
-  ],
   "triggers": [
     {
       "manual": true

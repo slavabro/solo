@@ -22,7 +22,7 @@ from test_flow_pin import Remote, git  # noqa: E402
 
 SETTINGS = f".factory/{confighome.SETTINGS_FILE}"
 FLOW = ".factory/processes/demo.json"
-DEMO = {"name": "Demo", "runs_in": ["engine"], "triggers": [{"manual": True}],
+DEMO = {"name": "Demo", "triggers": [{"manual": True}],
         "steps": [{"id": "efficiency", "block": "factory:efficiency"}, {"id": "task-file", "block": "factory:task-file"}]}
 
 

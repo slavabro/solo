@@ -608,27 +608,6 @@ def newer_reads(root: Path, rev: config_mod.Revision) -> bool:
     return source_reads(root, rev) is not None
 
 
-def reads_change(project: str, code: str, files: dict[str, str]) -> list[str] | None:
-    """Whether the engine that serves `project` reads a config change with its running build: the table's
-    `config-check` read (the code commit `code`, the changed branch's files as text), which the engine answers by
-    laying them over its checkout of that commit. [] when it reads them, its problems when it does not; None when no
-    engine here serves the project (none installed, or the project is not one of its). An engine that gives no answer
-    (restarting, busy) is the world's, not the change's: configbranch.Transient, so the step's one rerun asks again."""
-    from . import configbranch
-
-    if current_build() is None:
-        return None
-    answer, said = _table("get", f"/projects/{project}/config-check", {"code": code, "files": json.dumps(files)})
-    if answer is None:
-        raise configbranch.Transient(f"the engine could not be asked whether its build reads the change: {said}")
-    if isinstance(error := answer.get("error"), dict):
-        if error.get("code") == "not-found":
-            return None
-        return [str(error.get("message") or error)]
-    data = answer.get("data")
-    return [str(p) for p in data.get("problems", [])] if isinstance(data, dict) else []
-
-
 def deploy_source_config() -> enginesource.Config:
     """The deploy source as `deploy-source.toml` sets it; SourceError (with the fix) when the file is refused."""
     return enginesource.load(DEPLOY_SOURCE)

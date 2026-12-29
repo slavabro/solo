@@ -39,7 +39,7 @@ from factory_runtime.temporal import data_converter
 from factory_runtime.testing import local_env
 from engine import attributes
 from engine import ops, production, registry, schedules, settings as settings_mod, tokens
-from engine.desk import inbox_pages, overview, pages, repos
+from engine.desk import inbox_pages, overview, pages, repos, samples
 from engine import cli
 from engine.desk import server as desk_server
 from engine.desk.server import Desk, EngineDown, make_server
@@ -92,6 +92,22 @@ class RenderTest(unittest.TestCase):
             self.assertIn("<svg", html, word)
             self.assertIn(f"<span>{word}</span>", html)
 
+    def test_a_working_step_offers_pause_and_a_paused_one_says_who_why_and_offers_unpause(self):
+        self.assertTrue({"flow-pause", "flow-unpause"} <= set(pages.ACTIONS) & set(pages.CONFIRM))  # through the one table
+        going = samples.run_going()
+        self.assertIn('<input type="hidden" name="action" value="flow-pause">', going)
+        self.assertIn("Pause…", going)
+        self.assertNotIn("flow-unpause", going)
+        paused = samples.run_paused()
+        self.assertIn('<input type="hidden" name="action" value="flow-unpause">', paused)
+        self.assertIn("Unpause…", paused)
+        self.assertNotIn('value="flow-pause"', paused)  # paused already: nothing more to pause
+        self.assertIn('data-state="paused"', paused)  # its shape, with the word beside it
+        self.assertIn("<span>Paused</span>", paused)
+        self.assertIn("the payment sandbox is down until noon", paused)  # why, for whoever unpauses it
+        self.assertIn("<span>Pausing</span>", samples.run_pausing())
+        self.assertIn('name="note"', samples.confirm_pause())  # the note is optional, asked on the confirm page
+
     def test_the_inbox_lists_what_waits_and_what_was_answered_here(self):
         with tempfile.TemporaryDirectory() as tmp:
             settings = EngineSettings(time_zone="UTC", state=Path(tmp))
@@ -102,7 +118,7 @@ class RenderTest(unittest.TestCase):
                               answer["who"]), ("owner/demo", "qa", "qa-1", "approve", "approved", "desk"))
             item = {"run": "qa-2", "project": "owner/demo", "process": "qa", "name": "QA", "target": "task", "subject": "T-2",
                     "step": "approve", "step_name": "Approve", "outcomes": ["approved", "rejected"],
-                    "since": NOW.isoformat(), "executor": "engine"}
+                    "since": NOW.isoformat()}
             page = inbox_pages.inbox_page(settings, [item], ops.answered(settings), "tok", open_="qa-2.approve")
         self.assertIn("<title>Inbox · Solo Desk</title>", page)
         self.assertRegex(page, r'<a href="/inbox" aria-current="page">(?:(?!</a>).)*<span>Inbox</span>')
@@ -999,19 +1015,22 @@ class SafetyTest(unittest.TestCase, Isolated, Served):
         from engine.models import FlowRef
 
         self.sign_in()
-        run = runlog.start("local/demo", str(self.repo), "qa", executor="engine")
+        run = runlog.start("local/demo", str(self.repo), "qa")
         log = Path(flow_paths(self.settings, FlowRef(repo=str(self.repo), project_id="local/demo", process="qa"), run.id).log)
         log.parent.mkdir(parents=True)
         log.write_text(f"the agent's log {SCRIPT}\n")
         runlog.finish(run.id, "ok")  # one open run of a flow at a time; its log is still its own
-        session = runlog.start("local/demo", str(self.repo), "qa", executor="session")
+        quiet = runlog.start("local/demo", str(self.repo), "qa")  # every run is the engine's: one with no log yet
         (self.base / "secret.txt").write_text("not for the desk")
 
         status, _, body = self.get(f"/log?run={run.id}")
         self.assertEqual(status, 200)
         self.assertIn("the agent&#x27;s log &lt;script&gt;", body)
         self.assertNotIn(SCRIPT, body)
-        for target in (f"/log?run={session.id}", "/log?run=../../secret.txt", "/log?run=qa-*",
+        status, _, body = self.get(f"/log?run={quiet.id}")
+        self.assertEqual(status, 200)
+        self.assertIn("This run wrote no log", body)
+        for target in ("/log?run=../../secret.txt", "/log?run=qa-*",
                        f"/log?path={self.base}/secret.txt", "/notebook?team=team/demo/qa", "/team?id=team/demo/qa"):
             status, _, body = self.get(target.replace(" ", "%20"))
             self.assertEqual(status, 404, target)
@@ -1309,8 +1328,7 @@ class KeptReadsTest(unittest.TestCase, Isolated, Served):
             if said[0] == "slow":
                 slow.wait(5)
             return [{"run": "r1", "project": "p", "process": "qa", "name": "QA", "target": "task", "subject": said[0],
-                     "step": "s1", "step_name": "Approve", "outcomes": ["approved"], "since": NOW.isoformat(),
-                     "executor": "engine"}]
+                     "step": "s1", "step_name": "Approve", "outcomes": ["approved"], "since": NOW.isoformat()}]
         with mock.patch.object(ops, "inbox", inbox), mock.patch.object(Desk, "support", lambda *a: []):
             self.look("/inbox", times=2)  # every reading kept
             status, _, _ = self.get("/api/v1/engine/spend/off", method="POST", cookie="", body=b"{}", headers={
@@ -1653,7 +1671,7 @@ class DeskServerTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
         (install.BUILDS / build).mkdir(parents=True)
         (install.BUILDS / build / install.COMMIT).write_text("c0ffee\n")
         install.CURRENT.write_text(build)
-        done = runlog.start("local/demo", str(self.repo), "qa", target="task", subject="T-1", executor="engine")
+        done = runlog.start("local/demo", str(self.repo), "qa", target="task", subject="T-1")
         runlog.finish(done.id, "ok")
         with mock.patch.object(repos, "run_gh", side_effect=repos.GhError("gh failed: no network")):
             async with make_worker(self.client, self.settings, build=build):
@@ -1742,7 +1760,7 @@ class DeskServerTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
         self.assertIn("it is not opted in: origin/main has no .factory.toml. Add one in a PR", body)
         self.assertEqual(settings_mod.load().repos, (str(self.repo),))
 
-        runlog.start("local/demo", str(self.repo), "qa", target="task", subject="T-9", executor="engine")  # still open
+        runlog.start("local/demo", str(self.repo), "qa", target="task", subject="T-9")  # still open
         entry = str(self.repo)
         status, headers, _ = await asyncio.to_thread(self.post, "remove-repo", entry=entry)
         self.assertEqual(status, 303)

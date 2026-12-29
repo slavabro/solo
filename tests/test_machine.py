@@ -474,18 +474,18 @@ class Cli(MachineTest):
         self.assertEqual(code, 1)
         self.assertIn("setup or teardown", err)
 
-    def test_the_block_runs_in_a_session_and_passes_the_sdlc_check(self):
+    def test_a_flow_with_the_block_passes_the_sdlc_check(self):
         root = self.tmp / "flows"
         (root / ".factory" / "processes").mkdir(parents=True)
         subprocess.run(["git", "init", "-q", str(root)], check=True)
         (root / ".factory" / "processes" / "leave.json").write_text(
-            '{"name": "Leave", "description": "x", "runs_in": ["session"], "triggers": [{"manual": true}], '
+            '{"name": "Leave", "description": "x", "triggers": [{"manual": true}], '
             '"steps": [{"id": "leave", "block": "factory:machine", "env": "production", '
             '"inputs": {"direction": "teardown"}}]}')
         from sfactory import sdlc
 
         cfg = config_mod.load(root, PROJECT)
-        self.assertEqual(sdlc.load(cfg).blocks["factory:machine"].runs_in, ["session"])
+        self.assertIn("factory:machine", sdlc.load(cfg).blocks)
         self.assertEqual(sdlc.check(cfg).errors, [])
 
     def test_nothing_hosted_is_nothing_to_tear_down(self):

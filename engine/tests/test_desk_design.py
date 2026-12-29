@@ -32,7 +32,7 @@ from tests.test_flow_desk import view as flow_view
 
 ROOT = Path(__file__).resolve().parents[2]
 SHOP, SITE, LAB = "acme/shop", "acme/site", "acme/lab"
-GATE = ('{"name": "Gate", "runs_in": ["engine"], "triggers": [{"manual": true}],'
+GATE = ('{"name": "Gate", "triggers": [{"manual": true}],'
         ' "steps": [{"id": "approve", "block": "factory:approve"}]}')
 COSTS = ops.CostsView(30, {"cost": 0.0, "tokens": 0, "sessions": 0, "cache_hit": 0}, 0.0, [], [], [], [], [], [])
 
@@ -119,7 +119,7 @@ class DeskOf(unittest.TestCase, Isolated, Served):
         return body
 
     def waits(self, project: str, subject: str) -> runlog.Run:
-        run = runlog.start(project, str(self.roots[project]), "gate", target="task", subject=subject, executor="engine")
+        run = runlog.start(project, str(self.roots[project]), "gate", target="task", subject=subject)
         runlog.begin(run.id, "approve")
         return run
 
@@ -270,8 +270,8 @@ class PlacesTest(DeskOf):
 
     def test_a_projects_tab_shows_only_its_rows(self) -> None:
         for project, subject in ((SHOP, "T-10"), (SITE, "T-20")):
-            runlog.finish(runlog.start(project, str(self.roots[project]), "gate", target="task", subject=subject,
-                                       executor="engine").id, "ok")
+            runlog.finish(runlog.start(project, str(self.roots[project]), "gate", target="task", subject=subject).id,
+                          "ok")
         page = main_of(self.page(f"/runs?project={self.shop}"))
         self.assertIn("T-10", page)
         self.assertNotIn("T-20", page)

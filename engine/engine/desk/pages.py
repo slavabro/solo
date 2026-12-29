@@ -63,6 +63,9 @@ class Live:
     # build → when its worker last polled; None when that read failed (pollers_error says why)
     pollers: dict[str, datetime] | None = field(default_factory=dict)
     pollers_error: str = ""
+    # the open runs that cannot move (ops.stuck_runs, from Temporal's visibility); stuck_error: why that read failed
+    stuck: list[ops.Stuck] = field(default_factory=list)
+    stuck_error: str = ""
     read: Reading[Any] | None = field(default=None, compare=False)  # the kept read it came from: its age on the page
 
 
@@ -249,12 +252,13 @@ ACTIONS = ("production-deploy", "production-approve", "production-rollback", "pr
            "fleet-code", "fleet-set", "fleet-remove", "spend-on", "spend-off", "deploy-source-set", "at-once-set", "pause", "resume", "add-repo",
            "remove-repo", "deploy", "flow-change",
            "draft-add", "draft-undo", "draft-discard", "draft-publish",
-           "sdlc-init", "answer", "discuss", "trust-stop", "flow-run", "flow-stop", "flow-resume", "template-override", "ci-use", "ci-tick", "ci-settings",
+           "sdlc-init", "answer", "discuss", "trust-stop", "flow-run", "flow-stop", "flow-resume", "flow-pause", "flow-unpause",
+           "template-override", "ci-use", "ci-tick", "ci-settings",
             "act", "flow-projects", "task-sync", "tasks-settings", "reading-set", "reading-again", "settings-set",
             "engine-set", "feed-set", "user-set", "practice-set", "config-revert", "endings-set")
 CONFIRM = ("production-deploy", "production-approve", "production-rollback", "production-pause", "production-retire",
            "production-resume", "production-settings", "deploy-source-set", "at-once-set", "fleet-remove", "spend-on", "remove-repo", "deploy", "flow-change", "sdlc-init", "flow-run", "flow-stop", "flow-resume",
-           "draft-publish", "template-override", "ci-use", "ci-settings", "act", "flow-projects", "tasks-settings",
+           "flow-pause", "flow-unpause", "draft-publish", "template-override", "ci-use", "ci-settings", "act", "flow-projects", "tasks-settings",
            "settings-set", "engine-set", "feed-set", "user-set", "practice-set", "config-revert", "endings-set")
 
 
@@ -880,8 +884,37 @@ def run_took(r: Any) -> float | None:
             if r.ended else None)
 
 
+def pause_of(r: Any) -> runlog.Pause | None:
+    """The pause mark of a logged run's open step (Temporal's pause, as the run log projects it); None when none stands,
+    the run has ended, or the mark names another step (a stale one never shows on a later step)."""
+    found = runlog.paused(r) if not r.ended else None
+    row = r.open_step
+    if found is None or (not found.unread and (row is None or found.step not in ("", row.step))):
+        return None
+    return found
+
+
+def pause_word(p: runlog.Pause) -> str:
+    """A pause in one word, beside its mark's colour: asked and still stopping, stopped, or a mark that can't be read."""
+    return "Pause unreadable" if p.unread else "Pausing" if p.state == "pausing" else "Paused"
+
+
+def pause_sentence(p: runlog.Pause, settings: EngineSettings) -> str:
+    """Who paused the step, why and since when (HTML): what a person reads before they unpause it."""
+    if p.unread:
+        return e(p.unread)
+    since = when(datetime.fromisoformat(p.at), settings) if p.at else "—"
+    doing = ("asked to pause: the step stops at its next check" if p.state == "pausing"
+             else "paused: its session stopped and its work is kept")
+    return (f"Step <strong>{e(p.step)}</strong> {doing}, by {e(p.who or 'someone')} since {since}"
+            + (f": “{e(p.why)}”" if p.why else "") + ".")
+
+
 def logged_run_state(r: Any) -> str:
-    """A logged run's state as the Runs list says it: how it ended, else what holds it, waits for or runs."""
+    """A logged run's state as the Runs list says it: how it ended, else a pause of its step, what holds it, waits for
+    or runs."""
+    if not r.ended and (p := pause_of(r)) is not None:
+        return mark("paused", pause_word(p))
     return result_mark(r.result) if r.ended else (
         mark("paused", runlog_holds(r.held, r.data)) if r.held else
         mark("paused", "Waiting") if r.open_step is None else mark("running", "Running"))
@@ -934,7 +967,7 @@ def runs_columns(settings: EngineSettings, step: str = "",
             ui.ListCol("Started", lambda r: f'{when(datetime.fromisoformat(r.started), settings)} '
                                             f'<span class="note">{since_words(r.started)}</span>', sort="started"),
             ui.ListCol("Result", logged_run_state),
-            ui.ListCol("Ran in", lambda r: e("engine" if r.executor == "engine" else "session")
+            ui.ListCol("Ran in", lambda r: e("engine" if r.executor == runlog.ENGINE_EXECUTOR else "a session (old run)")
                        + (f" · {e(r.event)}" if r.event else "")),
             ui.ListCol("Took", took_cell, num=True, sort="took")]
     if reasons is not None:
@@ -945,7 +978,7 @@ def runs_columns(settings: EngineSettings, step: str = "",
 def flow_runs_html(runs: list[Any], settings: EngineSettings, project: str = "",
                    args: Mapping[str, str] | None = None, step: str = "", reasons: Mapping[str, str] | None = None,
                    none: str = "", behind: bool = False) -> str:
-    """The latest flow runs (`project`: whose), from the run log: in a session or in the engine, newest first; narrowed,
+    """The latest flow runs (`project`: whose), from the run log (every run in the engine), newest first; narrowed,
     grouped and sorted through the list's toolbar (`args`: the address's choices). `step`: each run links to that step's
     latest attempt on its page; `reasons`: run id → the words kept with that step's bad attempt, a Reason column when
     given; `none`: what an empty list says instead of how to start a run; `behind`: a figure's runs, no toolbar."""
@@ -953,8 +986,8 @@ def flow_runs_html(runs: list[Any], settings: EngineSettings, project: str = "",
         if none:
             return f'<p class="note">{e(none)}</p>'
         on = f" on {e(project_label(project))}" if project else ""
-        return (f'<p class="note">No flow has run{on} yet. Start one with <code>/factory:run</code> in a session, or '
-                '<code>factory engine flow run</code>.</p>')
+        return (f'<p class="note">No flow has run{on} yet. Start one with <code>factory engine flow run</code> '
+                '(<code>/factory:run</code> in a session starts and watches one the same way).</p>')
     state = ui_list.State.read(runs_list(runs), {**({"project": project} if project else {}), **(args or {})})
     out = "" if behind else str(ui.toolbar(state, runs, "run", "Search runs"))
     page = state.paged(runs)
@@ -1020,6 +1053,27 @@ def build_rows(live: Live) -> str:
                      f"<code>{e(short(b.commit))}</code> · {worker}</div>")
     kept = ops.kept_words(snap.builds)
     return (f"<p>{e(kept)}</p>" if kept else "") + str(ui_detail.plain_list(items))
+
+
+def stuck_html(live: Live, runs: Mapping[str, Any] | None = None) -> str:
+    """The open runs that cannot move, as Temporal's visibility says them (ops.stuck_runs): each run linked to its page
+    (`runs`: the run log's runs by id, which say where its page is; a workflow with no run recorded is named by its id,
+    and says so), its flow and why, with what moves it. A read that failed says so, never "none"; nothing read yet is
+    being read."""
+    if live.reading:
+        return f'<p>{being_read("the open runs")}</p>'
+    if live.stuck_error:
+        return f"<p>{unread(f'whether open runs can move could not be read ({live.stuck_error})')}</p>"
+    if not live.stuck:
+        return '<p class="note">Every open run can move.</p>'
+    rows = []
+    for st in live.stuck:
+        run = (runs or {}).get(st.run) if st.run else None
+        who = (link(run_url_of(run.project, run.process, run.id), run.id) if run is not None
+               else e(st.run) if st.run else f"<code>{e(st.workflow)}</code> <span class=\"note\">(no run recorded)</span>")
+        rows.append([mark("degraded", "Cannot move") + " " + who, e(st.flow or "—"), e(st.why)])
+    return (f"<p>{e(plural(len(live.stuck), 'open run'))} cannot move.</p>"
+            + table([Col("Run"), Col("Flow"), Col("Why, and what moves it")], rows))
 
 
 DEPLOY_WORDS = {"running": ("running", "Deploying"), "done": ("done", "Deployed"), "failed": ("failed", "Failed"),
@@ -1199,8 +1253,8 @@ def at_once_html(counts: list[Any], form: str) -> str:
 def engine_page(settings: EngineSettings, live: Live, plan: ops.DeployPlan | None, deploys: list[ops.DeployRun],
                 form: str = "", feeds: list[Any] | None = None, feeds_read: Reading[list[Any]] | None = None,
                 readers: list[dict[str, Any]] | None = None, changeable: tuple[str, ...] = (),
-                notice_html: str = "") -> str:
-    """`feeds`: every running feed, or None when there is no table; `feeds_read`: the kept read they came from (its age
+                notice_html: str = "", stuck_runs: Mapping[str, Any] | None = None) -> str:
+    """`stuck_runs`: the run log's record of each run that cannot move (`Live.stuck`), by id. `feeds`: every running feed, or None when there is no table; `feeds_read`: the kept read they came from (its age
     joins the page's "as of"), or the failed one, whose reason the Feeds part says in their place. `readers`: every
     reading the Desk keeps, as it is in force. `changeable`: the engine settings the engine-set action changes
     (api.ENGINE_SET), a form when signed in. `notice_html`: what a change just made said."""
@@ -1243,7 +1297,8 @@ def engine_page(settings: EngineSettings, live: Live, plan: ops.DeployPlan | Non
         feeds_part = part("Feeds", f"<p>{unread(feeds_read.error or 'the engine did not answer')}</p>")
     else:
         feeds_part = ""
-    body = (system_tabs("/engine") + notice_html + lede(finding) + (as_of(*kept) if kept else "") + part("Builds", build_rows(live)) + part("Deploying new code", source_section(plan, deploys, form, settings.glance))
+    body = (system_tabs("/engine") + notice_html + lede(finding) + (as_of(*kept) if kept else "") + part("Builds", build_rows(live))
+            + part("Runs that cannot move", stuck_html(live, stuck_runs), anchor="stuck") + part("Deploying new code", source_section(plan, deploys, form, settings.glance))
             + feeds_part + (part("Readings", readings_html(readers, form)) if readers else "")
             + part("Upkeep", upkeep) + part("How many at once", at_once_html(ops.at_once(settings), form), anchor="at-once")
             + part("Settings", settings_facts + engine_settings_form(settings, changeable, form) + plumbing))
@@ -1252,7 +1307,6 @@ def engine_page(settings: EngineSettings, live: Live, plan: ops.DeployPlan | Non
 
 # ---- a process's flow -------------------------------------------------------------------------------------------
 
-HOW_WORDS = {"conversation": "Agent, in your conversation", "subagent": "Agent, on its own context"}
 FACE_WORDS = {"agent": "Agent", "script": "Script", "gate": "You decide", "production": "Touches production"}
 FACE_ICONS = {"agent": "◆", "script": "▸", "gate": "✋", "production": "⚠"}
 RESULT_MARKS = {"ok": ("done", "Done"), "approved": ("done", "Approved"), "failed": ("failed", "Failed"),
@@ -1393,17 +1447,12 @@ def access_html(view: ops.FlowView, entry: dict[str, Any]) -> tuple[str, str]:
          if len(items) <= 8 else details(name, ui_detail.tags(items), str(len(items))))
         for name, items in tool_groups(allowed))
     kept = details("Kept from", ui_detail.tags(denied), str(len(denied))) if denied else ""
-    files = []
-    if view.engine:
-        files.append(f"In the engine: its own worktree of {e(project_label(view.project_id))}, fresh from the default branch, on a "
-                     f"branch of the run (<code>factory/flow-{e(view.process)}/…</code>); it pushes that branch and "
-                     "opens PRs through the repo’s landing, never merges.")
-    if view.session:
-        files.append("In your session: your checkout, with your session’s own permissions"
-                     + ("; the tools below are the engine’s." if view.engine else "."))
+    files = [f"In the engine: its own worktree of {e(project_label(view.project_id))}, fresh from the default branch, on a "
+             f"branch of the run (<code>factory/flow-{e(view.process)}/…</code>); it pushes that branch and "
+             "opens PRs through the repo’s landing, never merges."]
     env = ("REPO", "WORKTREE", "FACTORY_RUN", "FACTORY_BRANCH", "FACTORY_REPORT", "FACTORY_DEFAULT_BRANCH")
     body = (f'<h3>Files and where it works</h3>{"".join(f"<p>{x}</p>" for x in files)}'
-            f'<h3>{"Tools in the engine" if view.engine else "Tools it would have in the engine"}</h3>'
+            '<h3>Tools in the engine</h3>'
             f'{groups}{kept}'
             f'<h3>Environment</h3><p class="note">The engine’s own, with secrets left out, plus: '
             f'{", ".join(f"<code>{x}</code>" for x in env)}.</p>'
@@ -1422,9 +1471,8 @@ def step_sentence(view: ops.FlowView, entry: dict[str, Any], names: dict[str, st
     """What the step does, in one sentence a person reads first."""
     kind = entry["kind"]
     if kind == "agent":
-        own = entry.get("runs") == "subagent" or not view.session
-        where = (f"on {e(model_word(entry['model']))} in its own context" if own and entry.get("model")
-                 else "in its own context" if own else "in your conversation, on its model")
+        where = (f"on {e(model_word(entry['model']))} in its own context" if entry.get("model")
+                 else "in its own context")
         return f'Runs <code>/{e(entry.get("skill", ""))}</code> {where}.'
     if kind == "human":
         exits = {"approved": "next", **(entry.get("exits") or {})}
@@ -1574,13 +1622,9 @@ def prompt_html(view: ops.FlowView, entry: dict[str, Any]) -> str:
     if entry.get("instructions"):
         asked += "\n\n" + str(entry["instructions"])
     where = ("In the engine it is the session's whole prompt, with what started the run (an event's PR, branch …) "
-             "added." if view.engine else "")
-    where += (" On a task, code hands it the task first, as a file: its fields, its design file, the ask and its "
-              "comments (the source <code>task</code>).")
-    session = ("In your session, <code>/factory:run</code> runs it " +
-               ("as a fresh subagent." if entry.get("runs") == "subagent" else "in your conversation.")
-               if view.session else "")
-    return f'{ui_detail.codeblock(asked, small=True)}<p class="note">{session} {where}</p>'
+             "added. On a task, code hands it the task first, as a file: its fields, its design file, the ask and its "
+             "comments (the source <code>task</code>).")
+    return f'{ui_detail.codeblock(asked, small=True)}<p class="note">{where}</p>'
 
 
 def skill_html(view: ops.FlowView, entry: dict[str, Any]) -> str:
@@ -1720,7 +1764,7 @@ def ending_html(run: Mapping[str, Any], seq: int | None, told: Any, kept: Iterab
     evidence opened where it is kept (the step's kept files, else the run's log)."""
     evidence = told.evidence
     href = (kept_url(str(run["id"]), seq, evidence) if seq is not None and evidence in set(kept)
-            else "/log?" + urlencode({"run": run["id"]}) if evidence and run.get("executor") == "engine" else "")
+            else "/log?" + urlencode({"run": run["id"]}) if evidence else "")
     html: str = ui_detail.ending(told, lambda d, says: confirm_button(d.action, dict(d.fields), says), href)
     return html
 
@@ -2018,9 +2062,7 @@ def trigger_words(view: ops.FlowView) -> str:
             words.append(e(cron_words(str(t["schedule"]))))
         elif "event" in t:
             words.append(f'on <code>{e(t["event"])}</code>')
-    where = ("the engine or your session" if view.engine and view.session else "the engine" if view.engine
-             else "your session")
-    return f'Starts {", ".join(words) or "by hand"} · runs in {where}'
+    return f'Starts {", ".join(words) or "by hand"} · runs in the engine'
 
 
 def trigger_read_html(view: ops.FlowView) -> str:
@@ -2122,8 +2164,10 @@ def hook_line(a: dict[str, Any], settings: EngineSettings) -> str:
 
 def run_page(settings: EngineSettings, view: ops.FlowView, run: dict[str, Any], actions_done: list[dict[str, Any]],
              plan: ops.EntryPlan | None = None, slept: ops.Slept | None = None, heard: ops.Heard | None = None,
-             told: Mapping[int | None, Any] | None = None) -> str:
-    """`told`: how each step attempt and the run ended (ops.run_told, the one reader), drawn once each."""
+             told: Mapping[int | None, Any] | None = None, pause: runlog.Pause | None = None) -> str:
+    """`told`: how each step attempt and the run ended (ops.run_told, the one reader), drawn once each. `pause`: the
+    pause mark of its open step (`pause_of`): the page says who paused it, why and since when, and offers Unpause; an
+    open run whose step works offers Pause (the confirm page asks for a note, and says it when no step runs)."""
     told = told or {}
     by_id = {x["id"]: x for x in view.plan}
     acts: dict[int, list[dict[str, Any]]] = {}
@@ -2155,7 +2199,10 @@ def run_page(settings: EngineSettings, view: ops.FlowView, run: dict[str, Any], 
     length = (took((datetime.fromisoformat(run["ended"]) - datetime.fromisoformat(run["started"])).total_seconds())
               if run["ended"] else "still running")
     on = f'{run["target"]} {run["subject"]}' if run["subject"] else "the project"
-    if run.get("held") and not run["ended"]:
+    paused_now = pause if pause is not None and not run["ended"] else None
+    if paused_now is not None:
+        state = ui.pill("paused", pause_word(paused_now))
+    elif run.get("held") and not run["ended"]:
         state = ui.pill("paused", runlog_holds(run["held"], run.get("data")))
     elif not run["result"]:
         state = ui.pill("running", "Running")
@@ -2177,6 +2224,9 @@ def run_page(settings: EngineSettings, view: ops.FlowView, run: dict[str, Any], 
     whole = told.get(None)  # the run's own record (a stop, its cost cap, what it could not file): no step row tells it
     why = ending_html(run, None, whole) if whole is not None else ""
     because = f'<p class="note">Why it started: {e(run["started_because"])}</p>' if run.get("started_because") else ""
+    if paused_now is not None:  # a standing pause is a wait for a person: said first, with its one action
+        why = alert("paused", pause_word(paused_now), pause_sentence(paused_now, settings)
+                    + actions(confirm_button("flow-unpause", {"run": run["id"]}, "Unpause…"))) + why
     steps = table([Col("#", num=True, phone=False), Col("Step", phone=False), Col("Kind"), Col("Started"),
                    Col("Took", num=True), Col("Model"), Col("Tokens", num=True), Col("Cost", num=True),
                    Col("Result")], rows)
@@ -2184,14 +2234,15 @@ def run_page(settings: EngineSettings, view: ops.FlowView, run: dict[str, Any], 
     body = live_region("run", readings.every(), (lede(e(lost)) if lost else "") + ui.facts(facts_, grid=True) + because + why
                        + part("Steps", (run_picture(plan, run["steps"]) if plan else "") + steps,
                               ui_detail.info(RUN_EXPLAINED.format(id=e(run["id"])))))
-    menu_items = []
-    if run.get("executor") == "engine":  # its agent sessions' output stays where it ran, in the run's log
-        menu_items.append(link("/log?" + urlencode({"run": run["id"]}), "The run’s log"))
+    menu_items = [link("/log?" + urlencode({"run": run["id"]}), "The run’s log")]  # its sessions' output, where it ran
     if run.get("resumable"):
         menu_items.append(confirm_button("flow-resume", {"run": run["id"]}, "Resume…", quiet=True))
     if told:  # how its endings read is the project's to word: its settings
         from engine.desk.settings_pages import endings_url
         menu_items.append(link(endings_url(view.project_id), "Change how endings read"))
+    working = bool(run["steps"]) and run["steps"][-1].get("ended") is None
+    if not run["ended"] and paused_now is None and working:  # a step at work can be paused; a wait has nothing to pause
+        menu_items.append(confirm_button("flow-pause", {"run": run["id"]}, "Pause…", quiet=True))
     if not run["ended"]:  # ending a run is never the page's main thing
         menu_items.append(confirm_button("flow-stop", {"run": run["id"]}, "Stop…", quiet=True))
     head = partial(ui_frame.page_head, status=state, more=menu_items)
@@ -2233,10 +2284,8 @@ def flow_settings_html(view: ops.FlowView, scheduled: list[ops.FlowSchedule], se
                        form: str) -> str:
     """The flow's own settings, closed to one line: when it runs, its limits, where it runs."""
     facts_ = [cron_words(str(t["schedule"])) for t in view.triggers if "schedule" in t]
-    if view.engine and view.limits.get("budget_usd"):
+    if view.limits.get("budget_usd"):
         facts_.append(f"cost cap ${float(view.limits['budget_usd']):g}")
-    facts_.append("engine or session" if view.engine and view.session else "engine only" if view.engine
-                  else "session only")
     reasons = "".join(f'<p class="note">{e(cron_words(str(t["schedule"])))}: why a person chooses it: {e(t["chosen"])}</p>'
                       for t in view.triggers if "schedule" in t and t.get("chosen"))  # sdlc.CHOSEN
     body = (reasons + schedule_words(scheduled, settings, form) + settings_form(view, None, form)
@@ -2376,9 +2425,8 @@ def flow_body(settings: EngineSettings, view: ops.FlowView, prs: Reading[tuple[P
             return ui.NodeFace(href=scope_flow_url(view, node.flow))
         entry = by_id.get(node.id, {})
         sub = ""
-        if entry.get("kind") == "agent":
-            own = entry.get("runs") == "subagent" or not view.session  # in the engine every step is its own session
-            sub = e(model_word(entry["model"])) if own else "your conversation"
+        if entry.get("kind") == "agent" and entry.get("model"):
+            sub = e(model_word(entry["model"]))  # in the engine every step is its own session, on its model
         notes = [mark("running", "change open")] if step_prs.get(node.id) else []
         if view.marks.get(node.id):
             notes.append(ui.pill("draft", view.marks[node.id]))
@@ -2520,7 +2568,7 @@ def confirm_setup(settings: EngineSettings, project_id: str, values: dict[str, s
         block = blocks.get(step["block"])  # a step is named by its block's kind and name; a skill is an agent step as is
         if block is None or block.kind == "agent":
             how = (f'Agent, on its own context · {e(model_word(step["model"]))}' if step.get("model")
-                   else "Agent, in your conversation")
+                   else "Agent, in its own context")
         elif block.kind == "human":
             how = e(block.name)
         else:
@@ -2901,6 +2949,25 @@ def confirm_stop_run(settings: EngineSettings, said: dict[str, Any], form: str, 
     body = (f"<p>Stop the run <strong>{e(said['flow'])}</strong> on {e(said['on'])} in {e(project_label(said['project']))}"
             f", now at <strong>{e(said['at'])}</strong>. Then {e(said['then'])}.</p>")
     return confirm_page(settings, f"Stop run {said['run']}?", body, "flow-stop", {"run": said["run"]}, "Stop the run",
+                        form, back)
+
+
+def confirm_pause_run(settings: EngineSettings, run_id: str, said: dict[str, Any], form: str, back: str) -> str:
+    """Pausing a running step (ops.pause_preview's words), with an optional note for whoever unpauses it."""
+    body = f"<p>Pause {e(said['pauses'])}: {e(said['effect'])}.</p>"
+    note = ui_form.field("Why (optional, for whoever unpauses it)",
+                         '<input type="text" name="note" id="pause-note" maxlength="500">', for_id="pause-note")
+    return confirm_page(settings, f"Pause run {run_id}?", body, "flow-pause", {"run": run_id}, "Pause the step", form,
+                        back, inputs=str(note))
+
+
+def confirm_unpause_run(settings: EngineSettings, run_id: str, pause: runlog.Pause | None, form: str,
+                        back: str) -> str:
+    """Unpausing a paused step: who paused it, why and since when, and that it goes on in its own session."""
+    said = pause_sentence(pause, settings) if pause is not None else e(f"Run {run_id} shows no pause mark.")
+    body = (f"<p>{said}</p><p>Unpause it: the step goes on in its own session, with the work it kept. A mark with no "
+            "pause in Temporal behind it is cleared.</p>")
+    return confirm_page(settings, f"Unpause run {run_id}?", body, "flow-unpause", {"run": run_id}, "Unpause the step",
                         form, back)
 
 

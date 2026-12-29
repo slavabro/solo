@@ -211,7 +211,7 @@ def apply_step(env: Mapping[str, str], cwd: Path, gh: str = "gh") -> str:
                 change = both(change, configure_change(cfg, setting, env.get("FACTORY_DATA_VALUE", "")))
                 what += f" with {setting} set"
         made = flow.commit_change(cfg, change, run.id, kind="flow", who=run.who,
-                                  why=env.get("FACTORY_DATA_WHY", ""), executor=run.executor,
+                                  why=env.get("FACTORY_DATA_WHY", ""),
                                   settings=(committed,) if committed else ())
         return _said(f"{configbranch.COMMITTED} the change to {what} ({made['sha'][:12]} on {made['branch']}): every run that starts "
                      f"now reads it{later}", "")

@@ -44,7 +44,7 @@ def mark(result: str, pid: str = MAIN, ended: str = "x", run: str = "r") -> boar
 
 def failed(why: str, cls: str = "change") -> board.RunMark:
     """A failed delivery run on record, failing with `why`."""
-    run = runlog.start("local/demo", "/nowhere", MAIN, executor="engine", subject=f"s-{runlog.now()}")
+    run = runlog.start("local/demo", "/nowhere", MAIN, subject=f"s-{runlog.now()}")
     runlog.begin(run.id, "check")
     runlog.end(run.id, "failed", cause=cls, ending=ending_for("failed", cls, why))
     runlog.finish(run.id, "failed")
@@ -256,7 +256,7 @@ class TheSteps(Base):
     def look(self, trigger: str = "schedule", triage: dict[str, Any] | str | None = None,
              result: str = "ok", refused: dict[str, str] | None = None) -> dict[str, Any]:
         """A dispatch run to its end: what `look` reported, with its queue; the triage, when it asked for one."""
-        run = runlog.start(SHOP, "", DISPATCH, executor="engine", trigger=trigger)
+        run = runlog.start(SHOP, "", DISPATCH, trigger=trigger)
         env = self.step(run, "look")
         light = self.base / "light"  # where a light run's steps work: no checkout
         light.mkdir(exist_ok=True)
@@ -339,7 +339,7 @@ class TheSteps(Base):
         self.assertEqual([self.look(triage=chose)["outcome"] for _ in range(3)], ["", "", "idle"])
 
     def test_start_hands_over_what_holds_and_keeps_why_the_rest_does_not(self):
-        run = runlog.start(SHOP, "", DISPATCH, executor="engine")
+        run = runlog.start(SHOP, "", DISPATCH)
         file = self.base / "triage.json"
         file.write_text(json.dumps({"starts": [pick("1"), pick("2"), pick("7")]}))
         env = self.step(run, "start", FACTORY_IN_TRIAGE=str(file))
@@ -352,7 +352,7 @@ class TheSteps(Base):
                          {"2": "no free slot", "7": "not ready to start"})
 
     def test_a_triage_that_is_not_json_fails_the_step_by_name(self):
-        run = runlog.start(SHOP, "", DISPATCH, executor="engine")
+        run = runlog.start(SHOP, "", DISPATCH)
         bad = self.base / "triage.json"
         bad.write_text("I chose 1")
         with mock.patch.dict(os.environ, self.step(run, "start", FACTORY_IN_TRIAGE=str(bad))), \
