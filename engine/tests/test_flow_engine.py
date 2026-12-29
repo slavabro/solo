@@ -252,6 +252,14 @@ class EngineCase(unittest.IsolatedAsyncioTestCase):
         found = re.search(r"--(session-id|resume) (\S+)", call)
         return ({"session-id": "new", "resume": "resume"}[found[1]], found[2]) if found else ("", "")
 
+    def gone_on(self, run: runlog.Run, step: str, go_on: Callable[..., str]) -> str:
+        """What the step's own session is told going on into its last attempt (`go_on`: flow.go_on_after_world or
+        go_on_after_sleep), from the project as the run read it: its new attempt's folder and the files it makes."""
+        ref = FlowRef(repo=str(self.repo), project_id="", process=run.process)
+        with flow_acts.merged(ref, run.id) as project:
+            entry = {e["id"]: e for e in factory_flow.plan(project, run.process)}[step]
+            return go_on(project, entry, run, max(s.attempt for s in run.steps if s.step == step))
+
     def commit(self, files: dict[str, str]) -> None:
         for rel, text in files.items():
             (self.repo / rel).write_text(text)
@@ -1282,7 +1290,7 @@ class WorldTimeoutTest(EngineCase):
         self.assertEqual((run.failures("look"), run.caused("look", runlog.WORLD)), (0, 1))  # no try of the change
         hung, again = self.prompts()
         self.assertEqual(self.session(again), ("resume", self.session(hung)[1]))  # its own session, by its ID
-        self.assertIn(factory_flow.WORLD_GO_ON, again)
+        self.assertIn(self.gone_on(run, "look", factory_flow.go_on_after_world), again)
 
 
 
@@ -1343,7 +1351,7 @@ class SleptTimeoutTest(SleptCase):
         self.assertEqual(slept.step if slept else None, "look")  # the run page says it, from the same record
         lost, again = self.prompts()
         self.assertEqual(self.session(again), ("resume", self.session(lost)[1]))  # its own session goes on, by its ID
-        self.assertIn(factory_flow.SLEPT_GO_ON, again)
+        self.assertIn(self.gone_on(run, "look", factory_flow.go_on_after_sleep), again)
 
     async def test_a_session_lost_with_no_sleep_in_it_is_the_worlds_failure(self):
         self.nap = None  # a hang: the machine stayed awake

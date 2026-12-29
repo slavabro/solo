@@ -235,7 +235,8 @@ class StepsLeave(unittest.TestCase):
             flow.begin(p, run.id, "write")
             ended = flow.end(p, run.id, "write", "ok")
         self.assertFalse(ended["ok"])
-        self.assertIn("did not leave notes.md, which it must make", told(run.id, "write"))
+        self.assertIn("did not leave notes.md in its folder, which it must make", told(run.id, "write"))
+        self.assertIn(f"Looked for notes.md in {outputs.folder(run.id, 'write', 1)}.", told(run.id, "write"))
         self.assertEqual(runlog.get(run.id).steps[0].result, "failed")
 
     def test_a_step_that_makes_its_file_empty_has_not_made_it(self):
@@ -245,7 +246,8 @@ class StepsLeave(unittest.TestCase):
             (Path(began["out"]) / "notes.md").write_text("")
             ended = flow.end(p, run.id, "write", "ok")
         self.assertFalse(ended["ok"])
-        self.assertIn("did not leave notes.md, which it must make", told(run.id, "write"))
+        self.assertIn("did not leave notes.md in its folder, which it must make", told(run.id, "write"))
+        self.assertIn(f"Looked for notes.md in {outputs.folder(run.id, 'write', 1)}.", told(run.id, "write"))
 
     def test_a_step_that_changes_nothing_leaves_no_commit_and_makes_is_validated(self):
         run = runlog.start("shop", str(self.repo), "notes")
@@ -407,8 +409,9 @@ class KeptFromTheRepo(unittest.TestCase):
             flow.begin(p, run.id, "write")
             ended = flow.end(p, run.id, "write", "ok")
         self.assertFalse(ended["ok"])
-        self.assertIn("did not leave docs/architecture.md, which it must make", told(run.id, "write"))
-        self.assertIn("docs/architecture.md", told(run.id, "write"))
+        # where it looked: the worktree, not the attempt's folder
+        self.assertIn("did not leave docs/architecture.md in the repo, which it must make", told(run.id, "write"))
+        self.assertIn(f"Looked for docs/architecture.md in {self.repo}.", told(run.id, "write"))
 
 
 if __name__ == "__main__":
