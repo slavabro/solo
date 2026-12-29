@@ -210,7 +210,7 @@ and nothing of its own: no page sets a timer or opens a stream (two `[[banned]]`
   past the liveness bound, or a refused stream, with Reload). Times are times of day (`ui.clock`), never an age,
   so a page that is not redrawn never goes untrue; every moment a page shows is written by the one formatter
   (`fmt.clock`) in the engine's zone, which the page names (`<html data-zone>`) for its script to write in too.
-- **Measured**: the hub's streams, reads watched, reads checked on a timer, changes, pushes, reconnects, the lag
+- **Measured**: the hub's streams, reads watched, changes, pushes, streams that came back, the lag
   from a change to its push, and the page asks a timer at each viewer's quickest read would have made instead (what
   each page did before the stream; each push costs at most one page ask) are the `live` read, counted since the hub
   started: the System page's "Live pages" part, `GET /api/v1/engine/live` and `factory engine live`, whose reads of

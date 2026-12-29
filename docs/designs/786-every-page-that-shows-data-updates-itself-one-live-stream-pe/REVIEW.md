@@ -7,12 +7,12 @@
 Pages that show data change in place when the data changes, in the Desk and in any project, through one shared module instead of a timer per page.
 
 - A new runtime module, `live`, keeps one stream open per browser tab and pushes a read's new version only when it really changed.
-- The Desk hears every change, wherever it is made: a change made from the Desk itself, and a write by a flow's worker or a step's command on the same machine, which now sends the Desk a small notice ("something changed") when it commits or finishes. Nothing that the factory writes itself is checked on a timer any more.
-- Only a source that cannot tell (GitHub, CI, health checks) is checked, at the freshness its reader already declares, only while someone is looking, and stops when the last viewer leaves.
+- The Desk hears every change, wherever it is made: a change made from the Desk itself, and a write by a flow's worker or a step's command on the same machine, which now sends the Desk a small notice ("something changed") when it commits or finishes. A notice brings that read forward; it never replaces the timer below.
+- Every read someone is looking at is also read again at the freshness its reader already declares (so a machine falling silent, or a wait that grows with time, still reaches the page), and that stops when the last viewer leaves.
 - The Desk's page timer and its "wait until a read ends" call go. The top bar of a page with live parts says "Connecting…", "Live", "Stale · as of 14:03", "Not current · as of 14:03" or "Connection lost, showing values from 14:03", each with a word and a shape; a read that hangs turns "Stale" on its own.
 - Each part says when it was read as a time of day ("Read from GitHub at 14:03") instead of an age, so it stays true without a timer.
 - A part you are using (focus, an open menu, an unsent edit) is never swapped under you: it says "Updated" and "Show" puts in its newest version.
-- The API offers the same stream from the one table, the CLI can watch a read, and the System page shows the hub's numbers (streams open, reads watched, reads checked on a timer, changes, pushes, time from change to page, reconnects).
+- The API offers the same stream from the one table, the CLI can watch a read, and the System page shows the hub's numbers (streams open, reads watched, changes, pushes, time from change to page, streams that came back).
 - A project check refuses a page that polls on its own timer or opens a stream of its own; the Desk's own pages are checked by glob, with one exemption: the server that serves the stream.
 
 ## New Files, Modified Files, Deleted Files and Totals
