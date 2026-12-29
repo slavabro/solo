@@ -8,7 +8,7 @@ extra_allowed_tools = ["Bash(python3 -m unittest *)", "Bash(PYTHONPATH=plugins/f
 [agent.sandbox]
 local_binding = true
 write = ["~/.local/state/factory-runtime/test-servers"]
-must_run = ["python -c \"import os; from factory_runtime import host; assert host.process_start(os.getpid())\"", "python -m factory_runtime.testing.binaries check"]
+must_run = ["python -c \"import os; from factory_runtime import host; assert host.process_start(os.getpid())\"", "python -m factory_runtime.testing.binaries check", "(cd engine && python -m tests.devserver check)"]
 
 [upgrade]
 risky = ["postgres", "temporalio/server", "temporalio/admin-tools"]
