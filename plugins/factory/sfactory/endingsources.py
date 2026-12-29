@@ -10,9 +10,12 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from functools import cache, lru_cache
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from . import agentresult, causes, config, endings, excerpt
+from . import agentresult, causes, endings, excerpt
+
+if TYPE_CHECKING:  # the project's settings are loaded where a function reads them, never by importing this module:
+    from . import config  # the run log imports it, and the session hook reads the run log (hook rule: stay cheap)
 
 HERE = Path(__file__).with_name("endings.toml")
 PROJECT_FILE = "endings.toml"  # in the project's SDLC folder (`[sdlc] dir`)
@@ -37,7 +40,7 @@ def home(project: str, root: str) -> Path:
 
 @lru_cache(maxsize=256)  # a page of runs asks once each: where a checkout is does not move under a run
 def _home(project: str, root: str) -> Path:
-    from . import engine
+    from . import config, engine
 
     path = Path(root)
     if root and path.is_dir():
@@ -53,6 +56,8 @@ def _config(root: Path) -> config.Config | None:
     its start, a worktree already removed)."""
     if not str(root) or str(root) == "." or not root.is_dir():
         return None
+    from . import config
+
     own = root / config.CONFIG_NAME
     try:
         return _config_at(root.resolve(), own.stat().st_mtime_ns if own.is_file() else 0)
@@ -62,6 +67,8 @@ def _config(root: Path) -> config.Config | None:
 
 @lru_cache(maxsize=64)  # a few projects' checkouts at a time
 def _config_at(root: Path, _stamp: int) -> config.Config:
+    from . import config
+
     return config.load(root)
 
 
@@ -152,6 +159,8 @@ def shorten_to(lines: int, name: str) -> Callable[[str], str]:
 
 def excerpt_lines(root: Path) -> int:
     """The project's `[logs] excerpt_lines`: the bound of every quote; the config's own when it has none to read."""
+    from . import config
+
     cfg = _config(root)
     return cfg.logs.excerpt_lines if cfg is not None else config.Logs().excerpt_lines
 

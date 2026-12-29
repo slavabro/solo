@@ -1,6 +1,6 @@
 """Stand-ins for the trackers the conformance suite runs against (tests/test_tracker_port.py): GitHub's REST and
 GraphQL as the GitHub adapter calls them, a Jira site over HTTP, and a project's tracker commands. Each keeps its
-state in memory (the commands one in a JSON file) and answers only what the adapters ask."""
+state in memory (the commands one in a JSON file) and answers only what the adapters ask, the factory's own comments among it."""
 
 from __future__ import annotations
 
@@ -37,6 +37,7 @@ class FakeGitHub:
         self.milestones: dict[int, dict[str, Any]] = {}
         self.labels: dict[str, dict[str, Any]] = {}
         self.calls: list[tuple[str, str]] = []
+        self.nodes: dict[str, dict[str, Any]] = {}  # node ID -> what GitHub answers for it on `nodes(ids:)`
 
     def _stamp(self) -> str:
         return self.clock.tick().strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -97,6 +98,8 @@ class FakeGitHub:
             issue["blocked_by"].append(blocker)
         elif tail.startswith("/dependencies/blocked_by/") and method == "DELETE":
             issue["blocked_by"].remove(self._by_id(int(tail.rsplit("/", 1)[1]))["number"])
+        elif tail == "/comments" and method == "POST":  # the factory's note, as its gh login
+            issue["comments"].append({"author": {"login": "factory"}, "createdAt": self._stamp(), "body": body["body"]})
         else:
             raise AssertionError(f"unexpected {method} {path}")
         issue["updatedAt"] = self._stamp()
@@ -138,6 +141,9 @@ class FakeGitHub:
                 "closedByPullRequestsReferences": self.connection(i, "closedByPullRequestsReferences", None)}
 
     def graphql(self, query: str, variables: Any) -> Any:
+        if "ids" in variables:  # where nodes live: null for an ID GitHub does not know
+            assert "nodes(ids: $ids)" in query, query
+            return {"nodes": [self.nodes.get(i) for i in variables["ids"]]}
         if "number" in variables and variables.get("after"):  # the rest of one of an issue's lists
             issue = self.issues.get(variables["number"])
             name = re.search(r"issue\(number: \$number\) \{ (\w+)\(", query)[1]
@@ -210,6 +216,14 @@ class FakeJira:
             m = re.fullmatch(r"/rest/api/3/issue/([A-Z]+-\d+)/comment", p)
             if m and method == "GET":
                 return 200, self.comments(m[1], int(query.get("startAt", ["0"])[0]))
+            if m and method == "POST":  # the factory's note, as its account
+                if m[1] not in self.issues:
+                    return 404, {"errorMessages": ["Issue does not exist"]}
+                stamp = self._stamp()
+                self.issues[m[1]].setdefault("comments", []).append(
+                    {"author": {"displayName": "factory"}, "created": stamp, "body": body["body"]})
+                self.issues[m[1]]["fields"]["updated"] = stamp
+                return 201, {"id": str(len(self.issues[m[1]]["comments"]))}
             m = re.fullmatch(r"/rest/api/3/issue(?:/([A-Z]+-\d+))?(/transitions)?", p)
             if m:
                 key, transitions = m[1], m[2]
@@ -349,6 +363,11 @@ elif op == "update":
     c = req["change"]; known([c.get("parent", "")] + c.get("blocked_by", []))
     if req["key"] in c.get("blocked_by", []): print("can't block itself", file=sys.stderr); sys.exit(1)
     t.update(c); touch(t); save(); print(json.dumps(t))
+elif op == "comment":
+    t = db["tasks"].get(req["key"])
+    if t is None: print("no task", file=sys.stderr); sys.exit(4)
+    t.setdefault("comments", []).append({"author": "factory", "at": stamp(), "body": req["body"]})
+    touch(t); save(); print(json.dumps(t))
 elif op == "changes":
     start = int(req["since"] or 0)
     keys = list(dict.fromkeys(db["log"][start:]))

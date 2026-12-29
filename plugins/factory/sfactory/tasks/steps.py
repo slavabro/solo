@@ -3,7 +3,9 @@ reads its run from the environment the runner gives every step (sfactory/flow.py
 FACTORY_TARGET and FACTORY_SUBJECT (the run's task), and what the action was given as FACTORY_DATA_<NAME>.
 
     apply        the run's action (FACTORY_DATA_ACTION) on the tracker: task.create, task.update, task.drop,
-                 task.approve or task.unapprove
+                 task.note, task.approve or task.unapprove
+    client       gh.run: the run's arguments with the tracker's own command-line client, exactly as given, in the
+                 caller's folder; the result file is the record (the command, the folder, its output and its exit)
     start        the run's task in progress; refused while a task it is blocked by is not done
     scope        the design step's last check: the run's task's design declares its scope (designscope.py), and the
                  tasks it names in `blocked_by` are added to the task's own; it leaves the step's result alone
@@ -27,6 +29,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import tempfile
 from collections.abc import Mapping
 from pathlib import Path
@@ -43,7 +46,8 @@ from ..merge import rollouts
 from ..causes import TEMPFAIL
 from . import intake
 from .model import CHANGEABLE, MOVES, PRIORITIES, STATUS_WORDS, Change, Draft, Task, draft_problems, move_problems
-from .port import NotFound, Tracker, TrackerError, open_tracker
+from .around import kind_module
+from .port import Client, NotFound, Tracker, TrackerError, open_tracker, require
 from .settings import SettingsError, TaskSettings, load
 from .store import TaskStore
 
@@ -161,11 +165,63 @@ def apply(env: Mapping[str, str], cwd: Path) -> str:
         if not change:
             return f"{key}: nothing to change"
         task = tracker.update(key, change)
+    elif action == "task.note":
+        key = run.on("task") or given.get("task", "")
+        if not key:
+            raise StepError("task.note needs the run's task")
+        note = given.get("body", "").strip()
+        if not note:
+            raise StepError("task.note needs a note (FACTORY_DATA_BODY)")
+        require(tracker, "comment")
+        task = tracker.get(key)
+        if not task.comments or task.comments[-1]["body"].strip() != note:  # a step run again finds the note made
+            task = tracker.comment(key, note)
     else:
-        raise StepError("apply runs task.create, task.update, task.drop, task.approve or task.unapprove, not "
+        raise StepError("apply runs task.create, task.update, task.drop, task.note, task.approve or task.unapprove, not "
                         f"`{action or 'nothing'}` (FACTORY_DATA_ACTION)")
     record(run, tracker, task, env)
     return f"{task.key} {task.title}: {task.status.replace('_', ' ')}"
+
+
+def client(env: Mapping[str, str], cwd: Path) -> str:
+    """`gh.run`: the run's arguments (FACTORY_DATA_ARGV, a JSON list) run with the tracker's own client, as given, in
+    the caller's folder (FACTORY_DATA_CWD) with what it passed to stdin (FACTORY_DATA_STDIN). The result file is the
+    record: a JSON object {command, cwd, exit, stdout, stderr}. A non-zero exit fails the step with the same words."""
+    _, _, settings, tracker = context(env, cwd)
+    given = data(env)
+    try:
+        require(tracker, "client")
+    except TrackerError as e:  # the port's words: this tracker runs no client of its own
+        raise StepError(str(e)) from None
+    module = kind_module(settings.tracker_kind)
+    if module is None or not isinstance(tracker, Client):
+        raise StepError(f"{settings.tracker_kind} has no client the factory runs")
+    try:
+        argv = json.loads(given.get("argv", ""))
+    except ValueError:
+        argv = None
+    if not (isinstance(argv, list) and argv and all(isinstance(w, str) for w in argv)):
+        raise StepError(f"{module.ACTION} needs its arguments: a JSON list of text (FACTORY_DATA_ARGV)")
+    where = given.get("cwd") or str(cwd)
+    if not Path(where).is_dir():
+        raise StepError(f"the folder {where} is not on this machine")
+    try:  # against the adapter's own repo, never the folder's: a run's folder is the caller's to name
+        why = module.refuses(argv, tracker.place, tracker.places)
+    except TrackerError as e:  # the adapter's read of what the call names failed: nothing runs
+        raise StepError(f"{module.CLIENT} {shlex.join(argv)} is refused: the read of what it names failed: {e}") from None
+    if why:
+        raise StepError(why)
+    try:
+        done = tracker.client(argv, Path(where), given.get("stdin", ""))
+    except TrackerError as e:
+        raise StepError(str(e)) from None
+    record = {"command": f"{module.CLIENT} {shlex.join(argv)}", "cwd": where, "exit": done.returncode,
+              "stdout": done.stdout, "stderr": done.stderr}
+    said = json.dumps(record, indent=2)
+    _result(env, {"summary": said})
+    if done.returncode:
+        raise StepError(f"{record['command']} exited {done.returncode}: {(done.stderr or done.stdout).strip()}")
+    return said
 
 
 def _open_blockers(tracker: Tracker, task: Task) -> list[str]:
@@ -707,7 +763,7 @@ def intake_create(env: Mapping[str, str], cwd: Path) -> str:
 STEPS = {"apply": apply, "start": start, "scope": scope, "widened": widened, "review-files": review_files,
          "review-kept": review_kept, "design-unasked": design_unasked, "approved": approved, "file-tasks": file_tasks,
          "close": close, "move-check": move_check, "move": move, "intake-context": intake_context,
-         "intake-check": intake_check, "intake-create": intake_create}
+         "intake-check": intake_check, "intake-create": intake_create, "client": client}
 
 
 def main(name: str, env: Mapping[str, str] | None = None, cwd: Path | None = None) -> int:

@@ -27,7 +27,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "set -- \"${FACTORY_ENGINE_STATE:-$HOME/.local/state/solo}\"/driven/*; [ -n \"$FACTORY_RUN\" ] || [ -e \"$1\" ] || exit 0; sh \"${CLAUDE_PLUGIN_ROOT}/launch\" sfactory.guard",
+            "command": "set -- \"${FACTORY_ENGINE_STATE:-$HOME/.local/state/solo}\"/driven/*; in=$(cat); case \"$in\" in *'gh issue '*|*'gh api '*|*'gh label '*|*'gh -R'*|*'gh --repo'*) ;; *) [ -n \"$FACTORY_RUN\" ] || [ -e \"$1\" ] || exit 0;; esac; printf '%s' \"$in\" | sh \"${CLAUDE_PLUGIN_ROOT}/launch\" sfactory.guard",
             "timeout": 10
           }
         ]

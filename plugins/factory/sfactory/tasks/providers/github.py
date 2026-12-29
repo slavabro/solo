@@ -21,7 +21,7 @@ from __future__ import annotations
 import json
 import re
 import subprocess
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -68,6 +68,12 @@ ONE = """query($owner: String!, $name: String!, $number: Int!) {
 MORE = {name: """query($owner: String!, $name: String!, $number: Int!, $after: String) {
   repository(owner: $owner, name: $name) { issue(number: $number) { %s } }
 }""" % _connection(name, after=True) for name in CONNECTIONS}
+# the repository each node a mutation names lives in: an issue, a comment, a label or a milestone lives in one, a
+# repository is one (`createIssue`, `transferIssue` name it); null for an ID GitHub does not know
+PLACES = """query($ids: [ID!]!) {
+  nodes(ids: $ids) { %s ... on Repository { nameWithOwner } }
+}""" % " ".join(f"... on {kind} {{ repository {{ nameWithOwner }} }}" for kind in ("Issue", "IssueComment", "Label",
+                                                                                   "Milestone"))
 LABEL_COLOURS = {"kind": "1d76db", "priority": "b60205", "size": "c5def5", "in_progress": "fbca04",
                  "approved": "5319e7"}
 STAGE_LABELS = ("in_progress", "approved")  # the statuses a label keeps, the one that wins first
@@ -106,7 +112,8 @@ def gh_transport(gh: str = "gh") -> tuple[Rest, Graphql]:
 
 class GitHubTracker:
     kind = "github"
-    can = frozenset({"create", "update", "parent", "blocked_by", "changes", "closes_on_merge", "setup"})
+    can = frozenset({"create", "update", "comment", "client", "parent", "blocked_by", "changes", "closes_on_merge",
+                     "setup"})
     # many writes in a row wait a second between each, or GitHub's secondary rate limit refuses them
     # source: docs.github.com/en/rest/using-the-rest-api/best-practices-for-using-the-rest-api ("wait at least one
     # second between each request" that creates or changes content)
@@ -347,6 +354,37 @@ class GitHubTracker:
             self.rest("PATCH", f"repos/{self.repo}/issues/{key}", patch)
         self._links(key, values.get("parent"), tuple(values["blocked_by"]) if "blocked_by" in values else None, was)
         return self.get(key)
+
+    def comment(self, key: str, body: str) -> Task:
+        self._refuse([] if body.strip() else ["a note needs words"])
+        self.get(key)  # NotFound before a write GitHub would answer in its own words
+        self.rest("POST", f"repos/{self.repo}/issues/{key}/comments", {"body": body.strip()})
+        return self.get(key)
+
+    def client(self, argv: Sequence[str], cwd: Path, stdin: str) -> subprocess.CompletedProcess[str]:
+        """`gh` with the arguments as given, through gh.call: the one environment (whom it acts as), the liveness bound
+        and the `[tracker] gh` binary every factory gh call has, with GH_REPO set to this tracker's repo, which gh
+        takes before the folder's own choice (`gh repo set-default`, an `upstream` remote)."""
+        try:
+            return gh_mod.call(cwd, *argv, gh=str(self.settings.tracker.get("gh", "gh")), stdin=stdin or None,
+                               repo=self.repo)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            raise TrackerError(f"gh could not run: {e}") from None
+
+    @property
+    def place(self) -> str:
+        return self.repo
+
+    def places(self, ids: Sequence[str]) -> dict[str, str]:
+        """The repository (owner/name) of each node ID, by one read through the GitHub GraphQL path; "" for one GitHub
+        does not know or that lives in no repository (a user)."""
+        ids = list(dict.fromkeys(ids))
+        got = ((self.graphql(PLACES, {"ids": ids}) or {}).get("nodes") or []) if ids else []
+        out = dict.fromkeys(ids, "")
+        for node_id, node in zip(ids, got):
+            if isinstance(node, dict):
+                out[node_id] = str(node.get("nameWithOwner") or (node.get("repository") or {}).get("nameWithOwner") or "")
+        return out
 
     def setup(self) -> list[str]:
         """The labels the mapping needs (each kind, priority and size, in progress and approved) and the plan's milestones."""

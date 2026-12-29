@@ -1303,6 +1303,36 @@ step (on the Desk, or with `patch.skip`).
   subcommand, a new one included) and the forge's writes to a pull request (`gh pr merge`, `ready`, `edit`, `close`,
   `reopen`, `create`, `revert`, `update-branch`; `guard.PR_WRITES`). The flow's script steps land (`queue`, `landed`,
   `lane`); an agent opens its run's pull request with `factory step open-pr`, which opens it held.
+- In every session of a managed repo (`.factory.toml` at its checkout root), outside a run, a `gh` write to the
+  project's tracker runs as `factory gh …`, a flow run with its record: the guard hook answers with the same command,
+  its `gh` word replaced, and the session's context names the typed command when there is one (`factory task new`,
+  `change --body-file F --blocked-by A,B`, `note KEY --body-file F`, `drop`). A line that is that one call is allowed;
+  any longer line, and a GraphQL write (which names nodes, not a repo), is rewritten and asked, so the session's own
+  permission checks judge it. A write that names no repo (no `-R/--repo`, no `repos/<owner>/<repo>` path, no issue
+  URL, no GraphQL node) is denied with one line, `name the repo: add -R <the tracker's repo>` (`[tracker] repo`, else
+  the project's id; a `gh api` REST path, which takes no `-R`, is told to write `repos/<the tracker's repo>/…`),
+  whatever else the call holds (a flag's value in the same word, which is not read, adds: give each flag's value as
+  its own word): where gh as typed would take it is gh's own rule (its default repo, its remotes, an ssh alias),
+  which the hook never copies. The hook starts no process and reads no git config, but the one git call that reads
+  the project's id when `[tracker] repo` is unset. Literal text in a quote is no call and is left as typed (a call in
+  `$( … )` or a backtick runs even inside double quotes, so it is judged as any other). A call that names the
+  tracker's repo is left as typed, with a line saying it is not recorded, after a `cd` on the same line, with gh's
+  own repo, host, token or config-folder variables set (`GH_CONFIG_DIR`, `XDG_CONFIG_HOME`), with a flag whose value
+  is in the same word (`-Fbody=@f`; the word after a flag that takes a value, such as `--body "-Werror now passes"`,
+  is that value), or on a machine with no engine installed. `factory gh` is the catalog's
+  `gh.run` (flow `gh-run`, one script step), offered only for a tracker that runs its own client (GitHub): it runs the
+  arguments exactly as given in the caller's folder, with `GH_REPO` set to the tracker's repo as the adapter resolves
+  it, so a call that names no repo lands there and never where the folder points gh (`gh repo set-default`, an
+  `upstream` remote). It refuses a read, another subject (a GraphQL document counts only
+  when every mutation field in it is a tracker write), a flag whose value is in the same word, a write anywhere but
+  the tracker's repo as the adapter resolves it (never the folder the run names) or host, a GraphQL write naming any
+  node outside that repo (the adapter's one read resolves every node ID its arguments and variables name; one it cannot
+  resolve or see is refused too), and any file read on the machine it runs on, whatever the run was given: `factory
+  gh` sends the one file a call reads as its text on standard input (`--body-file -`, `-F body=@-`). Its run keeps
+  who, when, the command, its output and its exit. Which
+  writes count is each tracker kind's table (`sfactory/tasks/around/`); reads, other repos, a project with no
+  `tasks.toml` and a repo the factory does not manage pass untouched. Inside a run the run-only rules above stay as
+  they are.
 - A block with `needs_after` (one block or a list) leaves work other blocks take up: `factory:upgrade` needs a later
   `factory:task-file` and `factory:open-pr`, `factory:efficiency` a later `factory:task-file`. A flow without one gets
   a warning from `factory sdlc check` and does not start, so no change is prepared and no kept task is left unfiled.

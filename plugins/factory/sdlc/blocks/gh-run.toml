@@ -1,0 +1,6 @@
+kind = "script"
+name = "Run the tracker's client"
+does = "Runs the run's arguments with the tracker's own command-line client (gh), exactly as given, in the folder the caller was in; refuses what is not a write to the project's tracker. The step's result is the record: the command, the folder, its output and its exit."
+run = ["factory task step client"]
+runs_in = ["session", "engine"]
+checkout = false

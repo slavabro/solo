@@ -4,6 +4,7 @@ and the project's settings. Layers, each with one duty (plugins/factory/rules/en
     model.py        Task, Draft, Change and their rules; no I/O
     port.py         the tracker port, its capabilities and the adapters' registry
     providers/      the adapters, the only code that talks to a tracker
+    around/         the writes a tracker's own client makes, one module per kind, and how the hook routes them to a run
     store.py        the projection (tasks.db), the only code with SQL
     settings.py     .factory/tasks.toml and .factory/actions.toml
     steps.py        what a flow's task blocks run (`factory task step …`): the only writers of a task

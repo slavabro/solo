@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import isolation  # noqa: F401,E402 — the user's state is never touched (tests/isolation.py)
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
@@ -84,6 +85,14 @@ class IdentityTest(unittest.TestCase):
         self.assertEqual(identity.web("local/tool", pr=12), "")  # a local checkout has no page
         self.assertEqual(identity.web("local/tool", file="a.md"), "")
         self.assertEqual(identity.web("gitlab.com/g/app", pr=12), "")  # a forge whose pages the factory doesn't know
+
+    def test_only_a_remote_id_of_owner_and_name_is_a_github_repo(self):
+        self.assertTrue(identity.on_github("acme/shop"))
+        for project in ("local/tool", "gitlab.com/g/app", "home", "", "acme/shop/x"):
+            with self.subTest(project):
+                self.assertFalse(identity.on_github(project))
+        with mock.patch.object(identity, "on_github", return_value=False):  # web asks it, the one owner of the fact
+            self.assertEqual(identity.web("acme/shop", pr=12), "")
 
     def test_the_project_is_not_a_setting(self):
         with tempfile.TemporaryDirectory() as d:

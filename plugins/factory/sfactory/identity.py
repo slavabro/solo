@@ -113,11 +113,17 @@ def is_local(project: str) -> bool:
     return project.startswith(f"{LOCAL}/")
 
 
+def on_github(project: str) -> bool:
+    """Whether the id is a GitHub repository (owner/name): not a local checkout, not another forge's
+    (`gitlab.com/g/app`), not a name that is no id."""
+    return not is_local(project) and project.count("/") == 1 and is_id(project)
+
+
 def web(project: str, pr: int | None = None, commit: str = "", file: str = "", ref: str = "HEAD") -> str:
     """Where a person reads the project's pull request `pr`, its commit `commit`, or its `file` at `ref` (by default
     HEAD: the forge's default branch, whatever it is called), on its forge; "" where the id names no forge page the
     factory knows (a local checkout, a forge other than GitHub)."""
-    if is_local(project) or project.count("/") != 1 or not is_id(project):
+    if not on_github(project):
         return ""
     base = f"https://{GITHUB}/{project}"
     if pr:
