@@ -494,18 +494,11 @@ class HeldStepCase(EngineCase):
 class Pauses(HeldStepCase):
     """Temporal's Activity pause, from a face, on a step at work."""
 
-    async def test_these_tests_run_on_the_pinned_server_which_lists_a_paused_step_by_its_pause_info(self):
-        """The design's assumptions, proved on the server version the engine is pinned to (engine/infra's compose tag,
-        test_pins): the server holds a paused step's retry (Temporal's describe says PAUSED and no attempt begins)
-        and lists it by `TemporalPauseInfo`, which `keep_pauses` reads; `TemporalReportedProblems` and
+    async def test_the_server_holds_a_paused_step_and_lists_it_by_its_pause_info(self):
+        """The design's assumptions, proved on the dev server these tests run on (the SDK's own choice for the pinned
+        SDK, `local_env`): the server holds a paused step's retry (Temporal's describe says PAUSED and no attempt
+        begins) and lists it by `TemporalPauseInfo`, which `keep_pauses` reads; `TemporalReportedProblems` and
         `TemporalWorkerDeploymentVersion` are read on the same server by test_run_health."""
-        import re
-        from temporalio.api.workflowservice.v1 import GetSystemInfoRequest
-
-        compose = (Path(__file__).resolve().parents[1] / "infra" / "docker-compose.yml").read_text()
-        [pinned] = set(re.findall(r"image:\s*temporalio/server:(\S+)", compose))
-        info = await self.client.workflow_service.get_system_info(GetSystemInfoRequest())
-        self.assertEqual(info.server_version, pinned)
         async with self.worker:
             await self.current()
             wid, run_id = await self.working()

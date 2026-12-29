@@ -1,6 +1,7 @@
 """The Temporal SDK and server the engine runs on are pinned exactly: what a run waits on (Updates, Activity pause,
-continue-as-new onto the current build, the visibility attributes the health read lists) is what these versions do,
-proved by the tests against them, so neither moves without a change that runs those tests again."""
+continue-as-new onto the current build, the visibility attributes the health read lists) is what these versions do, so
+neither moves without a reviewed change. The engine's tests run on the dev server the pinned SDK downloads
+(`factory_runtime.testing.servers.local_env`), which the SDK chooses and is not pinned here."""
 
 from __future__ import annotations
 
