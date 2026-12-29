@@ -26,6 +26,7 @@ report = "writes the page a person reads before a decision"
 verify = "runs the project's own tests: a gate a revision is proved by again"
 health_report = "says the health check's verdict: not itself one of the checks"
 dispatch_start = "starts the work the dispatch chose: its flow is the project's dispatch"
+lands = "lands approved changes: its full tests on the change with main as it is are the ones that count"
 
 [resources]
 deploy = "a command that deploys to an environment (the step names it: env)"

@@ -84,7 +84,8 @@ COMMON_KEYS = frozenset({"id", "block", "stage", "description", "when", "require
 PARALLEL_KEYS = frozenset({"id", "steps", "stage", "description"})
 BLOCK_KEYS = frozenset({"kind", "name", "does", "skill", "run", "run_from", "needs", "reads", "touches", "takes",
                         "defaults", "checkout", "production", "edits_rules", "read_only", "merges_main", "changes_code",
-                        "outcomes", "hands_over", "needs_after", "step_inputs", "waits", "role"})
+                        "outcomes", "hands_over", "needs_after", "needs_before", "needs_elsewhere", "step_inputs",
+                        "waits", "role"})
 INPUT = re.compile(r"[a-z][a-z0-9_]*")  # an input's name: $FACTORY_IN_<NAME> for a script
 # Words a script block may not report as an outcome: a step's results and the run log's own causes
 NOT_OUTCOMES = ("ok", "failed", *causes.CLASSES, causes.ENGINE, causes.RESUMED)
@@ -217,6 +218,10 @@ class Block:
     hands_over: list[str] = field(default_factory=list)  # script: the actions its step may start
     needs_after: list[str] = field(default_factory=list)  # the blocks that take up this one's work (land its change, file
     # the tasks it kept): a flow without a later step of each does not start
+    needs_before: list[str] = field(default_factory=list)  # the roles whose work this one takes up (`opens_pr`: the
+    # pull request a test step tests): a flow without an earlier step of each does not start
+    needs_elsewhere: list[str] = field(default_factory=list)  # the roles a step of some flow of the project has to
+    # take up this one's work (`lands`: the lane that lands a queued change): with none in any flow, none starts
     step_inputs: list[str] = field(default_factory=list)  # its inputs that name an earlier step of the flow
     waits: list[str] = field(default_factory=list)  # script: the events its step may wait on (its command says which
     # data, flow.execute): the step stays open, the run holding no place, until one of them comes
@@ -416,8 +421,13 @@ def load_block(path: Path, ref: str, catalog: Catalog) -> tuple[Block | None, li
     for key in ("needs", "reads", "run", "takes", "step_inputs"):
         if key in raw and not (isinstance(raw[key], list) and all(isinstance(v, str) and v for v in raw[key])):
             problems.append(f"`{key}` must be a list of text")
-    if "needs_after" in raw and not _needs_after(raw):
+    if "needs_after" in raw and not _names(raw, "needs_after"):
         problems.append("`needs_after` names a block, or is a list of blocks")
+    for key in ("needs_before", "needs_elsewhere"):
+        if key in raw and not _names(raw, key):
+            problems.append(f"`{key}` names a role, or is a list of roles")
+        problems += [f"{key} names `{name}`, none of the catalog's roles ({', '.join(catalog.roles)})"
+                     for name in _names(raw, key) if name not in catalog.roles]
     if raw.get("touches") and raw["touches"] not in catalog.resources:
         problems.append(f"touches unknown resource `{raw['touches']}`")
     if "role" in raw and raw["role"] not in catalog.roles:
@@ -454,7 +464,9 @@ def load_block(path: Path, ref: str, catalog: Catalog) -> tuple[Block | None, li
         changes_code=raw.get("changes_code", False) is True,
         outcomes=list(raw.get("outcomes", [])) if kind == "script" and not _outcomes_problems(raw) else [],
         hands_over=list(raw.get("hands_over", [])) if kind == "script" and not _hands_over_problems(raw, catalog) else [],
-        needs_after=_needs_after(raw), step_inputs=list(raw.get("step_inputs", [])),
+        needs_after=_names(raw, "needs_after"),
+        needs_before=[r for r in _names(raw, "needs_before") if r in catalog.roles],
+        needs_elsewhere=[r for r in _names(raw, "needs_elsewhere") if r in catalog.roles], step_inputs=list(raw.get("step_inputs", [])),
         waits=list(raw.get("waits", [])) if kind == "script" and not _waits_problems(raw, catalog) else [],
         role=str(raw.get("role", "")) if raw.get("role") in catalog.roles else "",
     )
@@ -1943,28 +1955,70 @@ def gate_problems(process: dict[str, Any], project: Project) -> list[str]:
     return found
 
 
-def _needs_after(raw: Mapping[str, Any]) -> list[str]:
-    """A block's `needs_after`: one block or a list of them ([] when it is neither)."""
-    value = raw.get("needs_after", [])
+def _names(raw: Mapping[str, Any], key: str) -> list[str]:
+    """A block's `needs_after` (blocks), `needs_before` or `needs_elsewhere` (roles): one name or a list of them ([]
+    when neither)."""
+    value = raw.get(key, [])
     value = [value] if isinstance(value, str) else value
     return list(value) if isinstance(value, list) and all(isinstance(v, str) and v for v in value) else []
 
 
+def flow_steps(project: Project, pid: str) -> list[dict[str, Any]]:
+    """Every step a flow runs, its calls expanded, in order: what the floors and the full tests' places read."""
+    return list(_all_steps(process_steps(project, pid, project.processes.get(pid, {}))))
+
+
+def _role_of(step: Mapping[str, Any], project: Project) -> str:
+    block = project.blocks.get(str(step.get("block", "")))
+    return block.role if block else ""
+
+
+def _gist(role: str, project: Project) -> str:
+    """A role and what the catalog says of it, for a floor's words, with the factory's own block of that role."""
+    shipped = next((ref for ref, b in sorted(project.blocks.items()) if b.role == role and ref.startswith("factory:")),
+                   "")
+    return f"of role `{role}` ({project.catalog.roles.get(role, role)})" + \
+        (f", as the shipped `{shipped}` is" if shipped else "")
+
+
 def landing_problems(project: Project, pid: str) -> list[tuple[str, str]]:
     """A block whose work other blocks take up (`needs_after`: the PR that lands its change, the step that files the
-    tasks it kept) has a later step of each. `check` warns of it and `starts.check` refuses the start."""
-    steps = list(_all_steps(process_steps(project, pid, project.processes.get(pid, {}))))
+    tasks it kept) has a later step of each; one that takes up an earlier block's work (`needs_before`: the pull
+    request a test step tests) has an earlier step of each. `check` warns of it and `starts.check` refuses the start."""
+    steps = flow_steps(project, pid)
     found: list[tuple[str, str]] = []
     for n, step in enumerate(steps):
         block = project.blocks.get(step.get("block", ""))
+        sid = str(step.get("id"))
         for needed in block.needs_after if block else []:
             if any(s.get("block") == needed for s in steps[n + 1:]):
                 continue
             name = project.blocks[needed].name if needed in project.blocks else needed
             copy = f"copy the steps of `plugins/factory/sdlc/processes/{pid}.json` into it" if pid in starters() else \
                 f"add a step with the block `{needed}` after it"
-            found.append((str(step.get("id")), f"step `{step.get('id')}` leaves work for a later step (\"{name}\"), "
-                          f"and this flow has none: {copy}"))
+            found.append((sid, f"step `{sid}` leaves work for a later step (\"{name}\"), and this flow has none: {copy}"))
+        for needed in block.needs_before if block else []:
+            if any(_role_of(s, project) == needed for s in steps[:n]):
+                continue
+            found.append((sid, f"step `{sid}` takes up the work of an earlier step {_gist(needed, project)}, and this "
+                               f"flow has none before it: move it after such a step"))
+    return found
+
+
+def elsewhere_problems(project: Project) -> list[tuple[str, str]]:
+    """(flow, words) for each step whose work a step of another flow takes up (`needs_elsewhere`: the role `lands`,
+    the lane that lands a queued change) when no flow of the project places one. A floor: `live_problems` refuses it,
+    `check` warns."""
+    placed = {_role_of(s, project) for pid in project.processes for s in flow_steps(project, pid)}
+    found: list[tuple[str, str]] = []
+    for pid in sorted(project.processes):
+        for step in flow_steps(project, pid):
+            block = project.blocks.get(str(step.get("block", "")))
+            for needed in block.needs_elsewhere if block else []:
+                if needed in placed:
+                    continue
+                found.append((pid, f"step `{step.get('id')}` leaves its work to a step {_gist(needed, project)} in "
+                                   "another flow, and no flow of this project places one: add such a step to a flow"))
     return found
 
 
@@ -2370,6 +2424,7 @@ def check(cfg: Config) -> Report:
     for pid in project.processes:
         report.warnings += [f"{project.paths[pid]}: {p}; it does not start until then"
                             for _, p in landing_problems(project, pid)]
+    report.warnings += [f"{project.paths[pid]}: {p}" for pid, p in elsewhere_problems(project)]
     for pid, proc in project.processes.items():  # a library flow's department is the library's (flowlib.department)
         library = shipped(pid) if pid in starters() and pid not in project.factory_flows else None
         if library is not None and "department" in proc and proc["department"] != library.get("department"):
@@ -2392,7 +2447,8 @@ def live_problems(project: Project) -> list[str]:
     """What keeps a resolved set of flows and settings (`project`, read with the running build's catalog and blocks)
     from being live: every block a step names exists, its needs are set, every exit lands on a step, every step is
     reachable, loops are bounded, the floors hold (the safety rules no change may remove: a gated or production step
-    after its decision, `process_problems`; a step whose work a later step takes up, `landing_problems`), and the
+    after its decision, `process_problems`; a step whose work a later or earlier step takes up, `landing_problems`; a
+    step whose work a step of another flow takes up, `elsewhere_problems`), and the
     settings the flows read make sense. Not the code's own files (a hook's script): `factory sdlc check` on the code
     holds those. Empty when the change may go live."""
     cfg = project.cfg
@@ -2408,6 +2464,7 @@ def live_problems(project: Project) -> list[str]:
         if isinstance(proc, dict):
             errors += [f"{project.paths[pid]}: {p}" for p in head_problems(project, process_steps(project, pid, proc))]
         errors += [f"{project.paths[pid]}: floor broken: {p}" for _, p in landing_problems(project, pid)]
+    errors += [f"{project.paths[pid]}: floor broken: {p}" for pid, p in elsewhere_problems(project)]
     own = {k: v for k, v in vars(cfg.review).items() if v}
     errors += [f"[review]: {p}" for p in review_shape_problems(own, project.catalog, "[review]")]
     errors += [f"[support]: {p}" for p in supportsettings.problems(cfg.support)]

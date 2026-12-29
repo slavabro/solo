@@ -3,3 +3,4 @@ name = "Put it in the lane"
 does = "Puts the run's pull request in the lane onto the default branch at its head now (`factory pr queue`): the yes the step `requires` is the record of the order, and the landing flow lands it after the ones before it, on a candidate of its own. Takes the `[merge] hold_label` off: the lane is what lands it. Idempotent: queued again, a change keeps its place."
 run = ["factory pr queue \"$(gh pr view --json number -q .number)\""]
 reads = ["merge.hold_label"]
+needs_elsewhere = ["lands"]  # a flow that queues changes needs a step that lands them somewhere in the project (the lane)

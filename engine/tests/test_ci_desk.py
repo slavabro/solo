@@ -4,14 +4,16 @@ shape, no inline style (the CSP), names escaped, and the order changed only thro
 from __future__ import annotations
 
 import asyncio
+import re
 import unittest
 from dataclasses import replace
 from unittest import mock
 
 from engine import ops
-from engine.desk import ci_pages
+from engine.desk import ci_pages, pages, samples
+from engine.desk.pages import e, lede, mark
 from engine.readings import Reading
-from engine.factory import ci_model, ci_settings, ci_view, ci_write, display
+from engine.factory import ci, ci_fulltests, ci_measure, ci_model, ci_settings, ci_view, ci_write, display
 from engine.settings import EngineSettings
 from tests.repo_fixture import make_repo
 from tests.test_desk import Isolated, Served
@@ -19,6 +21,8 @@ from tests.test_desk import Isolated, Served
 M = ci_model
 NOW = 1_800_000_000.0
 SCRIPT = "<script>alert(1)</script>"
+TIP = "5d1e0c2a21797c0ffee"
+WAITS = Reading(ops.Waits(), NOW)
 SETTINGS = ci_settings.parse({"order": ["pool", "hosted"], "gate": "CI OK", "targets": {
     "pool": {"kind": "pool", "label": "demo-ci"}, "hosted": {"kind": "hosted"}}}, "f", "demo")
 POOL = ("self-hosted", "demo-ci")
@@ -160,13 +164,146 @@ class CiRenderTest(unittest.TestCase):
         self.assertIn("2 shards, slowest 3 min 20 s of a 1 min 30 s budget, every unit ran once", html)
         self.assertIn("raise max_shards in [ci.suites.engine]", html)  # over budget with both shards the ceiling allows
 
-    def test_the_finding_reads_the_latest_main_run_that_ran(self):
-        skipped = M.Pipeline(id="2", workflow="CI retry", state=M.State.SKIPPED, branch="main", commit="c", event="x",
-                             title="t", created=NOW, updated=NOW, jobs=())
-        self.assertIn("The latest run on main passed", ci_pages.finding(snap(pipelines=(skipped, pipeline()))))
-        trunk = replace(pipeline(), branch="trunk")  # the project's default branch, whatever it is called
-        self.assertIn("The latest run on trunk passed", ci_pages.finding(snap(pipelines=(trunk,), default_branch="trunk")))
-        self.assertNotIn("latest run", ci_pages.finding(snap(pipelines=(trunk,))))  # another branch says nothing
+    def test_the_finding_says_the_default_branchs_newest_commit_and_its_tests_with_the_mark_after(self):
+        for word, (said, key) in ci.TIP_WORDS.items():
+            with self.subTest(word):
+                html = ci_pages.finding(snap(tip=TIP, tip_ci=word, tip_error="ignored when read"))
+                self.assertIn(f"main&#x27;s newest commit (5d1e0c2) {said}", html)
+                self.assertTrue(html.endswith(f"{said} {mark(key)}"), html)  # the state in words, its mark after
+                self.assertNotIn("ignored when read", html)
+        self.assertIn('data-state="failed">', ci_pages.finding(snap(tip=TIP, tip_ci="failed")))  # ✕ Failed
+        self.assertIn("<span>Failed</span></span>", ci_pages.finding(snap(tip=TIP, tip_ci="failed")))
+        self.assertIn("<span>Running</span></span>", ci_pages.finding(snap(tip=TIP, tip_ci="running")))  # ▶ Running
+        self.assertIn("main&#x27;s newest commit (5d1e0c2) has no tests yet: the landing starts them.",
+                      ci_pages.finding(snap(tip=TIP, tip_ci="none")))
+        unread = ci_pages.finding(snap(tip=TIP, tip_ci="", tip_error="gh: rate limited"))
+        self.assertTrue(unread.endswith("main&#x27;s newest commit&#x27;s tests could not be read: gh: rate limited. "
+                                        + mark("unknown")), unread)
+        self.assertIn("could not be read: not read.", ci_pages.finding(snap()))  # nothing read and no reason given
+        self.assertIn("could not be read", ci_pages.finding(snap(tip="", tip_ci="passed")))  # a verdict with no commit
+        self.assertIn("trunk&#x27;s newest commit (5d1e0c2) passed its tests.",  # the default branch, whatever its name
+                      ci_pages.finding(snap(tip=TIP, tip_ci="passed", default_branch="trunk")))
+        self.assertNotIn("latest run", ci_pages.finding(snap(tip=TIP, tip_ci="passed")))  # no run of main stands for it
+        self.assertNotIn("<script", ci_pages.finding(snap(tip=SCRIPT, tip_ci="passed")))  # escaped as it comes
+
+    def render_tests(self, t, form="x") -> str:
+        return ci_pages.tests_part("demo", Reading(t, NOW), form)
+
+    def test_the_tests_part_leads_with_the_weeks_headline_in_each_of_its_sentences(self):
+        t = samples.ci_tests()
+        week = t.week  # 16 + 4 + 3 test runs, 944 + 236 + 177 job-minutes, 11 landed, 2 failed at landing
+        ci_source, lane = ci_measure.CI_SOURCE, ci_measure.LANE_SOURCE
+        for w, said in (
+                (week, "2.1 test runs per landed change this week; the aim is 1, plus 1 for each fix round. "
+                       "2 landings&#x27; tests failed; 2 checks were flaky."),
+                (replace(week, failed_at_landing=1, reruns=week.reruns[2:]),  # only the world's: no check was flaky
+                 "2.1 test runs per landed change this week; the aim is 1, plus 1 for each fix round. "
+                 "1 landing&#x27;s tests failed; no check was flaky."),
+                (replace(week, landed=0), "No change landed this week: 23 test runs, 1,357 job-minutes."),
+                (replace(week, landed=None, errors=((lane, "database is locked"),)),
+                 "This week&#x27;s landings could not be read: database is locked; 23 test runs, 1,357 job-minutes."),
+                (replace(week, places=None, errors=((ci_source, "gh: rate limited"),)),
+                 "This week&#x27;s test runs could not be read: gh: rate limited.")):
+            with self.subTest(said):
+                html = self.render_tests(replace(t, week=w))
+                self.assertIn('id="tests"', html)
+                first = html.split('<div class="lede">', 1)[1].split("</div>", 1)[0]
+                self.assertEqual(first, said)  # the part's first sentence, before what the tests are
+                self.assertLess(html.index(said), html.index("<h3>The full tests</h3>"))
+        self.assertIn("The full tests have not been read yet.", ci_pages.tests_part("demo", Reading(None, None), "x"))
+        self.assertIn("gh failed", ci_pages.tests_part("demo", Reading(None, None, "gh failed"), "x"))
+
+    def test_the_tests_part_says_what_they_are_where_they_run_and_this_weeks_figures(self):
+        t = samples.ci_tests()
+        html = self.render_tests(t)
+        self.assertIn(e(t.unit.sentence()), html)
+        self.assertIn("14 checks", html)
+        self.assertIn("<td data-label=\"Workflow\">Tests</td>", html)
+        self.assertIn("<code>.github/workflows/test.yml</code>", html)
+        rows = html.split("<h3>Where they run", 1)[1].split("<h3>", 1)[0].split("<tr")
+        always = next(r for r in rows if "Always, because" in r)
+        self.assertIn(f"Always, because {e(ci_fulltests.ALWAYS)}", always)
+        self.assertNotIn("data-state", always)  # a plain word, no state mark
+        self.assertNotIn("<a ", always)  # the landing's run is no step a flow author placed
+        placed = next(r for r in rows[1:] if "Run the full tests" in r)
+        self.assertIn(f'href="{e(pages.flow_url("demo", "feature-delivery"))}"', placed)  # opens its flow
+        self.assertIn("Approve the merge", placed)
+        self.assertIn("placed in the flow", placed)
+        week = html.split("<h3>This week (", 1)[1]
+        self.assertIn("Test runs", week)
+        for where, n, minutes in (("Landing<", "16", "944"), ("main<", "3", "177"), ("Total", "23", "1,357")):
+            row = next(r for r in week.split("<tr") if where in r)
+            self.assertIn(f">{n}<", row)
+            self.assertIn(f">{minutes}<", row)
+        again = html.split("<h3>Re-runs this week: flaky checks (failed, then passed on the same commit) and jobs the "
+                           "world ended</h3>", 1)[1].split("<h3>", 1)[0]
+        flaky = [r for r in again.split("<tr") if mark("failed", "Flaky") in r]
+        world = [r for r in again.split("<tr") if mark("cancelled", "The world ended it") in r]
+        self.assertEqual(len(flaky), 2)  # by hand: the shard (2 times, 2 commits) and web (once)
+        self.assertEqual(len(world), 1)  # lint, which the world ended once
+        self.assertIn("tests.test_lane.LaneStartsTests.test_x", flaky[0])  # the most often first
+        self.assertIn('data-label="Times">2<', flaky[0])
+        self.assertIn("no test named", flaky[1])
+        self.assertIn("Tests / lint", world[0])
+        self.assertLess(again.index("Flaky"), again.index("The world ended it"))
+        self.assertNotIn("style=", html)
+
+    def test_a_figure_not_read_says_not_read_and_never_a_number(self):
+        t = samples.ci_tests()
+        why = (ci_measure.CI_SOURCE, "gh: rate limited"), (ci_measure.LANE_SOURCE, "database is locked")
+        unread = ci_measure.Week(t.week.since, t.week.now, None, None, None, None, None, None, None, None, None, None,
+                                 None, None, None, t.week.candidates, why)
+        html = self.render_tests(replace(t, week=unread))
+        week = html.split("<h3>This week (", 1)[1].split("</h3>", 1)[1].split("<h3>Settings</h3>", 1)[0]
+        self.assertIn(mark("unknown", ci_pages.NOT_READ), week)
+        self.assertIn("gh: rate limited", week)
+        self.assertIn("database is locked", week)
+        self.assertNotIn("Total", week)
+        self.assertNotIn("Flaky", week)
+        cells = [c.split(">", 1)[1].split("</td>", 1)[0] for c in week.split('<td data-label="This week"')[1:]]
+        self.assertTrue(cells)
+        for cell in cells:  # each figure's cell: its words, or Not read and why; a zero never stands for unread
+            with self.subTest(cell):
+                if ci_pages.NOT_READ in cell:
+                    self.assertNotRegex(re.sub(r"<[^>]+>", "", cell).replace(ci_pages.NOT_READ, ""), r"\d")
+        landed_none = self.render_tests(replace(t, week=replace(t.week, landed=0, failed_at_landing=0, yes_to_landed=None)))
+        self.assertIn("No change landed this week", landed_none)
+
+    def test_the_tests_settings_are_two_groups_by_home_and_the_rerun_rule_is_fixed(self):
+        t = samples.ci_tests()
+        settings = self.render_tests(t).split("<h3>Settings</h3>", 1)[1]
+        live, code = settings.split("<h4>In the code: a pull request</h4>", 1)
+        self.assertIn("<h4>Live: read by the next run</h4>", live)
+        self.assertIn('action="/act/settings-set"', live)
+        self.assertIn('name="project" value="demo"', live)
+        self.assertIn('name="form" value="x"', live)
+        for s in t.settings:
+            with self.subTest(s.setting.name or "re-runs"):
+                if s.action == "settings-set":
+                    self.assertIn(f'name="{s.setting.name}"', live)
+                elif s.action == "ci-settings":
+                    self.assertIn(e(ci_fulltests.label(s.setting)), code)
+                    self.assertNotIn(f'name="{s.setting.name.removeprefix("ci.")}"', code)  # CI's own form changes it
+                else:
+                    self.assertIn(f"Fixed: {e(s.setting.fixed)}", code)
+        self.assertEqual({s.setting.name for s in t.settings if s.action == "ci-settings"},
+                         {"ci.provider", "ci.order", "ci.gate"})
+        self.assertIn('href="#settings"', code)
+        self.assertIn("Off: your yes stands", live)
+        self.assertIn('type="number"', live)
+        signed_out = self.render_tests(t, form="")
+        self.assertNotIn('action="/act/settings-set"', signed_out)
+        self.assertIn("Sign in", signed_out)
+
+    def test_the_flow_page_opens_with_where_its_full_tests_run(self):
+        sentence = ('The full tests run at landing on every change; this flow also runs them at "Run the full tests", '
+                    'before "Approve the merge".')  # fulltests.flow_sentence's words, which ops.flow_view sets
+        view = replace(samples.flow_view(), full_tests=sentence)
+        body = pages.flow_body(self.settings, view, None, "", [], waits=WAITS)
+        self.assertTrue(body.startswith(lede(e(sentence))), body[:300])
+        self.assertNotIn("`", body.split("</div>", 1)[0])  # words, no markup a reader would see as code
+        plain = pages.flow_body(self.settings, replace(view, full_tests=""), None, "", [], waits=WAITS)
+        self.assertFalse(plain.startswith('<div class="lede">'))  # a flow that neither lands nor tests: no sentence
 
     def test_names_from_github_are_escaped(self):
         html = ci_pages.ci_page(self.settings, [("demo", Reading(snap(pipelines=(pipeline(title=SCRIPT),)), NOW))], NOW)

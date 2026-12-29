@@ -343,6 +343,19 @@ def _cause_lines(run_id: str, step: str) -> list[dict[str, Any]]:
     return found
 
 
+def asked_again(run_id: str, step: str) -> bool:
+    """Whether `step`'s failures in this run reached the question whether it goes on (the same cause twice, a script's
+    round with nothing else to end it, or a person's go-on), read from the causes the step kept, which outlive the
+    question's own file."""
+    seen: set[str] = set()
+    for c in _cause_lines(run_id, step):
+        key = str(c.get("cause", ""))
+        if c.get("go_on") or key in seen or c.get("unbounded") and int(c.get("try") or 1) > 1:
+            return True
+        seen.add(key)
+    return False
+
+
 def cause_keys(runs: Iterable[runlog.Run]) -> dict[tuple[str, str, int], str]:
     """The cause each failed attempt of these runs was kept with (`_failed_again`): (run id, step, attempt) → its
     cause key, as this rule compares two (`cause_key`); what the ruler reads to tell a round that went back for the

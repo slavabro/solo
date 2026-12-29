@@ -12,12 +12,17 @@ from collections.abc import Callable
 from pathlib import Path
 
 from .. import excerpt
-from .model import Health, Job, Pipeline, Runner, State, Target
+from .model import Attempt, Health, Job, Pipeline, Runner, State, Target
 from .settings import CiSettings
 
 
 class ProviderError(RuntimeError):
     """The CI system could not be read or changed; the message is the reason in words."""
+
+
+class StartRefused(ProviderError):
+    """The CI system refused to start the tests and a retry will not change that (no permission, a protected ref): the
+    message names what refused. A ProviderError that is not this one is the world's, and passes."""
 
 
 class Provider(ABC):
@@ -108,6 +113,31 @@ class Provider(ABC):
     @abstractmethod
     def rerun(self, pipeline: Pipeline) -> None:
         """Cancel the pipeline if it still runs, then run it again (a new attempt is placed again)."""
+
+    # ---- the full tests ---------------------------------------------------------------------------------------------
+
+    @abstractmethod
+    def full_tests(self, files: dict[str, str]) -> tuple[tuple[str, str], ...]:
+        """The workflows that make the project's full tests, as (the name its runs carry, its file), from the CI
+        files `files` (`ci_files`): the one answer to "which runs are the full tests" (ci/fulltests.py asks it). ()
+        when no workflow is known as them. All of them: a later reading by groups is an added argument whose default
+        is all."""
+
+    @abstractmethod
+    def start(self, commit: str, name: str) -> bool:
+        """Make the full tests run on `commit`, under `name` (a pull request's number for the lane's candidate,
+        `pr-<number>` for a flow's test step, or the default branch's name): the one way the factory starts them.
+        False, and nothing started, when the commit has a run of the full tests already, going or ended: a commit is
+        tested once, and running it again is `rerun`'s. True when it started them, or when a start of the same commit
+        under the same name is on its way and its run does not show yet (nothing new is started then either). The same
+        commit under the same name twice starts nothing new. StartRefused when the CI system refused for good;
+        ProviderError when it could not be reached. Every start runs all of the full tests: naming groups later is an
+        added argument whose default is all, so no caller changes."""
+
+    @abstractmethod
+    def attempts(self, pipeline: Pipeline) -> tuple[Attempt, ...]:
+        """The earlier attempts of a run the CI system ran again (`pipeline.attempt` > 1), oldest first: how each
+        ended, its failed jobs, its job-minutes and its failed jobs' log. () for a first attempt."""
 
     @abstractmethod
     def plumbing(self) -> tuple[str, ...]:

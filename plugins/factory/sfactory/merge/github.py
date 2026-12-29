@@ -92,20 +92,26 @@ class GitHubForge:
         """The newest of the base's commits CI has a verdict on, judged by the one verdict (checks.judge): red names
         its first failed check. One CI still runs on, skipped, or whose every red check the world ended (cancelled,
         timed out: a newer push replaced it, or a person stopped it) says nothing of the code, and the one before it
-        is read: the base's commits are paged down to the first with a verdict."""
+        is read: the base's commits are paged down to the first with a verdict. `untested`: the newest commit, when it
+        has no checks at all (it reached the base outside the lane, whose commits always have them)."""
+        untested, first = "", True
         try:
             for page in gh.pages(self.root, f"{REPO}/commits?sha={quote(base, safe='')}", run_=self.runner):
                 for commit in page:  # newest first, down to the first CI has a verdict on
                     found = self.commit_checks(commit["sha"])
                     seen = judge(found, self.policy)
+                    if first and seen.state is State.NONE:
+                        untested = commit["sha"]
+                    first = False
                     if seen.state is State.RED:
                         return BaseCi(red=True, url=next((c.url for c in standing(found) if self.policy.gating(c.name)
-                                                          and c.conclusion in FAILED_CONCLUSIONS), ""))
+                                                          and c.conclusion in FAILED_CONCLUSIONS), ""),
+                                      untested=untested)
                     if seen.state is State.PASSED:
-                        return BaseCi(red=False)
+                        return BaseCi(red=False, untested=untested)
         except gh.GhError as e:
             raise ForgeError(str(e)) from None
-        return BaseCi(red=False)
+        return BaseCi(red=False, untested=untested)
 
     def pushed(self, branch: str) -> str | None:
         try:

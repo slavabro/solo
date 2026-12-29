@@ -10,9 +10,7 @@ them on every push to a pull request and again on every push to the default bran
 measured on 26–29 Dec, about 8,000 job-minutes. This part makes `factory ci init` own two things in each workflow of
 the full tests: the `push` branch list (`lane/**` only) and whether `pull_request` is there (`[ci] pull_requests`,
 default false). `factory ci check` holds both, and a `[ci]` change rewrites them. A trigger change is refused while
-any run of the project still waits on a branch's CI. It also holds the one part of ask C that needs the live flow
-change to reach runs in flight (#695): a run in flight follows a moved "Run the full tests" at its next step
-boundary.
+any run of the project still waits on a branch's CI.
 
 ## Files to Create/Modify
 
@@ -35,12 +33,11 @@ boundary.
 | 15 | `tests/test_ci.py` | Modify | `[ci] pull_requests` parsed, refused when not true or false, and written by the form |
 | 16 | `tests/test_ci_fulltests.py` | Modify | The unit's sentence says what starts them and names a workflow that still starts them elsewhere; the `ci.pull_requests` row |
 | 17 | `engine/tests/test_ci_desk.py` | Modify | The Tests form's `pull_requests` control and its words |
-| 18 | `engine/tests/test_config_live.py` | Modify | A run in flight follows a "Run the full tests" step placed, moved or taken out, at its next step boundary (#695's repin) |
 
 ## Scope
 
 ```toml
-blocked_by = ["891", "695"]
+blocked_by = ["891"]
 ```
 
 ## Technical Design
@@ -91,16 +88,9 @@ no generic module parses a CI system's files.
         return False
 ```
 
-The task's `blocked_by = ["891", "695"]` makes its own run start only once Part 1 has landed and the live flow change
-reaches runs in flight (#695). Its run's delivery flow (Part 1's) has no test step, so nothing in it waits on its pull
+The task's `blocked_by = ["891"]` makes its own run start only once Part 1 has landed. Its run's delivery flow (Part 1's) has no test step, so nothing in it waits on its pull
 request's tests. `branch_waits` is what makes it safe on every other project, whenever its triggers are next written.
 
-### A run in flight follows a moved test step
-
-Part 1 places, moves and takes out "Run the full tests" by the live flow change, and a run started after the change
-follows it. A run already in flight follows it at its next step boundary only once #695 repins open runs to the flow
-in force; that is why this part waits for #695. Nothing in this part changes the repin: it adds test 15, which proves
-the case on the config-branch fixture, and the acceptance criterion that holds it.
 
 ### The triggers the factory owns
 
@@ -363,7 +353,7 @@ through `fulltests.SETTINGS`.
 
 - principles.reuse: Reuses Part 1's unit (`Provider.full_tests`), the existing trigger readers (`push_branches`,
   `on_events`), `factory ci init`/`check`, the `ci` settings kind and its PR, `ci-settings`, the run log's waits
-  (`runlog.waiting`), #695's repin for the in-flight case; new: `triggers`, `trigger_files`, `trigger_problems`,
+  (`runlog.waiting`); new: `triggers`, `trigger_files`, `trigger_problems`,
   `drops_starts`, `branch_waits` and the key.
 - principles.a-flow: A trigger change is a `[ci]` change, which is the settings-change flow's PR, or `init` by a
   person in a checkout; neither touches a run. The wait it guards is read from the runs' own records.
@@ -387,7 +377,7 @@ through `fulltests.SETTINGS`.
 
 ## Constraints & Verification
 
-- Build only once Part 1 and #695 have landed (`blocked_by`). Set no key in this repository's settings.
+- Build only once Part 1 has landed (`blocked_by`). Set no key in this repository's settings.
 - Rewrite only the push branch list (and its `branches-ignore`) and `pull_request`'s presence, only in workflows
   `full_tests` names. Never touch a workflow that is not the full tests.
 - Errors: a workflow with no `on:`, a one-line `push:`, or a dropped anchor another key uses raises `TriggerError`
@@ -414,7 +404,6 @@ through `fulltests.SETTINGS`.
 | 12 | `CiSettingsTest.test_pull_requests_is_true_or_false_and_round_trips` | `tests/test_ci.py` | unit | Parsed default false; `"yes"` refused naming `ci.pull_requests`; the form's "true" writes `pull_requests = true`, "false" removes it; `changes` says "Full tests on pull requests" |
 | 13 | `UnitTest.test_what_starts_them_and_where_else` | `tests/test_ci_fulltests.py` | unit | The sentence for off, on, and a workflow still on push to main; the `ci.pull_requests` row has the code home and `ci-settings` |
 | 14 | `CiRenderTest.test_the_pull_requests_control` | `engine/tests/test_ci_desk.py` | unit | The Tests form's code group has the select with its two options and help, posting `pull_requests` to `/act/ci-settings` |
-| 15 | `test_a_run_in_flight_follows_a_moved_test_step_at_its_next_step` | `engine/tests/test_config_live.py` | integration | On the config-branch fixture, with #695's repin: a feature-delivery run open before `open-pr`; "Run the full tests" placed after `open-pr` and published: at its next step boundary the run is repinned and runs `checks` after `open-pr`. Moved and taken out again: an open run before it follows each at its next step; one already past it is not sent back |
 
 ## Looks
 
@@ -445,8 +434,7 @@ schemes = ["light", "dark"]
 15. Modify `tests/test_ci.py`: add test 12.
 16. Modify `tests/test_ci_fulltests.py`: add test 13.
 17. Modify `engine/tests/test_ci_desk.py`: add test 14.
-18. Modify `engine/tests/test_config_live.py`: add test 15.
-19. Run the tests named in Testing Approach (`python3 -m unittest tests.test_ci_triggers tests.test_ci tests.test_ci_fulltests`, and `(cd engine && python -m unittest tests.test_ci_desk tests.test_config_live tests.test_every_face)`), then `factory ci check`, and fix what they report.
+18. Run the tests named in Testing Approach (`python3 -m unittest tests.test_ci_triggers tests.test_ci tests.test_ci_fulltests`, and `(cd engine && python -m unittest tests.test_ci_desk tests.test_every_face)`), then `factory ci check`, and fix what they report.
 
 ## Acceptance Criteria
 
@@ -456,11 +444,10 @@ schemes = ["light", "dark"]
 - [ ] `[ci] pull_requests` defaults false in code, is true or false, and is shown with its home and effect in the Tests form on the Desk, `factory ci status` and the API's `tests` read; `engine/tests/test_every_face.py` passes (tests 12, 13, 14).
 - [ ] Replayed on the measured runs, `ci.yml` as `init` writes it starts the 16 landing runs and none of the 43 pushes to main or the 95 pull request runs (test 11).
 - [ ] The CI page's Tests form shows the `pull_requests` control at desk and phone width in both schemes (look:ci-tests-pull-requests).
-- [ ] A run in flight follows a "Run the full tests" step placed, moved or taken out at its next step boundary, and one already past it is not sent back (test 15).
 
 ## Open Questions
 
-- [ ] Filing: recommended as its own task blocked by 891 and 695, with this file moved to its design path, because an
+- [ ] Filing: recommended as its own task blocked by 891, with this file moved to its design path, because an
   unattended run files no task and 891's build must not build it.
 - [ ] Turning `pull_requests` on adds `pull_request` with the default branch only, not the push's `paths` filters.
   Recommended: accept, because copying filters the project wrote for another event is a guess; `docs/factory-ci.md`

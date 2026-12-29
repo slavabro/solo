@@ -24,7 +24,8 @@ from test_flow import SHOP, Base, git, make_project  # noqa: E402
 MANUAL = [{"manual": True}]
 OK = 'kind = "script"\nname = "Ok"\ndoes = "Passes."\nrun = ["true"]\n'
 GATE = '[verify]\ncommands = ["test ! -f broken"]\n'
-CALLERS = ("feature-delivery", "quick-change", "upgrade")  # the delivery flows: CI's checks prove their change
+CALLERS = ("upgrade",)  # the flows that place "Run the full tests": its checks prove their change
+DELIVERY = ("feature-delivery", "quick-change")  # they leave the full tests to the landing: no test step of their own
 
 
 def flow_of(*steps, **over):
@@ -130,6 +131,14 @@ class CallRoutes(Suite):
                     titles.append(node.title)
                     nodes += [*node.inside, *node.branch]
                 self.assertNotIn("Run", titles, pid)
+            for pid in DELIVERY:  # the full tests run at landing; only the local-only tiers run in the flow
+                entries = flow.plan(library, pid)
+                self.assertEqual([e["inputs"].get("tiers") for e in entries if e.get("run_from") == "verify"], ["evals"])
+                self.assertEqual([e["id"] for e in entries if e["block"] == "factory:ci-checks"], [], pid)
+            for pid in ("upgrade", "skills-review"):  # a start the CI system refused for good never goes to an agent
+                entries = flow.plan(library, pid)
+                checks = [e for e in entries if e["block"] == "factory:ci-checks"]
+                self.assertEqual([c["exits"]["refused"] for c in checks], ["end"], pid)
 
     def test_a_calls_failure_and_pass_go_where_the_caller_says(self):
         two = flow_of({"id": "one", "block": "repo:ok"}, {"id": "own", "block": "repo:ok", "on_fail": "continue"})

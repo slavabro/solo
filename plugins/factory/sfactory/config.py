@@ -273,6 +273,9 @@ class Landing:
     # chosen: how much CI is worth a shorter wait is the person's to weigh, and nothing the factory holds says it
     candidates: int = 1
     ask_after_repair: str = "beyond"  # after a conflict is resolved, ask again: "beyond" the conflicting lines, or "always"
+    # after the lane put a change out for its full tests and the build fixed it, ask again: false, the person's yes
+    # stands whatever files the fix needed (the principal's decision of 29 Dec); true, ask
+    ask_after_failed_tests: bool = False
     unasked: list[str] = field(default_factory=list)  # flows whose changes land without asking (a clean review, green
     # checks, no protected file); none: every change asks
 
@@ -670,6 +673,8 @@ WRITABLE_FACTS = {"verify": WritableFact(("verify",), "commands", "Commands that
                   "landing.ask_after_repair": WritableFact(("landing",), "ask_after_repair", "After a conflict is "
                                                            "resolved, ask again: beyond the conflicting lines, or always",
                                                            "landing"),
+                  "landing.ask_after_failed_tests": WritableFact(("landing",), "ask_after_failed_tests", "Ask again "
+                                                                 "after a fix of failed landing tests", "landing"),
                   "landing.unasked": WritableFact(("landing",), "unasked", "Flows whose changes land without asking",
                                                   "landing", many=True),
                   "waits.remind": WritableFact(("waits",), "remind", "Remind a person of a run that waits for them",
@@ -1293,6 +1298,8 @@ def parse(root: Path, text: str | None, path: Path, project: str | None = None,
         raise ConfigError(f"{path}: landing.candidates is at least 1")
     if cfg.landing.ask_after_repair not in ASK_AFTER_REPAIR:
         raise ConfigError(f"{path}: landing.ask_after_repair is {' or '.join(ASK_AFTER_REPAIR)}")
+    if not isinstance(cfg.landing.ask_after_failed_tests, bool):
+        raise ConfigError(f"{path}: landing.ask_after_failed_tests is true or false")
     if not all(isinstance(v, str) and v.strip() for v in cfg.landing.unasked):
         raise ConfigError(f"{path}: landing.unasked must be a list of flow ids")
     for key, value in raw.get("specs", {}).items():

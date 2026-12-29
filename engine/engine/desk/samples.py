@@ -18,6 +18,7 @@ from engine.desk import act_pages, backlog_pages, ci_pages, design_page, flows_p
 from engine.desk import overview as overview_page
 from engine.desk.repos import CI, PR, RepoGitHub
 from engine.factory import causes, ci_model, ci_settings, ci_view, ci_write, endingsources, flowlib, flowstats, runlog
+from engine.factory import ci_fulltests, ci_measure
 from engine.factory import bindings as factory_bindings
 from engine.factory import board as factory_board
 from engine.factory import config as factory_config
@@ -283,7 +284,32 @@ def ci_snapshot() -> ci_model.Snapshot:
         (ci_model.Stuck(going, queued, "queued 18 min on hosted, where CI no longer runs",
                         "re-run it on the pool", True),),
         views={p.id: ci_view.build(p, _CI, ("Pick runner",)) for p in pipes},
-        fields=ci_write.to_fields(_CI), gate="CI OK", default_branch="main")
+        fields=ci_write.to_fields(_CI), gate="CI OK", default_branch="main", tip="5d1e0c2a21797c0ffee",
+        tip_ci="passed")
+
+
+def ci_tests() -> Any:
+    """`acme/shop`'s full tests: one workflow of 14 checks, the landing's place and one placed step, the sample week of
+    the design ("The week's measures"), and both settings groups."""
+    week = ci_measure.Week(
+        _T - 7 * 86400, _T,
+        (("landing", 16, 944.0), ("test step", 4, 236.0), ("pull request", 0, 0.0), ("default branch", 3, 177.0),
+         ("elsewhere", 0, 0.0)),
+        ci_measure.Figure(23, 658.0, 842.0), ci_measure.Figure(16, 655.0, 842.0), ci_measure.Figure(22, 12.0, 220.0),
+        16, 2,
+        (ci_measure.Rerun("Tests / engine / shard (3)", "tests.test_lane.LaneStartsTests.test_x", False, 2, 2),
+         ci_measure.Rerun("Tests / web", "", False, 1, 1), ci_measure.Rerun("Tests / lint", "", True, 1, 1)),
+        11, ci_measure.Figure(11, 2460.0, 11400.0), 2, 1, 2, 1500.0, 1)
+    checks = tuple(f"Tests / {n}" for n in ("lint", "types", "web", "unit", "contract", "migrations", "docs",
+                                             *(f"engine / shard ({k})" for k in range(1, 7)), "CI OK"))
+    unit = ci_fulltests.FullTests("github-actions", True, (("Tests", ".github/workflows/test.yml"),), checks, "CI OK")
+    places = (ci_fulltests.Place("landing", "Landing", "land", "Land what is queued, one after another", "", "",
+                                 ci_fulltests.ALWAYS),
+              ci_fulltests.Place("feature-delivery", "Feature delivery", "tests", "Run the full tests",
+                                 "approve-merge", "Approve the merge"))
+    cfg = factory_config.Config(project=PROJECT, root=Path("/sample"))
+    cfg.ci = _CI
+    return ci_fulltests.Tests(PROJECT, "main", unit, places, week, ci_fulltests.shown(cfg))
 
 
 def ci() -> str:
@@ -291,7 +317,7 @@ def ci() -> str:
     form with its sticky submit, a stuck job, its runs; after an order was set (a live notice)."""
     snap = ci_snapshot()
     return ci_pages.ci_project_page(settings(), PROJECT, Reading(snap, _read_now()), "sample-token",
-                                    ci_pages.ci_notice("ci-use", snap), _T)
+                                    ci_pages.ci_notice("ci-use", snap), _T, Reading(ci_tests(), _read_now()))
 
 
 def ci_pipeline() -> str:

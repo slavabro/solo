@@ -42,6 +42,8 @@ def repo_with(test: unittest.TestCase, text: str = "", skills: tuple[str, ...] =
 
 
 unchecked_heads = sdlc.unchecked_heads  # the check's own walk (sdlc.check runs it on every flow)
+# "Run the full tests" as a flow author places it after the pull request opens (the shipped delivery flows leave it out)
+CI_STEP = {"id": "checks", "block": "factory:ci-checks", "kind": "script", "role": sdlc.CI, "on_fail": {"back_to": "build"}}
 
 
 class LensConfig(unittest.TestCase):
@@ -412,7 +414,7 @@ class QuickChange(unittest.TestCase):
         self.assertEqual(design["block"], "factory:design-task")  # the main flow's design, with its code checks after it
 
     def test_it_keeps_every_gate_to_the_merge(self):
-        self.assertEqual(self.ids, ["start", "design", "build", "gate", "bar", "open-pr", "checks", "evals", "name-in-pr",
+        self.assertEqual(self.ids, ["start", "design", "build", "gate", "bar", "open-pr", "evals", "name-in-pr",
                                     "sync", "unasked", "approve-merge", "revise-merge", "queue", "landed"])
         main = next(s for s in self.project.processes["feature-delivery"]["steps"] if s["id"] == "approve-merge")
         mine = next(s for s in self.flow["steps"] if s["id"] == "approve-merge")
@@ -1052,9 +1054,9 @@ class TheShippedStageSkills(unittest.TestCase):
 class TheShippedFlow(unittest.TestCase):
     IDS = ["start", "design", "review", "look-plan", "design-unasked", "report", "approve", "revise-design", "build",
            "scope", "docs", "complete",
-           "gate", "bar", "open-pr", "checks", "look", "evals", "name-in-pr", "sync", "unasked", "report-merge",
+           "gate", "bar", "open-pr", "look", "evals", "name-in-pr", "sync", "unasked", "report-merge",
            "approve-merge", "revise-merge", "queue", "landed"]
-    PLAN = IDS  # it calls no other flow: CI on the pull request is the one full test run
+    PLAN = IDS  # it calls no other flow: the full tests run at landing, on the change with main as it is
 
     def project(self, text='[verify]\ncommands = ["true"]\n[ci]\ngate = "Tests"\n', **kw):
         return sdlc.load(repo_with(self, text, **kw))
@@ -1095,7 +1097,7 @@ class TheShippedFlow(unittest.TestCase):
         for gate in ("approve", "approve-merge"):
             self.assertEqual(steps[gate]["asks"], "always")
         self.assertEqual(steps["approve-merge"]["binds"], "head")
-        yes = {"any": [{"approve-merge": "approved"}, {"checks": "merged"}]}  # the person's yes, or their own merge
+        yes = {"approve-merge": "approved"}  # the person's yes: the full tests run at landing, after it
         self.assertEqual(steps["queue"]["requires"], yes)
         self.assertEqual(steps["landed"]["requires"], yes)
         self.assertEqual(steps["build"]["requires"], {"approve": "approved"})
@@ -1105,9 +1107,27 @@ class TheShippedFlow(unittest.TestCase):
         self.assertEqual(steps["open-pr"]["inputs"]["hold"], "true")  # every push, a revision's too, is held
         self.assertEqual(steps["open-pr"]["inputs"]["body"], {"from": "bar", "file": "review-gate.md"})
         self.assertNotIn("hold", steps)  # no window between opening and holding
-        self.assertEqual(self.IDS[self.IDS.index("gate"):][:4], ["gate", "bar", "open-pr", "checks"])  # once reviewed
-        self.assertEqual(steps["checks"]["on_fail"], {"back_to": "build"})
+        self.assertEqual(self.IDS[self.IDS.index("gate"):][:3], ["gate", "bar", "open-pr"])  # once reviewed
         self.assertEqual(steps["bar"]["on_fail"], {"back_to": "build"})
+
+    def test_no_test_step_before_the_merge_question_and_landing_on_the_yes(self):
+        """The shipped delivery flows leave the full tests to the landing: no step of role `ci`, the lane's run on the
+        change with main as it is the one that counts. They land on the person's yes alone; a landing whose tests
+        failed goes back to the build, and the merge question says so and names the setting that asks again."""
+        project = self.project()
+        for pid in ("feature-delivery", "quick-change", "design-to-main"):
+            with self.subTest(flow=pid):
+                entries = flow.plan(project, pid)
+                by = {e["id"]: e for e in entries}
+                self.assertEqual([e["id"] for e in entries if e.get("role") == sdlc.CI], [])
+                self.assertNotIn("checks", by)
+                for sid in ("queue", "landed"):
+                    self.assertEqual(by[sid]["requires"], {"approve-merge": ["approved"]}, sid)  # as the plan reads it
+                shows = by["approve-merge"]["shows"]
+                self.assertIn("runs the full tests on it with main as it is", shows)
+                if pid != "design-to-main":  # it builds nothing: its landing's failures go back to the design
+                    self.assertEqual(by["landed"]["exits"]["checks"], "build")
+                    self.assertIn("[landing] ask_after_failed_tests", shows)
 
     def test_every_head_the_merge_question_is_asked_about_passed_review_and_ci_as_it_is(self):
         """The principle, on every shipped flow and every route through it: from any step that writes the work (an
@@ -1133,8 +1153,8 @@ class TheShippedFlow(unittest.TestCase):
                     for asker in (e for e in entries if e.get("binds") == "head"):
                         self.assertEqual(asker["review"]["files"][0], {"from": bar["id"], "file": "review-gate.md"})
                 report = by.get("report-merge")
-                if report:  # the brief names the commit the checks passed on
-                    self.assertEqual(report["inputs"]["checks"], {"from": "checks", "file": "checks.md"})
+                if report:  # the merge question no longer waits for the full tests: the brief reads no checks file
+                    self.assertNotIn("checks", report["inputs"])
         self.assertGreaterEqual(asked, 4)  # feature delivery, quick fix, quick change, design to main
 
     def test_check_refuses_an_agent_step_between_the_review_and_the_merge_question(self):
@@ -1156,9 +1176,10 @@ class TheShippedFlow(unittest.TestCase):
         project = self.project()
         base = flow.plan(project, "quick-change")
         ids = [e["id"] for e in base]
-        late = [base[ids.index(i)] for i in ("start", "build", "open-pr", "checks", "gate", "bar", "approve-merge")]
+        late = [*(base[ids.index(i)] for i in ("start", "build", "open-pr")), CI_STEP,
+                *(base[ids.index(i)] for i in ("gate", "bar", "approve-merge"))]
         self.assertEqual(unchecked_heads(late), ["build → approve-merge"])
-        tail = [base[ids.index(i)] for i in ("start", "build", "gate", "bar", "open-pr", "checks")]
+        tail = [*(base[ids.index(i)] for i in ("start", "build", "gate", "bar", "open-pr")), CI_STEP]
         agent_after = tail + [{"id": "sum-up", "block": "skill:sum-up", "kind": "agent"}, base[ids.index("approve-merge")]]
         self.assertEqual(unchecked_heads(agent_after), ["sum-up → approve-merge"])  # any agent step may commit
         self.assertEqual(unchecked_heads(base), [])
@@ -1172,7 +1193,7 @@ class TheShippedFlow(unittest.TestCase):
         project = self.project()
         base = flow.plan(project, "quick-change")
         ids = [e["id"] for e in base]
-        tail = [base[ids.index(i)] for i in ("start", "build", "gate", "bar", "open-pr", "checks")]
+        tail = [*(base[ids.index(i)] for i in ("start", "build", "gate", "bar", "open-pr")), CI_STEP]
         ask = base[ids.index("approve-merge")]
         looks = {"id": "sum-up", "block": "factory:report", "kind": "agent", "read_only": True}
         self.assertEqual(unchecked_heads(tail + [looks, ask]), [])
@@ -1326,6 +1347,7 @@ class BlockRoles(unittest.TestCase):
     block that does the same work says the same role and is treated the same."""
 
     SHIPPED = {"factory:review-code": "review", "factory:ci-checks": "ci", "factory:open-pr": "opens_pr",
+               "factory:lane": "lands",
                "factory:review-bar": "bar", "factory:report": "report", "factory:verify": "verify",
                "factory:deprecations": "verify",
                "factory:health-report": "health_report", "factory:dispatch-start": "dispatch_start"}

@@ -1821,7 +1821,8 @@ class EventTests(Base):
         data = events.read(self.base, "main", wanted,
                            gh=self.gh({"pr list": [pr("CONFLICTING")], "api -X": {"object": {"sha": "b1"}}}),
                            conflicts=lambda b, h: True)[0]
-        self.assertEqual(data.data, {"pr": "4", "branch": "factory/fix", "head": "h1", "url": "u"})
+        self.assertEqual(data.data, {"pr": "4", "branch": "factory/fix", "head": "h1", "url": "u",
+                                     "commit": "h1"})  # its head as a CI event names it: a wait on that commit hears it
         self.assertTrue(data.at.endswith("+00:00"))
 
     def test_a_conflict_the_forge_says_is_sent_to_repair_only_once_git_says_so_too(self):
@@ -2170,6 +2171,69 @@ class AttemptToldTests(Base):
                                                   endingsources.HOME)))
 
 
+# A landing step that reports its failed tests as the lane does (`factory pr landed` on a `checks` put-out): the word
+# `checks`, and the failed jobs' log as its declared cause; the time in it differs each round, as a real log's does
+LANDED_RED = ('kind = "script"\nname = "Landed"\ndoes = "Says the landing put the change out for its tests."\n'
+              'run = [' + json.dumps('printf \'{"summary": "put out", "outcome": "checks", "cause": "FAIL: test_total '
+                                     '(tests.test_cart.CartTest) after %s ms"}\' "$$" > "$FACTORY_RESULT"; exit 1')
+              + ']\noutcomes = ["checks"]\nruns_in = ["session", "engine"]\n')
+
+
+class DeclaredCauseTest(Base):
+    """A step whose command declares its cause (the landing's failed tests: the log, its commits named by role) is
+    judged by it: the same failure twice asks the person whether it goes on, never an approval, and the run log keeps
+    that it was asked (`flow.asked_again`, which the week's measures read)."""
+
+    def project(self) -> tuple[Path, str]:
+        flows = {"feature": {**FEATURE, "steps": [*FEATURE["steps"][:3],
+                                                  {"id": "landed", "block": "repo:landed", "exits": {"checks": "build"}}]}}
+        repo = make_project(self.base, flows, '[verify]\ncommands = ["true"]\n')
+        (repo / ".factory/blocks/landed.toml").write_text(LANDED_RED)
+        git("add", "-A", cwd=repo)
+        git("commit", "-qm", "landed", cwd=repo)
+        git("push", "-q", "origin", "main", cwd=repo)
+        return repo, runlog.start(SHOP, str(repo), "feature").id
+
+    def test_the_same_declared_cause_twice_asks_go_on_or_stop_and_never_an_approval(self):
+        repo, run_id = self.project()
+        with flow.at_ref(repo, config.Revision("origin/main", "")) as p:
+            flow.begin(p, run_id, "design")
+            flow.end(p, run_id, "design", "ok")
+            flow.answer(p, run_id, "approve", "approved")
+            flow.begin(p, run_id, "build")
+            flow.end(p, run_id, "build", "ok")
+            flow.execute(p, run_id, "landed")
+            last = runlog.get(run_id).steps[-1]
+            self.assertEqual((last.step, last.result, last.cause), ("landed", "failed", "checks"))
+            self.assertFalse(flow.asked_again(run_id, "landed"))  # one failure: it went back to the build, unasked
+            self.assertEqual(flow.advance(p, runlog.get(run_id))["step"]["id"], "build")
+            self.assertTrue(flow.begin(p, run_id, "build")["ok"])
+            flow.end(p, run_id, "build", "ok")
+            got = flow.execute(p, run_id, "landed")  # the same tests failing again, another time in the log
+            self.assertEqual(got["result"], "asks")
+            self.assertIn("`landed` failed the same way again", got["asks"])
+            self.assertIn("Continue (it runs again), or stop (the run stops here)?", got["asks"])
+            self.assertNotIn("approve", got["asks"].lower())
+            nxt = flow.advance(p, runlog.get(run_id))
+            self.assertEqual((nxt["step"]["id"], nxt["how"]), ("landed", "ask"))
+            self.assertTrue(flow.asked_again(run_id, "landed"))
+
+    def test_asked_again_reads_the_kept_causes(self):
+        repo, run_id = self.project()
+        self.assertFalse(flow.asked_again(run_id, "landed"))  # nothing kept
+        flow._keep_cause(run_id, "landed", {"cause": "change\nabc", "attempt": 1, "try": 1})
+        self.assertFalse(flow.asked_again(run_id, "landed"))  # one failure
+        flow._keep_cause(run_id, "landed", {"cause": "change\ndef", "attempt": 2, "try": 2})
+        self.assertFalse(flow.asked_again(run_id, "landed"))  # two failures, each its own cause
+        flow._keep_cause(run_id, "landed", {"go_on": True, "at": runlog.now()})
+        self.assertTrue(flow.asked_again(run_id, "landed"))  # a person's go-on: the question was asked
+        runlog.finish(run_id, "ok")
+        other = runlog.start(SHOP, str(repo), "feature").id
+        flow._keep_cause(other, "landed", {"cause": "change\nabc", "attempt": 1, "try": 1})
+        flow._keep_cause(other, "landed", {"cause": "change\nabc", "attempt": 2, "try": 2})
+        self.assertTrue(flow.asked_again(other, "landed"))  # the same cause twice
+
+
 class PreapprovedTests(Base):
     """A human step a run was started to pass (its data says so) and an earlier step agreed to (it kept a file): through
     `flow.advance` on the shipped flows' own plans and a real run log; nothing runs."""
@@ -2251,6 +2315,42 @@ class PreapprovedTests(Base):
         self.unasked(run_id, True)
         self.assertFalse(flow.preapproved(self.p, runlog.get(run_id), entry))  # the last answer sent it back: asked
 
+    def test_a_failed_landing_fix_passes_the_merge_question_on_the_earlier_yes(self):
+        """The shipped feature delivery, its step results faked: the person's yes, the lane puts the change out for its
+        tests (`landed` fails `checks`), the build fixes it, and `unasked` keeps `yes.md` on the rule that the yes
+        stands (`unasked.fixed`): the merge question passes on its own, no person asked, and the change is queued."""
+        from sfactory.merge import unasked as unasked_mod
+
+        plan = flow.plan(self.p, "feature-delivery")
+        kinds = {e["id"]: e["kind"] for e in plan}
+        run_id = self.start()
+
+        def walk_to(target: str) -> None:
+            for _ in range(40):
+                step = self.next(run_id)
+                if step == target:
+                    return
+                runlog.begin(run_id, step)
+                runlog.end(run_id, "approved" if kinds[step] == "human" else "ok")
+            self.fail(f"never reached {target}")
+
+        walk_to("approve-merge")
+        flow.answer(self.p, run_id, "approve-merge", "approved", who="desk", person=True)
+        self.assertEqual(self.next(run_id), "queue")
+        runlog.begin(run_id, "queue")
+        runlog.end(run_id, "ok")
+        self.assertEqual(self.next(run_id), "landed")
+        runlog.begin(run_id, "landed")
+        runlog.end(run_id, "failed", cause="checks", ending=ending_for("failed", "checks"))
+        self.assertEqual(self.next(run_id), "build")  # the failed tests go to the build, with the log
+        walk_to("unasked")
+        self.assertIn("your yes stands", unasked_mod.fixed(runlog.get(run_id), "approve-merge"))
+        self.unasked(run_id, True)
+        self.assertEqual(self.next(run_id), "queue")  # the approval passed on its own: no person was asked
+        rows = [r for r in runlog.get(run_id).steps if r.step == "approve-merge"]
+        self.assertEqual([(r.result, r.auto, r.person) for r in rows], [("approved", False, True),
+                                                                         ("approved", True, False)])
+
     def test_a_person_who_sent_the_design_back_is_asked_again(self):
         run_id = self.start(design_preapproved="yes")
         self.to_approval(run_id, None)
@@ -2316,8 +2416,8 @@ class PreapprovedTests(Base):
     def test_a_step_needs_the_checkout_when_it_is_an_agents_or_its_block_says_so(self):
         needs = {e["id"]: flow.step_needs_checkout(self.p, e) for pid in ("feature-delivery", "dispatch")
                  for e in flow.plan(self.p, pid)}
-        self.assertEqual({k: needs[k] for k in ("design", "approve", "open-pr", "checks", "look", "triage")},
-                         {"design": True, "approve": False, "open-pr": True, "checks": True, "look": False, "triage": True})
+        self.assertEqual({k: needs[k] for k in ("design", "approve", "open-pr", "look", "triage")},
+                         {"design": True, "approve": False, "open-pr": True, "look": False, "triage": True})
         self.assertTrue(flow.needs_checkout(self.p, "dispatch"))
 
     def test_the_landing_flow_looks_at_the_lane_before_any_checkout_and_ends_there_when_it_has_nothing_to_do(self):
@@ -2628,7 +2728,7 @@ class ReviseTests(Base):
         runlog.output_end(run_id, row.seq, head="c0ffee2")
         runlog.end(run_id, "ok")
         again = walk_to("approve-merge")
-        self.assertEqual(again[:5], ["gate", "bar", "open-pr", "checks", "look"])  # reviewed, pushed and proved by CI
+        self.assertEqual(again[:4], ["gate", "bar", "open-pr", "look"])  # reviewed and pushed: the full tests run at landing
         self.assertEqual(again[-1], "report-merge")
         self.assertFalse({"design", "review", "build", "docs"} & set(again))
         flow.answer(self.p, run_id, "approve-merge", "approved", who="desk", person=True)

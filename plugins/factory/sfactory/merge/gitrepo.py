@@ -15,6 +15,7 @@ own work. Standard library only.
 
 from __future__ import annotations
 
+import re
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -23,9 +24,22 @@ from typing import Protocol
 from .. import runner
 
 
-
 class GitError(Exception):
     """Git or the remote could not be asked: the world's, never the change's. The lane waits and asks again."""
+
+
+# The one reading of git's refusal words, for every push the factory makes to start or publish the full tests: git's
+# words for a push the forge itself refused (a branch rule, no permission), which a retry will not change
+REFUSED = re.compile(r"remote rejected|protected branch|permission to .* denied|\b403\b", re.IGNORECASE)
+# git's words for a commit this checkout has not got: the remote then reports the empty pack it got as rejected
+# ("unpacker error"), which is no refusal: the commit is fetched and pushed again
+NOT_HERE = re.compile(r"bad object|unpacker error|does not match any", re.IGNORECASE)
+
+
+def refused(words: str) -> bool:
+    """Whether a push's failure is the forge refusing it for good, not the world (a remote it could not reach, a
+    commit this checkout has not got)."""
+    return bool(words) and REFUSED.search(words) is not None and NOT_HERE.search(words) is None
 
 
 @dataclass(frozen=True)

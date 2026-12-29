@@ -25,6 +25,7 @@ from sfactory.merge import gitrepo, lane, queue, rollouts, unasked  # noqa: E402
 from sfactory.merge.decide import Policy  # noqa: E402
 from sfactory.merge.gitrepo import PlainGit  # noqa: E402
 from sfactory.causes import TEMPFAIL  # noqa: E402
+from sfactory.ci.providers import ProviderError, StartRefused  # noqa: E402
 from sfactory.merge.model import BaseCi, Check, PullRequest  # noqa: E402
 
 GREEN = (Check("Tests", True, "success"), Check("CI OK", True, "success"))
@@ -46,6 +47,8 @@ class Forge:
     def __init__(self, repo, lane_repo):
         self.repo, self.lane_repo, self.prs, self.scripts, self.base_red = repo, lane_repo, {}, {}, False
         self.calls, self.comments, self.labels = [], {}, {}
+        self.untested = ""  # the base's newest commit when it has no checks at all
+        self.changed = ("src/x.py",)  # the files every pull request changes
 
     def add(self, number, branch, **over):
         head = git(self.repo, "rev-parse", f"origin/{branch}")
@@ -63,10 +66,10 @@ class Forge:
         return replace(p, labels=tuple(sorted(self.labels[number])))
 
     def files(self, number):
-        return ("src/x.py",)
+        return self.changed
 
     def base_ci(self, base):
-        return BaseCi(self.base_red, "https://ci/main")
+        return BaseCi(self.base_red, "https://ci/main", self.untested)
 
     def commit_checks(self, sha):
         script = self.scripts.get(self.owner(sha))
@@ -485,7 +488,7 @@ class WaitForTheLanding(LaneCase):
     def read(self, number):
         words, said, self.facts = [], [], []
         code = lane.landing(self.project, number, said.append,
-                            lambda word, why, facts: (words.append(word), self.facts.append(facts)))
+                            lambda word, why, facts, cause: (words.append(word), self.facts.append(facts)))
         return code, words, said
 
     def waiting_run(self, number):
@@ -717,6 +720,285 @@ class TheLiveConfig(LaneCase):
         self.queued_removal(1, "drop-block", ".factory/blocks/mine.toml")
         self.assertEqual(self.landing(self.lane()), 0)
         self.assertEqual(self.entry(1).state, queue.LANDED)
+
+
+class RecordingGit(PlainGit):
+    """Plain git that records each push and delete it is asked for; a push to a lane branch answers `refuse` when set
+    (the forge's words), else goes through."""
+
+    def __init__(self, root, refuse=""):
+        super().__init__(root)
+        self.pushes, self.deletes, self.refuse = [], [], refuse
+
+    def push(self, sha, branch, force=False):
+        self.pushes.append((sha, branch, force))
+        if self.refuse and branch.startswith(lane.BRANCH):
+            return self.refuse
+        return super().push(sha, branch, force)
+
+    def delete(self, branch):
+        self.deletes.append(branch)
+        super().delete(branch)
+
+
+class Starts:
+    """The CI port's start as the lane calls it: each (commit, name) recorded; `fail` the CI system out of reach,
+    `refuse` the names it refuses for good, `only` the names `fail` is about (none: every one); a commit started once
+    has a run, so it is not started again (False)."""
+
+    def __init__(self):
+        self.calls, self.refuse, self.fail, self.only, self.ran = [], set(), "", set(), set()
+
+    def __call__(self, commit, name):
+        self.calls.append((commit, name))
+        if self.fail and (not self.only or name in self.only):
+            raise ProviderError(f"{self.fail} ({commit[:12]})")
+        if name in self.refuse:
+            raise StartRefused(f"lane/{name} is protected")
+        if commit in self.ran:
+            return False
+        self.ran.add(commit)
+        return True
+
+
+class StartingCase(LaneCase):
+    def setUp(self):
+        super().setUp()
+        self.git, self.starts, self.moves = RecordingGit(self.here), Starts(), 0
+
+    def starting(self, policy=POLICY, configured=True, log=None, git=None):
+        return lane.Lane(self.project, "main", self.forge, git or self.git, policy, config.Landing(),
+                         log or (lambda sha: "FAILED tests/test_x.py::test_y"), self.said.append,
+                         start=self.starts, configured=lambda: configured)
+
+    def move(self):
+        """Main moves on by another change: a change queued before it gets a candidate of its own."""
+        self.moves += 1
+        self.branch(f"move{self.moves}", f"m{self.moves}.txt", "m\n")
+        git(self.work, "push", "-q", "origin", f"move{self.moves}:main")
+
+
+class LaneStartsTests(StartingCase):
+    """The lane starts the full tests through the CI port (`Lane.start`): on a candidate it built and published, on a
+    head already current, on the default branch's newest commit with none; a refusal holds and is tried again."""
+
+    def test_a_built_candidate_is_published_and_started(self):
+        self.queued(7, "seven", "b.txt", "b\n")
+        self.move()
+        self.forge.scripts[7] = [RUNNING]
+        code, on = self.starting().run()
+        entry = self.entry(7)
+        self.assertEqual((code, on, entry.state), (0, {"commit": entry.candidate[:12]}, queue.TESTING))
+        self.assertNotEqual(entry.candidate, entry.head)
+        self.assertEqual(self.git.pushes, [(entry.candidate, "lane/7", True)])  # the one publishing push
+        self.assertEqual(self.starts.calls, [(entry.candidate, "7")])
+
+    def test_a_head_current_with_main_is_started_and_lands_on_its_result(self):
+        self.queued(1, "one", "b.txt", "b\n")
+        head = self.forge.prs[1].head
+        self.starts.ran.add(head)  # tested once already, on its pull request: nothing new is started
+        self.assertEqual(self.landing(self.starting()), 0)
+        self.assertEqual(self.starts.calls, [(head, "1")])
+        self.assertEqual((self.entry(1).state, self.main()), (queue.LANDED, head))
+        self.assertEqual(self.git.pushes, [(head, "main", False)])  # the landing alone: nothing published
+
+    def test_an_untested_newest_commit_on_main_is_started_and_does_not_hold(self):
+        tip = self.main()
+        self.forge.untested = tip
+        self.assertIn(f"{tip[:7]} has no tests", lane.pending(self.project, "main", self.forge))
+        self.assertEqual(self.starting().run(), (0, None))
+        self.assertEqual((self.starts.calls, queue.held(self.project)[0]), ([(tip, "main")], ""))
+        self.starts.fail, self.starts.only = "the CI system could not be reached", {"main"}
+        self.queued(1, "one", "b.txt", "b\n")
+        self.assertEqual(self.landing(self.starting()), 0)  # said, and the queue goes on
+        self.assertTrue(any("could not be started" in s and tip[:7] in s for s in self.said), self.said)
+        self.assertEqual(self.entry(1).state, queue.LANDED)
+
+    def test_start_failures(self):
+        self.queued(7, "seven", "b.txt", "b\n")
+        self.move()
+        self.starts.fail = "the CI system could not be reached"
+        self.assertEqual(self.starting().run(), (TEMPFAIL, None))
+        self.assertIn("could not be reached", self.said[-1])
+        self.starts.fail, self.starts.refuse = "", {"7"}
+        self.assertEqual(self.starting().run(), (0, None))  # a hold, never a failure of the step
+        entry = self.entry(7)
+        self.assertEqual((entry.outcome, bool(entry.candidate)), (lane.REFUSED, True))
+        self.assertIn("because the CI system refused", queue.held(self.project)[0])
+        self.assertEqual(self.starting().run(), (0, None))  # still refused: the hold stands
+        self.assertIn("#7", queue.held(self.project)[0])
+        self.starts.refuse = set()
+        self.starts.calls.clear()
+        self.forge.scripts[7] = [RUNNING]
+        code, on = self.starting().run()
+        entry = self.entry(7)
+        self.assertEqual((code, entry.outcome, entry.state, queue.held(self.project)[0]),
+                         (0, "", queue.TESTING, ""))
+        self.assertEqual(self.starts.calls[0], (entry.candidate, "7"))
+
+    def test_a_pass_that_lands_one_and_is_refused_on_the_next_still_sends_the_first_ones_word(self):
+        self.queued(5, "five", "b.txt", "b\n")
+        self.queued(6, "six", "c.txt", "c\n")
+        WaitForTheLanding.waiting_run(self, 5)
+        self.starts.refuse = {"6"}
+        self.assertEqual(self.starting().run(), (0, None))
+        self.assertEqual((self.entry(5).state, self.entry(6).outcome), (queue.LANDED, lane.REFUSED))
+        self.assertEqual([(w["event"], w["data"]["pr"]) for w in lane.owed(self.project)], [(lane.LANDED_EVENT, "5")])
+
+    def test_a_publishing_push_the_forge_refuses_for_good_is_a_hold(self):
+        self.queued(7, "seven", "b.txt", "b\n")
+        self.move()
+        refusing = RecordingGit(self.here, "! [remote rejected] lane/7 -> lane/7 (protected branch hook declined)")
+        self.assertEqual(self.starting(git=refusing).run(), (0, None))
+        self.assertEqual(self.entry(7).outcome, lane.REFUSED)
+        self.assertEqual(self.starts.calls, [])  # nothing pushed: nothing started
+
+    def test_a_testing_candidate_with_no_checks_is_started_and_waits(self):
+        self.queued(7, "seven", "b.txt", "b\n")
+        self.move()
+        self.forge.commit_checks = lambda sha: ()
+        self.starting().run()
+        self.starts.calls.clear()
+        code, on = self.starting().run()
+        entry = self.entry(7)
+        self.assertEqual((code, on, entry.state), (0, {"commit": entry.candidate[:12]}, queue.TESTING))
+        self.assertEqual(self.starts.calls, [(entry.candidate, "7")])
+
+    def test_a_commit_with_no_checks_reads_as_the_step_reads_it(self):
+        self.forge.commit_checks = lambda sha: ()
+        no_gate = Policy()
+        cases = (("docs-only", replace(POLICY, docs_only=(re.compile(r"docs/.*"),)), ("docs/a.md",), True, queue.LANDED),
+                 ("no CI", no_gate, ("src/x.py",), False, queue.LANDED),
+                 ("no CI and a gate", POLICY, ("src/x.py",), False, queue.TESTING),
+                 ("CI runs", POLICY, ("src/x.py",), True, queue.TESTING))
+        for n, (why, policy, files, configured, state) in enumerate(cases, start=1):
+            with self.subTest(why):
+                self.forge.changed = files
+                self.queued(n, f"c{n}", f"f{n}.txt", "x\n")
+                self.move()
+                self.starts.calls.clear()
+                self.landing(self.starting(policy, configured), reads=3)
+                entry = self.entry(n)
+                self.assertEqual(entry.state, state, entry.reason)
+                if why == "no CI and a gate":
+                    self.assertIn("can never pass", entry.reason)  # the lane holds on it: never lands, never put out
+                    queue.put(entry, state=queue.GONE)  # out of the way of the next case
+                if why == "CI runs":
+                    self.assertIn((entry.candidate, str(n)), self.starts.calls)
+
+    def test_landed_deletes_its_lane_branches(self):
+        self.queued(1, "one", "b.txt", "b\n")
+        head = self.forge.prs[1].head
+        git(self.work, "push", "-q", "origin", f"{head}:refs/heads/lane/pr-1")  # the test step's; lane/1 was never made
+        self.assertEqual(self.landing(self.starting()), 0)
+        self.assertEqual(self.entry(1).state, queue.LANDED)
+        self.assertEqual(self.git.deletes, ["lane/1", "lane/pr-1"])
+        self.assertEqual(git(self.here, "ls-remote", "origin", "refs/heads/lane/*"), "")
+
+    def test_failed_tests_give_the_log_as_cause_and_no_base(self):
+        self.queued(1, "one", "a.txt", "one\nTWO\nthree\n")
+        self.queued(2, "two", "a.txt", "one\nZWEI\nthree\n")
+        self.queued(3, "three", "c.txt", "c\n")
+        self.forge.scripts[3] = [RED]
+        self.landing(self.starting())
+        told = []
+
+        def read(number):
+            lane.landing(self.project, number, lambda line: None,
+                         lambda word, why, facts, cause: told.append((word, facts, cause)))
+            return told.pop()
+        three = self.entry(3)
+        self.assertEqual(read(3), ("checks", {}, lane.failure_cause(three)))
+        self.assertTrue(lane.failure_cause(three))
+        self.assertEqual(read(2), ("conflict", {"against": self.entry(1).landed}, ""))
+
+
+class TheYesAfterAFix(LaneCase):
+    """`unasked.fixed`: the person's yes stands after the lane put the change out for its full tests and the build
+    fixed it, whatever files the fix changed; `[landing] ask_after_failed_tests` asks again."""
+
+    def run_with(self, *steps):
+        """A delivery run with these (step, result, cause, person) rows, ended."""
+        run = runlog.start(self.project, str(self.work), "feature-delivery")
+        for step, result, cause, person in steps:
+            runlog.begin(run.id, step)
+            runlog.end(run.id, result, person=person, cause=cause,
+                       ending=flow.not_ready("the step", runlog.CHANGE, "put out", 20) if result == "failed" else None)
+        runlog.finish(run.id, "ok")
+        return run.id
+
+    def decide(self, run_id, **landing):
+        self.branch("one", "a.txt", "fixed\n")  # the fix: any file it needed
+        head = git(self.work, "rev-parse", "HEAD")
+        cfg = config.Config(root=self.here, landing=config.Landing(**landing))
+        self.forge.prs[1] = PullRequest(number=1, head=head, base="main", branch="one", checks=GREEN, title="one")
+        self.forge.labels[1] = set()
+        return unasked.decide(cfg, POLICY, self.forge, PlainGit(self.here), 1, "approve-merge", run_id, head)
+
+    YES = ("approve-merge", "approved", "", True)
+    BUILD = ("build", "ok", "", False)
+
+    def test_a_fix_of_failed_tests_keeps_the_yes(self):
+        run = self.run_with(self.YES, ("landed", "failed", lane.CHECKS, False), self.BUILD)
+        self.assertIn("your yes stands", self.decide(run))
+        self.assertIn("1 time", self.decide(run))
+
+    def test_the_setting_asks_again(self):
+        run = self.run_with(self.YES, ("landed", "failed", lane.CHECKS, False), self.BUILD)
+        self.assertEqual(self.decide(run, ask_after_failed_tests=True), "")
+
+    def test_a_rules_put_out_or_a_persons_later_answer_asks_again(self):
+        rules = self.run_with(self.YES, ("landed", "failed", "rules", False), self.BUILD)
+        self.assertEqual(self.decide(rules), "")
+        later = self.run_with(self.YES, ("landed", "failed", lane.CHECKS, False), self.BUILD,
+                              ("approve-merge", "changes", "", True))
+        self.assertEqual(self.decide(later), "")
+
+
+class TheSameFailureAgain(StartingCase):
+    """A change put out for the same failing tests on two bases reads as one cause (`failure_cause`), so the flow's
+    one try per cause sees the same failure again; other failing tests are another cause."""
+
+    def test_two_landings_failing_on_the_same_tests_share_one_cause(self):
+        failing = {"test": "test_y"}
+
+        def log(sha):  # as Provider.failed_logs gives it: the workflow, its link, the excerpt naming the commit
+            return (f"CI (https://github.com/o/r/actions/runs/{len(self.said)}):\nHEAD is now at {sha[:12]} Merge\n"
+                    f"FAILED tests/test_x.py::{failing['test']} - AssertionError\n")
+        for n, name in ((1, "one"), (2, "two"), (3, "three")):
+            self.queued(n, name, f"{name}.txt", "x\n")
+            self.move()
+            self.forge.scripts[n] = [RED]
+            failing["test"] = "test_z" if n == 3 else "test_y"
+            self.landing(self.starting(log=log))
+        out = {e.pr: e for e in queue.entries(self.project, (queue.OUT,))}
+        self.assertEqual(sorted(out), [1, 2, 3])
+        for e in out.values():
+            self.assertEqual(e.outcome, lane.CHECKS)
+            self.assertTrue(e.candidate and e.candidate != e.head)
+            self.assertIn(e.candidate[:12], e.log)
+        self.assertNotEqual(out[1].base, out[2].base)
+        causes = {n: lane.failure_cause(e) for n, e in out.items()}
+        self.assertIn("HEAD is now at <candidate> Merge", causes[1])
+        self.assertEqual(flow.cause_key("change", causes[1]), flow.cause_key("change", causes[2]))
+        self.assertNotEqual(flow.cause_key("change", causes[1]), flow.cause_key("change", causes[3]))
+
+
+class LandedCliTest(unittest.TestCase):
+    def test_a_checks_put_out_writes_its_cause(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / ".factory.toml").write_text("")
+            cfg = config.load(Path(tmp))
+            queue.queue(cfg.project, 4, "a" * 40, "four")
+            entry = queue.put(queue.get(cfg.project, 4), state=queue.OUT, outcome=lane.CHECKS, reason="checks failed",
+                              log=f"FAILED tests/test_x.py::test_y on {'b' * 12}\n", candidate="b" * 40, base="c" * 40)
+            result = Path(tmp, "result.json")
+            with contextlib.redirect_stdout(io.StringIO()), mock.patch.dict("os.environ", {"FACTORY_RESULT": str(result)}), \
+                    mock.patch.object(merge_cli, "GitHubForge", lambda *a, **k: None):
+                self.assertEqual(merge_cli.main(["landed", "4", "--repo", tmp]), 1)
+            said = json.loads(result.read_text())
+        self.assertEqual((said["outcome"], said["facts"], said["cause"]), ("checks", {}, lane.failure_cause(entry)))
+        self.assertIn("<candidate>", said["cause"])
 
 
 class Within(unittest.TestCase):

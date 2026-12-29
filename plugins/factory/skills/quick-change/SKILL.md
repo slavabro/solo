@@ -35,6 +35,6 @@ lands and its rollout is healthy. Never edit the project's rules (its skills fol
 
 If your prompt has the paragraph "This step runs again. What sent it back: ...", read what failed or what the person
 asked for: the paragraph, the task's comments (`factory task show KEY`) and the pull request's comments
-(`gh pr view --comments`). When the checks on the pull request failed, read what the paragraph quotes (the lines that name a failure
-first); when it was cut, its note names the whole after `whole:`. Fix only that, and run the tests it names again, by name; the full suite is CI's, never yours, here or in a
+(`gh pr view --comments`). When the tests failed, read what the paragraph quotes and follow "When the tests failed" in `implement-feature`'s skill
+(`../implement-feature/SKILL.md`). Fix only that, and run the tests it names again, by name; the full suite is CI's, never yours, here or in a
 subagent. When the review's bar sent it back, the paragraph lists the findings at the bar, each with its key: fix each, or, when you hold it stands, say why. Answer every one by its key in `answers.json` in your folder for kept files, in the shape the paragraph gives (`fixed` with what you changed, or `stands` with why, and the file and line or the test that shows it). One you leave without an answer comes back to you as not answered; one you answered that the next review still holds goes to the person with your answer beside it. When the paragraph says a merge is open and your step asks only to resolve it, resolve the conflicts `git status` shows and change nothing else.

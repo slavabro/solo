@@ -221,6 +221,8 @@ corrections = []              # regexes for a prompt that corrects the agent; em
 expensive_models = ["*opus*"] # model globs that count as top tier for runtime jobs
 
 [ci]                          # the repo's CI and where it runs (docs/factory-ci.md); without it: shown, never moved
+                              # provider, order and gate also steer the full tests: shown in the Tests form
+                              # (docs/factory-ci.md#the-full-tests) and changed in CI's own settings form, by PR
 provider = "github-actions"   # the CI system
 order = ["pool", "hosted"]    # targets in order of preference: CI runs on the first healthy one
 gate = "CI OK"                # the job merge and deploy wait for (drawn as the gate)
@@ -299,7 +301,7 @@ Every key has one home, owned by `confighome.py` (one registry; nothing else lis
 | `[merge]` | `ci_hold`, `docs_only`, `hold_label`, `light_check`, `review_block`, `review_check`, `review_exempt` | live: config branch |
 | `[dispatch]` | `ask_kinds`, `auto_approve`, `flows`, `kinds`, `max_parallel` | live: config branch |
 | `[limits]` | `failed_percent`, `lead_hours`, `open_hours`, `repeated_percent`, `rollout_failed_percent`, `window` | live: config branch |
-| `[landing]` | `ask_after_repair`, `candidates`, `unasked` | live: config branch |
+| `[landing]` | `ask_after_failed_tests`, `ask_after_repair`, `candidates`, `unasked` | live: config branch |
 | `[commits]` | `style` | with the code: by PR |
 | `[logs]` | `excerpt_lines` | live: config branch |
 | `[waits]` | `remind`, `remind_after_seconds` | live: config branch |
@@ -616,11 +618,15 @@ Approved changes land one after another, each tested on its own candidate, the d
 candidates = 1   # changes tested at once: the second on the default branch plus the first, and so on
 ask_after_repair = "beyond"   # after a conflict is resolved, ask again only when the resolution went beyond the
                               # conflicting lines; "always": ask again after every repair
+ask_after_failed_tests = false   # after the lane put a change out for its full tests and the build fixed it, your
+                                 # yes stands whatever files the fix needed; true: you are asked again
 unasked = []     # flows whose changes land without asking (a clean review, green checks, no protected file): off
 ```
 
 Changed through the `settings.change` action, kind `landing`; in force once its pull request merges. The project's CI
-must run on a push to the lane's branches (`lane/**`); `factory ci check` says when it does not.
+must run on a push to the lane's branches (`lane/**`); `factory ci check` says when it does not. `candidates` and
+`ask_after_failed_tests` are also in the Tests form (docs/factory-ci.md#the-full-tests), where `settings-set` changes
+them live, as every face does (`factory settings set landing.ask_after_failed_tests true`).
 
 ## Commit messages (`[commits]`)
 

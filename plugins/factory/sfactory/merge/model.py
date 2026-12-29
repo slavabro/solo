@@ -53,3 +53,4 @@ class PullRequest:
 class BaseCi:
     red: bool
     url: str = ""
+    untested: str = ""  # the base's newest commit when it has no checks at all (it reached the base outside the lane)

@@ -16,7 +16,7 @@ from unittest import mock
 
 from engine import actions, feeds, ops
 from engine.factory import config as factory_config
-from engine.factory import configbranch, confighome, runlog
+from engine.factory import ci_fulltests, configbranch, confighome, runlog, sdlc
 from engine.factory import flow as factory_flow
 from engine.models import FeedRef
 from tests.repo_fixture import git
@@ -36,6 +36,12 @@ TWO = {"name": "Two", "triggers": [{"manual": True, "on": "task"}],
                  {"id": "approve", "block": "factory:approve", "description": "Approve the plan",
                   "review": {"set": "code", "form": "pr-review"}},
                  {"id": "build", "block": "repo:build", "model": "haiku"}]}
+SHIP = {"name": "Ship", "triggers": [{"manual": True, "on": "task"}],  # a flow that opens a PR: tests can go after it
+        "steps": [{"id": "plan", "block": "repo:plan"},
+                  {"id": "approve", "block": "factory:approve", "description": "Approve the plan",
+                   "review": {"set": "code", "form": "pr-review"}},
+                  {"id": "open", "block": "factory:open-pr"},
+                  {"id": "build", "block": "repo:build", "model": "haiku"}]}
 NIGHTLY = {"name": "Nightly", "triggers": [{"schedule": "0 3 * * *"}],
            "steps": [{"id": "plan", "block": "repo:plan"}]}
 
@@ -65,7 +71,7 @@ class LiveConfig(EngineCase):
         git("rm", "-rqf", ".", cwd=repo)
         (repo / FOLDER / "processes").mkdir(parents=True, exist_ok=True)
         (repo / FOLDER / confighome.SETTINGS_FILE).write_text(f"[agent]\n{agent}\n[limits]\nwindow = 30\n")
-        for name, flow in (("two", TWO),):
+        for name, flow in (("two", TWO), ("ship", SHIP)):
             (repo / FOLDER / "processes" / f"{name}.json").write_text(json.dumps(flow, indent=2))
         git("add", "-A", cwd=repo)
         git("commit", "-q", "-m", "move", cwd=repo)
@@ -196,3 +202,53 @@ class LiveConfig(EngineCase):
             self.assertTrue(result.ok, result.message)
             have = [s.id async for s in await self.client.list_schedules()]
             self.assertIn(nightly, have)  # no deploy, no reconcile by hand
+
+    async def test_a_placed_test_step_is_read_by_the_next_run(self):
+        """"Run the full tests" placed, moved and taken out through the draft and its publish: each a flow.change run,
+        a commit on the branch, and the next run's pinned flow and fulltests.places follow it (the in-flight case is
+        Part 2's)."""
+        async def published(step: str, form: dict[str, str]) -> None:
+            before = self.head()
+            ops.add_to_draft(self.settings, PROJECT, "ship", step, form, who="desk")
+            made = await ops.publish_draft(self.client, self.settings, PROJECT, "ship", who="desk")
+            await self.result(made["workflow"])
+            run = runlog.of_workflow(made["workflow"])
+            assert run is not None
+            self.assertEqual(run.result, "ok", told(run))
+            self.assertNotEqual(self.head(), before)  # one commit on the branch, no PR
+            factory_config.fetch(self.repo, "main")
+            self.assertEqual(ops.draft_ops(self.settings, PROJECT, "ship"), [])  # the draft is cleared
+
+        async def next_run(task: str) -> sdlc.Project:
+            """The flows a run started now reads: the pair its start pinned."""
+            wid = await ops.run_flow(self.client, self.settings, str(self.repo), "ship", "task", task)
+            first = await self.result(wid)
+            self.assertEqual(first["state"], "waiting", first)  # at approve, before anything opens a PR
+            pair = factory_config.pinned_revision(self.repo, str(first["run_id"]))
+            assert pair is not None
+            return sdlc.load(factory_config.load_at(self.repo, pair, PROJECT))
+
+        def steps(project: sdlc.Project) -> list[str]:
+            return [str(s["id"]) for s in sdlc.flow_steps(project, "ship")]
+
+        def placed(project: sdlc.Project) -> list[tuple[str, str]]:
+            return [(p.step, p.before) for p in ci_fulltests.places(project) if p.flow == "ship"]
+
+        async with self.worker:
+            await self.current()
+            first = await next_run("T-1")
+            self.assertEqual(placed(first), [])  # nothing places them yet: the landing alone runs them
+            await published("", {"op": "insert", "block": "factory:ci-checks", "stage": "0", "after": "open"})
+            second = await next_run("T-2")
+            self.assertEqual(steps(second), ["plan", "approve", "open", "ci-checks", "build"])
+            self.assertEqual(placed(second), [("ci-checks", "build")])
+            self.assertEqual([p.always for p in ci_fulltests.places(second) if p.flow == "ship"], [""])  # removable
+            await published("ci-checks", {"op": "move", "to": "later"})
+            third = await next_run("T-3")
+            self.assertEqual(steps(third), ["plan", "approve", "open", "build", "ci-checks"])
+            self.assertEqual(placed(third), [("ci-checks", "")])  # at the flow's end now
+            await published("ci-checks", {"op": "remove"})
+            fourth = await next_run("T-4")
+            self.assertEqual(steps(fourth), ["plan", "approve", "open", "build"])
+            self.assertEqual(placed(fourth), [])
+            self.assertEqual(placed(second), [("ci-checks", "build")])  # a run keeps the flow it started with

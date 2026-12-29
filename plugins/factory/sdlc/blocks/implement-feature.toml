@@ -6,7 +6,7 @@ changes_code = true
 # it writes the design (its checklist, and the Files table when the build needs more): the design's rules after it,
 # as after every step that writes it, so a slip goes back to the same session before scope or review reads the design;
 # then the project's gate with no tier ([verify] commands, factory verify --no-tiers): what it catches goes back to this
-# session, not to a round of the checks on the PR, which run the tiers' tests. Between them, code keeps the build's
+# session, not to a round of the full tests at landing. Between them, code keeps the build's
 # answers to the review's bar (answers.json: an empty list when the bar sent the build nothing, else, with none kept,
 # a failure naming the keys it owes), so the agent never writes a constant file
 after = [

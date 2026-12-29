@@ -32,7 +32,7 @@ from ..ui import fmt
 from . import policy
 from . import view as view_mod
 from . import write as write_mod
-from .model import Health, Job, Pipeline, Snapshot, State
+from .model import Attempt, Health, Job, Pipeline, Snapshot, State
 from .providers import Provider, ProviderError, for_project
 from .settings import CiSettings, CiSettingsError
 
@@ -208,11 +208,49 @@ def snapshot(root: Path, provider: Provider | None = None, now: float | None = N
     found = will_rescue(policy.stuck(r.pipelines, s.targets, r.health, r.live.get("target", ""), now,
                                      s.stall_minutes * 60), r.pipelines)
     plumbing = provider.plumbing()
+    tip, tip_ci, tip_error = tip_of(proj.root, proj.default_branch)
     return Snapshot(proj.name, s.provider, r.order, r.order_source, r.live.get("target", ""), ok, s.declared,
                     tuple(problems), dict(s.targets), r.health, tuple(r.runners), tuple(r.pipelines), tuple(found),
                     s.gate, moves(proj.name), error=r.note,
                     views={p.id: view_mod.build(p, s, plumbing) for p in r.pipelines if p.jobs is not None},
-                    fields=write_mod.to_fields(s), superseded=tuple(superseded), default_branch=proj.default_branch)
+                    fields=write_mod.to_fields(s), superseded=tuple(superseded), default_branch=proj.default_branch,
+                    tip=tip, tip_ci=tip_ci, tip_error=tip_error)
+
+
+def tip_of(root: Path, branch: str) -> tuple[str, str, str]:
+    """(the default branch's newest commit, its tests as a release reads them: passed, failed, running or none, why
+    either could not be read): the commit's own checks, whichever branch they ran on, judged by the one verdict
+    (deploy/releases.py `ci`), so a commit the lane tested on its candidate branch reads passed with no run on main."""
+    from ..deploy import releases
+    from ..gh import GhError
+    from ..merge.github import GitHubForge
+    from ..merge.forge import ForgeError
+    from ..merge.settings import policy as policy_of
+
+    try:
+        sha = GitHubForge(root).pushed(branch) or ""
+        if not sha:
+            return "", "", f"the forge has no branch {branch}"
+        return sha, releases.ci(root, sha, policy_of(config_mod.load_committed(root))), ""
+    except (ForgeError, GhError, config_mod.ConfigError, OSError) as e:
+        return "", "", str(e)
+
+
+# (the sentence, its mark key: sfactory/status.py) for the default branch's newest commit, by its tests
+TIP_WORDS = {"passed": ("passed its tests.", "passed"), "failed": ("failed its tests.", "failed"),
+             "running": ("is being tested.", "running"),
+             "none": ("has no tests yet: the landing starts them.", "unknown")}
+
+
+def tip_words(snap: Snapshot) -> tuple[str, str]:
+    """The one sentence for the default branch's newest commit and its tests, and its mark's key, which the finding,
+    `factory ci status` and the API's `ci` read all take from here; the mark comes after the sentence, so the state is
+    never told by colour alone."""
+    branch = snap.default_branch or "the default branch"
+    if snap.tip_ci in TIP_WORDS and snap.tip:
+        said, mark = TIP_WORDS[snap.tip_ci]
+        return f"{branch}'s newest commit ({snap.tip[:7]}) {said}", mark
+    return f"{branch}'s newest commit's tests could not be read: {snap.tip_error or 'not read'}.", "unknown"
 
 
 def will_rescue(found: list, pipelines: list[Pipeline]) -> list:
@@ -227,9 +265,9 @@ HELD = "jobs"  # the memory's key for the finished runs' jobs a usual is read fr
 
 def pipeline(root: Path, pipeline_id: str, provider: Provider | None = None,
              now: float | None = None) -> tuple[CiSettings, view_mod.View | None]:
-    """One pipeline's meaning (view.py), with its usual times from the earlier passing runs of the same workflow on the
-    default branch, every one the record's window holds (engine.toml `retention_days`); None when the CI system has
-    no such pipeline."""
+    """One pipeline's meaning (view.py), with its usual times from the earlier passing runs of the same workflow on any
+    branch (the full tests run where a flow starts them, not on the default branch), every one the record's window
+    holds (engine.toml `retention_days`); None when the CI system has no such pipeline."""
     proj = project(root)
     provider = provider or for_project(proj.root, proj.settings)
     found = provider.pipeline(pipeline_id)
@@ -240,7 +278,7 @@ def pipeline(root: Path, pipeline_id: str, provider: Provider | None = None,
 
     def older(got: list[Pipeline]) -> bool:  # listed newest first: a page reaching past the window is the last
         return any(p.created is not None and p.created < since for p in got)
-    earlier = [p for p in provider.pipelines_where(branch=proj.default_branch, enough=older)
+    earlier = [p for p in provider.pipelines_where(enough=older)
                if p.workflow == found.workflow and p.state is State.PASSED and p.id != found.id
                and p.created is not None and since <= p.created < until]
     history = held_jobs(proj.name, provider, earlier, since)
@@ -249,18 +287,20 @@ def pipeline(root: Path, pipeline_id: str, provider: Provider | None = None,
 
 def held_jobs(name: str, provider: Provider, runs: list[Pipeline], since: float) -> list[Pipeline]:
     """`runs` (finished), each with its jobs. A finished run's jobs never change, so each run's are asked of the CI
-    system once and held in the memory, keyed by the run, until the run is older than `since` (the record's window): a
-    view costs calls only for the runs it has not seen, however many the window holds. What is held is what a usual
-    reads of a job: its name, state and times."""
+    system once and held in the memory, keyed by the run and its attempt (a re-run keeps its run's id, and its jobs
+    are its last attempt's), until the run is older than `since` (the record's window): a view costs calls only for the
+    runs it has not seen, however many the window holds. What is held is what a usual reads of a job: its name, state
+    and times."""
     held = read_memory(name).get(HELD, {})
     held = held if isinstance(held, dict) else {}
     got: dict[str, dict] = {}
     out = []
     for p in runs:
-        jobs = _jobs_of(held.get(p.id))
+        key = f"{p.id}/{p.attempt}"
+        jobs = _jobs_of(held.get(key))
         if jobs is None:
             jobs = tuple(provider.jobs(p))
-            got[p.id] = {"at": p.created, "jobs": [[j.name, j.state.value, j.created, j.started, j.finished]
+            got[key] = {"at": p.created, "jobs": [[j.name, j.state.value, j.created, j.started, j.finished]
                                                    for j in jobs]}
         out.append(replace(p, jobs=jobs))
     if got:
@@ -282,6 +322,36 @@ def _jobs_of(kept: object) -> tuple[Job, ...] | None:
         return None
 
 
+ATTEMPTS = "attempts"  # the memory's key for the finished runs' earlier attempts the week's re-runs read
+
+
+def held_attempts(name: str, provider: Provider, runs: list[Pipeline],
+                  since: float) -> list[tuple[Pipeline, tuple[Attempt, ...]]]:
+    """`runs` (finished, each on its second attempt or more), each with its earlier attempts. Finished attempts never
+    change, so each run's are asked of the CI system once and held in the memory, keyed by the run and its attempt,
+    until the run is older than `since` (the record's window), as held_jobs holds its jobs."""
+    held = read_memory(name).get(ATTEMPTS, {})
+    held = held if isinstance(held, dict) else {}
+    got: dict[str, dict] = {}
+    out = []
+    for p in runs:
+        key = f"{p.id}/{p.attempt}"
+        kept = held.get(key)
+        try:
+            attempts = tuple(Attempt(int(n), str(c), tuple(f), float(m), str(log))
+                             for n, c, f, m, log in kept["attempts"])  # type: ignore[index]
+        except (TypeError, KeyError, ValueError):
+            attempts = provider.attempts(p)
+            got[key] = {"at": p.created, "attempts": [[a.number, a.conclusion, list(a.failed), a.minutes, a.log]
+                                                      for a in attempts]}
+        out.append((p, attempts))
+    if got:
+        def keep(m: dict) -> dict:
+            was = m.get(ATTEMPTS) if isinstance(m.get(ATTEMPTS), dict) else {}
+            return {**m, ATTEMPTS: {k: v for k, v in {**was, **got}.items()
+                                    if isinstance(v, dict) and (v.get("at") or 0) >= since}}
+        update_memory(name, keep)
+    return out
 
 
 
@@ -388,6 +458,7 @@ def summary(snap: Snapshot, now: float) -> dict:
         "current": snap.current, "routable": snap.routable, "steered": snap.steered, "problems": list(snap.problems),
         "superseded": list(snap.superseded), "gate": snap.gate, "error": snap.error,
         "default_branch": snap.default_branch,
+        "tip": snap.tip, "tip_ci": snap.tip_ci, "tip_words": tip_words(snap)[0],
         "health": {k: {"ok": h.ok, "why": h.why, "online": h.online, "busy": h.busy} for k, h in snap.health.items()},
         "runners": [{"name": r.name, "online": r.online, "busy": r.busy, "labels": list(r.labels)} for r in snap.runners],
         "pipelines": [{"id": p.id, "workflow": p.workflow, "state": p.state.value, "branch": p.branch,

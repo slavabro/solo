@@ -228,6 +228,23 @@ class EveryKindKeepsOneContract(Fixture):
         with self.assertRaisesRegex(settingskinds.REFUSALS, "at least 1"):
             kind.change(self.cfg, "", {"lenses_at_once": "0"})(tree)
 
+    def test_a_bool_field_takes_true_or_false_and_the_landing_kind_writes_it(self):
+        tree = self.base / "tree"
+        git("worktree", "add", "-q", "--detach", str(tree), "origin/main", cwd=self.repo)
+        kind = settingskinds.KINDS["landing"]
+        paths, _, _ = kind.change(self.cfg, "", {"ask_after_failed_tests": "true"})(tree)
+        self.assertIn("ask_after_failed_tests = true", (tree / paths[0]).read_text())
+        self.assertIs(config.load(tree).landing.ask_after_failed_tests, True)
+        kind.change(self.cfg, "", {"ask_after_failed_tests": "false"})(tree)
+        self.assertIs(config.load(tree).landing.ask_after_failed_tests, False)
+        for value in ("1", "yes"):
+            with self.subTest(value), self.assertRaisesRegex(settingskinds.KindError,
+                                                             "ask_after_failed_tests is true or false"):
+                kind.change(self.cfg, "", {"ask_after_failed_tests": value})(tree)
+        (tree / ".factory.toml").write_text("[landing]\nask_after_failed_tests = 1\n")
+        with self.assertRaisesRegex(config.ConfigError, r"landing\.ask_after_failed_tests"):
+            config.load(tree)
+
     def test_how_many_times_one_finding_goes_back_is_set_and_emptied_back_to_derived(self):
         tree = self.base / "tree"
         git("worktree", "add", "-q", "--detach", str(tree), "origin/main", cwd=self.repo)

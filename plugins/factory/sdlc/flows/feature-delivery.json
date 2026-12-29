@@ -1,6 +1,6 @@
 {
   "name": "Feature delivery",
-  "description": "A task from design to main: in progress, design, review, your approval of the design, build, docs, the PR (opened held, naming the task) and CI on it, complete, the review gate, the reviewed work pushed and CI on it again, your yes to the merge and landing it. CI is the one full test run: red checks go back to the build with the failed jobs' log.",
+  "description": "A task from design to main: in progress, design, review, your approval of the design, build, docs, complete, the review gate, the reviewed work pushed to its PR (opened held, naming the task), your yes to the merge and landing it. The lane runs the full tests on the change with main as it is, the one place they run: a failure goes back to the build with the failed jobs' log, and its fix lands on your yes unless `[landing] ask_after_failed_tests` says to ask again.",
   "department": "engineering",
   "triggers": [
     {
@@ -202,25 +202,13 @@
     {
       "id": "open-pr",
       "block": "factory:open-pr",
-      "description": "Push the reviewed work and open its PR with the review in it, held for you: CI runs on it, and it waits for your yes",
+      "description": "Push the reviewed work and open its PR with the review in it, held for you: it waits for your yes, and the full tests run at landing",
       "inputs": {
         "body": {
           "from": "bar",
           "file": "review-gate.md"
         },
         "hold": "true"
-      }
-    },
-    {
-      "id": "checks",
-      "block": "factory:ci-checks",
-      "description": "Wait for the checks on the head you are asked about: red goes back to the build with the failed jobs' log; merged by you, it goes to the lane",
-      "on_fail": {
-        "back_to": "build"
-      },
-      "exits": {
-        "merged": "queue",
-        "conflict": "sync"
       }
     },
     {
@@ -274,11 +262,8 @@
       "id": "report-merge",
       "block": "factory:report",
       "description": "Show the merge",
+      "instructions": "The flow does not wait for the full tests before this question: say that they run at landing, on the change with main as it is, and that a failure there goes back to the build, whose fix lands on the person's yes unless [landing] ask_after_failed_tests says to ask again.",
       "inputs": {
-        "checks": {
-          "from": "checks",
-          "file": "checks.md"
-        },
         "looks": {
           "from": "look",
           "file": "looks.md"
@@ -301,7 +286,7 @@
       "block": "factory:approve",
       "description": "Approve the merge",
       "asks": "always",
-      "shows": "its report, the change, its checks, its review and the looks at its pages; approving is for the work as it is now, and puts it in the lane onto main",
+      "shows": "its report, the change, its review and the looks at its pages; approving is for the work as it is now and puts it in the lane onto main, which runs the full tests on it with main as it is: a failure there goes back to the build, and its fix lands on this yes unless [landing] ask_after_failed_tests says to ask again",
       "review": {
         "set": "code",
         "files": [
@@ -346,36 +331,22 @@
     {
       "id": "queue",
       "block": "factory:queue",
-      "description": "Put it in the lane: you said yes (or merged it yourself), and the yes is its place in line",
+      "description": "Put it in the lane: you said yes, and the yes is its place in line",
       "requires": {
-        "any": [
-          {
-            "approve-merge": "approved"
-          },
-          {
-            "checks": "merged"
-          }
-        ]
+        "approve-merge": "approved"
       }
     },
     {
       "id": "landed",
       "block": "factory:landed",
-      "description": "Wait for the landing: the lane tests it on main as it is and lands that, then its rollout; healthy, the task closes. Put out, it goes back: a conflict to the sync, red checks to the build with the log",
+      "description": "Wait for the landing: the lane runs the full tests on it with main as it is and lands that, then its rollout; healthy, the task closes. Put out, it goes back: a conflict to the sync, failed tests to the build with the log, and the fix lands on your yes unless [landing] ask_after_failed_tests says to ask again",
       "exits": {
         "conflict": "sync",
         "checks": "build",
         "rollout": "end"
       },
       "requires": {
-        "any": [
-          {
-            "approve-merge": "approved"
-          },
-          {
-            "checks": "merged"
-          }
-        ]
+        "approve-merge": "approved"
       },
       "on_fail": {
         "back_to": "build"

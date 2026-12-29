@@ -31,6 +31,8 @@ from engine import actions, backlog, discuss, feeds, ops, production, registry, 
 from engine.factory import atonce as factory_atonce
 from engine.factory import board as factory_board
 from engine.factory import causes as factory_causes
+from engine.factory import ci as factory_ci
+from engine.factory import ci_fulltests as factory_ci_fulltests
 from engine.factory import ci_write as factory_ci_write
 from engine.factory import endingsources as factory_endingsources
 from engine.factory import config as factory_config
@@ -733,6 +735,7 @@ def setting(name: str) -> str:
 # What a change of how the factory works here does, as every action that makes one says it.
 LIVE = "one commit on the config branch read by every run that starts after it (a PR for a project that has not moved)"
 CI_FORM = tuple(setting(f"ci.{k}") for k in factory_ci_write.FORM_KEYS)  # CI's own form's
+TESTS_FORM = tuple(setting(s.name) for s in factory_ci_fulltests.SETTINGS)  # the Tests form's
 
 
 ENDINGS_FORM = ("endings.toml:*",)  # the project's own sentences (the `endings` settings kind)
@@ -1151,6 +1154,11 @@ def _flows(ctx: Ctx, p: dict[str, str]) -> Any:
                   "figures_error": figures.error, "figures_unread": list(read.unread) if read is not None else []}
 
 
+def _ci_read(snap: Any) -> dict[str, Any]:
+    """The project's CI with the default branch's newest commit's one sentence beside its fields (control.tip_words)."""
+    return {**encode(snap), "tip_words": factory_ci.tip_words(snap)[0]}
+
+
 def _pipeline(ctx: Ctx, p: dict[str, str]) -> Any:
     settings_, view = ops.ci_pipeline(ctx.settings, _project(ctx, p), _need(p, "id")[0])
     return {"settings": settings_, "pipeline": view}
@@ -1283,8 +1291,14 @@ READS: dict[str, Read] = {r.name: r for r in (
     Read("landing", "/projects/{project}/landing", "the lane onto the default branch: whether it holds and why, the "
          "changes in it in their order and every one that left it, newest first and paged (per, page), each with its "
          "state and why (landed, put out with the reason and the failed log, the rollout that carries it)", _landing),
-    Read("ci", "/projects/{project}/ci", "a project's CI: where it runs, targets, runs, what is stuck",
-         lambda ctx, p: ops.ci_snapshot(ctx.settings, _project(ctx, p)), settings=CI_FORM),
+    Read("ci", "/projects/{project}/ci", "a project's CI: where it runs, targets, runs, what is stuck, and the "
+         "default branch's newest commit with its tests (`tip`, `tip_ci`, and `tip_words`, the one sentence for it)",
+         lambda ctx, p: _ci_read(ops.ci_snapshot(ctx.settings, _project(ctx, p))), settings=CI_FORM),
+    Read("tests", "/projects/{project}/tests", "a project's full tests, one unit: what they are, where they run (at "
+         "landing, always, and each step a flow places), this week's measures each with its source, and the settings "
+         "that steer them with each one's home and the action that changes it",
+         lambda ctx, p: factory_ci_fulltests.summary(ops.tests_read(ctx.settings, _project(ctx, p))),
+         settings=TESTS_FORM),
     Read("pipeline", "/projects/{project}/ci/pipelines/{id}", "one CI run, as its stages", _pipeline),
     Read("endings", "/projects/{project}/endings", "every sentence a run of the project can end with: each kind of the "
          "factory's catalogue and the project's own endings.toml beside it, what it declares, whether the project's "

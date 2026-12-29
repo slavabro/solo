@@ -97,6 +97,8 @@ ENGINE = Reader("engine.state", "the engine",
 # what waits for you, and every project's support
 INBOX = Reader("inbox", "the run log, the repos and the case logs", local=True,
                fresh=15)  # chosen: notices bring a read forward: how late a change none told may show is a person's
+CI_SNAPSHOT = Reader("ci.snapshot", scope=Scope.NEEDED, source="GitHub Actions",  # a project's CI: targets, runs, runners
+                     fresh=30)  # chosen: GitHub Actions sends no change: its calls against a value's age are a person's
 READERS: dict[str, Reader] = {r.kind: r for r in (
     replace(ENGINE, kind="flow.reads", local=False, scope=Scope.NEEDED),  # a flow's reads at its trigger, counted: kept as the engine's state
     replace(ENGINE, kind="run.woke", local=False, scope=Scope.NEEDED),  # the events that woke a run's waits, from its history: the same
@@ -105,8 +107,9 @@ READERS: dict[str, Reader] = {r.kind: r for r in (
            fresh=600),  # chosen: GitHub sends no change: its calls against a value's age are a person's
     Reader("github.prs", scope=Scope.NEEDED, source="GitHub",  # the factory's open PRs, per project
            fresh=600),  # chosen: GitHub sends no change: its calls against a value's age are a person's
-    Reader("ci.snapshot", scope=Scope.NEEDED, source="GitHub Actions",  # a project's CI: targets, runs, runners
-           fresh=30),  # chosen: GitHub Actions sends no change: its calls against a value's age are a person's
+    CI_SNAPSHOT,
+    replace(CI_SNAPSHOT, kind="ci.tests",  # a project's full tests (fulltests.read): the same CI system, read alike
+            clock=frozenset({"week.since", "week.now"})),  # the week's window, to the read's moment (measure.Week)
     Reader("flow.usage", scope=Scope.NEEDED, source="the session transcripts", heavy=True,  # a project's spend, every flow's part
            fresh=120),  # chosen: no event says new spend, and a read parses every transcript: a person's
     Reader("costs", scope=Scope.OPTIONAL, source="the session transcripts", heavy=True,  # the costs page

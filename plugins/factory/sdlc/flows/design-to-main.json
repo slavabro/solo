@@ -1,6 +1,6 @@
 {
   "name": "Design to main",
-  "description": "Feature delivery with nothing built: the design (or the written decision) is what reaches main, through a PR you approve once its checks pass; the task closes once it lands (and its rollout, if any, is healthy).",
+  "description": "Feature delivery with nothing built: the design (or the written decision) is what reaches main, through a PR you approve; the full tests run at landing; the task closes once it lands (and its rollout, if any, is healthy).",
   "extends": "feature-delivery",
   "department": "design",
   "patch": {
@@ -35,10 +35,6 @@
       },
       "report-merge": {
         "inputs": {
-          "checks": {
-            "from": "checks",
-            "file": "checks.md"
-          },
           "diff": {
             "source": "diff"
           }
@@ -50,7 +46,7 @@
           "changes": "design",
           "rejected": "end"
         },
-        "shows": "its report, the change, its checks and its review; approving is for the work as it is now, and puts it in the lane onto main",
+        "shows": "its report, the change and its review; approving is for the work as it is now and puts it in the lane onto main, which runs the full tests on it with main as it is",
         "review": {
           "set": "code",
           "files": [
@@ -81,17 +77,8 @@
           "rollout": "end"
         }
       },
-      "checks": {
-        "on_fail": {
-          "back_to": "design"
-        },
-        "exits": {
-          "merged": "queue",
-          "conflict": "design"
-        }
-      },
       "open-pr": {
-        "description": "Push the design and open its PR, held for you: CI runs on it, and it waits for your yes",
+        "description": "Push the design and open its PR, held for you: it waits for your yes",
         "inputs": {
           "hold": "true"
         }

@@ -18,10 +18,11 @@ from urllib.parse import urlencode
 from engine.readings import Reading
 from engine.desk.pages import shown as with_age
 from engine.desk.pages import (Col, actions, alert, as_of, change_started, live_region, project_label, project_url, tab_back, confirm_button, confirm_page, details, e, empty, info, layout, lede,
-                               link, mark, mechanics, notice, part, plural, post_form, table)
+                               flow_url, link, mark, mechanics, notice, part, plural, post_form, table)
 from engine.factory import display as display_mod
 from engine.factory import ui_list
 from engine.factory import ci_model, ci_providers, ci_view, ci_words, flowgraph, ui, ui_detail, ui_fmt, ui_form, ui_frame, ci, install
+from engine.factory import ci_fulltests, ci_measure
 from engine.settings import EngineSettings
 
 State = ci_model.State
@@ -31,6 +32,7 @@ Pipeline: TypeAlias = Any
 Snapshot: TypeAlias = Any
 Stuck: TypeAlias = Any
 View: TypeAlias = Any
+Tests: TypeAlias = Any
 STATE_KEY = ci_words.STATE_KEY
 PIPELINES_INFO = ("Every run still going, and the finished ones of each project's [ci] listed_hours, across projects, newest first: each one going or failed "
                   "is shown, a few of the others, and the rest fold below. Each row is one workflow run on one "
@@ -82,20 +84,18 @@ def health_mark(snap: Snapshot, name: str) -> str:
 
 
 def finding(snap: Snapshot) -> str:
-    """The page's first sentence: where CI runs, whether that is healthy, and what needs a look."""
+    """The page's first sentence: where CI runs, whether that is healthy, and what needs a look; then the default
+    branch's newest commit and its tests (control.tip_words), its mark after the sentence."""
     if snap.error and not snap.health:
         return f"{e(snap.project)}'s CI could not be read: {e(snap.error)}"
-    # the newest run on the default branch that ran: a workflow that skips by design (a retry on green) says nothing
-    main = next((p for p in snap.pipelines if snap.default_branch and p.branch == snap.default_branch
-                 and p.state is not State.SKIPPED), None)
     where = (f"CI runs on {e(snap.current)}" if snap.current else
              "CI control has not chosen a target yet" if snap.steered else "CI runs where its workflows name")
     h = snap.health.get(snap.current)
     health = "" if h is None else (f", which is healthy ({e(h.why)})" if h.ok else f", which is down ({e(h.why)})")
     stuck = (f" {plural(len(snap.stuck), 'job')} {'is' if len(snap.stuck) == 1 else 'are'} stuck." if snap.stuck
              else " Nothing is stuck.")
-    last = f" The latest run on {e(main.branch)} {STATE_KEY[main.state]}." if main else ""
-    return f"{where}{health}.{stuck}{last}"
+    said, key = ci.tip_words(snap)
+    return f"{where}{health}.{stuck} {e(said)} {mark(key)}"
 
 
 def shown(snap: Snapshot) -> list[Pipeline]:
@@ -179,13 +179,15 @@ def orders(targets: list[str]) -> list[tuple[str, ...]]:
 
 
 def ci_project_page(settings: EngineSettings, name: str, read: Reading[Snapshot], form: str, note: str,
-                    now: float) -> str:
+                    now: float, tests: Reading[Tests] | None = None) -> str:
     snap = read.value
     if snap is None:  # nothing read yet: its read's end is pushed, and the page shows the CI once it is read
         return layout(f"{project_label(name)} · CI", "/ci", settings, None, live_region("ci-now", [read], as_of(read)),
                       project=name, tab="ci")
     note_line = alert("unknown", "Note", e(snap.error)) if snap.error else ""
     body = note + live_region("ci-now", [read], note_line + lede(finding(snap)) + as_of(read))
+    if tests is not None:
+        body += tests_part(name, tests, form)
     body += targets_section(snap, name, form, read)
     body += settings_section(snap, name, form)  # forms are never in a live region: nothing moves under a click
     if snap.stuck:
@@ -206,6 +208,117 @@ def ci_project_page(settings: EngineSettings, name: str, read: Reading[Snapshot]
                        ("Order from", "the Desk (live)" if snap.order_source == "live" else ".factory.toml")])
     body += live_region("ci-runs", [read], rest)
     return layout(f"{project_label(name)} · CI", "/ci", settings, None, body, project=name, tab="ci")
+
+
+# ---- the full tests: one unit (sfactory/ci/fulltests.py) -------------------------------------------------------------
+
+PLACES_INFO = ("To place \"Run the full tests\" earlier (before the merge question), open the flow's page, Add a step, "
+               "pick \"Run the full tests\", put it after the step that opens the pull request, add it to the draft, "
+               "then Review and change it live. To move it, use the step's panel: Earlier, Later or Move to stage. To "
+               "take it out, use the step's panel: Remove. The landing's run cannot be removed.")
+NOT_READ = "Not read"
+
+
+def _not_read(words: str) -> str:
+    """A figure that could not be read: the mark and the reason, never a number."""
+    return mark("unknown", NOT_READ) + f' <span class="note">{e(words.removeprefix("not read: "))}</span>'
+
+
+def tests_part(name: str, read: Reading[Tests], form: str) -> str:
+    """The project's full tests (ci_fulltests.read): the week's headline first, then what they are, where they run,
+    this week's figures and re-runs, and the settings that steer them, each in a group by its home."""
+    t = read.value
+    if t is None:
+        return part("Tests", alert("unknown", NOT_READ, e(read.error or "the full tests have not been read yet"))
+                    if read.error else empty("The full tests have not been read yet."), anchor="tests")
+    week = t.week
+    body = lede(e(ci_measure.lede(week))) + as_of(read)
+    unit = lede(e(t.unit.sentence()))
+    if t.unit.workflows:
+        unit += table([Col("Workflow"), Col("File", phone=False)],
+                      [[e(n), f"<code>{e(f)}</code>"] for n, f in t.unit.workflows])
+    if t.unit.checks:
+        unit += details(f"Their checks ({len(t.unit.checks)})", ui_detail.plain_list(e(c) for c in t.unit.checks))
+    body += f"<h3>The full tests</h3>{unit}"
+    rows = [[e(p.flow_name), e(p.step_name) if p.always else link(flow_url(name, p.flow), p.step_name),
+             e(p.before_name or p.before) or '<span class="note">the flow\'s end</span>',
+             f"Always, because {e(p.always)}" if p.always else "placed in the flow"] for p in t.places]
+    where = table([Col("Flow"), Col("Step"), Col("Before", phone=False), Col("Why")], rows)
+    if t.error:
+        where = alert("unknown", NOT_READ, f"The flows could not be read: {e(t.error)}")
+    elif not any(p.always for p in t.places):
+        where += empty("No flow lands changes here: the full tests run only where a flow places them")
+    body += f"<h3>Where they run {info(PLACES_INFO)}</h3>{where}"
+    measures = table([Col("Measure"), Col("This week"), Col("From", phone=False)],
+                     [[e(what), _not_read(words) if words.startswith("not read") else e(words),
+                       f'<span class="note">{e(source)}</span>'] for what, words, source in
+                      ci_measure.lines(week, t.default_branch)])
+    if week.places is None:
+        places = _not_read(week.why(ci_measure.CI_SOURCE))
+    else:
+        places = table([Col("Where"), Col("Test runs", num=True), Col("Job-minutes", num=True)],
+                       [*([e(ci_measure.place_name(w, t.default_branch)), f"{n:,}", f"{round(m):,}"]
+                          for w, n, m in week.places),
+                        ["<strong>Total</strong>", f"<strong>{week.tests:,}</strong>",
+                         f"<strong>{round(week.minutes or 0):,}</strong>"]])
+    if week.reruns is None:
+        again = _not_read(week.why(ci_measure.CI_SOURCE))
+    elif not week.reruns:
+        again = empty("No check was run again this week")
+    else:
+        again = table([Col("Check"), Col("Test"), Col("Kind"), Col("Times", num=True),
+                       Col("Commits", num=True, phone=False)],
+                      [[e(r.check), e(r.test) if r.test else '<span class="note">no test named</span>',
+                        mark("cancelled", "The world ended it") if r.world else mark("failed", "Flaky"),
+                        f"{r.times:,}", f"{r.commits:,}"]
+                       for r in sorted(week.reruns, key=lambda r: (r.world, -r.times, r.check, r.test))])
+    body += (f"<h3>This week ({e(ci_measure.window_words(week))})</h3>{measures}{places}"
+             "<h3>Re-runs this week: flaky checks (failed, then passed on the same commit) and jobs the world "
+             f"ended</h3>{again}")
+    body += f"<h3>Settings</h3>{tests_settings(name, t, form)}"
+    return part("Tests", body, anchor="tests")
+
+
+def tests_settings(name: str, t: Tests, form: str) -> str:
+    """The full tests' settings in two groups by home: the live ones (`[landing]`) as one form posting to
+    `settings-set`, the code's (`[ci]`) as their values with a link to CI's own form below, and the re-run rule as a
+    fact with why it is fixed."""
+    live = [s for s in t.settings if s.action == "settings-set"]
+    code = [s for s in t.settings if s.action == "ci-settings"]
+    fixed = [s for s in t.settings if not s.action]
+
+    def control(s: Any) -> str:
+        key = s.setting.name
+        fid = "tests-" + key.replace(".", "-").replace("_", "-")
+        if s.value in ("true", "false"):
+            options = "".join(f'<option value="{v}"{" selected" if v == s.value else ""}>{e(w)}</option>'
+                              for v, w in (("false", "Off: your yes stands"), ("true", "On: ask again")))
+            box = f'<select id="{fid}" name="{e(key)}">{options}</select>'
+        else:
+            box = f'<input type="number" min="1" id="{fid}" name="{e(key)}" value="{e(s.value)}">'
+        return str(ui_form.field(ci_fulltests.label(s.setting), box, help=f"{s.setting.does} {s.home}.",
+                                 for_id=fid))
+
+    if form:
+        submit = '<button type="submit">Review changes…</button>'
+        live_html = (f'<form method="post" action="/act/settings-set" class="settings-form" data-dirty>'
+                     f'<input type="hidden" name="project" value="{e(name)}">'
+                     f'<input type="hidden" name="form" value="{e(form)}">'
+                     f'{ui_form.form_grid([control(s) for s in live], submit=submit)}</form>')
+    else:
+        live_html = facts_list(live) + empty("Sign in with the link <code>factory engine desk</code> prints to "
+                                              "change them.")
+    code_html = facts_list(code) + f'<p>{link("#settings", "Change them in CI’s settings below")}</p>'
+    fixed_html = "".join(f"<p><strong>{e(ci_fulltests.label(s.setting))}: {e(s.value)}.</strong> {e(s.setting.does)} "
+                         f'<span class="note">Fixed: {e(s.setting.fixed)}</span></p>' for s in fixed)
+    return (f"<h4>Live: read by the next run</h4>{live_html}<h4>In the code: a pull request</h4>{code_html}"
+            f"{fixed_html}")
+
+
+def facts_list(shown: list[Any]) -> str:
+    """Settings as values with what each does and its home."""
+    return str(ui_detail.plain_list(f"<strong>{e(ci_fulltests.label(s.setting))}</strong>: <code>{e(s.value)}</code> "
+                                    f'<span class="note">{e(s.setting.does)} {e(s.home)}.</span>' for s in shown))
 
 
 def targets_section(snap: Snapshot, name: str, form: str, read: Reading[Snapshot]) -> str:

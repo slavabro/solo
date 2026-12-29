@@ -34,7 +34,7 @@ from unittest import mock
 from engine import api
 from engine import settings as settings_mod
 from engine.desk import pages
-from engine.factory import config, confighome, enginesource, endingsources, tasks_settings
+from engine.factory import ci_fulltests, config, confighome, enginesource, endingsources, tasks_settings
 from sfactory import cli as factory_cli, costconfig, engine as factory_engine, org
 from sfactory.machine import settings as machine_settings
 
@@ -217,6 +217,47 @@ class EveryKeyHasItsHome(unittest.TestCase):
         self.assertIn(revert, api.ACTIONS)
         self.assertEqual((act, moved["act"], moved["in.kind"]), ("act", "settings.change", "move"))
         self.assertIn(act, api.ACTIONS)
+
+
+class TheFullTestsHaveEveryFace(unittest.TestCase):
+    """The full tests' settings (fulltests.shown) name the action that changes each, and the `tests` read is the one
+    read every face takes (ops.tests_read, as fulltests.summary words it)."""
+
+    def test_each_full_tests_setting_names_an_action_that_changes_it(self):
+        every = declared()
+        rows = ci_fulltests.shown(config.Config(root=Path(".")))
+        self.assertTrue([s for s in rows if s.action])
+        for s in rows:
+            with self.subTest(s.setting.name or "the re-run rule"):
+                if not s.action:  # a rule that is no key: no face changes it, and it says why
+                    self.assertEqual(s.setting.name, "")
+                    self.assertTrue(s.setting.fixed.strip())
+                    continue
+                name = api.setting(s.setting.name)
+                self.assertIn(s.action, api.ACTIONS)
+                self.assertIn(name, named(api.ACTIONS[s.action].settings, every),
+                              f"{s.action} does not change {s.setting.name}: its settings= in engine/api.py")
+                self.assertIn(s.action, pages.ACTIONS)  # the Desk offers it
+                self.assertIn(name, named(api.READS["tests"].settings, every))  # and the tests read shows it
+                self.assertEqual(s.action, ci_fulltests.CHANGED_BY[config.declared()[s.setting.name]][0])
+
+    def test_the_tests_read_is_the_summary_of_the_one_read(self):
+        from engine import ops
+        from engine.desk import samples
+        from tests.repo_fixture import make_repo
+        repo, _, tmp = make_repo(self, "true")
+        self.addCleanup(tmp.cleanup)
+        settings = settings_mod.EngineSettings(repos=(str(repo),), time_zone="UTC")
+        [(root, project)] = ops.ci_projects(settings)
+        t = samples.ci_tests()
+        with mock.patch.object(ci_fulltests, "read", return_value=t) as read:  # nothing reaches the network
+            ctx = api.Ctx(settings, "api", lambda op: None)
+            got = api.perform(api.READS["tests"], ctx, {"project": project})
+        read.assert_called_once_with(root)
+        self.assertEqual(got, ci_fulltests.summary(t))
+        self.assertEqual(api.match("GET", f"/projects/{project}/tests")[0].name, "tests")
+        with self.assertRaises(api.Refused):
+            api.perform(api.READS["tests"], ctx, {"project": "nobody/nothing"})
 
 
 if __name__ == "__main__":

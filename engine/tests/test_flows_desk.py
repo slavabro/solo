@@ -1118,8 +1118,8 @@ class BaseFlowPageTest(Fixture, unittest.TestCase):
         self.assertIn("Approves itself since 2026-11-30.", project)
         self.assertIn("Stop trusting", project)
         facts_of = {sid: re.search(r'Depends on the project</span><span class="sub-fact">([^<]*)<',
-                                   drawer_of(page, sid)).group(1) for sid in ("design", "checks", "approve")}
-        self.assertEqual(facts_of, {"design": "spend, runs, access, last output", "checks": "runs, last output",
+                                   drawer_of(page, sid)).group(1) for sid in ("design", "open-pr", "approve")}
+        self.assertEqual(facts_of, {"design": "spend, runs, access, last output", "open-pr": "runs, last output",
                                     "approve": "runs"})
         self.assertIn("Its recent runs depend on the project", text(approve))
 

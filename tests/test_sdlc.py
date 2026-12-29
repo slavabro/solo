@@ -93,9 +93,9 @@ class WorkThatNothingLands(Project):
         self.assertEqual(self.start_problem("eff"), "")
 
     def test_needs_after_is_one_block_or_a_list_of_them(self):
-        self.assertEqual(sdlc._needs_after({"needs_after": "factory:open-pr"}), ["factory:open-pr"])
-        self.assertEqual(sdlc._needs_after({"needs_after": ["a", "b"]}), ["a", "b"])
-        self.assertEqual(sdlc._needs_after({"needs_after": 3}), [])
+        self.assertEqual(sdlc._names({"needs_after": "factory:open-pr"}, "needs_after"), ["factory:open-pr"])
+        self.assertEqual(sdlc._names({"needs_after": ["a", "b"]}, "needs_after"), ["a", "b"])
+        self.assertEqual(sdlc._names({"needs_after": 3}, "needs_after"), [])
 
     def test_a_condition_on_a_step_the_flow_lacks_does_not_start(self):
         self.proc("odd", process(steps=[{"id": "verify", "block": "factory:verify"},
@@ -127,6 +127,78 @@ class WorkThatNothingLands(Project):
             runlog.begin(run.id, "approve-merge")
             runlog.end(run.id, "approved", person=True)
             self.assertEqual(flow.advance(library, runlog.get(run.id))["step"]["id"], "queue")
+
+
+class PlacementFloorsTest(Project):
+    """Where "Run the full tests" may stand, and that the landing's own run cannot be taken out: two floors named by
+    role (`needs_before`, `needs_elsewhere`), held by `live_problems` (the live flow change is refused) and warned of
+    by `factory sdlc check`."""
+    LANE = 'kind = "script"\nname = "Our lane"\ndoes = "lands what is queued, our way"\nrun = ["true"]\nrole = "lands"\n'
+    NO_LANE = {"name": "Landing", "triggers": [{"manual": True}],
+               "steps": [{"id": "look", "block": "factory:lane-look", "exits": {"idle": "end"}}]}
+
+    def project(self):
+        return sdlc.load(config.load(self.root))
+
+    def test_the_test_step_needs_a_pull_request_before_it(self):
+        self.proc("early", process(steps=[{"id": "checks", "block": "factory:ci-checks", "exits": {"merged": "end"}},
+                                          {"id": "open-pr", "block": "factory:open-pr"}]))
+        project = self.project()
+        found = sdlc.landing_problems(project, "early")
+        self.assertEqual([sid for sid, _ in found], ["checks"])
+        words = found[0][1]
+        self.assertIn("step `checks` takes up the work of an earlier step of role `opens_pr` "
+                      f"({project.catalog.roles['opens_pr']}", words)
+        self.assertIn("as the shipped `factory:open-pr` is", words)
+        self.assertIn("this flow has none before it: move it after such a step", words)
+        self.assertTrue(any("floor broken" in p and "step `checks` takes up the work" in p
+                            for p in sdlc.live_problems(project)), sdlc.live_problems(project))
+        self.assertTrue(any("step `checks` takes up the work" in w for w in sdlc.check(config.load(self.root)).warnings))
+        self.proc("early", process(steps=[{"id": "open-pr", "block": "factory:open-pr"},
+                                          {"id": "checks", "block": "factory:ci-checks", "exits": {"merged": "end"}}]))
+        self.assertEqual(sdlc.landing_problems(self.project(), "early"), [])
+
+    def test_a_project_that_queues_changes_needs_a_step_that_lands_them(self):
+        self.assertEqual(sdlc.elsewhere_problems(self.project()), [])  # the shipped landing flow places the lane
+        self.proc("landing", self.NO_LANE)
+        project = self.project()
+        found = sdlc.elsewhere_problems(project)
+        self.assertTrue(found)
+        self.assertIn("feature-delivery", [pid for pid, _ in found])
+        words = dict(found)["feature-delivery"]
+        self.assertIn("step `queue` leaves its work to a step of role `lands` "
+                      f"({project.catalog.roles['lands']}", words)
+        self.assertIn("as the shipped `factory:lane` is", words)
+        self.assertIn("no flow of this project places one: add such a step to a flow", words)
+        self.assertTrue(any("floor broken" in p and "step `queue` leaves its work" in p
+                            for p in sdlc.live_problems(project)))
+        self.assertTrue(any("step `queue` leaves its work" in w for w in sdlc.check(config.load(self.root)).warnings))
+        # a project's own block of that role meets it: the floor names a role, never a block
+        self.write(".factory/blocks/our-lane.toml", self.LANE)
+        self.proc("landing", {**self.NO_LANE, "steps": [*self.NO_LANE["steps"], {"id": "land", "block": "repo:our-lane"}]})
+        self.assertEqual(sdlc.elsewhere_problems(self.project()), [])
+        from sfactory.ci import fulltests
+        project = self.project()
+        self.assertTrue(fulltests.lands(project, "feature-delivery"))  # its queue leaves the change to a `lands` step
+        self.assertFalse(fulltests.lands(project, "landing"))
+        self.assertIn(("landing", "land"), [(p.flow, p.step) for p in fulltests.places(project) if p.always])
+
+    def test_the_test_step_placed_before_the_merge_question_passes(self):
+        self.proc("feature-delivery", {"extends": "factory:feature-delivery", "patch": {"insert": [
+            {"after": "open-pr", "step": {"id": "checks", "block": "factory:ci-checks",
+                                          "on_fail": {"back_to": "build"},
+                                          "exits": {"conflict": "sync", "refused": "end"}}}]}})
+        project = self.project()
+        self.assertEqual(sdlc.landing_problems(project, "feature-delivery"), [])
+        self.assertEqual([p for p in sdlc.live_problems(project) if "feature-delivery" in p], [])
+
+    def test_the_role_fields_take_one_name_or_a_list_and_only_the_catalogs_roles(self):
+        self.assertEqual(sdlc._names({"needs_before": "opens_pr"}, "needs_before"), ["opens_pr"])
+        self.assertEqual(sdlc._names({"needs_elsewhere": ["lands"]}, "needs_elsewhere"), ["lands"])
+        self.assertEqual(sdlc._names({"needs_before": [1]}, "needs_before"), [])
+        self.write(".factory/blocks/odd.toml", 'kind = "script"\nname = "Odd"\ndoes = "odd"\nrun = ["true"]\n'
+                                              'needs_before = ["nope"]\n')
+        self.assertProblem("needs_before names `nope`, none of the catalog's roles")
 
 
 class FactoryLayer(unittest.TestCase):
@@ -168,7 +240,7 @@ class FactoryLayer(unittest.TestCase):
         flow = sdlc.shipped("feature-delivery")
         steps = {s["id"]: s for s in flow["steps"]}
         order = [s["id"] for s in flow["steps"]]
-        self.assertGreater(order.index("look"), order.index("checks"))  # it looks at the head CI judged
+        self.assertGreater(order.index("look"), order.index("bar"))  # it looks at the head the review passed
         self.assertEqual((steps["look"]["block"], steps["look"]["makes"]), ("factory:look", ["looks.md"]))
         self.assertEqual(steps["look"]["on_fail"]["back_to"], "build")
         self.assertNotIn("inputs", steps["complete"])
@@ -561,23 +633,19 @@ class ScriptOutcomes(Project):
 
     def test_a_shipped_flow_drops_a_route_its_replaced_block_cannot_take_and_says_so(self):
         """A flow the factory ships, which the project neither wrote nor patched, loses a route the replacing block
-        cannot take whatever its target (here `design-to-main`'s `checks` and `landed` routes of `conflict` to
-        `design`, a step of its normal pass), with a note: the project cannot fix the factory's route, and its own
-        flow is still refused (above)."""
-        self.write(".factory.toml", "[verify]\ncommands = ['true']\n[sdlc]\nreplace = { \"factory:ci-checks\" = "
-                                    "\"repo:mychecks\", \"factory:landed\" = \"repo:mygate\" }\n")
-        self.write(".factory/blocks/mychecks.toml", 'kind = "script"\nname = "C"\ndoes = "c"\nrun = ["true"]\n'
-                                                    'outcomes = ["merged"]\nruns_in = ["engine", "session"]\n'
-                                                    '[defaults]\nmakes = ["checks.md"]\n')  # what a report reads
+        cannot take whatever its target (here `design-to-main`'s `landed` route of `conflict` to `design`, a step of
+        its normal pass), with a note: the project cannot fix the factory's route, and its own flow is still refused
+        (above)."""
+        self.write(".factory.toml", "[verify]\ncommands = ['true']\n[sdlc]\nreplace = { \"factory:landed\" = "
+                                    "\"repo:mygate\" }\n")
         self.write(".factory/blocks/mygate.toml", 'kind = "script"\nname = "G"\ndoes = "g"\nrun = ["true"]\n'
                                                   'outcomes = ["checks", "rollout"]\nruns_in = ["engine", "session"]\n')
         report = sdlc.check(config.load(self.root))
         self.assertEqual(report.errors, [])
-        for step, block in (("checks", "repo:mychecks"), ("landed", "repo:mygate")):
-            self.assertTrue(any(f"step `{step}` runs `{block}`" in w and "its route to `design` is left out" in w
-                                for w in report.warnings), report.warnings)
+        self.assertTrue(any("step `landed` runs `repo:mygate`" in w and "its route to `design` is left out" in w
+                            for w in report.warnings), report.warnings)
         plan = {e["id"]: e for e in flow.plan(sdlc.load(config.load(self.root)), "design-to-main")}
-        self.assertEqual((plan["checks"]["exits"], plan["landed"]["exits"]), ({"merged": "queue"}, {"rollout": "end"}))
+        self.assertEqual(plan["landed"]["exits"], {"rollout": "end"})
 
 
 class HandsOver(Project):

@@ -105,6 +105,16 @@ class Job:
 
 
 @dataclass(frozen=True)
+class Attempt:
+    """One earlier attempt of a run the CI system ran again (Provider.attempts), as the week's re-runs read it."""
+    number: int
+    conclusion: str  # the CI system's word for how it ended (failure, cancelled, timed_out: merge.model's words)
+    failed: tuple[str, ...]  # its failed jobs' names
+    minutes: float  # what its jobs ran, in minutes
+    log: str = ""  # its failed jobs' log; "" when none failed or none was kept
+
+
+@dataclass(frozen=True)
 class Pipeline:
     id: str
     workflow: str
@@ -166,6 +176,9 @@ class Snapshot:
     fields: dict = field(default_factory=dict)  # the project's [ci] as a settings form shows it (sfactory/ci/write.py)
     superseded: tuple[str, ...] = ()  # workflows a pull request starts whose older runs a new push leaves going
     default_branch: str = ""  # the project's default branch: its runs say how the project's code stands
+    tip: str = ""  # the default branch's newest commit ("" when it could not be read)
+    tip_ci: str = ""  # its tests: passed, failed, running, none; "" not read (control.tip_words says each)
+    tip_error: str = ""  # why the tip or its tests could not be read, when tip_ci is ""
 
 
 @dataclass(frozen=True)

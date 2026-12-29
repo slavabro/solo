@@ -70,6 +70,7 @@ from engine.factory import ui_fmt as factory_ui_fmt
 from engine.factory import endingsources as factory_endingsources
 from engine.factory import callflow as factory_callflow
 from engine.factory import ci as factory_ci
+from engine.factory import ci_fulltests as factory_ci_fulltests
 from engine.factory import ci_model as factory_ci_model
 from engine.factory import ci_providers as factory_ci_providers
 from engine.factory import ci_settings as factory_ci_settings
@@ -1294,6 +1295,7 @@ class FlowView:
     findings: dict[str, list[str]] = field(default_factory=dict)  # what `factory sdlc check` says of the flow as merged
     # (sdlc.flow_findings): errors, warnings
     live: bool = False  # the project has moved: a change of its flows is one commit on the config branch, not a PR
+    full_tests: str = ""  # where this flow's changes have their full tests run (fulltests.flow_sentence); "" none
 
     def title_of(self, flow_id: str) -> str:
         return self.calls.get(flow_id, flow_id)
@@ -1478,6 +1480,7 @@ def flow_view(settings: EngineSettings, project_id: str, process: str, with_draf
             review = {k: v for k, v in vars(project.cfg.review).items() if v}
             findings = factory_sdlc.flow_findings(project.cfg, process) if root else {}  # the library has no checkout
             trigger_read = str((factory_sdlc.trigger_read(project, process) or {}).get("id", ""))
+            full_tests = factory_ci_fulltests.flow_sentence(project, factory_ci_fulltests.places(project), process)
     except factory_flow.FlowError as e:
         raise OpError(str(e)) from e
     marks: dict[str, str] = {}
@@ -1492,7 +1495,8 @@ def flow_view(settings: EngineSettings, project_id: str, process: str, with_draf
                     limits, tools, settings.time_zone, draft_done, draft_error, marks, templates,
                     tuple((n, src.does) for n, src in factory_sources.SOURCES.items()), views, review_sets, review,
                     calls, department, editable=not base,
-                    days=days, trigger_read=trigger_read, raw=raw, findings=findings, live=live)
+                    days=days, trigger_read=trigger_read, raw=raw, findings=findings, live=live,
+                    full_tests=full_tests)
 
 
 async def with_reads(client: Client, view: FlowView) -> FlowView:
@@ -3840,6 +3844,12 @@ def ci_root(settings: EngineSettings, project_id: str) -> Path:
 def ci_snapshot(settings: EngineSettings, project_id: str) -> factory_ci_model.Snapshot:
     """The project's CI now (the Desk keeps it and reads it again behind its pages)."""
     return factory_ci.snapshot(ci_root(settings, project_id))
+
+
+def tests_read(settings: EngineSettings, project_id: str) -> factory_ci_fulltests.Tests:
+    """The project's full tests: what they are, where they run, this week, and their settings (one read for every
+    face: the API's `tests`, the CI page's Tests part)."""
+    return factory_ci_fulltests.read(ci_root(settings, project_id))
 
 
 def ci_use(settings: EngineSettings, project_id: str, order: list[str] | None, who: Who = "cli") -> list[str]:

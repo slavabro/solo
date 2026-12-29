@@ -372,6 +372,17 @@ class CliTest(unittest.TestCase):
         self.assertEqual(self.ci("shard", "count", "demo")[0], 0)  # not moved: the code alone
 
 
+class SuiteRunTest(unittest.TestCase):
+    def test_the_plan_reads_the_last_successful_run_wherever_it_ran(self):
+        """The full tests run where a flow starts them (a lane branch), not on the default branch: the plan's timings
+        come from the calling workflow's last successful run on any branch."""
+        from sfactory.ci import github
+        text = github.render_suite()
+        self.assertIn('gh run list --workflow "$file" --status success --limit 1', text)
+        self.assertNotIn("--branch", text)
+        self.assertNotIn("BRANCH:", text)
+
+
 class SuiteWorkflowTest(unittest.TestCase):
     """The reusable workflow `factory ci init` writes, and what `factory ci check` says about it and its callers."""
 

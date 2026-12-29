@@ -34,7 +34,8 @@ CI_MAIN, CI_BRANCH = ("ci.failed", "ci.passed"), ("ci.branch_failed", "ci.branch
 PR_STATES = ("pr.conflicted", "pr.behind", "pr.clean")  # how an open factory pull request stands against its base
 GITHUB_EVENTS = ("pr.opened", "pr.merged", "pr.closed", *CI_MAIN, "issue.opened", "issue.labeled", *CI_BRANCH, *PR_STATES)
 FACTORY_HEADS = "factory/"  # the branches the factory's own runs push: the only ones PR_STATES are about
-LANE_HEADS = "lane/"  # the lane's candidates (merge/lane.py BRANCH): CI_BRANCH is about these too, the lane waits on them
+LANE_HEADS = "lane/"  # where the full tests start (ci Provider.start): the lane's candidates (merge/lane.py BRANCH) and
+# a flow's test step (lane/pr-<n>); CI_BRANCH is about these too, the lane and the step wait on them
 CI_HEADS = (FACTORY_HEADS, LANE_HEADS)  # the branches CI_BRANCH is about
 # Production's changes, sent by the engine's delivery control as it sees them (engine/watch.py), once per change
 PRODUCTION_EVENTS = ("production.down", "production.degraded", "production.recovered", "rollout.failed",
@@ -129,8 +130,10 @@ PR_ENDS = ("pr.merged", "pr.closed")  # how a pull request ends: merged, or clos
 
 
 def _pr_data(pr: dict[str, Any]) -> dict[str, str]:
+    """What a pull request's event says of it: its number, branch, title, link, and its head commit as a CI event
+    names one (`commit_of`), so a step waiting on that commit hears the pull request end too."""
     return {"pr": str(pr["number"]), "branch": str(pr.get("headRefName", "")), "title": str(pr.get("title", "")),
-            "url": str(pr.get("url", ""))}
+            "url": str(pr.get("url", "")), "commit": commit_of(str(pr.get("headRefOid", "")))}
 
 
 def _pr_ended(pr: dict[str, Any], wanted: set[str], read_at: str, since: str = "") -> list[Event]:
@@ -195,6 +198,7 @@ def _pr_of(pr: dict[str, Any]) -> dict[str, Any]:
     """A pull request as the REST list gives it, in the words `gh pr` uses (what _pr_data and _pr_ended read)."""
     state = "MERGED" if pr.get("merged_at") else str(pr.get("state", "")).upper()
     return {"number": pr["number"], "state": state, "headRefName": (pr.get("head") or {}).get("ref", ""),
+            "headRefOid": (pr.get("head") or {}).get("sha", ""),
             "title": pr.get("title", ""), "url": pr.get("html_url", ""), "mergedAt": pr.get("merged_at"),
             "closedAt": pr.get("closed_at"), "updatedAt": pr.get("updated_at"), "createdAt": pr.get("created_at")}
 
@@ -297,7 +301,8 @@ def read(root: Path, default_branch: str, wanted: set[str], gh: str = "gh",
                 name = "" if said is None else name if said else "pr.behind"
             if name in wanted:
                 out.append(Event(name, f"{name}:#{pr['number']}:{head}:{base}", {
-                    "pr": str(pr["number"]), "branch": branch, "head": head, "url": str(pr.get("url", ""))}, read_at))
+                    "pr": str(pr["number"]), "branch": branch, "head": head, "url": str(pr.get("url", "")),
+                    "commit": commit_of(head)}, read_at))
         since[OPEN] = ",".join(open_) or "-"  # "-": none open (an empty value is not kept)
     if wanted & {"issue.opened", "issue.labeled"}:
         issues = [i for i in _rest(root, gh, "repos/{owner}/{repo}/issues?state=open&sort=updated&direction=desc",

@@ -32,10 +32,13 @@ Everything else has the default above. Nothing here is a flow setting: *whether*
 
 ## Steps, not a script
 
-Landing is not one thing a flow calls. Waiting for the checks on the head is a part of its own, apart from
-may-this-land (`factory pr checks`, `factory:ci-checks`, `sfactory/merge/checks.py`): passed, red with the failed jobs'
-log (read by the CI provider, `failed_logs`), or the world's; holds, reviews and conflicts are not its business, so a
-flow waits for CI right after the build, long before it asks may-this-land. The yes puts the change in the lane
+Landing is not one thing a flow calls. The full tests run in one place, at landing: the lane starts them on each
+candidate through the CI port (`Provider.start`), and the merge question is asked before them, so the shipped delivery
+flows no longer wait for CI before the yes (docs/factory-ci.md, "The full tests"). "Run the full tests"
+(`factory pr checks`, `factory:ci-checks`, `sfactory/merge/checks.py`) is a part of its own, apart from may-this-land,
+that a flow places where it wants them earlier (after the step that opens the pull request): it starts them on a head
+with none and reads passed, red with the failed jobs' log (read by the CI provider, `failed_logs`), or the world's;
+holds, reviews and conflicts are not its business. The yes puts the change in the lane
 (`factory:queue`) and a step waits for it to land and for its rollout (`factory:landed`). Each is an ordinary step with
 the settings every step has: `requires` the decision to merge (a decision `binds: head`, so a retry that changed the
 work asks again), `on_fail`, `exits` (`conflict`, `checks`, `rules`, `rollout`; `docs/factory-sdlc.md` owns what a flow
@@ -56,16 +59,21 @@ landing flow meanwhile reads again. `factory pr queued` shows
 the lane with each reason.
 
 - **What was tested is what lands.** The lane builds a candidate, the default branch plus the change, as its own
-  commit (`git merge-tree`, no working tree touched), pushes it to `lane/<N>`, waits for the checks of that commit and
-  moves the default branch to it by a fast-forward push. The change's branch is not touched, so the yes still stands
-  for its head. A change already current with the default branch is its own candidate and lands on its own checks.
+  commit (`git merge-tree`, no working tree touched), pushes it to `lane/<N>`, starts its full tests through the CI port
+  (on GitHub Actions the push itself starts them, and the port starts nothing new on a commit with a run), waits for
+  the checks of that commit and moves the default branch to it by a fast-forward push, so the default branch's newest
+  commit carries the result with no run of its own. The change's branch is not touched, so the yes still stands for
+  its head. A change already current with the default branch is its own candidate and lands on its own checks, wherever
+  they ran; started when it has none. A commit that reached the default branch outside the lane (a merge by hand) and
+  has no tests has them started under `lane/<default branch>`, holding nothing.
 - **Facts are about one commit.** A conflict is what git says when it merges the two, never the forge's stored
   `mergeable`; checks not known yet mean wait.
-- **Put out, and the lane goes on.** A conflict, red checks (after `[landing] reruns` re-runs: one flaky test does not
-  eject a change; a job the world ended is re-run without using one), a push since the yes, or a rule of the gate
+- **Put out, and the lane goes on.** A conflict, red checks (after their one re-run: one flaky test does not eject a
+  change; a job the world ended is re-run without using it), a push since the yes, or a rule of the gate
   (`decide.permits`: the gate stays the one owner of may-this-land) puts the change out with its reason, and the
   failed jobs' log, on the pull request and in the record, with the word its run routes on (`conflict`, `checks`,
-  `rules`). Queued again, it keeps its place.
+  `rules`). Queued again, it keeps its place. A start the CI system refused for good is not a put-out: it is kept on
+  the entry and the lane holds, trying it again first on each pass until it goes through.
 - **One CI verdict.** Every reader of a commit's CI (the lane's candidate, the default branch's state, a release)
   judges its check runs by one rule (`checks.judge` over `decide.standing`): a check is its newest finished run when
   that passed, else a run of it still going, else failed; every gating check decides, and `[ci] gate` must pass too
@@ -107,17 +115,19 @@ the lane with each reason.
   step close` closes the run's task, from the same record (the task is done when its rollout is healthy, never on
   merge: the PR only names it). A tracker that fails to close it is the world's, not the change's (exit 75): the step
   runs again, and a landed change never goes back to its build. Put out, the word sends it back to its owner: `conflict` to the sync step, `checks` to the
-  build with the log, `rollout` ends the run (the lane holds and asks). Before the merge approval, `unasked`
-  (`factory pr unasked`) applies the `[landing]` rules: after a sync whose resolution stayed within the conflicting
+  build with the log (the step's declared cause, so the same tests failing again ask continue or stop, never an
+  approval), `rollout` ends the run (the lane holds and asks). Before the merge approval, `unasked`
+  (`factory pr unasked`) applies the `[landing]` rules: after the lane put the change out for its tests and the build
+  fixed it, your yes stands whatever files the fix needed (`ask_after_failed_tests`, default false); after a sync whose resolution stayed within the conflicting
   lines (`gitrepo.within`) your yes stands (`ask_after_repair`), and a flow named in `unasked` lands without asking
   on green checks, a clean review and no protected file. The approval then passes as automatic; otherwise you are asked.
 - **A conflict the forge reports is confirmed by git** before a repair starts: `pr.conflicted` fires only when git
   conflicts merging the head into the base (`events.py`).
 - **A merged pull request is the goal.** One the person merged by hand has landed: the lane records it so, at the
   forge's merge commit, whether it waited in the lane (`prepare`) or the run's `queue` step finds it merged (`enter`),
-  so the lane stays its record's one writer and `landed` reads only the record. The checks step on a merged pull
-  request ends `merged`, which the flows route to `queue` (whose `requires` takes the merge for the person's yes);
-  nothing goes back to a build. Only one closed without merging is gone.
+  so the lane stays its record's one writer and `landed` reads only the record. A "Run the full tests" step a flow
+  placed ends `merged` on a merged pull request, which the flows that place it route to `queue` (whose `requires`
+  takes the merge for the person's yes); nothing goes back to a build. Only one closed without merging is gone.
 - **The default branch moved outside the lane:** the candidate is built again on it. A run of the lane that stopped
   goes on from its record, with the candidate it had.
 - `[landing] candidates` tests more than one at once: the second on the default branch plus the first.

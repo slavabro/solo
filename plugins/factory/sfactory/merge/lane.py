@@ -5,13 +5,18 @@ Entry is the yes: `factory pr queue N` writes the change's place in the lane's o
 yes was for, and puts the lane's label on the pull request, which shows it. A pull request a person labels by hand
 enters the same way when the lane next looks. A pull request marked to go first (FIRST), or a revert, jumps the line.
 
-The lane builds a candidate, the base plus the change, as a commit of its own on a branch of its own (BRANCH), runs
-the checks on it, and moves the base to that same commit: what was tested is what lands. The change's own branch is
-not touched, so the yes still stands for its head. Each fact is about one exact commit:
+The lane builds a candidate, the base plus the change, as a commit of its own on a branch of its own (BRANCH), starts
+the full tests on it through the CI port (`Provider.start`: the one place they always run), and moves the base to that
+same commit: what was tested is what lands. The change's own branch is not touched, so the yes still stands for its
+head. Each fact is about one exact commit:
 
 - a conflict is what git says when it merges the base and the change, never the forge's stored flag;
-- the checks are the checks of the candidate; not known yet means wait;
-- a change already current with the base lands on its own head's checks, without a second run;
+- the checks are the checks of the candidate, whichever branch they ran on; none yet, they are started; not known yet
+  means wait; a commit with no checks at all is read as the "Run the full tests" step reads one (checks.without_checks);
+- a change already current with the base lands on its own head's checks, without a second run (the port starts
+  nothing on a commit that has a run of them);
+- a start the CI system refused for good is kept on the entry and the lane holds, trying it again first on each pass;
+- the base's newest commit with no tests (it reached the base outside the lane) has them started, holding nothing;
 - failed checks are run again once before the change is put out, so one flaky test does not eject it, and checks
   that fail on their own re-run put it out;
 - the base moved by someone outside the lane: the candidate is built again on it;
@@ -42,13 +47,14 @@ from pathlib import Path
 from typing import Any
 
 from ..causes import TEMPFAIL
+from ..ci.providers import ProviderError, StartRefused
 from .. import config as config_mod
 from .. import confighome
 from .. import gh as gh_mod, runlog
 from ..events import LANE_HEADS, commit_of
-from . import queue
+from . import gitrepo, queue
 from . import rollouts as rollouts_mod
-from .checks import Say, State, judge, newest_failed
+from .checks import STEP_NAME, Reading, Say, State, judge, newest_failed, without_checks
 from .decide import Policy, permits, short
 from .forge import Forge, ForgeError
 from .gitrepo import Git, GitError
@@ -62,7 +68,11 @@ LABEL = "landing"  # on a pull request in the lane: it shows the place, and a pe
 FIRST = "landing:first"  # marked to go first: it jumps the line, and may pass a held lane (keep it rare)
 BRANCH = LANE_HEADS  # the lane's own branches, lane/<number>: a candidate's checks run there
 OUT_MARKER = "<!-- lane:out -->"
-OUTCOMES = ("conflict", "checks", "rules")  # why a change was put out: its resolve step, its build, a person
+CHECKS = "checks"  # put out for its full tests: the build fixes it, and its yes stands (unasked.fixed)
+OUTCOMES = ("conflict", CHECKS, "rules")  # why a change was put out: its resolve step, its build, a person
+REFUSED = "refused"  # an entry whose start (or publishing push) the CI system refused for good: the lane holds on it,
+# and tries that start again first on each pass, until it goes through
+SHA_WORD = re.compile(r"\b[0-9a-f]{7,40}\b")  # a commit as a log names it, short or whole
 REVERTS = re.compile(r"^Reverts\s+(?:[\w.-]+/[\w.-]+)?#(\d+)\b", re.M)  # the body the forge writes for a revert
 
 
@@ -114,6 +124,12 @@ class Lane:
     about: str = ""  # its pull request's url when the candidate is that pull request's own head (its CI is the PR's)
     # what keeps a pair (a candidate's code, the config branch's head) from being live (`live_at`); None: not checked
     live: Callable[[config_mod.Revision], list[str]] | None = None
+    # the CI port's start (ci/providers.py Provider.start): the full tests on a commit under a name, nothing new on a
+    # commit that has a run of them; None: nothing here starts them (a test's lane)
+    start: Callable[[str, str], bool] | None = None
+    # whether CI runs here (merge/cli.py ci_configured, as the checks step reads it): a commit with no checks is read
+    # by checks.without_checks
+    configured: Callable[[], bool] = lambda: True
 
     # ---- entry -------------------------------------------------------------------------------------------------
 
@@ -165,7 +181,7 @@ class Lane:
             self.waits_on = self.about = ""
             try:
                 turn, words = self.turn()
-            except (ForgeError, GitError) as e:
+            except (ForgeError, GitError, ProviderError) as e:
                 self.say(f"LANE: the world could not be read: {e} (exit {TEMPFAIL}: run it again, it goes on from here)")
                 return TEMPFAIL, None
             if words != last:
@@ -180,11 +196,27 @@ class Lane:
         """One look at the lane, and the one thing it does next."""
         failed = self.follow()
         self.adopt()
-        waiting = queue.waiting(self.project)
         holds = [f"the rollout of {failed.release} failed: revert it, or fix forward (a change marked to go first)"
                  ] if failed else []
-        if (red := self.forge.base_ci(self.base)).red:  # whether or not a change waits: a red base is the lane's fact
-            holds.append(f"{self.base}'s checks are red ({red.url}): nothing lands on top of it but a change marked to "
+        for entry in queue.entries(self.project, queue.WAITING):  # a refused start, tried again first
+            if entry.outcome != REFUSED:
+                continue
+            try:
+                self.publish_and_start(entry, entry.candidate)
+            except StartRefused:
+                holds.append(f"#{entry.pr}: {entry.reason}")  # still refused: the record stands, the lane holds
+            else:
+                queue.put(entry, outcome="", state=queue.TESTING, reason=f"testing {short(entry.candidate)}")
+        waiting = queue.waiting(self.project)
+        base = self.forge.base_ci(self.base)
+        if base.untested and self.start is not None:  # it reached the default branch outside the lane (a merge by
+            try:  # hand): its tests start here, and no change waits on them, so a start that fails is said and the
+                self.start(base.untested, self.base)  # queue goes on
+            except ProviderError as e:
+                self.say(f"LANE: the tests on {self.base}'s newest commit {short(base.untested)} could not be "
+                         f"started: {e} (the next pass tries again)")
+        if base.red:  # whether or not a change waits: a red base is the lane's fact
+            holds.append(f"{self.base}'s checks are red ({base.url}): nothing lands on top of it but a change marked to "
                          "go first")
         queue.hold(self.project, "; ".join(holds))
         if not waiting:
@@ -200,6 +232,10 @@ class Lane:
             made = self.prepare(entry, tip, first=not train)
             if made is Turn.AGAIN:
                 return made, f"#{entry.pr} left the lane"
+            if made is Turn.HELD:  # the CI system refused its start: kept on the entry, the lane holds on it
+                said = f"#{entry.pr}: {(queue.get(self.project, entry.pr) or entry).reason}"
+                queue.hold(self.project, "; ".join([*holds, said]))
+                return made, said
             if isinstance(made, Turn):
                 break  # it waits for the ones before it to land
             train.append(made)
@@ -207,8 +243,9 @@ class Lane:
         return self.judge(train)
 
     def prepare(self, entry: queue.Entry, tip: str, first: bool) -> queue.Entry | Turn:
-        """The entry's candidate on `tip`, built and pushed when it has none there yet. Turn.AGAIN when the entry left
-        the lane; Turn.WAIT when it conflicts with an earlier candidate (it is tested once those landed)."""
+        """The entry's candidate on `tip`, built, published and started when it has none there yet. Turn.AGAIN when
+        the entry left the lane; Turn.WAIT when it conflicts with an earlier candidate (it is tested once those landed);
+        Turn.HELD when the CI system refused its start for good (`refused`)."""
         pr = self.forge.pull_request(entry.pr)
         if entry.state == queue.TESTING and entry.candidate:
             try:
@@ -235,7 +272,7 @@ class Lane:
             return entry  # built on this base already: its checks go on
         self.git.fetch(entry.head)
         if self.git.contains(entry.head, tip):
-            candidate = entry.head  # current with the base: its own checks are the candidate's
+            candidate = entry.head  # current with the base: the candidate is its head, tested once wherever it was
         else:
             built = self.git.build(tip, entry.head, f"Merge pull request #{entry.pr} from {pr.branch}\n\n{pr.title}")
             if built.conflicts:
@@ -245,9 +282,10 @@ class Lane:
                                     + ", ".join(built.conflicts[:8]) + (" …" if len(built.conflicts) > 8 else ""),
                                     against=tip)
             candidate = built.sha
-            refused = self.git.push(candidate, f"{BRANCH}{entry.pr}", force=True)
-            if refused:
-                raise GitError(f"the candidate could not be pushed: {refused}")
+        try:  # published when built (as today), then started; the port starts nothing on a commit with a run of them
+            self.publish_and_start(entry, candidate)
+        except StartRefused as e:
+            return self.refused(queue.put(entry, base=tip), candidate, e)
         return queue.put(entry, state=queue.TESTING, candidate=candidate, base=tip, reruns=0, outcome="", log="",
                          reason=f"testing {short(candidate)}" + ("" if candidate == entry.head else
                                                                  f" ({self.base} at {short(tip)} with the change)"))
@@ -261,12 +299,23 @@ class Lane:
         if entry.candidate == entry.head:  # current with the base: its checks run on the pull request, which can be heard
             self.about = self.forge.pull_request(entry.pr).url
         found = self.forge.commit_checks(entry.candidate)
-        seen = judge(found, self.policy, entry.candidate)
+        seen: Reading = judge(found, self.policy, entry.candidate)
+        if seen.state is State.NONE:
+            ruled = without_checks(entry.candidate, self.policy, self.forge.files(entry.pr), self.configured())
+            if ruled is not None and ruled.state is State.GONE:  # a gate with no CI to make it: the project's fact
+                queue.put(entry, reason=ruled.words)
+                return Turn.HELD, f"#{entry.pr}: {ruled.words}"
+            seen = ruled or seen
         asked = self.rerunning.get(entry.candidate)
         if seen.state in (State.RED, State.WORLD) and asked and newest_failed(found) <= asked:
             return Turn.WAIT, f"#{entry.pr}: waiting for the re-run to show"  # what shows is the run before it
         self.rerunning.pop(entry.candidate, None)
         if seen.state in (State.WAIT, State.NONE):
+            if seen.state is State.NONE and self.start is not None:
+                try:
+                    self.start(entry.candidate, str(entry.pr))  # none yet: started (a commit with a run is not)
+                except StartRefused as e:
+                    return self.refused(entry, entry.candidate, e), f"#{entry.pr}: refused"
             queue.put(entry, reason=f"testing {short(entry.candidate)}: {seen.words}")
             return Turn.WAIT, f"#{entry.pr} at {short(entry.candidate)}: {seen.words}"
         if seen.state is State.WORLD:  # the world ended a job, not the code: run it again, never at the change's cost
@@ -283,7 +332,7 @@ class Lane:
                 text = self.log(entry.candidate).strip()
             except Exception as e:  # noqa: BLE001 — whatever the CI system's command does: said, never raised
                 text = f"(the log could not be read: {str(e)[:200]})"
-            self.put_out(entry, "checks", f"checks {seen.words} on {short(entry.candidate)}"
+            self.put_out(entry, CHECKS, f"checks {seen.words} on {short(entry.candidate)}"
                          + (f" after {entry.reruns} re-run(s)" if entry.reruns else ""), text)
             self.rebuild(train[1:])  # built on top of it
             return Turn.AGAIN, f"#{entry.pr} put out: checks {seen.words}"
@@ -302,6 +351,28 @@ class Lane:
         pr = self.forge.pull_request(entry.pr)
         self.landed(entry, pr.branch, pr.cross_repo)
         return Turn.AGAIN, f"#{entry.pr} landed as {short(entry.candidate)}"
+
+    def refused(self, entry: queue.Entry, candidate: str, e: StartRefused) -> Turn:
+        """The CI system refused for good to take this candidate's full tests: kept on the entry (`outcome` REFUSED,
+        the words as its reason, the candidate kept), so `turn` holds on it on every pass until a start goes through.
+        A hold, never a failure of the landing step."""
+        queue.put(entry, candidate=candidate, outcome=REFUSED,
+                  reason=f"the full tests on {short(candidate)} could not be started, because the CI system refused: {e}")
+        self.say(f"LANE: #{entry.pr}: the CI system refused to start its full tests: {e} (the lane holds until a start "
+                 "goes through)")
+        return Turn.HELD
+
+    def publish_and_start(self, entry: queue.Entry, candidate: str) -> None:
+        """Publish a built candidate (the lane's git duty: a run that goes on in another checkout fetches it) and start
+        its full tests (the CI port's). A push the forge refused for good (`gitrepo.refused`) is a StartRefused, as the
+        port's own refusal is: one class for one cause."""
+        if candidate != entry.head:
+            pushed = self.git.push(candidate, f"{BRANCH}{entry.pr}", force=True)
+            if pushed:
+                kind = StartRefused if gitrepo.refused(pushed) else GitError
+                raise kind(f"the candidate {short(candidate)} could not be pushed to {BRANCH}{entry.pr}: {pushed}")
+        if self.start is not None:  # on GitHub Actions the push above was the start: the port finds its run, or the
+            self.start(candidate, str(entry.pr))  # branch at the commit, and starts nothing new
 
     def breaks_config(self, candidate: str, base: str) -> list[str]:
         """What the candidate's code breaks in the live config: the problems of the config branch's head now (the
@@ -341,8 +412,8 @@ class Lane:
                   rollout_state=rollouts_mod.WAITING if self.rollouts else rollouts_mod.NONE,
                   reason=f"landed on {self.base} as {short(entry.candidate)}")
         self.say(f"LANDED #{entry.pr} as {short(entry.candidate)}  {entry.title}")
-        if entry.candidate != entry.head:
-            self.git.delete(f"{BRANCH}{entry.pr}")
+        for branch_ in (f"{BRANCH}{entry.pr}", f"{BRANCH}{STEP_NAME.format(entry.pr)}"):  # the landing's, a test step's
+            self.git.delete(branch_)  # one already gone is no error
         try:
             self.forge.set_label(entry.pr, LABEL, False)
         except ForgeError:
@@ -363,8 +434,10 @@ class Lane:
     def put_out(self, entry: queue.Entry, outcome: str, reason: str, log: str = "", against: str | None = None) -> Turn:
         """Out of the lane, with the reason (and the log) on the pull request and in the record; its run takes it back.
         The record keeps the base it failed against (`against`: the tip it conflicts with; else the base its candidate
-        was built on), which its run's cause names (`landing`)."""
-        queue.put(entry, state=queue.OUT, outcome=outcome, reason=reason, log=log, candidate="",
+        was built on), which its run's cause names (`landing`), and, put out for its tests, the candidate the landing
+        judged (`failure_cause` names the round's commits by it, and the week reads which commit was judged)."""
+        queue.put(entry, state=queue.OUT, outcome=outcome, reason=reason, log=log,
+                  candidate=entry.candidate if outcome == CHECKS else "",
                   base=entry.base if against is None else against)
         self.say(f"PUT OUT #{entry.pr}: {reason}")
         body = f"{OUT_MARKER}\n**Put out of the lane:** {reason}."
@@ -443,20 +516,35 @@ def pending(project: str, base: str, forge: Forge, rollouts: rollouts_mod.Read |
             return "the rollout of " + ", ".join(f"#{e.pr}" for e in ended) + " ended, and the lane has not recorded it"
     if held := queue.held(project)[0]:
         return f"it holds ({held}): the next look may lift it"
-    if (red := forge.base_ci(base)).red:
-        return f"{base}'s checks are red ({red.url}): the lane records the hold"
+    base_ci = forge.base_ci(base)
+    if base_ci.red:
+        return f"{base}'s checks are red ({base_ci.url}): the lane records the hold"
+    if base_ci.untested:
+        return f"{base}'s newest commit {short(base_ci.untested)} has no tests: the lane starts them"
     if labelled := unknown_labelled(project, forge):
         return "labelled by hand: " + ", ".join(f"#{n}" for n in labelled)
     return ""
 
 
+def failure_cause(entry: queue.Entry) -> str:
+    """The failed jobs' log as the step's cause, with the commits of this round (its candidate, the base it was built
+    on, the pull request's head) named by role: the same tests failing again on a newer base and a new fix read as the
+    same failure. `flow.normal` masks times, numbers and paths, not a commit's sha."""
+    roles = (("<candidate>", entry.candidate), ("<base>", entry.base), ("<head>", entry.head))
+    return SHA_WORD.sub(lambda m: next((role for role, sha in roles if sha and sha.startswith(m.group(0))),
+                                       m.group(0)), entry.log)
+
+
 def landing(project: str, number: int, say: Say,
-            outcome: Callable[[str, str, dict[str, str]], None] = lambda word, summary, facts: None) -> int | None:
+            outcome: Callable[[str, str, dict[str, str], str], None] = lambda word, summary, facts, cause: None,
+            ) -> int | None:
     """One read of the lane's record for the pull request: the delivery run's "wait for the landing". The landing flow
     writes the record; this only reads it. 0 landed and its rollout healthy (or the project ships nothing); 1 put out
-    (`outcome(word, why, facts)`: conflict, checks or rules, the failed jobs' log said last, so the step it goes back
-    to reads it; `facts`, the base it failed against, which the step's cause names), its rollout failed (`rollout`), closed outside the lane, or not in the lane; None while it is not settled: the
-    step waits for the lane's word on it (TOLD), which the landing flow sends once it is."""
+    (`outcome(word, why, facts, cause)`: conflict, checks or rules, the failed jobs' log said last, so the step it goes
+    back to reads it; `facts`, the base a conflict failed against, which the step's cause names; `cause`, for failed
+    tests, the log with the round's commits named by role (`failure_cause`), so the same tests failing again read as
+    the same failure), its rollout failed (`rollout`), closed outside the lane, or not in the lane; None while it is not
+    settled: the step waits for the lane's word on it (TOLD), which the landing flow sends once it is."""
     entry = queue.get(project, number)
     if entry is None:
         say(f"NOT QUEUED #{number}: the lane has no record of it (factory pr queue {number})")
@@ -468,7 +556,10 @@ def landing(project: str, number: int, say: Say,
         words = f"landed as {short(entry.landed)}; its rollout: {entry.rollout_state or rollouts_mod.WAITING}"
     say(f"LANDING #{number}: {words}")
     if entry.state == queue.OUT:
-        outcome(entry.outcome, entry.reason, {"against": entry.base} if entry.base else {})
+        # the base it failed against tells two conflicts apart; for failed tests the log is the cause, so the same
+        # tests failing again on a newer base read as the same failure (flow's one try per cause)
+        facts = {"against": entry.base} if entry.base and entry.outcome != CHECKS else {}
+        outcome(entry.outcome, entry.reason, facts, failure_cause(entry) if entry.outcome == CHECKS else "")
         if entry.log:
             say("The failed jobs' log:")
             say(entry.log)
@@ -478,7 +569,7 @@ def landing(project: str, number: int, say: Say,
     if entry.state == queue.LANDED and entry.rollout_state in rollouts_mod.FINAL:
         if entry.rollout_state == rollouts_mod.FAILED:
             outcome("rollout", f"the rollout that carries it failed ({entry.rollout}): revert it, or fix forward",
-                    {"landed": entry.landed})
+                    {"landed": entry.landed}, "")
             return 1
         return 0
     return None

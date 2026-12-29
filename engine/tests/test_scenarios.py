@@ -365,8 +365,9 @@ class Scenario(EngineCase):
             ran = {e.activity_task_scheduled_event_attributes.activity_type.name for e in history.events} - {""}
             self.assertNotIn("prepare_worktree", ran)
         self.assert_landed(run_id, "T-1")
-        self.assertEqual(self.ran(run_id), ["start", "design", "build", "gate", "bar", "open-pr", "checks", "evals", "name-in-pr",
-                                            "unasked", "approve-merge", "queue", "landed"])  # each once
+        self.assertEqual(self.ran(run_id), ["start", "design", "build", "gate", "bar", "open-pr", "evals", "name-in-pr",
+                                            "unasked", "approve-merge", "queue", "landed"])  # each once: no test step,
+        # the full tests ran once, at landing
         self.assertNotIn("hold", self.forge.pr(self.pr_of(run_id)).get("labels"))  # the yes released it
 
     def local_tier(self) -> Path:
@@ -391,7 +392,7 @@ class Scenario(EngineCase):
             await self.ended(run_id)
         run = self.assert_landed(run_id, "T-1")
         self.assertEqual(ran.read_text(), "run\nrun\n")  # failed once, then passed: the tier alone, not the gate
-        self.assertEqual(self.ran(run_id)[:12], ["start", "design", "build", "gate", "bar", "open-pr", "checks", "evals", "build",
+        self.assertEqual(self.ran(run_id)[:11], ["start", "design", "build", "gate", "bar", "open-pr", "evals", "build",
                                                  "gate", "bar", "open-pr"])
         self.assertIn("eval blocked-when-unclear: no result returned", self.calls_of("T-1")[1])  # the log, to the build
         self.assertEqual(run.failures("evals"), 1)
@@ -439,7 +440,7 @@ class Scenario(EngineCase):
         self.assertEqual(self.session(again), ("resume", self.session(calls[crashed])[1]))  # by its ID
         self.assertIn(self.gone_on(run, "build", factory_flow.go_on_after_world), again)
         self.assertGreaterEqual(self.forge.reruns(), 1)  # the job the world ended was run again
-        self.assertEqual([run.failures(s) for s in ("build", "checks")], [0, 0])
+        self.assertEqual([run.failures(s) for s in ("build", "landed")], [0, 0])
         self.assertEqual([(s.result, s.cause) for s in run.steps if s.step == "build"],
                          [("failed", runlog.WORLD), ("ok", "")])  # no lap through the build: the world's, then done
 
@@ -449,13 +450,19 @@ class Scenario(EngineCase):
             await self.current()
             run_id = await self.start("T-1")
             await self.answer(run_id, "approve-merge")
+            await self.land(run_id)  # the full tests run at landing: red, it is put out for them
+            self.assertEqual(self.lane_entry(run_id).outcome, "checks")
+            await self.watch(lambda: self.lane_entry(run_id).state in lane_queue.WAITING or runlog.get(run_id).ended,
+                             "it is in the lane again", run_id)
             await self.land(run_id)
             await self.ended(run_id)
-        run = self.assert_landed(run_id, "T-1")
+        run = self.assert_landed(run_id, "T-1")  # asked once: after the fix the yes stands (unasked.fixed)
         first, fixed = self.calls_of("T-1")
         self.assertIn("FAILED tests/test_work.py::test_it - ci-red is in the tree", fixed)  # the failed jobs' log
-        self.assertEqual(self.ran(run_id)[:9], ["start", "design", "build", "gate", "bar", "open-pr", "checks", "build", "gate"])
-        self.assertEqual((run.failures("checks"), self.forge.reruns()), (1, 1))  # re-run once before it counted
+        ran = self.ran(run_id)
+        self.assertNotIn("checks", ran)  # no test step before the merge question
+        self.assertEqual(ran[ran.index("landed"):][:4], ["landed", "build", "gate", "bar"])
+        self.assertTrue([s for s in run.steps if s.step == "approve-merge"][-1].auto)
         self.assertNotIn("ci-red", self.on_main())
 
     async def test_a_finding_at_the_review_bar_goes_back_to_the_build_before_anything_is_pushed(self):
@@ -466,10 +473,10 @@ class Scenario(EngineCase):
             await self.answer(run_id, "approve-merge")
             await self.land(run_id)
             await self.ended(run_id)
-        run = self.assert_landed(run_id, "T-1")  # asked once, on the head the second review and the checks passed
+        run = self.assert_landed(run_id, "T-1")  # asked once, on the head the second review passed
         self.assertEqual(self.ran(run_id)[:8], ["start", "design", "build", "gate", "bar", "build", "gate", "bar"])
         self.assertIn("`work/x.txt`: the work is unnamed. Fix: name it.", self.calls_of("T-1")[1])  # to the build
-        self.assertEqual((run.failures("bar"), run.failures("checks")), (1, 0))
+        self.assertEqual(run.failures("bar"), 1)
 
     async def test_a_build_sent_back_that_changes_nothing_asks_a_person_before_the_review_runs_again(self):
         self.behave(T_1=["review", "same"])
@@ -507,9 +514,8 @@ class Scenario(EngineCase):
             await self.ended(run_id)
         run = self.assert_landed(run_id, "T-1")
         self.assertEqual(self.ran(run_id).count("build"), 1)
-        self.assertEqual(run.failures("checks"), 0)
-        # once, on the pull request's head; the lane lands that head as it is (current with main, and green on its
-        # re-run), so it is not tested again
+        self.assertEqual(run.failures("landed"), 0)
+        # once, on the landing's candidate, the only place the full tests run
         self.assertEqual(self.forge.reruns(), 1)
 
     async def test_a_conflict_in_the_lane_goes_back_to_the_sync_and_lands(self):
@@ -528,36 +534,10 @@ class Scenario(EngineCase):
             await self.ended(run_id)
         run = self.assert_landed(run_id, "T-1")
         ran = self.ran(run_id)
-        self.assertEqual(ran[ran.index("landed"):][:7], ["landed", "sync", "gate", "bar", "open-pr", "checks", "evals"])
+        self.assertEqual(ran[ran.index("landed"):][:6], ["landed", "sync", "gate", "bar", "open-pr", "evals"])
         self.assertEqual(ran.count("build"), 1)  # the work before was not done again
         self.assertEqual(self.on_main().count("was here"), 2)  # both sides kept
         self.assertTrue([s for s in run.steps if s.step == "approve-merge"][-1].auto)  # the yes still stands
-
-    async def test_a_checks_step_waiting_for_ci_ends_conflict_when_main_moves_under_it(self):
-        # task 808's case with the base moved after the push: CI has not started on the pull request when main moves
-        # into a conflict with it, and the forge's record of its base stays where it was; the wait hears the conflict,
-        # the step's read asks git against main as it is now, and the run goes to its sync with no person asked
-        self.behave(T_1=["shared"])
-        self.forge.hold_ci(True)
-        async with self.worker:
-            await self.current()
-            run_id = await self.start("T-1")
-            await self.watch(lambda: self.ran(run_id)[-1:] == ["checks"] and runlog.waiting(runlog.get(run_id)),
-                             "its checks step waits for CI", run_id)
-            self.main_moves("shared.txt", "the shared file\nmain was here\n")  # another change took the same line
-            await self.watch(lambda: "sync" in self.ran(run_id)[self.ran(run_id).index("checks"):],
-                             "the checks step ends and the run goes to its sync", run_id)
-            self.forge.hold_ci(False)
-            await self.answer(run_id, "approve-merge")
-            await self.land(run_id)
-            await self.ended(run_id)
-        run = self.assert_landed(run_id, "T-1")
-        first = next(s for s in run.steps if s.step == "checks")
-        self.assertEqual(first.cause, "conflict", self.story(run_id))
-        self.assertFalse(first.person)
-        ran = self.ran(run_id)
-        self.assertEqual(ran[ran.index("checks"):][:2], ["checks", "sync"])
-        self.assertEqual(self.on_main().count("was here"), 2)  # both sides kept
 
     def main_moves(self, path: str, text: str) -> None:
         other = self.base / "elsewhere"

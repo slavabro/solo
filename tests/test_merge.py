@@ -23,6 +23,7 @@ from sfactory.merge import cli as merge_cli  # noqa: E402
 from sfactory.merge import decide as d  # noqa: E402
 from sfactory.merge import checks, github, settings  # noqa: E402
 from sfactory.merge.forge import ForgeError  # noqa: E402
+from sfactory.ci import providers  # noqa: E402
 from sfactory.causes import TEMPFAIL  # noqa: E402
 from sfactory.merge.model import BaseCi, Check, PullRequest, Verdict  # noqa: E402
 
@@ -119,7 +120,7 @@ class CancelledTests(unittest.TestCase):
         old, new = "a" * 40, "b" * 40
         superseded = Check("Tests", True, "cancelled", "t1")
         head = pr(checks=GREEN)  # the head's own commit: its checks only, the cancelled run is the old head's
-        self.assertEqual(checks.read(replace(head, head=new), new, ("src/a.py",), POLICY).state, checks.State.PASSED)
+        self.assertEqual(checks.read(replace(head, head=new), new, GREEN, POLICY).state, checks.State.PASSED)
         going = (superseded, Check("Tests", False, "", "t2"), ok("Skills"), Check("CI OK", False, "", "t2"))
         self.assertEqual(checks.judge(going, POLICY).state, checks.State.WAIT)  # the same commit run again: it goes
         passed = (superseded, Check("Tests", True, "success", "t2"), ok("Skills"), ok("CI OK"))
@@ -135,9 +136,13 @@ class FakeForge:
     record of how the attempts it already ran again had ended (RED_RERUN, WORLD_RERUN), as a forge read afresh after a
     re-run sees it; the re-runs this forge took are added to it."""
 
-    def __init__(self, *states, files=CODE, base_ci=BaseCi(False), rerun=True, reran=frozenset()):
+    def __init__(self, *states, files=CODE, base_ci=BaseCi(False), rerun=True, reran=frozenset(), by_commit=None):
         self.states, self.files_, self.base_ci_ = list(states), files, base_ci
         self.rerun, self.reran_, self.calls, self.current = rerun, reran, [], states[0]
+        self.by_commit = dict(by_commit or {})  # a commit's own checks; else the pull request's head's as read
+
+    def commit_checks(self, sha):
+        return self.by_commit.get(sha, getattr(self.current, "checks", ()))
 
     def pull_request(self, number):
         self.current = self.states.pop(0) if len(self.states) > 1 else self.states[0]
@@ -255,15 +260,15 @@ class CliTests(unittest.TestCase):
         self.assertEqual(json.loads(result.read_text()),
                          {"summary": "#7 conflicts with its base, so CI never runs on it", "outcome": "conflict"})
 
-    def test_not_yet_a_step_waits_for_ci_to_finish_on_the_branch_and_by_hand_it_says_run_it_again(self):
+    def test_not_yet_a_step_waits_for_the_full_tests_on_the_commit_and_by_hand_it_says_run_it_again(self):
         running = FakeForge(pr(checks=(ok("Tests"), Check("CI OK", False))))
         code, text = self.run_cli(running, "checks", "7")
         self.assertEqual(code, TEMPFAIL)
-        self.assertIn("NOT YET: #7 waits for CI to finish on topic", text)
+        self.assertIn(f"NOT YET: #7 waits for the full tests on {HEAD[:12]}", text)
         result = self.repo / "result.json"
         with mock.patch.dict("os.environ", {"FACTORY_RESULT": str(result)}):
             self.assertEqual(self.run_cli(running, "checks", "7")[0], 0)
-        self.assertEqual(json.loads(result.read_text())["waits"], {"branch": "topic"})
+        self.assertEqual(json.loads(result.read_text())["waits"], {"commit": HEAD[:12]})
 
     def test_passed_checks_are_kept_for_the_step_naming_the_commit_they_ran_on(self):
         out = self.repo / "out"
@@ -297,7 +302,9 @@ def run_checks(forge, reads=None, log=lambda head: "FAILED tests/test_x.py::test
         code, _, _ = checks.check_once(forge, 7, kw.get("policy", POLICY), said.append, log,
                                        kw.get("conflicts", lambda base, head: False), kw.get("hold", lambda h: None),
                                        out=out, configured=kw.get("configured", lambda: True),
-                                       outcome=kw.get("outcome", lambda word: None))
+                                       outcome=kw.get("outcome", lambda word: None),
+                                       failed_on=kw.get("failed_on", lambda head: None),
+                                       start=kw.get("start", lambda head: False))
         n += 1
     return code, "\n".join(said)
 
@@ -412,7 +419,7 @@ class ChecksTests(unittest.TestCase):
         none = run_checks(FakeForge(pr(checks=())), configured=lambda: asked.append(1) or False,
                           policy=replace(POLICY, gate_check=""))
         self.assertEqual((none[0], len(asked)), (0, 1))  # no workflow is on: read once, nothing to wait for
-        self.assertIn("no CI is configured here", none[1])
+        self.assertIn("CHECKS #7: no CI configured", none[1])
         gated = run_checks(FakeForge(pr(checks=())), configured=lambda: False)
         self.assertEqual(gated[0], 1)  # a gate check named that can never pass: it ends, and says why
         self.assertIn("'CI OK' ([ci] gate) can never pass", gated[1])
@@ -516,17 +523,20 @@ class ChecksTests(unittest.TestCase):
         self.assertEqual(run_checks(FakeForge(pr(checks=())), conflicts=never, configured=lambda: False,
                                     policy=replace(POLICY, gate_check=""))[0], 0)
 
-    def test_a_push_the_forge_has_not_filed_waits_and_a_closed_pr_fails(self):
+    def test_the_head_is_the_commit_its_branch_is_at_and_a_closed_pr_fails(self):
         class Pushed(FakeForge):
-            def __init__(self, *states, at):
-                super().__init__(*states)
+            def __init__(self, *states, at, **kw):
+                super().__init__(*states, **kw)
                 self.at = at
 
             def pushed(self, branch):
                 return self.at.pop(0) if len(self.at) > 1 else self.at[0]
 
-        forge = Pushed(pr(), pr(), at=["b" * 40, HEAD])
-        self.assertEqual(run_checks(forge)[0], 0)
+        new = "b" * 40  # pushed, and the pull request's own view still names the head before it
+        started = []
+        forge = Pushed(pr(), pr(), at=[new], by_commit={new: ()})
+        code, _ = run_checks(forge, reads=1, start=lambda head: started.append(head) or True)
+        self.assertEqual((code, started), (None, [new]))  # the branch's commit, never the stale view's green head
         self.assertEqual(run_checks(FakeForge(pr(state="CLOSED", checks=())))[0], 1)  # closed: ends by state
 
     def test_a_forge_that_cannot_be_read_is_the_worlds(self):
@@ -547,6 +557,115 @@ class ChecksTests(unittest.TestCase):
         names = {n.attr if isinstance(n, ast.Attribute) else n.id for n in ast.walk(tree)
                  if isinstance(n, (ast.Attribute, ast.Name))}
         self.assertFalse(names & {"sleep", "time", "monotonic", "Clock", "await_checks"}, names & {"sleep", "time"})
+
+
+class ChecksStartTests(unittest.TestCase):
+    """"Run the full tests": a head with no checks has them started through the CI port, and the step waits on that
+    commit; what the CI system says of the start decides what the step does."""
+
+    def test_a_head_with_no_checks_has_its_tests_started_and_waits(self):
+        for answer, word in ((True, "started"), (False, "already run")):
+            started = []
+            with self.subTest(answer=answer):
+                code, said = run_checks(FakeForge(pr(checks=())), reads=1,
+                                        start=lambda head: started.append(head) or answer)
+                self.assertEqual((code, started), (None, [HEAD]))
+                self.assertIn(f"TESTS #7: the full tests {word} on aaaaaaa", said)
+
+    def test_a_ci_system_that_cannot_be_reached_is_the_worlds(self):
+        def unreachable(head):
+            raise providers.ProviderError("gh: could not resolve host")
+        code, said = run_checks(FakeForge(pr(checks=())), reads=1, start=unreachable)
+        self.assertEqual(code, TEMPFAIL)
+        self.assertIn("could not be started on aaaaaaa (gh: could not resolve host)", said)
+
+    def test_a_start_refused_for_good_ends_refused_never_red(self):
+        def refused(head):
+            raise providers.StartRefused("lane/pr-7 is a protected branch")
+        words, failed = [], []
+        code, said = run_checks(FakeForge(pr(checks=())), reads=1, start=refused, outcome=words.append,
+                                failed_on=failed.append)
+        self.assertEqual((code, words, failed), (1, [checks.REFUSED_WORD], []))
+        self.assertIn("the full tests could not be started on aaaaaaa, because the CI system refused: lane/pr-7 is a "
+                      "protected branch", said)
+
+    def test_a_commit_with_no_checks_is_read_by_the_rule_the_lane_shares_and_checks_from_any_branch_pass(self):
+        never = lambda head: self.fail("started where no CI runs")  # noqa: E731
+        none = run_checks(FakeForge(pr(checks=())), reads=1, configured=lambda: False, start=never,
+                          policy=replace(POLICY, gate_check=""))
+        self.assertEqual(none[0], 0)
+        gated = run_checks(FakeForge(pr(checks=())), reads=1, configured=lambda: False, start=never)
+        self.assertEqual(gated[0], 1)
+        self.assertIn("'CI OK' ([ci] gate) can never pass", gated[1])
+        self.assertEqual(checks.without_checks(HEAD, POLICY, CODE, False).words, gated[1].splitlines()[-1].split(": ", 1)[1])
+        # the commit's checks ran on a lane branch: the pull request's own view has none, the commit has them
+        self.assertEqual(run_checks(FakeForge(pr(checks=()), by_commit={HEAD: GREEN}), reads=1, start=never)[0], 0)
+
+
+class ChecksCliTest(unittest.TestCase):
+    def test_the_step_starts_under_its_name_and_waits_on_the_commit(self):
+        from sfactory.ci import providers as ci_providers
+        from sfactory.events import commit_of
+
+        class Ci:
+            started: list = []
+
+            def start(self, commit, name):
+                self.started.append((commit, name))
+                return True
+
+            def configured(self):
+                return True
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, result = Path(tmp), Path(tmp) / "result.json"
+            (repo / ".factory.toml").write_text('[ci]\ngate = "CI OK"\n')
+            forge = FakeForge(pr(checks=()))
+            with mock.patch.object(merge_cli, "GitHubForge", lambda *a, **k: forge), \
+                    mock.patch.object(ci_providers, "for_project", lambda root, s: Ci()), \
+                    mock.patch.object(merge_cli, "git_conflicts", lambda root: lambda base, head: False), \
+                    mock.patch.dict("os.environ", {"FACTORY_RESULT": str(result)}), \
+                    contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(merge_cli.main(["checks", "7", "--repo", str(repo)]), 0, out.getvalue())
+            self.assertEqual(Ci.started, [(HEAD, "pr-7")])
+            self.assertEqual(json.loads(result.read_text())["waits"], {"commit": commit_of(HEAD)})
+
+
+class BaseCiTest(unittest.TestCase):
+    """`base_ci` names the base's newest commit when it has no checks at all (it reached the base outside the lane)."""
+
+    def base(self, newest, older):
+        def api(root, *args, **kw):
+            path = args[-1]
+            if "/commits?sha=" in path:
+                return [{"sha": "c1"}, {"sha": "c2"}] if "page=1" in path else []
+            return {"check_runs": (newest if "/commits/c1/" in path else older) if "page=1" in path else []}
+        with mock.patch.object(gh, "api", api):
+            return github.GitHubForge(Path("."), policy=d.Policy(gate_check="CI OK")).base_ci("main")
+
+    def test_the_newest_commit_with_no_checks_is_untested(self):
+        passed = [{"name": "CI OK", "status": "completed", "conclusion": "success"}]
+        red = [{"name": "CI OK", "status": "completed", "conclusion": "failure", "html_url": "u"}]
+        running = [{"name": "CI OK", "status": "in_progress"}]
+        self.assertEqual(self.base([], passed), BaseCi(False, untested="c1"))
+        self.assertEqual(self.base(running, passed), BaseCi(False))
+        self.assertEqual(self.base([], red), BaseCi(True, "u", untested="c1"))
+        self.assertEqual(self.base(passed, red), BaseCi(False))
+
+
+class ReleasesCiTest(unittest.TestCase):
+    def test_a_landed_candidate_reads_passed_with_no_run_on_main(self):
+        """The lane tested the candidate on lane/7 and main fast-forwarded to it: the commit's own check runs pass it,
+        with no run on main."""
+        sha = "d" * 40
+        runs = [{"name": "Tests", "status": "completed", "conclusion": "success", "head_branch": "lane/7"},
+                {"name": "CI OK", "status": "completed", "conclusion": "success", "head_branch": "lane/7"}]
+
+        def api(root, *args, **kw):
+            assert f"/commits/{sha}/check-runs" in args[-1], args
+            return {"check_runs": runs if "page=1" in args[-1] else []}
+        with mock.patch.object(gh, "api", api):
+            self.assertEqual(releases.ci(Path("."), sha, d.Policy(gate_check="CI OK")), "passed")
 
 
 class ReviewFindingsTests(unittest.TestCase):

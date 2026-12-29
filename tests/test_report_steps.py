@@ -84,14 +84,14 @@ class ReportSteps(unittest.TestCase):
 
     def test_both_approvals_of_feature_delivery_and_the_flows_it_extends_to_run_the_report_with_their_facts(self):
         """Each approval of feature delivery, and of every flow that extends it, is reached through a `factory:report`
-        step whose every input resolves to a step of that flow (or a source): the design's `looks`; the merge's checks,
-        looks, evals, the review and the patch; design to main, which skips look, evals and the bar, its checks and
-        patch."""
+        step whose every input resolves to a step of that flow (or a source): the design's `looks`; the merge's looks,
+        evals, the review and the patch; design to main, which skips look, evals and the bar, its patch. No checks: the
+        merge question no longer waits for the full tests, which run at landing."""
         project = shipped_project()
         pids = ["feature-delivery", *sorted(f.stem for f in (ROOT / "plugins/factory/sdlc/flows").glob("*.json")
                                             if json.loads(f.read_text()).get("extends") == "feature-delivery")]
         self.assertLessEqual({"design-to-main", "quality-fix"}, set(pids))
-        want = {"report": ["looks"], "report-merge": ["checks", "looks", "evals", "review", "diff"]}
+        want = {"report": ["looks"], "report-merge": ["looks", "evals", "review", "diff"]}
         for pid in pids:
             with self.subTest(flow=pid):
                 entries = flow.plan(project, pid)
@@ -99,7 +99,7 @@ class ReportSteps(unittest.TestCase):
                 by = {e["id"]: e for e in entries}
                 for step, names in want.items():
                     if pid == "design-to-main" and step == "report-merge":
-                        names = ["checks", "diff"]
+                        names = ["diff"]
                     entry = by[step]
                     self.assertEqual((entry["block"], entry["kind"], entry["read_only"]), ("factory:report", "agent", True))
                     self.assertEqual(list(entry["inputs"]), names)
@@ -109,7 +109,8 @@ class ReportSteps(unittest.TestCase):
                     self.assertEqual(entry["inputs"].get("diff", {"source": "diff"}), {"source": "diff"})
                     asker = next(e for e in entries[ids.index(step) + 1:] if e["block"] == "factory:approve")
                     self.assertIn({"from": step, "file": "brief.html"}, asker["review"]["files"])
-                self.assertEqual(by["report-merge"]["inputs"]["checks"], {"from": "checks", "file": "checks.md"})
+                self.assertNotIn("checks", by["report-merge"]["inputs"])
+                self.assertIn("they run at landing", by["report-merge"]["instructions"])
 
     def test_the_shipped_flows_load_without_a_problem_about_the_report(self):
         project = shipped_project()

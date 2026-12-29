@@ -1,15 +1,20 @@
-"""Wait for the checks on a pull request's head: its own part, apart from whether it may land (decide.permits).
+"""Run the full tests on a pull request's head and wait for them: its own part, apart from whether it may land
+(decide.permits).
 
-It answers one question, the checks of the exact head the forge has: passed, red (with the failed jobs' log handed
-back, so the build that made the head can fix it), or ended by the world (a cancelled or timed-out job, re-run once
-per head). A head with no checks that git says conflicts with its base gets no CI from the forge: it fails at once
-with the word `conflict`. Holds, reviews, a behind branch and a conflict that appears after the checks are read are
-the lane's. Read once: not known yet, a flow step waits for the next CI run to finish on the branch
-(`ci.branch_passed`, `ci.branch_failed`, or `pr.conflicted`) and reads again; no time ends it.
+It answers one question, the checks of the exact commit the pull request's branch is at, whichever branch they ran on:
+passed, red (with the failed jobs' log handed back, so the build that made the head can fix it), or ended by the world
+(a cancelled or timed-out job, re-run once per head). A head with no checks has the full tests started on it through
+the CI port (`Provider.start`, under `pr-<number>`: on GitHub Actions a push of the commit to `lane/pr-<number>`),
+which starts nothing on a commit that has a run of them; one that git says conflicts with its base fails at once with
+the word `conflict`, and a start the CI system refused for good ends with the word `refused`. Holds, reviews, a behind
+branch and a conflict that appears after the checks are read are the lane's. Read once: not known yet, a flow step
+waits for the next CI run to finish on that commit (`ci.branch_passed`, `ci.branch_failed`, or a pull request event
+naming it) and reads again; no time ends it.
 
-    factory pr checks <n>    exit 0 passed, 1 red, not open, or a conflicting head with no checks (the word
-                             `conflict`), 75 the world or git could not be asked (run the step again); not yet: a step's
-                             result says what it waits for (exit 0), and by hand it says so and exits 75
+    factory pr checks <n>    exit 0 passed, 1 red, not open, a conflicting head with no checks (the word `conflict`)
+                             or a start the CI system refused for good (the word `refused`), 75 the world or git could
+                             not be asked (run the step again); not yet: a step's result says what it waits for (exit
+                             0), and by hand it says so and exits 75
 
 Passed, it keeps `checks.md` in the step's output folder: the commit they passed on, which a report cites.
 """
@@ -23,6 +28,7 @@ from enum import StrEnum
 from pathlib import Path
 
 from ..causes import TEMPFAIL
+from ..ci.providers import StartRefused
 from ..events import Conflicts
 from .decide import Policy, ci_words, gate_green, short, standing, world_failed
 from .forge import Forge, ForgeError
@@ -33,7 +39,12 @@ Say = Callable[[str], None]
 
 MERGED_WORD = "merged"  # the step's outcome for a pull request the person merged (blocks/ci-checks.toml `outcomes`)
 CONFLICT_WORD = "conflict"  # the word it fails with for a head that conflicts with its base: CI never runs on one
-ENDS = {MERGED_WORD: "is merged", CONFLICT_WORD: "conflicts with its base, so CI never runs on it"}
+STEP_NAME = "pr-{}"  # the name a flow's test step starts the full tests under (lane/pr-<number>): the measure tells
+# them from the landing's own run (lane/<number>) by it
+REFUSED_WORD = "refused"  # the step's outcome when the CI system refused to start the tests for good: no code change
+# fixes it, so a flow routes it to where a person sees it, never back to an agent step
+ENDS = {MERGED_WORD: "is merged", CONFLICT_WORD: "conflicts with its base, so CI never runs on it",
+        REFUSED_WORD: "could not have its full tests started: the CI system refused"}
 KEPT = "checks.md"  # what a step that waited keeps: CI passed on the pull request, and the commit it passed on
 
 
@@ -54,19 +65,30 @@ class Reading:
     head: str = ""
 
 
-def read(pr: PullRequest, pushed: str | None, files: tuple[str, ...], policy: Policy) -> Reading:
-    """The checks of the pull request's head, judged once none of them runs; a docs-only change (the paths CI skips)
-    with none passes. Pure."""
+def read(pr: PullRequest, head: str, checks: tuple[Check, ...], policy: Policy) -> Reading:
+    """The checks of the commit `head` (the pull request's branch as the forge has it now), judged once none of them
+    runs; a commit with none is NONE, which `without_checks` reads. Pure."""
     if pr.state == MERGED:
-        return Reading(State.MERGED, "the pull request is merged: the landing takes it from here", pr.head)
+        return Reading(State.MERGED, "the pull request is merged: the landing takes it from here", head)
     if pr.state != "OPEN":
-        return Reading(State.GONE, f"the pull request is {pr.state.lower()}", pr.head)
-    if pushed and pushed != pr.head:
-        return Reading(State.WAIT, f"the forge has not yet put the push ({short(pushed)}) on the pull request", pr.head)
-    seen = judge(pr.checks, policy, pr.head)
-    if seen.state is State.NONE and policy.is_docs_only(files):
-        return Reading(State.PASSED, "docs-only, no checks", pr.head)
-    return seen
+        return Reading(State.GONE, f"the pull request is {pr.state.lower()}", head)
+    return judge(checks, policy, head)
+
+
+def without_checks(head: str, policy: Policy, files: tuple[str, ...], configured: bool) -> Reading | None:
+    """How a commit with no checks at all reads: the one rule the "Run the full tests" step and the lane share.
+    Docs-only (`[merge] docs_only`, the paths CI skips) passes. With no CI configured (`configured`, the CI system's
+    own answer, or checks the forge shows on the default branch from a CI the factory has no port for) it passes,
+    unless `[ci] gate` names a check, which can then never pass: GONE, with the words. None: CI runs here, so the
+    commit's full tests are to be started."""
+    if policy.is_docs_only(files):
+        return Reading(State.PASSED, "docs-only, no checks", head)
+    if configured:
+        return None
+    if policy.gate_check:
+        return Reading(State.GONE, f"no CI is configured here, so '{policy.gate_check}' ([ci] gate) can never pass",
+                       head)
+    return Reading(State.PASSED, "no CI configured", head)
 
 
 def judge(checks: tuple[Check, ...], policy: Policy, head: str = "") -> Reading:
@@ -123,82 +145,97 @@ def check_once(forge: Forge, number: int, policy: Policy, say: Say, log: Callabl
                passed: Callable[[Reading], None] = lambda seen: None, out: Path | None = None,
                configured: Callable[[], bool] = lambda: True,
                failed_on: Callable[[str], None] = lambda head: None,
-               outcome: Callable[[str], None] = lambda word: None) -> tuple[int | None, str, str]:
-    """One read of the checks on the pull request's head: (exit, its branch, its url). 0 passed, or merged by the
-    person (the goal: `outcome(MERGED_WORD)`, which the step's flow routes to the landing, never back to the build); 1
-    red, with `log(head)` said last (where a step's tail shows it), closed without merging, no CI that could ever
-    judge it, or a head with no checks that git says conflicts with its base (`outcome(CONFLICT_WORD)`: the forge runs
-    no CI on one, so it fails with the word its flow routes to the step that resolves it, and a flow that does not
-    route it sends it where its failures go, never on as passed); 75 git could not be asked that, the forge could not
-    be read, or the world ended a job again after one re-run (the step runs again: never the work before it); None
-    not known yet,
-    a re-run asked for, or the CI system re-running it itself (`hold(head)`, as the merge gate reads it): the step
-    waits for the next CI run to finish on the branch. A head with no checks is read once more for whether CI could
-    run at all: docs-only (`[merge] docs_only`, the paths CI skips) passes, and a repo with no CI configured
-    (`configured`, the CI system's own answer) passes unless a gate check is named that can never be green. Red
-    checks run again once before they count, so one flaky test does not send the work back, and checks red on their
-    own re-run count; a job the world ended has its own one re-run. Whether a head was re-run, and for which kind, is
-    the CI system's record (`forge.reran`: how the attempts it ran again had ended); `out` keeps only that a re-run
-    asked for has not shown yet. Red, `failed_on(head)` is told the commit it failed on: the step's cause
-    names it."""
+               outcome: Callable[[str], None] = lambda word: None,
+               start: Callable[[str], bool] = lambda head: False) -> tuple[int | None, str, str]:
+    """One read of the full tests on the pull request's head: (exit, the head, its url). The head is the commit its
+    branch points at on the forge now (the pull request's own view can lag a push), and its checks are the commit's,
+    whichever branch they ran on. 0 passed, or merged by the person (the goal: `outcome(MERGED_WORD)`, which the
+    step's flow routes to the landing, never back to the build); 1 red, with `log(head)` said last (where a step's
+    tail shows it), closed without merging, no CI that could ever judge it, or a head with no checks that git says
+    conflicts with its base (`outcome(CONFLICT_WORD)`: it is sent to the step that resolves it before anything tests
+    it), or the CI system refused to start the tests for good (`StartRefused`: `outcome(REFUSED_WORD)`, never sent to
+    the build as red); 75 git could not be asked that, the forge could not be read, the CI system could not be reached
+    to start the tests, or the world ended a job again after one re-run (the step runs again: never the work before
+    it); None not known yet, the tests just started (`start(head)`, the CI port's: a head with no checks has them
+    started here, and the port starts nothing on a commit that has a run of them), a re-run asked for, or the CI
+    system re-running it itself (`hold(head)`, as the merge gate reads it): the step waits for CI to finish on that
+    commit. A head with no checks is read once more by `without_checks`, the rule the lane shares: docs-only passes,
+    and a repo with no CI configured passes unless a gate check is named that can never be green. Red checks run again
+    once before they count, so one flaky test does not send the work back, and checks red on their own re-run count; a
+    job the world ended has its own one re-run. Whether a head was re-run, and for which kind, is the CI system's
+    record (`forge.reran`); `out` keeps only that a re-run asked for has not shown yet. Red, `failed_on(head)` is told
+    the commit it failed on: the step's cause names it."""
     try:
         pr = forge.pull_request(number)
-        seen = read(pr, None if pr.cross_repo else forge.pushed(pr.branch),
-                    forge.files(number) if not pr.checks else (), policy)
+        head = (None if pr.cross_repo or pr.state != "OPEN" else forge.pushed(pr.branch)) or pr.head
+        checks = forge.commit_checks(head)
+        seen = read(pr, head, checks, policy)
     except ForgeError as e:
         say(f"NOT KNOWN #{number}: the forge could not be read ({e}) (exit {TEMPFAIL}: run it again)")
         return TEMPFAIL, "", ""
     say(f"CHECKS #{number}" + (f" at {short(seen.head)}" if seen.head else "") + f": {seen.words}")
     if seen.state is State.PASSED:
         passed(seen)
-        return 0, pr.branch, pr.url
+        return 0, seen.head, pr.url
     if seen.state is State.MERGED:
         outcome(MERGED_WORD)
-        return 0, pr.branch, pr.url
+        return 0, seen.head, pr.url
     if seen.state is State.GONE:
-        return 1, pr.branch, pr.url
+        return 1, seen.head, pr.url
     if seen.state is State.NONE:
         try:
-            runs = configured()
-        except Exception as e:  # noqa: BLE001 — whatever the CI system's read raises: said, the world's
+            runs, files = configured(), forge.files(number)
+        except Exception as e:  # noqa: BLE001 — whatever the CI system's or the forge's read raises: said, the world's
             say(f"NOT KNOWN #{number}: whether CI runs here could not be read ({e}) (exit {TEMPFAIL}: run it again)")
-            return TEMPFAIL, pr.branch, pr.url
-        if not runs:
-            if policy.gate_check:
-                say(f"NO CI #{number}: no CI is configured here, so '{policy.gate_check}' ([ci] gate) can never pass")
-                return 1, pr.branch, pr.url
-            say(f"CHECKS #{number}: no CI is configured here: nothing to wait for")
-            passed(Reading(State.PASSED, "no CI configured", seen.head))
-            return 0, pr.branch, pr.url
-        merges = conflicts(pr.base_sha, pr.head) if pr.base_sha else None  # git's word, never the forge's flag
+            return TEMPFAIL, seen.head, pr.url
+        if (ruled := without_checks(seen.head, policy, files, runs)) is not None:
+            say(f"CHECKS #{number}: {ruled.words}")
+            if ruled.state is State.PASSED:
+                passed(ruled)
+                return 0, seen.head, pr.url
+            return 1, seen.head, pr.url
+        merges = conflicts(pr.base_sha, seen.head) if pr.base_sha else None  # git's word, never the forge's flag
         if merges is None:
-            say(f"NOT KNOWN #{number}: git could not be asked whether {short(pr.head)} conflicts with {pr.base} "
+            say(f"NOT KNOWN #{number}: git could not be asked whether {short(seen.head)} conflicts with {pr.base} "
                 f"(the head or the base is not in this clone after a fetch, or git failed) (exit {TEMPFAIL}: run it again)")
-            return TEMPFAIL, pr.branch, pr.url
+            return TEMPFAIL, seen.head, pr.url
         if merges:
             say(f"CONFLICT #{number}: it {ENDS[CONFLICT_WORD]}: resolve it with {pr.base}")
             outcome(CONFLICT_WORD)
-            return 1, pr.branch, pr.url
+            return 1, seen.head, pr.url
+        try:
+            started = start(seen.head)
+        except StartRefused as e:  # the CI system refused for good: a retry would refuse again, and no code change
+            outcome(REFUSED_WORD)  # fixes it, so its own word, which a flow routes to where a person sees it
+            say(f"NOT STARTED #{number}: the full tests could not be started on {short(seen.head)}, because the CI "
+                f"system refused: {e}")
+            return 1, seen.head, pr.url
+        except Exception as e:  # noqa: BLE001 — whatever else the CI system's start raises: said, the world's
+            say(f"NOT KNOWN #{number}: the full tests could not be started on {short(seen.head)} ({e}) "
+                f"(exit {TEMPFAIL}: run it again)")
+            return TEMPFAIL, seen.head, pr.url
+        say(f"TESTS #{number}: the full tests " + ("started" if started else "already run") + f" on {short(seen.head)}")
+        return None, seen.head, pr.url
     asked = _asked(out)
     mine = asked.get(seen.head, {})
     if mine.get("since") is not None:
-        if seen.state in (State.RED, State.WORLD) and mine["since"] and newest_failed(pr.checks) <= str(mine["since"]):
-            return None, pr.branch, pr.url  # a re-run was asked for, and what shows is still the run before it (a CI system
-            # that gives no start time is taken at its word)
+        if seen.state in (State.RED, State.WORLD) and mine["since"] and newest_failed(checks) <= str(mine["since"]):
+            return None, seen.head, pr.url  # a re-run was asked for, and what shows is still the run before it (a CI
+            # system that gives no start time is taken at its word)
         _ask(out, asked, seen.head, since=None)  # it showed
-    if seen.state in (State.WAIT, State.NONE):
-        return None, pr.branch, pr.url
+    if seen.state is State.WAIT:
+        return None, seen.head, pr.url
     try:
         ended = forge.reran(seen.head)  # the CI system's own record: how each attempt it ran again had ended
     except ForgeError as e:
         say(f"NOT KNOWN #{number}: the forge could not be read ({e}) (exit {TEMPFAIL}: run it again)")
-        return TEMPFAIL, pr.branch, pr.url
+        return TEMPFAIL, seen.head, pr.url
     if ended is None:
-        return None, pr.branch, pr.url  # a re-run goes: the next CI run to finish is the word
+        return None, seen.head, pr.url  # a re-run goes: the next CI run to finish is the word
     if seen.state is State.WORLD:
         if ended & WORLD_CONCLUSIONS:  # its one re-run for what the world ended was had
             say(f"NOT KNOWN #{number}: the world, not the code, ended a CI job again (exit {TEMPFAIL}: run it again)")
-            return TEMPFAIL, pr.branch, pr.url
+            return TEMPFAIL, seen.head, pr.url
         say(f"CI: the world ended a job, not the code: re-running {short(seen.head)}")
         try:
             taken = forge.rerun_world_failures(seen.head)
@@ -206,9 +243,9 @@ def check_once(forge: Forge, number: int, policy: Policy, say: Say, log: Callabl
             taken = False
         if not taken:
             say(f"NOT KNOWN #{number}: the re-run was not taken (exit {TEMPFAIL}: run it again)")
-            return TEMPFAIL, pr.branch, pr.url
-        _ask(out, asked, seen.head, since=newest_failed(pr.checks))
-        return None, pr.branch, pr.url
+            return TEMPFAIL, seen.head, pr.url
+        _ask(out, asked, seen.head, since=newest_failed(checks))
+        return None, seen.head, pr.url
     answer = hold(seen.head)
     if answer is None and not ended & (FAILED_CONCLUSIONS - WORLD_CONCLUSIONS):  # once: red on their own re-run counts
         try:
@@ -217,12 +254,12 @@ def check_once(forge: Forge, number: int, policy: Policy, say: Say, log: Callabl
             taken = False
         if taken:
             say(f"CI: {seen.words}: running the failed jobs again, once, before it counts")
-            _ask(out, asked, seen.head, since=newest_failed(pr.checks))
-            return None, pr.branch, pr.url
+            _ask(out, asked, seen.head, since=newest_failed(checks))
+            return None, seen.head, pr.url
     if answer:
         say(f"CI SYSTEM: {answer[1]}")
         if answer[0]:
-            return None, pr.branch, pr.url
+            return None, seen.head, pr.url
     try:
         text = log(seen.head).strip()
     except Exception as e:  # noqa: BLE001 — whatever the CI system's command does: said, never raised
@@ -230,4 +267,4 @@ def check_once(forge: Forge, number: int, policy: Policy, say: Say, log: Callabl
     failed_on(seen.head)
     say(f"RED #{number} at {short(seen.head)}: fix it on this branch. The failed jobs' log:")
     say(text or "(the CI system kept no log of the failed jobs)")
-    return 1, pr.branch, pr.url
+    return 1, seen.head, pr.url

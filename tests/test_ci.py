@@ -16,13 +16,14 @@ from unittest import mock
 
 import isolation  # noqa: F401,E402 — the user's state is never touched (tests/isolation.py)
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
+from ci_contract import StartContract  # noqa: E402
 
 from sfactory import config  # noqa: E402
 from sfactory import engine as install  # noqa: E402
 from sfactory.ci import cli, control, github, graph, policy, providers, view, write  # noqa: E402
 from sfactory.ui import fmt  # noqa: E402
-from sfactory.ci.model import Health, Job, Kind, Pipeline, Runner, Snapshot, State, queue  # noqa: E402
-from sfactory.ci.providers import Provider  # noqa: E402
+from sfactory.ci.model import Attempt, Health, Job, Kind, Pipeline, Runner, Snapshot, State, queue  # noqa: E402
+from sfactory.ci.providers import Provider, ProviderError, StartRefused  # noqa: E402
 from sfactory.ci.settings import CiSettings, CiSettingsError, hosted, parse, pool  # noqa: E402
 
 NOW = 1_800_000_000.0
@@ -638,11 +639,33 @@ class RouterTest(unittest.TestCase):
 class FakeProvider(Provider):
     name = "fake"
 
-    def __init__(self, s: CiSettings, health: dict[str, bool], pipelines=(), live=None, problems=()):
+    def __init__(self, s: CiSettings, health: dict[str, bool], pipelines=(), live=None, problems=(), full=(),
+                 attempts=None):
         super().__init__(Path("."), s)
         self._health, self._pipelines, self._problems = dict(health), list(pipelines), list(problems)
         self.state = dict(live or {"order": "", "target": "", "light": "", "heavy": ""})
         self.reran: list[str] = []
+        self._full = tuple(full)  # the workflows it names as the full tests: (name, file)
+        self._attempts = dict(attempts or {})  # pipeline id → its earlier attempts
+        self.refused: set[str] = set()  # the names a start under is refused for good
+        self.unreachable = False  # every start raises ProviderError
+
+    def full_tests(self, files):
+        return self._full
+
+    def start(self, commit, name):
+        if self.unreachable:
+            raise ProviderError(f"the CI system could not be reached to start {commit[:12]}")
+        if name in self.refused:
+            raise StartRefused(f"a start under {name} is refused")
+        if any(p.commit == commit for p in self._pipelines):
+            return False  # a run of them is on the commit: tested once
+        self._pipelines.append(Pipeline(f"start-{len(self._pipelines)}", self._full[0][0] if self._full else "Tests",
+                                        State.QUEUED, f"lane/{name}", commit, "push", name, NOW, NOW, jobs=()))
+        return True
+
+    def attempts(self, pipeline):
+        return tuple(self._attempts.get(pipeline.id, ()))
 
     def pipelines(self, since):
         unfinished = [p for p in self._pipelines if not p.state.finished]
@@ -699,6 +722,199 @@ class FakeProvider(Provider):
 
     def configured(self):
         return True
+
+
+class FakeStartContract(StartContract, unittest.TestCase):
+    """The stand-in CI system keeps the start's contract."""
+
+    def setUp(self):
+        self.ci, self.n = FakeProvider(settings(), {}, full=(("CI", ".github/workflows/ci.yml"),)), 0
+
+    def provider(self):
+        return self.ci
+
+    def commit(self):
+        self.n += 1
+        return f"{self.n:040x}"
+
+    def runs(self, commit):
+        return sum(1 for p in self.ci._pipelines if p.commit == commit)
+
+    def finish(self, commit):
+        self.ci._pipelines.append(Pipeline(f"done-{commit}", "CI", State.PASSED, "elsewhere", commit, "push", "t",
+                                           NOW - 600, NOW - 60, jobs=()))
+
+    def refuse(self, name):
+        self.ci.refused.add(name)
+
+    def unreachable(self):
+        self.ci.unreachable = True
+
+
+def sh(cwd, *args):
+    return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=cwd, check=True,
+                          capture_output=True, text=True).stdout.strip()
+
+
+LANE_CI = "name: CI\non:\n  push:\n    branches: [main, 'lane/**']\njobs: {}\n"
+
+
+class GitHubOverGit:
+    """GitHub Actions over a bare origin and a clone (real git): a `post-receive` hook on the origin logs each push to
+    a lane branch, and records a run of the full tests ("CI") for it unless told GitHub has not shown it yet (`quiet`);
+    the fake `gh` serves the recorded runs as `actions/runs?head_sha=`."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.origin, self.work = self.tmp / "origin.git", self.tmp / "work"
+        sh(self.tmp, "init", "-q", "--bare", "-b", "main", str(self.origin))
+        sh(self.tmp, "clone", "-q", str(self.origin), str(self.work))
+        (self.work / ".github" / "workflows").mkdir(parents=True)
+        (self.work / ".github" / "workflows" / "ci.yml").write_text(LANE_CI)
+        sh(self.work, "add", ".")
+        sh(self.work, "commit", "-q", "-m", "ci")
+        sh(self.work, "push", "-q", "origin", "HEAD:refs/heads/main")
+        self.runs_file, self.pushes, self.quiet = self.tmp / "runs.txt", self.tmp / "pushes.txt", self.tmp / "quiet"
+        self.runs_file.write_text("")
+        self.pushes.write_text("")
+        hook = self.origin / "hooks" / "post-receive"
+        hook.write_text("#!/bin/sh\nwhile read old new ref; do\n  case \"$ref\" in refs/heads/lane/*)\n"
+                        f"    echo \"$new ${{ref#refs/heads/}}\" >> '{self.pushes}'\n"
+                        f"    [ -f '{self.quiet}' ] || echo \"$new ${{ref#refs/heads/}} going\" >> '{self.runs_file}';;\n"
+                        "  esac\ndone\n")
+        hook.chmod(0o755)
+        self.n = 0
+        self.fake = FakeGh({("GET", "repos/{owner}/{repo}/actions/runs?"): self.served})
+
+    def served(self, path):
+        sha = path.split("head_sha=", 1)[1].split("&", 1)[0] if "head_sha=" in path else ""
+        rows = [line.split() for line in self.runs_file.read_text().splitlines() if line.strip()]
+        return {"workflow_runs": [
+            {"id": n, "name": "CI", "status": "completed" if state == "done" else "in_progress",
+             "conclusion": "success" if state == "done" else None, "head_branch": branch, "head_sha": got,
+             "event": "push", "display_title": "t", "created_at": "2027-01-15T08:00:00Z",
+             "updated_at": "2027-01-15T08:01:00Z", "html_url": "u", "run_attempt": 1}
+            for n, (got, branch, state) in enumerate(rows) if not sha or got == sha]}
+
+    def provider(self):
+        return github.GitHubActions(self.work, settings(), run=self.fake, status=lambda: "operational")
+
+    def commit(self):
+        self.n += 1
+        return sh(self.work, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", f"change {self.n}")
+
+    def runs(self, commit):
+        return sum(1 for line in self.runs_file.read_text().splitlines() if line.split()[0] == commit)
+
+    def finish(self, commit):
+        with self.runs_file.open("a") as f:
+            f.write(f"{commit} feature done\n")
+
+    def refuse(self, name):
+        hook = self.origin / "hooks" / "pre-receive"
+        hook.write_text(f"#!/bin/sh\nwhile read old new ref; do\n  [ \"$ref\" = refs/heads/lane/{name} ] && "
+                        "{ echo 'lane branch locked' >&2; exit 1; }\ndone\nexit 0\n")
+        hook.chmod(0o755)
+
+    def unreachable(self):
+        sh(self.work, "remote", "set-url", "origin", str(self.tmp / "no-such-remote"))
+
+
+class GitHubStartContract(GitHubOverGit, StartContract, unittest.TestCase):
+    """GitHub Actions keeps the start's contract over real git: a refusal of the forge's own (a pre-receive hook)
+    is told from a remote it could not reach (the push itself fails)."""
+
+
+class GitHubStartTest(GitHubOverGit, unittest.TestCase):
+    def test_a_commit_this_checkout_has_not_got_is_fetched_then_pushed_and_one_not_anywhere_is_the_worlds(self):
+        other = self.tmp / "other"
+        sh(self.tmp, "clone", "-q", str(self.origin), str(other))
+        (other / "x.txt").write_text("x")
+        sh(other, "add", ".")
+        sh(other, "commit", "-q", "-m", "elsewhere")
+        sha = sh(other, "rev-parse", "HEAD")
+        sh(other, "push", "-q", "origin", "HEAD:refs/heads/other")
+        self.assertTrue(self.provider().start(sha, "20"))
+        self.assertEqual(self.runs(sha), 1)
+        gone = "f" * 40
+        with self.assertRaises(ProviderError) as said:
+            self.provider().start(gone, "21")
+        self.assertNotIsInstance(said.exception, StartRefused)
+        self.assertIn(gone[:12], str(said.exception))
+
+    def test_a_runs_read_that_fails_is_the_worlds_naming_the_commit(self):
+        sha = self.commit()
+        broken = github.GitHubActions(self.work, settings(), run=FakeGh({}), status=lambda: "operational")
+        with self.assertRaises(ProviderError) as said:
+            broken.start(sha, "22")
+        self.assertNotIsInstance(said.exception, StartRefused)
+        self.assertIn(sha[:12], str(said.exception))
+        self.assertEqual(self.pushes.read_text(), "")  # nothing pushed while what ran could not be read
+
+    def test_a_push_whose_run_does_not_show_yet_is_not_pushed_twice(self):
+        self.quiet.write_text("")  # GitHub shows a push's run some seconds later
+        sha = self.commit()
+        ci = self.provider()
+        self.assertTrue(ci.start(sha, "23"))
+        self.assertTrue(ci.start(sha, "23"))  # the branch is at the commit already: git pushes nothing
+        self.assertEqual(len(self.pushes.read_text().splitlines()), 1)
+        self.quiet.unlink()
+        with self.runs_file.open("a") as f:
+            f.write(f"{sha} lane/23 going\n")  # the run shows
+        self.assertEqual(self.runs(sha), 1)
+        self.assertFalse(ci.start(sha, "23"))
+
+
+class FullTestsGitHubTest(unittest.TestCase):
+    def test_only_workflows_a_lane_push_starts_are_the_full_tests(self):
+        router = "  runner:\n    uses: ./.github/workflows/factory-ci-router.yml\n"
+        w = ".github/workflows/"
+        files = {
+            f"{w}ci.yml": "name: CI\non:\n  push:\n    branches: [main, 'lane/**']\n  pull_request:\njobs:\n" + router,
+            f"{w}docs.yml": "name: Docs\non:\n  pull_request:\njobs:\n" + router,
+            f"{w}retry.yml": "name: CI retry\non:\n  workflow_run:\n    workflows: [CI]\njobs:\n" + router,
+            f"{w}skills.yml": "name: Skills\non:\n  workflow_call:\njobs:\n" + router,
+            f"{w}every.yml": "name: Every push\non: push\njobs:\n" + router,
+            f"{w}codeql.yml": "name: CodeQL\non:\n  pull_request:\njobs: {}\n",
+            github.ROUTER_PATH: github.render_router(settings()),
+            f"{w}noname.yml": "on:\n  push:\n    branches:\n      - 'lane/**'\njobs:\n" + router,
+        }
+        p = github.GitHubActions(Path("."), settings(), run=FakeGh({}), status=lambda: "operational")
+        self.assertEqual(p.full_tests(files), (("CI", f"{w}ci.yml"), (f"{w}noname.yml", f"{w}noname.yml")))
+
+
+class LogGh(FakeGh):
+    """FakeGh that also answers `gh run view <id> --attempt <n> --log-failed` from `logs` (by attempt)."""
+
+    def __init__(self, routes, logs):
+        super().__init__(routes)
+        self.logs = logs
+
+    def __call__(self, cmd, **kw):
+        if cmd[:3] == ["gh", "run", "view"]:
+            n = int(cmd[cmd.index("--attempt") + 1])
+            return subprocess.CompletedProcess(cmd, 0, self.logs.get(n, ""), "")
+        return super().__call__(cmd, **kw)
+
+
+class AttemptsTest(unittest.TestCase):
+    def test_each_earlier_attempt_with_its_jobs_minutes_and_log(self):
+        def j(jid, name, conclusion, start, end):
+            return {"id": jid, "name": name, "status": "completed", "conclusion": conclusion,
+                    "created_at": f"2027-01-15T08:{start:02d}:00Z", "started_at": f"2027-01-15T08:{start:02d}:00Z",
+                    "completed_at": f"2027-01-15T08:{end:02d}:00Z", "labels": [], "runner_id": 1,
+                    "runner_name": "r", "steps": [{}]}
+        base = "repos/{owner}/{repo}/actions/runs/9/attempts/"
+        routes = {("GET", f"{base}1"): {"conclusion": "failure"},
+                  ("GET", f"{base}1/jobs"): {"jobs": [j(1, "unit", "success", 0, 4), j(2, "engine", "failure", 0, 10)]},
+                  ("GET", f"{base}2"): {"conclusion": "cancelled"},
+                  ("GET", f"{base}2/jobs"): {"jobs": [j(3, "unit", "cancelled", 20, 23)]}}
+        fake = LogGh(routes, {1: "engine\tTest\tFAIL: test_x (tests.test_a.A)"})
+        p = github.GitHubActions(Path("."), settings(), run=fake, status=lambda: "operational")
+        got = p.attempts(replace(pipe("9"), attempt=3))
+        self.assertEqual(got, (Attempt(1, "failure", ("engine",), 14.0, "engine\tTest\tFAIL: test_x (tests.test_a.A)"),
+                               Attempt(2, "cancelled", ("unit",), 3.0, "")))  # 4 + 10 min; 3 min
+        self.assertEqual(p.attempts(pipe("9")), ())  # a first attempt has none before it
 
 
 class FailedLogsTest(unittest.TestCase):
@@ -768,6 +984,9 @@ class ControlTest(unittest.TestCase):
         patcher = mock.patch.object(control, "project", lambda root: self.proj)
         patcher.start()
         self.addCleanup(patcher.stop)
+        tip = mock.patch.object(control, "tip_of", lambda root, branch: ("", "", "not read in a test"))  # no forge
+        tip.start()
+        self.addCleanup(tip.stop)
 
     def test_a_finished_runs_jobs_are_asked_once_and_held_for_the_records_window(self):
         day = 86400
@@ -787,8 +1006,8 @@ class ControlTest(unittest.TestCase):
         history = [ran(f"h{i}", NOW - (i + 1) * day) for i in range(4)]
         p = Counted(settings(), {"pool": True, "hosted": True},
                     pipelines=[ran("old", NOW - (kept + 1) * day), *history, ran("now", NOW)])
-        control.update_memory("acme/App", lambda m: {**m, control.HELD: {"gone": {"at": NOW - (kept + 2) * day,
-                                                                                  "jobs": []}}})
+        control.update_memory("acme/App", lambda m: {**m, control.HELD: {"gone/1": {"at": NOW - (kept + 2) * day,
+                                                                                    "jobs": []}}})
         _, v = control.pipeline(Path("."), "now", p)
         assert v is not None and v.checks()[0].usual is not None
         self.assertEqual(sorted(p.asked), ["h0", "h1", "h2", "h3", "now"])  # the old run is past the window: unread
@@ -797,7 +1016,8 @@ class ControlTest(unittest.TestCase):
         p.asked.clear()
         control.pipeline(Path("."), "now", p)
         self.assertEqual(p.asked, ["now"])  # every earlier run's jobs are held: only the run viewed is asked
-        self.assertEqual(sorted(control.read_memory("acme/App")[control.HELD]), ["h0", "h1", "h2", "h3"])  # gone: let go
+        self.assertEqual(sorted(control.read_memory("acme/App")[control.HELD]),
+                         ["h0/1", "h1/1", "h2/1", "h3/1"])  # gone: let go
 
     def test_the_first_tick_routes_to_the_first_healthy_target_and_says_why(self):
         p = FakeProvider(settings(), {"pool": True, "hosted": True})
@@ -894,6 +1114,150 @@ class ControlTest(unittest.TestCase):
         order, source, note = control.order_in_force(settings(), {"order": "gpu,pool"})
         self.assertEqual((order, source), (("pool", "hosted"), "file"))
         self.assertIn("not usable", note)
+
+
+class OwnState:
+    """Its own CI memory (FACTORY_ENGINE_STATE) and a fixed project, as ControlTest has them."""
+
+    def setUp(self):
+        os.environ["FACTORY_ENGINE_STATE"] = tempfile.mkdtemp()
+        self.addCleanup(os.environ.__setitem__, "FACTORY_ENGINE_STATE", isolation.STATE)
+        self.proj = control.Project(Path("."), "acme/App", settings(), "main")
+        patcher = mock.patch.object(control, "project", lambda root: self.proj)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+
+class Counting(FakeProvider):
+    """Counts what it is asked: each run's jobs and earlier attempts."""
+
+    def __init__(self, *a, **kw):
+        super().__init__(*a, **kw)
+        self.asked_jobs: list[str] = []
+        self.asked_attempts: list[str] = []
+
+    def jobs(self, p):
+        self.asked_jobs.append(f"{p.id}/{p.attempt}")
+        return next(x.jobs for x in self._pipelines if x.id == p.id and x.attempt == p.attempt)
+
+    def attempts(self, p):
+        self.asked_attempts.append(p.id)
+        return super().attempts(p)
+
+
+class HeldAttemptsTest(OwnState, unittest.TestCase):
+    def test_asked_once_then_held_and_pruned_with_the_window(self):
+        earlier = (Attempt(1, "failure", ("engine",), 4.0, "FAIL: test_x (tests.test_a.A)"),)
+        new, old = replace(pipe("n", created=NOW - 100), attempt=2), replace(pipe("o", created=NOW - 9000), attempt=2)
+        p = Counting(settings(), {}, [new, old], attempts={"n": earlier, "o": earlier})
+        first = control.held_attempts("acme/App", p, [new, old], NOW - 10_000)
+        again = control.held_attempts("acme/App", p, [new, old], NOW - 10_000)
+        self.assertEqual(first, again)
+        self.assertEqual(first[0], (new, earlier))
+        self.assertEqual(p.asked_attempts, ["n", "o"])  # each asked once, then held
+        newer = replace(pipe("m", created=NOW - 50), attempt=3)
+        control.held_attempts("acme/App", p, [newer], NOW - 1000)  # a new one written prunes what left the window
+        self.assertEqual(sorted(control.read_memory("acme/App")[control.ATTEMPTS]), ["m/3", "n/2"])
+
+
+class PipelineTest(OwnState, unittest.TestCase):
+    def test_usual_times_come_from_a_passing_run_on_any_branch(self):
+        def ran(pid, created):
+            return pipe(pid, jobs=[job("Tests", created=created, started=created + 2, finished=created + 42)],
+                        created=created, branch="lane/3")
+        history = [ran(f"h{i}", NOW - (i + 1) * 3600) for i in range(4)]  # tested on the lane, none on main
+        p = FakeProvider(settings(), {}, [*history, replace(ran("now", NOW), branch="lane/9")])
+        _, v = control.pipeline(Path("."), "now", p)
+        assert v is not None and v.checks()[0].usual is not None
+        self.assertEqual(v.checks()[0].usual.median, 40)
+
+
+class HeldJobsTest(OwnState, unittest.TestCase):
+    def test_a_rerun_is_held_by_its_attempt(self):
+        one = replace(pipe("r", jobs=[job("Tests", state=State.FAILED, started=NOW - 900, finished=NOW - 600)]),
+                      state=State.FAILED)
+        two = replace(pipe("r", jobs=[job("Tests", started=NOW - 300, finished=NOW - 200)]), attempt=2)
+        p = Counting(settings(), {}, [one, two])
+        [got] = control.held_jobs("acme/App", p, [one], NOW - 10_000)
+        self.assertEqual(got.jobs[0].state, State.FAILED)
+        [got] = control.held_jobs("acme/App", p, [two], NOW - 10_000)  # re-run: the same id, its last attempt
+        self.assertEqual((got.jobs[0].state, got.jobs[0].started), (State.PASSED, NOW - 300))
+        self.assertEqual(p.asked_jobs, ["r/1", "r/2"])
+        control.update_memory("acme/App", lambda m: {**m, control.HELD: {"r": {"at": NOW, "jobs": [
+            ["Tests", "failed", None, None, None]]}}})  # a record kept under the run id alone
+        [got] = control.held_jobs("acme/App", p, [two], NOW - 10_000)
+        self.assertEqual(got.jobs[0].state, State.PASSED)  # not served: asked again
+        self.assertEqual(p.asked_jobs, ["r/1", "r/2", "r/2"])
+
+
+class TipTest(OwnState, unittest.TestCase):
+    CASES = {"passed": ("main's newest commit (5d1e0c2) passed its tests.", "passed"),
+             "failed": ("main's newest commit (5d1e0c2) failed its tests.", "failed"),
+             "running": ("main's newest commit (5d1e0c2) is being tested.", "running"),
+             "none": ("main's newest commit (5d1e0c2) has no tests yet: the landing starts them.", "unknown")}
+
+    def snap(self, tip):
+        p = FakeProvider(settings(), {"pool": True, "hosted": True})
+        with mock.patch.object(control, "tip_of", lambda root, branch: tip):
+            return control.snapshot(Path("."), p, NOW)
+
+    def test_the_snapshot_reads_the_newest_commit_and_its_tests(self):
+        for word in self.CASES:
+            with self.subTest(word=word):
+                snap = self.snap(("5d1e0c2" + "0" * 33, word, ""))
+                self.assertEqual((snap.tip[:7], snap.tip_ci), ("5d1e0c2", word))
+        snap = self.snap(("", "", "gh: could not resolve host"))
+        self.assertEqual((snap.tip, snap.tip_ci, snap.tip_error), ("", "", "gh: could not resolve host"))
+
+    def test_each_state_has_one_sentence_and_mark_and_the_unread_one_is_never_passed(self):
+        for word, said in self.CASES.items():
+            with self.subTest(word=word):
+                self.assertEqual(control.tip_words(self.snap(("5d1e0c2" + "0" * 33, word, ""))), said)
+        unread = control.tip_words(self.snap(("", "", "gh: could not resolve host")))
+        self.assertEqual(unread, ("main's newest commit's tests could not be read: gh: could not resolve host.",
+                                  "unknown"))
+
+    def test_the_summary_carries_the_tip_and_its_words(self):
+        data = control.summary(self.snap(("5d1e0c2" + "0" * 33, "passed", "")), NOW)
+        self.assertEqual((data["tip"][:7], data["tip_ci"], data["tip_words"]),
+                         ("5d1e0c2", "passed", "main's newest commit (5d1e0c2) passed its tests."))
+        unread = control.summary(self.snap(("", "", "no answer")), NOW)
+        self.assertEqual((unread["tip_ci"], unread["tip_words"]),
+                         ("", "main's newest commit's tests could not be read: no answer."))
+
+
+class CiStatusCliTest(unittest.TestCase):
+    def test_text_ends_with_the_tests_read_and_json_carries_it(self):
+        import contextlib
+        import io
+        from sfactory.ci import fulltests, measure
+
+        week = measure.Week(NOW - 7 * 86400, NOW, (("landing", 2, 20.0),), measure.Figure(2, 600.0, 700.0),
+                            measure.Figure(2, 600.0, 700.0), measure.Figure(2, 10.0, 20.0), 2, 0, (), None, None, None,
+                            None, None, None, 1, ((measure.LANE_SOURCE, "the queue is locked"),))
+        tests = fulltests.Tests("acme/App", "main", fulltests.FullTests("fake", True, (("CI", "ci.yml"),),
+                                                                         ("CI / engine",)), (), week, (), "")
+        snap = Snapshot("acme/App", "fake", ("hosted",), "file", "hosted", True, default_branch="main",
+                        tip="5d1e0c2" + "0" * 33, tip_ci="passed")
+        root = tempfile.mkdtemp()
+
+        def status(*args):
+            out = io.StringIO()
+            with mock.patch.object(control, "snapshot", lambda root, now=None: snap), \
+                    mock.patch.object(fulltests, "read", lambda root, now=None: tests), contextlib.redirect_stdout(out):
+                self.assertEqual(cli.main(["--repo", root, "status", *args]), 0)
+            return out.getvalue()
+
+        text = status()
+        self.assertIn("newest       main's newest commit (5d1e0c2) passed its tests.  ✓ Passed", text)
+        self.assertTrue(text.rstrip("\n").endswith(fulltests.text(tests)))
+        self.assertIn("\n\n" + measure.lede(week) + "\n", text)  # the tests read leads with the week's headline
+        self.assertIn("This week's landings could not be read: the queue is locked", text)
+        data = json.loads(status("--json"))
+        self.assertEqual(data["tests"], fulltests.summary(tests))
+        self.assertIsNone(data["tests"]["week"]["landed"])  # unread: null, never 0
+        self.assertIsNone(data["tests"]["week"]["per_landed"])
+        self.assertEqual(data["tip_ci"], "passed")
 
 
 class ViewTest(unittest.TestCase):

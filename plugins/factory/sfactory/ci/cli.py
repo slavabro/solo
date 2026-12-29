@@ -1,7 +1,8 @@
 """`factory ci`: see a project's CI and choose where it runs (docs/factory-ci.md).
 
     factory ci status [--json]            where CI runs and why, each target's health, runners, recent pipelines,
-                                          what is stuck, the last moves
+                                          what is stuck, the last moves, the default branch's newest commit's tests,
+                                          and the full tests: what they are, where they run, this week, their settings
     factory ci pipeline ID [--json]       one pipeline's stages and jobs: state, where each ran, waited, took
     factory ci use TARGET[,TARGET…]       the order to try targets in, live (the first healthy one runs CI)
     factory ci use default                back to .factory.toml [ci] order
@@ -63,6 +64,8 @@ def status_text(snap: Snapshot, now: float) -> str:
     lines = [f"project      {snap.project}   ({snap.provider or 'no CI system'})"]
     if snap.error:
         lines.append(f"note         {snap.error}")
+    said, mark = control.tip_words(snap)  # the one sentence for the default branch's newest commit, its mark after it
+    lines.append(f"newest       {said}  {words.text(mark)}")
     if snap.order:
         lines.append(f"order        {' → '.join(snap.order)}   (from {'the Desk / factory ci use' if snap.order_source == 'live' else '.factory.toml'})")
     lines.append(f"runs on      {snap.current or 'not set yet (factory ci tick sets it)'}")
@@ -167,8 +170,20 @@ def main(argv: list[str], repo: Path | None = None) -> int:
     now = time.time()
     try:
         if args.cmd == "status":
+            from . import fulltests
+
             snap = control.snapshot(root, now=now)
-            print(json.dumps(control.summary(snap, now), indent=2) if args.json else status_text(snap, now))
+            try:  # the full tests, one read (fulltests.read): each part that cannot be read says so in its own place
+                tests: fulltests.Tests | None = fulltests.read(root, now=now)
+                failed = ""
+            except (config_mod.ConfigError, CiSettingsError, OSError) as e:
+                tests, failed = None, str(e)
+            if args.json:
+                print(json.dumps({**control.summary(snap, now),
+                                  "tests": fulltests.summary(tests) if tests else {"error": failed}}, indent=2))
+            else:
+                print(status_text(snap, now) + "\n\n" + (fulltests.text(tests) if tests else
+                                                          f"The full tests could not be read: {failed}."))
             return 1 if snap.error and not snap.targets else 0
         if args.cmd == "pipeline":
             ci_settings, found = control.pipeline(root, args.id)

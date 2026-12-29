@@ -27,10 +27,25 @@ for building (its test layout, its conventions). Follow it as you follow the rep
 If your prompt has the paragraph "This step runs again. What sent it back: ...", or the checklist is already fully
 ticked, do not report done on paper. Read what failed or what the person asked for: the paragraph, the task's comments
 (in the task file), the pull request's comments (`gh pr view --comments`) and the design's `## Open Questions`.
-When the checks on the pull request failed, read what the paragraph quotes (the lines that name a failure first); when it
-was cut, its note names the whole after `whole:` (the failed jobs' log is at its end). Run each failing test by name.
+When the tests failed (the landing put the change out for its checks, or a test step the flow placed failed), follow
+"When the tests failed" below.
 When the review's bar sent it back, the paragraph lists the findings at the bar, each with its key: fix each, or, when you hold it stands, say why. Answer every one by its key in `answers.json` in your folder for kept files, in the shape the paragraph gives (`fixed` with what you changed, or `stands` with why, and the file and line or the test that shows it). One you leave without an answer comes back to you as not answered; one you answered that the next review still holds goes to the person with your answer beside it.
 Fix that, tick or add nothing the design does not list, and run the named tests again.
+
+## When the tests failed
+
+Read what the paragraph quotes (the lines that name a failure first); when it was cut, its note names the whole after
+`whole:` (the failed jobs' log is at its end). Run each failing test by name. A fix makes the code do what the
+approved design says, and the test passes because the code is right:
+
+- Fix the code, never the test's strictness. Do not delete, skip or loosen a failing test or its assertion, do not
+  rewrite it to expect what the code does now, do not add a retry, a wait or a sleep, and do not mark it expected to
+  fail.
+- Change a test only when the failure shows the test itself is wrong against the approved design. Then say so in
+  `build.md` under `## Tests changed`: which test, what changed, and the design's line it now follows.
+- A failure the world caused (a cancelled or timed-out job) never reaches you: the factory runs it again.
+
+Tick or add nothing the design does not list, and run the failing tests again by name.
 
 ## 2. Read the design in full
 

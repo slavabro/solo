@@ -2508,7 +2508,8 @@ def flow_body(settings: EngineSettings, view: ops.FlowView, prs: Reading[tuple[P
     hint = (BASE_HINT if view.base else "Open a step for how it runs, what it costs and what you can change.")
     under = "" if view.base or waits is None else runs_html(view, view.spend.get("runs", []), settings, waits)  # the base: Projects says where
     lost = draft_strip(view, form, False, refused[1]) if refused and refused[0] and refused[0] not in by_id else ""
-    return (f'{lost}{flow_settings_html(view, scheduled, settings, form)}'
+    opening = lede(e(view.full_tests)) if view.full_tests else ""  # where this flow's full tests run
+    return (f'{opening}{lost}{flow_settings_html(view, scheduled, settings, form)}'
             f'<p class="note">{hint}</p>{blocks}'
             + (f'<p>{ui_form.add_link(add_url(view, "new"), "Add a step in a new stage")}</p>'
                if form else "") + under + drawers)

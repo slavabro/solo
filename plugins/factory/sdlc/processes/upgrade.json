@@ -79,7 +79,8 @@
       },
       "exits": {
         "merged": "end",
-        "conflict": "upgrade"
+        "conflict": "upgrade",
+        "refused": "end"
       }
     }
   ]

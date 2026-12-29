@@ -630,26 +630,27 @@ class ConflictCatchesUp(Base):
         excepted = {p.split(" routes ")[0] for p in problems} & set(UNROUTED)
         self.assertEqual([p for p in problems if p.split(" routes ")[0] not in UNROUTED], [])
         self.assertEqual(excepted, set(UNROUTED))  # an exception no longer needed is taken off the list
-        for first in ("feature-delivery: checks → sync", "feature-delivery: landed → sync", "quick-change: checks → sync"):
+        for first in ("feature-delivery: landed → sync", "quick-change: landed → sync"):
             self.assertIn(first, held["first"])  # a side sync, entered first by the route
-        for again in ("upgrade: checks → upgrade", "skills-review: checks → apply", "design-to-main: checks → design"):
+        for again in ("upgrade: checks → upgrade", "skills-review: checks → apply", "design-to-main: landed → design"):
             self.assertIn(again, held["again"])  # a work step that ran before, entered again
 
     def test_a_flow_that_routes_the_word_nowhere_or_to_a_script_step_fails_it(self):
-        for exits, said in (({"merged": "queue"}, "routes `conflict` to nowhere"),
-                            ({"merged": "queue", "conflict": "open-pr"}, "routes `conflict` to `open-pr`, a script step")):
+        for exits, said in (({"checks": "build", "rollout": "end"}, "routes `conflict` to nowhere"),
+                            ({"checks": "build", "rollout": "end", "conflict": "open-pr"},
+                             "routes `conflict` to `open-pr`, a script step")):
             with self.subTest(exits):
                 project = shipped_project()
-                step = next(s for s in project.processes["feature-delivery"]["steps"] if s["id"] == "checks")
+                step = next(s for s in project.processes["feature-delivery"]["steps"] if s["id"] == "landed")
                 step["exits"] = exits
                 problems, _ = conflict_unresolved(project)
-                self.assertIn(f"feature-delivery: `checks` (factory:ci-checks) {said}", " | ".join(problems))
+                self.assertIn(f"feature-delivery: `landed` (factory:landed) {said}", " | ".join(problems))
         with self.subTest("an agent step the factory does not merge the default branch into first"):
             project = shipped_project()
-            step = next(s for s in project.processes["feature-delivery"]["steps"] if s["id"] == "checks")
+            step = next(s for s in project.processes["feature-delivery"]["steps"] if s["id"] == "landed")
             step["on_fail"] = "continue"  # its failed row sends nothing back: the design and the build end no round
             problems, _ = conflict_unresolved(project)
-            self.assertIn("feature-delivery: `checks` (factory:ci-checks) routes `conflict` to `sync`, which the factory "
+            self.assertIn("feature-delivery: `landed` (factory:landed) routes `conflict` to `sync`, which the factory "
                           "does not merge the default branch into first", " | ".join(problems))
 
     def test_a_resolved_conflict_reaches_the_lane_only_through_a_fresh_yes_to_its_head(self):
@@ -1028,8 +1029,8 @@ class ShippedFlows(Base):
                 self.assertEqual(self.next(run_id), "unasked")  # the normal pass falls through past the side steps
                 self.walk(run_id, ["unasked", "report-merge", "approve-merge", "queue"])
                 self.fails(run_id, "landed", "conflict")  # the lane put it out: git could not merge it
-                self.walk(run_id, ["sync", "gate", "bar", "open-pr", "checks", "look", "evals", "name-in-pr", "unasked",
-                                   "report-merge", "approve-merge", "queue", "landed"])  # review and CI before you are asked
+                self.walk(run_id, ["sync", "gate", "bar", "open-pr", "look", "evals", "name-in-pr", "unasked",
+                                   "report-merge", "approve-merge", "queue", "landed"])  # the review before you are asked
                 ran = [s.step for s in runlog.get(run_id).steps]
                 for done in ("build", "docs", "complete"):
                     self.assertLessEqual(ran.count(done), 1, done)  # the work before is not done again
@@ -1050,7 +1051,7 @@ class ShippedFlows(Base):
         (self.repo / ".factory/processes/feature-delivery.json").write_text(json.dumps(
             {"extends": "factory:feature-delivery", "patch": {"set": {"sync": {"side": None}}}}))
         errors = sdlc.check(config.load(self.repo)).errors
-        self.assertTrue(any("`gate` → `bar` → `open-pr` → `checks` → `look` → `evals` → `name-in-pr` → `sync` → `gate` go "
+        self.assertTrue(any("`gate` → `bar` → `open-pr` → `look` → `evals` → `name-in-pr` → `sync` → `gate` go "
                             "round when each passes" in e
                             for e in errors), errors)
 
@@ -1127,21 +1128,21 @@ class ConsumerPatches(Base):
         self.starts()
 
     def test_a_patch_without_the_pr_steps_passes_and_starts(self):  # (b)
-        self.project({"skip": ["open-pr", "checks", "name-in-pr"],  # no checks for the report
+        self.project({"skip": ["open-pr", "name-in-pr"],
                       "set": {"report-merge": {"inputs": {"looks": {"from": "look", "file": "looks.md"}}}}})
         self.clean()
         self.assertIn("sync", self.order())  # its way back is the review, which this patch keeps
         plan = {e["id"]: e for e in flow.plan(self.p, "feature-delivery")}
-        self.assertEqual(plan["queue"]["requires"], {"approve-merge": ["approved"]})  # the way through checks is left out
+        self.assertEqual(plan["queue"]["requires"], {"approve-merge": ["approved"]})  # the person's yes, the one way
         self.starts()
 
     def test_a_patch_that_skips_every_way_to_the_lane_is_refused_and_the_lane_stays_guarded(self):
-        self.project({"skip": ["approve-merge", "checks"]})
+        self.project({"skip": ["approve-merge"]})
         for sid in ("queue", "landed"):
             self.assertTrue([e for e in self.report.errors if f"`{sid}`" in e and "requires" in e
                              and "`approve-merge` is not an earlier step" in e], (sid, self.report.errors))
         plan = {e["id"]: e for e in flow.plan(self.p, "feature-delivery")}
-        self.assertEqual(plan["queue"]["requires"], {"any": [{"approve-merge": ["approved"]}, {"checks": ["merged"]}]})
+        self.assertEqual(plan["queue"]["requires"], {"approve-merge": ["approved"]})
         nothing = runlog.Run(id="r", project="x", root=str(self.repo), process="feature-delivery", target="project",
                              subject="", who="", session="", executor="engine", billing="plan", started="t")
         self.assertNotEqual(flow.unmet(self.p, nothing, plan["queue"]), "")  # it never runs unasked
@@ -1163,8 +1164,7 @@ class ConsumerPatches(Base):
                         self.report.warnings)
         plan = {e["id"]: e for e in flow.plan(self.p, "feature-delivery")}
         self.assertEqual(plan["landed"]["exits"], {"checks": "build", "rollout": "end"})
-        self.assertEqual(plan["checks"]["exits"]["conflict"], "sync")  # the checks step still reaches the side path
-        self.assertIn("sync", self.order())
+        self.assertNotIn("sync", self.order())  # no step reports a conflict to it any more: the side path is left out
         self.starts()
 
     def test_a_step_inserted_after_the_naming_step_runs_on_the_normal_pass(self):  # (e)
@@ -1210,16 +1210,14 @@ class ConsumerPatches(Base):
         self.assertEqual(len(said), 1, said)
         self.assertIn("quality-fix", said[0])
 
-    def test_a_patch_without_the_landing_wait_keeps_the_side_path_for_the_checks_step(self):  # (f)
+    def test_a_patch_without_the_landing_wait_leaves_the_side_path_out(self):  # (f): the landing is its one way in
         self.project({"skip": ["landed"]})
         self.clean()
-        plan = {e["id"]: e for e in flow.plan(self.p, "feature-delivery")}
-        self.assertEqual(plan["checks"]["exits"]["conflict"], "sync")  # a conflict CI never judged still goes to sync
-        self.assertIn("sync", self.order())
+        self.assertFalse({"sync"} & set(self.order()))
         self.starts()
 
-    def test_a_patch_without_the_landing_wait_or_the_checks_step_leaves_the_side_path_out(self):  # (f')
-        self.project({"skip": ["landed", "open-pr", "checks", "name-in-pr"],  # as (b), and no landing wait
+    def test_a_patch_without_the_landing_wait_or_the_pr_steps_leaves_the_side_path_out(self):  # (f')
+        self.project({"skip": ["landed", "open-pr", "name-in-pr"],  # as (b), and no landing wait
                       "set": {"report-merge": {"inputs": {"looks": {"from": "look", "file": "looks.md"}}}}})
         self.clean()
         self.assertFalse({"sync"} & set(self.order()))

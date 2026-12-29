@@ -129,14 +129,17 @@ def to_fields(s: CiSettings) -> dict[str, str]:
     return out
 
 
+# the name each `[ci]` key has on the form and in `changes`: the one set of words, which the Tests form reads too
+WORDS = {"provider": "Provider", "order": "Order", "gate": "Gate", "fail_over_minutes": "Fail over after (minutes)",
+         "stall_minutes": "Stuck after (minutes)", "refused_retry_minutes": "Try a refused target again after (minutes)",
+         "listed_hours": "Finished runs listed (hours)", "plumbing": "Plumbing"}
+
+
 def changes(before: CiSettings, after: CiSettings) -> list[tuple[str, str, str]]:
     """(what, before, after) for each thing that differs, item by item, in the form's words; "—" for none."""
     a, b = to_fields(before), to_fields(after)
     out = []
-    for key, word in (("provider", "Provider"), ("order", "Order"), ("gate", "Gate"), ("fail_over_minutes", "Fail over after (minutes)"),
-                      ("stall_minutes", "Stuck after (minutes)"),
-                      ("refused_retry_minutes", "Try a refused target again after (minutes)"),
-                      ("listed_hours", "Finished runs listed (hours)"), ("plumbing", "Plumbing")):
+    for key, word in WORDS.items():
         if a[key] != b[key]:
             out.append((word, a[key] or "—", b[key] or "—"))
     for key in sorted(k for k in set(a) | set(b) if k.startswith("target.")):

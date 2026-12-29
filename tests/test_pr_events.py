@@ -29,6 +29,7 @@ import test_step_waits  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 URL = "https://github.com/acme/app/pull/4"
+H1, H2 = "1" * 40, "2" * 40  # two pull requests' heads
 # A gh that answers each `<command> <subcommand>` from a JSON state file, and writes what it was asked
 GH = """#!/usr/bin/env python3
 import json, os, sys
@@ -83,18 +84,37 @@ class ReadOnePullRequest(Base):
         self.assertEqual([e.id for e in heard], ["ci.branch_passed:9", "ci.branch_failed:8/2"])
         self.assertIn("run list --commit h1", " | ".join(self.calls()))  # only the runs on the PR's own head
 
-    def test_a_conflict_on_its_branch_wakes_a_waiting_checks_step_and_one_on_another_branch_does_not(self):
-        # the waits the checks block records and the match `factory pr checks` writes, against the real event's data
+    def test_a_conflict_on_its_head_wakes_a_waiting_checks_step_and_one_on_another_does_not(self):
+        # the waits the checks block records and the match `factory pr checks` writes (the head's commit), against the
+        # real event's data
         waits = tuple(tomllib.loads((ROOT / "plugins/factory/sdlc/blocks/ci-checks.toml").read_text())["waits"])
-        listed = {"number": 4, "url": URL, "headRefName": "factory/fix", "headRefOid": "h1", "baseRefName": "main",
+        listed = {"number": 4, "url": URL, "headRefName": "factory/fix", "headRefOid": H1, "baseRefName": "main",
                   "mergeable": "CONFLICTING", "mergeStateStatus": "DIRTY"}
-        gh = self.gh({"pr list": [listed, {**listed, "number": 5, "headRefName": "factory/other"}],
+        gh = self.gh({"pr list": [listed, {**listed, "number": 5, "headRefName": "factory/other", "headRefOid": H2}],
                       "api -X": {"object": {"sha": "b1"}}})
         got = events.read(self.base, "main", set(events.PR_STATES), gh=gh, conflicts=lambda base, head: True)
-        self.assertEqual([(e.name, e.data["branch"]) for e in got],
-                         [("pr.conflicted", "factory/fix"), ("pr.conflicted", "factory/other")])
-        wait = runlog.Wait(waits, {"branch": "factory/fix"})
+        self.assertEqual([(e.name, e.data["branch"], e.data["commit"]) for e in got],
+                         [("pr.conflicted", "factory/fix", H1[:12]), ("pr.conflicted", "factory/other", H2[:12])])
+        wait = runlog.Wait(waits, {"commit": events.commit_of(H1)})
         self.assertEqual([wait.wakes(e.name, e.data) for e in got], [True, False])
+
+    def test_a_pull_requests_events_carry_its_head_commit_and_wake_a_wait_on_it(self):
+        waits = tuple(tomllib.loads((ROOT / "plugins/factory/sdlc/blocks/ci-checks.toml").read_text())["waits"])
+        on_head = runlog.Wait(waits, {"commit": events.commit_of(H1)})
+        gh = self.gh({"pr view": a_pr("MERGED", head=H1), "api -X": [a_listed_pr("MERGED", head=H1)]})
+        merged = events.read_pr(self.base, 4, {"pr.merged"}, gh=gh)
+        self.assertEqual([(e.name, e.data["commit"]) for e in merged], [("pr.merged", H1[:12])])
+        self.assertTrue(on_head.wakes("pr.merged", merged[0].data))
+        other = {**a_listed_pr("MERGED", branch="factory/other", head=H2), "number": 5}
+        gh = self.gh({"api -X": [other]})
+        theirs = events.read(self.base, "main", {"pr.merged"}, gh=gh)
+        self.assertEqual([(e.name, e.data["commit"]) for e in theirs], [("pr.merged", H2[:12])])
+        self.assertFalse(on_head.wakes("pr.merged", theirs[0].data))  # another pull request's end: not this wait's
+        gh = self.gh({"run list": [ci_run(9, head=H1)], "pr list": [a_pr(head=H1)]})
+        ci = events.read(self.base, "main", set(events.CI_BRANCH), gh=gh)
+        self.assertEqual([e.name for e in ci], ["ci.branch_passed"])
+        self.assertTrue(runlog.Wait(waits, {"branch": "factory/fix"}).wakes(ci[0].name, ci[0].data))  # a wait kept before
+        self.assertTrue(on_head.wakes(ci[0].name, ci[0].data))
 
     def test_merged_and_closed_are_its_state_as_the_poll_says_it(self):
         for state, name in (("MERGED", "pr.merged"), ("CLOSED", "pr.closed")):
@@ -174,12 +194,13 @@ class ChecksWaitOnThePullRequest(unittest.TestCase):
         tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
         (tmp / ".factory.toml").write_text('[ci]\ngate = "CI OK"\n')
         result = tmp / "result.json"
-        running = FakeForge(pr(checks=(Check("CI OK", False),)))
+        head = pr(checks=(Check("CI OK", False),))
+        running = FakeForge(head)
         with mock.patch.object(merge_cli, "GitHubForge", lambda *a, **k: running), \
                 mock.patch.dict(os.environ, {"FACTORY_RESULT": str(result)}), contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(merge_cli.main(["checks", "7", "--repo", str(tmp)]), 0)
         said = json.loads(result.read_text())
-        self.assertEqual((said["waits"], said["about"]), ({"branch": "topic"}, "https://forge/pull/7"))
+        self.assertEqual((said["waits"], said["about"]), ({"commit": events.commit_of(head.head)}, "https://forge/pull/7"))
         block = tomllib.loads((ROOT / "plugins/factory/sdlc/blocks/ci-checks.toml").read_text())
         self.assertLessEqual({"ci.branch_passed", "ci.branch_failed", "pr.merged", "pr.closed"}, set(block["waits"]))
         catalog = tomllib.loads((ROOT / "plugins/factory/sdlc/catalog.toml").read_text())

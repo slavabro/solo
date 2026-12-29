@@ -1,4 +1,4 @@
-"""`factory pr checks <n>`: the checks on its head; `factory pr unasked <n>`: does it land without asking again;
+"""`factory pr checks <n>`: run the full tests on its head and wait for them; `factory pr unasked <n>`: does it land without asking again;
 `factory pr queue <n>` (or `land`), `factory pr landed <n>`, `factory pr lane` and `factory pr queued`: the lane onto the
 default branch. See docs/designs/merge-gate.md."""
 
@@ -15,7 +15,7 @@ from pathlib import Path
 from ..causes import TEMPFAIL
 from .. import config as config_mod
 from .. import engine as install
-from ..events import git_conflicts
+from ..events import commit_of, git_conflicts
 from . import checks as head_checks
 from . import lane as lane_mod
 from . import queue as lane_queue
@@ -33,10 +33,18 @@ IDLE = "idle"  # `queued`'s word in a flow step: the lane has nothing to do
 
 
 def ci_configured(cfg: config_mod.Config) -> Callable[[], bool]:
-    """Whether the project's CI system runs anything at all (`[ci]`): asked when a head has no checks."""
+    """Whether CI runs here at all: asked when a head has no checks. The project's CI system says so (`[ci]`), or the
+    forge shows checks on the default branch's newest commit (a CI app the factory has no port for reports there):
+    then a commit with no checks waits for them, and is never passed as "no CI configured"."""
     from ..ci import providers
 
-    return lambda: providers.for_project(cfg.root, cfg.ci).configured()
+    def configured() -> bool:
+        if providers.for_project(cfg.root, cfg.ci).configured():
+            return True
+        forge = GitHubForge(cfg.root)
+        return bool(forge.commit_checks(forge.pushed(cfg.default_branch) or cfg.default_branch))
+
+    return configured
 
 
 def ci_log(cfg: config_mod.Config) -> Callable[[str], str]:
@@ -51,10 +59,10 @@ def parser(repo: Path | None = None) -> argparse.ArgumentParser:
     """`factory pr`'s commands: the flow's script steps run them, never an agent (guard.py refuses the whole family)."""
     ap = argparse.ArgumentParser(prog="factory pr", description=__doc__)
     sub = ap.add_subparsers(dest="action", required=True)
-    checks = sub.add_parser("checks", help="the checks on the pull request's head, read once: 0 passed, 1 red (the "
-                            "failed jobs' log is printed last) or closed, 75 the world ended a job again; not yet, a "
-                            "flow step waits for CI to finish on its branch (exit 0, its result says so), and by hand "
-                            "it says so and exits 75")
+    checks = sub.add_parser("checks", help="run the full tests on the pull request's head, read once: started on a "
+                            "head with none; 0 passed, 1 red (the failed jobs' log is printed last), closed or refused, "
+                            "75 the world ended a job again; not yet, a flow step waits for CI to finish on its commit "
+                            "(exit 0, its result says so), and by hand it says so and exits 75")
     checks.add_argument("number", type=int)
     queue = sub.add_parser("queue", aliases=["land"], help="put the pull request in the lane at its head now (the "
                            "yes): it lands after the ones before it, on its own candidate's checks (`factory pr landed` "
@@ -112,12 +120,16 @@ def main(argv: list[str], repo: Path | None = None) -> int:
                 Path(result).write_text(json.dumps({"summary": f"#{args.number} {head_checks.ENDS[word]}",
                                                     "outcome": word}))
 
-        code, branch, url = head_checks.check_once(forge, args.number, pol, print, ci_log(cfg), git_conflicts(cfg.root),
-                                                   hold, lambda seen: head_checks.keep(out, seen, args.number), out,
-                                                   ci_configured(cfg), failed_on, ended)
+        from ..ci import providers
+
+        ci = providers.for_project(cfg.root, cfg.ci)
+        code, head, url = head_checks.check_once(forge, args.number, pol, print, ci_log(cfg), git_conflicts(cfg.root),
+                                                 hold, lambda seen: head_checks.keep(out, seen, args.number), out,
+                                                 ci_configured(cfg), failed_on, ended,
+                                                 start=lambda sha: ci.start(sha, head_checks.STEP_NAME.format(args.number)))
         if code is not None:
             return code
-        return waits(f"#{args.number} waits for CI to finish on {branch}", {"branch": branch}, about=url)
+        return waits(f"#{args.number} waits for the full tests on {head[:12]}", {"commit": commit_of(head)}, about=url)
     return 2
 
 
@@ -160,15 +172,19 @@ def lane_command(args: argparse.Namespace, cfg: config_mod.Config, pol, forge: G
         return 0
     if args.action == "landed":
         # a flow step routes on the word (its `exits`), and its cause names the facts
-        def outcome(word: str, summary: str, facts: dict[str, str]) -> None:
-            if result := os.environ.get("FACTORY_RESULT"):
-                Path(result).write_text(json.dumps({"summary": summary, "outcome": word, "facts": facts}))
+        def outcome(word: str, summary: str, facts: dict[str, str], cause: str) -> None:
+            if result := os.environ.get("FACTORY_RESULT"):  # a declared cause: the same failure again shares its key
+                Path(result).write_text(json.dumps({"summary": summary, "outcome": word, "facts": facts,
+                                                    **({"cause": cause} if cause else {})}))
         code = lane_mod.landing(cfg.project, args.number, print, outcome)
         if code is not None:
             return code
         return waits(f"#{args.number} waits for the lane's word on it", {"pr": str(args.number)})
+    from ..ci import providers
+
     lane = lane_mod.Lane(cfg.project, cfg.default_branch, forge, PlainGit(cfg.root), pol, cfg.landing, ci_log(cfg),
-                         print, rollouts.reader(cfg), live=lambda rev: lane_mod.live_at(cfg.root, rev))
+                         print, rollouts.reader(cfg), live=lambda rev: lane_mod.live_at(cfg.root, rev),
+                         start=providers.for_project(cfg.root, cfg.ci).start, configured=ci_configured(cfg))
     if args.action in ("queue", "land"):
         code = lane.enter(args.number, os.environ.get("FACTORY_RUN") or "cli", args.first)
         if code == 0 and (result := os.environ.get("FACTORY_RESULT")):  # the runner delivers it: landing starts now

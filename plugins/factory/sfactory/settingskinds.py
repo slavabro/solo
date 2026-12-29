@@ -19,7 +19,7 @@ branch (or the config branch's head) and applies the fields to that, never to a 
                    the machine's alone; lists space-separated)
     limits         [limits] in .factory.toml: the stop rule's window and its limit on each of the ruler's numbers
     landing        [landing] in .factory.toml: the lane onto the default branch (numbers; ask_after_repair a word;
-                   unasked flow ids, space-separated)
+                   ask_after_failed_tests true or false; unasked flow ids, space-separated)
     review         [review] in .factory.toml: what a "You decide" step shows, lenses_at_once (empty: every lens a
                    review chose) and finding_returns (empty: derived)
     settings       any one-value setting of .factory.toml, by `<section>.<key>` (`writable`): the project's settings
@@ -281,8 +281,8 @@ def _title(section: str, before: str, after: str, keys: list[str], many: str = "
 
 def _section(section: str, cls: type, what: str, reader: str) -> Callable[[Config, str, dict[str, str]], Change]:
     """A kind that writes one section of .factory.toml whose keys are the fields of `cls`, each as its default's type:
-    a whole number, a word, or a list (space-separated); a count with no default of its own (None) is a whole number,
-    or empty to take the key out (its derived default again)."""
+    true or false (a bool), a whole number, a word, or a list (space-separated); a count with no default of its own
+    (None) is a whole number, or empty to take the key out (its derived default again)."""
     def kind(cfg: Config, name: str, fields: dict[str, str]) -> Change:
         _no_name(section, name)
         defaults = cls()
@@ -290,11 +290,15 @@ def _section(section: str, cls: type, what: str, reader: str) -> Callable[[Confi
         if not fields or set(fields) - set(known):
             raise KindError(f"a {section} change takes {', '.join(known)}")
         optional = [key for key in fields if getattr(defaults, key) is None and not fields[key].strip()]
-        numbers = [key for key in fields if key not in optional and (isinstance(getattr(defaults, key), int)
-                                                                    or getattr(defaults, key) is None)]
+        flags = [key for key in fields if isinstance(getattr(defaults, key), bool)]  # before the numbers: a bool is an int
+        if bad := [key for key in flags if fields[key].strip() not in ("true", "false")]:
+            raise KindError(f"{section}: {bad[0]} is true or false")
+        numbers = [key for key in fields if key not in optional and key not in flags
+                   and (isinstance(getattr(defaults, key), int) or getattr(defaults, key) is None)]
         if bad := [key for key in numbers if not (fields[key].strip().isascii() and fields[key].strip().isdigit())]:
             raise KindError(f"{section}: {bad[0]} is a whole number")
-        values: dict[str, object] = {key: None if key in optional else int(text) if key in numbers else text.split()
+        values: dict[str, object] = {key: None if key in optional else fields[key].strip() == "true" if key in flags
+                                     else int(text) if key in numbers else text.split()
                                      if isinstance(getattr(defaults, key), list) else text.strip()
                                      for key, text in fields.items()}
 

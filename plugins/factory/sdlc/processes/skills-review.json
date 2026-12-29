@@ -95,7 +95,8 @@
       },
       "exits": {
         "merged": "end",
-        "conflict": "apply"
+        "conflict": "apply",
+        "refused": "end"
       }
     }
   ]

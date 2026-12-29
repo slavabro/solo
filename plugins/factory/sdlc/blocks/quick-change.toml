@@ -1,13 +1,13 @@
 kind = "agent"
 name = "Build the change"
-does = "Builds, tests and documents a task by its short design in one pass; then the project's gate runs before its PR."
+does = "Builds, tests and documents a task by its short design in one pass; then the project's gate runs before its PR. A round the full tests sent back (at landing, or a test step the flow placed) follows its skill's \"When the tests failed\"."
 skill = "quick-change"
 changes_code = true
 
 [defaults]
 model = "sonnet"
 # before its PR, the project's gate with no tier ([verify] commands, factory verify --no-tiers): what it catches goes
-# back to this session, not to a round of the checks on the PR, which run the tiers' tests. First, code keeps the
+# back to this session, not to a round of the full tests at landing. First, code keeps the
 # build's answers to the review's bar (answers.json: an empty list when the bar sent the build nothing, else, with none
 # kept, a failure naming the keys it owes)
 after = [

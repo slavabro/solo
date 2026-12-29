@@ -372,6 +372,7 @@ class Desk:
         declare("costs", lambda key: ops.costs_view(now(), days=days_of(key), kept=self.usage_kept("costs", key)),
                 is_days)
         declare("ci.snapshot", lambda key: ops.ci_snapshot(now(), key or ""), served)
+        declare("ci.tests", lambda key: ops.tests_read(now(), key or ""), served)
         declare("backlog.counts", lambda key: counted(now(), key or "", partial(self.waits_kept, now())), served)
         declare("flow.steps", lambda key: ops.flow_step_names(now(), key or ""), served)
         declare("flow.runs", lambda key: ops.open_flow_runs(now(), key or ""), served)
@@ -627,6 +628,10 @@ class Desk:
     def ci(self, settings: EngineSettings, project_id: str) -> Any:
         """A project's CI, kept and read again behind the pages."""
         return self.readings.read("ci.snapshot", project_id)
+
+    def tests(self, settings: EngineSettings, project_id: str) -> Any:
+        """A project's full tests (ops.tests_read), kept and read again behind the CI page as its CI is."""
+        return self.readings.read("ci.tests", project_id)
 
     def ci_all(self, settings: EngineSettings) -> list[tuple[str, Any]]:
         """Every project's CI at once, so the page waits for the slowest project, not the sum."""
@@ -1285,7 +1290,8 @@ class Desk:
         if path == "/ci/project":
             read = self.ci(settings, name)
             note = ci_pages.ci_notice(args.get("done", ""), read.value, args.get("workflow", ""))
-            return Response(200, ci_pages.ci_project_page(settings, name, read, form, note, now))
+            return Response(200, ci_pages.ci_project_page(settings, name, read, form, note, now,
+                                                          self.tests(settings, name)))
         try:
             ci_settings, view = ops.ci_pipeline(settings, name, args.get("id", ""))
         except ops.OpError as e:

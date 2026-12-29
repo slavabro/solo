@@ -147,18 +147,155 @@ A project without `[ci]` is shown, not steered: its page says what to add.
 
 | Command | Does |
 |---------|------|
-| `factory ci status [--json]` | where CI runs and why, each target's health, runners, recent pipelines with their stages, what is stuck, the last changes |
+| `factory ci status [--json]` | where CI runs and why, each target's health, runners, recent pipelines with their stages, what is stuck, the last changes; the default branch's newest commit and its tests; then the Tests part ("The full tests" below; `--json` carries it under `tests`) |
 | `factory ci pipeline ID [--json]` | one pipeline's stages and jobs |
 | `factory ci use pool,hosted` · `factory ci use default` | the live order; CI control routes by it at once |
 | `factory ci tick` | one pass of CI control now (what the engine does every `poll_seconds`) |
 | `factory ci init` | write the router workflow from `[ci]`, and the suite workflow when `[ci.suites]` declares a suite |
 | `factory ci check` | `[ci]` is valid, every job follows the router and every pull request workflow cancels its superseded runs; exit 1 with each problem |
 
+## The full tests
+
+A project's **full tests** are one unit, owned by `sfactory/ci/fulltests.py` (`of`), and every reader takes it from
+there: the start, the measures, the CLI, the API and the Desk. They are:
+
+- **the workflows the CI system names as them** (`Provider.full_tests`). On GitHub Actions: the workflows a push to a
+  lane branch (`lane/**`) starts, where the lane has always tested its candidate. A docs check on pull requests, a
+  retry workflow (`workflow_run`), a reusable one (`workflow_call`) or a CodeQL scan is never started by a lane push, so
+  it is never taken for them, whether or not it calls the router;
+- **their checks**, as their newest finished run on any branch reported them;
+- **the gate** (`[ci] gate`), when one is named: the one check the verdict waits on; with none, every check decides.
+
+Every start runs all of them today; naming groups of them later is an added argument to `Provider.start` whose default
+is all, so no caller changes. A build's own named tests (`factory verify`, the tests the build skill names) are the
+build's, not this unit: nothing here starts, waits on or measures them.
+
+Each case reads in one sentence on every face: the usual ("The full tests are 1 workflow (CI), 14 checks; every check
+decides."), a gate, no CI configured ("a change has no full tests: it lands on its review"; with a gate, it can never
+pass), CI in a system the factory has no port for (its checks on the default branch's newest commit decide, but the
+factory cannot start, measure or move them; the step and the lane wait on them), a CI that runs but has no workflow a
+lane push starts (add `lane/**` to its push branches; until then every run on a commit counts), and not read.
+
+### Starting them
+
+One CI-port call starts them: `Provider.start(commit, name)`. It starts nothing on a commit that has a run of them,
+going or ended: a commit is tested once, and the CI system's own record of the commit is the rule, so a result from
+the lane, an earlier test step or a pull request's own trigger is kept. Running a red commit again is `rerun`'s,
+never `start`'s. GitHub Actions starts them by force-pushing the commit to `lane/<name>`, which the test workflows'
+`lane/**` push trigger runs on. A refusal for good (a branch rule, no permission: `merge/gitrepo.py` `refused`, the one
+reading of git's words) is `StartRefused`; a CI system it could not reach is a `ProviderError`, and the step runs again.
+
+Who calls it:
+
+- **the lane** (`factory pr lane`), under the pull request's number: each built candidate (published to `lane/<n>`, then
+  started), a head already current with main, and the default branch's newest commit when it has no tests (it reached
+  main outside the lane), without holding the queue on it. A start the CI system refused for good is kept on the
+  queue's entry and the lane holds, trying that start again first on each pass until it goes through.
+- **"Run the full tests"** (`factory:ci-checks`, `factory pr checks`), under `pr-<number>` (`lane/pr-<number>`): the
+  pull request's head when it has no checks, then it waits on that commit (`{"commit": <head>}`). A refusal for good
+  ends it with the word `refused`, which the shipped flows route to the run's end, never to an agent step.
+
+A commit with no checks is read one way by both (`merge/checks.py` `without_checks`): docs-only (`[merge] docs_only`)
+passes, no CI configured passes unless `[ci] gate` names a check (which can then never pass), and otherwise its tests
+are started.
+
+### Where they run, and how to move them
+
+`fulltests.places` reads the flows in force (the config branch once the project moved), by role, never by a block's
+name: **at landing, always** (the step of role `lands`, the lane), then **each "Run the full tests" step** (role `ci`)
+a flow places, with the step after it. The landing's run cannot be removed: every change lands through the lane, and
+only its run, on the change on top of main as it is now, proves what lands. The shipped delivery flows (feature
+delivery, quick change, design to main) leave the full tests to the landing: their merge question no longer waits for
+them, and says they run at landing.
+
+Moving them is the live flow change, with no action of its own: the flow's draft, then publish (`flow.change`).
+
+| Face | Place it before the merge question | Move it | Take it out |
+|---|---|---|---|
+| Desk | The flow's page → "Add a step" → "Run the full tests" → its stage, "Where in the stage": after `open-pr` → "Add to the draft" → "Review and change it live…" | The step's panel, "Place in the flow": "↑ Earlier", "↓ Later" or "Move to stage", then "Review and change it live…" | The step's panel: "Remove Run the full tests from the flow", then "Review and change it live…" |
+| API | `POST /projects/{project}/flows/draft/add` with `process=feature-delivery`, `op=insert`, `block=factory:ci-checks`, `stage=<n>`, `after=open-pr`; then `POST /projects/{project}/flows/draft/publish` with `process=feature-delivery` | `draft/add` with `op=move`, `step=<id>`, `to=earlier`, `later` or a stage index; then `draft/publish` | `draft/add` with `op=remove`, `step=<id>`; then `draft/publish` |
+| CLI | `factory engine do draft-add project=<p> process=feature-delivery op=insert block=factory:ci-checks stage=<n> after=open-pr`, then `factory engine do draft-publish project=<p> process=feature-delivery` | `factory engine do draft-add project=<p> process=feature-delivery op=move step=<id> to=earlier`, then `draft-publish` | `factory engine do draft-add project=<p> process=feature-delivery op=remove step=<id>`, then `draft-publish` |
+
+Every run started after the publish reads the new placement. `factory sdlc check` warns, and the live change refuses,
+two placements: "Run the full tests" with no step of role `opens_pr` before it (it tests the run's pull request; the
+block's `needs_before`), and a project whose flows queue changes with no step of role `lands` in any flow (the queue's
+`needs_elsewhere`). Placing it after the queue is allowed: it tests the head once more, and the week's "test step" row
+shows what that costs.
+
+### A failed landing
+
+A change whose full tests fail at landing (after their one re-run) is put out with the word `checks`, and its run goes
+back to the build with the failed jobs' log, which follows implement-feature's "When the tests failed": fix the code,
+never the test's strictness. The log, with the round's commits named by role, is the step's cause, so the same tests
+failing again read as the same failure and the engine asks continue or stop (never an approval question). After the
+fix the yes at the merge question stands (`factory pr unasked`), whatever files the fix needed, unless
+`[landing] ask_after_failed_tests` is true.
+
+### This week's measures
+
+`sfactory/ci/measure.py` `week()` reads the last seven days from records the factory already holds; nothing is stored
+for them but a finished run's earlier attempts, held in the CI memory beside its jobs. A figure whose source could
+not be read says "not read" and why, never 0.
+
+| Figure | From |
+|---|---|
+| Test runs per landed change (the aim: 1, plus 1 for each fix round) and job-minutes, by place: landing, test step, pull request, the default branch, elsewhere | the CI system's runs, jobs and earlier attempts; the lane's queue (which commits the landing judged, how many landed) |
+| On the clock and waiting for a runner (median, slowest) | the CI system's runs and jobs |
+| From your yes to landed (median, slowest) | the lane's queue and the run log (the person's yes) |
+| Landings whose tests failed, fix rounds per landed change, runs that reached "go on or stop" | the CI system's runs; the run log and each step's kept causes |
+| Re-runs: the flaky list (a check that failed and then passed on the same commit, by check and by the test its log names) and the jobs the world ended | the CI system's earlier attempts (whoever asked for the re-run) |
+| The lane now (waiting, the longest wait) and landings an hour it can do (`[landing] candidates` × an hour ÷ the median test at landing) | the lane's queue, the clock figure and the setting |
+
+The flaky list names a test by the failure lines of the runners in `sfactory/ci/testnames.toml` (unittest, pytest, go
+test, jest). A runner it does not hold gets the list by check only, until an entry is added there.
+
+### The settings that steer them
+
+One Tests form, the same on the Desk, the API and the CLI (`fulltests.SETTINGS`), each with its home and the action
+that changes it. Two homes cannot change in one save, so each home has its own group:
+
+| Setting | Home | Changed by |
+|---|---|---|
+| `[ci] provider`, `order`, `gate` | the code (`.factory.toml`): a pull request | `ci-settings` (CI's own settings form) |
+| `[landing] ask_after_failed_tests`, `candidates` | live (`factory/config`): the next run, the lane's next pass | `settings-set` |
+| Re-runs before a red check counts | fixed, shown with why: red checks run again once, a job the world ended once (the once-per-cause rule; `landing.reruns` is retired), and the flaky list names every flake it would hide | none |
+
+Part 2 of this work ([designs/891-…/design-part-2.md](designs/891-the-full-tests-run-in-one-place-at-landing-as-a-step-a-flow/design-part-2.md))
+generates the test workflows' triggers from this unit, so nothing else starts the full tests: `[ci] pull_requests`
+(default false) keeps them starting on pull requests to the default branch for a project that takes pull requests
+from outside its flows. Until then every project's triggers stay as they are.
+
+### The read on every face
+
+The API's `tests` read (`/projects/{project}/tests`), `factory ci status` (and `--json` under `tests`) and the CI page's
+"Tests" part show the one read (`fulltests.read`), led by the week's headline; each flow's page opens with where its
+changes have their full tests run.
+
+### A commit that reaches main another way
+
+A commit merged by the forge's button or pushed by hand has no checks. Releases read it `none` (not shippable: the
+deploy keeps the newest commit that passed); the lane does not hold on it (`base_ci` reads the commit before); the CI
+page and `factory ci status` say "main's newest commit (abc1234) has no tests yet: the landing starts them", and the
+API's `ci` read carries `tip` and `tip_ci = "none"`. The landing flow's next pass (a change queued, a rollout's end,
+or its hourly net) starts its tests under `lane/<default branch>`. A commit the lane landed carries its candidate's
+result, because main moves by fast-forward to the commit the lane tested: main's newest commit reads passed with no
+run on main.
+
+### Proven: the conformance suite
+
+`tests/ci_contract.py` `StartContract` holds every CI system's `start` to one contract, run against the stand-in CI
+system and against GitHub Actions over real git: a commit started once under one name, a commit with a result never
+started, a refusal for good told apart from a CI system it could not reach, and a start that needs only a commit and
+a name.
+
 ## Adding
 
 - **A CI system:** a `Provider` subclass in `sfactory/ci/` (reads: pipelines, jobs, runners, health, the routing
-  state; changes: route, set the order, re-run; the router files and their check) and its name in `PROVIDERS`. The
+  state; changes: route, set the order, re-run; the router files and their check; the full tests: `full_tests`,
+  `start`, `attempts`) and its name in `PROVIDERS`. Its `start` passes `StartContract` (`tests/ci_contract.py`). The
   model, policy, graph, CLI, engine and Desk need no change.
+- **A test runner the flaky list reads:** one `[[runner]]` entry in `sfactory/ci/testnames.toml` (its pattern, a sample
+  failure line and the test it names); `tests/test_ci_measure.py` holds every entry to its sample.
 - **A kind of target:** a `Kind`, its keys in `settings.TARGET_KEYS`, and how each provider places jobs on it and
   tells its health.
 
@@ -172,4 +309,4 @@ timings are kept by CI, and a final job proves the shards together ran every uni
 `factory ci shard count | run | verify` are the three steps, and `factory ci init` writes the reusable workflow that runs them as
 three jobs (`plan`, the `shard` matrix, `verify`), from `[ci.suites]`, for a job that `uses:` it; `factory ci check` fails
 when it was edited or a declared suite has no caller. The caller must grant `actions: read` (the plan job reads the last
-run's timings; a called workflow cannot hold more than its caller), and its runners need `gh`; design and proofs: [designs/test-sharding.md](designs/test-sharding.md).
+successful run's timings, wherever it ran: the full tests run where a flow starts them, not on the default branch; a called workflow cannot hold more than its caller), and its runners need `gh`; design and proofs: [designs/test-sharding.md](designs/test-sharding.md).

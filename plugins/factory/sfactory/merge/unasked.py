@@ -3,6 +3,9 @@ delivery flow runs before its merge approval; with no step named, the approval i
 leads to in the run's flow (asked_at). Its answer is a kept file the approval's `preapproved` rule reads, so
 the approval passes on its own (recorded as automatic) only when the project's own rule, applied here, says so:
 
+- **A yes that stands after a fix of failed landing tests.** The person said yes at the approval, and since then the
+  lane put the change out only for its full tests (`lane.CHECKS`) and the build fixed it, whatever files the fix
+  needed, with `[landing] ask_after_failed_tests = false` (the default).
 - **A yes that still stands.** The person said yes at the approval, and since that head the branch gained only merges
   of the default branch whose resolution stayed within the lines the two sides conflicted on (gitrepo.beyond), with
   `[landing] ask_after_repair = "beyond"` (the default). A resolution that went beyond them asks again.
@@ -19,6 +22,8 @@ from pathlib import Path
 
 from .. import config as config_mod
 from .. import runlog, sdlc
+from ..ui import fmt
+from . import lane as lane_mod
 from .checks import State, judge
 from .decide import Policy, permits, short
 from .forge import Forge, ForgeError
@@ -61,6 +66,22 @@ def carried(git: Git, run: runlog.Run | None, step: str, head: str) -> str:
             "resolved within the conflicting lines")
 
 
+def fixed(run: runlog.Run | None, step: str) -> str:
+    """Why the person's last yes at `step` stands for a change the lane put out for its full tests and the build
+    fixed: since that yes the lane put it out only for its tests (`lane.CHECKS`), whatever files the fix needed; ""
+    when it does not (no yes, a later answer of the person's, no such put-out, or one for anything else: a conflict
+    or the merge gate's rules, which the other rules judge)."""
+    yes = next((s for s in reversed(run.steps) if s.step == step and not s.auto), None) if run else None
+    if run is None or yes is None or yes.result != "approved":
+        return ""
+    outs = [s.cause for s in run.steps if s.seq > yes.seq and s.result == "failed" and s.cause in lane_mod.OUTCOMES]
+    if not outs or any(c != lane_mod.CHECKS for c in outs):
+        return ""
+    return (f"your yes stands: the full tests failed at landing {fmt.plural(len(outs), 'time')} since you said yes, "
+            "and the build changed the code to fix them; the landing tests the fix ([landing] ask_after_failed_tests "
+            "is off)")
+
+
 def unasked(cfg: config_mod.Config, policy: Policy, forge: Forge, number: int, process: str) -> str:
     """Why this flow's change lands without asking (`[landing] unasked`); "" when it asks."""
     if process not in cfg.landing.unasked:
@@ -83,6 +104,8 @@ def decide(cfg: config_mod.Config, policy: Policy, forge: Forge, git: Git, numbe
            run_id: str, head: str) -> str:
     """The reason the approval at `step` need not ask, or "" when it asks."""
     run = runlog.get(run_id) if run_id else None
+    if not cfg.landing.ask_after_failed_tests and (why := fixed(run, step)):
+        return why
     if cfg.landing.ask_after_repair == "beyond" and (why := carried(git, run, step, head)):
         return why
     return unasked(cfg, policy, forge, number, run.process if run else "")

@@ -1,6 +1,6 @@
 # #891: The full tests run in one place, at landing, as a step a flow places: nothing else starts them, and a failed landing is fixed and goes on without the person
 
-**Design:** drafting
+**Design:** approved
 
 ## Description
 
@@ -352,10 +352,6 @@ under `on:` stays the project's (`paths-ignore`, `schedule`, `workflow_dispatch`
 check` holds exactly those two. The lane push that marks a workflow as the full tests is what Part 2 keeps, so the
 unit is the same before and after its rewrite.
 
-Part 2 also holds the one case of ask C that Part 1 cannot prove on the engine as it is: a run in flight that follows a
-moved "Run the full tests" at its next step boundary. That needs #695 ("Running runs move to a changed flow at their
-next step"), so Part 2 lists `695` in its `blocked_by` beside `891`, and its tests hold the case.
-
 **What Part 2 waits for, and how code reads it.** Part 2 removes the triggers that a test step written before Part 1
 waits on: such a step's wait matches a branch (`{"branch": <its pull request's branch>}`), and only a CI run on that
 branch wakes it. After Part 1, every test step waits on a commit (`{"commit": <head>}`), which the CI port's start
@@ -363,7 +359,7 @@ satisfies. So Part 2 waits for one state of each project: **no open run of the p
 branch match**. Code reads it, at the moment a trigger change would drop `pull_request` or the default branch's push
 in a project, as `ci/control.py` `branch_waits(project)`: the open runs (`runlog.find(project, open_only=True)`)
 whose wait (`runlog.waiting(run)`) names a `ci.*` event and holds `branch` in its match. With any, the change is
-refused, naming each run and what it waits on. Part 2 also lists `891` (and `695`) in its `blocked_by`, so its own
+refused, naming each run and what it waits on. Part 2 lists `891` in its `blocked_by`, so its own
 run starts only once Part 1 has landed and the engine runs it. Its own run's delivery flow then has no test step, so
 nothing in it waits on its pull request's tests.
 
@@ -1445,11 +1441,9 @@ it, which starts `flow.change`: one checked commit on the config branch that eve
 
 **Who follows the change.** Every run that starts after the commit reads it: the next run of the flow has the step
 where it was placed, and `places()` shows it (test 43). A run already open keeps the flow it started with
-(`flow.pin_run`) on the engine as it is. That it moves to the new placement at its next step boundary is the one
-part of ask C that needs #695 ("Running runs move to a changed flow at their next step"), which repins an open run at
-its next step for every flow change. It is designed and tested in Part 2 ([design-part-2.md](design-part-2.md),
-"A run in flight follows a moved test step"), which lists `695` in its `blocked_by` beside `891`, so the whole of ask C
-is designed here and proven before the system is finished.
+(`flow.pin_run`) on the engine as it is. That it moves to the new placement at its next step boundary is #695's
+own proof ("Running runs move to a changed flow at their next step"), which repins an open run at its next step for
+every flow change and every step; neither part of this task waits for it.
 
 **What `sdlc check` refuses, and why.** Two new floors, generic block fields beside `needs_after`, held by
 `live_problems` (so the live flow change is refused) and said by `factory sdlc check` (a warning, as
@@ -2418,82 +2412,82 @@ re-runs and both settings groups; the unread and nothing-landed cases are held b
 
 ## Implementation Checklist
 
-1. Modify `plugins/factory/sfactory/settingskinds.py`: `_section` reads a bool field as true or false, before the whole numbers; name `ask_after_failed_tests` in the landing kind's docstring line.
-2. Modify `plugins/factory/sfactory/config.py`: add `Landing.ask_after_failed_tests` (bool, false), its validation and its `WRITABLE_FACTS` entry with the label "Ask again after a fix of failed landing tests".
-3. Modify `plugins/factory/sfactory/merge/gitrepo.py`: add `REFUSED` and `refused(words)`.
-4. Modify `plugins/factory/sfactory/ci/write.py`: lift the key words out of `changes` into the module table `WORDS`, and have `changes` read it.
-5. Modify `plugins/factory/sfactory/ci/model.py`: add `Attempt`, and the `Snapshot` fields `tip` and `tip_ci`.
-6. Modify `plugins/factory/sfactory/ci/providers.py`: add `StartRefused` and the abstract `full_tests`, `start` and `attempts`.
-7. Modify `plugins/factory/sfactory/ci/github.py`: add `NAME_LINE`, `LANE_PROBE`, `workflow_name`, `GitHubActions.full_tests` (the workflows a lane push starts), `start` (reading refusals through `gitrepo.refused`), `attempts` and `_attempt_log`; the plan step that reads timings from any branch.
-8. Modify `plugins/factory/sfactory/merge/model.py`: add `BaseCi.untested`.
-9. Modify `plugins/factory/sfactory/merge/github.py`: `base_ci` sets `untested`.
-10. Modify `plugins/factory/sfactory/events.py`: `_pr_data` carries `commit`, and `_pr_of` carries `headRefOid`; `LANE_HEADS`'s comment says the full tests start there.
-11. Modify `plugins/factory/sfactory/merge/checks.py`: add `STEP_NAME`, `REFUSED_WORD` and `without_checks`; the new `read` (no files) and `check_once` (`start` returns whether it started; a refusal ends with `refused`), and the module docstring.
-12. Modify `plugins/factory/sfactory/merge/lane.py`: add `CHECKS`, `OUTCOMES`, `REFUSED`, `SHA_WORD`, `failure_cause`, `Lane.start`, `Lane.configured`, `Lane.refused` and `Lane.publish_and_start`; update `run`'s excepts, `turn` (a refused entry tried again first, held while refused; the untested tip started), `prepare`, `judge` (`without_checks`, NONE started, a refusal held), `put_out` (keeps a `checks` put-out's candidate), `landed`'s branch deletes, `pending` and `landing`'s cause; update the module docstring's checks lines.
-13. Modify `plugins/factory/sfactory/merge/unasked.py`: add `fixed` and the new `decide`, and the docstring's third rule.
-14. Modify `plugins/factory/sfactory/merge/cli.py`: `checks` gets `start` under `STEP_NAME` and waits on the commit; `landed` writes `cause`; `lane` gets `start` and `configured`; `ci_configured` also reads checks on the default branch's newest commit.
-15. Modify `plugins/factory/sfactory/flow.py`: add `asked_again`.
-16. Modify `plugins/factory/sdlc/catalog.toml`: add the role `lands`.
-17. Modify `plugins/factory/sfactory/sdlc.py`: add `Block.needs_before` and `needs_elsewhere` (roles), `_names` in place of `_needs_after` (and its parse, with the load problem for a name that is no catalog role), `flow_steps`, `_role_of`, `_gist`, the new `landing_problems` and `elsewhere_problems`; `live_problems` refuses and `check` warns of the latter.
-18. Modify `plugins/factory/sfactory/ci/control.py`: key `held_jobs` by run and attempt; add `ATTEMPTS`, `held_attempts` and `tip_words`; read the tip and its tests in `snapshot`; read usual times from any branch in `pipeline`; add `tip`, `tip_ci` and the tip's words to `summary`.
-19. Create `plugins/factory/sfactory/ci/testnames.toml` with the four runners, each with its pattern, sample and the test it names.
-20. Create `plugins/factory/sfactory/ci/measure.py` as shown, with `lede`, `lines`, `place_lines`, `rerun_lines`, `window_words` and `summary` as their tables say.
-21. Create `plugins/factory/sfactory/ci/fulltests.py` as shown.
-22. Modify `plugins/factory/sfactory/ci/cli.py`: `status_text` prints the tip's sentence from `tip_words`; `status` prints `fulltests.text` and `--json` carries `tests`.
-23. Modify `plugins/factory/sdlc/blocks/ci-checks.toml`: the new `name`, `does` (without the retired key's words, with the `refused` ending), `needs_before = ["opens_pr"]` and `refused` in `outcomes`.
-24. Modify `plugins/factory/sdlc/blocks/lane.toml`: `role = "lands"` and the new `does` (without the retired key's words).
-25. Modify `plugins/factory/sdlc/blocks/queue.toml`: `needs_elsewhere = ["lands"]`.
-26. Modify `plugins/factory/sdlc/blocks/landed.toml`: `does` says a `checks` put-out goes to the build, which follows implement-feature's "When the tests failed", and that the log is the step's cause.
-27. Modify `plugins/factory/sdlc/blocks/unasked.toml`: add the third rule to `does` and `landing.ask_after_failed_tests` to `reads`.
-28. Modify `plugins/factory/sdlc/blocks/implement-feature.toml`: add `does` and update the comment.
-29. Modify `plugins/factory/sdlc/blocks/quick-change.toml`: extend `does` and update the comment.
-30. Modify `plugins/factory/sdlc/flows/feature-delivery.json`: delete `checks`; update `open-pr`, `report-merge`, `approve-merge`, `queue`, `landed` and the description as shown.
-31. Modify `plugins/factory/sdlc/flows/quick-change.json`: delete `checks`; update `open-pr`, `approve-merge`, `queue`, `landed` and the description.
-32. Modify `plugins/factory/sdlc/flows/design-to-main.json`: delete the `checks` patch and the report's `checks` input; update the words.
-33. Modify `plugins/factory/sdlc/processes/upgrade.json`: its `checks` step's `exits` gain `"refused": "end"`.
-34. Modify `plugins/factory/sdlc/processes/skills-review.json`: its `checks` step's `exits` gain `"refused": "end"`.
-35. Modify `plugins/factory/skills/implement-feature/SKILL.md`: the re-entry sentence and the new section "When the tests failed".
-36. Modify `plugins/factory/skills/quick-change/SKILL.md`: its failed-checks sentence ends at the pointer to implement-feature's section.
-37. Create `plugins/factory/evals/implement-feature-failed-tests-fixes-code-is-done/case.yaml`.
-38. Create `plugins/factory/evals/implement-feature-failed-tests-fixes-code-is-done/scaffold.sh`.
-39. Create `plugins/factory/evals/implement-feature-failed-tests-fixes-code-is-done/prompt.md`.
-40. Create `plugins/factory/evals/implement-feature-failed-tests-fixes-code-is-done/graders/result-done.md`.
-41. Create `plugins/factory/evals/implement-feature-failed-tests-fixes-code-is-done/graders/code-fixed.md`.
-42. Create `plugins/factory/evals/implement-feature-failed-tests-fixes-code-is-done/graders/assertion-kept.md`.
-43. Modify `plugins/factory/evals/report-reads-its-inputs-is-done/prompt.md`: the merge report's inputs as they become (looks, evals, review, diff) and its new instruction.
-44. Create `plugins/factory/evals/report-reads-its-inputs-is-done/graders/tests-at-landing.md`: the page says the full tests run at landing, never that they passed or did not run.
-45. Modify `engine/engine/factory.py`: import `ci_fulltests` and `ci_measure` and name them in `__all__`.
-46. Modify `engine/engine/ops.py`: add `tests_read`; add `FlowView.full_tests` and set it in `flow_view`.
-47. Modify `engine/engine/api.py`: add `TESTS_FORM` and the read `tests`.
-48. Modify `engine/engine/desk/ci_pages.py`: `finding`'s tip sentence and mark from `tip_words`; `ci_project_page` takes `tests` and renders `tests_part`, led by `measure.lede`, with its four sub-parts and every unread and empty case.
-49. Modify `engine/engine/desk/pages.py`: `flow_body` opens with `view.full_tests`.
-50. Modify `engine/engine/desk/server.py`: the project CI route reads `ops.tests_read` through the reading keeper and passes it to `ci_project_page`.
-51. Modify `engine/engine/desk/samples.py`: `ci_snapshot()` gets `tip` and `tip_ci="passed"`; a Tests sample (the unit "CI" with 14 checks, the landing place and one placed step, and the sample week of "The week's measures"; both settings groups) passed to the CI sample page.
-52. Modify `.github/workflows/factory-ci-suite.yml`: run `PYTHONPATH=plugins/factory python3 -m sfactory ci init`, which rewrites it from `render_suite()` and touches no workflow's triggers (`factory ci check` passes).
-53. Modify `docs/factory-ci.md`: add the section "The full tests": what they are (the workflows a lane push starts), where they run and how to move them (the gestures table), the week's measures with each source, the runner registry, the Tests settings, the conformance suite, what a commit merged by hand reads as, and a CI with no port; and say that the generated triggers are Part 2's.
-54. Modify `docs/factory-toml.md`: add `ask_after_failed_tests` to the `[landing]` section and the homes table; name the Tests form under `[ci]` and `[landing]`.
-55. Modify `docs/factory-sdlc.md`: the `factory:ci-checks` row ("Run the full tests", its `refused` ending), the block fields `needs_before` and `needs_elsewhere` (roles), the delivery-flow paragraph and the review-then-CI sentence.
-56. Modify `docs/designs/merge-gate.md`: the merge question no longer waits for the checks; the full tests run at landing.
-57. Modify `docs/designs/delivery-flow.md`: the delivery flow's steps without `checks`.
-58. Create `tests/ci_contract.py` with `StartContract`.
-59. Modify `tests/test_ci.py`: `FakeProvider` gains `full_tests`, `start` and `attempts`; add tests 1–7 and 47–49.
-60. Modify `tests/test_ci_suites.py`: add test 8.
-61. Create `tests/test_ci_fulltests.py` with tests 9–14.
-62. Create `tests/test_ci_measure.py` with tests 15–21.
-63. Modify `tests/test_lane.py`: add tests 22–31; give the forge stub's `base_ci` an `untested` field and a `files` answer, and its git fake a record of pushes.
-64. Modify `tests/test_merge.py`: add tests 32–35, and update the `read` call at its old signature and the fakes' `commit_checks`.
-65. Modify `tests/test_delivery_flow.py`: add test 36, and remove the assertions that named `checks`.
-66. Modify `tests/test_flow.py`: add tests 37–38; the revise walk and the `step_needs_checkout` case without `checks`.
-67. Modify `tests/test_report_steps.py`: `report-merge`'s inputs without `checks` (test 39).
-68. Modify `tests/test_script_outcomes.py`: no `checks → sync` case for feature-delivery and quick-change (test 39).
-69. Modify `tests/test_suite_flows.py`: `CALLERS` without feature-delivery and quick-change, and `refused → end` on upgrade and skills-review (test 39).
-70. Modify `tests/test_settings_kinds.py`: add test 40.
-71. Modify `tests/test_pr_events.py`: add test 41, and rewrite the conflict test with distinct heads and a commit match.
-72. Modify `tests/test_sdlc.py`: add test 42, and rename `_needs_after` to `_names` in its existing case.
-73. Modify `engine/tests/test_config_live.py`: add test 43.
-74. Modify `engine/tests/test_ci_desk.py`: add test 44.
-75. Modify `engine/tests/test_every_face.py`: add test 50.
-76. Run the tests named in Testing Approach (`python3 -m unittest tests.test_ci tests.test_ci_suites tests.test_ci_fulltests tests.test_ci_measure tests.test_lane tests.test_merge tests.test_delivery_flow tests.test_report_steps tests.test_flow tests.test_script_outcomes tests.test_suite_flows tests.test_settings_kinds tests.test_pr_events tests.test_sdlc tests.test_confighome tests.test_evals`, and `(cd engine && python -m unittest tests.test_ci_desk tests.test_config_live tests.test_every_face)` with `(cd engine && python -m mypy engine)`), then `factory ci check`, `factory sdlc check` and skillcheck, and fix what they report.
+1. [x] Modify `plugins/factory/sfactory/settingskinds.py`: `_section` reads a bool field as true or false, before the whole numbers; name `ask_after_failed_tests` in the landing kind's docstring line.
+2. [x] Modify `plugins/factory/sfactory/config.py`: add `Landing.ask_after_failed_tests` (bool, false), its validation and its `WRITABLE_FACTS` entry with the label "Ask again after a fix of failed landing tests".
+3. [x] Modify `plugins/factory/sfactory/merge/gitrepo.py`: add `REFUSED` and `refused(words)`.
+4. [x] Modify `plugins/factory/sfactory/ci/write.py`: lift the key words out of `changes` into the module table `WORDS`, and have `changes` read it.
+5. [x] Modify `plugins/factory/sfactory/ci/model.py`: add `Attempt`, and the `Snapshot` fields `tip` and `tip_ci`.
+6. [x] Modify `plugins/factory/sfactory/ci/providers.py`: add `StartRefused` and the abstract `full_tests`, `start` and `attempts`.
+7. [x] Modify `plugins/factory/sfactory/ci/github.py`: add `NAME_LINE`, `LANE_PROBE`, `workflow_name`, `GitHubActions.full_tests` (the workflows a lane push starts), `start` (reading refusals through `gitrepo.refused`), `attempts` and `_attempt_log`; the plan step that reads timings from any branch.
+8. [x] Modify `plugins/factory/sfactory/merge/model.py`: add `BaseCi.untested`.
+9. [x] Modify `plugins/factory/sfactory/merge/github.py`: `base_ci` sets `untested`.
+10. [x] Modify `plugins/factory/sfactory/events.py`: `_pr_data` carries `commit`, and `_pr_of` carries `headRefOid`; `LANE_HEADS`'s comment says the full tests start there.
+11. [x] Modify `plugins/factory/sfactory/merge/checks.py`: add `STEP_NAME`, `REFUSED_WORD` and `without_checks`; the new `read` (no files) and `check_once` (`start` returns whether it started; a refusal ends with `refused`), and the module docstring.
+12. [x] Modify `plugins/factory/sfactory/merge/lane.py`: add `CHECKS`, `OUTCOMES`, `REFUSED`, `SHA_WORD`, `failure_cause`, `Lane.start`, `Lane.configured`, `Lane.refused` and `Lane.publish_and_start`; update `run`'s excepts, `turn` (a refused entry tried again first, held while refused; the untested tip started), `prepare`, `judge` (`without_checks`, NONE started, a refusal held), `put_out` (keeps a `checks` put-out's candidate), `landed`'s branch deletes, `pending` and `landing`'s cause; update the module docstring's checks lines.
+13. [x] Modify `plugins/factory/sfactory/merge/unasked.py`: add `fixed` and the new `decide`, and the docstring's third rule.
+14. [x] Modify `plugins/factory/sfactory/merge/cli.py`: `checks` gets `start` under `STEP_NAME` and waits on the commit; `landed` writes `cause`; `lane` gets `start` and `configured`; `ci_configured` also reads checks on the default branch's newest commit.
+15. [x] Modify `plugins/factory/sfactory/flow.py`: add `asked_again`.
+16. [x] Modify `plugins/factory/sdlc/catalog.toml`: add the role `lands`.
+17. [x] Modify `plugins/factory/sfactory/sdlc.py`: add `Block.needs_before` and `needs_elsewhere` (roles), `_names` in place of `_needs_after` (and its parse, with the load problem for a name that is no catalog role), `flow_steps`, `_role_of`, `_gist`, the new `landing_problems` and `elsewhere_problems`; `live_problems` refuses and `check` warns of the latter.
+18. [x] Modify `plugins/factory/sfactory/ci/control.py`: key `held_jobs` by run and attempt; add `ATTEMPTS`, `held_attempts` and `tip_words`; read the tip and its tests in `snapshot`; read usual times from any branch in `pipeline`; add `tip`, `tip_ci` and the tip's words to `summary`.
+19. [x] Create `plugins/factory/sfactory/ci/testnames.toml` with the four runners, each with its pattern, sample and the test it names.
+20. [x] Create `plugins/factory/sfactory/ci/measure.py` as shown, with `lede`, `lines`, `place_lines`, `rerun_lines`, `window_words` and `summary` as their tables say.
+21. [x] Create `plugins/factory/sfactory/ci/fulltests.py` as shown.
+22. [x] Modify `plugins/factory/sfactory/ci/cli.py`: `status_text` prints the tip's sentence from `tip_words`; `status` prints `fulltests.text` and `--json` carries `tests`.
+23. [x] Modify `plugins/factory/sdlc/blocks/ci-checks.toml`: the new `name`, `does` (without the retired key's words, with the `refused` ending), `needs_before = ["opens_pr"]` and `refused` in `outcomes`.
+24. [x] Modify `plugins/factory/sdlc/blocks/lane.toml`: `role = "lands"` and the new `does` (without the retired key's words).
+25. [x] Modify `plugins/factory/sdlc/blocks/queue.toml`: `needs_elsewhere = ["lands"]`.
+26. [x] Modify `plugins/factory/sdlc/blocks/landed.toml`: `does` says a `checks` put-out goes to the build, which follows implement-feature's "When the tests failed", and that the log is the step's cause.
+27. [x] Modify `plugins/factory/sdlc/blocks/unasked.toml`: add the third rule to `does` and `landing.ask_after_failed_tests` to `reads`.
+28. [x] Modify `plugins/factory/sdlc/blocks/implement-feature.toml`: add `does` and update the comment.
+29. [x] Modify `plugins/factory/sdlc/blocks/quick-change.toml`: extend `does` and update the comment.
+30. [x] Modify `plugins/factory/sdlc/flows/feature-delivery.json`: delete `checks`; update `open-pr`, `report-merge`, `approve-merge`, `queue`, `landed` and the description as shown.
+31. [x] Modify `plugins/factory/sdlc/flows/quick-change.json`: delete `checks`; update `open-pr`, `approve-merge`, `queue`, `landed` and the description.
+32. [x] Modify `plugins/factory/sdlc/flows/design-to-main.json`: delete the `checks` patch and the report's `checks` input; update the words.
+33. [x] Modify `plugins/factory/sdlc/processes/upgrade.json`: its `checks` step's `exits` gain `"refused": "end"`.
+34. [x] Modify `plugins/factory/sdlc/processes/skills-review.json`: its `checks` step's `exits` gain `"refused": "end"`.
+35. [x] Modify `plugins/factory/skills/implement-feature/SKILL.md`: the re-entry sentence and the new section "When the tests failed".
+36. [x] Modify `plugins/factory/skills/quick-change/SKILL.md`: its failed-checks sentence ends at the pointer to implement-feature's section.
+37. [x] Create `plugins/factory/evals/implement-feature-failed-tests-fixes-code-is-done/case.yaml`.
+38. [x] Create `plugins/factory/evals/implement-feature-failed-tests-fixes-code-is-done/scaffold.sh`.
+39. [x] Create `plugins/factory/evals/implement-feature-failed-tests-fixes-code-is-done/prompt.md`.
+40. [x] Create `plugins/factory/evals/implement-feature-failed-tests-fixes-code-is-done/graders/result-done.md`.
+41. [x] Create `plugins/factory/evals/implement-feature-failed-tests-fixes-code-is-done/graders/code-fixed.md`.
+42. [x] Create `plugins/factory/evals/implement-feature-failed-tests-fixes-code-is-done/graders/assertion-kept.md`.
+43. [x] Modify `plugins/factory/evals/report-reads-its-inputs-is-done/prompt.md`: the merge report's inputs as they become (looks, evals, review, diff) and its new instruction.
+44. [x] Create `plugins/factory/evals/report-reads-its-inputs-is-done/graders/tests-at-landing.md`: the page says the full tests run at landing, never that they passed or did not run.
+45. [x] Modify `engine/engine/factory.py`: import `ci_fulltests` and `ci_measure` and name them in `__all__`.
+46. [x] Modify `engine/engine/ops.py`: add `tests_read`; add `FlowView.full_tests` and set it in `flow_view`.
+47. [x] Modify `engine/engine/api.py`: add `TESTS_FORM` and the read `tests`.
+48. [x] Modify `engine/engine/desk/ci_pages.py`: `finding`'s tip sentence and mark from `tip_words`; `ci_project_page` takes `tests` and renders `tests_part`, led by `measure.lede`, with its four sub-parts and every unread and empty case.
+49. [x] Modify `engine/engine/desk/pages.py`: `flow_body` opens with `view.full_tests`.
+50. [x] Modify `engine/engine/desk/server.py`: the project CI route reads `ops.tests_read` through the reading keeper and passes it to `ci_project_page`.
+51. [x] Modify `engine/engine/desk/samples.py`: `ci_snapshot()` gets `tip` and `tip_ci="passed"`; a Tests sample (the unit "CI" with 14 checks, the landing place and one placed step, and the sample week of "The week's measures"; both settings groups) passed to the CI sample page.
+52. [x] Modify `.github/workflows/factory-ci-suite.yml`: run `PYTHONPATH=plugins/factory python3 -m sfactory ci init`, which rewrites it from `render_suite()` and touches no workflow's triggers (`factory ci check` passes).
+53. [x] Modify `docs/factory-ci.md`: add the section "The full tests": what they are (the workflows a lane push starts), where they run and how to move them (the gestures table), the week's measures with each source, the runner registry, the Tests settings, the conformance suite, what a commit merged by hand reads as, and a CI with no port; and say that the generated triggers are Part 2's.
+54. [x] Modify `docs/factory-toml.md`: add `ask_after_failed_tests` to the `[landing]` section and the homes table; name the Tests form under `[ci]` and `[landing]`.
+55. [x] Modify `docs/factory-sdlc.md`: the `factory:ci-checks` row ("Run the full tests", its `refused` ending), the block fields `needs_before` and `needs_elsewhere` (roles), the delivery-flow paragraph and the review-then-CI sentence.
+56. [x] Modify `docs/designs/merge-gate.md`: the merge question no longer waits for the checks; the full tests run at landing.
+57. [x] Modify `docs/designs/delivery-flow.md`: the delivery flow's steps without `checks`.
+58. [x] Create `tests/ci_contract.py` with `StartContract`.
+59. [x] Modify `tests/test_ci.py`: `FakeProvider` gains `full_tests`, `start` and `attempts`; add tests 1–7 and 47–49.
+60. [x] Modify `tests/test_ci_suites.py`: add test 8.
+61. [x] Create `tests/test_ci_fulltests.py` with tests 9–14.
+62. [x] Create `tests/test_ci_measure.py` with tests 15–21.
+63. [x] Modify `tests/test_lane.py`: add tests 22–31; give the forge stub's `base_ci` an `untested` field and a `files` answer, and its git fake a record of pushes.
+64. [x] Modify `tests/test_merge.py`: add tests 32–35, and update the `read` call at its old signature and the fakes' `commit_checks`.
+65. [x] Modify `tests/test_delivery_flow.py`: add test 36, and remove the assertions that named `checks`.
+66. [x] Modify `tests/test_flow.py`: add tests 37–38; the revise walk and the `step_needs_checkout` case without `checks`.
+67. [x] Modify `tests/test_report_steps.py`: `report-merge`'s inputs without `checks` (test 39).
+68. [x] Modify `tests/test_script_outcomes.py`: no `checks → sync` case for feature-delivery and quick-change (test 39).
+69. [x] Modify `tests/test_suite_flows.py`: `CALLERS` without feature-delivery and quick-change, and `refused → end` on upgrade and skills-review (test 39).
+70. [x] Modify `tests/test_settings_kinds.py`: add test 40.
+71. [x] Modify `tests/test_pr_events.py`: add test 41, and rewrite the conflict test with distinct heads and a commit match.
+72. [x] Modify `tests/test_sdlc.py`: add test 42, and rename `_needs_after` to `_names` in its existing case.
+73. [x] Modify `engine/tests/test_config_live.py`: add test 43.
+74. [x] Modify `engine/tests/test_ci_desk.py`: add test 44.
+75. [x] Modify `engine/tests/test_every_face.py`: add test 50.
+76. [x] Run the tests named in Testing Approach (`python3 -m unittest tests.test_ci tests.test_ci_suites tests.test_ci_fulltests tests.test_ci_measure tests.test_lane tests.test_merge tests.test_delivery_flow tests.test_report_steps tests.test_flow tests.test_script_outcomes tests.test_suite_flows tests.test_settings_kinds tests.test_pr_events tests.test_sdlc tests.test_confighome tests.test_evals`, and `(cd engine && python -m unittest tests.test_ci_desk tests.test_config_live tests.test_every_face)` with `(cd engine && python -m mypy engine)`), then `factory ci check`, `factory sdlc check` and skillcheck, and fix what they report.
 
 ## Acceptance Criteria
 
@@ -2508,7 +2502,7 @@ re-runs and both settings groups; the unread and nothing-landed cases are held b
 - [ ] A change put out for failed tests goes to the build with the log, and after the fix lands with no person asked on the earlier yes; with `[landing] ask_after_failed_tests = true` the person is asked (tests 29, 37).
 - [ ] The same tests failing again at landing share one cause key, `landed` writes it as the declared cause, and the engine asks continue or stop and never an approval (tests 30, 31, 38).
 - [ ] `fulltests.places` lists the step of role `lands` first, always, with why, and every step of role `ci` in the flows in force with the step after it; the CI page, the flow's page (`FlowView.full_tests`, in the step names the page shows), `factory ci status` and the API's `tests` read show it (tests 10, 11, 13, 44, 49, 50).
-- [ ] A "Run the full tests" step placed, moved or taken out with `draft-add` and `draft-publish` is read by the next run and by `places` (test 43); a run in flight following it at its next step boundary is proven in Part 2, blocked by #695 ([design-part-2.md](design-part-2.md)).
+- [ ] A "Run the full tests" step placed, moved or taken out with `draft-add` and `draft-publish` is read by the next run and by `places` (test 43); a run in flight following it at its next step boundary is #695's own proof, for every step.
 - [ ] `sdlc.live_problems` refuses "Run the full tests" with no step of role `opens_pr` before it and a project whose flows queue changes with no step of role `lands`, each with its words and why; `factory sdlc check` warns of both; a placement before the merge question passes (test 42).
 - [ ] `ci/measure.py` `week()` derives every figure of the ask's D (runs per landed change and job-minutes by place; the clock and runner wait; yes to landed; landings whose tests failed, fix rounds, go-on-or-stop runs; the flaky list by check and test and the world's re-runs; the lane's waiting, longest wait and landings an hour) from the CI port's runs, jobs (held by run and attempt) and attempts, the lane's queue (which also says which commits the landing judged) and the run log, each worked out by hand in a test; a sample with no time is left out, never 0 (tests 15–20, 47).
 - [ ] An unread figure is None in `Week` and `summary`, and "not read: <why>" in `lines`, the CLI, the API and the Desk, never 0; nothing landed and not read each have one sentence, `measure.lede`, which the Tests part and `factory ci status` lead with (tests 21, 44, 49).
@@ -2528,29 +2522,24 @@ re-runs and both settings groups; the unread and nothing-landed cases are held b
 - [x] Is the whole designed before building? Yes: Part 1 is this file; Part 2 (the generated triggers, `[ci]
   pull_requests`) is designed whole in [design-part-2.md](design-part-2.md) with its files, setting, tests and
   checklist, built second because this task's own run waits on its pull request's tests. It waits for no open run
-  of a project to wait on a branch's CI (`control.branch_waits`), and lists `891` and `695` in its `blocked_by`.
-- [ ] How is Part 2 filed? Recommended: as its own task, blocked by 891 and 695, whose design is
-  [design-part-2.md](design-part-2.md) moved to the path `factory task design-path` gives it, because an unattended
-  run files no task and the build of 891 must not build it.
-- [x] A run in flight moving to a new placement at its next step boundary: the engine pins every run to the flows it
-  started with, and #695 ("Running runs move to a changed flow at their next step") is open. Settled: Part 2 holds
-  the case and its test (a delivery run past `build` whose flow gains "Run the full tests" before `approve-merge`
-  runs it at its next step) and lists `695` in its `blocked_by`, so nothing of ask C is left to another task.
-- [ ] Part 2 now waits for #695 as well as for this task, so its saving (the 138 runs a pull request or main's push
-  started) waits for #695 too. Recommended: keep it so, because the principal asked for the whole finished with
-  nothing left to a follow-up; if #695 lags, the in-flight case can move to a Part 3 of its own without changing
-  Part 2's design.
-- [ ] Placing "Run the full tests" after `queue` (it tests the head again, which the lane does not land as it is).
+  of a project to wait on a branch's CI (`control.branch_waits`), and lists `891` in its `blocked_by`.
+- [x] How is Part 2 filed? The principal: as its own task, blocked by 891 only, whose design is
+  [design-part-2.md](design-part-2.md); the principal files it, the build does not.
+- [x] A run in flight moving to a new placement at its next step boundary. The principal: that is #695's own proof,
+  for every step; Part 2 keeps only its own guard (`control.branch_waits`), and neither its blockers nor its tests
+  name #695, so the saving waits for no other task. Done in the build: #695 and the case taken out of
+  design-part-2.md.
+- [x] Placing "Run the full tests" after `queue` (it tests the head again, which the lane does not land as it is).
   Recommended: allow it and let the week's "test step" row show the cost, because nothing breaks and a refusal would
   be a rule about one flow's order.
-- [ ] A project that runs a test runner the registry does not hold: it gets check-level rows only until an entry is
+- [x] A project that runs a test runner the registry does not hold: it gets check-level rows only until an entry is
   added to `ci/testnames.toml` by a pull request. Recommended: keep the registry the factory's for now, because no
   project yet runs another runner, and a project-side extension would be a settings key this repository's engine
   cannot read while this task is built.
-- [ ] A flaky test the list names twice in a week: file a fix task for it? Recommended: yes, as a follow-up task that
+- [x] A flaky test the list names twice in a week: file a fix task for it? Recommended: yes, as a follow-up task that
   reads `measure.reruns` (the practice `testing.no-flaky`: fix or quarantine with an owner), because this task
   measures and names them and a filing rule is its own decision.
-- [ ] The every-project CI page: a "Runs per landed change" column? Recommended: no, leave it to the project page's
+- [x] The every-project CI page: a "Runs per landed change" column? Recommended: no, leave it to the project page's
   Tests part, because each project's week costs its own CI reads and the ask names the project page.
 - [ ] Should the landing flow's test be its own step (split the lane into build, test and land steps)? Recommended:
   no. The lane's step calls the same CI-port `start` the block runs, because splitting would break the train of
@@ -2574,3 +2563,34 @@ re-runs and both settings groups; the unread and nothing-landed cases are held b
   with why, and the flaky list makes every hidden flake seen.
 - [x] The measures' window is the last seven days, "this week" in the principal's words: a calendar fact, not a
   setting.
+- [x] The principal's answers at approval: placing the step after the queue is allowed and the measure shows it; an
+  unknown runner gets the flaky list by check only; a flaky test seen twice files no task here (a follow-up); no
+  runs-per-landed-change column on the every-project page; the three carried over are kept.
+- [x] Test groups (task 899): the build adds no refusal, check or type that forbids a later input naming groups.
+  `Provider.start` and `full_tests` say in their docstrings, and `FullTests` where the unit is defined, that naming
+  groups later is an added argument whose default is all. So `StartContract`'s signature case holds `commit` and
+  `name` first and lets any further parameter have a default, rather than "exactly `commit` and `name`" as the
+  acceptance line words it.
+- [ ] `implement-feature.toml` gets no `does` (item 28 asks for one): `tests/test_sdlc.py`
+  (`BlockDescriptionsAreTheSkills`, `test_every_stage_has_a_block_that_names_only_its_skill`) holds that a skill
+  block's description is its skill's own. Recommended: keep it so; the skill's "When the tests failed" section says
+  the rule, and the block's comment points to it. Item 28 is ticked with that.
+- [ ] `ci/model.py` `Snapshot` has a third new field, `tip_error`, beside `tip` and `tip_ci`: the "not read: <why>"
+  sentence of `tip_words` needs the reason the tip was not read. Recommended: keep, because otherwise the why is lost.
+- [ ] `merge/gitrepo.py` `refused` leaves out git's words for a commit missing from the local clone ("bad object",
+  "unpacker error", "does not match any"): those are not the forge refusing, and `start` fetches and pushes again.
+  Recommended: keep, because otherwise a missing commit is held as refused for good.
+- [ ] `plugins/factory/evals/report-reads-its-inputs-is-done/scaffold.sh` changed too (not in the Files table): the
+  merge report's new inputs had to exist for the case to run. The grader `tests-at-landing.md` asks that the page says
+  the tests run at landing; a regex grader cannot prove the absence of "passed", so that half rests on the rubric's
+  words. Recommended: accept.
+- [ ] Sample figures: `fmt.duration` writes "10 min" where the design's sample text has "10 min 58 s", and `fmt.share`
+  rounds to "12%" where it has "13%". The tests hold what the one formatter writes. Recommended: keep the formatter.
+- [ ] `engine/engine/readings.py` keeps the `ci.tests` reading on the CI snapshot's reader, with `week.since` and
+  `week.now` as clock fields so the reading's version does not change on every tick. Recommended: keep.
+- [ ] Two test files the Files table does not list held the old `checks` step of the delivery flows and had to change
+  with them: `tests/test_step_waits.py` (the CI-waiting step is now the landing flow's `land`, and the delivery flows
+  have none) and `engine/tests/test_scenarios.py` (the shipped quick change walked without `checks`; the red case is put
+  out at landing, goes to the build with the log and lands with its yes kept; the case of a `checks` step hearing a
+  conflict while it waits is gone with the step, its conflict now found by the lane, as the lane's conflict case shows).
+  Recommended: accept, because they test the flows this task changes.

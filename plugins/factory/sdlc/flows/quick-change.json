@@ -1,6 +1,6 @@
 {
   "name": "Quick change",
-  "description": "A small task (a colour, a touch-up, a copy fix), or any task you want built with no stop before the merge: a short design checked by code, one build that changes, tests what it touched and syncs the docs, a lighter review, the PR (opened held) and CI on it, and the reviewed work pushed with CI on it again. No design review and no design approval. Your approval of the merge stays (or the project's [landing] rules); the lane lands it, and the task closes once its rollout is healthy.",
+  "description": "A small task (a colour, a touch-up, a copy fix), or any task you want built with no stop before the merge: a short design checked by code, one build that changes, tests what it touched and syncs the docs, a lighter review, the reviewed work pushed to its PR (opened held), your yes, and landing it: the full tests run at landing. No design review and no design approval. Your approval of the merge stays (or the project's [landing] rules); the lane lands it, and the task closes once its rollout is healthy.",
   "simple": true,
   "department": "engineering",
   "triggers": [
@@ -82,25 +82,13 @@
     {
       "id": "open-pr",
       "block": "factory:open-pr",
-      "description": "Push the reviewed work and open its PR with the review in it, held for you: CI runs on it, and it waits for your yes",
+      "description": "Push the reviewed work and open its PR with the review in it, held for you: it waits for your yes, and the full tests run at landing",
       "inputs": {
         "body": {
           "from": "bar",
           "file": "review-gate.md"
         },
         "hold": "true"
-      }
-    },
-    {
-      "id": "checks",
-      "block": "factory:ci-checks",
-      "description": "Wait for the checks on the head you are asked about: red goes back to the build with the failed jobs' log; merged by you, it goes to the lane",
-      "on_fail": {
-        "back_to": "build"
-      },
-      "exits": {
-        "merged": "queue",
-        "conflict": "sync"
       }
     },
     {
@@ -144,7 +132,7 @@
       "block": "factory:approve",
       "description": "Approve the merge",
       "asks": "always",
-      "shows": "the change, its checks and its review; approving is for the work as it is now, and puts it in the lane onto main",
+      "shows": "the change and its review; approving is for the work as it is now and puts it in the lane onto main, which runs the full tests on it with main as it is: a failure there goes back to the build, and its fix lands on this yes unless [landing] ask_after_failed_tests says to ask again",
       "review": {
         "set": "code",
         "files": [
@@ -181,36 +169,22 @@
     {
       "id": "queue",
       "block": "factory:queue",
-      "description": "Put it in the lane: you said yes (or merged it yourself), and the yes is its place in line",
+      "description": "Put it in the lane: you said yes, and the yes is its place in line",
       "requires": {
-        "any": [
-          {
-            "approve-merge": "approved"
-          },
-          {
-            "checks": "merged"
-          }
-        ]
+        "approve-merge": "approved"
       }
     },
     {
       "id": "landed",
       "block": "factory:landed",
-      "description": "Wait for the landing: the lane tests it on main as it is and lands that, then its rollout; healthy, the task closes. Put out, it goes back: a conflict to the sync, red checks to the build with the log",
+      "description": "Wait for the landing: the lane runs the full tests on it with main as it is and lands that, then its rollout; healthy, the task closes. Put out, it goes back: a conflict to the sync, failed tests to the build with the log, and the fix lands on your yes unless [landing] ask_after_failed_tests says to ask again",
       "exits": {
         "conflict": "sync",
         "checks": "build",
         "rollout": "end"
       },
       "requires": {
-        "any": [
-          {
-            "approve-merge": "approved"
-          },
-          {
-            "checks": "merged"
-          }
-        ]
+        "approve-merge": "approved"
       },
       "on_fail": {
         "back_to": "build"

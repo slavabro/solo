@@ -1,0 +1,26 @@
+# The test runners whose failed-test lines the flaky list reads (ci/measure.py `failed_tests`).
+# Another runner is one entry: its pattern names the test in `test` (and its module in `where` when printed apart),
+# and its sample is a line it must read, with the test that line names (`names`; tests/test_ci_measure.py holds each).
+[[runner]]
+name = "unittest"
+pattern = '\b(?:FAIL|ERROR): (?P<test>\w+) \((?P<where>[A-Za-z_][\w.]*)\)'
+sample = "FAIL: test_x (tests.test_lane.LaneStartsTests)"
+names = "tests.test_lane.LaneStartsTests.test_x"
+
+[[runner]]
+name = "pytest"
+pattern = '\bFAILED (?P<test>\S+::\S+)'
+sample = "FAILED tests/test_cart.py::test_total - AssertionError"
+names = "tests/test_cart.py::test_total"
+
+[[runner]]
+name = "go test"
+pattern = '--- FAIL: (?P<test>\S+)'
+sample = "--- FAIL: TestTotal (0.01s)"
+names = "TestTotal"
+
+[[runner]]
+name = "jest"
+pattern = '✕ (?P<test>[^\n(]+?)\s*(?:\(\d+ ?m?s\))?$'
+sample = "  ✕ adds the quantity (12 ms)"
+names = "adds the quantity"

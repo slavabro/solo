@@ -121,9 +121,11 @@ class CiWaits(unittest.TestCase):
         project = shipped_project()
         waited = flow.events_waited(project)
         self.assertLessEqual({"ci.branch_passed", "ci.branch_failed", "lane.landed", "lane.out"}, waited)
-        for pid, step in (("feature-delivery", "checks"), ("quick-change", "checks"), ("landing", "land")):
-            entry = next(e for e in flow.plan(project, pid) if e["id"] == step)
-            self.assertLessEqual({"ci.branch_passed", "ci.branch_failed"}, set(entry["waits"]), (pid, step))
+        entry = next(e for e in flow.plan(project, "landing") if e["id"] == "land")
+        self.assertLessEqual({"ci.branch_passed", "ci.branch_failed"}, set(entry["waits"]))
+        for pid in ("feature-delivery", "quick-change"):  # the full tests run at landing, not in the delivery flows
+            self.assertFalse([e["id"] for e in flow.plan(project, pid)
+                              if {"ci.branch_passed", "ci.branch_failed"} & set(e.get("waits", ()))], pid)
 
     def test_ci_on_a_lane_candidate_is_sent_with_the_commit_a_waiting_pass_matches(self):
         from sfactory import events

@@ -32,8 +32,8 @@ from urllib.parse import quote
 
 from .. import atonce, confighome, runner
 from .. import gh as gh_mod
-from .model import Health, Job, Kind, Pipeline, Runner, State, Target
-from .providers import Provider, ProviderError
+from .model import Attempt, Health, Job, Kind, Pipeline, Runner, State, Target
+from .providers import Provider, ProviderError, StartRefused
 from .settings import CiSettings
 
 VAR_TARGET, VAR_LIGHT, VAR_HEAVY, VAR_ORDER = "FACTORY_CI_TARGET", "FACTORY_CI_LIGHT", "FACTORY_CI_HEAVY", "FACTORY_CI_ORDER"
@@ -53,6 +53,16 @@ Run = Callable[..., subprocess.CompletedProcess[str]]
 # (`pipelines`) still shows the run.
 _finished: dict[tuple[str, str, int], tuple[Job, ...]] = {}
 _finished_lock = threading.Lock()
+
+
+NAME_LINE = re.compile(r"^name:\s*['\"]?(?P<name>[^'\"#\n]+?)['\"]?\s*(#.*)?$", re.MULTILINE)
+LANE_PROBE = "lane/0"  # a lane branch, as Provider.start pushes one: a workflow whose push filters take it is the full tests'
+
+
+def workflow_name(path: str, text: str) -> str:
+    """The name a workflow's runs carry: its top-level `name:`, else its path, as GitHub names it."""
+    found = NAME_LINE.search(text)
+    return found.group("name").strip() if found else path
 
 
 def iso(stamp: object) -> float | None:
@@ -310,6 +320,64 @@ class GitHubActions(Provider):
                 self._sleep(3)
         self.gh(f"{base}/rerun", method="POST")
 
+    # ---- the full tests ---------------------------------------------------------------------------------------------
+
+    def full_tests(self, files: dict[str, str]) -> tuple[tuple[str, str], ...]:
+        """The workflows a push to a lane branch starts (their `push` branch filters, written out, take `lane/<n>`):
+        where the lane has always tested its candidate and where `start` pushes. Never a workflow only a pull
+        request, a schedule, another workflow's end or a call starts (a docs check, a retry, a reusable workflow),
+        whether or not it calls the router; never one on a push with no branch filter, which every branch starts."""
+        from ..merge.decide import glob_regex
+
+        return tuple((workflow_name(path, text), path) for path, text in sorted(files.items())
+                     if (filters := push_branches(text))
+                     and any(glob_regex(f).match(LANE_PROBE) for f in filters if not f.startswith("!")))
+
+    def start(self, commit: str, name: str) -> bool:
+        from ..events import LANE_HEADS
+        from ..merge.gitrepo import GitError, PlainGit, refused as refused_for_good
+
+        mine = {n for n, _ in self.full_tests(self.ci_files(None))}
+        try:
+            found = self.pipelines_where(commit=commit)
+        except ProviderError as e:
+            raise ProviderError(f"the runs on {commit[:12]} could not be read to start its tests: {e}") from None
+        if any(p.workflow in mine or not mine for p in found):
+            return False  # a run of them is on the commit, going or ended: tested once
+        git, branch = PlainGit(self.root), f"{LANE_HEADS}{name}"
+        refused = git.push(commit, branch, force=True)  # a branch already at the commit: git pushes nothing, no new run
+        if refused and not refused_for_good(refused):  # a commit this checkout has not got yet (a pull request
+            try:                                        # pushed from elsewhere): brought, pushed
+                git.fetch(commit)
+            except GitError as e:
+                raise ProviderError(f"{commit[:12]} could not be fetched to start its tests: {e}") from None
+            refused = git.push(commit, branch, force=True)
+        if refused:
+            kind = StartRefused if refused_for_good(refused) else ProviderError
+            raise kind(f"the full tests on {commit[:12]} could not be started (a push to {branch}): {refused}")
+        return True  # pushed, or the branch was already at the commit and its run has not shown yet: nothing new
+
+    def attempts(self, pipeline: Pipeline) -> tuple[Attempt, ...]:
+        out = []
+        for n in range(1, pipeline.attempt):
+            run = self.gh(f"repos/{{owner}}/{{repo}}/actions/runs/{pipeline.id}/attempts/{n}") or {}
+            jobs = [self._job(j) for j in self.every(f"repos/{{owner}}/{{repo}}/actions/runs/{pipeline.id}/attempts/{n}"
+                                                     "/jobs", "jobs")]
+            failed = tuple(j.name for j in jobs if j.state in (State.FAILED, State.CANCELLED))
+            minutes = sum((j.finished or j.started) - j.started for j in jobs if j.started is not None) / 60
+            log = self._attempt_log(pipeline.id, n) if failed else ""
+            out.append(Attempt(n, str(run.get("conclusion") or "").lower(), failed, minutes, log))
+        return tuple(out)
+
+    def _attempt_log(self, pipeline_id: str, n: int) -> str:
+        """The failed jobs' log of one attempt (`gh run view --attempt`); "" when GitHub no longer keeps it."""
+        try:
+            done = gh_mod.call(self.root, "run", "view", pipeline_id, "--attempt", str(n), "--log-failed",
+                               runner=self._run)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            raise ProviderError(f"gh run view failed: {e}") from None
+        return "" if done.returncode else (done.stdout or "")
+
     def plumbing(self) -> tuple[str, ...]:
         return (ROUTER_JOB, f"* / {ROUTER_JOB}")  # called as a reusable workflow, GitHub prefixes the caller's job
 
@@ -474,7 +542,7 @@ def render_suite() -> str:
 # Generated by `factory ci init` from .factory.toml [ci.suites]; `factory ci check` fails when it differs. Do not edit.
 #
 # A test suite split across parallel jobs by measured time (docs/designs/test-sharding.md): `plan` (how many shards, from
-# the last default-branch run's timings; none yet: the suite's ceiling), the shards, and `verify`, which proves they
+# the last successful run's timings, wherever it ran; none yet: the suite's ceiling), the shards, and `verify`, which proves they
 # together ran every unit exactly once and keeps this run's timings for the next. Call it from a job named as the check:
 #
 #   engine:
@@ -530,13 +598,13 @@ jobs:
           GH_TOKEN: ${{{{ github.token }}}}
           SUITE: ${{{{ inputs.suite }}}}
           FACTORY: ${{{{ inputs.factory }}}}
-          BRANCH: ${{{{ github.event.repository.default_branch }}}}
           CALLER: ${{{{ github.workflow_ref }}}}
         run: |
           set -euo pipefail
-          # The last successful default-branch run's merged timings (none: a first run, or expired: a cold start).
+          # The last successful run's merged timings, wherever it ran (the full tests run where a flow starts them,
+          # not on the default branch); none: a first run, or expired: a cold start.
           file="${{CALLER#*/.github/workflows/}}"; file="${{file%%@*}}"
-          run=$(gh run list --workflow "$file" --branch "$BRANCH" --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty' || true)
+          run=$(gh run list --workflow "$file" --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty' || true)
           mkdir -p prior
           if [ -n "$run" ]; then gh run download "$run" -n "timings-$SUITE" -D prior || true; fi
           args=(); [ -f prior/merged.json ] && args=(--timings prior/merged.json)
