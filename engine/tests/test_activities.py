@@ -643,6 +643,43 @@ class HeardTest(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNone(await ops.run_heard(env.client, run))  # nothing runs: nothing heard
         self.assertIsNone(await ops.run_heard(env.client, SimpleNamespace(ended=None, open_step=None, workflow="x")))
 
+    async def test_of_two_running_activities_the_one_heard_last_is_what_the_run_was_last_heard_doing(self):
+        from datetime import datetime, timedelta, timezone
+        from types import SimpleNamespace
+
+        from temporalio.api.workflow.v1 import PendingActivityInfo
+        from temporalio.converter import DataConverter
+
+        from engine import ops
+
+        at = datetime(2026, 12, 1, tzinfo=timezone.utc)
+
+        def pending(name: str, beat: datetime) -> PendingActivityInfo:
+            info = PendingActivityInfo(activity_id=name)
+            info.activity_type.name = name
+            info.last_heartbeat_time.FromDatetime(beat)
+            return info
+        older, newer = pending("cloning", at), pending("testing", at + timedelta(seconds=60))
+        run = SimpleNamespace(ended=None, open_step=SimpleNamespace(step="prepare"), workflow="w")
+        for listed in ([newer, older], [older, newer]):  # whichever Temporal lists first
+            described = SimpleNamespace(raw_description=SimpleNamespace(pending_activities=listed))
+            handle = SimpleNamespace(describe=mock.AsyncMock(return_value=described))
+            client = SimpleNamespace(get_workflow_handle=lambda wid: handle, data_converter=DataConverter.default)
+            got = await ops.run_heard(client, run)
+            assert got is not None
+            self.assertEqual((got.what, got.at), ("testing", "2026-12-01T00:01:00+00:00"))
+
+    def test_the_cli_says_how_long_ago_from_when_it_was_heard_as_it_draws_the_line(self):
+        from engine import cli, ops
+
+        heard = ops.Heard("check", "a Bash call in flight", "2026-12-01T00:00:00+00:00")
+        moment = 1796083200.0  # 2026-12-01T00:00:00 UTC, the moment it was heard
+        self.assertEqual(cli.heard_words(heard, now=moment + 2520), "42 min ago: a Bash call in flight")  # 2520 s
+        self.assertEqual(cli.heard_words(heard, now=moment - 30), "<1 s ago: a Bash call in flight")  # a clock behind
+        overdue = ops.Heard("check", "a Bash call in flight", "2026-12-01T00:00:00+00:00", overdue=True)
+        self.assertEqual(cli.heard_words(overdue, now=moment + 2520),
+                         "42 min ago: a Bash call in flight (overdue: asked whether to stop it)")
+
 
 class ProcessTest(unittest.TestCase):
     def test_a_group_whose_leader_exited_is_still_stopped(self):

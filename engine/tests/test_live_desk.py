@@ -517,8 +517,15 @@ class _Handle:
         self.engine, self.workflow = engine, workflow
 
     async def describe(self) -> Any:
+        from temporalio.client import WorkflowExecutionStatus
         from temporalio.service import RPCError, RPCStatusCode
 
+        if self.workflow in self.engine.rollouts:  # a rollout that runs, where it is kept in its memo
+            progress = self.engine.rollouts[self.workflow]
+
+            async def memo_value(key: str, default: Any = None, type_hint: Any = None) -> Any:
+                return progress if key == "progress" else default
+            return argparse.Namespace(status=WorkflowExecutionStatus.RUNNING, memo_value=memo_value)
         if self.workflow != self.engine.workflow:
             raise RPCError("not found", RPCStatusCode.NOT_FOUND, b"")
         return self.engine.described
@@ -527,15 +534,49 @@ class _Handle:
         return {}  # a feed that has said nothing yet
 
 
-class _Engine:
-    """Temporal as the Desk's client reaches it, with fixed facts: no schedule, feed or poller, and the open run's
-    workflow with one activity whose last heartbeat was at `beat`."""
+class _Record:
+    """A product's deploy record that takes requests and pauses, with fixed facts: one production instance on the lab
+    machine, joined and last checked in at `seen`, which runs the one release it deployed then; none paused."""
 
-    def __init__(self, workflow: str, beat: datetime) -> None:
+    can = frozenset({"request", "pause", "join"})
+
+    def __init__(self, seen: str) -> None:
+        self.seen = seen
+
+    def entries(self, root: Path, environment: str) -> list[Any]:
+        from engine.factory import deploy_inventory, deploy_settings
+        place = deploy_settings.Place("machine", {"machine": "lab"})
+        return [deploy_inventory.Entry(environment, "main", place, holder="lab", generation=1, since=self.seen,
+                                       seen=self.seen)] if environment == "production" else []
+
+    def rollouts(self, root: Path, record_name: str, until: Any = None) -> list[Any]:
+        from engine.factory import deploy_model
+        return [deploy_model.Rollout(version="3" * 40, started=self.seen, outcome="deployed", ended=self.seen,
+                                     pr=43, title="change 3", id="r3")]
+
+    def paused(self, root: Path, record_name: str) -> str | None:
+        return None
+
+
+PRODUCT = '''
+[deploy]
+record = "github-deployments"
+order = ["production"]
+[deploy.environments.production]
+url = "https://{instance}.example"
+health = { path = "/health" }
+'''  # one product, its instances' health checked, its record one that takes requests (so its rollout runs are read)
+
+
+class _Engine:
+    """Temporal as the Desk's client reaches it, with fixed facts: no schedule, feed or poller; the open run's
+    workflow with one activity whose last heartbeat was at `beat`; and `rollouts`, each running where its memo says."""
+
+    def __init__(self, workflow: str, beat: datetime, rollouts: dict[str, Any] | None = None) -> None:
         from temporalio.api.workflow.v1 import PendingActivityInfo
         from temporalio.converter import DataConverter
 
-        self.workflow, self.data_converter = workflow, DataConverter.default
+        self.workflow, self.data_converter, self.rollouts = workflow, DataConverter.default, rollouts or {}
         info = PendingActivityInfo(activity_id="1")
         info.activity_type.name = "agent"
         info.last_heartbeat_time.FromDatetime(beat)
@@ -555,7 +596,7 @@ class _Engine:
     def list_workflows(self, query: str = "", **kw: Any) -> _Nothing:
         return _Nothing()
 
-    def get_workflow_handle(self, workflow: str) -> _Handle:
+    def get_workflow_handle(self, workflow: str, **kw: Any) -> _Handle:
         return _Handle(self, workflow)
 
     async def count_workflows(self, query: str = "") -> Any:
@@ -564,19 +605,21 @@ class _Engine:
 
 class ClockTest(unittest.TestCase, Isolated, Served):
     """A kept reading's value holds facts, never a measure to the read's moment (an age, "now", a countdown): a re-read
-    that found the same facts is the same version, a Still and never a push. Every reading kind the registry declares
-    is read here: each one this Desk's hub serves (a declared fetch) twice over the same facts, the clock moved
-    between, and its versions must be equal; the fields a reader declares as the read's moment (`Reader.clock`, by
-    their paths) are what the change test leaves out (`live.clock_fields`), and nothing else is. A kind the hub does
-    not serve is read only inside another's read (production's parts, a run page's), so its value reaches a page only
-    as part of a read held here, and the hub refuses it."""
+    that found the same facts is the same version, a Still and never a push. Each kind this Desk's hub serves (a
+    declared fetch) is read twice over the same facts, the clock moved between, and its versions must be equal; the
+    fields a reader declares as the read's moment (`Reader.clock`, by their paths) are what the change test leaves out
+    (`live.clock_fields`), and nothing else is. A kind the hub does not serve is refused by it here, never read on its
+    own: production's parts (the deploy record, pause, releases and inventory, an instance's health, a rollout run, an
+    environment's flows) are read inside production's read, over one product that has each, so their values are in a
+    version this test holds; a kind a page reads as it draws, inside no served read (flow.reads, run.woke,
+    machine.report), is only refused."""
 
     MOVE = 61.0  # chosen: past a minute, so an age kept in seconds or minutes moves; well inside every bound a fixture
-    # fact sits near (the 24 h windows, a reader's stale, a step's usual)
+    # fact sits near (the 24 h windows, a reader's stale, a step's usual, an instance's silent_after_minutes)
 
     def setUp(self) -> None:
         self.base = self.isolate(self)
-        self.repo, state, tmp = make_repo(self, "true")
+        self.repo, state, tmp = make_repo(self, "true", PRODUCT)
         self.addCleanup(tmp.cleanup)
         (self.repo / ".factory/tasks.toml").write_text('[tracker]\nkind = "memory"\n[buckets]\norder = ["M1"]\n')
         for args in (("add", "-A"), ("commit", "-q", "-m", "a tracker"), ("push", "-q", "origin", "main")):
@@ -601,13 +644,24 @@ class ClockTest(unittest.TestCase, Isolated, Served):
         agentsession.ask(self.open.id, "check", "Which branch?")  # and its session waits on a person since then
         machines = [registry.Machine("lab", "Lab box", ("ci",), heard_at.isoformat(), heard_at.isoformat(),
                                      {"cores": 4, "load": 0.5})]
-        engine = _Engine("flow-open", heard_at)
+        from engine import production
+        from engine.factory import deploy_health, deploy_model, deploy_releases
+        from engine.models import RolloutProgress
+        from engine.workflows.rollout import rollout_id
+        going = RolloutProgress(version="4" * 40, by="desk", doing="soaking", since=heard_at.isoformat(), wave=1,
+                                waves=2, soak_minutes=30)  # soaking since a moment ago: its soak left shrinks
+        engine = _Engine("flow-open", heard_at, {rollout_id("local/demo", "production"): going})
+        merges = [deploy_releases.Release("4" * 40, deploy_releases.PASSED, 44, "change 4"),
+                  deploy_releases.Release("3" * 40, deploy_releases.PASSED, 43, "change 3")]
 
         async def client(settings: EngineSettings) -> Any:
             return engine
         for patch in (mock.patch.object(self.desk, "_client", client),
                       mock.patch.object(ops, "fleet", lambda settings: machines),  # the machine registry, as kept
-                      mock.patch.object(usage, "PROJECTS", transcripts)):
+                      mock.patch.object(usage, "PROJECTS", transcripts),
+                      mock.patch.dict(production.RECORDS, {"github-deployments": _Record(heard_at.isoformat())}),
+                      mock.patch.dict(deploy_releases.SOURCES, {"merges": lambda root, branch, gate, running=(): merges}),
+                      mock.patch.object(deploy_health, "probe", lambda probe: deploy_model.Health("healthy", "answered 200"))):
             patch.start()
             self.addCleanup(patch.stop)
 
@@ -653,6 +707,19 @@ class ClockTest(unittest.TestCase, Isolated, Served):
         self.assertIsNotNone(first["run.heard"].value)  # the open run's activity was heard: the instance is read
         self.assertEqual([i["run"] for i in first["inbox"].value[0]], [self.open.id])  # a wait, since a moment
         self.assertEqual(first["overview.runs"].value.counted.open.keys(), again["overview.runs"].value.counted.open.keys())
+        [product] = first["production"].value.products  # its parts were read, each with facts, inside its version
+        [instance] = product.instances
+        parts = {"deploy.inventory": product.inventory, "deploy.record": instance.rollouts,
+                 "instance.health": instance.health, "deploy.paused": instance.paused,
+                 "deploy.releases": product.releases, "rollout.run": product.rollouts["production"],
+                 "environment.flows": product.flows["production"]}
+        for kind, part in parts.items():
+            with self.subTest(kind):
+                self.assertEqual((part.reader.kind, part.error), (kind, ""))
+                self.assertIsNotNone(part.value)
+        self.assertEqual((instance.health.value.state, product.rollouts["production"].value.doing,
+                          instance.running.pr), ("healthy", "soaking", 43))
+        self.assertTrue(product.next)  # delivery decided its next release from them, inside the same version
 
     def test_a_declared_clock_field_is_left_out_of_the_version_and_nothing_else(self):
         """The declaration is what the change test reads: the open steps' times move between two reads of the run

@@ -1134,7 +1134,9 @@ def ci_trend(r: Reads) -> str:
 def steps_trend(r: Reads) -> str:
     """Where flow time went in the trend window: each (flow, step)'s share of the time runs spent in steps, an open
     step counted with its time as of the run log's read (`Counted.open`: a step waiting for a decision is time too),
-    and said ("one still open")."""
+    and said with the moment it is counted to ("one still open, counted to 09:05"): that read's time, drawn with no
+    live key, so a re-read that found nothing new (a Still) moves neither it nor the shares, and a redraw or a fresh
+    load moves both."""
     if (unknown := runlog_unread(r, "Time per step", "/runs")) is not None:
         return unknown
     spent: dict[tuple[str, str, str], list[float]] = {}
@@ -1150,13 +1152,15 @@ def steps_trend(r: Reads) -> str:
     if not whole:
         return tile("Time per step", "/runs", empty(f"No step ran in the last {r.days} days."))
     open_steps = {(x.project, x.process, x.open_step.step) for x in r.runs if not x.ended and x.open_step}
+    read = r.runs_read.read_at if r.runs_read is not None and r.runs_read.read_at is not None else r.now
+    still_open = f" · one still open, counted to {moment(read)}"  # the read's moment: the open time is counted to it
     rows = []
     for (project, process, step), took in spent.items():
-        note = (f"{ui_fmt.share(sum(took), whole)} · {plural(len(took), 'time')}"
-                + (" · one still open" if (project, process, step) in open_steps else ""))
+        note = (e(f"{ui_fmt.share(sum(took), whole)} · {plural(len(took), 'time')}")
+                + (still_open if (project, process, step) in open_steps else ""))
         named = step_name(r, project, process, step)
         rows.append((f'{e(named or "—")} <span class="note">{e(flow_name(r, project, process))}</span>', sum(took),
-                     e(note)))
+                     note))
     rows.sort(key=lambda x: -x[1])
     project, process, step = max(spent, key=lambda k: sum(spent[k]))
     top = step_name(r, project, process, step)

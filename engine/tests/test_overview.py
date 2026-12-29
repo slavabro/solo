@@ -563,12 +563,16 @@ class TrendsTest(unittest.TestCase):
         self.assertIn('Review the code <span class="note">took the most, 99%</span>', html)  # 540 + 3600 of 4200 s
         self.assertIn('Check the build <span class="note">QA</span>', html)  # the step and the flow by name
         self.assertNotIn("review <", html)
-        self.assertIn("one still open", html)
+        self.assertIn('one still open, counted to <time datetime="2026-11-18T09:00:00+00:00" data-clock>',
+                      html)  # no run log read given: counted as of the page's moment, and said
         self.assertIn("From 2 runs.", html)  # what the shares rest on, however few
         read = overview.counted(runs, NOW.timestamp() - 1800)  # the run log's read, half an hour into the open step
         self.assertEqual(read.open, {overview.open_key("rv", 1): 1800.0})  # its time as of that read, a fact of it
-        later = overview.steps_trend(reads(runs=runs, steps=names, counted=read))  # drawn later: the read's, not now's
-        self.assertIn("took the most, 98%", later)  # 540 + 1800 of 2400 s, not 99% as of now
+        kept = Reading(overview.Window(runs, {}, read), NOW.timestamp() - 1800, reader=READERS["overview.runs"])
+        later = overview.steps_trend(reads(runs=runs, steps=names, counted=read, runs_read=kept))  # drawn later
+        self.assertIn("took the most, 98%", later)  # the read's, not now's: 540 + 1800 of 2400 s, not 99% as of now
+        self.assertIn('one still open, counted to <time datetime="2026-11-18T08:30:00+00:00" data-clock>',
+                      later)  # the moment the shares are counted to, with no live key: a Still never moves it alone
         only = overview.steps_trend(reads(runs=[runs[1]], steps=names))  # nothing ended yet: an open step is time too
         self.assertNotIn("No step ran", only)
         self.assertIn("one still open", only)
