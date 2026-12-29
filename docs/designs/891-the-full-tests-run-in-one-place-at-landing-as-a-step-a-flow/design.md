@@ -2585,6 +2585,11 @@ re-runs and both settings groups; the unread and nothing-landed cases are held b
   merge report's new inputs had to exist for the case to run. The grader `tests-at-landing.md` asks that the page says
   the tests run at landing; a regex grader cannot prove the absence of "passed", so that half rests on the rubric's
   words. Recommended: accept.
+- [ ] The same case's `graders/page-and-finding.md` changed too (not in the Files table, build round 5, sent back by
+  the `evals` step): it looked for `abc123`, the commit the old `checks` input named; with no checks input the page
+  has no reason to name a commit, so it now looks for a fact from any of the new inputs (the review's commit, the
+  looks' 390 width, the review's nit). `tests-at-landing.md` had used `(?is)`, which the eval runner's JavaScript
+  regex refuses; it now gives `flags: i` and `[\s\S]` as the other graders do. Recommended: accept.
 - [ ] Sample figures: `fmt.duration` writes "10 min" where the design's sample text has "10 min 58 s", and `fmt.share`
   rounds to "12%" where it has "13%". The tests hold what the one formatter writes. Recommended: keep the formatter.
 - [ ] `engine/engine/readings.py` keeps the `ci.tests` reading on the CI snapshot's reader, with `week.since` and
