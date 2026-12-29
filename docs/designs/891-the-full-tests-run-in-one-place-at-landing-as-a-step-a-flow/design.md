@@ -2061,7 +2061,8 @@ sample passes one). `tests_part` leads with the decision and then its parts, all
 4. **"Settings"**: one `form_grid` per home. Live: the two `[landing]` fields (a select "Off: your yes stands" /
    "On: ask again", a number for candidates), each with its home and what it does as its help, posting to
    `/act/settings-set`. In the code: `provider`, `order` and `gate` as values with their help and a link "Change
-   them in CI's settings below" (`#settings`). The re-run rule as a fact with its `fixed` reason.
+   them in CI's settings below" (`#settings`) when the page has CI's settings form, else where to add `[ci]`
+   (built so: a link to an anchor the page lacks fails `test_desk_links`). The re-run rule as a fact with its `fixed` reason.
 
 `finding()` ends with the tip's sentence and mark from `control.tip_words` in place of "The latest run on main".
 
