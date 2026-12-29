@@ -25,7 +25,7 @@ from engine.factory import flow as factory_flow
 from engine.factory import limits as factory_limits
 from engine.factory import report_layout, report_page, ui_form
 from engine.factory import templates as factory_templates
-from engine.factory import tasks_model, tasks_port, tasks_settings, tasks_store
+from engine.factory import tasks_model, tasks_port, tasks_settings, tasks_store, ui
 from engine.readings import Reading
 from engine.settings import EngineSettings
 
@@ -117,8 +117,9 @@ def run() -> str:
 
 def run_going() -> str:
     """A run still going and resumable: the page shows Pause, Stop, Resume and the log behind "More actions"."""
+    heard = ops.Heard("build", "a Bash call in flight: make test", (NOW - timedelta(minutes=3)).isoformat())
     return pages.run_page(settings(), flow_view(), run_record(ended=False, resumable=True, executor="engine"), [],
-                          Reading(ops.Waits(), _read_now()), None)
+                          Reading(ops.Waits(), _read_now()), None, heard=Reading(heard, _read_now()))
 
 
 def _pause(state: str) -> factory_flow.WaitOf:
@@ -513,8 +514,12 @@ def _product() -> Any:
              instance("production", "internal", "healthy", "", rolled(51, "deployed", 20), rolled(50, "superseded", 70)),
              instance("production", "eu", "degraded", "worker: queue 4 min behind", rolled(51, "deployed", 19)))
     newest = deploy_releases.Release("52a21797c0ffee52", deploy_releases.PASSED, 52, "Faster product search")
+    from engine import models
+    rolling = models.RolloutProgress(version=newest.version, by="person", doing="soaking",
+                                     since=(NOW - timedelta(minutes=4)).isoformat(), wave=1, waves=2, soak_minutes=15)
     return production.ProductView(
-        PROJECT, "shop", deploy, views, releases=Reading([newest], live), ci_gate="CI OK",
+        PROJECT, "shop", deploy, views, rollouts={"production": Reading(rolling, live)},
+        releases=Reading([newest], live), ci_gate="CI OK",
         next=(delivery.Next("staging", "current", "staging runs #52, the newest release that passed CI"),
               delivery.Next("production", "waits", "#52 waits for your yes before wave 1 (internal)",
                             newest.version, "#52", newest.title)))
@@ -930,6 +935,15 @@ def decide() -> str:
          "form": {"template": "pr-review", "sections": [{"title": "Verdict", "answer": "Approve."}],
                   "boxes": ["Tests cover the change", "The release note says it"]}}
     return inbox_pages.decide_page(settings(), b, TOKEN, waiting=True)
+
+
+def live_states() -> str:
+    """A live page's state word in each of its five states, each with its time, and a part held under a person's edit
+    with its "Updated" note: the design system's samples of a page that stays current (/design)."""
+    states = "".join(f"<p>{ui.live_state(shown=state, at=_T, closed=state == 'lost')}</p>" for state, _, _ in ui.STATES)
+    held = (f'<div class="live updated">{ui.updated_note(template=False)}<p>A part someone is typing in keeps what '
+            'they see; its newest version waits behind Show.</p></div>')
+    return states + held
 
 
 # one entry per moved page; the build adds each as its page moves. A page that reads the clock takes NOW.

@@ -26,6 +26,7 @@ def main() -> int:
         return 1
     print(f"factory desk: serving on {settings.listen} as {settings.desk_url}; open the link `factory engine desk` "
           "prints", file=sys.stderr)
+    desk.listen()  # the stores' and the worker's change notices, so an open page hears of a change at once
     desk.warm()
     desk.report_self()
     try:

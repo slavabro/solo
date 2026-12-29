@@ -83,6 +83,11 @@ def ci(*pipes: Any, stuck: tuple[Any, ...] = (), online: int = 0, busy: int = 0)
     return {"local/demo": Reading(snap, NOW.timestamp())}
 
 
+def since(at: datetime) -> str:
+    """A moment as a live part draws it, through the one formatter (`ui.clock`): its instant, whatever the zone."""
+    return f'since <time datetime="{at.astimezone(timezone.utc).isoformat(timespec="seconds")}" data-clock>'
+
+
 def reads(**kw: Any) -> overview.Reads:
     live = kw.pop("live", None) or pages.Live(snap(), pollers={"b1": NOW})
     return overview.Reads(live=live, now=NOW.timestamp(), **kw)
@@ -328,7 +333,7 @@ class FlowOfWorkTest(unittest.TestCase):
                   backlog={"local/demo": tasks(open=9, blocked=2, in_flow=1)},
                   ci=ci(pipe("queued", (job("queued", 240),)), online=2, busy=2))
         html = overview.flow_html(r)
-        self.assertIn("Work has waited longest at Waiting for you: 2 days.", html)
+        self.assertIn(f"Work has waited longest at Waiting for you: {since(NOW - timedelta(days=2))}", html)
         self.assertIn('data-state="bottleneck"', self.stage(html, "Waiting for you"))
         self.assertEqual(html.count('data-state="bottleneck"'), 1)
         self.assertIn("9 <span", self.stage(html, "Backlog"))
@@ -336,21 +341,37 @@ class FlowOfWorkTest(unittest.TestCase):
         running_ = self.stage(html, "Running")  # the run at a decision is counted where it waits, not here
         self.assertIn('1 <span class="note">run</span>', running_)
         self.assertIn("1 at Apply the change", running_)  # the step's name, never its id
-        self.assertIn("the oldest ready for review open 5 h", self.stage(html, "Factory PRs"))
+        self.assertIn(f"the oldest ready for review open {since(NOW - timedelta(hours=5))}", self.stage(html, "Factory PRs"))
         ci_html = self.stage(html, "CI")
         self.assertIn('1 <span class="note">queued</span>', ci_html)
-        self.assertIn("the longest wait 4 min", ci_html)
+        self.assertIn(f"the longest waiting {since(NOW - timedelta(minutes=4))}", ci_html)
         self.assertIn("0 of 2 own runners free", ci_html)
 
     def test_a_run_in_a_step_past_how_far_its_usual_strays_is_slow(self):
         history = [run("ok", 20 + i, id=f"ap-{i}", steps=[step("apply", 3600 * (20 + i), took)])
                    for i, took in enumerate((30, 60, 90, 120))]  # usually 75 s, straying up to 225 s
-        html = overview.flow_html(reads(runs=history, running=running(now_run("ap-9"))))
+        slow = run(None, 0.2, id="ap-9", steps=[step("apply", 600, None)])  # in the run log's window, as it is open
+        html = overview.flow_html(reads(runs=[slow, *history], running=running(now_run("ap-9"))))
         stage = self.stage(html, "Running")
         self.assertIn("<span>1 slow</span>", stage)
-        self.assertIn("Apply the change for 10 min, usually 1 min", stage)
-        quick = overview.flow_html(reads(runs=history, running=running(now_run("ap-8", since=90))))
-        self.assertNotIn("slow", self.stage(quick, "Running"))
+        self.assertIn(f"Apply the change {since(NOW - timedelta(minutes=10))}", stage)  # a moment, never an age
+        self.assertIn("usually 1 min", stage)  # a usual is a duration: a fact of the history, not of the clock
+        quick = run(None, 0.1, id="ap-8", steps=[step("apply", 90, None)])
+        self.assertNotIn("slow", self.stage(overview.flow_html(reads(runs=[quick, *history],
+                                                                     running=running(now_run("ap-8", since=90)))),
+                                            "Running"))
+
+    def test_a_run_turning_slow_is_a_fact_of_the_run_logs_read_so_its_re_read_finds_it(self):
+        """Slow comes with time alone: the read counts it as of its own moment (Window.counted), so the re-read at
+        the reader's fresh is a new version when a run turns slow, and the part is pushed it."""
+        history = [run("ok", 20 + i, id=f"ap-{i}", steps=[step("apply", 3600 * (20 + i), took)])
+                   for i, took in enumerate((30, 60, 90, 120))]
+        going = run(None, 0.1, id="ap-9", steps=[step("apply", 90, None)])
+        before = overview.counted([going, *history], NOW.timestamp())
+        after = overview.counted([going, *history], NOW.timestamp() + 600)
+        self.assertEqual((before.slow, after.slow), ((), ("ap-9",)))
+        r = reads(runs=[going, *history], running=running(now_run("ap-9", since=90)), counted=before)
+        self.assertNotIn("slow", self.stage(overview.flow_html(r), "Running"))  # as the read found it: not yet
 
     def test_ci_stuck_and_waiting_are_said_in_the_stage_the_finding_and_needs_you(self):
         queued = job("queued", 900)
@@ -359,7 +380,8 @@ class FlowOfWorkTest(unittest.TestCase):
         r = reads(ci=ci(pipe("queued", (queued,)), stuck=(stuck,)))
         self.assertIn("<span>1 stuck</span>", self.stage(overview.flow_html(r), "CI"))
         broken = overview.problems(r, SETTINGS)
-        self.assertIn("CI: 1 job waits for a runner, the longest 15 min.", overview.finding(r, SETTINGS, broken))
+        self.assertIn(f"CI: 1 job waits for a runner, the longest {since(NOW - timedelta(minutes=15))}",
+                      overview.finding(r, SETTINGS, broken))
         needs = overview.needs_html(broken)
         self.assertIn("<span>CI job stuck</span>", needs)
         self.assertIn("no runner has the label it asks for", needs)
@@ -475,7 +497,7 @@ class RunCountTest(unittest.TestCase):
         waiting = FlowOfWorkTest.stage(self, html, "Waiting for you")  # type: ignore[arg-type]
         self.assertIn('2 <span class="note">waiting</span>', waiting)
         self.assertIn("1 run waits for the spend switch", waiting)
-        self.assertIn("the oldest has waited 3 h", waiting)
+        self.assertIn(f"the oldest waiting {since(NOW - timedelta(hours=3))}", waiting)
 
     def test_running_and_drafts_take_no_part_in_the_longest_wait(self):
         draft = repos.PR(8, "t", "https://x/8", "factory/y", True, (NOW - timedelta(days=9)).isoformat())
@@ -483,7 +505,7 @@ class RunCountTest(unittest.TestCase):
                   github={"/r/demo": repos.RepoGitHub(gh("passing").ci, Reading((draft,), 1.0))},
                   ci=ci(pipe("queued", (job("queued", 240),))))
         html = overview.flow_html(r)
-        self.assertIn("Work has waited longest at CI: 4 min.", html)
+        self.assertIn(f"Work has waited longest at CI: {since(NOW - timedelta(minutes=4))}", html)
         self.assertIn('data-state="bottleneck"', FlowOfWorkTest.stage(self, html, "CI"))  # type: ignore[arg-type]
 
     def test_a_run_on_a_task_is_named_by_its_title_and_its_project_when_there_are_several(self):
@@ -508,10 +530,14 @@ class RunCountTest(unittest.TestCase):
         unread = overview.waiting_part(reads(waiting=[item]), SETTINGS, "f")
         self.assertIn("Approve the design: #7", unread)  # the title not read yet: the step and the task's number
 
-    def test_a_sections_age_is_taken_at_the_pages_moment_never_from_the_epoch(self):
+    def test_a_sections_time_is_its_reads_own_never_from_the_epoch(self):
+        """A section says when it was read as that read's time of day (`ui.clock`), never an age, which would go untrue
+        with no redraw, and never a time worked out from the epoch."""
         html = overview.projects_html(reads(github={"/r/demo": gh("passing")}), SETTINGS)
-        self.assertIn("2 min ago", html)
-        self.assertNotIn("days ago", html)
+        read_at = NOW - timedelta(seconds=120)  # gh()'s reading
+        self.assertIn(f'<time datetime="{read_at.isoformat()}" data-clock>', html)
+        self.assertNotIn("1970", html)
+        self.assertNotIn(" ago", html)
 
     def test_the_day_charts_label_today_and_the_peak(self):
         runs_ = [run("ok", 1)] + [run("ok", 48 + i, id=f"p{i}") for i in range(3)]
@@ -540,16 +566,27 @@ class TrendsTest(unittest.TestCase):
         self.assertIn('class="hollow"', html)
         self.assertIn("didn’t finish</span>", html)  # the legend names the shape
 
-    def test_time_per_step_says_which_took_the_most_and_counts_an_open_step_to_now(self):
+    def test_time_per_step_says_which_took_the_most_and_counts_an_open_step_as_of_the_read(self):
         runs = [run("ok", 3, steps=[step("check", 3 * 3600, 60), step("review", 3 * 3600 - 60, 540)]),
                 run(None, 1, id="rv", steps=[step("review", 3600, None)])]
         names = {"local/demo": Reading({"qa": {"check": "Check the build", "review": "Review the code"}}, 1.0)}
         html = overview.steps_trend(reads(runs=runs, steps=names))
-        self.assertIn('Review the code <span class="note">took the most, 99%</span>', html)
+        self.assertIn('Review the code <span class="note">took the most, 99%</span>', html)  # 540 + 3600 of 4200 s
         self.assertIn('Check the build <span class="note">QA</span>', html)  # the step and the flow by name
         self.assertNotIn("review <", html)
-        self.assertIn("one still open", html)
+        self.assertIn('one still open, counted to <time datetime="2026-11-18T09:00:00+00:00" data-clock>',
+                      html)  # no run log read given: counted as of the page's moment, and said
         self.assertIn("From 2 runs.", html)  # what the shares rest on, however few
+        read = overview.counted(runs, NOW.timestamp() - 1800)  # the run log's read, half an hour into the open step
+        self.assertEqual(read.open, {overview.open_key("rv", 1): 1800.0})  # its time as of that read, a fact of it
+        kept = Reading(overview.Window(runs, {}, read), NOW.timestamp() - 1800, reader=READERS["overview.runs"])
+        later = overview.steps_trend(reads(runs=runs, steps=names, counted=read, runs_read=kept))  # drawn later
+        self.assertIn("took the most, 98%", later)  # the read's, not now's: 540 + 1800 of 2400 s, not 99% as of now
+        self.assertIn('one still open, counted to <time datetime="2026-11-18T08:30:00+00:00" data-clock>',
+                      later)  # the moment the shares are counted to, with no live key: a Still never moves it alone
+        only = overview.steps_trend(reads(runs=[runs[1]], steps=names))  # nothing ended yet: an open step is time too
+        self.assertNotIn("No step ran", only)
+        self.assertIn("one still open", only)
 
     def test_step_names_not_read_show_a_dash_and_why_never_an_id(self):
         runs = [run("ok", 3, steps=[step("review", 3 * 3600, 60)])]

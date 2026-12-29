@@ -24,7 +24,7 @@ from datetime import datetime, timezone
 from http import HTTPStatus
 from pathlib import Path
 
-from engine.factory import stores
+from engine.factory import install, stores
 from engine.settings import EngineSettings
 
 SCOPES = {"read": "reads everything", "act": "reads and acts, as a person at the Desk would",
@@ -94,6 +94,7 @@ def _db(settings: EngineSettings) -> Iterator[sqlite3.Connection]:
 
 
 COLUMNS = "name, scope, kind, made_at, used_at"
+CLI = "cli"  # the CLI's own token's name: reserved (`make` refuses it), made and replaced by `cli_token` alone
 
 
 def make(settings: EngineSettings, name: str, scope: str, kind: str) -> str:
@@ -105,6 +106,8 @@ def make(settings: EngineSettings, name: str, scope: str, kind: str) -> str:
         raise TokenError(f"unknown scope {scope!r} (known: {', '.join(SCOPES)})")
     if (scope == "machine") != name.startswith("machine-"):  # a machine's name is reserved for its own token
         raise TokenError("machine-<id> names a joined machine's own token, and only that")
+    if name == CLI:  # reserved as a machine's is: the CLI makes and replaces its own (`cli_token`)
+        raise TokenError(f"{CLI} names this machine's CLI's own token, which it makes itself; choose another name")
     if kind not in KINDS:
         raise TokenError(f"unknown kind {kind!r} (a token is a person's or a script's: person, script)")
     if (kind == "machine") != (scope == "machine"):
@@ -185,6 +188,30 @@ def redeem(settings: EngineSettings, code: str) -> bool:
     with _db(settings) as con:
         gone = con.execute("DELETE FROM codes WHERE hash = ? AND expires >= ?", (_hash(code.strip()), time.time()))
         return gone.rowcount == 1
+
+
+def cli_token(settings: EngineSettings) -> str:
+    """The CLI's own read token on this machine, as the Desk has its own: made the first time a CLI read of the Desk's
+    API needs it, kept in the config folder (`install.CLI_TOKEN`, the user's alone) and in the store by its hash, and
+    made again when it was revoked or the store no longer holds it. Its name is reserved (`make` refuses it), so it
+    replaces only its own. Made under the store's write lock, the file read again inside it: CLIs that start at once
+    share the one token the first of them made, and none revokes another's."""
+    token = str(install.read_cli_token() or "")
+    if token and (held := check(settings, token)) is not None and (held.name, held.scope) == (CLI, "read"):
+        return token
+    with _db(settings) as con:  # BEGIN IMMEDIATE: one CLI at a time decides
+        token = str(install.read_cli_token() or "")  # another CLI may have made it while this one waited
+        if token and con.execute("SELECT 1 FROM tokens WHERE hash = ? AND name = ? AND scope = 'read'",
+                                 (_hash(token), CLI)).fetchone():
+            return token
+        con.execute("DELETE FROM tokens WHERE name = ? AND scope = 'read' AND kind = 'person'", (CLI,))  # its own
+        if con.execute("SELECT 1 FROM tokens WHERE name = ?", (CLI,)).fetchone():  # made by hand before it was reserved
+            raise TokenError(f"a token named {CLI} was made by hand: revoke it (factory engine token revoke {CLI}) so "
+                             "the CLI can have its own")
+        token = PREFIX + secrets.token_urlsafe(32)
+        con.execute("INSERT INTO tokens VALUES (?, ?, 'read', 'person', ?, NULL)", (CLI, _hash(token), _now()))
+        install.write_cli_token(token)  # inside the lock: a CLI waiting on it reads this one
+    return token
 
 
 def machine_token(settings: EngineSettings, machine_id: str) -> str:

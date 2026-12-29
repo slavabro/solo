@@ -9,7 +9,10 @@ from __future__ import annotations
 
 import datetime as dt
 import statistics
+from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import datetime, timezone, tzinfo
+from typing import Any
 
 DASH = "—"
 # A figure is outside its usual when it lies past the upper quartile by this many times the spread between the quartiles
@@ -106,6 +109,21 @@ def ago(seconds: float | None) -> str:
 MOMENT = "%a %d %b %H:%M"  # how a moment reads everywhere: `Mon 16 Nov 06:00` (the Desk's `when` draws the same)
 
 
+def clock(at: float, now: float | None = None, tz: tzinfo | None = None) -> str:
+    """A moment as a page says it: a time of day, 24-hour, when it is today (as of `now`): `14:03`; else as every moment
+    reads (`MOMENT`): `Thu 19 Nov 23:59`. In `tz` (None: this machine's): a face gives the engine's zone. What a part
+    says when it was read: an age would go untrue with no timer to redraw it, a moment never does. The page's one script
+    writes the same form in the same zone (`clockText`)."""
+    when = datetime.fromtimestamp(at, tz)
+    today = datetime.fromtimestamp(now, tz) if now is not None else datetime.now(tz)
+    return f"{when.hour:02d}:{when.minute:02d}" if when.date() == today.date() else when.strftime(MOMENT)
+
+
+def iso(at: float) -> str:
+    """An instant as ISO 8601 in UTC, to the second: what a page's `<time datetime>` carries for its script."""
+    return datetime.fromtimestamp(at, timezone.utc).isoformat(timespec="seconds")
+
+
 def moment(at: dt.datetime, zone: dt.tzinfo | None = None) -> str:
     """A moment in `zone` (None: this machine's), e.g. `Mon 16 Nov 06:00`; a naive one is UTC, as the stores keep."""
     return (at if at.tzinfo else at.replace(tzinfo=dt.timezone.utc)).astimezone(zone).strftime(MOMENT)
@@ -123,6 +141,44 @@ def instant(iso: str, zone: dt.tzinfo | None = None) -> str:
 def plural(n: int, word: str, many: str | None = None) -> str:
     """`1 step`, `2 steps`; `many` for a word that doesn't take an s (`1 entry`, `2 entries`)."""
     return f"{n:,} {word if n == 1 else many or word + 's'}"
+
+
+# The live hub's measures as every face says them (the System page, `factory engine live`): each field's label, keyed
+# by the field's name (factory_runtime.live Measures; a test holds every field of it here, but `since`, said as the
+# moment the counts start, and the lag pair), in the order shown; `lag` is the pair lag_last / lag_max (`live_lag`).
+LIVE_MEASURES = {"viewers": "Streams open", "keys": "Reads watched", "changes": "Changes heard", "pushes": "Pushes",
+                 "polls": "Page asks a timer would have made", "lag": "From change to page, last / worst",
+                 "reconnects": "Streams that came back"}
+NO_PUSH = "no push yet"  # the lag before any push: never 0
+
+
+def tenths(seconds: float) -> str:
+    """Seconds to 0.1 s, as a lag reads (Python's rounding of the float: 0.44 is "0.4 s")."""
+    return f"{seconds:.1f} s"
+
+
+def live_lag(m: Mapping[str, Any]) -> str:
+    """The lag pair, last / worst, or NO_PUSH before any push."""
+    last, worst = m.get("lag_last"), m.get("lag_max")
+    return NO_PUSH if last is None or worst is None else f"{tenths(last)} / {tenths(worst)}"
+
+
+def live_measures(m: Mapping[str, Any], since: str) -> list[tuple[str, str]]:
+    """(label, value) for each of the live hub's measures (a Measures' fields), counts with thousands marks and the lag
+    by `live_lag`, after the moment they are counted since (`since`, written by the face's one time formatter)."""
+    return [("Counted since", since)] + [(label, live_lag(m) if key == "lag" else f"{m[key]:,}")
+                                         for key, label in LIVE_MEASURES.items()]
+
+
+def live_finding(m: Mapping[str, Any], since: str) -> str:
+    """The measures' finding, with what the stream saved: `3 streams watch 7 reads; the last push came 0.4 s after its
+    change; 40 pushes where a timer would have asked 960 times. Counted since 09:12.`"""
+    watch = "watches" if m["viewers"] == 1 else "watch"
+    lag = (f"the last push came {tenths(m['lag_last'])} after its change" if m.get("lag_last") is not None
+           else NO_PUSH)
+    saved = f"{plural(m['pushes'], 'push', 'pushes')} where a timer would have asked {plural(m['polls'], 'time')}"
+    return (f"{plural(m['viewers'], 'stream')} {watch} {plural(m['keys'], 'read')}; {lag}; {saved}. "
+            f"Counted since {since}.")
 
 
 def share(part: float, whole: float) -> str:

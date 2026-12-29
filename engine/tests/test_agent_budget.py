@@ -30,8 +30,10 @@ class Scheduling(unittest.TestCase):
     def test_temporal_tries_a_session_once_and_the_flow_s_rule_takes_every_failure(self):
         """A session the world failed (a crash, a signal, a worker that died) ends the step `failed` with the world's
         class, and the flow's one rule runs it again once for each cause (sfactory/flow.py `_failed_again`): no count
-        of tries here."""
-        self.assertEqual(flow.AGENT_OPTIONS["retry_policy"].maximum_attempts, 1)
+        of tries here. Temporal's retry stays open only for a person's pause (#789: Activity pause continues on the
+        next attempt); any other attempt after the first is refused `Lost` before it starts, which never retries."""
+        policy = flow.AGENT_OPTIONS["retry_policy"]
+        self.assertEqual((policy.maximum_attempts, policy.non_retryable_error_types), (0, ["Lost"]))
         self.assertFalse(hasattr(flow, "WORLD_TRIES") or hasattr(flow, "INTERRUPT_RETRY"))
 
     def test_the_class_the_workflow_sets_is_the_run_logs(self):

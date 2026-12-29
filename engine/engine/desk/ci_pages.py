@@ -15,10 +15,9 @@ from itertools import permutations
 from typing import Any, TypeAlias
 from urllib.parse import urlencode
 
-from engine import readings
 from engine.readings import Reading
 from engine.desk.pages import shown as with_age
-from engine.desk.pages import (Col, actions, ago, alert, as_of, change_started, live_region, project_label, project_url, tab_back, confirm_button, confirm_page, details, e, empty, info, layout, lede,
+from engine.desk.pages import (Col, actions, alert, as_of, change_started, live_region, project_label, project_url, tab_back, confirm_button, confirm_page, details, e, empty, info, layout, lede,
                                link, mark, mechanics, notice, part, plural, post_form, table)
 from engine.factory import display as display_mod
 from engine.factory import ui_list
@@ -141,7 +140,7 @@ def ci_page(settings: EngineSettings, rows: list[tuple[str, Reading[Snapshot]]],
         [Col("Project", phone=False), Col("Runs on"), Col("Order"), Col("Stuck"), Col("Own runners online", num=True)],
         projects)
     body += part("Runs", pipelines_table(pipes, now, with_project=True), info(PIPELINES_INFO))
-    return layout("CI", "/ci", settings, None, live_region("ci", readings.every(*(r for _, r in rows)), body))
+    return layout("CI", "/ci", settings, None, live_region("ci", (r for _, r in rows), body))
 
 
 def pipelines_table(rows: list[tuple[str, Snapshot, Pipeline]], now: float, with_project: bool = False) -> str:
@@ -159,7 +158,8 @@ def _runs(rows: list[tuple[str, Snapshot, Pipeline]], now: float, with_project: 
         cells = [link(ci_url(name), project_label(name))] if with_project else []
         cells += [state_mark(p.state), f'{link(pipeline_url(name, p.id), p.workflow)}<div class="note">'
                   f'{e(p.title[:80])}</div>', f"<code>{e(p.branch[:40])}</code>", progress(snap.views.get(p.id)),
-                  duration(p.took()), e(ago(now - p.created) if p.created else "—")]
+                  duration(p.took()), ui.clock(p.created) if p.created else "—"]  # a time of day: a live part's
+        # age would go untrue between pushes
         out.append(cells)
     cols = [Col("Project", phone=False)] if with_project else []
     cols += [Col("Result"), Col("Workflow", phone=False), Col("Branch"), Col("Progress"), Col("Took", num=True),
@@ -180,13 +180,13 @@ def orders(targets: list[str]) -> list[tuple[str, ...]]:
 
 def ci_project_page(settings: EngineSettings, name: str, read: Reading[Snapshot], form: str, note: str,
                     now: float) -> str:
-    snap, often = read.value, readings.every(read)
-    if snap is None:  # nothing read yet: the page keeps asking, and shows the CI once it is read
-        return layout(f"{project_label(name)} · CI", "/ci", settings, None, live_region("ci-now", often, as_of(read)),
+    snap = read.value
+    if snap is None:  # nothing read yet: its read's end is pushed, and the page shows the CI once it is read
+        return layout(f"{project_label(name)} · CI", "/ci", settings, None, live_region("ci-now", [read], as_of(read)),
                       project=name, tab="ci")
     note_line = alert("unknown", "Note", e(snap.error)) if snap.error else ""
-    body = note + live_region("ci-now", often, note_line + lede(finding(snap)) + as_of(read))
-    body += targets_section(snap, name, form, often)
+    body = note + live_region("ci-now", [read], note_line + lede(finding(snap)) + as_of(read))
+    body += targets_section(snap, name, form, read)
     body += settings_section(snap, name, form)  # forms are never in a live region: nothing moves under a click
     if snap.stuck:
         body += stuck_section(snap, name, form)
@@ -204,11 +204,11 @@ def ci_project_page(settings: EngineSettings, name: str, read: Reading[Snapshot]
     rest += mechanics([("CI system", e(snap.provider)),
                        ("Gate", e(snap.gate) if snap.gate else "none named ([ci] gate)"),
                        ("Order from", "the Desk (live)" if snap.order_source == "live" else ".factory.toml")])
-    body += live_region("ci-runs", often, rest)
+    body += live_region("ci-runs", [read], rest)
     return layout(f"{project_label(name)} · CI", "/ci", settings, None, body, project=name, tab="ci")
 
 
-def targets_section(snap: Snapshot, name: str, form: str, every: float) -> str:
+def targets_section(snap: Snapshot, name: str, form: str, read: Reading[Snapshot]) -> str:
     """Where CI runs: the targets' table kept current (a live region); the order's buttons outside it, so nothing
     moves under a click."""
     rows = []
@@ -250,7 +250,7 @@ def targets_section(snap: Snapshot, name: str, form: str, every: float) -> str:
                          "runs here, so CI queues work nobody reads. Add the factory&#39;s concurrency "
                          "(<code>factory ci check</code> prints it):")
                    + ui_detail.plain_list(e(p.splitlines()[0]) for p in snap.superseded))
-    return part("Where CI runs", live_region("ci-targets", every, tbl) + choose)
+    return part("Where CI runs", live_region("ci-targets", [read], tbl) + choose)
 
 
 SETTINGS_INFO = ("Saved as one PR to the project's .factory.toml ([ci]), which applies once you merge it; the order "

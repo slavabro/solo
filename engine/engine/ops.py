@@ -1080,6 +1080,31 @@ def fleet(settings: EngineSettings) -> list[registry.Machine]:
     return registry.machines(settings)
 
 
+def machine_report(m: registry.Machine, now: float) -> Any:
+    """A machine's last report as a reading (engine.readings.Reading): its own time, stale past the `machine.report`
+    reader's limit (silent). The one rule of a machine's silence: the Desk's fleet read and every page use it."""
+    from engine.readings import READERS, Reading
+
+    at = datetime.fromisoformat(m.reported_at).timestamp() if m.reported_at else None
+    return Reading(m.report if at else None, at, "" if at else "it has never reported", now, READERS["machine.report"])
+
+
+@dataclass(frozen=True)
+class FleetNow:
+    """The fleet as one read found it (the Desk's `fleet` read): every machine, and the ids of those silent as of the
+    read (reported once, and not again within the reader's limit: `machine_report`). Silence comes with time alone and
+    writes nothing, so the read carries it as a fact, with no words and no zone: the re-read at the reader's fresh
+    finds a machine falling silent as a new version, and the page says it (pages.machine_state)."""
+
+    machines: tuple[registry.Machine, ...]
+    silent: tuple[str, ...]
+
+
+def fleet_now(settings: EngineSettings, now: float) -> FleetNow:
+    machines = tuple(fleet(settings))
+    return FleetNow(machines, tuple(m.id for m in machines if machine_report(m, now).stale(now)))
+
+
 def fleet_set(settings: EngineSettings, machine_id: str, label: str | None = None, roles: list[str] | None = None,
               who: Who = "cli") -> Change:
     """A machine's label or roles, the only facts about a machine that are chosen; logged like every change."""
@@ -2405,14 +2430,14 @@ async def run_woke(client: Client, run_id: str) -> list[dict[str, Any]]:
 @dataclass(frozen=True)
 class Heard:
     """What an open step's running activity was last heard doing, as its own heartbeat says (the agent's session, a
-    repo's setup, a step's commands), and how long ago: no bound of ours. `at` is its last word (a session's record,
-    a command's log), else Temporal's own last heartbeat. `overdue`: the bound the session's state itself declared (a
-    call's own timeout) has passed with nothing heard since, and the person is asked once whether to stop the run or
-    keep waiting."""
+    repo's setup, a step's commands), and when: no bound of ours. `at` is its last word (a session's record, a
+    command's log), else Temporal's own last heartbeat. Facts only, never an age (a kept read's value holds no measure
+    to the read's moment): a face that says how long ago works it out from `at` as it draws. `overdue`: the bound the
+    session's state itself declared (a call's own timeout) has passed with nothing heard since, and the person is asked
+    once whether to stop the run or keep waiting."""
     step: str
     what: str
-    at: str
-    seconds: int  # since it was last heard
+    at: str  # ISO time it was last heard
     overdue: bool = False
 
 
@@ -2428,8 +2453,7 @@ async def run_heard(client: Client, run: Any) -> Heard | None:
         if e.status == RPCStatusCode.NOT_FOUND:
             return None
         raise
-    found: Heard | None = None
-    now = datetime.now(timezone.utc)
+    found: tuple[datetime, Heard] | None = None
     for pending in described.raw_description.pending_activities:
         said: dict[str, Any] = {}
         if pending.heartbeat_details.payloads:
@@ -2440,11 +2464,10 @@ async def run_heard(client: Client, run: Any) -> Heard | None:
         if at is None:
             continue
         heard = Heard(run.open_step.step, str(said.get("what") or pending.activity_type.name),
-                      at.isoformat(timespec="seconds"), max(int((now - at).total_seconds()), 0),
-                      bool(said.get("overdue")))
-        if found is None or heard.seconds < found.seconds:
-            found = heard
-    return found
+                      at.isoformat(timespec="seconds"), bool(said.get("overdue")))
+        if found is None or at > found[0]:  # the newest record, by when it was heard
+            found = (at, heard)
+    return found[1] if found is not None else None
 
 
 @dataclass(frozen=True)

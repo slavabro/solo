@@ -101,6 +101,13 @@ factory_runtime/<module>/
 
 A framework's dependency is an optional extra (`factory-runtime[temporal]`), so a core never pulls a framework in.
 
+**A binding for the browser** lives in `bindings/web/` as ES modules the runtime ships as package data, with no npm
+dependency: one client that owns the connection and as many page bindings as there are ways to draw a page, each using
+the client and none opening a connection of its own (the live module: `client.js`, `regions.js` for server-rendered
+pages, `react.js` for components). A page served without a bundler takes them as one classic script
+(`bindings/web/__init__.py`, `script()`). Their conformance runs under node (`testing/client_conformance.js`) over
+stand-in browser objects, skipped where node is missing and required in CI.
+
 **Checked in CI** (`runtime/tests/test_module_contract.py`, `factory_runtime/testing/contract.py`): a package with a `core/`
 is a module. Its `core/`, `ports.py` and `events.py` import only the standard library, pydantic and its own core, ports and
 events, and read no environment; its bindings may import its core and ports, never the reverse; no module imports another,
@@ -175,6 +182,7 @@ different owners.
 | `factory_runtime.testing` | the test kit; the golden runs become the durable-execution conformance suite |
 | `factory_runtime.endings` | built in this shape (#792): the record of why a step or run ended, its catalogue and what a face shows, a byte-identical copy of the factory's `sfactory/endings.py` with its conformance suite; the one core another module's core may import |
 | `factory_runtime.support` | built in this shape (#417): a framework-free core, its ports, a SQLite and a command binding with their conformance cases. The factory's engine is its first system; a product composes its own |
+| `factory_runtime.live` | built in this shape (#786): every page that shows data stays current over one stream per tab, pushed on change. A framework-free hub (one producer per viewed read and a re-read at each read's period, a notice only bringing it forward; latest wins; new times of a held version as a `Still` frame with no redraw; a value holds facts, never a measure to the read's moment (an age, a countdown): a kind that must carry the read's moment declares the field by its path (`Reader.clock`) and the change test leaves it out; scopes refused unless the read's `accepts` says they exist; a heartbeat from the liveness bound, resume by versions, its measures with the asks a timer would have made), its ports (`Producer`, `ChangeSource`, `Ticker`, `Clock`), a threaded SSE binding and the browser bindings, with `HubContract`, `TickerContract` and the client conformance. The Desk is its first system (engine/live.py: its producer over the kept readings, the notices other processes send on a commit or an activity's end); a product composes its own transport and producer, and takes the browser bindings from the installed package (`python -m factory_runtime.live.bindings.web` prints their folder, for a bundler alias; never a copy), and the project's `.skillcheck.toml` holds its pages to it with `[[banned]]` page rules (the factory's own forbid a page's own timer or stream) |
 | Agent jobs, decisions, notifications, triggers (in FamilyOffice), and its support desk | modules written in this shape when their tasks move them (F-41, F-13); the desk adopts `factory_runtime.support` (F-24) |
 | The engine's hand-written team workflow | the process module with factory step types, built from a worker definition (F-26) |
 

@@ -11,8 +11,9 @@ import textwrap
 import unittest
 from typing import Any
 
-from engine.desk import flows_pages, pages, preview, samples, server
-from engine.factory import report_page
+from engine.desk import assets, flows_pages, pages, preview, samples, server
+from engine.factory import report_page, ui
+from engine.settings import EngineSettings
 
 KEYS = ("run", "run-going", "flow", "add-step", "skill", "setup", "templates", "overview", "flows", "ci", "ci-pipeline",
         "engine", "deploy", "production", "fleet", "costs", "confirm", "confirm-settings", "message", "error", "act",
@@ -180,6 +181,22 @@ class EverySamplePageTest(unittest.TestCase):
         self.assertNotIn("Unknown", page.split('data-state="draft"', 1)[1][:400])
 
 
+class LiveStatesSampleTest(unittest.TestCase):
+    def test_the_design_page_draws_the_five_states_with_their_words_and_times_and_the_updated_note(self):
+        """Test 27: each state a word and a shape (never colour alone), the ones with a time say it as a time of day."""
+        drawn = samples.live_states()
+        at = re.search(r'<time datetime="[^"]+" data-clock>([^<]+)</time>', drawn)
+        assert at is not None
+        for state, key, word in ui.STATES:
+            entry = drawn.split(f'<span data-state="{state}">', 1)[1].split("</span></span></p>", 1)[0]
+            self.assertIn(f'data-state="{key}"><svg', entry, state)
+            self.assertIn(f"<span>{word}</span>", entry, state)
+            self.assertEqual(at.group(0) in entry, state in ui.STATE_TIME, state)
+        self.assertIn("Reload", drawn.split('<span data-state="lost">', 1)[1])
+        self.assertIn('data-updated role="status">Updated <button type="button" class="quiet">Show</button>', drawn)
+        self.assertIn(drawn, pages.design_page(EngineSettings(), {}))  # on /design
+
+
 class LiveSamplesTest(unittest.TestCase):
     """Test 28 (#690): the samples hold what the looks of the config branch show."""
 
@@ -237,7 +254,7 @@ class NoticesStayAnnouncedTest(unittest.TestCase):
         self.assertIn('role="status"', pages.change_started("Tracker"))
 
 
-ASSETS = {"/desk.js", "/desk.css", "/design", "/sample-picture.svg"}  # served by the Desk and the preview alike, not a sample
+ASSETS = set(assets.FILES) | {"/design"}  # served by the Desk and the preview alike, not a sample
 PREVIEW_OWN = {"/inbox"}  # drawn by preview._inbox, not a PAGES sample
 
 
@@ -282,8 +299,9 @@ def _delegate(body: list[ast.stmt]) -> str:
 
 
 def _paths(test: ast.expr, scope: dict[str, Any]) -> tuple[set[str], bool]:
-    """The paths an `if` test names (`path == "/x"`, `path in ("/x", "/y")`, `path == pages.INBOX`), and whether it
-    is a prefix (`path.startswith("/backlog")`). A test of `path` the walk cannot read fails, so no page hides."""
+    """The paths an `if` test names (`path == "/x"`, `path in ("/x", "/y")`, `path == pages.INBOX`, `path in
+    assets.FILES`), and whether it is a prefix (`path.startswith("/backlog")`). A test of `path` the walk cannot read
+    fails, so no page hides."""
     paths: set[str] = set()
     prefix = False
     for n in ast.walk(test):
@@ -296,6 +314,8 @@ def _paths(test: ast.expr, scope: dict[str, Any]) -> tuple[set[str], bool]:
                     paths |= {e.value for e in c.elts if isinstance(e, ast.Constant)}
                 elif isinstance(value := _resolve(c, scope), str):
                     paths.add(value)
+                elif isinstance(value, dict) and all(isinstance(k, str) for k in value):  # a table: `path in assets.FILES`
+                    paths |= set(value)
                 else:
                     raise AssertionError(f"a test of path the walk cannot read: {ast.unparse(n)}")
         elif isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and isinstance(n.func.value, ast.Name) \

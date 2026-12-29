@@ -93,7 +93,9 @@ class FailingTask(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((vitals.key, vitals.parts["runs"]), ("running", "degraded"))
         self.assertTrue(vitals.runs_why.startswith(f"2 runs cannot move: workflow {ids[1]} (no run recorded): "))
         self.assertTrue(vitals.runs_why.endswith("; see the engine page"))
-        self.assertEqual(health.document(vitals)["runs"], vitals.runs_why)
+        doc = health.document(vitals)
+        self.assertEqual(doc["runs"], {"state": "degraded", "says": vitals.runs_why})
+        self.assertNotIn("runs", doc["services"])  # the deploy's probe counts every service: a stuck run is not one
 
 
 class PinnedWithNoWorker(EngineCase):

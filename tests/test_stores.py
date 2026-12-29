@@ -132,6 +132,9 @@ class StateFolderTest(unittest.TestCase):
                                  "in the call, declared in sfactory/stores.py)")
             found += [f"{path.relative_to(ROOT)}:{n}: {name!r} is no store of STORES" for n, name in
                       named(tree, "path") if name is not None and name not in stores.BY_NAME]
+        given[OWN] = {node.args[1].value for node in ast.walk(ast.parse(OWN.read_text()))  # stores.py's own `place`
+                      if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "place"
+                      and len(node.args) > 1 and isinstance(node.args[1], ast.Constant)}
         for p in stores.PLACES:
             if p.name not in given.get(owner_file(p.owner), set()):
                 found.append(f"{p.name}: its owner {p.owner} names it with no stores.place call")
@@ -311,6 +314,97 @@ class BusyWaitTest(unittest.TestCase):
         with mock.patch.object(runner, "liveness_bound", return_value=7.0):
             with closing(stores.open_db(Path(tmp.name) / "a.db", "CREATE TABLE t(x);")) as con:
                 self.assertEqual(con.execute("PRAGMA busy_timeout").fetchone()[0], 7000)
+
+
+class NoticeTest(unittest.TestCase):
+    """A commit that changed rows tells a Desk on this machine (`announce` to its notice socket); one that changed none
+    says nothing, and with no Desk listening `announce` returns at once and prints nothing."""
+
+    LIMIT = 10.0  # the test's own bound on a wait for a datagram: a lost one fails the test, it never decides it
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.state = Path(tmp.name)
+        patch = mock.patch.dict(os.environ, {stores.STATE_VAR: str(self.state)})
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def listen(self):
+        import socket
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+        self.addCleanup(sock.close)
+        sock.bind(str(stores.notice_path()))
+        return sock
+
+    def heard(self, sock) -> list[tuple[str, str]]:
+        """Every notice waiting now, after one more the test sends as a marker (datagrams keep their order)."""
+        stores.announce("marker")
+        sock.settimeout(self.LIMIT)
+        got = []
+        while (notice := stores.parse_notice(sock.recv(4096))) != ("marker", ""):
+            got.append(notice)
+        return got
+
+    def test_a_commit_that_changed_rows_announces_once(self):
+        sock = self.listen()
+        with closing(stores.open_db(self.state / "a.db", "CREATE TABLE t(x);")) as con:
+            self.assertEqual(self.heard(sock), [])  # making the file is no change of the record
+            con.execute("INSERT INTO t VALUES (1)")
+            con.execute("INSERT INTO t VALUES (2)")
+            con.commit()
+            self.assertEqual(self.heard(sock), [("", "")])
+            with con:
+                con.execute("UPDATE t SET x = 3")
+            self.assertEqual(self.heard(sock), [("", "")])
+            con.commit()
+            with con:
+                con.execute("SELECT * FROM t").fetchall()
+            self.assertEqual(self.heard(sock), [])
+
+    def test_a_notice_names_its_kind_and_subject(self):
+        sock = self.listen()
+        stores.announce("flow.runs", "p")
+        self.assertEqual(self.heard(sock), [("flow.runs", "p")])
+
+    def test_with_no_desk_listening_announce_returns_and_says_nothing(self):
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(sys, "stdout", out), mock.patch.object(sys, "stderr", err):
+            stores.announce("flow.runs", "p")
+            with closing(stores.open_db(self.state / "a.db", "CREATE TABLE t(x);")) as con, con:
+                con.execute("INSERT INTO t VALUES (1)")
+        self.assertEqual((out.getvalue(), err.getvalue()), ("", ""))
+
+    def test_an_explicit_commit_after_begin_immediate_announces_once(self):
+        told = []
+        with mock.patch.object(stores, "announce", lambda *a: told.append(a)):
+            with closing(stores.open_db(self.state / "a.db", "CREATE TABLE t(x);")) as con:
+                con.execute("BEGIN IMMEDIATE")  # as the run log's start and its refusals write
+                con.execute("INSERT INTO t VALUES (1)")
+                self.assertEqual(told, [])  # not committed yet: nothing a page could read
+                con.execute("COMMIT")
+                self.assertEqual(told, [()])
+                con.execute("BEGIN IMMEDIATE")
+                con.execute("SELECT * FROM t").fetchall()
+                con.execute("COMMIT")
+            self.assertEqual(told, [()])  # a commit that changed nothing, and the close after it: silent
+            with closing(stores.open_db(self.state / "a.db", "CREATE TABLE t(x);")) as con:
+                con.execute("BEGIN IMMEDIATE")
+                con.execute("INSERT INTO t VALUES (2)")
+            self.assertEqual(told, [()])  # closed before its commit: rolled back, nothing to tell
+
+    def test_a_cache_that_is_not_the_record_says_nothing_and_the_usage_cache_is_one(self):
+        told = []
+        with mock.patch.object(stores, "announce", lambda *a: told.append(a)):
+            with closing(stores.open_db(self.state / "a.db", "CREATE TABLE t(x);")) as con, con:
+                con.execute("INSERT INTO t VALUES (1)")
+            self.assertEqual(told, [()])  # the record: one notice, every local kind
+            with closing(stores.open_db(self.state / "c.db", "CREATE TABLE t(x);", record=False)) as con, con:
+                con.execute("INSERT INTO t VALUES (1)")
+            from sfactory import usage
+            with closing(usage.connect(self.state / "usage.db")) as con, con:
+                con.execute("INSERT OR REPLACE INTO meta VALUES('probe', '1')")
+        self.assertEqual(told, [()])  # neither cache said anything
 
 
 class IndexesTest(unittest.TestCase):

@@ -143,6 +143,12 @@ def runs_part(live: Live) -> tuple[str, str]:
                         + ("; see the engine page" if many else ""))
 
 
+GATING = ("temporal", "build", "worker")  # the parts a deploy's probe reads (`services`): the runs part is never one
+
+
 def document(v: Vitals) -> dict[str, Any]:
-    """`GET /api/v1/health`: what every product's health check answers, so the generic probe reads it as is."""
-    return {"status": STATUS[v.key], "says": v.why, "services": v.parts, "runs": v.runs_why}
+    """`GET /api/v1/health`: what every product's health check answers, so the generic probe reads it as is. The probe
+    counts every entry of `services` (sfactory/deploy/health.py), so the `runs` part is said beside them, as its own
+    state and sentence: a run that cannot move, or a read of them that failed, never holds the deploy that would fix it."""
+    return {"status": STATUS[v.key], "says": v.why, "services": {k: v.parts[k] for k in GATING if k in v.parts},
+            "runs": {"state": v.parts.get("runs", "unknown"), "says": v.runs_why}}

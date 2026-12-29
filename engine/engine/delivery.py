@@ -26,6 +26,7 @@ from factory_runtime import fanout
 
 from engine import awake, production, schedules
 from engine.factory import deploy_policy, deploy_releases
+from engine import readings as readings_mod
 from engine.readings import Reading, Readings
 from engine.settings import EngineSettings
 
@@ -237,7 +238,7 @@ async def deliver(client: Any, settings: EngineSettings, readings: Readings) -> 
                 for kind in ("deploy.record", "deploy.paused", "deploy.releases", "instance.health"):
                     kept = readings.of(kind)
                     for key in kept.keys():
-                        if key == p.project or (isinstance(key, tuple) and key[0] == p.project):
+                        if readings_mod.key_subject(key) == p.project:
                             kept.forget(key)
                 again = await asyncio.to_thread(production.read, settings, readings, None,
                                                 lambda project, d: project == p.project, False)

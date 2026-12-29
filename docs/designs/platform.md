@@ -98,8 +98,8 @@ A **reading** is a value plus where it came from, when it was read, and why the 
 - **What every reading guarantees:**
   - no face waits a set time for a read: a key of the factory's own record (`local`) with no current value is read
     before the page, to the read's end (a person sees what they did); any other is read behind the page, which says
-    it is being read and asks again when a read ends (`Readings.settle`, the Desk's `/settled`), never on a timer (the
-    CLI ends with its answer, so it waits for each read: `Readings(background=False)`);
+    it is being read and is pushed the read's end (the live module: desk.md, "A page that stays current"), never on
+    a timer (the CLI ends with its answer, so it waits for each read: `Readings(background=False)`);
   - only one read per key runs at a time, and a change that lands while it runs makes it read again;
   - a failure keeps the last good value with the reason;
   - a value not read yet is shown as being read, or as why it couldn't be: never as none, zero or a healthy state;
@@ -155,19 +155,21 @@ general mechanism"), designed with the backlog ([backlog.md](backlog.md)):
 **On the Desk:**
 
 - **Ages:** a reading's age is shown by the design system: beside a value by `ui.reading`, once for a section by
-  `ui.as_of`, and in a list's finding line by `ui.read_note`. Each says when it was read, says "stale" past `stale`,
-  and gives the reason when the last try failed. No page computes an age itself.
+  `ui.as_of`, and in a list's finding line by `ui.read_note`. Each says when it was read as a time of day
+  (`ui.clock`), says "stale" past `stale`, and gives the reason when the last try failed. No page computes an age
+  itself, and no live part shows one (an age would go untrue between pushes; a Desk test walks every live part).
 - **Live regions:**
   - A read-only region of a page (`ui.live`: a finding, a table; never a form or a button, so nothing moves under a
     click) is kept current by one small script (`desk.js`) while the page is visible. It may hold view-only state
     (disclosures, folded groups), which the script keeps as the reader left it.
-  - The script reads the page again, sending its last ETag (`If-None-Match`), as often as the freshest reader on it
-    (`readings.every`), sooner while one is being read for the first time (5 s), and puts each region's new HTML in
-    place; the region's new interval applies from then on. A page is rendered from kept readings, so reading
-    it again costs a render, not a read; an unchanged page is a 304.
-  - One refresh at a time; it backs off when the Desk doesn't answer and pauses while the tab is hidden. A region
-    holding the focus is left alone (and the page is asked for again next time), unless the focus is on a group's
-    fold, which gets it back.
+  - Each region names the reads it draws, with the versions drawn (`data-reads`); the page keeps one stream for them, from those versions (the live module,
+    desk.md "A page that stays current"), and a push of one of them makes the page read itself again, sending its
+    last ETag (`If-None-Match`), and put each region's new HTML in place. A page is rendered from kept readings, so
+    reading it again costs a render, not a read; an unchanged page is a 304. No page reads itself on a timer.
+  - One redraw at a time; a push during one asks for one more. The stream closes while the tab is hidden and resumes
+    from the versions it holds. A region the person is using (focus on a control in it, an open menu, a changed field)
+    is held and says "Updated · Show"; focus on a disclosure or a group's fold is not use, and comes back after the
+    swap.
   - `factory:updated` fires on the document after each refresh, for a script that works on what a region holds (the
     list's search narrows the new rows).
   - Every page still works without JavaScript.

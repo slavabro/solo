@@ -37,12 +37,14 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import socket
 import sqlite3
 import tempfile
 from collections.abc import Iterable, Mapping
 from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 SIDECARS = ("-wal", "-shm", "-journal")  # SQLite's files beside a database
 STATE_VAR = "FACTORY_ENGINE_STATE"  # names another state folder (tests, a second engine); services get it by name
@@ -125,6 +127,8 @@ PLACES = (
           "is removed"),
     Place("events", "engine/activities/flows.py", "kept: what was seen, one file per project, rewritten by each read; "
           "news owed (events/owed) goes once sent, or dropped once its repo is no longer served or it can't be read"),
+    Place("live.sock", "sfactory/stores.py", "the Desk's change-notice socket (`notice_path`): made when the Desk "
+          "starts, removed as it stops; one a crash left, the next Desk's start replaces"),
     Place("uploads", "sfactory/outputs.py", "a start's staged images go as `flow_start` moves them into its run's folder "
           "(attachments.promote), or as the start is refused (attachments.discard); the engine's upkeep pass removes "
           "the folder of a start Temporal does not know (upkeep.sweep_uploads)"),
@@ -159,7 +163,67 @@ def busy() -> float:
     return runner.liveness_bound()
 
 
-def open_db(path: Path, schema: str, indexes: str = "") -> sqlite3.Connection:
+NOTICE_SEPARATOR = "\t"
+
+
+def notice_path() -> Path:
+    """The Desk's change-notice socket in the state folder: a writer on this machine tells the Desk through it."""
+    return place(state_dir(), "live.sock")
+
+
+def announce(kind: str = "", subject: str = "") -> None:
+    """Tell a Desk on this machine that `kind` (every local kind when empty) changed for `subject`, so the pages that
+    show it are pushed its new version (docs/designs/modules.md, the live module). Never waits and never fails: no Desk
+    listening, a full queue or a refused path are all nothing (a later notice heals a lost one). A notice carries a
+    kind and a subject, never data a person reads."""
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as s:
+            s.setblocking(False)
+            s.sendto(f"{kind}{NOTICE_SEPARATOR}{subject}".encode(), str(notice_path()))
+    except OSError:
+        pass
+
+
+def parse_notice(data: bytes) -> tuple[str, str]:
+    """A notice as `announce` sent it: (kind, subject), each "" when it names none."""
+    kind, _, subject = data.decode(errors="replace").partition(NOTICE_SEPARATOR)
+    return kind.strip(), subject.strip()
+
+
+class NoticingConnection(sqlite3.Connection):
+    """A store's connection that tells the Desk when rows it changed are committed (`announce`, every local kind),
+    however the commit came: `commit()`, a `with` block, a statement outside a transaction, an explicit `COMMIT` after
+    `BEGIN IMMEDIATE`, or the close that follows. A commit that changed nothing says nothing. A notice only brings a
+    page's next read forward (the hub reads every viewed key again at its period), so one lost costs only time."""
+
+    _told = 0
+
+    def _changed(self) -> None:
+        if not self.in_transaction and self.total_changes != self._told:
+            self._told = self.total_changes
+            announce()
+
+    def commit(self) -> None:
+        super().commit()
+        self._changed()
+
+    def execute(self, *args: Any, **kwargs: Any) -> sqlite3.Cursor:
+        out = super().execute(*args, **kwargs)
+        self._changed()  # an explicit COMMIT, or a write outside a transaction, ends with rows committed
+        return out
+
+    def close(self) -> None:
+        self._changed()
+        super().close()
+
+    def __exit__(self, *exc: object) -> bool:  # type: ignore[override]
+        out = super().__exit__(*exc)  # type: ignore[arg-type]
+        if exc[0] is None:
+            self._changed()
+        return bool(out)
+
+
+def open_db(path: Path, schema: str, indexes: str = "", record: bool = True) -> sqlite3.Connection:
     """A connection to the SQLite store at `path`. A new file is made whole before anyone can open it: built under a
     name of its own (WAL journal, then `schema`), then linked into place, which fails when another process got there
     first, and theirs is kept. So no connection ever switches a file's journal mode while another holds it, the one
@@ -168,7 +232,9 @@ def open_db(path: Path, schema: str, indexes: str = "") -> sqlite3.Connection:
     `schema` is the store's format, its tables (and any index that is a rule, a UNIQUE one): a change to it is a new
     version. `indexes` are access aids (`CREATE INDEX IF NOT EXISTS`): made in place the first time this process opens
     the file, with no new version, so an older file gains them and keeps every row, and an older build neither sees nor
-    needs them."""
+    needs them. `record`: the store is part of the factory's record, so a commit that changed rows tells the Desk
+    (`NoticingConnection`); a cache derived from elsewhere (the usage scans of the transcripts) passes False and stays
+    quiet, since no page reads it as the record and its refresh changes nothing a page shows."""
     if not path.exists():
         path.parent.mkdir(parents=True, exist_ok=True)
         fd, made = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".new")
@@ -184,7 +250,7 @@ def open_db(path: Path, schema: str, indexes: str = "") -> sqlite3.Connection:
         finally:
             for name in (made, *(made + s for s in SIDECARS)):
                 Path(name).unlink(missing_ok=True)
-    con = sqlite3.connect(path, timeout=busy())
+    con = sqlite3.connect(path, timeout=busy(), factory=NoticingConnection if record else sqlite3.Connection)
     if indexes and (key := (str(path), os.stat(path).st_ino, indexes)) not in _INDEXED:
         con.executescript(indexes)
         _INDEXED.add(key)

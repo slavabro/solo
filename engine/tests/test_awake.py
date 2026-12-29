@@ -15,7 +15,7 @@ from unittest import mock
 
 import isolation
 from engine import awake, sleeps
-from engine.models import BEHIND, FlowHold, FlowNext, FlowStart, FlowStepResult
+from engine.models import BEHIND, FlowHold, FlowNext, FlowStart, FlowStepResult, WaitFacts
 from engine.workflows import UPKEEP, WORKFLOWS, feed, flow, rollout, support
 
 
@@ -81,7 +81,7 @@ class TestAwake(unittest.IsolatedAsyncioTestCase):
     async def test_a_person_wait_lets_go_at_once_while_another_runs_retry_wait_stays_held(self) -> None:
         await self.act("a", "flow_next")
         await self.act("b", "run_agent_session")  # b's session failed: Temporal waits, then tries again
-        await self.act("a", "flow_wait", FlowStepResult(ok=True))  # a waits on a person
+        await self.act("a", "flow_wait", WaitFacts(kind="person"))  # a waits on a person
         self.assertTrue(self.held())  # b's retry backoff is in flight, however long it lasts
         self.assertEqual(self.awake.in_flight(), {"b"})
         await self.act("b", "flow_close", FlowStepResult(ok=True))  # b ends
@@ -107,7 +107,7 @@ class TestAwake(unittest.IsolatedAsyncioTestCase):
 
     async def test_once_every_run_waits_on_a_person_or_is_done_no_hold_remains(self) -> None:
         waits = [
-            ("a", "flow_wait", FlowStepResult(ok=True), flow.FlowWorkflow),  # a person's answer
+            ("a", "flow_wait", WaitFacts(kind="person"), flow.FlowWorkflow),  # a person's answer
             ("b", "flow_hold", FlowHold(go=False, held="spend"), flow.FlowWorkflow),  # the spend switch
             ("c", "flow_place", FlowHold(go=False, held="place"), flow.FlowWorkflow),  # a run place: another run holds
             ("d", "flow_start", FlowStart(ok=False, behind=True), flow.FlowWorkflow),  # the engine's build

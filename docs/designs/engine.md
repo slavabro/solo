@@ -315,7 +315,9 @@ boundary or a wait, never in the middle of a step: the deploy's `move_upkeep` (a
   capability `address`, so no machine-specific `url` is written into the repo), and `GET /api/v1/health`
   (`engine/health.py`, no token, still Host-checked, facts and never data) answers in the format the probe reads: the
   engine's own vitals, the Temporal server answering (`temporal`), the build that runs being the one the server
-  routes to (`build`), and a worker of it polling (`worker`). The Desk's header says the same words, from the same
+  routes to (`build`), and a worker of it polling (`worker`). Beside `services`, never in it, `runs` says whether
+  every open run can move (its state and sentence): the probe counts every service, and a run that cannot move must
+  never hold the rollout of the build that would fix it. The Desk's header says the same words, from the same
   function. So the Production page shows the engine's health, a rollout of the engine ends only once its health has
   held for the soak (a build that does not come up healthy stops the rollout, and that release is held: never
   retried by itself), and a change in it is sent as an event for flows that listen (`production.down`, so the

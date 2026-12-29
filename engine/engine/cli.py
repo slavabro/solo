@@ -6,10 +6,14 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import http.client
+from http import HTTPStatus
 import json
+import os
 import sys
 import time
 from datetime import datetime
+from urllib.parse import urlencode
 from typing import Any, Awaitable, Callable
 
 from temporalio.client import Client
@@ -81,10 +85,12 @@ def watch_words(said: dict[str, Any]) -> str:
     return f"run {said['run']}: {said['state']}" + (f" ({said['result']})" if said.get("result") else "")
 
 
-def heard_words(heard: ops.Heard) -> str:
-    """"42 min ago: a Bash call in flight", and that it is overdue by the bound its own call declared."""
+def heard_words(heard: ops.Heard, now: float | None = None) -> str:
+    """"42 min ago: a Bash call in flight", the age worked out from when it was heard as the line is drawn (`now`, the
+    clock's by default), and that it is overdue by the bound its own call declared."""
     overdue = " (overdue: asked whether to stop it)" if heard.overdue else ""
-    return f"{ui_fmt.duration(heard.seconds)} ago: {heard.what}{overdue}"
+    ago = max((time.time() if now is None else now) - datetime.fromisoformat(heard.at).timestamp(), 0.0)
+    return f"{ui_fmt.duration(int(ago))} ago: {heard.what}{overdue}"
 
 
 def schedule_line(s: ops.ScheduleView) -> str:
@@ -182,6 +188,80 @@ def cmd_desk(settings: EngineSettings, a: argparse.Namespace) -> int:
     state = desk.probe(settings.listen_port, settings.heartbeat_timeout_seconds, settings.listen_host)
     if state != "up":
         print(f"the desk is {state} on {settings.listen}", file=sys.stderr)
+    return 0
+
+
+def api_get(settings: EngineSettings, path: str) -> http.client.HTTPResponse:
+    """A GET of the Desk's API on this machine with the CLI's own read token (`tokens.cli_token`, made the first time
+    it is needed): the API takes a bearer token, never the Desk's cookie. Waited on for the liveness bound, as anything
+    the engine waits on; SystemExit with why when the Desk does not answer."""
+    try:
+        token = tokens.cli_token(settings)
+    except tokens.TokenError as e:  # a token named cli made by hand before the name was reserved
+        raise SystemExit(f"factory engine: {e}") from None
+    conn = http.client.HTTPConnection(desk.local_host(settings.listen_host), settings.listen_port,
+                                      timeout=settings.heartbeat_timeout_seconds)
+    try:
+        conn.request("GET", path, headers={"Host": f"localhost:{settings.listen_port}",
+                                            "Authorization": f"Bearer {token}"})
+        return conn.getresponse()
+    except (OSError, http.client.HTTPException) as e:
+        raise SystemExit(f"factory engine: the Desk does not answer on {settings.listen} ({e}); "
+                         "`factory engine status` says why") from None
+
+
+def measures_lines(m: dict[str, Any], zone: Any = None) -> list[str]:
+    """The live hub's measures as the System page says them (`fmt.live_measures`), one per line; their moment in the
+    engine's zone, as the Desk says it."""
+    return [f"{label}: {value}" for label, value in ui_fmt.live_measures(m, ui_fmt.clock(m["since"], tz=zone))]
+
+
+def desk_read(settings: EngineSettings, path: str, values: dict[str, str]) -> tuple[int, dict[str, Any]]:
+    """A read the table marks `desk` (only the Desk's process holds what it answers), asked of the Desk's API: the
+    status and the body as the API answered."""
+    query = ("?" + urlencode(values)) if values else ""
+    resp = api_get(settings, desk.API_ROOT + path + query)
+    return resp.status, json.loads(resp.read() or b"{}")
+
+
+def cmd_live(settings: EngineSettings, a: argparse.Namespace) -> int:
+    """The live hub's measures as lines: the table's `live` read, asked of the Desk that keeps it (`desk_read`, as
+    `get /engine/live` asks it)."""
+    status, body = desk_read(settings, "/engine/live", {})
+    if status != HTTPStatus.OK:
+        raise SystemExit(f"factory engine: {body.get('error', {}).get('message', status)}")
+    if a.json:
+        print(json.dumps(body["data"]))
+    else:
+        print("\n".join(measures_lines(body["data"], settings.zone)))
+    return 0
+
+
+def cmd_watch(settings: EngineSettings, a: argparse.Namespace) -> int:
+    """The table's live stream of the reads named: each frame as one line of JSON ({"event": "beat"|"read", ...}) as
+    it comes, until stopped (or `--frames N` have come)."""
+    resp = api_get(settings, desk.API_ROOT + "/live?" + urlencode([("read", r) for r in a.reads]))
+    if resp.status != HTTPStatus.OK:
+        said = json.loads(resp.read() or b"{}").get("error", {}).get("message", resp.reason)
+        raise SystemExit(f"factory engine: {said}")
+    shown, event = 0, ""
+    try:
+        for raw in resp:
+            line = raw.decode().rstrip("\n")
+            if line.startswith("event: "):
+                event = line.removeprefix("event: ")
+            elif line.startswith("data: "):
+                print(json.dumps({"event": event, **json.loads(line.removeprefix("data: "))}), flush=True)
+                shown += 1
+                if a.frames and shown >= a.frames:
+                    break
+    except KeyboardInterrupt:
+        pass
+    except TimeoutError:
+        raise SystemExit(f"factory engine: the stream went unheard for {settings.heartbeat_timeout_seconds} s "
+                         "(heartbeat_timeout_seconds): the Desk stopped answering") from None
+    finally:
+        resp.close()
     return 0
 
 
@@ -558,6 +638,11 @@ async def cmd_table(client: Client, settings: EngineSettings, a: argparse.Namesp
         if found is None:
             raise SystemExit(f"factory engine: no read at {a.path} (`factory engine get /` lists them)")
         entry, values, preview = found
+        if isinstance(entry, api.Read) and entry.desk:  # held by the Desk's process: asked of its API, as every face
+            path = a.path if a.path.startswith("/") else "/" + a.path
+            status, body = await asyncio.to_thread(desk_read, settings, path, _pairs(a.values))
+            print(json.dumps(body, indent=1, ensure_ascii=False))
+            return 0 if status == HTTPStatus.OK else 1
     else:
         if a.action not in api.ACTIONS:
             raise SystemExit(f"factory engine: no action {a.action} (`factory engine get /` lists them)")
@@ -721,6 +806,11 @@ def parser() -> argparse.ArgumentParser:
     fset.add_argument("machine")
     fset.add_argument("--label")
     fset.add_argument("--roles", help="comma-separated: " + ", ".join(registry.ROLES))
+    lv = sub.add_parser("live", help="the live hub's measures: streams, reads watched, pushes, lag, reconnects")
+    lv.add_argument("--json", action="store_true")
+    wt = sub.add_parser("watch", help="follow reads as they change: the table's live stream, one JSON line a frame")
+    wt.add_argument("reads", nargs="+", metavar="READ", help="kind or kind:scope (`get /engine/readings` lists them)")
+    wt.add_argument("--frames", type=int, default=0, help="stop after this many frames (0: until stopped)")
     gt = sub.add_parser("get", help="any read of the one table, as JSON (`get /` lists every read and action)")
     gt.add_argument("path")
     gt.add_argument("values", nargs="*", help="key=value")
@@ -792,6 +882,10 @@ async def run(argv: list[str]) -> int:
             return code
         if a.command == "desk":  # the token file and a local probe: no server needed
             return cmd_desk(settings, a)
+        if a.command == "live":  # the Desk keeps the hub: asked over its address, no server needed here
+            return cmd_live(settings, a)
+        if a.command == "watch":
+            return cmd_watch(settings, a)
         if a.command == "fleet":  # the registry: no server needed
             return cmd_fleet(settings, a)
         if a.command == "token":

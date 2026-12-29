@@ -85,6 +85,9 @@ STATUSES: dict[str, Status] = {s.key: s for s in (
     Status("drained", "Drained", "○", NEUTRAL, _CIRCLE),
     Status("queued", "Queued", "◷", NEUTRAL, _CLOCK),
     Status("reading", "Being read", "◷", NEUTRAL, _CLOCK),  # a first read under way: neither a value nor unknown
+    Status("connecting", "Connecting…", "⧗", NEUTRAL, _HOURGLASS),  # the page has not yet heard its stream
+    Status("live", "Live", "●", INFO, _DOT),  # the page hears every change as it is made
+    Status("lost", "Connection lost", "▲", ATTENTION, _TRIANGLE),  # nothing heard for the liveness bound: last values
     Status("passed", "Passed", "✓", DONE, _CHECK),
     Status("cancelled", "Cancelled", "■", NEUTRAL, _STOP),
     Status("stuck", "Stuck", "!", NEGATIVE, _TRIANGLE),

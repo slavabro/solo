@@ -23,7 +23,7 @@ from temporalio.worker import (ActivityInboundInterceptor, ExecuteActivityInput,
 from factory_runtime.temporal import build_workflow_runner, get_client
 from engine import settings as settings_mod
 from engine.activities import all_activities
-from engine import sleeps
+from engine import live, sleeps
 from factory_runtime.temporal.liveness import Liveness
 from engine.awake import Awake, still_open
 from engine.factory import install
@@ -98,6 +98,8 @@ def make_worker(
                       StepErrors(),  # a step activity's failure ends the step once; only a pause retries it
                       # the machine is held while a run has work in flight (engine/awake.py)
                       Awake(still_open(client), sleeps.Record(settings.state, settings.retention_days), at_once=settings.at_once.temporal),
+                      # every activity's end tells a Desk on this machine that the factory's record may have changed
+                      live.Announcing(),
                       *interceptors],
         # On stop: stop_grace for activities to finish, then they are cancelled and each stops what it started (up to
         # stop_grace again); the service manager allows both (sfactory/engine.py stop_allowance).

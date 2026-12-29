@@ -142,7 +142,7 @@ class FlowNextTellsTheAttempt(unittest.TestCase):
         self.settings = EngineSettings(repos=(str(self.repo),), time_zone="UTC")
         self.ref = FlowRef(repo=str(self.repo), project_id="local/demo", process="attempts")
         with flow_acts.merged(self.ref) as project:
-            self.run_id = factory_starts.begin(project, "attempts", "engine", root=str(self.repo), who="cli").id
+            self.run_id = factory_starts.begin(project, "attempts", root=str(self.repo), who="cli").id
 
     def next(self):  # noqa: ANN201 — the activity's FlowNext
         acts = flow_acts.FlowActivities(None, self.settings)  # type: ignore[arg-type]

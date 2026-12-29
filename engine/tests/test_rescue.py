@@ -134,7 +134,7 @@ class Facts(unittest.TestCase):
                         "reason": reason}
         client = SimpleNamespace(get_workflow_handle=Handle)
         with mock.patch.object(ops, "schedule_views", none), mock.patch.object(ops, "builds", none), \
-                mock.patch.object(ops, "_departments", lambda: ()), \
+                mock.patch.object(ops, "build_waiters", none), mock.patch.object(ops, "_departments", lambda: ()), \
                 mock.patch.object(ops, "_repo_view", lambda settings, entry, by_id, known: ops.RepoView(
                     entry, entry, "x/y", problem)):
             got = asyncio.run(ops.snapshot(client, self.settings))  # type: ignore[arg-type]

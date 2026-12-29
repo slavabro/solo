@@ -4,6 +4,7 @@ import sys
 import tempfile
 import textwrap
 import unittest
+from fnmatch import fnmatch
 from pathlib import Path
 
 import isolation  # noqa: F401,E402 — the user's state is never touched (tests/isolation.py)
@@ -140,10 +141,41 @@ class RuleTests(unittest.TestCase):
         found = rules(self.root)
         self.assertTrue({"SC015", "SC021"} <= found, found)
 
+    def test_banned_paths_read_the_code_they_name_and_only_the_rules_that_name_it(self):
+        """A [[banned]] rule with `paths` reads the files they name, code too, line suppression and all; a rule
+        without `paths` reads only the docs, and code never counts as a copied line."""
+        write(self.root, ".skillcheck.toml", '[[banned]]\npattern = "setInterval"\nmessage = "use the live module"\n'
+              'paths = ["web/*.py"]\n[[banned]]\npattern = "anything"\nmessage = "docs only"\n')
+        long = "This rule is long enough to count as a copied paragraph that will drift away from its owner over time, sadly."
+        write(self.root, "web/page.py", f'JS = "setInterval(poll, 5000)"  # anything\n# skillcheck: ignore SC021 (why)\n'
+              f'OK = "setInterval"\nDOC = "{long}"\n')
+        write(self.root, "other/tool.py", 'JS = "setInterval(poll)"\n')
+        write(self.root, ".claude/skills/x/SKILL.md", f"---\ndescription: Use when x.\n---\n{long}\n")
+        _, findings = check_root(self.root, scope="project")
+        banned = [(f.path, f.line, f.message) for f in findings if f.rule == "SC021"]
+        self.assertEqual(banned, [("web/page.py", 1, "use the live module")])
+        self.assertNotIn("SC020", {f.rule for f in findings})
+
     def test_severity_override(self):
         write(self.root, ".skillcheck.toml", '[severity]\nSC017 = "off"\n')
         write(self.root, ".claude/commands/go.md", "---\ndescription: Use when going.\n---\n")
         self.assertNotIn("SC017", rules(self.root))
+
+
+class ThisRepoTest(unittest.TestCase):
+    def test_every_desk_module_and_ui_part_is_held_to_the_page_rules_and_is_clean(self):
+        """Test 26: no page of the factory's polls on its own timer or opens a stream of its own (`.skillcheck.toml`);
+        every Desk module and UI part is page code by glob, a new one too, and the one line that may says why."""
+        root = Path(__file__).resolve().parents[1]
+        cfg, findings = check_root(root, scope="project")
+        pages = [b for b in cfg.banned if b.message.startswith(("a page polls on its own timer", "a page opens a stream"))]
+        self.assertEqual(len(pages), 2)
+        files = [p.relative_to(root).as_posix() for d in ("engine/engine/desk", "plugins/factory/sfactory/ui")
+                 for p in sorted((root / d).glob("*.py"))]
+        self.assertTrue(files)
+        for rule in pages:
+            self.assertEqual([f for f in files if not any(fnmatch(f, g) for g in rule.paths or [])], [])
+        self.assertEqual([f for f in findings if f.rule == "SC021" and f.path in files], [])
 
 
 if __name__ == "__main__":

@@ -758,15 +758,32 @@ class ConsoleTest(unittest.TestCase, Isolated):
         self.assertIn("OK", ok)
         self.assertNotIn("cores", ok)
         self.assertIn("Overloaded", self.strip(self.page(fleet=[self.machine(load=12.0, cores=8)])))
-        self.assertIn("Silent for 1 h", self.strip(self.page(fleet=[self.machine(minutes_ago=75)])))
+        silent = self.strip(self.page(fleet=[self.machine(minutes_ago=75)]))  # a moment, through the one formatter
+        self.assertRegex(silent, r'Silent since</span></span> <time datetime="[^"]+" data-clock>')
         self.assertIn("Not in the fleet", self.strip(self.page(fleet=[])))
+
+    def test_each_environment_part_names_every_reading_it_draws_so_a_silent_machine_or_new_spend_is_pushed(self):
+        """The strip draws the fleet (its machine's state) and, on the first environment, the agent spend: a machine
+        falling silent changes the fleet read, new spend the costs read, and the part is pushed for either."""
+        fleet = Reading([self.machine()], read_at=self.now, wire="fleet", version="f1")
+        spend = Reading(spent(this=30.0, before=20.0), read_at=self.now, wire="costs:30", version="c1")
+        page = self.page(fleet_read=fleet, spend=spend)
+        parts = dict(re.findall(r'id="live-(env-[^"]+)" data-live data-reads="([^"]*)"', page))
+        self.assertTrue(parts)
+        first, *rest = parts.values()
+        self.assertIn("fleet@f1", first.split())
+        self.assertIn("costs:30@c1", first.split())
+        for reads in rest:
+            self.assertIn("fleet@f1", reads.split())
 
     def test_fleet_and_production_say_a_machines_state_the_same_way(self):
         from engine.desk import pages
         busy = self.machine(load=12.0, cores=8)
         self.assertEqual(pages.machine_state(busy, self.now)[:2], ("degraded", "Overloaded"))
         self.assertIn("Overloaded", pages.machine_load(busy.report))
-        self.assertEqual(pages.machine_state(self.machine(minutes_ago=75), self.now)[1], "Silent for 1 h")
+        late = self.machine(minutes_ago=75)
+        self.assertEqual(pages.machine_state(late, self.now)[1:],
+                         ("Silent since", 2, datetime.fromisoformat(late.reported_at or "").timestamp()))
         self.assertEqual(pages.machine_state(self.machine(), self.now)[1], "OK")
 
     def test_agent_spend_on_the_product_this_week_against_last_week(self):
@@ -880,7 +897,8 @@ class ConsoleTest(unittest.TestCase, Isolated):
                                          refused="restore is still running on environment production")
         shown = self.page(replace(p, flows={"production": Reading((row,), read_at=self.now)}))
         self.assertIn("Failed", shown)  # its last run's outcome, a word and a shape
-        self.assertIn("days ago", shown)
+        self.assertIn('<div class="note"><time datetime="2026-12-04T10:00:00+00:00" data-clock>', shown)  # a moment
+        self.assertNotIn("&lt;time", shown)  # drawn once, never escaped into its text
         self.assertIn("No agents", shown)
         self.assertIn("Can’t start", shown)
         self.assertIn("restore is still running on environment production", shown)  # in its place, in words

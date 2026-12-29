@@ -16,6 +16,7 @@ from temporalio.client import Client
 from engine import settings as settings_mod
 from engine.activities.flows import emit
 from engine.models import FeedResult, FeedState
+from engine.factory import stores
 from engine.readings import Readings
 from engine.settings import EngineSettings
 
@@ -38,6 +39,7 @@ class FeedActivities:
             self.readings.stale()  # a full read: everything it keeps is read again
         for name, subject in state.stale:  # what pushed events said changed: kept values are behind them
             self.readings.stale(name, subject)
+            stores.announce(name, subject)  # and a Desk on this machine reads again the pages that show them
         result, events = await kind.read(feeds.Context(self.client, settings, self.readings), state.ref,
                                          not state.reconciled_at)
         for event in events:

@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any
 from unittest import mock
 from urllib.parse import urlencode
+from zoneinfo import ZoneInfo
 
 from temporalio.client import Client
 
@@ -35,7 +36,7 @@ from engine.cli import COMMANDS, cmd_table, parser
 from engine.desk import flows_pages, pages, repos
 from engine.desk.server import Desk
 from engine.factory import flow as factory_flow
-from engine.factory import display, flowlib, flowstats, flowsteps, install, runlog, sdlc, ui_fmt
+from engine.factory import display, flowlib, flowstats, flowsteps, install, runlog, sdlc, ui, ui_fmt
 from engine.readings import READERS, Reading
 from engine.settings import NAMESPACE, EngineSettings
 from engine.worker import make_worker
@@ -383,10 +384,11 @@ class FlowsPageTest(Fixture, unittest.TestCase):
                          "4 steps, 1 runs another flow")
 
 
-def figures_of(by_flow: dict[tuple[str, str], factory_flow.Figures], unread: tuple[str, ...] = ()
-               ) -> Reading[ops.FlowsFigures]:
-    """A reading of the Flows page's figures, read just now."""
-    return Reading(ops.FlowsFigures(datetime.now(timezone.utc) - timedelta(days=30), by_flow, unread), time.time())
+def figures_of(by_flow: dict[tuple[str, str], factory_flow.Figures], unread: tuple[str, ...] = (),
+               read_at: float | None = None) -> Reading[ops.FlowsFigures]:
+    """A reading of the Flows page's figures, read just now unless `read_at` says when."""
+    return Reading(ops.FlowsFigures(datetime.now(timezone.utc) - timedelta(days=30), by_flow, unread),
+                   time.time() if read_at is None else read_at)
 
 
 def card_names(page: str) -> list[str]:
@@ -478,13 +480,17 @@ class FlowsFiguresPageTest(Fixture, unittest.TestCase):
 
     def test_cards_by_department_with_the_figures_and_the_window(self):
         """Test 5."""
-        body = self.page_of({}, figures_of({(WEB, "mine"): SEEN}))
+        zone = ZoneInfo("Asia/Tokyo")  # the engine's zone, far from UTC: a moment written in another reads wrong
+        token = ui.ZONE.set(zone)
+        self.addCleanup(ui.ZONE.reset, token)
+        read = figures_of({(WEB, "mine"): SEEN}, read_at=1_795_000_000.0)  # Wed 18 Nov 2026 11:06:40 UTC
+        body = self.page_of({}, read)
         self.assertIn('class="flow-card"', body)
         self.assertNotIn("<table", body)
         for dept in {x.department for x in self.view.entries}:
             self.assertIn(f'id="department-{dept or "none"}"', body)
         self.assertIn("2 runs · $0.20 · $0.10 a run · $0.04 billed", text(body))
-        self.assertIn("Spend at list rates so far, read just now", text(body))
+        self.assertIn("Spend at list rates so far, read at Wed 18 Nov 20:06", text(body))  # the read's, in Tokyo
 
     def test_the_toggle_draws_a_table_or_the_cards(self):
         """Test 6."""
@@ -677,14 +683,16 @@ class FlowsFiguresPageTest(Fixture, unittest.TestCase):
             self.assertNotIn(gone, empty)
 
     def test_the_list_and_its_age_are_live(self):
-        """#398 test 16: both regions asked for again when a first read ends; the toolbar in neither."""
+        """#398 test 16: both regions name the figures they draw, so a read's end or a change is pushed to them; the
+        toolbar in neither."""
         reader = READERS["flows.figures"]
-        for figures, every in ((Reading(reader=reader), 0), (replace(figures_of({}), reader=reader), int(reader.fresh))):
+        for figures in (Reading(reader=reader, wire="flows.figures:7"),
+                        replace(figures_of({}), reader=reader, wire="flows.figures:7")):
             for view in ("cards", "table"):
                 page = self.page_of({"view": view}, figures)
                 age, bar, flows = (page.index(x) for x in ('<div class="live" id="live-flows-as-of"', '<div class="toolbar">',
                                                            '<div class="live" id="live-flows-list"'))
-                self.assertEqual(page.count(f'data-live data-every="{every}"'), 2)
+                self.assertEqual(page.count('data-live data-reads="flows.figures:7"'), 2)
                 self.assertLess(page.index("</div>", age), bar)  # its region is closed before the toolbar
                 self.assertLess(bar, flows)
                 self.assertEqual(len(items(page[flows:])), len(self.view.entries))

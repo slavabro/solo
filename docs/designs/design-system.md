@@ -169,6 +169,16 @@ No page carries a stylesheet: a page that needs a look the system lacks adds it 
 `/design` on the Desk shows each of these with sample data. A part inside a live region keeps what the reader opened
 or ticked by its own key (`data-keep`).
 
+**A page that stays current** (desk.md, "A page that stays current") has three parts of the system, sampled on
+`/design` ("A page that stays current"), and no page draws its own:
+
+| Part | What it is |
+|---|---|
+| `html.live(region, reads, body)` | A read-only part kept current: it names the reads it draws, each with the version drawn (`key@version`); with no read yet it is plain (`live-plain`) and opens no stream |
+| `html.live_state()` | The page's state in the top bar, a word with a shape (`status.py`), never colour alone: Connecting… (hourglass), Live (dot), Stale · as of 14:03, Not current · as of 14:03, Connection lost (triangle, with Reload); drawn hidden, so a page without its script shows no state it cannot keep |
+| `html.updated_note()` | A held part's note: "Updated" and a quiet Show button; the note alone is announced |
+| `html.clock(at)`, `html.as_of`, `html.reading`, `html.read_note` | When a value was read, as a time of day (`fmt.clock`: 14:03, or Sat 26 Dec 14:03 when not today) in the engine's zone (`html.ZONE`, set per request), in a `<time>` the page's script writes again in the zone the page names (`<html data-zone>`); never an age, which would go untrue with no redraw. A moment in a live part (a run's start, "since") is a `clock` time too |
+
 A page is three layers, in order: **the decision** (`lede` or the page head), **the meaning** (tables, facts, strips,
 each figure with what it is compared to), **the mechanics** (`mechanics`, folded).
 

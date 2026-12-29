@@ -411,7 +411,8 @@ class SettleTest(unittest.TestCase):
 
     def test_every_stop_has_its_words_and_an_agent_that_said_nothing_is_still_a_digest(self):
         from sfactory import runner
-        self.assertEqual(sorted(runner.STOPS), ["cancelled", "signal", "stuck"])  # no wall time stops an agent
+        # no wall time stops an agent: a person's pause (#789, Temporal's Activity pause) is the only stop beside these
+        self.assertEqual(sorted(runner.STOPS), ["cancelled", "paused", "signal", "stuck"])
         self.settle(stop="cancelled", attempt=1)
         self.assertIn("Stopped: the step was cancelled", self.digest.read_text())
 

@@ -18,7 +18,7 @@ from factory_runtime.support.core import model
 
 from engine.factory import keptpage, ui, ui_detail, ui_form, ui_list
 from engine.factory import flow as factory_flow
-from engine.readings import Reading, every
+from engine.readings import Reading
 from engine.settings import EngineSettings
 from engine.support import service
 
@@ -316,7 +316,7 @@ def panel(item: dict[str, Any], detail: dict[str, Any], items: list[dict[str, An
     drawn = _drawn(files)
     paused = item.get("offers") == "unpause"
     late = f' · {e(item["late"])}' if item.get("late") else ""
-    body = move + (f'<p class="note">{on}{"paused" if paused else "waiting"} {e(since_words(item.get("since")))}'
+    body = move + (f'<p class="note">{on}{"paused" if paused else "waiting"} since {since_words(item.get("since"))}'
                    f'{late}</p>')
     if not is_decision(item):  # a pause or a hold asks no answer: what it waits for is the finding, said once
         body += f'<p class="finding">{e(item.get("says", ""))}</p>'
@@ -417,8 +417,8 @@ def support_html(boards: Sequence[service.Board], settings: EngineSettings, chos
 def answered_part(got: Reading[list[dict[str, Any]]], settings: EngineSettings, days: int | None = None,
                   chosen: dict[str, str] | None = None) -> str:
     """What was answered, every one or in the window the person picked (`days`), folded and open once they picked one;
-    before its first read comes back, being read or why it couldn't be. A live region: the page asks again while it is
-    being read, so "Reading…" never stays until a reload."""
+    before its first read comes back, being read or why it couldn't be. A live region naming the reading: its read's
+    end is pushed, so "Reading…" never stays until a reload."""
     title = "Answered" if days is None else f"Answered {ui_list.window_words(days)}"
     pick = ui.windows(INBOX, {**(chosen or {}), **({"days": str(days)} if days else {})}, days)
     if got.value is not None:
@@ -426,7 +426,7 @@ def answered_part(got: Reading[list[dict[str, Any]]], settings: EngineSettings, 
     else:
         said = unread_html(got.error) if got.error else being_read("the action log")
         fold = details(title, f"{pick}<p>{said}</p>", "—", open_=days is not None)
-    return live_region("answered", every(got), fold)
+    return live_region("answered", [got], fold)
 
 
 def waits_finding(read: list[dict[str, Any]], oldest: bool = True) -> str:
@@ -444,7 +444,7 @@ def waits_finding(read: list[dict[str, Any]], oldest: bool = True) -> str:
     said = ""
     if parts:
         verb = "waits" if len(decisions) + len(paused) == 1 else "wait"
-        asked = f"; the oldest was asked {e(since_words(decisions[0].get('since')))}" if decisions and oldest else ""
+        asked = f"; the oldest was asked at {since_words(decisions[0].get('since'))}" if decisions and oldest else ""
         said = f"{' and '.join(parts)} {verb} for you{asked}."
     if held:
         one = len({i.get("kind") for i in held}) == 1

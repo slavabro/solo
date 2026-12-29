@@ -21,3 +21,5 @@ version = { attr = "factory_runtime.__version__" }
 
 [tool.setuptools.package-data]
 factory_runtime = ["py.typed"]
+"factory_runtime.live.bindings.web" = ["*.js"]
+"factory_runtime.live.testing" = ["*.js"]
