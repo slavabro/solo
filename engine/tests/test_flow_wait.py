@@ -206,14 +206,17 @@ class Pauses(EngineCase):
                                     "the session to stop for the pause")
             self.assertEqual((mark.step, mark.who, mark.why), ("work", "desk", "look at the plan first"))
             # Temporal holds the step: paused once the stopped attempt reached the server, and no other attempt began
-            # (the stand-in was called once)
+            # (the stand-in was called once). The pause's reminder (`flow_remind`) is pending beside it: the step's
+            # own activity is read by its type, and there is exactly one
+            async def steps() -> list[Any]:
+                return [p for p in await self.pending(wid) if p.activity_type.name == "run_agent_session"]
+
             async def held_by_temporal() -> bool:
-                return [p.state for p in await self.pending(wid)] == [PendingActivityState.PENDING_ACTIVITY_STATE_PAUSED]
+                return [p.state for p in await steps()] == [PendingActivityState.PENDING_ACTIVITY_STATE_PAUSED]
 
             await self.until(held_by_temporal, "Temporal to hold the paused step")
-            [held] = await self.pending(wid)
-            self.assertEqual((held.activity_type.name, held.state),
-                             ("run_agent_session", PendingActivityState.PENDING_ACTIVITY_STATE_PAUSED))
+            [held] = await steps()
+            self.assertEqual(held.state, PendingActivityState.PENDING_ACTIVITY_STATE_PAUSED)
             self.assertEqual(len(self.prompts()), 1)
             wait = factory_flow.wait_of(runlog.get(run_id))
             self.assertEqual((wait.kind, wait.step), ("paused", "work"))
