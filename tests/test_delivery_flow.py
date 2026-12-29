@@ -22,6 +22,7 @@ from unittest import mock  # noqa: E402
 
 from sfactory import agentprobe, agentsandbox, config, flow, lenses, practices, rulesguard, sdlc  # noqa: E402
 from sfactory.merge import decide, settings as merge_settings  # noqa: E402
+from shipped import shipped_project  # noqa: E402
 
 GIT = ["git", "-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false"]
 
@@ -395,14 +396,13 @@ class QuickChange(unittest.TestCase):
     """quick-change is a flow of its own in the library (#381): a person picks it for a small task, per task."""
 
     def setUp(self):
-        self.project = sdlc.load(config.load(ROOT))
+        self.project = shipped_project()
         self.flow = self.project.processes["quick-change"]
         self.ids = [s["id"] for s in self.flow["steps"]]
 
-    def test_it_is_a_whole_flow_of_the_library_and_passes_check(self):
+    def test_it_is_a_whole_flow_of_the_library(self):
         self.assertIn("quick-change", self.project.factory_flows)
         self.assertNotIn("extends", sdlc.shipped("quick-change"))
-        self.assertEqual(sdlc.check(config.load(ROOT)).errors, [])
 
     def test_it_designs_short_with_no_design_review_report_or_approval_of_one(self):
         for gone in ("review", "look-plan", "report", "report-merge", "approve", "look", "docs", "complete"):
@@ -1138,13 +1138,16 @@ class TheShippedFlow(unittest.TestCase):
 
     def test_check_refuses_an_agent_step_between_the_review_and_the_merge_question(self):
         """The rule holds in every project, not only in the shipped flows: an agent step placed after the review and CI
-        on a way to the merge question fails `factory sdlc check`, since the factory commits what it leaves."""
-        cfg = repo_with(self, '[verify]\ncommands = ["true"]\n[ci]\ngate = "Tests"\n', files={
-            ".factory/processes/feature-delivery.json": json.dumps({"extends": "factory:feature-delivery", "patch": {
-                "insert": [{"after": "unasked", "step": {"id": "sum-up", "block": "factory:report"}}]}})})
-        errors = sdlc.check(cfg).errors
+        on a way to the merge question fails `factory sdlc check`, since the factory commits what it leaves; a
+        `read_only` one there (the report) changes nothing, and passes."""
+        def placed(block: str) -> list[str]:
+            return sdlc.check(repo_with(self, '[verify]\ncommands = ["true"]\n[ci]\ngate = "Tests"\n', files={
+                ".factory/processes/feature-delivery.json": json.dumps({"extends": "factory:feature-delivery", "patch": {
+                    "insert": [{"after": "unasked", "step": {"id": "sum-up", "block": block}}]}})})).errors
+        errors = placed("factory:sync-docs")
         self.assertTrue(any("step `approve-merge` asks about a head that step `sum-up` may have changed" in e
                             for e in errors), errors)
+        self.assertEqual(placed("factory:report"), [])
         self.assertEqual(sdlc.check(repo_with(self, '[verify]\ncommands = ["true"]\n[ci]\ngate = "Tests"\n')).errors, [])
 
     def test_the_walk_finds_a_head_asked_about_unchecked(self):
@@ -1161,6 +1164,18 @@ class TheShippedFlow(unittest.TestCase):
         revise = base[ids.index("revise-merge")]
         shortcut = [e if e is not revise else {**revise, "exits": {"ok": "approve-merge"}} for e in base]
         self.assertEqual(unchecked_heads(shortcut), ["revise-merge → approve-merge"])  # a revision asked about unreviewed
+
+    def test_a_read_only_step_between_the_review_and_ci_and_the_merge_question_is_no_writer(self):
+        """`read_only` keeps its word (its box and the step's close), so the walk does not count it; any other agent
+        step in the same place is still refused."""
+        project = self.project()
+        base = flow.plan(project, "quick-change")
+        ids = [e["id"] for e in base]
+        tail = [base[ids.index(i)] for i in ("start", "build", "gate", "bar", "open-pr", "checks")]
+        ask = base[ids.index("approve-merge")]
+        looks = {"id": "sum-up", "block": "factory:report", "kind": "agent", "read_only": True}
+        self.assertEqual(unchecked_heads(tail + [looks, ask]), [])
+        self.assertEqual(unchecked_heads(tail + [{**looks, "read_only": False}, ask]), ["sum-up → approve-merge"])
 
     def test_every_way_to_the_lane_is_a_yes_on_a_checked_head_or_a_merge_the_person_made(self):
         """The principle, for what lands: a step that queues or waits for the landing starts only on a person's yes at
@@ -1196,7 +1211,7 @@ class TheShippedFlow(unittest.TestCase):
                 self.assertEqual(entries["evals"]["makes"], ["tiers.md"])
                 if report := entries.get("report-merge"):
                     self.assertEqual(report["inputs"]["evals"], {"from": "evals", "file": "tiers.md"})
-                    self.assertEqual((report["kind"], report["block"]), ("script", "factory:merge-brief"))
+                    self.assertEqual((report["kind"], report["block"]), ("agent", "factory:report"))
 
     def test_the_approved_design_lands_saying_so(self):
         """The person's answer at the design gate reaches the committed design's status line: the first step after
@@ -1308,8 +1323,8 @@ class BlockRoles(unittest.TestCase):
     block that does the same work says the same role and is treated the same."""
 
     SHIPPED = {"factory:review-code": "review", "factory:ci-checks": "ci", "factory:open-pr": "opens_pr",
-               "factory:review-bar": "bar", "factory:report": "report", "factory:design-brief": "report",
-               "factory:merge-brief": "report", "factory:verify": "verify", "factory:deprecations": "verify",
+               "factory:review-bar": "bar", "factory:report": "report", "factory:verify": "verify",
+               "factory:deprecations": "verify",
                "factory:health-report": "health_report", "factory:dispatch-start": "dispatch_start"}
 
     def test_the_factorys_blocks_say_their_role_and_every_role_is_the_catalogs(self):

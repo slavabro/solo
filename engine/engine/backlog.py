@@ -52,16 +52,16 @@ class BoardView:
 
 
 def board(settings: EngineSettings, project_id: str, filters: Any, runs: list[Any] | None = None, *,
-          waits: ops.Waits) -> BoardView:
+          waits: ops.Waits | None = None) -> BoardView:
     """The project's board as its default branch defines it, from the projection and the run log (`runs`: the
     board's runs, board.runs_of, when the caller read them for more than one build), with who waits on what from the
-    caller's read of the one reader (`waits`: ops.waits, read once for every board a request builds)."""
+    one reader (ops.waits), joined here: a request that builds several boards passes the one read (`waits`)."""
     _, ref = _project(settings, project_id)
     with flow_acts.merged(ref) as project:
-        return _board_of(project, project_id, filters, runs, waits)
+        return _board_of(project, project_id, filters, runs, waits or ops.waits(settings))
 
 
-def board_if_any(settings: EngineSettings, project_id: str, filters: Any, *, waits: ops.Waits) -> BoardView | None:
+def board_if_any(settings: EngineSettings, project_id: str, filters: Any, *, waits: ops.Waits | None = None) -> BoardView | None:
     """The board, or None when the project keeps no tasks in a tracker: one read of its default branch (the Backlog
     page reads every project this way; `waits` as `board` takes it)."""
     _, ref = _project(settings, project_id)
@@ -71,7 +71,7 @@ def board_if_any(settings: EngineSettings, project_id: str, filters: Any, *, wai
                 return None
         except tasks_settings.SettingsError as e:
             raise ops.OpError(str(e)) from None
-        return _board_of(project, project_id, filters, None, waits)
+        return _board_of(project, project_id, filters, None, waits or ops.waits(settings))
 
 
 def _board_of(project: Any, project_id: str, filters: Any, runs: list[Any] | None, waits: ops.Waits) -> BoardView:

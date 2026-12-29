@@ -21,18 +21,20 @@ from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlencode
 
-from engine import schedules
+from engine import ops, schedules
 from engine.actions import Plan
 from engine.backlog import BoardView, SettingsView, runnable
 from engine.desk.act_pages import has_box, input_html
 from engine.desk.pages import flow_url, has_report, report_url, run_url_of as run_url
 from engine.desk.pages import (Col, actions, ago, alert, change_started, confirm_button, confirm_page, details, e, empty, facts, hidden, info, layout, lede,
                                link, mark, mechanics, notice, part, plural, post_form, project_label,
-                               project_url, tab_back, table)
-from engine.factory import bindings as factory_bindings, ui, ui_detail, ui_form, ui_list
+                               project_url, tab_back, table, try_again)
+from engine.factory import bindings as factory_bindings, ui, ui_detail, ui_fmt, ui_form, ui_list
 from engine.factory import board as factory_board
 from engine.factory import identity, tasks_model, tasks_port, tasks_settings
+from engine.factory import brief as factory_brief
 from engine.factory import targets as factory_targets
+from engine.readings import Reading
 from engine.settings import EngineSettings
 
 Board = Any  # sfactory.board.Board (standard library, outside this package's type check)
@@ -175,7 +177,7 @@ def asks_html(m: factory_board.RunMark | None, clamp: bool = False) -> str:
 def card_marks(c: Card, b: Board) -> str:
     items = []
     if c.waits:
-        items.append(mark("waiting", f"Waits for you at {c.run.step}") + asks_html(c.run, clamp=True))
+        items.append(mark("waiting", f"{factory_brief.WAITS_FOR_YOU} at {c.run.step}") + asks_html(c.run, clamp=True))
     elif c.run:
         items.append(mark("running", f"{c.run.flow_name}: {c.run.step}"))
     if c.stopped:
@@ -305,7 +307,7 @@ def list_html(view: BoardView, b: Board, project_id: str) -> str:
     for c in cards:
         t = c.task
         here = backlog_url(project_id, {**b.filters.query(), "task": t.key})
-        state = (mark("waiting", "Waits for you") if c.waits else mark("running", c.run.step) if c.run else
+        state = (mark("waiting", factory_brief.WAITS_FOR_YOU) if c.waits else mark("running", c.run.step) if c.run else
                  mark("stopped", "Stopped") if c.stopped else "")
         blocked = ", ".join(key_text(k) for k, _, _ in c.blocked)
         rows.append([f'<a href="{e(here)}"><code>{e(key_text(t.key))}</code></a>', f'<a href="{e(here)}">{e(t.title)}</a>',
@@ -435,7 +437,12 @@ def lane_anchor(lane_id: str) -> str:
     return "lane-" + re.sub(r"[^A-Za-z0-9_-]", "-", lane_id)
 
 
-def finding(b: Board, project_id: str) -> str:
+UNKNOWN_WAITS = "who waits for you is not known"  # the findings' words when who waits on what has no answer at all
+
+
+def finding(b: Board, project_id: str, waits_known: bool = True) -> str:
+    """The board in one sentence. `waits_known`: False when who waits on what has no answer at all, so the count of
+    tasks that wait for you is said to be unknown, never left out or drawn as none (its cause: waits_note, once)."""
     n = b.counts
     if not b.total:
         if b.feed is None or not b.feed.read_at:
@@ -449,6 +456,8 @@ def finding(b: Board, project_id: str) -> str:
         parts.append(f'<a href="/inbox">{n["waits"]} {"waits" if n["waits"] == 1 else "wait"} for you</a>')
     if n["in_flow"] - n["waits"] > 0:
         parts.append(f"{n['in_flow'] - n['waits']} in a flow")
+    if not waits_known:
+        parts.append(UNKNOWN_WAITS)
     if n["by_hand"]:
         parts.append(f"{n['by_hand']} in progress by hand")
     if n["blocked"]:
@@ -460,16 +469,11 @@ def finding(b: Board, project_id: str) -> str:
     return lede(text)
 
 
-def freshness(b: Board, project_id: str, form: str, view: BoardView) -> str:
+def freshness(b: Board, project_id: str, form: str, view: BoardView, now: dt.datetime | None = None) -> str:
+    """Where the board's tasks come from and how long ago the feed read them, at `now` (the page's moment; the clock
+    when None)."""
     feed = b.feed
-    if feed is None or not feed.read_at:
-        age = "not read yet"
-    else:
-        try:
-            read = dt.datetime.fromisoformat(feed.read_at.replace("Z", "+00:00"))
-            age = f"read {ago((dt.datetime.now(dt.timezone.utc) - read).total_seconds())}"
-        except ValueError:
-            age = f"read {feed.read_at}"
+    age = read_age(b, now)
     where = link(b.link, b.source, external=True) if b.link else e(b.source)
     warn = f' {mark("failed", "Last read failed")} <span class="note">{e(feed.error)}</span>' if feed and feed.error else ""
     sync = post_form("task-sync", {"project": project_id}, "Read now", form, css="quiet", busy="Reading…") if form else ""
@@ -516,7 +520,7 @@ def drawer_html(view: BoardView, b: Board, c: Card, project_id: str, expanded: b
             f'</a> {e(x.task.title)}' for x in blocks)))
     runs_rows = []
     for m in c.runs:
-        state = (mark("waiting", "Waits for you") + asks_html(m) if m.waits else mark("running", "Running") if not m.ended
+        state = (mark("waiting", factory_brief.WAITS_FOR_YOU) if m.waits else mark("running", "Running") if not m.ended
                  else mark({"ok": "done"}.get(m.result, m.result if m.result in ("failed", "interrupted") else "done"),
                            {"ok": "Done", "approved": "Approved"}.get(m.result, m.result.capitalize() or "Ended")))
         resume = confirm_button("flow-resume", {"run": m.run}, "Resume…", quiet=True) if m.resumable else ""
@@ -543,7 +547,7 @@ def drawer_html(view: BoardView, b: Board, c: Card, project_id: str, expanded: b
         start = f'<span class="note">{e(why or "Its kind’s flow is not one of the project’s.")}</span>'
     run_note = ""
     if c.run:
-        run_note = (f'<p class="runnow">{mark("waiting" if c.waits else "running", "Waits for you" if c.waits else "Running")} '
+        run_note = (f'<p class="runnow">{mark("waiting" if c.waits else "running", factory_brief.WAITS_FOR_YOU if c.waits else "Running")} '
                     f'{e(c.run.flow_name)} is at <strong>{e(c.run.step)}</strong>'
                     + (f' and asks: <q>{e(c.run.asks)}</q>. ' if c.waits and c.run.asks else '. ')
                     + (link("/inbox", "Answer it in the inbox") if c.waits else link(
@@ -653,16 +657,33 @@ def confirm_dispatch_on(settings: EngineSettings, queue: Any, project_id: str, s
                         "Turn on", form, backlog_url(project_id))
 
 
+WAITS_READ = "Who waits on what"  # what waits_note says is not current: only the runs' marks, not the board's tasks
+
+
+def waits_note(read: Reading[ops.Waits], now: dt.datetime | None = None) -> str:
+    """How current who waits on what is, in one line above the runs it marks that names it (ui.read_note), so it is
+    not taken for the board's own age: when its last try failed (the runs say what is kept, with Try again), it is
+    stale, or it has no answer (each run in its own state); "" when current. `now`: the page's moment (the clock when
+    None)."""
+    at = now.timestamp() if now else None
+    if not (read.error or read.value is None or read.stale(at)):
+        return ""
+    return (f'<p class="as-of">{ui.read_note(WAITS_READ, read.age(at), read.source, read.error, read.stale(at))}'
+            f'{try_again(read)}</p>')
+
+
 def backlog_page(settings: EngineSettings, view: BoardView, project_id: str, args: Mapping[str, str], form: str,
-                 dispatch: str = "", whole: Board | None = None) -> str:
+                 dispatch: str = "", whole: Board | None = None, now: dt.datetime | None = None, *,
+                 waits: Reading[ops.Waits]) -> str:
     """One project's backlog: the finding, dispatch, the toolbar, the view and a task's details. `whole`: the board
     with nothing narrowing it (`whole_filters`), which the toolbar counts over and a task outside the filters is
-    found on."""
+    found on. `now`: the page's moment, which the feed's age is taken at (the clock when None). `waits`: the reading
+    the board's run marks came from, said once above the view when it is not current (waits_note)."""
     b = view.board
     can_create = "create" in view.can
     new = f'<a class="button" href="{e(new_url(project_id))}">+ New task</a>' if can_create else ""
     head = (f'<div class="bhead">{views_html(b, project_id)}<div class="btools">{new}</div></div>'
-            f'{freshness(b, project_id, form, view)}{filters_html(b, project_id, whole)}')
+            f'{freshness(b, project_id, form, view, now)}{filters_html(b, project_id, whole)}')
     problems = "".join(alert("failed", "Can’t read", e(p)) for p in b.problems)
     body = {"board": lambda: board_html(view, b, project_id), "list": lambda: list_html(view, b, project_id),
             "plan": lambda: plan_html(b, project_id)}[b.filters.view]()
@@ -674,8 +695,8 @@ def backlog_page(settings: EngineSettings, view: BoardView, project_id: str, arg
         if card is not None:
             drawer = drawer_html(view, b, card, project_id, args.get("expand") == "1", form)
     return layout(f"{project_label(project_id)} backlog", "/backlog", settings, None,
-                  done_notice(args, project_id) + finding(b, project_id) + dispatch + problems + head
-                  + f'<div class="bview view-{e(b.filters.view)}">{body}</div>' + drawer, project=project_id, tab="backlog")
+                  done_notice(args, project_id) + finding(b, project_id, waits.value is not None) + dispatch + problems + head
+                  + waits_note(waits, now) + f'<div class="bview view-{e(b.filters.view)}">{body}</div>' + drawer, project=project_id, tab="backlog")
 
 
 @dataclass(frozen=True)
@@ -686,15 +707,12 @@ class ProjectBacklog:
     problem: str = ""
 
 
-def read_age(b: Board) -> str:
+def read_age(b: Board, now: dt.datetime | None = None) -> str:
+    """How long ago the board's feed read its tracker, at `now` (the page's moment; the clock when None)."""
     feed = b.feed
     if feed is None or not feed.read_at:
         return "not read yet"
-    try:
-        read = dt.datetime.fromisoformat(feed.read_at.replace("Z", "+00:00"))
-    except ValueError:
-        return f"read {feed.read_at}"
-    return f"read {ago((dt.datetime.now(dt.timezone.utc) - read).total_seconds())}"
+    return f"read {read_age_of(feed.read_at, now)}"
 
 
 def next_lane(b: Board) -> tuple[Any, int] | None:
@@ -709,14 +727,19 @@ def next_lane(b: Board) -> tuple[Any, int] | None:
     return None
 
 
-def figure(label: str, n: int, href: str) -> str:
+def figure(label: str, n: int | None, href: str) -> str:
+    """One of a card's figures, linked to what it counts; a zero is quiet; None, a count that could not be read, is a
+    dash, neither linked nor drawn as zero (missing is not zero)."""
+    if n is None:
+        return f'<div class="pfig"><span class="pnum">{ui_fmt.DASH}</span><span class="plabel">{e(label)}</span></div>'
     value = f'<a href="{e(href)}">{n}</a>' if n and href else str(n)
     return f'<div class="pfig{" zero" if not n else ""}"><span class="pnum">{value}</span><span class="plabel">{e(label)}</span></div>'
 
 
-def project_card(pb: ProjectBacklog) -> str:
+def project_card(pb: ProjectBacklog, waits_known: bool = True) -> str:
     """One project, compact enough for a dozen side by side: its figures, what comes next, the ways in. The name
-    opens the board; every other way is quiet (it repeats on every card)."""
+    opens the board; every other way is quiet (it repeats on every card). `waits_known`: False when who waits on what
+    has no answer at all, so "need you" is a dash (its cause is said once above the cards)."""
     name, p = project_label(pb.project), pb.project
     settings_link = link(settings_url(p), "Tasks settings")
     if pb.view is None:
@@ -732,7 +755,7 @@ def project_card(pb: ProjectBacklog) -> str:
     problems = "".join(f'<p class="pline pclamp" title="{e(x)}">{mark("failed", "Can’t read")} '
                        f'<span class="note">{e(x)}</span></p>'
                        for x in b.problems)
-    figures = (figure("open", n["open"], backlog_url(p)) + figure("need you", n["waits"], "/inbox")
+    figures = (figure("open", n["open"], backlog_url(p)) + figure("need you", n["waits"] if waits_known else None, "/inbox")
                + figure("in a flow", n["in_flow"], backlog_url(p, {"in_flow": "1"}))
                + figure("blocked", n["blocked"], backlog_url(p, {"blocked": "1"})))
     nxt = next_lane(b) if b.filters.lanes == "bucket" else None
@@ -752,8 +775,8 @@ def project_card(pb: ProjectBacklog) -> str:
             f'{problems}<div class="pfigs">{figures}</div>{upcoming}{ways}</article>')
 
 
-def index_finding(projects: list[ProjectBacklog]) -> str:
-    """What the page shows, in one sentence however many projects there are."""
+def index_finding(projects: list[ProjectBacklog], waits_known: bool = True) -> str:
+    """What the page shows, in one sentence however many projects there are. `waits_known`: as `finding`'s."""
     boards = [pb for pb in projects if pb.view is not None]
     bare = [pb for pb in projects if pb.view is None and not pb.problem]
     broken = [pb for pb in projects if pb.problem]
@@ -770,6 +793,8 @@ def index_finding(projects: list[ProjectBacklog]) -> str:
         where = "" if len(boards) == 1 else " (" + e(", ".join(project_label(pb.project) for pb in waiting[:3])) + (
             f" and {len(waiting) - 3} more" if len(waiting) > 3 else "") + ")"
         said.append(f'<a href="/inbox">{k} {"waits" if k == 1 else "wait"} for you</a>{where}')
+    if boards and not waits_known:
+        said.append(UNKNOWN_WAITS)
     if bare:
         said.append(f"{e(project_label(bare[0].project))} keeps no tracker yet" if len(bare) == 1 else
                     f"{len(bare)} projects keep no tracker yet")
@@ -778,16 +803,19 @@ def index_finding(projects: list[ProjectBacklog]) -> str:
     return lede("; ".join(said) + "." if said else "The engine serves no project yet.")
 
 
-def backlog_index(settings: EngineSettings, projects: list[ProjectBacklog]) -> str:
+def backlog_index(settings: EngineSettings, projects: list[ProjectBacklog], waits: Reading[ops.Waits],
+                  now: dt.datetime | None = None) -> str:
     """Every project of the engine as a compact card, those with a board first (the ones waiting for you leading),
-    then those that can't be read, then those with no tracker yet; by name within each."""
+    then those that can't be read, then those with no tracker yet; by name within each. `waits`: the one reading
+    every card's "need you" came from, said once above the cards when it is not current (waits_note)."""
     def order(pb: ProjectBacklog) -> tuple[int, int, str]:
         waits = pb.view.board.counts["waits"] if pb.view is not None else 0
         return (0 if pb.view is not None else 1 if pb.problem else 2, -waits, project_label(pb.project).lower())
     ordered = sorted(projects, key=order)
-    cards = "".join(project_card(pb) for pb in ordered)
+    known = waits.value is not None
+    cards = "".join(project_card(pb, known) for pb in ordered)
     return layout("Backlog", "/backlog", settings, None,
-                  index_finding(ordered) + (f'<div class="pgrid">{cards}</div>' if cards else ""))
+                  index_finding(ordered, known) + waits_note(waits, now) + (f'<div class="pgrid">{cards}</div>' if cards else ""))
 
 
 def no_tracker_page(settings: EngineSettings, project_id: str) -> str:
@@ -874,10 +902,11 @@ def field_reading(key: str, tasks: tuple[Any, ...], label: Mapping[str, str]) ->
 
 
 def settings_page(settings: EngineSettings, v: SettingsView, view: BoardView | None, form: str,
-                  args: Mapping[str, str], live: bool = False) -> str:
+                  args: Mapping[str, str], live: bool = False, now: dt.datetime | None = None) -> str:
     """Where a project's tasks live and how they read, each setting beside what the tasks hold now; the whole form
     is reviewed once (before → after) and is one commit on the config branch, read by every run that starts after it
-    (`live`: the project has moved), else one PR."""
+    (`live`: the project has moved), else one PR. `now`: the page's moment, which the feed's age is taken at (the
+    clock when None)."""
     ts = v.settings
     kind = args.get("kind", "") if args.get("kind", "") in v.kinds_known else ts.tracker_kind if ts else "github"
     same = ts is not None and ts.tracker_kind == kind
@@ -900,7 +929,7 @@ def settings_page(settings: EngineSettings, v: SettingsView, view: BoardView | N
                            f" named here: {e(', '.join(unnamed))}." if unnamed else ""))
     health = (mark("done", "Settings hold") if ts is not None and not v.problems else
               mark("failed", plural(len(v.problems), "problem")) if v.problems else mark("unknown", "Not set up"))
-    read = (f"read {e(read_age_of(feed.read_at))}" if feed and feed.read_at else "not read yet")
+    read = (f"read {e(read_age_of(feed.read_at, now))}" if feed and feed.read_at else "not read yet")
     every = f"reads changes every {e(v.pull_seconds)} s, everything every {e(round(v.reconcile_seconds / 60))} min"
     sync = ""
     if ts is not None and form:
@@ -1051,12 +1080,13 @@ def settings_page(settings: EngineSettings, v: SettingsView, view: BoardView | N
                   back=tab_back(v.project, "backlog"))
 
 
-def read_age_of(iso: str) -> str:
+def read_age_of(iso: str, now: dt.datetime | None = None) -> str:
+    """How long before `now` (the page's moment; the clock when None) an ISO time was: "2 min ago"."""
     try:
         read = dt.datetime.fromisoformat(iso.replace("Z", "+00:00"))
     except ValueError:
         return iso
-    return ago((dt.datetime.now(dt.timezone.utc) - read).total_seconds())
+    return ago(((now or dt.datetime.now(dt.timezone.utc)) - read).total_seconds())
 
 
 def confirm_settings(settings: EngineSettings, project_id: str, before: str, after: str,

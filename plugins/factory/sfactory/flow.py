@@ -1158,9 +1158,11 @@ def context(project: sdlc.Project, entry: dict[str, Any], run: runlog.Run, attem
         lines.append(f"Read also, in {files[0].parent}: previous.md (your last attempt "
                      "and what it left) and changes.md (what changed in the work since, with the command that shows the "
                      "patch); feedback.md holds this paragraph. A file missing there could not be written.")
-    lines.append(f"Save any file worth keeping (for a later step, or for the person who decides) in {out}; repo "
-                 "changes stay in the repo, where the factory commits them after this step: never save a copy of a "
-                 "repo file there, the commit is its record.")
+    keeps = ("this step only looks and reports: save nothing anywhere else, and change nothing in the repo (a change "
+             "fails this step); never save a copy of a repo file there" if entry.get("read_only") else
+             "repo changes stay in the repo, where the factory commits them after this step: never save a copy of a "
+             "repo file there, the commit is its record")
+    lines.append(f"Save any file worth keeping (for a later step, or for the person who decides) in {out}; {keeps}.")
     if filed := delivery.filed_tasks(run):
         lines.append("This run filed " + ", ".join(f"task {key} ({url})" for key, url in filed) + ". When your work "
                      "closes one, write this JSON to " + str(outputs.result_path(out)) + ': {"links": [{"label": '
@@ -1508,7 +1510,7 @@ def _left(root: Path, paths: list[str]) -> list[str]:
     if outputs.merging(root):
         taken |= set(outputs.conflicted(root))
         taken |= {p for p in outputs._git(root, "diff", "--cached", "--name-only", "-z").split("\0") if p}
-    return [p for p in outputs.uncommitted(root, ["."]) if p not in taken]
+    return [p for _, p in outputs.statuses(root, ["."]) if p not in taken]
 
 
 def _open_outputs(run: runlog.Run, row: runlog.StepRow, base: str = "") -> None:
@@ -1541,6 +1543,29 @@ def head_moved(run: runlog.Run, row: runlog.StepRow) -> str:
         return ""
     return (f"HEAD moved during the step ({began[:10]} to {now[:10] or 'none'}): an agent step never commits, merges, "
             "rebases or resets; it leaves its changes in the worktree and the factory commits them")
+
+
+def changed_read_only(run: runlog.Run, row: runlog.StepRow) -> str:
+    """Why a read-only step broke its contract by changing the repo, "" when it did not: the tree is compared with the
+    base its attempt recorded when it opened (`_open_outputs`) and put back to it (`outputs.restore`); the tree it left
+    is named, so what was put back can be had again. Nothing of it is committed either way (`_close_outputs`), the put
+    back done or not. No base (not a repo): nothing to compare."""
+    record = next((o for o in runlog.outputs(run.id) if o["seq"] == row.seq), None)
+    base, root = (record or {}).get("base") or "", Path(run.root)
+    if not base:
+        return ""
+    left = ""
+    try:
+        left = outputs.snapshot(root)
+        if left == base:
+            return ""
+        left, put_back = outputs.restore(root, base)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        kept = f"; what it left is tree {left} (`git restore --source={left} -- <path>`)" if left else ""
+        return (f"a step that only looks and reports may have changed the repo, and it could not be checked or put "
+                f"back: {e}{kept}")
+    return ("a step that only looks and reports changed the repo, which it may not: put back " + ", ".join(put_back)
+            + f"; what it left is tree {left} (`git restore --source={left} -- <path>` brings a path back)")
 
 
 UNREAD = targets.UNREAD
@@ -1608,15 +1633,24 @@ def _close_outputs(project: sdlc.Project, run: runlog.Run, row: runlog.StepRow, 
         after = outputs.snapshot(root)
         rules = outputs.sort_rules(project.cfg)
         files = outputs.changes(root, record["base"], after, rules)
-        paths = outputs.touched(root, record["base"], after)
-        began, earlier = carried(run, row, record)  # an earlier attempt's work left uncommitted is the step's too
-        if earlier:
-            whole = {f["path"]: f for f in outputs.changes(root, began, after, rules)}  # both attempts', as committed
-            files = sorted([*(f for f in files if f["path"] not in earlier), *(whole[p] for p in earlier if p in whole)],
-                           key=lambda f: (outputs.KINDS.index(f["kind"]), f["path"]))
-            paths += [p for p in earlier if p not in paths]
-        left = _left(root, paths) if ok else []  # what its commit leaves out: the step fails, and its commit says so
-        made = outputs.commit(root, paths, commit_message(project, run, row, entry, ok and not left, files))
+        if entry.get("read_only"):  # never committed, by construction: a put back that failed leaves it in the tree
+            if files:
+                ok = False
+                notes.append("left in the repo and not committed (a step that only looks and reports commits "
+                             "nothing): " + ", ".join(f["path"] for f in files))
+                if failure is None:
+                    parts.append(endingsources.StepSource().ending(endingsources.StepFact(
+                        name, "changed_repo", runlog.CONTRACT, lines, said=notes[-1])))
+        else:
+            paths = outputs.touched(root, record["base"], after)
+            began, earlier = carried(run, row, record)  # an earlier attempt's work left uncommitted is the step's too
+            if earlier:
+                whole = {f["path"]: f for f in outputs.changes(root, began, after, rules)}  # both attempts', as committed
+                files = sorted([*(f for f in files if f["path"] not in earlier), *(whole[p] for p in earlier if p in whole)],
+                               key=lambda f: (outputs.KINDS.index(f["kind"]), f["path"]))
+                paths += [p for p in earlier if p not in paths]
+            left = _left(root, paths) if ok else []  # what its commit leaves out: the step fails, and its commit says so
+            made = outputs.commit(root, paths, commit_message(project, run, row, entry, ok and not left, files))
     except OSError as e:
         ok = ok and not outputs.merging(root)  # a step that left the merge open has not done its work
         notes.append(f"repo changes not committed: {e}")
@@ -1955,6 +1989,10 @@ def _end(project: sdlc.Project, run_id: str, step: str, result: str, problem: st
         result, cause, problem = "failed", runlog.CONTRACT, f"{problem}; {moved}" if problem else moved
         ending = endingsources.compose([endingsources.StepSource().ending(endingsources.StepFact(
             name, "moved_head", runlog.CONTRACT, lines, said=moved)), ending])  # it decides the class
+    if entry.get("read_only") and (broke := changed_read_only(run, open_step)):
+        result, cause, problem = "failed", runlog.CONTRACT, f"{problem}; {broke}" if problem else broke
+        ending = endingsources.compose([endingsources.StepSource().ending(endingsources.StepFact(
+            name, "changed_repo", runlog.CONTRACT, lines, said=broke)), ending])  # it decides the class
     if result == "failed" and ending is None:  # ended failed on its session's word (`factory sdlc run end`), no more
         ending = endingsources.StepSource().ending(endingsources.StepFact(name, "said_failed", cause or runlog.CHANGE,
                                                                           lines, said=problem))

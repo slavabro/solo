@@ -1898,6 +1898,104 @@ class DeskRestartTest(unittest.TestCase, Served):
         self.fail(f"the deploy page never said {until}")
 
 
+class WaitsReadOnceTest(unittest.TestCase):
+    """#820: who waits on what is read once (Desk.waits_kept) and shared by every project's board counts; the backlog
+    samples are drawn on the sample clock."""
+
+    def test_every_projects_count_shares_one_read_of_who_waits(self) -> None:
+        from types import SimpleNamespace
+
+        from engine import backlog
+
+        desk = Desk(load_settings=lambda: EngineSettings(), github=repos.GitHub(background=False), background=False)
+        self.addCleanup(desk.close)
+        settings = EngineSettings()
+        read: list[str] = []
+        given: list[tuple[str, Any]] = []
+        one = ops.Waits({"r-1": ""})
+
+        def waits(s: EngineSettings) -> ops.Waits:
+            read.append("waits")
+            return one
+
+        def board(settings: EngineSettings, project_id: str, filters: Any, runs: Any = None, *,
+                  waits: ops.Waits | None = None) -> Any:
+            given.append((project_id, waits))
+            return SimpleNamespace(board=SimpleNamespace(counts={"open": 1}, cards=[]))
+        names = ("o/one", "o/two", "o/three")
+        with mock.patch.object(ops, "waits", waits), mock.patch.object(backlog, "has_tracker", return_value=True), \
+                mock.patch.object(backlog, "board", board):
+            counts = [desk_server.counted(settings, n, partial(desk.waits_kept, settings)) for n in names]
+        self.assertEqual(read, ["waits"])  # three projects, one read
+        self.assertEqual([p for p, _ in given], list(names))
+        self.assertTrue(all(w is one for _, w in given))
+        self.assertEqual([c.counts for c in counts if c is not None], [{"open": 1}] * 3)
+
+    def test_a_failed_read_of_who_waits_is_said_never_taken_for_nothing_waits(self) -> None:
+        desk = Desk(load_settings=lambda: EngineSettings(), github=repos.GitHub(background=False), background=False)
+        self.addCleanup(desk.close)
+        with mock.patch.object(ops, "waits", side_effect=OSError("the run log is locked")):
+            with self.assertRaisesRegex(ops.OpError, "Couldn’t read who waits on what: .*the run log is locked"):
+                desk.waits_kept(EngineSettings())
+            self.assertIn("the run log is locked", desk.waits_read(EngineSettings()).error)
+
+    def test_who_waits_is_a_reading_of_its_own_and_an_old_answer_after_a_failed_refresh_is_kept_with_why(self) -> None:
+        """Kept under `run.waits` (the inbox's source and freshness), not inside the engine's state; a refresh that
+        failed keeps the last answer with why: the pages say it once as not current (pages.as_of) and the counts go
+        on with it, as before the read moved here. Only no answer at all is raised."""
+        desk = Desk(load_settings=lambda: EngineSettings(), github=repos.GitHub(background=False), background=False)
+        self.addCleanup(desk.close)
+        settings = EngineSettings()
+        one = ops.Waits({"r-1": ""})
+        with mock.patch.object(ops, "waits", return_value=one):
+            self.assertIs(desk.waits_kept(settings), one)
+        read = desk.readings.of("run.waits").peek(settings.repos)
+        self.assertIs(read.value, one)
+        self.assertEqual(read.source, READERS["inbox"].source)
+        self.assertEqual(READERS["run.waits"].fresh, READERS["inbox"].fresh)
+        self.assertIsNone(desk.readings.of("engine.state").peek("waits").value)  # no second fact in the engine's state
+        desk.readings.tune({"run.waits": {"fresh_seconds": 0}})  # its freshness over: the next look reads again
+        with mock.patch.object(ops, "waits", side_effect=OSError("the case log is locked")):
+            kept = desk.waits_read(settings)
+            self.assertIs(kept.value, one)  # the last good answer, with why the refresh failed
+            self.assertIn("the case log is locked", kept.error)
+            self.assertIs(desk.waits_kept(settings), one)
+
+    def test_the_board_pages_say_how_current_who_waits_is_by_name_only_when_it_is_not(self) -> None:
+        """backlog_pages.waits_note, at the page's moment: a current reading says nothing; a stale one, a failed one
+        with an answer held and one with no answer each say once, naming who waits on what (not the board's own age),
+        the cause once and Try again when the last try failed."""
+        from engine.desk import backlog_pages
+        from engine.readings import Reading
+
+        reader, cause = READERS["run.waits"], "the case log is locked"
+        now = datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)
+        at = now.timestamp()
+        note = backlog_pages.waits_note
+        self.assertEqual(note(Reading(ops.Waits(), at - 1, reader=reader), now), "")  # current: no line
+        stale = note(Reading(ops.Waits(), at - reader.stale - 60, reader=reader), now)
+        self.assertEqual(stale.count("Who waits on what is stale"), 1)
+        self.assertNotIn("Try again", stale)
+        failed = note(Reading(ops.Waits(), at - 300, cause, reader=reader), now)
+        self.assertEqual(failed.count("Who waits on what is not current"), 1)
+        self.assertIn("read 5 min ago", failed)  # aged at the page's moment, not the clock's
+        self.assertEqual((failed.count(cause), failed.count("Try again")), (1, 1))
+        unread = note(Reading(None, None, cause, reader=reader), now)
+        self.assertEqual((unread.count("Who waits on what could not be read"), unread.count(cause)), (1, 1))
+        later = now + timedelta(seconds=reader.stale + 60)  # the same reading, a page drawn later: stale by then
+        self.assertIn("Who waits on what is stale", note(Reading(ops.Waits(), at, reader=reader), later))
+
+    def test_the_backlog_samples_are_read_on_the_sample_clock(self) -> None:
+        """The feed was read two minutes before the samples' moment, and the pages age it at that moment."""
+        from engine.desk import samples
+
+        read_at = samples.backlog_view().board.feed.read_at
+        self.assertEqual(datetime.fromisoformat(read_at), samples.NOW - timedelta(minutes=2))
+        self.assertEqual(samples.tasks_view().feed.read_at, read_at)
+        for page in (samples.backlog_board(), samples.backlog_task(), samples.tasks_settings_page()):
+            self.assertIn("read 2 min ago", page)
+
+
 class EngineReadsTest(unittest.TestCase):
     """What the Desk asks the engine, it asks as readings (engine/readings.py): kept behind the pages, each read to its
     own end. No time of the Desk's own cuts one; a down engine is said by the client itself."""

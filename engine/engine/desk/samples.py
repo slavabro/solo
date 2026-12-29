@@ -110,12 +110,14 @@ def run_told() -> dict[int | None, Any]:
 
 def run() -> str:
     """The run page for one finished run: four steps, the last that failed with a reason."""
-    return pages.run_page(settings(), flow_view(), run_record(), [], None, told=run_told())
+    return pages.run_page(settings(), flow_view(), run_record(), [], Reading(ops.Waits(), _read_now()), None,
+                          told=run_told())
 
 
 def run_going() -> str:
     """A run still going and resumable: the page shows Stop, Resume and the log behind "More actions"."""
-    return pages.run_page(settings(), flow_view(), run_record(ended=False, resumable=True, executor="engine"), [], None)
+    return pages.run_page(settings(), flow_view(), run_record(ended=False, resumable=True, executor="engine"), [],
+                          Reading(ops.Waits(), _read_now()), None)
 
 
 # ---- the flow designer and the pages under it -------------------------------------------------------------------
@@ -136,7 +138,8 @@ def flow() -> str:
     weekly = ops.FlowSchedule(PROJECT, "feature-delivery", 0, ops.ScheduleView(
         "schedule/acme-shop/flow-feature-delivery-0", PROJECT, "flow-feature-delivery-0", False, "",
         NOW + timedelta(days=6)))
-    return pages.flow_page(settings(), view, None, form=TOKEN, scheduled=[weekly], just_added="build")
+    return pages.flow_page(settings(), view, None, form=TOKEN, scheduled=[weekly], just_added="build",
+                           waits=Reading(ops.Waits(), _read_now()))
 
 
 def add_step() -> str:
@@ -342,7 +345,7 @@ def report_record() -> dict[str, Any]:
     return {"schema": 2, "updated": _at(-2), "subject": {"kind": "task", "key": "7",
                                                           "title": "Checkout total: one owner of rounding"},
             "states": [{"word": "failed", "text": "Failed at Build"},
-                       {"word": "waiting", "text": "Needs you: decide what to do with the build"}],
+                       {"word": "waiting", "text": "Waits for you at Decide what to do with the build"}],
             "stages": {"items": ["Idea", "Design", "Build", "Review", "Merge", "Live"], "at": 2, "failed": True,
                        "note": "step Build"},
             "timeline": {"claim": "Build took 20 minutes against a usual 9: two tries that failed the same test.",
@@ -576,7 +579,7 @@ def tasks_view() -> SettingsView:
                               bucket="Now", priority="P1"),
              tasks_model.Task("8", "Refund rounding", kind="bug", bucket="Now", priority="P0"),
              tasks_model.Task("9", "Export orders as CSV", kind="chore", bucket="Next"))
-    read = (datetime.now(timezone.utc) - timedelta(minutes=2)).isoformat()
+    read = _at(-2)
     return SettingsView(PROJECT, ".factory/tasks.toml", True, tuple(tasks_port.kinds()), ts, "GitHub Issues · acme/shop",
                         "https://github.example/acme/shop/issues", frozenset({"create", "update"}), (),
                         tasks_store.Feed(PROJECT, "GitHub Issues · acme/shop", read_at=read), 60, 900, tasks,
@@ -607,7 +610,7 @@ def backlog_view() -> BoardView:
     runs = [asked, ran("feature-delivery-20261201-091000-3c4d", "8", "review", -20)]
     waits = {asked.id: "Round each line, or only the total? The design says both, and the refunds page needs one."}
     bindings = factory_bindings.Bindings()
-    read = (datetime.now(timezone.utc) - timedelta(minutes=2)).isoformat()
+    read = _at(-2)
     board = factory_board.build(PROJECT, ts, tasks, [tasks_port.Bucket("Now", "2026-12-15"), tasks_port.Bucket("Next")],
                                 tasks_store.Feed(PROJECT, "GitHub Issues · acme/shop", read_at=read), runs,
                                 {flow.id: flow}, bindings, flow.id, factory_board.Filters(), {"build": "Build"},
@@ -619,19 +622,21 @@ def backlog_view() -> BoardView:
 def backlog_board() -> str:
     """One project's Backlog board: a card whose run waits on its agent's question says so in words, with the question."""
     view = backlog_view()
-    return backlog_pages.backlog_page(settings(), view, PROJECT, {}, TOKEN, whole=view.board)
+    return backlog_pages.backlog_page(settings(), view, PROJECT, {}, TOKEN, whole=view.board, now=NOW,
+                                      waits=Reading(ops.Waits(), NOW.timestamp()))
 
 
 def backlog_task() -> str:
     """The same board with task 7's details open (`?task=7`): its run note and runs table say the run waits for you,
     with the question its build agent asks."""
     view = backlog_view()
-    return backlog_pages.backlog_page(settings(), view, PROJECT, {"task": "7"}, TOKEN, whole=view.board)
+    return backlog_pages.backlog_page(settings(), view, PROJECT, {"task": "7"}, TOKEN, whole=view.board, now=NOW,
+                                      waits=Reading(ops.Waits(), NOW.timestamp()))
 
 
 def tasks_settings_page() -> str:
     """The Tasks settings: the source as a choice, the fields beside what the tasks hold, kinds, the plan."""
-    return backlog_pages.settings_page(settings(), tasks_view(), None, TOKEN, {})
+    return backlog_pages.settings_page(settings(), tasks_view(), None, TOKEN, {}, now=NOW)
 
 
 def confirm_settings() -> str:
