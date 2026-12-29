@@ -265,7 +265,7 @@ fix), or any task a person wants built with no stop before the merge, picked on 
 after it, with no design review, no approval and no report), then its one agent build, the `quick-change` skill (the
 change by the design and its tests, the docs the change made false; a bigger task has a longer design and build, never
 a stop to ask for another flow). Then a review gate on `sonnet` and its bar
-(findings in the change go back to the build once since you last answered), the PR held for you and CI on that head (red checks go back
+(findings in the change go back to the build by each finding's key until it answers or `[review] finding_returns` is reached), the PR held for you and CI on that head (red checks go back
 to the build with the log, once for each cause), your approval of the merge (shown the review first, then the change and its checks),
 and the main flow's tail: the lane lands it and the run waits for its rollout (with the main flow's conflict path). A
 project binds a kind to it in `.factory/actions.toml`. It runs no looks step.
