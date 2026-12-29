@@ -746,7 +746,9 @@ class ClockTest(unittest.TestCase, Isolated, Served):
         """786's rule for the inbox (`brief.waiting`'s items): an item keeps facts (since when, the gap it is judged
         by, how often it was reminded), never late words worked out from the clock, so the open wait read again once
         the clock has passed its gap is the same version (nothing new, nothing pushed), and the panel drawn from it
-        already says the moment it is late (`late from` a `ui.clock` moment), true before and after with no redraw."""
+        already says the moment it is late (a `ui.clock` moment, after a word that carries it and both its words, which
+        the page's script switches from "due" to "late since" when the moment comes), true before and after with no
+        redraw."""
         from engine.desk import inbox_pages
         from engine.factory import flow as factory_flow
 
@@ -765,7 +767,8 @@ class ClockTest(unittest.TestCase, Isolated, Served):
                                                                   + timedelta(seconds=offset[0])))
         self.assertEqual(again.version, first.version)  # the same facts: a Still, never a push
         self.assertNotIn("late", item)  # no verdict is kept
-        moment = f'late from <time datetime="{ui_fmt.iso(at.timestamp())}" data-clock>'
+        moment = (f'<span data-turns="{ui_fmt.iso(at.timestamp())}" data-due="due" data-late="late since">due</span> '
+                  f'<time datetime="{ui_fmt.iso(at.timestamp())}" data-clock>')  # drawn before its moment: due
         for read in (first, again):  # drawn before its moment or after it: the same true words
             page = inbox_pages.inbox_page(EngineSettings(time_zone="UTC"), read.value[0], [],
                                           open_=inbox_pages.key_of(read.value[0][0]))

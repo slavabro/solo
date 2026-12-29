@@ -132,8 +132,9 @@ class AnAgentsQuestionWaitsOnEveryFace(unittest.TestCase, Isolated, Served):
         [item] = [i for i in ops.inbox(self.settings) if i["run"] == self.run_id]
         self.assertEqual((item["step"], item["question"], item["case"]["headline"]), ("plan", QUESTION, QUESTION))
         lines = self.engine_inbox().splitlines()
-        # the question, on one line, then the moment the wait turns late (`flow.late_words`, from the item's facts)
-        self.assertTrue(any(re.search(f"asks: {re.escape(LINE)} \\(late from [^)]+\\)$", line) for line in lines), lines)
+        # the question, on one line, then when the wait is due, the moment it turns late (`flow.late_words`, from the
+        # item's facts): just asked, it is not late, and never says so
+        self.assertTrue(any(re.search(f"asks: {re.escape(LINE)} \\(due [^)]+\\)$", line) for line in lines), lines)
         self.assertIn(f"  factory brief {self.run_id}", lines)  # where to read it first
         self.assertIn(f"  factory engine flow answer {self.run_id} plan answered --note 'your answer'", lines)
         self.assertIn(asked, self.get("/inbox")[2])
@@ -154,7 +155,7 @@ class AnAgentsQuestionWaitsOnEveryFace(unittest.TestCase, Isolated, Served):
         bounded = {**item, "outcomes": [factory_flow.CONTINUE, factory_flow.STOP]}
         with mock.patch.object(ops, "inbox", return_value=[bounded]):
             lines = self.engine_inbox().splitlines()
-        self.assertTrue(any(re.search(f"asks: {re.escape(LINE)} — continue / stop \\(late from [^)]+\\)$", line)
+        self.assertTrue(any(re.search(f"asks: {re.escape(LINE)} — continue / stop \\(due [^)]+\\)$", line)
                             for line in lines), lines)
         self.assertIn(f"  factory brief {self.run_id}", lines)
         self.assertIn(f"  factory engine flow answer {self.run_id} plan OUTCOME", lines)

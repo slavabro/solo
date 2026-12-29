@@ -357,7 +357,8 @@ class FlowWorkflow:
         leaving the run log as it is (the one record of the wait, which the older build answers its own way). An answer
         being recorded is let finish first (the lock) and wins: the wait is then answered and the run goes on here. Once
         released, every answer is refused with why, and the moment is kept in the memo (RELEASED_AT), which
-        `ops.runs_without_workflow` reads so this build's reconcile never opens the wait again."""
+        `ops.runs_without_workflow` reads so this build's reconcile never opens the wait again, unless a person takes
+        the release back (`ops.take_back_release`, which opens a new execution for it here)."""
         async with self.lock:
             if why := self._unreleasable():  # again, under the lock: an answer may have been recorded meanwhile
                 raise ApplicationError(why, type="Refused", non_retryable=True)

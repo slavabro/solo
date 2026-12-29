@@ -27,6 +27,7 @@ sys.path.insert(0, str(ROOT / "runtime"))  # the live module's bindings: standar
 
 from factory_runtime.live.bindings import web  # noqa: E402
 from skillcheck import config as skillcheck_config  # noqa: E402
+from sfactory import flow  # noqa: E402
 from sfactory.ui import fmt, html as ui  # noqa: E402
 from sfactory.ui.listview import ONE_LIST, Band, Choice, Facet, Grouping, Sort, Spec, State  # noqa: E402
 
@@ -45,6 +46,7 @@ const MATCH = {
   "[data-scroll]": has("data-scroll"), "[data-updated]": has("data-updated"), "[data-reload]": has("data-reload"),
   "time[data-clock]": (el) => el.tag === "time" && "data-clock" in el.attrs,
   "time[data-live-at]": (el) => el.tag === "time" && "data-live-at" in el.attrs,
+  "[data-turns]": has("data-turns"),
   ".live-state > [data-state]": (el) => "data-state" in el.attrs && cls(el.parentElement || {attrs: {}}, "live-state"),
   ".live-state": (el) => cls(el, "live-state"), ".row-panel": (el) => cls(el, "row-panel"), ".toolbar": (el) => cls(el, "toolbar"),
   ":popover-open": (el) => el.popped, "input[data-keep]": (el) => el.tag === "input" && "data-keep" in el.attrs,
@@ -447,6 +449,36 @@ class LiveScriptTest(unittest.TestCase):
         self.assertEqual(got["twice"], 1)  # one note however many pushes come while it is held
         self.assertEqual(got["shown"], {"list": True, "notes": 0, "focus": True})
         self.assertEqual(got["timers_after"], 1)
+
+
+class LateWordTest(unittest.TestCase):
+    """A wait's word before the moment it turns late, as engine/engine/desk/pages.py `late_html` draws it: the browser
+    says "due" until the moment and "late since" from it, switched by one timer set for that moment, so a page left
+    open never says late before a wait is, nor due after; the words are `flow.late_word`'s, given by the page."""
+
+    @staticmethod
+    def word(at: float, drawn: str) -> str:
+        return (f'<span data-turns="{fmt.iso(at)}" data-due="{flow.DUE}" data-late="{flow.LATE_SINCE}">{drawn}</span> '
+                f'{ui.clock(at)}')
+
+    def test_the_word_turns_at_its_moment_by_one_timer_and_a_redraw_sets_it_again(self):
+        soon, gone = TODAY + 600, TODAY - 600  # due in ten minutes; late ten minutes ago
+        page = f'<p id="soon">{self.word(soon, "late since")}</p><p id="gone">{self.word(gone, "due")}</p>'
+        got = run(page, STUBS + assembled(), r"""
+  const said = (id) => document.getElementById(id).querySelector("[data-turns]").textContent;
+  out.drawn = [said("soon"), said("gone")];  // the server's word as of its draw is set again as of now
+  out.timers = timers.filter((t) => t.live).map((t) => t.ms);
+  given.today += 601;  // the moment passes, and the one timer comes
+  timers.filter((t) => t.live).forEach((t) => { t.live = false; t.f(); });
+  out.turned = [said("soon"), said("gone")];
+  out.after = timers.filter((t) => t.live).length;  // no moment left to come: no timer
+  fire("factory:updated");
+  out.redrawn = [said("soon"), said("gone"), timers.filter((t) => t.live).length];
+""", today=TODAY)
+        self.assertEqual(got["drawn"], [flow.DUE, flow.LATE_SINCE])
+        self.assertEqual(got["timers"], [600_000 + 1])  # one, for the moment to come, never a poll
+        self.assertEqual(got["turned"], [flow.LATE_SINCE, flow.LATE_SINCE])
+        self.assertEqual((got["after"], got["redrawn"]), (0, [flow.LATE_SINCE, flow.LATE_SINCE, 0]))
 
 
 class ClockTest(unittest.TestCase):

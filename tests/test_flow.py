@@ -555,6 +555,26 @@ class WaitOfTests(Base):
         super().setUp()
         self.repo = make_project(self.base)
 
+    def test_a_wait_is_due_before_its_moment_and_late_since_after_and_never_late_before(self):
+        """The one owner of how late a wait reads (`flow.late_of`): the word turns at the moment `WaitOf.is_late`
+        turns, "due" up to it and "late since" past it, and the moment is said in the zone a face gives; the engine's
+        reminders are a recorded fact and say so whatever the clock."""
+        since = dt.datetime(2026, 12, 29, 14, 0, tzinfo=dt.timezone.utc)
+        wait = flow.WaitOf("person", "approve", "Approve the design", since.isoformat(), gap=3600.0)
+        at = since + dt.timedelta(hours=1)
+        for now, word in ((since + dt.timedelta(minutes=1), flow.DUE), (at, flow.DUE),
+                          (at + dt.timedelta(seconds=1), flow.LATE_SINCE)):
+            with self.subTest(now=now):
+                self.assertEqual(flow.late_of(wait, now), (word, at))
+                self.assertEqual(wait.is_late(now), word == flow.LATE_SINCE)  # the word and the verdict agree
+        self.assertEqual(flow.late_words(wait, dt.timezone.utc, since + dt.timedelta(minutes=1)), "due Tue 29 Dec 15:00")
+        self.assertEqual(flow.late_words(wait, dt.timezone(dt.timedelta(hours=2)), at + dt.timedelta(hours=1)),
+                         "late since Tue 29 Dec 17:00")
+        self.assertNotIn("late", flow.late_words(wait, dt.timezone.utc, since))  # not late: the word is never said
+        reminded = dataclasses.replace(wait, reminded=2)
+        self.assertEqual(flow.late_of(reminded, since), ("late: reminded 2 times", None))
+        self.assertEqual(flow.late_of(dataclasses.replace(wait, gap=0.0), at), ("", None))  # not judged
+
     @contextlib.contextmanager
     def merged(self):
         with flow.at_ref(self.repo, config.Revision("origin/main", "")) as project:
@@ -662,14 +682,14 @@ class WaitOfTests(Base):
         window = engine_mod.shared().retention_days
         self.assertEqual(flow.remind_gap(run, "approve", flow.run_waits(run), window), (0.0, "reminders off"))
         opened = flow.wait_of(run)  # just opened: not late, and every face already says the moment it turns late
-        self.assertEqual((opened.late, flow.late_of(opened)), (False, (flow.LATE_FROM, opened.late_at())))
+        self.assertEqual((opened.late, flow.late_of(opened)), (False, (flow.DUE, opened.late_at())))  # due, never late
         self.assertEqual(opened.late_at(), runlog.parse_ts(opened.since) + dt.timedelta(days=window))
         self.aged(run.id, window - 1)
         self.assertFalse(flow.wait_of(runlog.get(run.id)).late)  # inside its window
         self.aged(run.id, window + 1)
         wait = flow.wait_of(runlog.get(run.id))
         self.assertEqual((wait.kind, wait.late, wait.reminded), ("person", True, 0))
-        self.assertEqual(flow.late_of(wait), (flow.LATE_FROM, wait.late_at()))  # past that moment: late, no reminder
+        self.assertEqual(flow.late_of(wait), (flow.LATE_SINCE, wait.late_at()))  # past that moment: late, no reminder
         self.assertLess(wait.late_at(), dt.datetime.now(dt.timezone.utc))
         self.assertEqual(runlog.reminders(run.id, run.open_step.seq), 0)  # reading it sent nothing
 
@@ -719,7 +739,7 @@ class WaitOfTests(Base):
         self.aged(run.id, 3 / 24)
         wait = flow.wait_of(runlog.get(run.id))
         self.assertEqual((wait.gap, wait.late), (86400.0, False))
-        self.assertEqual(flow.late_of(wait), (flow.LATE_FROM, runlog.parse_ts(wait.since) + dt.timedelta(days=1)))
+        self.assertEqual(flow.late_of(wait), (flow.DUE, runlog.parse_ts(wait.since) + dt.timedelta(days=1)))
         self.aged(run.id, 1 + 1 / 24)
         self.assertTrue(flow.wait_of(runlog.get(run.id)).late)
 
@@ -759,7 +779,7 @@ class WaitOfTests(Base):
         self.assertEqual(wait.since, runlog.paused(runlog.get(run.id)).at)  # since when
         self.aged(run.id, engine_mod.shared().retention_days + 1)
         wait = flow.wait_of(runlog.get(run.id))
-        self.assertEqual((wait.kind, wait.late, flow.late_of(wait)), ("paused", True, (flow.LATE_FROM, wait.late_at())))
+        self.assertEqual((wait.kind, wait.late, flow.late_of(wait)), ("paused", True, (flow.LATE_SINCE, wait.late_at())))
 
     def test_an_unreadable_pause_mark_is_decided_by_its_unread_fact_never_by_its_word(self):
         """A mark that cannot be read is said, never judged late (nothing is claimed of it): what decides is the mark's

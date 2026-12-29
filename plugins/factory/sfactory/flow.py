@@ -4058,31 +4058,42 @@ def who_words(who: str) -> str:
     return f"by {who}" if who else "by someone"
 
 
-LATE_FROM = "late from"  # the words before the moment a wait is, or turns, late (`late_of`)
+# the word before the moment a wait turns late (`late_word`): when it will be judged late, said without the word late,
+# until that moment passes; late, since then, from it
+DUE = "due"
+LATE_SINCE = "late since"
 
 
-def late_of(wait: WaitOf) -> tuple[str, dt.datetime | None]:
-    """How late a wait for a person is, from its facts alone and never the clock, so what a face drew stays true while
-    it is left open and a kept reading of it never changes as time passes: once the engine reminded, ("late: reminded n
-    times", None); else the moment it is or turns late, (LATE_FROM, that moment), with reminders off or before the
-    engine's first; ("", None) when it is not judged. Each face says the moment its own way: `late_words` as every
-    stored moment reads, a page through `ui.clock`, which its script keeps true."""
+def late_word(at: dt.datetime, now: dt.datetime | None = None) -> str:
+    """The word before a wait's late moment `at`, as of `now` (None: the clock): DUE until the moment passes,
+    LATE_SINCE after it, as `WaitOf.is_late` judges. A terminal says it as it prints; a page draws it and gives its
+    script both words and the moment (`pages.late_html`), which makes the same switch when the moment comes, so a page
+    left open never says late before a wait is, nor due after."""
+    return LATE_SINCE if (now or dt.datetime.now(dt.timezone.utc)) > at else DUE
+
+
+def late_of(wait: WaitOf, now: dt.datetime | None = None) -> tuple[str, dt.datetime | None]:
+    """How late a wait for a person is, the one owner of its words: once the engine reminded, a recorded fact, ("late:
+    reminded n times", None); else the moment it is or turns late, with its word as of `now` (`late_word`: "due"
+    before it, "late since" after), with reminders off or before the engine's first; ("", None) when it is not judged.
+    The kept facts (since, gap, reminded) never hold the words, so a kept reading does not move with the clock. Each
+    face says the moment its own way: `late_words` as every stored moment reads, a page through `ui.clock`."""
     if wait.reminded:
         return f"late: reminded {wait.reminded} time{'' if wait.reminded == 1 else 's'}", None
     at = wait.late_at()
-    return (LATE_FROM, at) if at is not None else ("", None)
+    return (late_word(at, now), at) if at is not None else ("", None)
 
 
-def late_words(wait: WaitOf, zone: dt.tzinfo | None = None) -> str:
-    """`late_of` in words a terminal or a reading prints: "late: reminded 2 times", "late from Tue 29 Dec 14:03" (in
-    `zone`, None: this machine's), or ""."""
-    words, at = late_of(wait)
+def late_words(wait: WaitOf, zone: dt.tzinfo | None = None, now: dt.datetime | None = None) -> str:
+    """`late_of` in words a terminal or a reading prints: "late: reminded 2 times", "due Tue 29 Dec 14:03", "late since
+    Tue 29 Dec 14:03" (in `zone`, None: this machine's), or ""."""
+    words, at = late_of(wait, now)
     return f"{words} {ui_fmt.moment(at, zone)}" if at is not None else words
 
 
 def item_wait(item: Mapping[str, Any]) -> WaitOf:
     """The wait an inbox item was made from, rebuilt from the facts it keeps (`brief._item`: kind, step, says, since,
-    gap, reminded), so a face says late from them as it draws (`late_of`) and the kept item holds no verdict."""
+    gap, reminded), so a face says how late from them as it draws (`late_of`) and the kept item holds no verdict."""
     return WaitOf(str(item.get("kind", "")), str(item.get("step", "")), str(item.get("says", "")),
                   str(item.get("since", "")), reminded=int(item.get("reminded") or 0), gap=float(item.get("gap") or 0.0))
 

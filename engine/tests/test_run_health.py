@@ -2,7 +2,8 @@
 
 What Temporal's visibility holds decides: `TemporalReportedProblems` (set by the server once a workflow task has failed
 past its own threshold, five by default) and `TemporalWorkerDeploymentVersion` (the build a pinned run waits for).
-Both are read on the pinned server itself (`local_env`), never assumed."""
+Both are read on the dev server `local_env` starts, never assumed: the CLI that embeds production's pinned server,
+held to it by test_flow_wait's `test_these_tests_run_on_the_pinned_server_which_lists_a_paused_step_by_its_pause_info`."""
 
 from __future__ import annotations
 

@@ -136,9 +136,10 @@ def _pause(state: str) -> factory_flow.WaitOf:
 
 
 def run_paused() -> str:
-    """A run whose Build a person paused: the paused word on its pill, who, why and since when, and Unpause."""
+    """A run whose Build a person paused: the paused word on its pill, who, why and since when, how late it is (judged
+    over an hour, as the one owner of the words says it: `flow.late_of`), and Unpause."""
     return pages.run_page(settings(), flow_view(), run_record(ended=False), [], Reading(ops.Waits(), _read_now()),
-                          None, wait=Reading(_pause("paused"), _read_now()))
+                          None, wait=Reading(replace(_pause("paused"), gap=3600.0), _read_now()))
 
 
 def run_pausing() -> str:
@@ -906,13 +907,13 @@ def inbox() -> str:
     decision = {**base, "run": "feature-delivery-20261201-085000-1a2b", "subject": "7", "step": "approve",
                 "step_name": "Approve the design", "shows": "the design and its review",
                 "outcomes": ["approved", "revise", "rejected"], "kind": "person", "says": "", "offers": "answer",
-                "author": "Design",
+                "author": "Design", "gap": 1800.0,  # judged over half an hour, never reminded: late since, by its facts
                 "command": "factory engine flow answer feature-delivery-20261201-085000-1a2b approve OUTCOME",
                 "case": {"headline": "Approve the checkout total's design: one owner of rounding."}}
     pause = _pause("paused")  # the one reader's words for a pause (flow.pause_wait), and for a hold (runlog.holds_words)
     paused = {**base, "run": "feature-delivery-20261201-081000-3c4d", "subject": "8", "step": "build",
               "step_name": "build", "shows": "", "outcomes": [], "kind": "paused", "offers": "unpause",
-              "says": pause.says, "since": _at(-25), "reminded": 1,  # facts: the panel says late from them
+              "says": pause.says, "since": _at(-25), "reminded": 1,  # facts: the panel says how late from them
               "command": "factory engine flow unpause feature-delivery-20261201-081000-3c4d"}
     spend = factory_flow.WaitOf("spend", "build", runlog.holds_words("spend").capitalize(), _at(-10))
     held = {**base, "run": "feature-delivery-20261201-083000-5e6f", "subject": "9", "step": "build",

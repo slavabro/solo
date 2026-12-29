@@ -49,7 +49,8 @@ from temporalio.api.workflowservice.v1 import (
     SetWorkerDeploymentCurrentVersionRequest,
     UnpauseActivityRequest,
 )
-from temporalio.client import Client, WorkflowQueryFailedError, WorkflowUpdateFailedError
+from temporalio.client import (Client, WorkflowQueryFailedError, WorkflowUpdateFailedError,
+                              WorkflowUpdateRPCTimeoutOrCancelledError)
 from temporalio.common import WorkerDeploymentVersion, WorkflowIDConflictPolicy, WorkflowIDReusePolicy
 from temporalio.exceptions import ApplicationError
 from temporalio.service import RPCError, RPCStatusCode
@@ -3112,7 +3113,8 @@ async def answer_flow(client: Client, settings: EngineSettings, run_id: str, ste
         described = await _described(handle)
     if described is None:
         if await released_since(client, (workflow_id,), await current_since(client)):
-            raise OpError(f"run {run_id} was released for an older build: answer it there once that build is current")
+            raise OpError(f"run {run_id} was released for an older build: answer it there once that build is current, "
+                          "or take the release back to answer it on this build (`factory engine do take-back-release`)")
         raise OpError(f"run {run_id} waits but its workflow is not open: `factory engine reconcile` opens it")
     info = described.raw_description.workflow_execution_info
     # the run's build must be polled: a worker that is down would leave the Update waiting for nobody
@@ -3438,11 +3440,14 @@ async def watch_run(client: Client, settings: EngineSettings, run_id: str) -> di
 
 # ---- runs that wait with no workflow open: reconcile opens one, previewed first ------------------------------------
 
-async def runs_without_workflow(client: Client, settings: EngineSettings) -> list[tuple[Any, str]]:
+async def runs_without_workflow(client: Client, settings: EngineSettings,
+                                released: bool = False) -> list[tuple[Any, str]]:
     """Every open run that needs a workflow and has none Running, with the workflow id each would get: a run the run log
     shows waiting for a person or an agent's question, and any open run of the old session executor (it is taken over).
-    The one reader behind `keep_waits` and the reconcile action's preview. It reads and changes nothing; a read of
-    Temporal that fails raises (nothing is assumed)."""
+    A run whose wait `release_waits` let go for an older build since this build was made current is left out; with
+    `released`, only those are listed (what `take_back_release` opens again). The one reader behind `keep_waits` and
+    the previews of reconcile and take-back-release. It reads and changes nothing; a read of Temporal that fails raises
+    (nothing is assumed)."""
     running = {wf.id async for wf in client.list_workflows(
         "WorkflowType = 'FlowWorkflow' AND ExecutionStatus = 'Running'")}
     since: datetime | None = None
@@ -3466,8 +3471,8 @@ async def runs_without_workflow(client: Client, settings: EngineSettings) -> lis
             continue
         if not asked_since:  # once per pass, and only when some run has no workflow
             since, asked_since = await current_since(client), True
-        if await released_since(client, dict.fromkeys(i for i in (own, named) if i), since):
-            continue  # released for an older build (`release_waits`): that build answers it, and none is opened here
+        if await released_since(client, dict.fromkeys(i for i in (own, named) if i), since) != released:
+            continue  # released for an older build (`release_waits`): that build answers it, unless taken back
         found.append((run, own))
     return found
 
@@ -3495,14 +3500,14 @@ async def released_since(client: Client, workflow_ids: Iterable[str], since: dat
     return False
 
 
-async def keep_waits(client: Client, settings: EngineSettings) -> list[str]:
-    """A workflow for each run `runs_without_workflow` lists: it takes the run over (`resume`), then waits open and
-    reminds, or goes on. USE_EXISTING makes a second pass start nothing. A read that fails is said, and nothing is
-    started."""
+async def keep_waits(client: Client, settings: EngineSettings, released: bool = False) -> list[str]:
+    """A workflow for each run `runs_without_workflow` lists (with `released`, the runs whose wait was released, which
+    it lists then): it takes the run over (`resume`), then waits open and reminds, or goes on. USE_EXISTING makes a
+    second pass start nothing. A read that fails is said, and nothing is started."""
     from engine.workflows import FlowWorkflow
 
     try:
-        found = await runs_without_workflow(client, settings)
+        found = await runs_without_workflow(client, settings, released)
     except RPCError as e:
         return [f"could not read Temporal, so no waiting run was checked: {e.message}"]
     for run, workflow_id in found:
@@ -3548,16 +3553,22 @@ async def release_waits(client: Client, settings: EngineSettings, preview: bool 
     `keep_waits` and every wait since opened) is asked to let its wait go itself, the `release` Update: its own state
     decides (a listing may be stale), an answer being recorded wins, its handlers drain, and it ends with the run log as
     it was, the one record of the wait, so the older build answers it its own way and no workflow is left pinned to this
-    build. The release is kept in its memo, so this build's reconcile opens none of them again (`released_since`). A
-    paused step is named, never released: unpause it first (an older build has no unpause). A start or a support signal
-    waiting for a build, a hold and a step at work finish on this build, which stays up while they do. `preview`: what
-    it would release, releasing nothing. A failed listing is said and releases nothing; each workflow's refusal or
-    failure is said and the rest go on; what was released is logged even when a later one fails."""
+    build. The release is kept in its memo, so this build's reconcile opens none of them again (`released_since`) until
+    a person takes it back (`take_back_release`). A paused step is named, never released: unpause it first (an older
+    build has no unpause). A start or a support signal waiting for a build, a hold and a step at work finish on this
+    build, which stays up while they do. `preview`: what it would release, releasing nothing. The Update needs a worker
+    of the workflow's build: one whose build no worker polls is said and left, never sent to (it would wait for nobody),
+    and each Update waits at most the engine's liveness bound (`heartbeat_timeout_seconds`, how long a worker that is up
+    may go unheard), so a worker lost mid-release holds up no other. A failed listing is said and releases nothing; each
+    workflow's refusal or failure is said and the rest go on; what was released is logged even when a later one
+    fails."""
     try:
         found = [wf async for wf in client.list_workflows(
             f"WorkflowType = 'FlowWorkflow' AND ExecutionStatus = 'Running' AND {attributes.WAIT.name} IS NOT NULL")]
     except RPCError as e:
         return [f"could not read Temporal, so no wait was released: {e.message}"]
+    bound = timedelta(seconds=settings.heartbeat_timeout_seconds)
+    polled: dict[str, datetime] | None = None
     lines: list[str] = []
     ended: list[str] = []
     seen: set[str] = set()
@@ -3576,13 +3587,29 @@ async def release_waits(client: Client, settings: EngineSettings, preview: bool 
             if preview:
                 lines.append(f"would release {wf.id}: run {run_id} keeps its wait in the run log")
                 continue
+            handle = client.get_workflow_handle(wf.id)
             try:  # the workflow's latest execution: its own state decides, never the listing
-                await client.get_workflow_handle(wf.id).execute_update("release", result_type=str)
+                described = await _described(handle)
+                if described is None:  # closed since it was listed: nothing waits there
+                    lines.append(f"left {wf.id}: it has ended already, so nothing waits in it")
+                    continue
+                build = described.raw_description.workflow_execution_info.versioning_info.deployment_version.build_id
+                if polled is None:  # once per pass, and only when some workflow is to be asked
+                    polled = await pollers(client)
+                if build and build not in polled:
+                    lines.append(f"could not release {wf.id}: the engine's worker for build {build} is not running")
+                    continue
+                await handle.execute_update("release", result_type=str, rpc_timeout=bound)
             except WorkflowUpdateFailedError as e:
                 lines.append(f"left {wf.id}: {getattr(e.cause, 'message', '') or e.cause or e}")
                 continue
+            except WorkflowUpdateRPCTimeoutOrCancelledError:
+                lines.append(f"could not release {wf.id}: its worker did not answer within "
+                             f"{ui_fmt.duration(bound.total_seconds())}; a release it takes later still holds, and "
+                             "release-waits again says")
+                continue
             except RPCError as e:
-                if e.status == RPCStatusCode.NOT_FOUND:  # closed since it was listed: nothing waits there
+                if e.status == RPCStatusCode.NOT_FOUND:  # closed since it was described: nothing waits there
                     lines.append(f"left {wf.id}: it has ended already, so nothing waits in it")
                 else:
                     lines.append(f"could not release {wf.id}: {e.message}")
@@ -3593,6 +3620,25 @@ async def release_waits(client: Client, settings: EngineSettings, preview: bool 
         if ended:
             log_action(settings, who, "release-waits", "workflows", None, ended)
     return lines or ["no run waits for an answer in a workflow: nothing to release"]
+
+
+async def take_back_release(client: Client, settings: EngineSettings, preview: bool = False,
+                            who: Who = "cli") -> list[str]:
+    """Take a release back on this build: when going back was dropped (the revert not merged) or the older build's
+    deploy failed, the runs `release_waits` let go would wait with no answer until another build is made current. This
+    opens a workflow on this build for each again (`keep_waits` over the released runs, `runs_without_workflow`), which
+    takes its run over and waits open, so this build answers it; its latest execution is then open, so the release no
+    longer holds. `preview`: what it would open, opening nothing. A read that fails is said and opens nothing."""
+    if preview:
+        try:
+            found = await runs_without_workflow(client, settings, released=True)
+        except RPCError as e:
+            raise OpError(f"could not read Temporal: {e.message}") from e
+        return without_workflow_lines(found) if found else ["no released wait: nothing to take back"]
+    said = await keep_waits(client, settings, released=True)
+    if said and said[0].startswith("opened"):
+        log_action(settings, who, "take-back-release", "workflows", None, said[0])
+    return said or ["no released wait: nothing to take back"]
 
 
 async def stray_waits(client: Client) -> list[str]:

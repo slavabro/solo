@@ -1,7 +1,9 @@
 """The Temporal SDK and server the engine runs on are pinned exactly: what a run waits on (Updates, Activity pause,
 continue-as-new onto the current build, the visibility attributes the health read lists) is what these versions do, so
-neither moves without a reviewed change. The engine's tests run on the dev server the pinned SDK downloads
-(`factory_runtime.testing.servers.local_env`), which the SDK chooses and is not pinned here."""
+neither moves without a reviewed change that runs the tests against them. Those tests start the dev server at a fixed
+CLI version (`factory_runtime.testing.binaries.DEV_SERVER`, through `local_env`): the SDK can name a CLI version, never
+the server's, so test_flow_wait's `test_these_tests_run_on_the_pinned_server_which_lists_a_paused_step_by_its_pause_info`
+fails when the server that CLI embeds is not the compose tag below."""
 
 from __future__ import annotations
 

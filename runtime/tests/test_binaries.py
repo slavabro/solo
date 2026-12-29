@@ -43,7 +43,25 @@ class Where(Folder):
 
     def test_the_two_executables_are_named_as_the_sdk_names_them(self):
         self.assertEqual([p.name for p in binaries.expected()],
-                         [f"temporal-sdk-python-{VERSION}", f"temporal-test-server-sdk-python-{VERSION}"])
+                         [f"temporal-{binaries.DEV_SERVER}", f"temporal-test-server-sdk-python-{VERSION}"])
+
+    def test_the_dev_server_is_started_at_its_fixed_version_and_a_caller_may_choose_another(self):
+        for given, want in ((None, binaries.DEV_SERVER), ("v9.9.9", "v9.9.9")):
+            with self.subTest(given=given):
+                seen = {}
+
+                async def fake(**kwargs):
+                    seen.update(kwargs)
+                    return mock.Mock()
+
+                async def passthrough(start_it):
+                    return await start_it()
+
+                with mock.patch.object(servers.WorkflowEnvironment, "start_local", side_effect=fake), \
+                        mock.patch.object(servers, "guarded", passthrough):
+                    asyncio.run(servers.local_env(**({"dev_server_download_version": given} if given else {})))
+                self.assertEqual(seen["dev_server_download_version"], want)
+        self.assertRegex(binaries.DEV_SERVER, r"^v\d+\.\d+\.\d+$")  # an exact release, never `default` or `latest`
 
     def test_the_test_environments_give_the_sdk_that_folder_and_a_caller_may_choose_another(self):
         for name, start in (("local_env", "start_local"), ("time_skipping_env", "start_time_skipping")):
@@ -134,12 +152,15 @@ class Provision(Folder):
     def test_a_fresh_machine_fetches_both(self):
         self.assertEqual([k for k, _ in self.started([])], ["dev", "test"])
 
-    def test_other_sdk_versions_are_pruned_and_this_ones_are_kept(self):
+    def test_other_versions_are_pruned_and_what_the_tests_use_is_kept(self):
         old = [self.make(binaries.directory() / "temporal-sdk-python-0.0.1"),
+               self.make(binaries.directory() / f"temporal-sdk-python-{VERSION}"),  # the SDK's `default`, no longer used
+               self.make(binaries.directory() / "temporal-v0.0.1"),
                self.make(binaries.directory() / "temporal-test-server-sdk-python-0.0.1")]
+        other = self.make(binaries.directory() / "temporal-notes.txt")  # not a download: never touched
         self.started([self.dev, self.test_server])
-        self.assertEqual([p.exists() for p in old], [False, False])
-        self.assertTrue(self.dev.exists() and self.test_server.exists())
+        self.assertEqual([p.exists() for p in old], [False, False, False, False])
+        self.assertTrue(self.dev.exists() and self.test_server.exists() and other.exists())
 
     def test_main_checks_and_provisions_and_says_what_is_wrong(self):
         self.assertEqual(binaries.main(["check"]), 1)

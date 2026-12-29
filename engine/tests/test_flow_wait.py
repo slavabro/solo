@@ -1,7 +1,8 @@
 """A run waits open in Temporal, its answer is one Update, and a person pauses its running step (#789).
 
-Real workflows on a local Temporal server (`local_env`, the pinned server's own build), the real worker and flow
-activities, and a stand-in agent: what each test waits for is an event (an activity's end or beat, `worker_fixture`'s
+Real workflows on a local Temporal server (`local_env`: the dev server at the CLI that embeds production's pinned
+server, held to it by `Pauses.test_these_tests_run_on_the_pinned_server_which_lists_a_paused_step_by_its_pause_info`),
+the real worker and flow activities, and a stand-in agent: what each test waits for is an event (an activity's end or beat, `worker_fixture`'s
 `Ends`; a workflow's close), never a duration."""
 
 from __future__ import annotations
@@ -38,6 +39,7 @@ from temporalio.service import RPCError, RPCStatusCode
 from engine import attributes, ops
 from engine.factory import flow as factory_flow
 from engine.factory import install, runlog
+from tests import worker_fixture
 from tests.repo_fixture import git
 from tests.test_flow_engine import AGENT, HEARS, EngineCase, light, make_flow_repo
 
@@ -145,13 +147,39 @@ class GoingBack(EngineCase):
     log as it was, so the older build answers it its own way, and nothing is left pinned to this build; this build's
     reconcile never opens a released wait again."""
 
-    async def waiting(self) -> tuple[str, str]:
+    async def waiting(self, task: str = "T-1") -> tuple[str, str]:
         """Start the demo flow and return (workflow id, run id) once its run waits for a person, listed as waiting."""
-        first = await self.result(await ops.run_flow(self.client, self.settings, str(self.repo), "demo", "task", "T-1"))
+        first = await self.result(await ops.run_flow(self.client, self.settings, str(self.repo), "demo", "task", task))
         run_id = first["run_id"]
         wid = ops.run_workflow(self.settings, runlog.get(run_id))
         await self.until(lambda: self.listed(run_id), "the open wait to be listed")
         return wid, run_id
+
+    async def listing(self, *wids: str) -> list[Any]:
+        """The waits' listing as it is now, in the order of `wids`: what a later release is fed as a stale listing."""
+        found = {wf.id: wf async for wf in self.client.list_workflows(WAITS) if wf.id in wids}
+        self.assertEqual(set(found), set(wids))
+        return [found[w] for w in wids]
+
+    @staticmethod
+    def as_listed(listing: list[Any]) -> Any:  # noqa: ANN401
+        async def listed(query: str) -> Any:  # noqa: ANN401
+            for wf in listing:
+                yield wf
+        return listed
+
+    @contextlib.contextmanager
+    def update_of(self, wid: str, sent: Any) -> Any:  # noqa: ANN401
+        """`release`'s Update to workflow `wid` goes to `sent` (an async function given the Update's keywords)."""
+        real = self.client.get_workflow_handle
+
+        def handle(workflow_id: str, *a: Any, **kw: Any) -> Any:  # noqa: ANN401
+            got = real(workflow_id, *a, **kw)
+            if workflow_id == wid:
+                got.execute_update = lambda name, *ua, **ukw: sent(name, **ukw)  # type: ignore[method-assign]
+            return got
+        with mock.patch.object(self.client, "get_workflow_handle", handle):
+            yield
 
     async def listed(self, run_id: str) -> bool:
         return any(run_id in line for line in await ops.release_waits(self.client, self.settings, preview=True))
@@ -172,6 +200,7 @@ class GoingBack(EngineCase):
             handle = self.client.get_workflow_handle(wid)
             self.assertEqual((await handle.describe()).status, WorkflowExecutionStatus.RUNNING)  # a preview ends nothing
             logged = self.logged()
+            stale = await self.listing(wid)
             said = await ops.release_waits(self.client, self.settings, who="cli")
             self.assertEqual(said, [f"released {wid}: run {run_id} keeps its wait in the run log"])
             self.assertEqual((await handle.result())["state"], "released")  # it ended itself, its handlers drained
@@ -181,9 +210,11 @@ class GoingBack(EngineCase):
             self.assertEqual(factory_flow.wait_of(after).kind, "person")  # still the older build's to answer
             self.assertEqual([c.args[2:4] for c in logged.call_args_list], [("release-waits", "workflows")])
 
-            # at once again, the listing still stale: nothing is released, nothing raised, nothing logged
-            again = await ops.release_waits(self.client, self.settings)
-            self.assertNotIn("released", " ".join(again))
+            # at once again, fed the listing taken before the release: the workflow's own state says it ended, so
+            # nothing is released, nothing raised, nothing logged
+            with mock.patch.object(self.client, "list_workflows", self.as_listed(stale)):
+                again = await ops.release_waits(self.client, self.settings)
+            self.assertEqual(again, [f"left {wid}: it has ended already, so nothing waits in it"])
             self.assertEqual(len(logged.call_args_list), 1)
 
             # this build's reconcile opens none again, and an answer here says where it goes
@@ -193,7 +224,8 @@ class GoingBack(EngineCase):
             running = [w async for w in self.client.list_workflows(f"WorkflowId = '{wid}' AND ExecutionStatus = 'Running'")]
             self.assertEqual(running, [])
             self.assertEqual((await handle.describe()).status, WorkflowExecutionStatus.COMPLETED)
-            with self.assertRaisesRegex(ops.OpError, f"run {run_id} was released for an older build: answer it there"):
+            with self.assertRaisesRegex(ops.OpError, f"run {run_id} was released for an older build: answer it there "
+                                        "once that build is current, or take the release back .*take-back-release"):
                 await ops.answer_flow(self.client, self.settings, run_id, "approve", "approved", ticked=True)
             self.assertIsNone(runlog.get(run_id).steps[-1].result)
 
@@ -202,6 +234,114 @@ class GoingBack(EngineCase):
             await self.until(gone, "the ended workflow to leave the listing")
             self.assertEqual(await ops.release_waits(self.client, self.settings),
                              ["no run waits for an answer in a workflow: nothing to release"])
+
+    async def test_a_release_holds_until_a_build_is_made_current_after_it_which_takes_the_wait_over(self):
+        """`released_since`'s two outcomes: a release made after the current build was made current holds (this build
+        opens nothing for it); a build made current after the release (a newer one, going forward again) takes the
+        wait over, its reconcile opening a workflow for it. Before any build was made current, every release holds."""
+        later = f"{self.build}-next"  # a newer build, with a worker of its own
+        nxt = make_worker(self.client, self.settings, build=later, interceptors=[self.ends])
+        async with self.worker, nxt:
+            await self.current()
+            wid, run_id = await self.waiting()
+            await ops.release_waits(self.client, self.settings)
+            self.assertTrue(await ops.released_since(self.client, [wid], await ops.current_since(self.client)))
+            self.assertTrue(await ops.released_since(self.client, [wid], None))  # no build ever made current
+            self.assertEqual(await ops.runs_without_workflow(self.client, self.settings), [])  # it holds here
+
+            await worker_fixture.current(self, self.client, self.settings, later)  # going forward, after the release
+            self.assertFalse(await ops.released_since(self.client, [wid], await ops.current_since(self.client)))
+            own = f"{wid.rsplit('/', 1)[0]}/{run_id}"  # the workflow a run taken over gets: its prefix and its id
+            self.assertEqual([(r.id, w) for r, w in await ops.runs_without_workflow(self.client, self.settings)],
+                             [(run_id, own)])
+            self.assertEqual(await ops.keep_waits(self.client, self.settings),
+                             ["opened a workflow for 1 run that had none"])
+            described = await self.client.get_workflow_handle(own).describe()
+            self.assertEqual(described.status, WorkflowExecutionStatus.RUNNING)
+            self.assertEqual(described.raw_description.workflow_execution_info.versioning_info
+                             .deployment_version.build_id, later)  # the newer build holds it now
+
+    async def test_a_release_is_taken_back_on_the_same_build_which_answers_the_wait_again(self):
+        """Going back was dropped, or the older build's deploy failed: `take-back-release` (its preview first) opens a
+        workflow on this build again for each released run, so this build answers it; a second take-back finds none."""
+        async with self.worker:
+            await self.current()
+            wid, run_id = await self.waiting()
+            await ops.release_waits(self.client, self.settings)
+            logged = self.logged()
+            own = f"{wid.rsplit('/', 1)[0]}/{run_id}"  # the workflow a run taken over gets: its prefix and its id
+            preview = await ops.take_back_release(self.client, self.settings, preview=True)
+            self.assertRegex(preview[0], f"^would open {own} for run {run_id} \\(demo at approve, waiting [^)]+\\)$")
+            self.assertEqual(preview[1:], ["1 run, none started yet"])
+            self.assertEqual((await self.client.get_workflow_handle(wid).describe()).status,
+                             WorkflowExecutionStatus.COMPLETED)  # a preview opens nothing
+            self.assertEqual(await ops.take_back_release(self.client, self.settings, who="cli"),
+                             ["opened a workflow for 1 run that had none"])
+            self.assertEqual([c.args[2:4] for c in logged.call_args_list], [("take-back-release", "workflows")])
+            self.assertEqual((await self.client.get_workflow_handle(own).describe()).status,
+                             WorkflowExecutionStatus.RUNNING)
+            self.assertEqual(await ops.take_back_release(self.client, self.settings),
+                             ["no released wait: nothing to take back"])
+            self.assertEqual(await ops.answer_flow(self.client, self.settings, run_id, "approve", "approved",
+                                                   ticked=True), own)
+            self.assertEqual((await self.result(own))["state"], "ok")  # answered here, on this build
+
+    async def test_each_failure_is_said_the_rest_go_on_and_what_was_released_is_logged_even_when_one_raises(self):
+        async with self.worker:
+            await self.current()
+            first, first_run = await self.waiting("T-1")
+            second, _ = await self.waiting("T-2")
+            listing = await self.listing(first, second)  # the first is asked first
+            logged = self.logged()
+
+            async def refused(name: str, **kw: Any) -> Any:  # noqa: ANN401
+                raise RPCError("the history service is busy", RPCStatusCode.RESOURCE_EXHAUSTED, b"")
+            with mock.patch.object(self.client, "list_workflows", self.as_listed(listing)), \
+                    self.update_of(second, refused):
+                said = await ops.release_waits(self.client, self.settings)
+            self.assertEqual(said, [f"released {first}: run {first_run} keeps its wait in the run log",
+                                    f"could not release {second}: the history service is busy"])
+            self.assertEqual([c.args[2:5] for c in logged.call_args_list], [("release-waits", "workflows", None)])
+            self.assertEqual(logged.call_args.args[5], [first])
+            self.assertEqual((await self.client.get_workflow_handle(second).describe()).status,
+                             WorkflowExecutionStatus.RUNNING)  # left waiting
+
+            third, _ = await self.waiting("T-3")
+            listing = await self.listing(second, third)
+            logged.reset_mock()
+
+            async def broken(name: str, **kw: Any) -> Any:  # noqa: ANN401
+                raise RuntimeError("the client broke")
+            with mock.patch.object(self.client, "list_workflows", self.as_listed(listing)), \
+                    self.update_of(third, broken), self.assertRaisesRegex(RuntimeError, "the client broke"):
+                await ops.release_waits(self.client, self.settings)
+            self.assertEqual(logged.call_args.args[2:6], ("release-waits", "workflows", None, [second]))  # kept
+
+    async def test_a_workflow_whose_build_no_worker_polls_is_said_and_left_and_an_unanswered_update_is_bounded(self):
+        """The `release` Update needs a worker of the workflow's build: with none polling, it is never sent (it would
+        wait for nobody) and the run is named with why; one sent waits at most the engine's liveness bound."""
+        async with self.worker:
+            await self.current()
+            wid, _ = await self.waiting()
+            sent: list[dict[str, Any]] = []
+
+            async def unanswered(name: str, **kw: Any) -> Any:  # noqa: ANN401
+                sent.append(kw)
+                raise WorkflowUpdateRPCTimeoutOrCancelledError()
+            with mock.patch.object(ops, "pollers", mock.AsyncMock(return_value={})), self.update_of(wid, unanswered):
+                said = await ops.release_waits(self.client, self.settings)
+            self.assertEqual(said, [f"could not release {wid}: the engine's worker for build {self.build} is not "
+                                    "running"])
+            self.assertEqual(sent, [])  # never sent
+            with self.update_of(wid, unanswered):
+                said = await ops.release_waits(self.client, self.settings)
+            self.assertEqual([kw["rpc_timeout"] for kw in sent],
+                             [timedelta(seconds=self.settings.heartbeat_timeout_seconds)])
+            self.assertEqual(len(said), 1)
+            self.assertRegex(said[0], f"^could not release {wid}: its worker did not answer within .+; a release it "
+                                      "takes later still holds, and release-waits again says$")
+            self.assertEqual((await self.client.get_workflow_handle(wid).describe()).status,
+                             WorkflowExecutionStatus.RUNNING)
 
     async def test_a_listing_that_fails_releases_nothing_and_logs_nothing(self):
         async with self.worker:
@@ -494,11 +634,21 @@ class HeldStepCase(EngineCase):
 class Pauses(HeldStepCase):
     """Temporal's Activity pause, from a face, on a step at work."""
 
-    async def test_the_server_holds_a_paused_step_and_lists_it_by_its_pause_info(self):
-        """The design's assumptions, proved on the dev server these tests run on (the SDK's own choice for the pinned
-        SDK, `local_env`): the server holds a paused step's retry (Temporal's describe says PAUSED and no attempt
-        begins) and lists it by `TemporalPauseInfo`, which `keep_pauses` reads; `TemporalReportedProblems` and
+    async def test_these_tests_run_on_the_pinned_server_which_lists_a_paused_step_by_its_pause_info(self):
+        """The design's assumptions, proved on the server version the engine is pinned to: the dev server these tests
+        start is the CLI `local_env` names (`factory_runtime.testing.binaries.DEV_SERVER`; the SDK can name a CLI
+        version, never the server's), and this fails when the server it embeds is not engine/infra's compose tag. On
+        it, the server holds a paused step's retry (Temporal's describe says PAUSED and no attempt begins) and lists
+        it by `TemporalPauseInfo`, which `keep_pauses` reads; `TemporalReportedProblems` and
         `TemporalWorkerDeploymentVersion` are read on the same server by test_run_health."""
+        import re
+        from temporalio.api.workflowservice.v1 import GetSystemInfoRequest
+
+        compose = (Path(__file__).resolve().parents[1] / "infra" / "docker-compose.yml").read_text()
+        [pinned] = set(re.findall(r"image:\s*temporalio/server:(\S+)", compose))
+        info = await self.client.workflow_service.get_system_info(GetSystemInfoRequest())
+        self.assertEqual(info.server_version, pinned, "the dev server's CLI (binaries.DEV_SERVER) embeds another "
+                         "server than production's: move the two together")
         async with self.worker:
             await self.current()
             wid, run_id = await self.working()

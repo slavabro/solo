@@ -565,10 +565,11 @@ class FlowRenderTest(unittest.TestCase):
 
     def test_the_late_fact_is_the_moment_it_turns_late_true_on_a_page_left_open(self):
         """The run's wait is a kept reading of facts (`run.wait`: since when, the gap it is judged by, how often it was
-        reminded) that the open run's live part names, so a pause or a reminder recorded pushes it. Late is drawn from
-        those facts as a moment, never a verdict worked out from the clock: with reminders off (the waiver's case, where
-        nothing is ever pushed as the gap passes) a page drawn before the wait is late already says when it turns late,
-        and drawn after, the same words, so a page left open is never untrue."""
+        reminded) that the open run's live part names, so a pause or a reminder recorded pushes it. How late is drawn
+        from those facts by the one owner of its words (`flow.late_of`): before its moment the wait is "due" then, never
+        late; after it, "late since" then. With reminders off (the waiver's case, where nothing is ever pushed as the
+        gap passes) the word carries the moment and both words, so the page's script makes the switch when the moment
+        comes and a page left open is never untrue (tests/test_page_scripts.py, LateWordTest)."""
         settings = settings_mod.EngineSettings(time_zone="UTC")
         v = view()
         going = {**v.spend["runs"][0], "ended": None, "result": None}
@@ -579,18 +580,20 @@ class FlowRenderTest(unittest.TestCase):
             return pages.run_page(settings, v, going, [], known(ops.Waits()),
                                   wait=Reading(w, 1.0, wire="run.wait:feature-1", version="x1"))
 
-        def late_from(w: factory_flow.WaitOf) -> str:
+        def said(w: factory_flow.WaitOf, word: str) -> str:
             at = (since + timedelta(seconds=w.gap)).timestamp()
-            return f'<dt>Late</dt><dd>late from <time datetime="{ui_fmt.iso(at)}" data-clock>'
+            return (f'<dt>Lateness</dt><dd><span data-turns="{ui_fmt.iso(at)}" data-due="due" data-late="late since">'
+                    f'{word}</span> <time datetime="{ui_fmt.iso(at)}" data-clock>')
         before = drawn(wait)  # one hour before its moment, reminders off: nothing will push when it passes
         self.assertFalse(wait.is_late())
-        self.assertIn(late_from(wait), before)
+        self.assertIn(said(wait, "due"), before)
+        self.assertNotIn("late since</span>", before)  # not late yet: the word late is only the script's, for later
         self.assertRegex(before, r'id="live-run" data-live data-reads="[^"]*run\.wait:feature-1@x1')
         past = replace(wait, gap=3600.0)  # the same wait an hour past its moment
         self.assertTrue(past.is_late())
-        self.assertIn(late_from(past), drawn(past))
-        self.assertIn("<dt>Late</dt><dd>late: reminded 2 times</dd>", drawn(replace(wait, reminded=2)))
-        self.assertNotIn("<dt>Late</dt>", drawn(replace(wait, gap=0.0)))  # not judged: nothing is claimed
+        self.assertIn(said(past, "late since"), drawn(past))
+        self.assertIn("<dt>Lateness</dt><dd>late: reminded 2 times</dd>", drawn(replace(wait, reminded=2)))
+        self.assertNotIn("<dt>Lateness</dt>", drawn(replace(wait, gap=0.0)))  # not judged: nothing is claimed
 
     def test_a_run_sleep_held_up_says_so_beside_how_long_it_took(self):
         settings = settings_mod.EngineSettings(time_zone="UTC")

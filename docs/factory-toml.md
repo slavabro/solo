@@ -644,7 +644,8 @@ What a cause is (whether a step failed the same way twice) never depends on this
 
 A run that waits for a person (a decision, an agent's question, a standing pause) stays open in the engine and reminds
 on a durable timer: each reminder is kept in the run log ("late: reminded n times" on every face; before the first, or with reminders
-off, "late from <moment>", the moment its gap passes, worked out from the wait's facts and never the clock) and told as the event
+off, "due <moment>" until the moment its gap passes and "late since <moment>" after it, the moment worked out from the wait's facts,
+and a page left open switching the word when the moment comes) and told as the event
 `run.late` for every run, whatever its subject, which any flow may listen to (docs/factory-sdlc.md, "One wait
 mechanism"). Reminders never decide: a run waits until it is answered.
 

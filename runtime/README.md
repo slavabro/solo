@@ -38,6 +38,8 @@ would run for weeks. Through the kit, a watcher stops the server the moment its 
 with its run, and the first server a run starts sweeps leftovers from earlier runs first.
 `factory_runtime.testing.servers.sweep()` is the same sweep for a long-running host to call on a timer (the factory
 engine does, every 10 minutes). Only an SDK-downloaded test server of this user whose run is gone is ever stopped.
+`local_env` starts the dev server at a fixed Temporal CLI (`factory_runtime.testing.binaries.DEV_SERVER`), never the
+SDK's moving `default`; a product whose production server is another passes `dev_server_download_version` itself.
 
 The package never reads a product's config: everything comes in as arguments. `TemporalSettings` covers a local
 server and Temporal Cloud (`tls`, `api_key`); anything else `Client.connect` takes goes through `get_client`.

@@ -960,9 +960,16 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
            preview=lambda ctx, f: ctx.on_engine(lambda c: ops.reconcile_preview(c, ctx.settings))),
     Action("release-waits", "/engine/release-waits", "before going back to a build older than open waits: each "
            "workflow that waits for an answer lets its wait go and ends, its run log keeping the wait, so the older build "
-           "answers it; this build's reconcile opens none of them again",
+           "answers it; this build's reconcile opens none of them again, and a released run waits with no answer until "
+           "that build is made current or take-back-release opens it here again",
            lambda ctx, f: {"report": ctx.on_engine(lambda c: ops.release_waits(c, ctx.settings, who=ctx.who))},
            preview=lambda ctx, f: {"releases": ctx.on_engine(lambda c: ops.release_waits(c, ctx.settings,
+                                                                                         preview=True))}),
+    Action("take-back-release", "/engine/take-back-release", "when going back was dropped or the older build's deploy "
+           "failed: open a workflow on this build again for each run whose wait release-waits let go, so this build "
+           "answers it",
+           lambda ctx, f: {"report": ctx.on_engine(lambda c: ops.take_back_release(c, ctx.settings, who=ctx.who))},
+           preview=lambda ctx, f: {"opens": ctx.on_engine(lambda c: ops.take_back_release(c, ctx.settings,
                                                                                          preview=True))}),
     Action("emit", "/events/emit", "send an event: every flow listening for it starts", _emit,
            (Field("event", "the event's name, e.g. pr.merged"), Field("project", "only this project's flows", False),

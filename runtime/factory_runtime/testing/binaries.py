@@ -1,7 +1,7 @@
 """Where the Temporal test servers' executables live, and having them before a test needs them.
 
 The SDK downloads two executables on first use (the dev server, the time-skipping test server), by default into the
-system temp folder. A temp folder is not stable: another user, another session, and above all an agent's sandbox each
+system temp folder. The dev server is downloaded at a fixed version (`DEV_SERVER`), never the SDK's `default`. A temp folder is not stable: another user, another session, and above all an agent's sandbox each
 have their own, so every one of them starts empty and downloads again, and a box with no route to the download host
 cannot run those tests at all. So they live in one folder per user, shared by every repo and by the engine
 (`directory()`), which `servers.local_env` and `servers.time_skipping_env` give the SDK as its download folder: the SDK
@@ -25,15 +25,25 @@ from pathlib import Path
 from factory_runtime.temporal.settings import TemporalSettings
 
 
+# The Temporal CLI the dev server is downloaded at, for every test that starts one (`servers.local_env`). Chosen, since no
+# state can give it: what temporal.download calls `default` for an SDK version moves (under SDK 1.38.0 it went from CLI
+# 1.10.2 to 1.11.0, so the tests ran on a newer server than the one in production). The SDK can name a CLI version, never
+# the server's; CLI v1.10.2 embeds Temporal Server 1.32.3, the server the engine runs in production
+# (engine/infra/docker-compose.yml), and engine/tests/test_pins.py fails when the server it starts differs from that pin.
+# Written with its `v`, as the CLI's releases are named; the SDK puts it in the download's URL and file name unchanged.
+DEV_SERVER = "v1.10.2"
+
+
 def directory() -> Path:
     """The folder the SDK downloads into and finds its executables in: per user, not per temp folder."""
     return Path(os.environ.get("XDG_CACHE_HOME") or "~/.cache").expanduser() / "factory-runtime" / "temporal"
 
 
 def expected() -> list[Path]:
-    """The two executables the installed SDK uses, named as the SDK names them (its own version in the file name)."""
+    """The two executables the tests use, named as the SDK names them: the dev server by its fixed CLI version
+    (`temporal-<version>`), the test server by the installed SDK's own version."""
     version = metadata.version("temporalio")
-    return [directory() / f"temporal-sdk-python-{version}", directory() / f"temporal-test-server-sdk-python-{version}"]
+    return [directory() / f"temporal-{DEV_SERVER}", directory() / f"temporal-test-server-sdk-python-{version}"]
 
 
 def check() -> list[str]:
@@ -53,10 +63,13 @@ def check() -> list[str]:
 
 
 def prune() -> list[Path]:
-    """Remove the executables of other SDK versions (each is 60 to 120 MB, and the SDK never removes one): what stays is what the
-    installed SDK uses. Returns what was removed."""
+    """Remove every other downloaded server executable (each is 60 to 120 MB, and the SDK never removes one): what stays is
+    what the tests use (`expected`). Returns what was removed."""
+    from factory_runtime.testing.servers import SERVER_NAME  # the one rule of what the SDK downloads
+
     keep = {p.name for p in expected()}
-    gone = [p for p in directory().glob("temporal-*sdk-python-*") if p.is_file() and p.name not in keep]
+    gone = [p for p in directory().glob("temporal-*")
+            if p.is_file() and SERVER_NAME.fullmatch(p.name) and p.name not in keep]
     for path in gone:
         path.unlink(missing_ok=True)
     return gone

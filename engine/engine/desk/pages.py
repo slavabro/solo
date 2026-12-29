@@ -1386,11 +1386,16 @@ def since_words(iso: str | None) -> str:
 
 
 def late_html(wait: factory_flow.WaitOf) -> str:
-    """How late a wait for a person is (`flow.late_of`), as HTML: "late: reminded 2 times", or "late from" the moment it
-    is or turns late (`ui.clock`, which the page's script keeps true), never a verdict worked out from the clock, so a
-    page left open stays true with nothing pushed; "" when it is not judged."""
+    """How late a wait for a person is (`flow.late_of`, the one owner of its words), as HTML: "late: reminded 2 times",
+    or the moment it is or turns late (`ui.clock`) after its word as of the draw, "due" before that moment and "late
+    since" after (`flow.late_word`). The word carries the moment and both words (`data-turns`, `data-due`,
+    `data-late`), so the page's script makes the same switch when the moment comes: a page left open stays true with
+    nothing pushed. "" when it is not judged."""
     words, at = factory_flow.late_of(wait)
-    return e(words) + (f" {ui.clock(at.timestamp())}" if at is not None else "")
+    if at is None:
+        return e(words)
+    return (f'<span data-turns="{e(ui_fmt.iso(at.timestamp()))}" data-due="{e(factory_flow.DUE)}" '
+            f'data-late="{e(factory_flow.LATE_SINCE)}">{e(words)}</span> {ui.clock(at.timestamp())}')
 
 
 def took(seconds: float | None) -> str:
@@ -2202,8 +2207,8 @@ def run_page(settings: EngineSettings, view: ops.FlowView, run: dict[str, Any], 
     names it, so a wait begun or answered redraws it; one not read leaves the run's own state, and says why. `wait`:
     what it waits on as `flow.wait_of` says it (`run.wait`, a kept reading of facts: since when, the gap it is judged
     by, how often it was reminded), which the live part names too, so a pause or a reminder redraws it: a pause (as
-    `flow.pause_wait` words it) is said with Unpause, and the page says late from those facts as a moment (`late_html`: the
-    moment it is or turns late, true on a page left open with nothing pushed). An open run whose step works (no wait, not a human step) offers Pause."""
+    `flow.pause_wait` words it) is said with Unpause, and the page says how late from those facts (`late_html`: due, or
+    late since, the moment it is or turns late, true on a page left open with nothing pushed). An open run whose step works (no wait, not a human step) offers Pause."""
     told = told or {}
     waiting_on = wait.value if wait is not None else None
     known = waits.value
@@ -2254,7 +2259,7 @@ def run_page(settings: EngineSettings, view: ops.FlowView, run: dict[str, Any], 
         state = ui.pill(*RESULT_MARKS.get(run["result"], ("unknown", run["result"])))
     facts_ = [("Flow", e(view.name)), ("On", f"<strong>{e(on)}</strong>"),
               *([("Asks you", e(asked))] if asked else []),  # what its agent step waits on, whole on its own page
-              *([("Late", late)] if waiting_on is not None and (late := late_html(waiting_on)) and not run["ended"]
+              *([("Lateness", late)] if waiting_on is not None and (late := late_html(waiting_on)) and not run["ended"]
                 else []),
               ("Started by", e(run.get("who") or "—")),
               ("Took", length), ("Cost", f'{usd(run["cost"])} <span class="note">({e(run["billing"])})</span>'),
@@ -2739,8 +2744,9 @@ document.querySelectorAll("form[data-dirty]").forEach((f) => {
 });
 // live regions (ui.live): read-only parts of a page that name the reads they draw; the live module's regions.js (inlined
 // before this script by assets.py) keeps one stream for the page, and a push redraws the parts in place, never one a
-// person is using. This block names no stream and sets no timer: it formats times of day, keeps the Desk's folded
-// groups and ticks across a redraw, and draws the page's state word in the top bar.
+// person is using. This block names no stream and polls nothing: it formats times of day, switches a wait's word at the
+// moment it turns late (its one timer, set for that moment), keeps the Desk's folded groups and ticks across a redraw,
+// and draws the page's state word in the top bar.
 (() => {
   // the Desk's one formatter of a moment in the browser: the form of `fmt.clock` (HH:MM, 24-hour, today; else
   // "Thu 19 Nov 23:59"), in the zone the page names (`data-zone`, the engine's), so it says what the server says
@@ -2757,6 +2763,24 @@ document.querySelectorAll("form[data-dirty]").forEach((f) => {
   };
   const clocks = () => document.querySelectorAll("time[data-clock]").forEach(
     (t) => { t.textContent = clockText(Date.parse(t.dateTime) / 1000); });
+  // a wait's word before the moment it turns late (`flow.late_word`, which `late_html` draws): its "due" word until the
+  // moment passes, its "late since" word after. One timer, for the next such moment on the page, so the switch is made
+  // when it comes and nothing polls; a moment further off than a timer may wait (the browser's own limit) is looked at
+  // again then
+  const LONGEST = 2147483647;
+  let turning = null;
+  const lateWords = () => {
+    clearTimeout(turning);
+    turning = null;
+    const now = new Date().getTime();
+    let next = Infinity;
+    document.querySelectorAll("[data-turns]").forEach((el) => {
+      const at = Date.parse(el.dataset.turns);
+      el.textContent = now > at ? el.dataset.late : el.dataset.due;
+      if (at >= now) next = Math.min(next, at);
+    });
+    if (next !== Infinity) turning = setTimeout(lateWords, Math.min(next - now + 1, LONGEST));
+  };
   const keep = (region) => {  // the Desk's folded groups and ticks survive a redraw
     const folded = [...region.querySelectorAll("input[data-band]")].filter((b) => !b.checked).map((b) => b.dataset.band);
     const ticked = new Map([...region.querySelectorAll("input[data-keep]")].map((b) => [b.dataset.keep, b.checked]));
@@ -2776,12 +2800,14 @@ document.querySelectorAll("form[data-dirty]").forEach((f) => {
     }
   };
   clocks();
+  lateWords();
   show({state: "connecting", at: null});  // drawn hidden: a page read without this script claims no state
   const note = () => document.getElementById("live-updated").content.firstElementChild.cloneNode(true);
   const bound = Number(document.querySelector(".live-state")?.dataset.bound) || null;  // the page's, until a beat says it
   liveRegions({url: "/live", keep, onState: show, note, bound, clock: clockText,
                views: "summary, input[data-band]", viewKey: (el) => el.dataset.band || el.textContent});
   document.addEventListener("factory:updated", clocks);
+  document.addEventListener("factory:updated", lateWords);
 })();
 """
 
