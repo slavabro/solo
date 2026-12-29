@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from ..config import Config
+from ..config import Config, factory_folder
 from ..projectfacts import TASKS_FILE
 
 if TYPE_CHECKING:
@@ -121,10 +121,14 @@ def _committed(root: Path, ref: str, rel: str) -> str | None:
 
 
 def load(cfg: Config, ref: str = "") -> TaskSettings | None:
-    """The project's task settings (None when it has none), from the checkout or as committed at `ref`."""
+    """The project's task settings (None when it has none): where its factory files are read
+    (config.factory_folder: the checkout's folder, or once moved the config commit), or as committed at `ref`."""
     rel = f"{cfg.sdlc.dir}/{FILE}"
-    text = _committed(cfg.root, ref, rel) if ref else ((cfg.root / rel).read_text() if (cfg.root / rel).is_file()
-                                                       else None)
+    if ref:
+        text = _committed(cfg.root, ref, rel)
+    else:
+        own = factory_folder(cfg.root, cfg.sdlc.dir) / FILE
+        text = own.read_text() if own.is_file() else None
     return None if text is None else parse(text, rel)
 
 
