@@ -9,7 +9,8 @@ classify a call (its repo, its method, a close's reason, the node IDs a mutation
 never builds a call. The one change it makes to one is `through_stdin`, for `factory gh` on the caller's machine: gh's
 own word for standard input in place of the file it would read. It reads a flag only as its own word (`-F value`,
 `--field=value`): a flag with its value in the same word (`-Fvalue`, `-F=value`, `-iFvalue`, which gh's flag parser
-also takes) is not read here, so the hook leaves such a call as typed and the step refuses it (`attached`). Running `gh`
+also takes) is not read here (`attached`): the hook denies such a call when it names no repo, saying to give each
+value its own word, leaves it as typed when it names the tracker's, and the step refuses it. Running `gh`
 and reading GitHub are the adapter's (providers/github.py `client` and `places`, through sfactory/gh.py, which alone
 says whom gh acts as); the step compares what a call names with the adapter's own repo (`place`), and the adapter runs
 gh with GH_REPO set to it, so a call that names no repo lands there whatever the folder. Where gh as typed would take
@@ -56,6 +57,11 @@ class GhWrite(Write):
     methods: frozenset[str] = WRITE_METHODS
     graphql: tuple[str, ...] = ()  # the mutations that make it
     reason: str = ""  # only when closed with this reason (`--reason`, GraphQL `stateReason`); "" for any
+
+
+@dataclass(frozen=True)
+class ApiFound(Found):
+    """A `gh api` REST write: gh api takes no `-R/--repo`, so its path alone names the repo (`repos/owner/name/…`)."""
 
 
 WRITES: tuple[GhWrite, ...] = (
@@ -342,7 +348,7 @@ def mutation_fields(query: str) -> list[str] | None:
     return names
 
 
-def _graphql(words: Sequence[str], repo: str, host: str) -> Found | None:
+def _graphql(words: Sequence[str], host: str) -> Found | None:
     """The write a `gh api graphql` call makes when every top-level field of its mutations is one of the rows'; none of
     the tracker's when one is not (another subject's beside it), or when the query is given by file or `--input`, which
     this does not read."""
@@ -361,7 +367,7 @@ def _graphql(words: Sequence[str], repo: str, host: str) -> Found | None:
     rows = [next((w for w in WRITES if w.reason in ("", reason) and name in w.graphql), None) for name in names]
     if any(row is None for row in rows):
         return None
-    return Found(rows[0], "KEY", repo, host, opaque=True)  # a mutation names nodes, not a repo: the step resolves them
+    return Found(rows[0], "KEY", "", host, opaque=True)  # a mutation names nodes, not a repo: the step resolves them
 
 
 def _method(words: Sequence[str]) -> str:
@@ -373,31 +379,32 @@ def _method(words: Sequence[str]) -> str:
     return "POST" if any(w.partition("=")[0] in BODY_FLAGS for w in words) else "GET"
 
 
-def _api(words: Sequence[str], repo: str) -> Found | None:
+def _api(words: Sequence[str]) -> Found | None:
     """The write a `gh api …` makes (`words` start at `api`). The path is the word that is `graphql` or starts with
-    `repos/`, so a flag's value (`-X POST`, `-f body=…`) is never taken for it."""
+    `repos/`, so a flag's value (`-X POST`, `-f body=…`) is never taken for it. gh api takes no `-R/--repo`, so only
+    the path names a repo."""
     path = next((w.lstrip("/").split("?")[0] for w in words[1:] if w == "graphql" or w.lstrip("/").startswith("repos/")), "")
     host = _flag(words, "--hostname")
     if path == "graphql":
-        return _graphql(words, repo, host)
+        return _graphql(words, host)
     method = _method(words)
     row = next((w for w in WRITES if w.api and method in w.methods and re.fullmatch(w.api, path)), None)
     if row is None:
         return None
     number, target = re.search(r"issues/(\d+)", path), _TARGET.match(path)
-    return Found(row, number[1] if number else "KEY", repo or (_repo(target[1]) if target else ""), host)
+    return ApiFound(row, number[1] if number else "KEY", _repo(target[1]) if target else "", host)
 
 
 def found(words: Sequence[str], repo: str) -> Found | None:
-    """The tracker write one call makes (its words less the repo flag, the repo that flag names), the task it names and
-    the repo it targets; None when it makes none."""
+    """The tracker write one call makes (its words less the repo flag, the repo that flag names, which `gh api` does
+    not take), the task it names and the repo it targets; None when it makes none."""
     if len(words) >= 2:
         sub, reason = f"{words[0]} {words[1]}", _flag(words, "-r", "--reason").lower()
         row = next((w for w in WRITES if sub in w.gh and w.reason in ("", reason)), None)
         if row:
             key, at = _key(words[2:])
             return Found(row, key, repo or at)
-    return _api(words, repo) if words and words[0] == "api" else None
+    return _api(words) if words and words[0] == "api" else None
 
 
 def lands(hit: Found, mine: str) -> bool:
@@ -419,7 +426,8 @@ def ours(hit: Found, tracker: Mapping[str, Any], cwd: str) -> bool | str:
     the one process the hook may start, and only then). A call that names a repo (`-R`, a `repos/…` path, an issue's
     URL) lands there. A GraphQL write names nodes, not a repo: only its nodes say where it lands, and
     the step holds each to the tracker's repo. A call that names none is never guessed (where gh would take it is gh's
-    own rule, which this does not copy): the answer is the one line that refuses it, saying which repo to name."""
+    own rule, which this does not copy): the answer is the one line that refuses it, saying how the call's own kind
+    names the repo (`gh api` in its path, which is all it takes; any other with `-R`)."""
     from ... import identity
 
     if hit.host and hit.host.lower() not in identity.GITHUB_HOSTS:
@@ -427,10 +435,12 @@ def ours(hit: Found, tracker: Mapping[str, Any], cwd: str) -> bool | str:
     mine = str(tracker.get("repo", "") or "")
     if not mine and Path(cwd).is_dir():
         mine = identity.of(Path(cwd))
-    if not mine or identity.is_local(mine):  # the project keeps no tracker on GitHub
+    if not mine or not identity.web(mine):  # the project keeps no tracker on GitHub: a local id, another forge's
         return False
     if hit.target or hit.opaque:
         return lands(hit, mine)
+    if isinstance(hit, ApiFound):
+        return f"name the repo: write repos/{mine}/… in the path"
     return f"name the repo: add -R {mine}"
 
 
@@ -484,7 +494,8 @@ def _outside(words: Sequence[str], mine: str, places: Places | None) -> str:
 def refuses(argv: Sequence[str], mine: str, places: Places | None = None) -> str:
     """Why `gh.run` may not run these arguments, or "": what is no write to `mine`, the tracker's repo as the adapter
     resolves it (`place`, which the adapter's client gives gh as GH_REPO), is for `gh` itself; the folder it runs in
-    decides nothing. A flag with its value in the same word is not read here, so it is refused. gh never reads a file
+    decides nothing. A flag with its value in the same word is not read here, so it is refused, and so is a repo flag
+    given to `gh api`, which takes none (its path names the repo). gh never reads a file
     here, whatever the run was given (`factory gh` sends a file's text as standard input). A GraphQL write runs only
     when every node it names is in `mine`: `places` is the adapter's one read that says so (none: refused); it raises
     the adapter's error when the read fails."""
@@ -493,6 +504,9 @@ def refuses(argv: Sequence[str], mine: str, places: Places | None = None) -> str
         return (f"`{line}` holds `{word}`, a flag with its value in the same word, which this does not read as gh does: "
                 f"give each flag's value as its own word")
     words, repo = _strip_repo(argv)
+    if words[:1] == ["api"] and len(words) < len(argv):
+        return (f"`{line}` gives `{CLIENT} api` a repo flag, which it does not take: name the repo in the path "
+                f"(repos/{mine or 'OWNER/NAME'}/…)")
     hit = found(words, repo)
     if hit is None:
         return (f"`{line}` is no write to the tracker's issues, comments, links, milestones or labels (a read, another "

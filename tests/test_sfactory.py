@@ -659,6 +659,9 @@ class TheTrackerRouteInASession(Repo):
             self.assertEqual((code, err, json.loads(out)), (0, "", {"hookSpecificOutput": {
                 "hookEventName": "PreToolUse", "permissionDecision": "deny",
                 "permissionDecisionReason": "name the repo: add -R o/r"}}))
+        for command in ("gh issue comment 5 -bhello", 'echo "$(gh issue close 1)"'):  # a glued flag, a substitution
+            self.assertEqual(json.loads(self.verdict(command)[1])["hookSpecificOutput"]["permissionDecision"], "deny")
+            self.assertIn("name the repo: add -R o/r", self.verdict(command)[1])
         write(self.root, ".factory/tasks.toml", '[tracker]\nkind = "github"\nrepo = "org/backlog"\n')
         self.assertIn("add -R org/backlog", self.verdict("gh issue close 5")[1])  # the tracker's repo when it names one
         self.assertEqual(self.verdict("gh issue close 5 -R other/repo"), (0, "", ""))  # another repo: as typed

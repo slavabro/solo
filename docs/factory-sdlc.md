@@ -1290,12 +1290,15 @@ step (on the Desk, or with `patch.skip`).
   any longer line, and a GraphQL write (which names nodes, not a repo), is rewritten and asked, so the session's own
   permission checks judge it. A write that names no repo (no `-R/--repo`, no `repos/<owner>/<repo>` path, no issue
   URL, no GraphQL node) is denied with one line, `name the repo: add -R <the tracker's repo>` (`[tracker] repo`, else
-  the project's id): where gh as typed would take it is gh's own rule (its default repo, its remotes, an ssh alias),
+  the project's id; a `gh api` REST path, which takes no `-R`, is told to write `repos/<the tracker's repo>/…`),
+  whatever else the call holds (a flag's value in the same word, which is not read, adds: give each flag's value as
+  its own word): where gh as typed would take it is gh's own rule (its default repo, its remotes, an ssh alias),
   which the hook never copies. The hook starts no process and reads no git config, but the one git call that reads
-  the project's id when `[tracker] repo` is unset. A call is left as typed, with a line saying it is not recorded,
-  inside a quoted string (where it may be the quote's text), after a `cd` on the same line, with gh's own repo, host,
-  token or config-folder variables set (`GH_CONFIG_DIR`, `XDG_CONFIG_HOME`), with a flag whose value is in the same
-  word (`-Rother/repo`, `-Fbody=@f`; the word after a flag that takes a value, such as `--body "-Werror now passes"`,
+  the project's id when `[tracker] repo` is unset. Literal text in a quote is no call and is left as typed (a call in
+  `$( … )` or a backtick runs even inside double quotes, so it is judged as any other). A call that names the
+  tracker's repo is left as typed, with a line saying it is not recorded, after a `cd` on the same line, with gh's
+  own repo, host, token or config-folder variables set (`GH_CONFIG_DIR`, `XDG_CONFIG_HOME`), with a flag whose value
+  is in the same word (`-Fbody=@f`; the word after a flag that takes a value, such as `--body "-Werror now passes"`,
   is that value), or on a machine with no engine installed. `factory gh` is the catalog's
   `gh.run` (flow `gh-run`, one script step), offered only for a tracker that runs its own client (GitHub): it runs the
   arguments exactly as given in the caller's folder, with `GH_REPO` set to the tracker's repo as the adapter resolves

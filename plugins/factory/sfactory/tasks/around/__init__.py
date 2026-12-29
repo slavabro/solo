@@ -13,10 +13,12 @@ kind with no module has none the hook knows.
 A routed line is allowed when it is that one call and nothing else, and the call names what it changes in its words;
 any other line, and a call that names it only by IDs the step resolves (`Found.opaque`), is rewritten and asked, so
 the session's own permission checks judge it. A line with a write `ours` refuses is denied with that line, never
-rewritten or allowed (unless the call sits in a quote, where it may be text, or holds a flag `attached`, which may name
-the place: those are left as typed). A call is left as typed, with a line of context, when the route could not run it as the caller
-meant: inside a quoted string, after a change of folder, with the client's environment set, with a flag whose value is
-in the same word (which the kind does not read, `Call.attached`), or with no engine on the machine to run it.
+rewritten or allowed, whatever else the call holds: with a flag whose value is in the same word (`Call.attached`), the
+line also says to give each flag's value as its own word. Only literal text in a quote is no call: a call in a command
+substitution (`$( … )`, a backtick) runs even inside double quotes, so it is judged as any other. A call the hook
+routes is left as typed, with a line of context, when the route could not run it as the caller meant: as literal text
+in a quote, after a change of folder, with the client's environment set, with a flag whose value is in the same word
+(which the kind does not read), or with no engine on the machine to run it.
 Imported by the hook and by the `gh.run` step: no adapter, no config, standard library only; it starts no process.
 tests/test_trackerwrites.py holds each module to a registered kind, each row's action to the catalog and each row's
 command to the CLI's parser.
@@ -28,7 +30,6 @@ import importlib
 import importlib.util
 import pkgutil
 import re
-import shlex
 from collections.abc import Mapping
 from dataclasses import dataclass
 from types import ModuleType
@@ -41,9 +42,11 @@ _MOVES = re.compile(LEAD + r"(?:cd|pushd|popd)\b")  # a simple command that chan
 _ASSIGNS = re.compile(r"(?<![\w$])([A-Za-z_]\w*)=")  # `NAME=` as the shell sets a variable
 _DATA_HEREDOC = re.compile(r"<<-?\s*(['\"])\w+\1")  # a heredoc whose end word is quoted: its body is never expanded
 
-QUOTED = "it sits inside a quoted string"
+QUOTED = "it is literal text inside a quoted string"
 MOVED = "it follows a change of folder on the same line, and the route runs it from the session's folder"
 ATTACHED = "it holds `{}`, a flag with its value in the same word, which is not read here: give each flag's value as its own word"
+ATTACHED_REFUSED = ("{}, and give each flag's value as its own word (`{}` holds one in the same word, which is "
+                    "not read here)")
 NO_ENGINE = "this machine has no engine to run it (`factory engine install`), so it is not recorded until it has one"
 
 
@@ -72,7 +75,8 @@ class Call:
     size: int  # its length (`gh`, or a path to it)
     words: tuple[str, ...]  # the arguments after it, less the repo flag and any word `attached` names
     repo: str  # the repo the call's own flag names, "" for none
-    attached: str = ""  # its first flag with the value in the same word (`-Rx`): not read, so the call is left as typed
+    attached: str = ""  # its first flag with the value in the same word (`-Rx`): not read, so a call that names no repo
+    # is refused saying so, and one that names the tracker's is left as typed
 
 
 @dataclass(frozen=True)
@@ -118,15 +122,32 @@ def kind_modules() -> list[ModuleType]:
     return [importlib.import_module(f"{__name__}.{m.name}") for m in pkgutil.iter_modules(__path__)]
 
 
-def _outside_quotes(before: str) -> bool:
-    """Whether the text before a word leaves no quote open, or ends in the quote of `sh -c`."""
+def _literal(before: str) -> bool:
+    """Whether a word after this text is literal text in a quote, which the shell never runs: the text leaves a single
+    or double quote open, and no command substitution (`$( … )`, a backtick) opened inside it, where a command runs
+    even inside double quotes. The quote of `sh -c` holds a command."""
     if _QUOTED_LEAD.search(before):
-        return True
-    try:
-        shlex.split(before)
-    except ValueError:
         return False
-    return True
+    stack, escaped, i = [""], False, 0  # each open context: "" or "(" or "`" runs commands; "'" or '"' is a quote
+    while i < len(before):
+        ch, top = before[i], stack[-1]
+        closes = (top == "'" and ch == "'") or (top == '"' and ch == '"' and not escaped) \
+            or (top == "`" and ch == "`" and not escaped) or (top == "(" and ch == ")" and not escaped)
+        if escaped:
+            escaped = False
+        elif closes:
+            stack.pop()
+        elif top == "'":
+            pass
+        elif ch == "\\":
+            escaped = True
+        elif ch == "$" and before[i + 1:i + 2] == "(":
+            stack.append("(")
+            i += 1
+        elif ch == "`" or (top != '"' and ch in "'\"("):
+            stack.append(ch)
+        i += 1
+    return stack[-1] in ("'", '"')
 
 
 def _plain(command: str) -> bool:
@@ -170,14 +191,12 @@ def route(command: str, kind: str, tracker: Mapping[str, Any], cwd: str, environ
             if hit is None or where is False:
                 continue
             at = offset + call.at
-            quoted = not _outside_quotes(blanked[:at])
-            # refused, unless a flag in the same word may name the place, or the call may be a quote's text, not a call
-            if isinstance(where, str) and not call.attached and not quoted:
-                refused.append((hit, where))
+            literal = _literal(blanked[:at])  # text in a quote, which never runs: no call
+            if isinstance(where, str) and not literal:  # refused, whatever else the call holds
+                refused.append((hit, ATTACHED_REFUSED.format(where, call.attached) if call.attached else where))
                 continue
             named = [*exported, *(n for n in module.ENVIRONMENT if n in _ASSIGNS.findall(command[:at]))]
-            why = (ATTACHED.format(call.attached) if call.attached
-                   else QUOTED if quoted else MOVED if moved
+            why = (QUOTED if literal else ATTACHED.format(call.attached) if call.attached else MOVED if moved
                    else f"it runs with {', '.join(dict.fromkeys(named))} set, which points {module.CLIENT} at another "
                         f"place or identity than the one the route runs it as" if named
                    else NO_ENGINE if not runnable else "")
