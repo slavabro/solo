@@ -231,12 +231,12 @@ def came_from(referer: str | None, scheme: str, host: str | None) -> str:
     return parts.path + (f"?{parts.query}" if parts.query else "")
 
 
-def counted(settings: EngineSettings, project_id: str) -> overview.Tasks | None:
+def counted(settings: EngineSettings, project_id: str, waits: Callable[[], ops.Waits]) -> overview.Tasks | None:
     """A project's board counts (sfactory/board.py) and its tasks' titles, or None when it keeps no tasks in a
-    tracker."""
+    tracker. `waits`: the one kept read of who waits on what, shared by every project's count."""
     if not backlog.has_tracker(settings, project_id):
         return None
-    board = backlog.board(settings, project_id, factory_board.Filters(), waits=ops.waits(settings)).board
+    board = backlog.board(settings, project_id, factory_board.Filters(), waits=waits()).board
     return overview.Tasks(dict(board.counts), {c.task.key: c.task.title for c in board.cards})
 
 
@@ -417,6 +417,23 @@ class Desk:
             return pages.Live(None, reading=True, read=got)
         return replace(got.value or pages.Live(None, got.error), read=got)  # the pages say how old it is (pages.as_of)
 
+    def waits_read(self, settings: EngineSettings) -> Reading[ops.Waits]:
+        """Who waits on what (ops.waits), read once and kept behind the pages (`run.waits`: the inbox's source and
+        freshness), whichever of the projects' counts, the Backlog pages, the run page or the flow page asks first. The
+        reading carries its age and why its last try failed: the run, flow and Backlog pages say them once
+        (pages.as_of) and draw what is kept; with no answer at all, each run in its own state."""
+        kept: Kept[ops.Waits] = self.readings.of("run.waits")
+        return kept.get(settings.repos, partial(ops.waits, settings), until_read=True)
+
+    def waits_kept(self, settings: EngineSettings) -> ops.Waits:
+        """Who waits on what, as `waits_read` keeps it, for a count that shows no reading's age (`counted`, which is a
+        reading of its own with its age): the last answer, even when its refresh failed since. Raised only when there
+        is no answer at all: that count's reading keeps the cause."""
+        read = self.waits_read(settings)
+        if read.value is None:
+            raise ops.OpError(f"Couldn’t read who waits on what: {read.error or 'it is being read'}")
+        return read.value
+
     def catalogue(self, settings: EngineSettings) -> tuple[ops.FlowsView, Reading[ops.FlowsView]]:
         """Every flow, read from each repo at its merged commit, kept behind the pages (`flows.catalogue`): local, so an
         action (a flow edited or published) makes the next look read it again. Read-only for the callers, who share it.
@@ -552,7 +569,8 @@ class Desk:
         self.readings.of("costs").refresh(settings.retention_days, lambda: ops.costs_view(settings, days=settings.retention_days, kept=self.usage_kept("costs", settings.retention_days)))
         for _, name in ops.ci_projects(settings):
             self.readings.of("ci.snapshot").refresh(name, partial(ops.ci_snapshot, settings, name))
-            self.readings.of("backlog.counts").refresh(name, partial(counted, settings, name))
+            self.readings.of("backlog.counts").refresh(name, partial(counted, settings, name,
+                                                                     partial(self.waits_kept, settings)))
             self.readings.of("flow.steps").refresh(name, partial(ops.flow_step_names, settings, name))
         self.readings.of("production").refresh("all", partial(self.production_read, settings))
         self.readings.of("engine.state").refresh(settings.repos, partial(self._live_read, settings))
@@ -618,7 +636,8 @@ class Desk:
                 for name in projects},  # the engine's projects (ops.ci_projects, without reading each repo again)
             costs=self.readings.ask("costs", settings.retention_days, lambda: ops.costs_view(settings, days=settings.retention_days, kept=self.usage_kept("costs", settings.retention_days))),
             production=self.readings.ask("production", "all", partial(self.production_read, settings)),
-            backlog={name: self.readings.ask("backlog.counts", name, partial(counted, settings, name))
+            backlog={name: self.readings.ask("backlog.counts", name, partial(counted, settings, name,
+                                                                              partial(self.waits_kept, settings)))
                      for name in projects},
             machines=machines.value or [], plan=plan.value, now=time.time())
 
@@ -648,7 +667,8 @@ class Desk:
                 notice += pages.notice("unknown", "Couldn’t read", f"the run’s files: {_short(e)}")
         titles: dict[tuple[str, str], str] = {}
         for name in {i["project"] for i in items if not i.get("title")}:
-            read = self.readings.ask("backlog.counts", name, partial(counted, settings, name))
+            read = self.readings.ask("backlog.counts", name, partial(counted, settings, name,
+                                                                     partial(self.waits_kept, settings)))
             if isinstance(read.value, overview.Tasks):
                 titles |= {(name, k): t for k, t in read.value.titles.items()}
         days = ui_list.window(args.get("days"))  # what was answered: every one until the person picks a window
@@ -972,6 +992,7 @@ class Desk:
                 view = self.flow(settings, args.get("project", ""), args.get("process", ""))
             except ops.OpError as e:
                 return Response(404, pages.error_page(settings, "Run", str(e), "/projects"))
+            waits = self.waits_read(settings)  # who waits on what: the run's state and open step; a failure is said
             run = next((r for r in view.spend.get("runs", []) if r["id"] == args.get("id")), None)
             if run is None:
                 return Response(404, pages.error_page(settings, "Run", "no such run of this flow",
@@ -983,7 +1004,7 @@ class Desk:
             if woke.error:
                 kept.forget(run_id)
             return Response(200, pages.run_page(settings, view, run, ops.run_actions(run["id"], woke.value or []),
-                                                ops.run_plan(settings, runlog.get(run["id"])),
+                                                waits, ops.run_plan(settings, runlog.get(run["id"])),
                                                 ops.run_slept(settings, run["id"]),
                                                 self._heard(settings, runlog.get(run["id"])),
                                                 ops.run_told(settings, run_id)))
@@ -992,6 +1013,7 @@ class Desk:
                 view = self.flow(settings, args.get("project", ""), args.get("process", ""), ui_list.window(args.get("days")))
             except ops.OpError as e:
                 return Response(404, pages.error_page(settings, "Flow", str(e), "/projects"))
+            waits = self.waits_read(settings)  # who waits on what: its runs table says it; a failure is said there
             prs = self.github.repo(Path(view.root)).prs
             notice = (pages.flow_notice(args.get("workflow", ""), args.get("step", ""))
                       if done == "flow-change" else pages.untrust_notice(args.get("step", "")) if done == "trust-stop"
@@ -1014,7 +1036,7 @@ class Desk:
             read = self.readings.of("flow.usage").peek((view.project_id, view.days))
             return Response(200, pages.flow_page(settings, view, prs, form, notice, scheduled, just_added,
                                                  (args.get("step", ""), refused) if refused else None, read,
-                                                 ops.flow_goals(settings, view)))
+                                                 ops.flow_goals(settings, view), waits=waits))
         if path in ("/production", "/production/project"):
             read = self.readings.get("production", "all", partial(self.production_read, settings))
             if read.value is None:
@@ -1114,11 +1136,13 @@ class Desk:
         except Exception as err:  # noqa: BLE001 — one project that can't be read shows why; the others still show
             return backlog_pages.ProjectBacklog(project_id, None, str(err) or type(err).__name__)
 
-    def backlogs(self, settings: EngineSettings, names: list[str]) -> list[backlog_pages.ProjectBacklog]:
+    def backlogs(self, settings: EngineSettings, names: list[str],
+                 waits: Reading[ops.Waits]) -> list[backlog_pages.ProjectBacklog]:
         """Every project's backlog at once, so the page waits for the slowest project, not the sum; who waits on what
-        read once for them all."""
-        waits = ops.waits(settings)
-        found: list[backlog_pages.ProjectBacklog] = atonce.run(lambda n: self.project_backlog(settings, n, waits),
+        read once for them all (`waits`): what it keeps, or, with no answer at all, each run in its own state (the
+        page says how current it is, once)."""
+        kept = waits.value or ops.Waits()
+        found: list[backlog_pages.ProjectBacklog] = atonce.run(lambda n: self.project_backlog(settings, n, kept),
                                                                names, settings.at_once.remote)
         return found
 
@@ -1128,7 +1152,8 @@ class Desk:
         project_id = args.get("project", "")
         known = [name for _, name in flow_acts.repo_refs(settings)]
         if path == "/backlog" and not project_id:
-            return Response(200, backlog_pages.backlog_index(settings, self.backlogs(settings, known)))
+            every = self.waits_read(settings)  # who waits on what, once for every project; how current, said once
+            return Response(200, backlog_pages.backlog_index(settings, self.backlogs(settings, known, every), every))
         if project_id not in known:
             return Response(404, pages.message_page(settings, "Not found", "That is not one of the engine's repos."))
         if path == "/backlog" and not backlog.has_tracker(settings, project_id):
@@ -1137,8 +1162,9 @@ class Desk:
             if path == "/backlog/settings":
                 view = backlog.settings_view(settings, project_id)
                 board = None
-                if view.settings is not None and not view.problems:
-                    board = backlog.board(settings, project_id, factory_board.Filters(), waits=ops.waits(settings))
+                if view.settings is not None and not view.problems:  # its actions and bindings: no run is drawn,
+                    board = backlog.board(settings, project_id, factory_board.Filters(),  # so who waits is not read
+                                          waits=ops.Waits())
                 return Response(200, backlog_pages.settings_page(settings, view, board, form, args,
                                                                  ops.moved(settings, project_id)))
             if path == "/backlog/new":
@@ -1151,7 +1177,8 @@ class Desk:
                 runs = factory_board.runs_of(project_id, filters.days, [args["task"]] if args.get("task") else [])
                 # read once for the page's three builds: the whole board places a task closed before the window by
                 # its open runs, and the card a link opens (`task`) is whole wherever it sits
-                waits = ops.waits(settings)  # who waits on what, read once for both builds
+                read = self.waits_read(settings)  # who waits on what, read once for both builds; how current, said
+                waits = read.value or ops.Waits()  # once: with no answer at all, each run in its own state
                 shown = backlog.board(settings, project_id, filters, runs, waits=waits)
                 whole = backlog.board(settings, project_id, backlog_pages.whole_filters(filters), runs,  # counts
                                       waits=waits).board
@@ -1163,7 +1190,7 @@ class Desk:
                 strip_html = backlog_pages.dispatch_strip(backlog.dispatch_queue(settings, project_id, runs), over, schedule,
                                                           snap is not None, settings.unattended, form)
                 return Response(200, backlog_pages.backlog_page(settings, shown, project_id, args, form, strip_html,
-                                                                whole))
+                                                                whole, waits=read))
         except ops.OpError as e:
             return Response(409, pages.error_page(settings, "Backlog", str(e), backlog_pages.settings_url(project_id)))
         return Response(404, pages.message_page(settings, "Not found", "The desk has no such page."))

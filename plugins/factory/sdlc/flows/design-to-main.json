@@ -38,6 +38,9 @@
           "checks": {
             "from": "checks",
             "file": "checks.md"
+          },
+          "diff": {
+            "source": "diff"
           }
         }
       },

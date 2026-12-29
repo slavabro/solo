@@ -311,10 +311,11 @@ class StepFact:
 
 class StepSource:
     id = "step"
-    HOWS = ("missing_file", "unprepared", "no_worktree", "not_ready", "not_caught_up", "moved_head", "not_committed",
-            "not_done", "said_failed")
+    HOWS = ("missing_file", "unprepared", "no_worktree", "not_ready", "not_caught_up", "moved_head", "changed_repo",
+            "not_committed", "not_done", "said_failed")
     kinds = tuple(f"step.{how}" for how in HOWS)
-    BY = {"not_ready": "engine", "moved_head": "engine", "no_worktree": "engine", "said_failed": "agent"}  # whose
+    BY = {"not_ready": "engine", "moved_head": "engine", "changed_repo": "engine", "no_worktree": "engine",
+          "said_failed": "agent"}  # whose
     # words; else a command's
 
     def ending(self, fact: StepFact) -> endings.Ending:

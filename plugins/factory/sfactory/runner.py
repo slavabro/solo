@@ -200,11 +200,14 @@ FLOW_DENIED = (
 )
 
 # All an agent step whose block is `read_only` may use, in place of `[agent] allowed_tools`: it looks, and writes its
-# answer. An allow list, because it reads logs anyone may have written: a deny list misses what it does not name.
+# answer in its output folder (the box: agentsandbox, `read_only`; the step's close checks the tree). An allow list,
+# because it reads logs anyone may have written: a deny list misses what it does not name. `factory page` styles and
+# checks its page; `cp` puts a picture of an input beside it.
 READ_ONLY_TOOLS = (
     "Read", "Glob", "Grep", "Write", "Skill",
     "Bash(git log*)", "Bash(git show*)", "Bash(git diff*)", "Bash(git blame*)",
     "Bash(gh run view*)", "Bash(gh pr view*)", "Bash(gh pr diff*)", "Bash(gh issue view*)",
+    "Bash(factory page *)", "Bash(cp *)",
 )
 
 
@@ -564,7 +567,8 @@ def agent_invocation(wcfg: Config, prompt: str, worktree: Path, env: dict, model
     the run's folder for a client that reads it from a file). `allowed`: the rules files the run's approved design
     declares, which the agent may write (designscope.allowed)."""
     run_env = runenv.with_tools(wcfg, worktree, dict(env))
-    settings = agentsandbox.write(wcfg, worktree, list(dirs), worktree / RUN_DIR, edits_rules, interactive, allowed)
+    settings = agentsandbox.write(wcfg, worktree, list(dirs), worktree / RUN_DIR, edits_rules, interactive, allowed,
+                                  read_only)
     schema = None
     if result:
         schema = worktree / RUN_DIR / RESULT_SCHEMA_NAME

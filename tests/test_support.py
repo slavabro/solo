@@ -5,6 +5,7 @@ are the engine's (engine/tests/test_support.py)."""
 from __future__ import annotations
 
 import io
+import json
 import os
 import re
 import subprocess
@@ -197,13 +198,21 @@ class Keys(Base):
         (bin_ / "claude").write_text("#!/bin/sh\n")
         (bin_ / "claude").chmod(0o755)
         env = {**os.environ, "PATH": f"{bin_}{os.pathsep}{os.environ['PATH']}"}
-        argv, _ = runner.agent_invocation(self.cfg, "look", self.repo, env, read_only=True)
+        out_dir = str(self.base / "out")
+        argv, _ = runner.agent_invocation(self.cfg, "look", self.repo, env, dirs=(out_dir,), read_only=True)
         allowed = argv[argv.index("--allowedTools") + 1].split(",")
         self.assertEqual(tuple(allowed), runner.READ_ONLY_TOOLS)
+        self.assertLessEqual({"Bash(factory page *)", "Bash(cp *)"}, set(allowed))  # the page's style and check, a picture
         for out in ("Edit", "Bash", "Bash(gh*)", "Bash(gh api*)", "Bash(gh workflow*)", "Bash(gh pr close*)"):
             self.assertNotIn(out, allowed)
-        free, _ = runner.agent_invocation(self.cfg, "work", self.repo, env)
+        # its box is the read-only one: it writes only its folders, and the checkout is denied
+        box = json.loads(Path(argv[argv.index("--settings") + 1]).read_text())["sandbox"]["filesystem"]
+        self.assertEqual(box["allowWrite"], [out_dir])
+        self.assertIn(str(self.repo.resolve()), box["denyWrite"])
+        free, _ = runner.agent_invocation(self.cfg, "work", self.repo, env, dirs=(out_dir,))
         self.assertIn("Edit", free[free.index("--allowedTools") + 1].split(","))
+        box = json.loads(Path(free[free.index("--settings") + 1]).read_text())["sandbox"]["filesystem"]
+        self.assertNotIn(str(self.repo.resolve()), box["denyWrite"])
 
     def test_no_agent_may_use_the_support_verbs(self):
         argv = runner.agent_argv(self.cfg, "x")
