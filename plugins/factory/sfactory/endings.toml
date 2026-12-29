@@ -223,6 +223,17 @@ sample = { step = "Build" }
 sample_said = "HEAD moved from 89789e1 to eee8cc9 during the step"
 
 [[kind]]
+id = "step.changed_repo"
+source = "engine"
+classes = ["contract"]
+names = ["step"]
+tone = "failed"
+quotes = true
+says = "{step} only looks and reports, but it changed the repo; nothing of that was committed."
+sample = { step = "Write the report" }
+sample_said = "put back: notes.md"
+
+[[kind]]
 id = "step.not_committed"
 source = "command"
 classes = ["change"]

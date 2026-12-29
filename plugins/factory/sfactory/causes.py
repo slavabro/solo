@@ -13,14 +13,15 @@ import signal
 WORLD = "world"  # a failure class: the world failed (a sandbox, a network, an agent crash, a test server), not the change
 BUDGET = "budget"  # a failure class: the step ran past its time budget, and a person said stop
 CONTRACT = "contract"  # a failure class: the agent returned no result (agentresult.Answer), asked once more; or it was
-# refused commands it needed (`[agent] on_denied = "fail"`): the step's setup, which a person changes
+# refused commands it needed (`[agent] on_denied = "fail"`); or it broke what its step declares (it moved HEAD, or a
+# read-only step changed the repo: flow.head_moved, flow.changed_read_only): the step's setup, which a person changes
 CHANGE = "change"  # a failure class: the change itself failed (a check, a test, its own work)
 CLASSES = (WORLD, BUDGET, CONTRACT, CHANGE)
 MEANS = {WORLD: "the world failed (a sandbox, a network, an agent that crashed, a test server), not the change: the "
                 "same step runs again, once for each cause",
          BUDGET: "the step ran past its time budget, and a person said stop",
-         CONTRACT: "the agent returned no result, or was refused commands it needed: the step's setup, which a person "
-                   "changes",
+         CONTRACT: "the agent returned no result, was refused commands it needed, or broke what its step declares (it "
+                   "moved HEAD, or a read-only step changed the repo): the step's setup, which a person changes",
          CHANGE: "the change itself failed (a check, a test, its own work): the step's on_fail or exits decide"}
 
 ENGINE = "engine"  # a step failure cause, of the world's class: the engine failed while the step was open

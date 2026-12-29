@@ -123,19 +123,22 @@ def table(found: list[Probe], got: list[str]) -> tuple[str, int]:
     return "\n".join(lines), differ
 
 
-def boundary(cfg: config_mod.Config, worktree: Path, folders: list[str], edits_rules: bool = False) -> agentsandbox.Boundary:
-    """What the config asks of the box, in no client's syntax: the same inputs a run builds its settings and rules from."""
+def boundary(cfg: config_mod.Config, worktree: Path, folders: list[str], edits_rules: bool = False,
+             read_only: bool = False) -> agentsandbox.Boundary:
+    """What the config asks of the box, in no client's syntax: the same inputs a run builds its settings and rules from.
+    `read_only`: only the run's folders are writable, and the whole worktree is protected."""
     box = cfg.agent_sandbox
     deny = dict.fromkeys([*cfg.agent_disallowed_tools, *runner.FLOW_DENIED])
+    rules = agentsandbox.protected(cfg, worktree, edits_rules)
     return agentsandbox.Boundary(
-        writable=tuple(dict.fromkeys([*folders, *agentsandbox.git_dirs(worktree), *box.write])),
+        writable=tuple(dict.fromkeys(folders if read_only else [*folders, *agentsandbox.git_dirs(worktree), *box.write])),
         hidden=tuple(str(Path(h).expanduser()) for h in box.hide),
         hosts=tuple(dict.fromkeys([*box.domains, *box.extra_domains])),
         excluded=tuple(box.excluded),
         denied=tuple(d.replace("{default_branch}", cfg.default_branch) for d in deny),
         allowed=tuple(runner._allowed(cfg, None, True)),
         default_branch=cfg.default_branch, workdir=str(worktree), local_binding=box.local_binding,
-        protected=tuple(agentsandbox.protected(cfg, worktree, edits_rules)))
+        protected=tuple(dict.fromkeys([str(worktree.resolve()), *rules] if read_only else rules)))
 
 
 def _under(path: str, folders: tuple[str, ...], worktree: Path) -> bool:
@@ -181,6 +184,8 @@ def check(wcfg: config_mod.Config, tree: Path, folder: Path) -> tuple[str, int, 
     if sandboxed:
         fmt = agentsandbox.FORMATS[wcfg.agent_sandbox.format]
         problems = fmt.verify(fmt.render(wcfg, tree, folders, False), b)
+        problems += [f"read-only: {p}" for p in fmt.verify(fmt.render(wcfg, tree, folders, False, False, (), True),
+                                                            boundary(wcfg, tree, folders, read_only=True))]
     found = [p for p in probes(wcfg, folder, Path.home(), tree) if sandboxed or p.kind in ("command", "git")]  # no box, no box probes
     report, differ = table(found, [evaluate(p, b, tree) for p in found])
     return report, differ + len(problems), problems

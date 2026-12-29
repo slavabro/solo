@@ -85,8 +85,9 @@ RUN` writes on request). The open human step is the wait: `factory inbox`, the D
 `factory engine status` all read it through one reader (`brief.waiting`), so a session run that waits is listed after
 its conversation has ended, and is answered with its printed command (`factory sdlc run answer RUN STEP OUTCOME --repo
 ROOT`) from any shell. A wait has no deadline in either executor; the inbox shows how long it has waited. The board,
-`factory task show` and the Desk's task page mark a run as waiting (with the step and, at an agent step, its question)
-from that same reader's answer (`brief.wait_marks`), never from a step's kind; a wait support's case asks the person
+`factory task show`, the Desk's task page and run page (its state and step picture) and the run report mark a run as
+waiting (with the step and, at an agent step, its question) from that same reader's answer (`brief.wait_marks`,
+`brief.person_wait`), never from a step's kind (`engine/tests/test_every_face_waits.py` holds it); a wait support's case asks the person
 about is the case's, so they leave it out, as the inbox does.
 **Every run works on a branch of its own.** A run of a flow that needs the code (below) gets a fresh worktree of the
 default branch (or of its `starts_at` branch) on the branch `factory/flow-<process>/<run>`, made, set up and checked
@@ -331,7 +332,8 @@ touches = "deploy"               # what its steps touch (its steps name their en
 takes = ["template"]             # inputs every step of it must give
 changes_code = true              # agent: the gate judges its work, so a step run again is told to run the tests it names
 production = "pause"             # only the factory's production blocks (below): what it does through the deploy record
-read_only = true                 # agent: its session gets reading tools only (`runner.READ_ONLY_TOOLS`), whatever the project allows
+read_only = true                 # agent: it only looks and reports: reading tools only (`runner.READ_ONLY_TOOLS`), a box that writes only its
+                                 # output folder, told it changes nothing in the repo; a repo change is put back at its close and fails it, nothing committed
 merges_main = true               # agent: the default branch is merged in before it starts, its conflicts left open for it
 outcomes = ["conflict"]          # script: the words its command may report, passed or failed (below)
 hands_over = ["task.start"]      # script: the catalog's actions its step may start (below)
@@ -818,24 +820,27 @@ there is none yet (the engine's first run on the work makes it; a run in a devel
 so it has none). The Backlog's task panel and the Inbox link to a report only where the file is readable.
 
 **The report before an approval** is a page, not a block of that file: `brief.html`, and `finding.txt`, what is asked in
-one sentence. Feature delivery's design approval gets it from code, *Show the design* (block `factory:design-brief`,
-`factory step design-brief`): the design's REVIEW.md as its author wrote it, what the person decides on first (what it
-does, open questions, key decisions, promises that change), then the looks it will get; the sentence is "Approve the
-design of task KEY" and REVIEW.md's "What This Does" sentence. A flow's own page that needs judgement to compose is the
-step *Write the report* (block `factory:report`, skill `report`; the block carries what it makes and the check), a
-visual page the agent designs from short guidelines and no template. The approval that follows lists the page in
+one sentence. Both of feature delivery's approvals get it from the step *Write the report* (block `factory:report`, skill
+`report`; the block carries what it makes and the check): a visual page the agent designs from short guidelines and no
+template, from the facts its step gives it as inputs, so it looks nothing up. The design approval's step (`report`) gets
+the task (every agent step does), with its design file, the REVIEW.md and any mockup beside it, and `looks`, what will be
+looked at; the merge question's (`report-merge`) gets the checks on the commit asked about (`checks`, required), the looks
+and their pictures, the evals, the review gate's findings and the run's patch (source `diff`). A record a step did not
+leave is the page's to say is missing. The approval that follows lists the page in
 `review.files`: the Inbox draws it in place under the ask, folds everything else and shows small answer buttons; the terminal brief prints the finding and the page's
 path. The page is shown sandboxed (no script, nothing loaded from elsewhere; pictures kept beside it are inlined), and
 `factory page check`, run after the step, sends back what would not draw (`sfactory/keptpage.py`). Any flow that wants to
-present something to a person adds the same step. A step that leaves either file missing or empty fails. The merge
-question's page is code's too: *Show the merge* (block `factory:merge-brief`, `factory step merge-brief`)
-makes both files from what the run recorded (the checks on the commit asked about, the looks and their pictures, the
-evals, the review gate's block), each in its own step's words, and says a record that is missing. No agent step may
-come between the review and CI and a step that asks about the head (`binds: head`): the factory commits what an agent
-step leaves, so the head asked about would be one nothing judged; `factory sdlc check` refuses such a flow
-(`sdlc.unchecked_heads`, engineering rules §7). A project's
+present something to a person adds the same step. A step that leaves either file missing or empty fails. The block is
+`read_only` (above): its session writes only its output folder, and a change it makes to the repo is put back and fails
+the step. Nothing of a read-only step is ever committed, the put back done or not; its note names the tree it left, so
+`git restore --source=<tree> -- <path>` brings back what was put back. No other agent step may come between the review and CI and a step that asks
+about the head (`binds: head`): the factory commits what an agent step leaves, so the head asked about would be one
+nothing judged; `factory sdlc check` refuses such a flow (`sdlc.unchecked_heads`, engineering rules §7), and passes a
+`read_only` step there. A project's
 own copy of feature delivery that still asks for `brief.md` keeps working and shows as text; one with the old `after` hook
-(`factory report check --written`) must delete it: the copy's `copied_from` drift mark says it is behind.
+(`factory report check --written`) must delete it, and one that names the blocks `factory:design-brief` or
+`factory:merge-brief` (removed) fails `factory sdlc check` with the block unknown: put `factory:report` in their place.
+The copy's `copied_from` drift mark says it is behind.
 
 **Document templates** say what a document must contain, never where it lives. A template is Markdown:
 - a paragraph before the first section says who it is for;

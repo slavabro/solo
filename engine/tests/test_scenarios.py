@@ -63,7 +63,7 @@ with open(base / "agent-calls.log", "a") as f:
     f.write(prompt + "\x1e")
 first = prompt.splitlines()[0].split()
 skill, task = first[0].lstrip("/").split(":")[-1], (first[1] if len(first) > 1 else "")
-told = re.search(r"for the person who decides\) in (.+?); repo", prompt)
+told = re.search(r"for the person who decides\) in (.+?); ", prompt)  # what follows says how it saves
 out = told.group(1) if told else ""
 # a session remembers what it began with (its skill, task and folder); one that goes on is told only what changed
 session = re.search(r"--(session-id|resume) (\S+)", prompt)

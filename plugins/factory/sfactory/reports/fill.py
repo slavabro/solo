@@ -15,7 +15,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from .. import board, flow as flow_mod, org, runlog
+from .. import board, brief, flow as flow_mod, org, runlog
 from .. import engine as install
 from ..tasks.store import TaskStore
 from ..ui import fmt
@@ -47,16 +47,11 @@ def _say(minutes: float | None) -> str:
     return "no usual yet" if minutes is None else text.minutes(minutes)
 
 
-def engine_blocks(run: Any, usual_of: Callable[[str], fmt.Spread | None], info: Any | None, names: dict[str, str],
-                  hooks: list[dict[str, Any]], task: Any | None, now: dt.datetime) -> dict[str, Any]:
-    """The blocks the engine owns, for `run`. `usual_of` gives a step's usual (or None), `info` is the flow as the board knows it
-    (stages, step kinds), `names` the step ids to the words a person knows them by, `hooks` the run's checks. A block with
-    nothing to say is None."""
-    steps = run.steps
+def _states(run: Any, steps: list[Any], wait: dict[str, Any] | None, names: dict[str, str], task: Any | None) -> list[dict[str, str]]:
+    """The run's state words: how it ended, or that it waits (the reader's item, never the step's kind), else running."""
     name = lambda step: names.get(step, step)  # noqa: E731
-    blocks: dict[str, Any] = {}
-    open_step = run.open_step
     states: list[dict[str, str]] = []
+    open_step = run.open_step
     if run.ended:
         word = RESULT_STATE.get(run.result or "", "unknown")
         failed_at = next((r for r in reversed(steps) if r.result == "failed"), None)
@@ -64,13 +59,30 @@ def engine_blocks(run: Any, usual_of: Callable[[str], fmt.Spread | None], info: 
         text = told.sentence if told is not None else f"Failed at {name(failed_at.step)}" if word == "failed" and \
             failed_at else ENDED_WORDS.get(word, (run.result or "Ended").capitalize())
         states.append({"word": word, "text": text})
-    elif open_step and info and info.kinds.get(open_step.step) == "human":
-        states.append({"word": "waiting", "text": f"Needs you: {name(open_step.step)}"})
+    elif wait is not None:
+        states.append({"word": "waiting", "text": brief.wait_says({**wait, "step_name": name(wait["step"])})})
     else:
         states.append({"word": "running", "text": f"Running: {name(open_step.step)}" if open_step else "Running"})
     if task is not None and task.status in ("done", "dropped"):
         states.append({"word": "done" if task.status == "done" else "cancelled", "text": "The task is " + ("done" if task.status == "done" else "dropped")})
-    blocks["states"] = states
+    return states
+
+
+def _by_person(row: Any, info: Any | None) -> bool:
+    """Whether a person worked this step (a human step or one a person answered): the timeline's "you" flag, which says
+    who did the work and nothing about waiting."""
+    return bool(row.person or (info and info.kinds.get(row.step) == "human"))
+
+
+def engine_blocks(run: Any, usual_of: Callable[[str], fmt.Spread | None], info: Any | None, names: dict[str, str],
+                  hooks: list[dict[str, Any]], task: Any | None, now: dt.datetime, wait: dict[str, Any] | None) -> dict[str, Any]:
+    """The blocks the engine owns, for `run`. `usual_of` gives a step's usual (or None), `info` is the flow as the board knows it
+    (stages, step kinds), `names` the step ids to the words a person knows them by, `hooks` the run's checks, `wait` the one
+    reader's item when the run waits for a person (brief.person_wait), else None. A block with nothing to say is None."""
+    steps = run.steps
+    name = lambda step: names.get(step, step)  # noqa: E731
+    blocks: dict[str, Any] = {}
+    blocks["states"] = _states(run, steps, wait, names, task)
 
     if info is not None and info.stages:
         last = steps[-1].step if steps else ""
@@ -87,7 +99,7 @@ def engine_blocks(run: Any, usual_of: Callable[[str], fmt.Spread | None], info: 
         if begun is None or t0 is None:
             continue
         start, duration = _minutes(t0, begun), _minutes(begun, ended)
-        human = row.person or bool(info and info.kinds.get(row.step) == "human")
+        human = _by_person(row, info)
         u = None if human else usual_of(row.step)
         flag = "you" if human else ""
         if u is not None and u.outside(duration):
@@ -135,8 +147,9 @@ def refresh(project: Any, run: Any) -> Path | None:
     except flow_mod.FlowError:
         names = {}
     task = TaskStore().get(run.project, key) if kind == "task" else None
+    wait = None if run.ended else brief.person_wait(project, run)
     blocks = engine_blocks(run, usual_of(run), flows.get(run.process), names, runlog.checks(runlog.hooks(run.id)), task,
-                           dt.datetime.now(dt.timezone.utc))
+                           dt.datetime.now(dt.timezone.utc), wait)
     blocks["runs"] = [run.id] + [r for r in before.get("runs", []) if r != run.id]  # the order the events came in, newest first
     model.set_blocks(path, blocks, create=(kind, key, task.title if task is not None else f"{kind.capitalize()} {key}"))
     return path

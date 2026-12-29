@@ -1256,21 +1256,47 @@ class RunPictureTest(unittest.TestCase):
                                  entry("go.x", "script", "X", (("go", "called"),)),
                                  entry("go.ok", "human", "OK", (("go", "called"),)), entry("last", "script", "Last")],
                                 (("", ("make", "approve", "go.x", "go.ok", "last")),), {"called": "Called"})
-        page = pages.run_picture(plan, [step_row("make", "ok"), step_row("approve", "changes"),
-                                        step_row("approve", "approved", 2), step_row("go.x", "ok"),
-                                        step_row("go.ok", None)])
+        steps = [step_row("make", "ok"), step_row("approve", "changes"), step_row("approve", "approved", 2),
+                 step_row("go.x", "ok"), step_row("go.ok", None)]
+        page = pages.run_picture(plan, steps, ops.Waits({"r": ""}).mark("r"))
         self.assertIn('data-state="done"', page)
         self.assertIn("Approved", page)
         self.assertIn("attempt 2", page)
         self.assertIn('<details class="fc-call" open>', page)  # live state is never folded away
-        self.assertEqual(page.count("Waiting for you"), 2)  # the step, and the call holding it
+        self.assertEqual(page.count("Waits for you"), 2)  # the step, and the call holding it
         last = page.split("Last")[0].rsplit('<a class="fc-node', 1)[-1] if '<a class="fc-node' in page else \
             page.split(">Last<")[0].rsplit("<div", 1)[-1]
         self.assertIn('data-state=""', last)  # never run: no mark
         # a run whose flow changed since it started: drawn from its own plan, so a later step isn't there
         self.assertNotIn("Later", page)
-        self.assertEqual(pages.run_picture(ops.EntryPlan(problem="Its steps can't be drawn: gone"), []),
+        self.assertEqual(pages.run_picture(ops.EntryPlan(problem="Its steps can't be drawn: gone"), [], ""),
                          '<p class="note">Its steps can&#x27;t be drawn: gone</p>')
+
+    def test_the_open_step_is_drawn_with_what_the_run_waits_on_never_from_its_kind(self):
+        """The one reader decides (ops.Waits.mark): an open human step the reader does not hold waiting is running, an
+        open agent step it holds waiting on support's case says so; the step's kind decides nothing."""
+        plan = run_picture_view([entry("make", "script", "Make"), entry("approve", "human", "Approve"),
+                                 entry("build", "agent", "Build")], (("", ("make", "approve", "build")),), {})
+        at_human = [step_row("make", "ok"), step_row("approve", None)]
+        self.assertIn("Running", pages.run_picture(plan, at_human, ""))
+        self.assertNotIn("Waits for you", pages.run_picture(plan, at_human, ""))
+        at_agent = [step_row("make", "ok"), step_row("approve", "approved"), step_row("build", None)]
+        support = ops.Waits({"r": "Again?"}, {"r": 12}).mark("r")
+        drawn = pages.run_picture(plan, at_agent, support)
+        self.assertIn("Support case 12", drawn)
+        self.assertNotIn("Running", drawn)
+
+    def test_a_call_holding_a_wait_support_handles_says_what_the_step_inside_says(self):
+        """A call box says the run's own mark, as the step inside it does: never "Waits for you" around a step that is
+        with support."""
+        plan = run_picture_view([entry("make", "script", "Make"), entry("go.ok", "agent", "OK", (("go", "called"),))],
+                                (("", ("make", "go.ok")),), {"called": "Called"})
+        steps = [step_row("make", "ok"), step_row("go.ok", None)]
+        for case, words in ((12, "Support case 12"), (0, "With support")):
+            with self.subTest(words):
+                drawn = pages.run_picture(plan, steps, ops.Waits({"r": "Again?"}, {"r": case}).mark("r"))
+                self.assertEqual(drawn.count(words), 2)  # the step, and the call holding it
+                self.assertNotIn("Waits for you", drawn)
 
 
 class EngineFlowsTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
