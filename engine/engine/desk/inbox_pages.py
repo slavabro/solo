@@ -549,13 +549,14 @@ def decide_page(settings: EngineSettings, b: dict[str, Any], form: str, waiting:
             parts.append(f"<h2>{e(group)}</h2>")
         if v.get("pending"):
             body = f'<p class="note">Not written yet: {e(v["pending"])}</p>'
-        elif v.get("items"):
+        elif v.get("items") and all(i.get("title") or i.get("name") for i in v["items"]):  # documents: each opens
             body = ui_detail.plain_list(
                 link(doc_url(b["run"], i), i.get("title") or i["name"])
                 + (f' <span class="note">{e(i["path"])}</span>' if i.get("path") and "seq" not in i else
                    f' <span class="note">from {e(i["from"])}</span>') for i in v["items"])
-        else:
-            body = _brief_text(v["text"])
+        else:  # words, and under them the files a view lists as data (what a design declares it will change)
+            body = _brief_text(v["text"]) + (ui_detail.plain_list(e(i["path"]) for i in v.get("items") or ()
+                                                                   if i.get("path")))
         parts.append(f'<section class="part view"><h3>{e(v["name"])}</h3>{body}</section>')
     drawn, case = _drawn(b["files"]), b.get("case") or {}
     if drawn:

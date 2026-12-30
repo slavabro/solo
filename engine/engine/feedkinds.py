@@ -9,6 +9,8 @@ events concern it. A new one is one `register(Kind(...))`.
   a flow's trigger changed live is in the engine's schedules with no deploy. One per project that has moved.
 - **support**: a project's support cases (engine/support): each read is one sweep. One per project with support on, or
   with a support question still open.
+- **ci**: a project's CI system, read into the factory's copy of its runs, their jobs and where runs go
+  (sfactory/ci/feed.py), which every face reads: no page, API read or command asks the CI system. One per project.
 """
 
 from __future__ import annotations
@@ -19,7 +21,7 @@ from typing import Any
 
 from engine import backlog, delivery, ops, rescue, schedules, watch
 from engine.activities.flows import merged, repo_refs
-from engine.factory import config, confighome, tasks_port, tasks_settings, tasks_store
+from engine.factory import ci_feed, ci_settings, config, confighome, tasks_port, tasks_settings, tasks_store
 from engine.feeds import Context, Kind, Subject, register
 from engine.models import MACHINE, EmitInput, FeedRef, FeedResult, FlowRef
 from engine.settings import EngineSettings
@@ -206,3 +208,44 @@ async def _support_read(ctx: Context, ref: FeedRef, full_read: bool) -> tuple[Fe
 
 register(Kind("support", "a project's support cases", subjects=_support_subjects,
               read=_support_read))
+
+
+# ---- ci ------------------------------------------------------------------------------------------------------------
+
+CI_READINGS = ("ci.snapshot", "ci.tests")  # the Desk's readings of the copy (engine/readings.py)
+
+
+async def _ci_subjects(settings: EngineSettings) -> list[Subject]:
+    """Every project the engine serves: each shows its CI, steered or not (ops.ci_projects)."""
+    return [Subject(project_id, str(root)) for root, project_id in await asyncio.to_thread(repo_refs, settings)]
+
+
+async def _ci_read(ctx: Context, ref: FeedRef, full_read: bool) -> tuple[FeedResult, list[EmitInput]]:
+    """One read of the project's CI system into the copy (ci_feed.read says what it asks, and when). The feed's
+    reconcile interval is also how long the copy stands without a read before a face outside the engine asks the CI
+    system itself (the store's `Feed.kept`)."""
+    pushed = any(subject == ref.project_id and name in CI_READINGS for name, subject in ctx.stale)
+    try:
+        said = await asyncio.to_thread(ci_feed.read, Path(ref.repo), full_read, float(ref.reconcile_seconds), pushed)
+    except (config.ConfigError, ci_settings.CiSettingsError, OSError) as e:  # its settings can't be read: said
+        return FeedResult(ok=False, message=str(e)), []
+    return FeedResult(ok=said.ok, changed=said.changed, message=said.message), []
+
+
+def _ci_hook(settings: EngineSettings, event: str, payload: dict[str, Any]) -> list[str]:
+    """GitHub: a workflow run asked for, started or ended concerns its project's CI feed. A job's own events are not
+    taken: a run's jobs change many times a minute, and each read asks for all of them once."""
+    if event != "workflow_run":
+        return []
+    project = _served(settings).get(str((payload.get("repository") or {}).get("full_name", "")).lower())
+    return [project] if project else []
+
+
+def _ci_stale(settings: EngineSettings, event: str, payload: dict[str, Any]) -> list[tuple[str, str]]:
+    """What a workflow run's event changed: the project's CI as the Desk reads it, which tells the feed's read that an
+    event started it (so it asks the CI system whatever it holds)."""
+    return [(kind, project) for project in _ci_hook(settings, event, payload) for kind in CI_READINGS]
+
+
+register(Kind("ci", "a project's CI runs, from its CI system", subjects=_ci_subjects, read=_ci_read,
+              hooks={"github": _ci_hook}, stale={"github": _ci_stale}))

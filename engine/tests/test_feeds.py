@@ -123,6 +123,40 @@ class HooksOfKindsTest(unittest.TestCase):
         self.assertEqual(self.hook("tasks", "issues", {"repository": self.repo("other/repo")}), [])
 
 
+class CiKindTest(unittest.IsolatedAsyncioTestCase):
+    """The `ci` kind: one feed per served project, a workflow run's event pushes it, and its read is the factory's
+    (sfactory/ci/feed.py), told whether an event started it."""
+
+    def setUp(self):
+        served = mock.patch.object(feedkinds, "repo_refs", lambda settings: [(Path("/r"), "Owner/Repo")])
+        served.start()
+        self.addCleanup(served.stop)
+        self.settings, self.kind = EngineSettings(), feeds.kinds()["ci"]
+
+    async def test_every_served_project_has_one_and_a_runs_event_concerns_it(self):
+        self.assertEqual([(s.id, s.repo) for s in await self.kind.subjects(self.settings)], [("Owner/Repo", "/r")])
+        run = {"repository": {"full_name": "owner/repo"}, "action": "requested"}
+        self.assertEqual(self.kind.hooks["github"](self.settings, "workflow_run", run), ["Owner/Repo"])
+        self.assertEqual(self.kind.hooks["github"](self.settings, "push", run), [])
+        self.assertEqual(self.kind.stale["github"](self.settings, "workflow_run", run),
+                         [("ci.snapshot", "Owner/Repo"), ("ci.tests", "Owner/Repo")])
+
+    async def test_its_read_is_the_factorys_and_knows_an_event_started_it(self):
+        asked = []
+
+        def read(root: Path, full: bool, every: float, pushed: bool) -> Any:
+            asked.append((root, full, every, pushed))
+            return feedkinds.ci_feed.Said(True, 2, "9 runs held, 2 changed")
+
+        ref = FeedRef(repo="/r", project_id="Owner/Repo", kind="ci", reconcile_seconds=900)
+        with mock.patch.object(feedkinds.ci_feed, "read", read):
+            pulled, events = await self.kind.read(feeds.Context(None, self.settings, None), ref, False)  # type: ignore[arg-type]
+            await self.kind.read(feeds.Context(None, self.settings, None,  # type: ignore[arg-type]
+                                               (("ci.snapshot", "Owner/Repo"),)), ref, True)
+        self.assertEqual((pulled.ok, pulled.changed, pulled.message, events), (True, 2, "9 runs held, 2 changed", []))
+        self.assertEqual(asked, [(Path("/r"), False, 900.0, False), (Path("/r"), True, 900.0, True)])
+
+
 class ConfigKindTest(unittest.IsolatedAsyncioTestCase):
     """A push to a project's config branch is read, and the read is the schedules reconcile: a flow's trigger changed
     live is in the engine's schedules with no deploy."""

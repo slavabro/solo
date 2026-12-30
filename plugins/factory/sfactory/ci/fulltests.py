@@ -19,7 +19,7 @@ from . import control, measure, write
 from .model import Pipeline
 from ..merge.forge import Forge, ForgeError
 from ..merge.lane import refused_words
-from .providers import Provider, ProviderError, for_project, problem_sentence
+from .providers import Provider, ProviderError, problem_sentence
 
 LANDS, CI = "lands", sdlc.CI  # the roles (catalog [roles]) of the step that lands changes and of a test step
 
@@ -292,12 +292,14 @@ def forge_of(root: Path) -> Forge:
     return GitHubForge(root)
 
 
-def read(root: Path, provider: Provider | None = None, now: float | None = None, forge: Forge | None = None) -> Tests:
-    """The project's full tests now. A part that cannot be read says why in its own place; the rest is read."""
+def read(root: Path, provider: Provider | None = None, now: float | None = None, forge: Forge | None = None,
+         held: bool = False) -> Tests:
+    """The project's full tests now, as the factory holds its CI (`control.reader`, which `held` is for). A part that
+    cannot be read says why in its own place; the rest is read."""
     now = time.time() if now is None else now
     proj = control.project(root)  # a project whose settings cannot be read raises ConfigError, as every read says it
     cfg = config_mod.load(proj.root)
-    provider = provider or for_project(proj.root, proj.settings)
+    provider = provider or control.reader(proj, now, held)
     window = now - install.shared().retention_days * fmt.DAY
     try:
         files = provider.ci_files(config_mod.revision(proj.root, proj.default_branch).code)

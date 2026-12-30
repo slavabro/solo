@@ -3848,14 +3848,14 @@ def ci_root(settings: EngineSettings, project_id: str) -> Path:
 
 
 def ci_snapshot(settings: EngineSettings, project_id: str) -> factory_ci_model.Snapshot:
-    """The project's CI now (the Desk keeps it and reads it again behind its pages)."""
-    return factory_ci.snapshot(ci_root(settings, project_id))
+    """The project's CI now, from the copy its feed keeps (sfactory/ci/store.py): no face asks the CI system."""
+    return factory_ci.snapshot(ci_root(settings, project_id), held=True)
 
 
 def tests_read(settings: EngineSettings, project_id: str) -> factory_ci_fulltests.Tests:
     """The project's full tests: what they are, where they run, this week, and their settings (one read for every
     face: the API's `tests`, the CI page's Tests part)."""
-    return factory_ci_fulltests.read(ci_root(settings, project_id))
+    return factory_ci_fulltests.read(ci_root(settings, project_id), held=True)
 
 
 def ci_use(settings: EngineSettings, project_id: str, order: list[str] | None, who: Who = "cli") -> list[str]:
@@ -3871,14 +3871,14 @@ def ci_use(settings: EngineSettings, project_id: str, order: list[str] | None, w
 
 
 def ci_pipeline(settings: EngineSettings, project_id: str, pipeline_id: str) -> tuple[Any, Any]:
-    """(the project's CI settings, one pipeline's meaning: its stages, checks and usual times); OpError when it isn't
-    among the newest 100."""
+    """(the project's CI settings, one pipeline's meaning: its stages, checks and usual times), from the copy its
+    feed keeps; a run the copy does not hold is asked of the CI system once. OpError when it has no such run."""
     try:
-        ci_settings, found = factory_ci.pipeline(ci_root(settings, project_id), pipeline_id)
+        ci_settings, found = factory_ci.pipeline(ci_root(settings, project_id), pipeline_id, held=True)
     except factory_ci_providers.ProviderError as e:
         raise OpError(str(e)) from None
     if found is None:
-        raise OpError(f"no run {pipeline_id} among {project_id}'s newest 100")
+        raise OpError(f"{project_id}'s CI has no run {pipeline_id}")
     return ci_settings, found
 
 

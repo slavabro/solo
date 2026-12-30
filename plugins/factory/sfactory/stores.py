@@ -131,6 +131,8 @@ PLACES = (
           "them"),
     Place("ci", "sfactory/ci/control.py", "each project's memory is rewritten by every tick; its moves log grows: "
           "nothing trims it"),
+    Place("ci-runs.db", "sfactory/ci/store.py", "kept: the copy of each project's CI, refilled from its CI system; a "
+          "run older than the record's window goes at its feed's next full read (FACTORY_CI_DB names another file)"),
     Place("tasks.db", "sfactory/tasks/store.py", "kept: the projection of each project's tasks, refilled from its "
           "tracker (FACTORY_TASKS_DB names another file)"),
     Place("desk.log", "sfactory/engine.py", "grows: the service manager appends the Desk's output; nothing trims it"),
