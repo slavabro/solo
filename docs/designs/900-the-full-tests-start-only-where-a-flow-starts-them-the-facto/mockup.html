@@ -42,6 +42,9 @@ code{font-family:var(--mono);font-size:var(--size-note)}
 a{color:var(--ink)}
 .attention{display:inline-flex;gap:4px;align-items:center;border-radius:999px;padding:0 8px;font-size:var(--size-label);background:var(--pill-attention);color:var(--warn);white-space:nowrap}
 .new{outline:2px dashed var(--ink);outline-offset:4px}
+table.rows{border-collapse:collapse;width:100%;font-size:var(--size-body)}
+table.rows th,table.rows td{text-align:left;padding:var(--space-xs) var(--space-s);border-bottom:1px solid var(--border);vertical-align:top;overflow-wrap:anywhere}
+table.rows thead th{background:var(--head);font-size:var(--size-label);color:var(--muted)}
 </style>
 </head>
 <body>
@@ -52,22 +55,22 @@ a{color:var(--ink)}
 // the Tests settings rows (fulltests.shown: value, home, does, choices) and the unit's sentence (FullTests.sentence).
 const PR = {label: "Full tests on pull requests",
   does: "On: the full tests also start on every push to a pull request, for pull requests from outside this project's flows. Off: they start at landing and where a flow places them. Changing it rewrites the test workflows' triggers.",
-  choices: [["false", "No: at landing, and where a flow places them"], ["true", "Yes: also on every push to a pull request"]]};
+  choices: [["false", "Off: at landing, and where a flow places them"], ["true", "On: also on every push to a pull request"]]};
 const BASE = "The full tests are 1 workflow (Tests), 14 checks; the gate is 'CI OK' ([ci] gate). They always run whole: no step runs a part of them.";
 const STATES = [
   {cap: "Usual: off, every test workflow written by the factory", value: "false",
    sentence: BASE + " They start only where the factory starts them: at landing and where a flow places them.", problems: []},
   {cap: "A workflow still starts them elsewhere (before the project's next `factory ci init`)", value: "false",
-   sentence: BASE + " They start only where the factory starts them: at landing and where a flow places them.",
-   problems: [".github/workflows/test.yml starts the full tests on a push to main, lane/** and on every pull request; the factory starts them on the lane's branches only: `factory ci init` rewrites its triggers."]},
+   sentence: BASE + " The factory starts them at landing and where a flow places them, but 1 workflow does not follow that yet: .github/workflows/test.yml also starts the full tests on a push to main and on every push to a pull request: `factory ci init`, or saving CI's settings, rewrites its triggers.",
+   problems: [".github/workflows/test.yml"]},
   {cap: "On: a project that takes pull requests from outside its flows", value: "true",
-   sentence: BASE + " They start where the factory starts them, and on every push to a pull request ([ci] pull_requests).", problems: []},
+   sentence: BASE + " They start only where the factory starts them: at landing and where a flow places them, and on every push to a pull request ([ci] pull_requests).", problems: []},
 ];
 const esc = s => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/`([^`]+)`/g, "<code>$1</code>");
 function tests(st) {
-  const elsewhere = st.problems.length ? ` <span class="new">Still started elsewhere: ${esc(st.problems[0])}</span>` : "";
+  const elsewhere = "";
   const words = PR.choices.find(c => c[0] === st.value)[1];
-  return `<h2>Tests</h2><p class="lede">${esc(st.sentence).replace(/ They start[^.]*\(\[ci\] pull_requests\)\.| They start only[^.]*\./, m => `<span class="new">${m}</span>`)}${elsewhere}</p>
+  return `<h2>Tests</h2><p class="lede">${esc(st.sentence).replace(/ They start only[^]*$| The factory starts them[^]*$/, m => `<span class="new">${m}</span>`)}${elsewhere}</p>
   <h3>Settings</h3><h4>In the code: a pull request</h4>
   <ul class="plain">
    <li><strong>Provider</strong>: <code>github-actions</code> <span class="note">The CI system that runs the full tests. Changing it rewrites the router workflow.</span></li>
@@ -94,6 +97,33 @@ for (const st of STATES) {
   for (const [cls, w] of [["desk", "Desk · 1000 px"], ["phone", "Phone · 390 px"]])
     out.push(`<div class="frame ${cls}"><div class="cap"><b>${w}</b> · acme/shop · CI</div><main>${tests(st)}${settings(st)}</main></div>`);
 }
+// The confirm page (control.settings_preview rows: (what, before, after), then one row per rewritten test workflow) and
+// the refused page (CiSettingsError from control._triggers, shown on the Desk's existing 409 error page).
+const CONFIRM = {cap: "Confirm: saving with nothing changed, while a workflow still starts them elsewhere",
+  title: "Open a PR for this change?",
+  rows: [["Test workflow triggers", ".github/workflows/test.yml", "rewritten: the factory's starts only"]]};
+const CONFIRM_ON = {cap: "Confirm: turning it on", title: "Open a PR for these 2 changes?",
+  rows: [["Full tests on pull requests", "Off: at landing, and where a flow places them", "On: also on every push to a pull request"],
+         ["Test workflow triggers", ".github/workflows/test.yml", "rewritten: the factory's starts only"]]};
+const REFUSED = "the test workflows' triggers cannot change yet: these runs wait for CI on a branch, which the new triggers would never start: feature-delivery-20261219-0912 (#812 Export the ledger): CI on factory/812-export. stop each with the flow-stop action (Stop on its run's page), or let CI run on its branch, then try again";
+function confirm(c) {
+  const rows = c.rows.map(([w, a, b]) => `<tr><th scope="row">${esc(w)}</th><td>${esc(a)}</td><td>→ ${esc(b)}</td></tr>`).join("");
+  return `<h2>${c.title}</h2><div style="overflow-x:auto"><table class="rows"><thead><tr><th>What</th><th>Before</th><th>After</th></tr></thead><tbody>${rows}</tbody></table></div>
+  <p class="note new">This opens one PR that changes the [ci] table, and the router workflow and the test workflows listed above when the change rewrites them.</p>
+  <div class="sticky"><button type="button">Open the PR</button><a href="#settings">Back to the settings</a></div>`;
+}
+function refused() {
+  return `<h2>The change was not made</h2><p class="lede new"><span class="attention">⚠ Refused</span> ${esc(REFUSED)}.</p>
+  <p><a href="#settings">Back to the settings</a></p>`;
+}
+for (const c of [CONFIRM, CONFIRM_ON]) {
+  out.push(`<div class="rowcap">${esc(c.cap)}</div>`);
+  for (const [cls, w] of [["desk", "Desk · 1000 px"], ["phone", "Phone · 390 px"]])
+    out.push(`<div class="frame ${cls}"><div class="cap"><b>${w}</b> · acme/shop · CI</div><main>${confirm(c)}</main></div>`);
+}
+out.push(`<div class="rowcap">Refused: a run from before 891 still waits for CI on its pull request's branch</div>`);
+for (const [cls, w] of [["desk", "Desk · 1000 px"], ["phone", "Phone · 390 px"]])
+  out.push(`<div class="frame ${cls}"><div class="cap"><b>${w}</b> · acme/shop · CI</div><main>${refused()}</main></div>`);
 document.getElementById("frames").innerHTML = out.join("");
 </script>
 </body>
