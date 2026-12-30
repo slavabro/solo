@@ -464,6 +464,33 @@ class DeclaredTest(unittest.TestCase):
         kept._wait("acme/app", WAIT_LIMIT)
         self.assertEqual((calls[0], kept.peek("acme/app").value), (2, 2))
 
+    def test_a_persons_change_starts_the_read_of_every_key_it_expired_at_once(self):
+        """After a person's change the next page waits for the slowest read it shows, not for each in turn: the read
+        of every key the change expired is under way, together, before any page asks for one."""
+        readers = {kind: Reader(kind, "the run log", fresh=60, bound=540, local=True) for kind in ("a", "b")}
+        readings = Readings(background=True, readers=readers)
+        self.addCleanup(readings.close)
+        n, held = {"v": 1}, threading.Event()
+        self.addCleanup(held.set)
+        started = {kind: threading.Event() for kind in readers}
+
+        def fetch_of(kind: str):
+            def fetch(key: str | None) -> int:
+                if n["v"] == 2:
+                    started[kind].set()
+                    self.assertTrue(held.wait(WAIT_LIMIT), "the read was never let go")
+                return n["v"]
+            return fetch
+        for kind in readers:
+            readings.declare(kind, fetch_of(kind))
+            self.assertEqual(readings.read(kind).value, 1)
+        n["v"] = 2
+        readings.changed()
+        for kind in readers:  # both are being read while both are held: neither waited for a page, nor for the other
+            self.assertTrue(started[kind].wait(WAIT_LIMIT), f"{kind} was not read until a page asked")
+        held.set()
+        self.assertEqual([readings.ask(kind).value for kind in readers], [2, 2])  # and the page shows what was done
+
     def test_a_reader_that_takes_a_scope_says_which_exist(self):
         with self.assertRaises(ValueError):
             self.readings.declare("g", lambda key: 1)

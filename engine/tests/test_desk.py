@@ -714,6 +714,31 @@ class SafetyTest(unittest.TestCase, Isolated, Served):
         self.settings = settings_mod.load()
         self.serve(self)
 
+    def test_a_file_named_by_its_content_is_kept_by_the_browser_and_one_connection_serves_the_page_and_its_files(self):
+        """A page names its stylesheet and script by their content (assets.address), so the browser keeps them and
+        asks no more; a path asked without that name, or with another build's, is not to be kept. The connection
+        stays open after an answer, so a page and its files, and the next click, open no new one."""
+        from engine.desk import assets
+        install.desk_token()
+        self.sign_in()
+        _, _, page = self.get("/inbox")
+        for path in ("/desk.css", "/desk.js"):
+            self.assertIn(f'="{assets.address(path)}"', page)
+            status, headers, body = self.get(assets.address(path))
+            self.assertEqual((status, body), (200, assets.FILES[path][0]))
+            self.assertEqual(headers["cache-control"], desk_server.KEPT_FOR_GOOD["Cache-Control"])
+            for other in (path, f"{path}?{assets.VERSION_KEY}=another"):
+                status, headers, body = self.get(other)
+                self.assertEqual((status, body, headers["cache-control"]), (200, assets.FILES[path][0], "no-store"))
+        self.assertEqual(self.get("/inbox")[1]["cache-control"], "no-store")  # a page is never kept
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=60)
+        self.addCleanup(conn.close)
+        for target in ("/inbox", assets.address("/desk.css"), "/inbox"):
+            conn.request("GET", target, headers={"Host": f"localhost:{self.port}", "Cookie": self.cookie})
+            answer = conn.getresponse()
+            answer.read()
+            self.assertEqual((answer.status, answer.version, answer.will_close), (200, 11, False), target)
+
     def test_a_refused_change_offers_the_way_back_to_its_page(self):
         install.desk_token()
         self.sign_in()

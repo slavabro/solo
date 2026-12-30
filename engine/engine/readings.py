@@ -24,7 +24,7 @@ from __future__ import annotations
 import copy
 import threading
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field, replace
 from typing import Any, Generic, TypeVar
@@ -418,6 +418,15 @@ class Kept(Generic[T]):
         else:
             thread.start()
 
+    def start(self, keys: Iterable[Key]) -> None:
+        """Read each of `keys` behind the pages now, where the kind declares how it is read; a key whose read is
+        under way is left to it (`refresh`). Nothing where reads run inline (`background` off): there is no page to
+        get ahead of."""
+        if not self.background or self._fetch is None:
+            return
+        for key in keys:
+            self.refresh(key, self.fetch_of(key))
+
     def shut(self) -> int:
         """Start no read from now on (`refresh`): closed is a state, so a page request still running after the close
         starts none. How many reads are under way, which `close` waits for."""
@@ -538,10 +547,14 @@ class Readings:
     def changed(self, wait: bool = True) -> None:
         """A change was made: what is read from the factory's own record is read again. `wait`: before it is next
         shown (a person's own change); not: behind the next look (a flow's step, an agent's call). Each kind expired
-        is told to `on_change`, so the pages that show it are pushed its new version."""
+        is told to `on_change`, so the pages that show it are pushed its new version. A person's change starts the
+        read of every key it expired at once (`Kept.start`), while they are sent on: the next page waits for the
+        slowest read it shows, not for each in turn."""
         for kind, kept in self._kept.items():
-            if kept.reader.local and kept.expire(wait):
+            if kept.reader.local and (keys := kept.expire(wait)):
                 self._on_change(kind, None)
+                if wait:
+                    kept.start(keys)
 
     def again(self, kind: str = "") -> int:
         """A person asked to try again (the reading-again action): every failed read of `kind`, or of every kind, is

@@ -4,6 +4,8 @@ what the Desk draws. The script carries the live module's browser client and its
 
 from __future__ import annotations
 
+import hashlib
+
 from factory_runtime.live.bindings import web
 
 from engine.desk import backlog_pages, pages
@@ -29,3 +31,17 @@ ICON = ('<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox=
 FILES: dict[str, tuple[str, str]] = {"/desk.css": (STYLE, "text/css"), "/desk.js": (SCRIPT, "text/javascript"),
                                      SAMPLE_PICTURE_PATH: (SAMPLE_PICTURE, "image/svg+xml"),
                                      pages.ICON_PATH: (ICON, "image/svg+xml")}
+# Each file's content, named: a page asks for a file by its path and this (`address`), so the address names the content
+# and a browser that holds it never asks again; a new build's file has a new address.
+VERSIONS: dict[str, str] = {path: hashlib.sha256(body.encode()).hexdigest()[:16] for path, (body, _) in FILES.items()}
+VERSION_KEY = "v"
+
+
+def address(path: str) -> str:
+    """The address a page names a served file by: its path and its content's name."""
+    return f"{path}?{VERSION_KEY}={VERSIONS[path]}"
+
+
+def named(path: str, args: dict[str, str]) -> bool:
+    """A request for `path` named the content the Desk holds for it, so its answer can be kept for good."""
+    return args.get(VERSION_KEY) == VERSIONS.get(path)
