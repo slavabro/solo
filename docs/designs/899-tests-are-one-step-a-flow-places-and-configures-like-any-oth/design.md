@@ -35,54 +35,69 @@ Part 2 is built second because its generated workflows replace the workflow this
 
 | # | File | Action | Description |
 |---|------|--------|-------------|
-| 1 | `plugins/factory/sfactory/config.py` | Modify | `Tier` gains `cost` (free or paid), `check` (the CI job that runs it), `setup` and `suite` (its tests as units, read from the tier's own `kind`, `workdir`, `start`, `top`, `list`, `run`, `budget_seconds`, `max_shards`); `GATE`, the tier `[verify] commands` make; `tiers(cfg)`; `goes_with`; `tiers_for` leaves out `[merge] docs_only` paths |
+| 1 | `plugins/factory/sfactory/config.py` | Modify | `Tier` gains `cost` (free or paid), `check` (the CI job that runs it), `setup` and `suite` (its tests as units, read from the tier's own `kind`, `workdir`, `start`, `top`, `list`, `run`, `budget_seconds`, `max_shards`); `GATE`, the tier `[verify] commands` make; `tiers(cfg)`; `goes_with`; `tiers_for` leaves out `[merge] docs_only` paths. `RETIRED_KEYS` loses `verify.tier.top` (a tier reads it again) and gains `ci.suites` (accepted, read by nothing, warned with where its keys went); the retired `verify.tier.affected` text names `factory verify --step`, not `--no-tiers`. `WRITABLE_FACTS["verify.tier"]`: "Test tiers", kind `settings` |
 | 2 | `plugins/factory/sfactory/ci/suites.py` | Modify | `Suite` loses `check` and `setup` (the tier's now); `parse(name, body, where)`, the one reading of a tier's unit keys (moved from `ci/settings.py`); each adapter runs in the environment it is given and writes to the sink it is given, so parts run side by side on the machine |
-| 3 | `plugins/factory/sfactory/ci/settings.py` | Modify | `[ci.suites]` goes: `suites`, `SUITE_KEYS`, `SUITE_KIND_KEYS`, `_suites`, `_inside` and the `suites` key are removed; a project that still has `[ci.suites]` is told where its keys moved |
+| 3 | `plugins/factory/sfactory/ci/settings.py` | Modify | `[ci.suites]` goes: `suites`, `SUITE_KEYS`, `SUITE_KIND_KEYS`, `_suites`, `_inside` and the `suites` key are removed; a project that still has `[ci.suites]` loads (an open run's older worktree too) and is warned where its keys moved |
 | 4 | `plugins/factory/sfactory/ci/cli.py` | Modify | `factory ci shard` reads the tier of that name (`config.tiers`), its `setup` and its `suite`; the words name `[[verify.tier]]` |
 | 5 | `plugins/factory/sfactory/ci/view.py` | Modify | A run's sharded suites are the tiers with a suite and a `check`, found by the tier's `check` |
-| 6 | `plugins/factory/sfactory/ci/github.py` | Modify | `suite_problems` reads the tiers with a suite; `suite_files` writes the suite workflow when some tier has one; the suite workflow's header and input words name `[[verify.tier]]` |
+| 6 | `plugins/factory/sfactory/ci/github.py` | Modify | `suite_problems` reads the tiers with a suite; `suite_files` writes the suite workflow when some tier has one; the suite workflow's header and input words name `[[verify.tier]]`. `check_problems`: each tier's `check` names a job of the full-tests workflows and a `[ci.checks]` or `[[ci.stages]]` pattern takes it (`factory ci check`) |
 | 7 | `plugins/factory/sfactory/ci/write.py` | Modify | The CI form no longer carries `[ci.suites]` across a rewrite of `[ci]` |
-| 8 | `plugins/factory/sfactory/gate.py` | Modify | The one runner: the words a step asks with (`Asked`, `asked`), the selection (`select`), the content identity (`tree_files`, `identity`), the record (`Proved`, `recorded`, `remember`, `tier_runs`), the parallel run on the machine (`Part`, `parts`, `run_part`, `prove`), `tiers.md` (`record`), and `factory verify --tiers --cost --step` |
+| 8 | `plugins/factory/sfactory/gate.py` | Modify | The one runner: the words a step asks with (`Asked`, `asked`, `line_asks`), the selection (`select`), the content identity (`tree_files`, `identity`, with whether `all` was asked), the record (`Proved`, `recorded`, `remember`, `tier_runs`; passes written only inside a flow run), the parallel run on the machine (`Part`, `parts`, `run_part`, `prove`, each part holding a machine-wide slot), the step's exit (`exit_code`: the change's failure or the world's), `tiers.md` (`record`), and `factory verify --tiers --cost --step` |
 | 9 | `plugins/factory/sfactory/flow.py` | Modify | The gate's special path goes: `asked_tiers`, `every_tier`, `named_tiers`, the gate branch of `step_commands`, `gate.told` and `gate.record` in `_execute`, and `run_from` in `_entry`. `changed_since_tests` finds the test steps by their block's role `verify` |
-| 10 | `plugins/factory/sfactory/sdlc.py` | Modify | Block key `run_from` goes. `RETIRED_BLOCKS` names `factory:tiers` and what replaces it. `tier_problems` refuses a step that names a tier that is not declared, or asks a cost with no tier. `unrun_tiers` warns of a tier no flow runs. `VERIFY`, the role name |
-| 11 | `plugins/factory/sfactory/runenv.py` | Modify | `flow_commands`: a test step's and a `factory verify` action's tier commands come from `gate.may_run` |
-| 12 | `plugins/factory/sfactory/callflow.py` | Modify | A call takes `inputs`. Each one is given to every step of the called flow that states that input. A call that gives an input no step states is refused |
-| 13 | `plugins/factory/sfactory/ci/fulltests.py` | Modify | The Tests read gains `tiers` (`TierRead`: what is in each tier, every step that runs it with its flow's triggers, its figures here and in CI, its flaky checks). `shown` picks the action by the setting's section. `SETTINGS` shows `verify.tier`. `moved` gives the rows a flow change's preview shows when a step's tiers change |
-| 14 | `plugins/factory/sfactory/ci/measure.py` | Modify | `Week.jobs`: the finished runs' jobs it read. `of_check`: one tier's CI figures (runs, failed, median clock, job-minutes) and its flaky re-runs, by the tier's `check` |
+| 10 | `plugins/factory/sfactory/sdlc.py` | Modify | Block key `run_from` goes. `RETIRED_BLOCKS`: `factory:tiers` runs as `factory:verify` with `cost: any` for a release, and `check` warns with what to write. `tier_asks`, the one reading of what a step asks the runner for (a test step's inputs, and each before or after action that runs `factory verify`). `tier_problems` refuses a step that names a tier that is not declared, or a cost outside free, paid and any. `unrun_tiers` warns of a tier no flow runs. `VERIFY`, the role name |
+| 11 | `plugins/factory/sfactory/runenv.py` | Modify | `flow_commands`: the tier commands each step may run come from `sdlc.tier_asks` and `gate.may_run` |
+| 12 | `plugins/factory/sfactory/callflow.py` | Modify | A call takes `inputs`. Each one is given to every step of the called flow that states that input. A call that gives an input no step states is refused, and so is one whose takers are steps of blocks with different roles |
+| 13 | `plugins/factory/sfactory/ci/fulltests.py` | Modify | The Tests read gains `tiers` (`TierRead`: what each tier runs and the paths that take it, every step that runs it with its flow's triggers, its figures on this machine and in CI, its flaky checks). `shown` picks the action by the setting's section and says `verify.tier` as the tier names with their cost. `SETTINGS` shows `verify.tier`. `moved` gives the rows a flow change's preview shows when a step's tiers change, with the tier's figures for the place that step runs |
+| 14 | `plugins/factory/sfactory/ci/measure.py` | Modify | `Week.jobs`: the finished runs' jobs it read. `of_check`: one tier's CI figures (runs, failed, median clock, job-minutes, unknown when a job has no times) and its flaky re-runs, by the tier's `check` |
 | 15 | `plugins/factory/sdlc/blocks/verify.toml` | Modify | Named "Run the tests". It runs `factory verify --step`, and `does` says its inputs `tiers` and `cost` and their defaults. `run_from` goes, and so does `needs`, which only `run_from` used |
 | 16 | `plugins/factory/sdlc/blocks/tiers.toml` | Delete | Its work is `factory:verify` with `tiers` naming the tiers and `cost` |
-| 17 | `plugins/factory/sdlc/blocks/implement-feature.toml` | Modify | The after action "the project's gate passes" becomes "the tests of what the change touches pass": `factory verify --tiers affected` |
+| 17 | `plugins/factory/sdlc/blocks/implement-feature.toml` | Modify | The after action "the project's gate passes" becomes "the tests the step asks for pass": `factory verify --step`, which reads the build step's input `tiers` (`affected` when it states none) |
 | 18 | `plugins/factory/sdlc/blocks/quick-change.toml` | Modify | The same after action |
 | 19 | `plugins/factory/sdlc/blocks/resolve-merge.toml` | Modify | Its after action runs `factory verify --tiers gate` (the gate, named as a tier) |
 | 20 | `plugins/factory/sdlc/catalog.toml` | Modify | The role `verify`: "runs the project's tests (`factory verify`): a revision is proved by it again" |
-| 21 | `plugins/factory/sdlc/flows/feature-delivery.json` | Modify | The `evals` step is `factory:verify` with `{"tiers": "affected", "cost": "paid"}`: the paid tiers the change touches, named by no tier name |
-| 22 | `plugins/factory/sdlc/flows/quick-change.json` | Modify | The same `evals` step |
+| 21 | `plugins/factory/sdlc/flows/feature-delivery.json` | Modify | The `evals` step is `factory:verify` with `{"tiers": "affected", "cost": "paid"}`: the paid tiers the change touches, named by no tier name. The `build` and `revise-merge` steps state `"tiers": "affected"`, so what proves a build is seen and moved where every step's inputs are |
+| 22 | `plugins/factory/sdlc/flows/quick-change.json` | Modify | The same `evals` step, and the same `tiers` input on `build` and `revise-merge`. The `build` step's own `after` list ends in `factory verify --step` (it overrides the block's list, so it carries the change itself) |
 | 23 | `plugins/factory/sdlc/flows/doctor.json` | Modify | The `gate` step asks `{"tiers": "gate"}`: the quick checks on the machine, never a whole suite |
 | 24 | `plugins/factory/sdlc/flows/test-suite.json` | Modify | Named "Tests". Its step states both inputs (`tiers: all`, `cost: free`), so a flow that places it may give either |
 | 25 | `engine/engine/ops.py` | Modify | `FlowView.placed_by`: the flows that place this one as a step. `preview_change` and `draft_preview` add `fulltests.moved` rows when a test step's tiers change |
-| 26 | `engine/engine/desk/pages.py` | Modify | `flow_body` names the flows that place this one, each a link |
-| 27 | `engine/engine/desk/ci_pages.py` | Modify | The Tests part gains "Tiers": per tier what is in it, where it runs and when, its last result, its figures here and in CI, and its flaky checks |
+| 26 | `engine/engine/desk/pages.py` | Modify | `flow_body` names the flows that place this one, each a link. `cron_words` moves to `ui/fmt.py`; `trigger_words` wraps `fmt.trigger_words` |
+| 27 | `engine/engine/desk/ci_pages.py` | Modify | The Tests part gains "Tiers": a lead line that says what it found, then per tier what it runs and the paths that take it, who runs it and when, its last result on this machine, its figures on this machine and in CI, and its flaky checks |
 | 28 | `engine/engine/desk/samples.py` | Modify | The CI sample's Tests read holds three tiers (one with units, one paid, one run by no flow). The flow sample is placed by two flows |
 | 29 | `engine/engine/api.py` | Modify | The `tests` read's words name the tiers |
-| 30 | `.factory.toml` | Modify | This repo's tiers carry their units and CI jobs: `tools` (unittest in `tests`), `runtime`, `engine` (the keys of `[ci.suites.engine]`), and `evals` is `cost = "paid"` without its `$CI` guard. `[ci.suites]` goes |
-| 31 | `docs/factory-toml.md` | Modify | `[[verify.tier]]`'s keys (cost, check, setup, the unit keys) and the `gate` tier. `[ci.suites]` is gone |
-| 32 | `docs/factory-sdlc.md` | Modify | "Run the tests" (`factory:verify`) with its inputs. `factory:tiers` is gone. A call's `inputs`. The build's after action |
+| 30 | `.factory.toml` | Modify | This repo's tiers carry their units and CI jobs: `tools` (unittest in `tests`), `runtime`, `engine` (the keys of `[ci.suites.engine]`), and `evals` is `cost = "paid"` without its `$CI` guard. `[ci.suites]` goes. The `[verify]` comment names `factory verify --step`, not `--no-tiers` |
+| 31 | `docs/factory-toml.md` | Modify | `[[verify.tier]]`'s keys (cost, check, setup, the unit keys) and the `gate` tier. `[ci.suites]` is read no more (a project that has it is warned) |
+| 32 | `docs/factory-sdlc.md` | Modify | "Run the tests" (`factory:verify`) with its inputs. `factory:tiers` is retired. A call's `inputs`. The build's after action and its `tiers` input; the `sync` step's gate is `factory verify --tiers gate` |
 | 33 | `docs/factory-ci.md` | Modify | A sharded suite is a tier with units. The Tests read's tiers |
 | 34 | `docs/designs/test-sharding.md` | Modify | The suite's keys are the tier's |
 | 35 | `tests/test_verify_gate.py` | Modify | The words, the selection, cost, the gate tier, docs-only, the identity and the record, the parallel run, `tiers.md`, `--step`, `--list` |
 | 36 | `tests/test_ci_suites.py` | Modify | `AdapterContract` runs each adapter in the environment and sink it is given. `parse` holds the old `_suites` rules. `ci shard` reads a tier |
 | 37 | `tests/test_callflow.py` | Modify | A call's inputs reach the steps that state them, through a call in a call too. An input that no step states is refused. A `from` names the caller's step |
-| 38 | `tests/test_sdlc.py` | Modify | A step that names an undeclared tier is refused, and so is a cost with no tier. A tier no flow runs is warned of. `factory:tiers` says what replaces it. `run_from` is not a block key |
-| 39 | `tests/test_suite_flows.py` | Modify | The shipped flows' test steps by role. The evals steps ask for `cost: paid`. A flow that places `test-suite` with inputs runs what it gives |
-| 40 | `tests/test_flow.py` | Modify | The cases that named `factory:tiers` and `run_from` read the role. `changed_since_tests` by role |
-| 41 | `tests/test_ci_fulltests.py` | Modify | `TierRead` for each tier, the steps that run it with their triggers, `moved`, `shown`'s action by section, `summary` and `text` |
-| 42 | `tests/test_ci_measure.py` | Modify | `of_check` worked out by hand from fixture runs |
-| 43 | `tests/test_ci.py` | Modify | `view` finds a tier's shards by its `check` |
+| 38 | `tests/test_sdlc.py` | Modify | A step that names an undeclared tier is refused, and so is a cost outside free, paid and any. A tier no flow runs is warned of, and one only a build's after action runs is not. `factory:tiers` runs as `factory:verify` with `cost: any` and says what to write. `run_from` is not a block key. The build blocks' after list ends in `factory verify --step` |
+| 39 | `tests/test_suite_flows.py` | Modify | The shipped flows' test steps by role. The evals steps ask for `cost: paid`, and no shipped step names a tier but `gate`. A fixture flow that places `test-suite` with inputs runs what it gives |
+| 40 | `tests/test_flow.py` | Modify | The cases that named `factory:tiers` and `run_from` read the role. `changed_since_tests` by role. A called test flow's step, run through `flow`, runs the tiers its caller's `inputs` give. A run whose worktree still has `[ci.suites]` and a `factory:tiers` step goes on at its next step |
+| 41 | `tests/test_ci_fulltests.py` | Modify | `TierRead` for each tier, the steps that run it with their triggers (a build's after action too), its figures on this machine worked by hand, `moved` with the figures of its place, `shown`'s action and words, `summary` and `text` |
+| 42 | `tests/test_ci_measure.py` | Modify | `of_check` worked out by hand from fixture runs, a job with no times unknown; `flaky_of` takes only its job's re-runs |
+| 43 | `tests/test_ci.py` | Modify | `view` finds a tier's shards by its `check`. `check_problems` names a tier's `check` that matches no job |
 | 44 | `tests/test_doctor.py` | Modify | `RunEnvTest`: `flow_commands` names the tier commands a test step and a `factory verify` action may run, and the preflight finds a missing one |
 | 45 | `engine/tests/test_ci_desk.py` | Modify | The Tiers sub-part in each case (read, not read, a tier no flow runs, a paid tier) |
 | 46 | `engine/tests/test_flow_desk.py` | Modify | A flow placed by another names it and links it. A draft that moves a tier shows its rows |
 | 47 | `engine/tests/test_every_face.py` | Modify | `verify.tier` on the Tests read names `settings-set`. The `tests` read returns the tiers |
 | 48 | `.github/workflows/factory-ci-suite.yml` | Modify | Regenerated by `factory ci init`: its header and its `suite` input name `[[verify.tier]]` |
+| 49 | `plugins/factory/sfactory/guard.py` | Modify | `full_suite` lists `gate.may_run(cfg, gate.ALL, gate.ANY)` (`gate.commands` goes); a tier's units run whole are found by `suite.full_run`'s own forms |
+| 50 | `plugins/factory/sfactory/atonce.py` | Modify | `held(name, n)`: one of `n` slots shared by every process on the machine (a lock file each, under the engine's state folder), which a part holds while it runs |
+| 51 | `plugins/factory/sfactory/ui/fmt.py` | Modify | `cron_words` (moved from the Desk's `pages.py`) and `trigger_words`: one owner of a flow's triggers in words, for the flow page and the Tests read |
+| 52 | `engine/engine/desk/flows_pages.py` | Modify | `cron_words` from `ui/fmt.py` |
+| 53 | `plugins/factory/skills/implement-feature/SKILL.md` | Modify | The agent runs only the tests it writes, while it writes them; what proves the attempt, and a failure's rerun, is the step's after action, whose failing lines come back to it from `tiers.md` |
+| 54 | `plugins/factory/skills/quick-change/SKILL.md` | Modify | The same |
+| 55 | `.factory/processes/feature-delivery.json` | Create | This repo's patch of the shipped flow: `build` and `revise-merge` ask `tiers: gate` (with `build`'s `design_decision` input kept), because its `tools` tier covers every path and `affected` would run a whole suite on the machine |
+| 56 | `.factory/processes/quick-change.json` | Create | The same patch of quick change |
+| 57 | `tests/test_isolation.py` | Modify | `gate.TOLD` held against the new `told(env, tier, every, folder)` |
+| 58 | `tests/test_script_outcomes.py` | Modify | The `sync` step's after action is `factory verify --tiers gate` |
+| 59 | `tests/test_evals.py` | Modify | The evals tier is `cost = "paid"` and its command has no `$CI` guard; `tiers_for` names `gate` among the tiers |
+| 60 | `tests/test_at_once.py` | Create | `held` gives no more than `n` slots across processes, and a slot comes back when its holder ends |
+| 61 | `tests/test_design_system.py` | Modify | `fmt.trigger_words` and `fmt.cron_words` |
+| 62 | `tests/test_no_own_settings.py` | Modify | `SELF_CHECKS` names `test_suite_rule.py`: it asks whether this repository's flows give a build no tier that is a whole suite |
+| 63 | `tests/test_suite_rule.py` | Modify | The guard's list is `gate.may_run` with the deprecation check. Every build step of this repository's flows, read with its declaration, selects no tier but `gate` for a change to `plugins/factory/sfactory/flow.py` |
 
 ## Technical Design
 
@@ -95,14 +110,16 @@ Part 2 is built second because its generated workflows replace the workflow this
         gate.py  ── one runner ──────────────    ci shard (CI's parts)             the Tests read (every face)
         asked(words) → select(cfg, asked, changed, cost)   reads the same units     per tier: in it, run by,
         identity(tier, content) → recorded? skip           and splitter             last, here, CI, flaky
-        parts → run side by side ([at_once] local)
-        record: tiers.md · CI memory (passes by identity, every run, unit seconds)
+        parts → run side by side ([at_once] local, machine-wide slots)
+        record: tiers.md · CI memory (passes by identity, every run, unit seconds; written in a flow run only)
                         │
    who asks it (the step and its inputs decide; nothing else does)
    ├─ "Run the tests" (factory:verify): FACTORY_IN_TIERS, FACTORY_IN_COST   e.g. the quality flow `test-suite`,
    │                                                                        placed by any flow with its inputs
-   ├─ a build's after action: factory verify --tiers affected               what proves an attempt
+   ├─ a build's after action: factory verify --step, the build step's input  what proves an attempt
+   │  `tiers` (the shipped flows: affected; this repo's patch: gate)
    └─ a merge's after action: factory verify --tiers gate
+   one reading of who asks what: sdlc.tier_asks (sdlc check, the Tests read, a draft's preview, doctor)
 ```
 
 The flow decides when. A step placed in a delivery flow runs when that flow reaches it, a flow with a schedule
@@ -118,17 +135,19 @@ the caller gives (`callflow`). The runner decides nothing on its own: it takes t
 | The words a step asks with | `tiers`: `all`, `affected`, names, or names with `affected`; `cost`: `free` (default), `paid`, `any` | `affected` filters and the names choose, so the shipped flows name no tier. Their evals step asks `affected` with `cost: paid` |
 | A paid tier | `cost = "paid"`: run only when a step asks `paid` or `any`, never in CI (Part 2) | The evals tier spends money. Today a `$CI` guard in its command and a step naming `evals` hold that. Cost is the fact both read |
 | The runner | `gate.py`, the existing "one owner of which commands prove a change", grown to select, run side by side, record and keep | Reuse: the module the build, the steps and `factory verify` already ask. No new module beside it |
-| The test step | `factory:verify` ("Run the tests"), an ordinary script block running `factory verify --step`; `factory:tiers` is deleted | One block takes the input `tiers:` named. The engine's special path for `run_from = "verify"` goes, and `run_from` with it (its only users) |
-| Where the build's tests run | Its block's `after`, where `factory verify --no-tiers` is today: `factory verify --tiers affected` | A failed after action goes back to the same session with its output (`flow.check_feedback`), with no new attempt and no route to declare. The attempt is not done until it passes (rule 11). The record makes a second round on the same content run nothing |
-| Run side by side | Each tier's commands as one part and its units split into parts by measured time (`shards.share`), all at most `[at_once] local` at once (`atonce.run`) | The splitter CI already uses. `[at_once] local` is the machine's one setting for subprocesses at once, and its default is the cores |
+| The test step | `factory:verify` ("Run the tests"), an ordinary script block running `factory verify --step`; `factory:tiers`'s file is deleted and the name runs as `factory:verify` for a release (`RETIRED_BLOCKS`) | One block takes the input `tiers:` named. The engine's special path for `run_from = "verify"` goes, and `run_from` with it (its only users) |
+| Where the build's tests run | Its block's `after`, where `factory verify --no-tiers` is today: `factory verify --step`, which reads the build step's input `tiers` (after actions get the step's inputs as `$FACTORY_IN_*`, `flow._env`). The shipped flows' build steps state `tiers: affected` | A failed after action goes back to the same session with its output (`flow.check_feedback`), with no new attempt and no route to declare. The attempt is not done until it passes (rule 11). The record makes a second round on the same content run nothing. The input, not the block's text, decides which tiers prove a build, so a flow's draft moves it like any step input and the faces see it |
+| A project whose tier is a whole suite | It gives its build steps `tiers: gate` in its own patch of the shipped flows. This repo does so in this change (its `tools` tier covers `**`, its `engine` tier every `plugins/factory/**` change) | CLAUDE.md: "never run a whole suite on the machine". The rule holds by the inputs a flow gives the step, as the ask holds it, never by a rule in the runner. Narrowing this repo's tiers so that `affected` takes no whole suite is the way to `affected` here (Open Questions) |
+| Run side by side | Each tier's commands as one part and its units split into parts by measured time (`shards.share`), all at most `[at_once] local` at once (`atonce.run`), each part holding one of `[at_once] local` slots shared by every process on the machine (`atonce.held`) | The splitter CI already uses. `[at_once] local` is the machine's one setting for subprocesses at once, and its default is the cores. A pool bounds one call only: every run place runs its own build check, so without a machine-wide slot concurrent runs would start places × cores test processes |
 | Units' times on the machine | The last run here of each tier's units (CI memory `unit_seconds`). With none, the splitter's own estimate (the median) | A fact the runner measures. CI's timings are artifacts of another machine |
-| The record's identity | sha256 of the tier's declaration, where it ran, and each file it goes with by its blob (its paths, plus every path no tier declares, never a `[merge] docs_only` path), read from the working tree as git would commit it (`outputs.snapshot`) | The same content is the same test. The rule matches `affected` (a path no tier declares runs every tier) and the lane's docs-only rule (891) |
-| Where it is kept | The project's CI memory (`ci/control.py`, `~/.local/state/solo/ci/<project>.json`), section `tiers` (passes by identity), `tier_runs` (every run, for figures), `unit_seconds`; pruned to the run-log retention | Task 891's memory of a commit's results, under its lock. No new store |
+| The record's identity | sha256 of the tier's declaration, where it ran, whether the step asked `all` (`EVERY`: a command may run less without it), and each file it goes with by its blob (its paths, plus every path no tier declares, never a `[merge] docs_only` path), read from the working tree as git would commit it (`outputs.snapshot`). A tier whose command said it ran nothing records no pass | The same content asked the same way is the same test. The rule matches `affected` (a path no tier declares runs every tier) and the lane's docs-only rule (891). A pass that ran nothing, or ran a part, must not stand for a full run |
+| Where it is kept | The project's CI memory (`ci/control.py`, `~/.local/state/solo/ci/<project>.json`), section `tiers` (passes by identity), `tier_runs` (every run, for figures), `unit_seconds`; pruned to the run-log retention. Written only inside a flow run (`FACTORY_RUN` set); `factory verify` by hand reads it and says what it would reuse, and writes nothing | Task 891's memory of a commit's results, under its lock. No new store. A by-hand run is a person's checkout, with files not committed and no run behind it: state that decides a flow's behaviour is changed only by a flow (rule 9) |
 | A failure on the same content | Run again | Only a pass is reused: a failure's cause may be the world (a port, a tool), and the engine's once-per-cause rule asks the person when the same failure comes back |
-| Inputs into a called flow | A call's `inputs` replace that input on every step of the called flow that states it. An input no step states is refused | "Run a flow" passes no input today (`CALL_KEYS` refuses `inputs`). A step's stated input is its default when the flow runs by itself, so one definition serves both uses, for every flow taken as a step |
+| Inputs into a called flow | A call's `inputs` replace that input on every step of the called flow that states it. An input no step states is refused, and so is one stated by steps of blocks with different roles (the override is never silent) | "Run a flow" passes no input today (`CALL_KEYS` refuses `inputs`). A step's stated input is its default when the flow runs by itself, so one definition serves both uses, for every flow taken as a step |
 | Which flows place a flow | `FlowView.placed_by`, from `callflow.calls` of the project's flows | The flow page already links a call to the called flow. The callers were only on the library's list (`flowlib.catalogue`) |
-| Moving a tier | The flow change preview gives, per tier added to or dropped from a step, its runs, minutes and failures this week at that step (`fulltests.moved`) | A tier moves through a step's `tiers` input, in the draft, like every step setting. The figures come from the Tests read |
-| A retired block | `RETIRED_BLOCKS` in `sdlc.py`, naming what replaces it | An alias to `factory:verify` would run `affected` where a project's flow asked a tier by name. A refusal that says what to write is safe |
+| Moving a tier | The flow change preview gives, per tier added to or dropped from a step, the tier's runs, failures and minutes this week in the place that step runs it (CI for a step that runs it in CI, this machine for one that runs it here), and says when no flow runs it after the change (`fulltests.moved`) | A tier moves through a step's `tiers` input, in the draft, like every step setting. The figures come from the Tests read. The record keeps no step on a run, so the figures are the tier's in that place, labelled so, never claimed as the step's |
+| A retired block | `RETIRED_BLOCKS` in `sdlc.py`: `factory:tiers` runs for a release as `factory:verify` with `cost: any` under the step's own inputs, and `check` warns with what to write | `factory:tiers` ran the tiers it named whatever they cost, so a plain alias (`BLOCK_ALIASES`, block to block) would leave a named paid tier out under `cost: free`. A refusal would fail an open run at its next step after the deploy. The retired block's input default is the one thing `BLOCK_ALIASES` cannot carry |
+| Open runs at deploy | `[ci.suites]` becomes a retired key (accepted, read by nothing, warned), and `factory:tiers` runs as above | A run moves to a new build at its next step boundary and reads its own worktree's `.factory.toml` and flows, which may predate the merge (this repo's open runs carry `[ci.suites.engine]`). Neither may fail it |
 
 ### Prior art
 
@@ -391,9 +410,13 @@ def tiers_for(cfg: "Config", changed: list[str]) -> list[Tier]:
     return [t for t in tiers(cfg) if any(goes_with(cfg, t, c) for c in changed)]
 ```
 
-`verify.tier` stays in `TABLES` (a form gives it as TOML). `ci/settings.py` loses `suites`: a `[ci.suites]` table
-is refused with "`[ci.suites.<name>]` moved into `[[verify.tier]]` (the tier of that name takes its keys; its
-`check` is the tier's)". `factory ci shard` takes the tier of that name with a suite:
+`verify.tier` stays in `TABLES` (a form gives it as TOML). `RETIRED_KEYS` loses `verify.tier.top`: `_tiers` drops a
+retired key before `suites.parse` sees the body, so while it stays there a tier's `top` would quietly take its default.
+`ci/settings.py` loses `suites`, and `ci.suites` joins `RETIRED_KEYS`: a project that still has the table loads (an
+open run's worktree that predates the merge too), nothing reads it, and `check` warns "`[ci.suites.<name>]` moved into
+`[[verify.tier]]` (the tier of that name takes its keys; its `check` is the tier's): delete it". The retired
+`verify.tier.affected` text says a build's tiers are its step's input `tiers` (`factory verify --step`).
+`factory ci shard` takes the tier of that name with a suite:
 
 ```python
 # plugins/factory/sfactory/ci/cli.py
@@ -488,7 +511,9 @@ result = "aggregate-result.json"   # in a flow step, written to the step's folde
 ```
 
 The `[ci.suites.engine]` table goes. `[ci.checks]` and `[[ci.stages]]` stay as they are, since they name the same
-jobs. `python3` resolves to the repo's `.venv` through `[worktree] path`, which `runenv.with_tools` puts first, so
+jobs; `factory ci check` holds them to the tiers (`github.check_problems`: each tier's `check` names a job of the
+full-tests workflows, and a `[ci.checks]` or `[[ci.stages]]` pattern takes it), so a renamed job is named, never read
+as zero runs. The `[verify]` comment's "(factory verify --no-tiers)" becomes "(a build's `factory verify --step`)". `python3` resolves to the repo's `.venv` through `[worktree] path`, which `runenv.with_tools` puts first, so
 `../.venv/bin/python` is no longer spelled out.
 
 ### The runner: `gate.py`
@@ -509,17 +534,21 @@ decides nothing of its own:
 
 The tiers asked for run side by side, at most `[at_once] local` parts at once: each tier's commands as one part, its
 units in parts split by their last measured time here. Each tier that runs is recorded against what it tested
-(`identity`: its declaration and the content of its files, as git would commit them); asked again on the same content,
-a tier that passed runs nothing. When the change cannot be known (git cannot tell), `affected` takes every tier.
+(`identity`: its declaration, whether `all` was asked, and the content of its files, as git would commit them); asked
+again the same way on the same content, a tier that passed runs nothing. Passes are recorded only inside a flow run
+($FACTORY_RUN): by hand, the record is read and nothing is written. When the change cannot be known (git cannot tell),
+`affected` takes every tier.
 
-`--step`: as a flow's test step: the words and the cost are the step's inputs ($FACTORY_IN_TIERS, $FACTORY_IN_COST),
-and the record (`tiers.md`) and each part's whole output are kept in the step's folder ($FACTORY_OUT).
+`--step`: as a flow's test step, or an action of a step (a build's after action): the words and the cost are the
+step's inputs ($FACTORY_IN_TIERS, $FACTORY_IN_COST), and the record (`tiers.md`) and each part's whole output are kept
+in the step's folder ($FACTORY_OUT).
 """
 
 from __future__ import annotations
 
 import argparse
 import contextlib
+import datetime as dt
 import hashlib
 import json
 import os
@@ -538,6 +567,7 @@ from . import config as config_mod
 from . import engine as install
 from .ci import control, shards
 from .ci import suites as suites_mod
+from .ui import fmt as ui_fmt
 
 ALL, AFFECTED = "all", "affected"
 DEFAULT_TIERS = AFFECTED  # a step that names nothing: the tiers its change touches
@@ -551,6 +581,7 @@ EVERY = "FACTORY_EVERY_TIER"  # set for each part when the step asked `all` what
 TOLD = (TIER, EVERY)  # every name a part is told: a test run clears each (tests/isolation.py)
 NOTHING = "ran-nothing"  # `<tier>.ran-nothing` in the step's folder: the tier's command found nothing of its own to run
 PASSES, RUNS, TIMINGS = "tiers", "tier_runs", "unit_seconds"  # the CI memory's sections this module keeps
+SLOTS = "test-parts"  # the machine-wide slots every part holds while it runs (atonce.held), `[at_once] local` of them
 
 
 # ---- what is asked ---------------------------------------------------------------------------------------------------
@@ -608,19 +639,23 @@ def may_run(cfg: config_mod.Config, words: str, cost: str) -> list[str]:
     return [c for t in select(cfg, ask, None, cost or DEFAULT_COST) for c in t.commands]
 
 
-def line_asks(line: str) -> tuple[str, str] | None:
-    """(words, cost) a shell line asks `factory verify` for, or None when it does not run it."""
+def line_asks(line: str, inputs: Mapping[str, Any]) -> tuple[str, str] | None:
+    """(words, cost) a shell line asks `factory verify` for, or None when it does not run it. With `--step` the
+    words and cost not given as flags are the step's `inputs` (`tiers`, `cost`), as the runner reads them."""
     try:
         words = shlex.split(line)
     except ValueError:
         return None
     if words[:2] != ["factory", "verify"]:
         return None
-    got = {"--tiers": "", "--cost": ""}
+    got = {"--tiers": None, "--cost": None}
     for flag, value in zip(words[2:], words[3:]):
         if flag in got:
             got[flag] = value
-    return got["--tiers"], got["--cost"]
+    step = "--step" in words[2:]
+    said = {k: v for k, v in inputs.items() if isinstance(v, str)} if step else {}
+    return (got["--tiers"] if got["--tiers"] is not None else said.get("tiers", ""),
+            got["--cost"] if got["--cost"] is not None else said.get("cost", ""))
 
 
 # ---- what was tested -------------------------------------------------------------------------------------------------
@@ -642,11 +677,12 @@ def tree_files(root: Path) -> dict[str, str] | None:
     return found
 
 
-def identity(cfg: config_mod.Config, tier: config_mod.Tier, files: Mapping[str, str], where: str) -> str:
-    """What a tier tests, as one key: its declaration, where it runs, and every file it goes with (`goes_with`) by
-    content. The same key is the same test of the same content."""
+def identity(cfg: config_mod.Config, tier: config_mod.Tier, files: Mapping[str, str], where: str, every: bool) -> str:
+    """What a tier tests, as one key: its declaration, where it runs, whether it was told to run all it has (`EVERY`:
+    a command may run less without it), and every file it goes with (`goes_with`) by content. The same key is the
+    same test of the same content."""
     mine = sorted((p, b) for p, b in files.items() if config_mod.goes_with(cfg, tier, p))
-    body = json.dumps({"tier": config_mod.plain(tier), "where": where, "files": mine}, sort_keys=True)
+    body = json.dumps({"tier": config_mod.plain(tier), "where": where, "every": every, "files": mine}, sort_keys=True)
     return hashlib.sha256(body.encode()).hexdigest()
 
 
@@ -744,11 +780,12 @@ def parts(cfg: config_mod.Config, tier: config_mod.Tier, width: int, timings: Ma
     return found
 
 
-def run_part(cfg: config_mod.Config, part: Part, env: Mapping[str, str], folder: Path) -> Ran:
-    """One part, its whole output kept in `folder`: its commands until one fails, or its units."""
+def run_part(cfg: config_mod.Config, part: Part, env: Mapping[str, str], folder: Path, slots: int) -> Ran:
+    """One part, its whole output kept in `folder`: its commands until one fails, or its units; it waits for one of
+    the machine's `slots` (shared by every run's parts) before it starts."""
     log = folder / part.file()
-    began = time.monotonic()
-    with log.open("w") as sink:
+    with atonce.held(SLOTS, slots), log.open("w") as sink:
+        began = time.monotonic()
         if part.units and part.tier.suite is not None:
             got = suites_mod.ADAPTERS[part.tier.suite.kind].run(part.tier.suite, cfg.root, list(part.units), env, sink)
             return Ran(part, got.code, time.monotonic() - began, log, got.seconds)
@@ -759,7 +796,7 @@ def run_part(cfg: config_mod.Config, part: Part, env: Mapping[str, str], folder:
                                   stderr=subprocess.STDOUT).returncode
             if code:
                 return Ran(part, code, time.monotonic() - began, log)
-    return Ran(part, 0, time.monotonic() - began, log)
+        return Ran(part, 0, time.monotonic() - began, log)
 
 
 def told(env: Mapping[str, str], tier: config_mod.Tier, every: bool, folder: Path) -> dict[str, str]:
@@ -790,6 +827,17 @@ def unwritten(ran: Iterable[config_mod.Tier], folder: Path) -> list[str]:
     return [t.result for t in ran if t.result and not (folder / t.result).exists() and _nothing(folder, t.name) is None]
 
 
+def exit_code(ran: Iterable[Ran], broken: Mapping[str, str]) -> int:
+    """The step's exit, as `flow.cause` classes it: the shell form of a signal (128+n, `causes.stopped`) only when
+    every part that failed was stopped from outside, else 1 when any part or tier failed (the change's), else 0. A
+    part's own code is never passed through: a negative code a signal gave would read as the change's, and a test's
+    own 128+n as the world's."""
+    shell = [128 - c if c < 0 else c for r in ran if (c := r.code)]  # a signal's negative code as the shell says it
+    if shell and not broken and all(causes.stopped(c) for c in shell):
+        return shell[0]
+    return 1 if shell or broken else 0
+
+
 @dataclass(frozen=True)
 class Proof:
     """What a run of the tiers came to."""
@@ -805,13 +853,14 @@ def prove(cfg: config_mod.Config, ask: Asked, cost: str, changed: list[str] | No
     say it all."""
     todo = select(cfg, ask, changed, cost)
     env = runenv.with_tools(cfg, cfg.root, dict(os.environ))
+    every = ask.every and not ask.affected
     files = tree_files(cfg.root)
-    keys = {t.name: identity(cfg, t, files, HERE) for t in todo} if files is not None else {}
+    keys = {t.name: identity(cfg, t, files, HERE, every) for t in todo} if files is not None else {}
     reused = {t.name: p for t in todo if (k := keys.get(t.name)) and (p := recorded(cfg.project, k))}
     fresh = [t for t in todo if t.name not in reused]
     timings = control.read_memory(cfg.project).get(TIMINGS, {})
-    width = width or atonce.machine().local
-    every = ask.every and not ask.affected
+    local = atonce.machine().local
+    width = width or local
     work: list[Part] = []
     broken: dict[str, str] = {}
     for tier in fresh:
@@ -819,8 +868,8 @@ def prove(cfg: config_mod.Config, ask: Asked, cost: str, changed: list[str] | No
             work += parts(cfg, tier, width, timings.get(tier.name, {}), env)
         except suites_mod.SuiteError as e:
             broken[tier.name] = str(e)
-    ran = atonce.run(lambda p: run_part(cfg, p, told(env, p.tier, every, folder), folder), work, width)
-    at, run_id = now(), os.environ.get("FACTORY_RUN", "")
+    ran = atonce.run(lambda p: run_part(cfg, p, told(env, p.tier, every, folder), folder, local), work, width)
+    at, run_id = now(), os.environ.get("FACTORY_RUN", "")  # by hand (no run): the record is read, never written
     commit = subprocess.run(["git", "rev-parse", "HEAD"], cwd=cfg.root, capture_output=True, text=True).stdout.strip()
     passes, runs, seconds = {}, [], {}
     for tier in fresh:
@@ -829,12 +878,11 @@ def prove(cfg: config_mod.Config, ask: Asked, cost: str, changed: list[str] | No
         took = max((r.seconds for r in mine), default=0.0)
         runs.append(TierRun(tier.name, HERE, at, took, ok, run_id))
         seconds[tier.name] = {u: s for r in mine for u, s in r.unit_seconds.items()}
-        if ok and tier.name in keys:
+        if ok and tier.name in keys and _nothing(folder, tier.name) is None:  # a tier that ran nothing proved nothing
             passes[keys[tier.name]] = Proved(tier.name, HERE, at, took, run_id, commit)
-    if runs:
+    if runs and run_id:
         remember(cfg.project, passes, runs, seconds, at)
-    failed = [r for r in ran if r.code] or []
-    code = failed[0].code if failed else (1 if broken else 0)
+    code = exit_code(ran, broken)
     missing = tuple(unwritten([t for t in fresh if t.name not in broken], folder)) if code == 0 else ()
     text = record(cfg, ask, cost, changed, reused, ran, broken, folder)
     return Proof(code or (1 if missing else 0), text, missing)
@@ -856,7 +904,7 @@ def record(cfg: config_mod.Config, ask: Asked, cost: str, changed: list[str] | N
         if tier.name in reused:
             p = reused[tier.name]
             lines.append(f"- {tier.name}: passed before on the same content"
-                         + (f" (run {p.run})" if p.run else "") + f", {time.strftime('%Y-%m-%d %H:%M', time.localtime(p.at))}: not run again")
+                         + (f" (run {p.run})" if p.run else "") + f", {ui_fmt.instant(dt.datetime.fromtimestamp(p.at, dt.UTC).isoformat())}: not run again")
         elif tier.name in broken:
             lines.append(f"- {tier.name}: failed: {broken[tier.name]}")
         elif not mine:
@@ -865,11 +913,11 @@ def record(cfg: config_mod.Config, ask: Asked, cost: str, changed: list[str] | N
         else:
             ok = all(r.code == 0 for r in mine)
             took = max(r.seconds for r in mine)
-            lines.append(f"- {tier.name}: {'passed' if ok else 'failed'} in {took:.0f} s ({len(mine)} part"
+            lines.append(f"- {tier.name}: {'passed' if ok else 'failed'} in {ui_fmt.duration(took)} ({len(mine)} part"
                          f"{'s' if len(mine) != 1 else ''} side by side)")
             for r in mine:
                 end = "passed" if r.code == 0 else f"failed ({causes.said(r.code)})"
-                lines.append(f"  - {r.part.label}: {end} in {r.seconds:.0f} s; its whole output: {r.log.name}")
+                lines.append(f"  - {r.part.label}: {end} in {ui_fmt.duration(r.seconds)}; its whole output: {r.log.name}")
                 if r.code and not tier.result:
                     with contextlib.suppress(OSError):
                         lines += [f"    {line}" for line in excerpt.failure_lines(r.log.read_text())]
@@ -937,9 +985,19 @@ def main(argv: list[str], cfg: config_mod.Config, out: Callable[[str], None] = p
     return proof.code
 ```
 
-The two names `gate.py` exported that go: `commands` and `named` (their callers, `flow.step_commands` and
-`runenv.flow_commands`, read `select` and `may_run` now). `told` keeps its name with its new signature;
-`tests/isolation.py` still clears `TOLD`.
+The two names `gate.py` exported that go: `commands` and `named`. Their callers read `select` and `may_run` now:
+`flow.step_commands`, `runenv.flow_commands`, and `guard.full_suite`, the agent's full-suite guard, which lists
+`gate.may_run(cfg, gate.ALL, gate.ANY)` with `[upgrade] deprecation_check` (a tier's units run whole, `unittest
+discover` or `pytest` with no target, are found by `suite.full_run`'s own forms). `told` keeps its name with its new
+signature `told(env, tier, every, folder)`; `tests/isolation.py` still clears `TOLD`, and `tests/test_isolation.py`
+holds it against the new signature. `--no-tiers` goes; every line that named it (the shipped blocks, quick change's
+own `after` list, the retired-key text, `tests/test_sdlc.py`, `tests/test_script_outcomes.py`, `docs/factory-sdlc.md`)
+names `--step` or `--tiers gate`.
+
+`atonce.held(name, n)` is the machine-wide slot: a context that takes one of `n` lock files
+(`<engine state>/slots/<name>.<k>.lock`, `fcntl.flock`, the same on macOS and Linux) and waits on the lock until one is
+free, so every run's parts together start at most `[at_once] local` processes. A holder that dies lets its lock go with
+its process. `atonce.slots`, the threads' count inside one process, is unchanged.
 
 ### The one test step and the engine
 
@@ -958,14 +1016,49 @@ reads = ["verify_tiers", "merge.docs_only"]
 after = [
   { name = "the design holds: it is there, its looks and its scope are declared right, and the task's blockers are links on it", run = "factory task step scope" },
   { name = "the build's answers to the review's bar are kept", run = "factory lenses --answers \"$FACTORY_OUT\"" },
-  { name = "the tests of what the change touches pass", run = "factory verify --tiers affected" },
+  { name = "the tests the step asks for pass", run = "factory verify --step" },
 ]
 ```
 
-The comment above it changes to: "then the tests of the tiers the change touches (`factory verify --tiers affected`),
-side by side, a tier that passed on the same content not run again: what they catch goes back to this session, not
-to a round of the full tests at landing". `quick-change.toml` gets the same last action and comment.
-`resolve-merge.toml`'s action becomes `{ name = "the project's gate passes", run = "factory verify --tiers gate" }`.
+The comment above it changes to: "then the tiers the step's input `tiers` asks for (`factory verify --step`; a step
+that states none: `affected`, the tiers the change touches), side by side, a tier that passed on the same content not
+run again: what they catch goes back to this session, not to a round of the full tests at landing".
+`quick-change.toml` gets the same last action and comment. `resolve-merge.toml`'s action becomes
+`{ name = "the project's gate passes", run = "factory verify --tiers gate" }`: a merge's check is the gate, whatever
+its step states.
+
+The shipped flows' build steps state the input, so what proves a build is shown and moved where every step's inputs
+are (the flow page, a draft, `sdlc check`):
+
+```json
+// plugins/factory/sdlc/flows/feature-delivery.json  (the `build` step's inputs; `revise-merge` states the same `tiers`)
+      "inputs": {
+        "design_decision": {"decision": "approve"},
+        "tiers": "affected"
+      },
+```
+
+`quick-change.json`'s `build` and `revise-merge` state `"tiers": "affected"` too. Its `build` step carries its own
+`after` list, which replaces the block's, so its last action changes there as well:
+`{"name": "the tests the step asks for pass", "run": "factory verify --step"}`.
+
+This repo's tiers `tools` (every path) and `engine` (every `plugins/factory/**` change) are whole suites, so
+`affected` would run a whole suite on the machine after every build, which CLAUDE.md forbids. It patches the two
+shipped flows in its own SDLC folder, as any project changes a shipped step (`docs/factory-sdlc.md`, a patch flow):
+
+```json
+// .factory/processes/feature-delivery.json  (quick-change.json: the same, with `build` and `revise-merge`, no design_decision)
+{
+  "extends": "factory:feature-delivery",
+  "patch": {"set": {
+    "build": {"inputs": {"design_decision": {"decision": "approve"}, "tiers": "gate"}},
+    "revise-merge": {"inputs": {"tiers": "gate"}}
+  }}
+}
+```
+
+`tests/test_suite_rule.py`, a self-check listed in `SELF_CHECKS`, holds it: every build step of this repository's
+flows, read with its own declaration, selects no tier but `gate` for a change to `plugins/factory/sfactory/flow.py`.
 
 ```json
 // plugins/factory/sdlc/flows/feature-delivery.json  (the `evals` step; quick-change.json's is the same)
@@ -1063,13 +1156,14 @@ def changed_since_tests(project: sdlc.Project, run: runlog.Run, step: str, own: 
 
 `_actions`' `whole` argument goes with its one user: the runner keeps each part's whole output itself.
 
-`runenv.flow_commands` finds the tier commands through `gate`:
+`runenv.flow_commands` finds the tier commands through `sdlc.tier_asks`, the one reading of what a step asks the
+runner for:
 
 ```python
 # plugins/factory/sfactory/runenv.py
 def flow_commands(cfg: Config, process: str | None = None) -> dict[str, list[str]]:
     """The shell lines each flow runs itself: a script step's commands, the `run` of a before/after action, and the
-    tier commands a test step (role `verify`) or a `factory verify` action may run. Every flow, or the one named."""
+    tier commands each step may ask the runner for (`sdlc.tier_asks`). Every flow, or the one named."""
     from . import flow, gate, sdlc
 
     project = sdlc.load(cfg)
@@ -1086,12 +1180,8 @@ def flow_commands(cfg: Config, process: str | None = None) -> dict[str, list[str
             lines = [c for c in entry.get("commands", []) if isinstance(c, str)]
             for phase in ("before", "after"):
                 lines += [a["run"] for a in entry.get(phase, []) if isinstance(a, dict) and isinstance(a.get("run"), str)]
-            if entry.get("role") == sdlc.VERIFY:
-                inputs = entry.get("inputs", {})
-                lines += gate.may_run(cfg, str(inputs.get("tiers", "")), str(inputs.get("cost", "")))
-            for line in list(lines):
-                if (asks := gate.line_asks(line)) is not None:
-                    lines += gate.may_run(cfg, *asks)
+            for words, cost, _ in sdlc.tier_asks(project, entry):
+                lines += gate.may_run(cfg, words, cost)
             if lines:
                 found.setdefault(where, []).extend(dict.fromkeys(lines))
     return found
@@ -1118,6 +1208,10 @@ In `_call`, after the `exits` block and before `side`:
             if not takers:
                 return refuse(f"`inputs.{name}`: no step of `{target}` states the input `{name}`; a call gives only "
                               "an input its steps state, and theirs is the value when the flow runs by itself")
+            roles = {getattr(project.blocks.get(str(s.get("block", ""))), "role", "") for s in takers}
+            if len(roles) > 1:  # one name, steps of different kinds: the caller could not mean them all
+                return refuse(f"`inputs.{name}`: steps of different kinds state it in `{target}` "
+                              f"({', '.join(str(s.get('id')) for s in takers)}); a call gives an input to steps of one kind")
             value = copy.deepcopy(value)
             if isinstance(value, dict):  # a `from` or `decision` names a step of the caller
                 for key in ("from", "decision"):
@@ -1132,7 +1226,8 @@ value; called, the caller's value replaces it. The inputs pass down through a ca
 call's steps are already expanded into `every` when the outer call reads them. `sdlc.input_problems` checks each
 given value on the expanded step as it checks a step's own (a `from` names an earlier step that makes the file).
 
-`upgrade.json` then can place `test-suite` with `{"inputs": {"tiers": "affected"}}`. Placing a test flow in the
+`plugins/factory/sdlc/processes/upgrade.json` then can place `test-suite` with `{"inputs": {"tiers": "affected"}}`
+(Part 2 does). Placing a test flow in the
 shipped delivery flows is not in this part: the build's check is its after action, and the landing's tests are the
 lane's (Part 2 gives it its `tiers` input).
 
@@ -1141,71 +1236,90 @@ lane's (Part 2 gives it its `tiers` input).
 ```python
 # plugins/factory/sfactory/sdlc.py  (module level, beside BLOCK_ALIASES)
 VERIFY = "verify"  # the role of the step that runs the project's tests (catalog [roles]): code finds it by this
-# A factory block that was retired: what a flow that names it writes instead. A project's flow that still names one is
-# refused with these words (an alias would run another block's default where the flow asked for something else).
-RETIRED_BLOCKS: dict[str, str] = {
-    "factory:tiers": "`factory:verify` with the input `tiers` naming the tiers and `affected` (and `cost: paid` for a "
-                     "paid tier)",
+# A factory block that was retired: for a release, a step that names it runs as the block that replaces it with these
+# inputs under its own (what the old block did by itself), and `check` warns with what to write. BLOCK_ALIASES maps a
+# block to a block and cannot carry an input: `factory:tiers` ran the tiers it named whatever they cost.
+RETIRED_BLOCKS: dict[str, tuple[str, dict[str, str], str]] = {
+    "factory:tiers": ("factory:verify", {"cost": "any"},
+                      "`factory:verify` with the input `tiers` naming the tiers (and `cost: paid` for a paid tier)"),
 }
 ```
 
 ```python
 # plugins/factory/sfactory/sdlc.py  (after elsewhere_problems)
-def step_tiers(project: Project, step: dict[str, Any]) -> tuple[str, str] | None:
-    """(the words, the cost) a test step (role `verify`) asks for, as it states them; None for any other step."""
+def tier_asks(project: Project, step: dict[str, Any]) -> list[tuple[str, str, str]]:
+    """(words, cost, how) for each thing a step asks the runner for: its inputs when it is a test step (role `verify`,
+    how "step"), and each before or after action that runs `factory verify` (how "before" or "after"; `--step`: the
+    step's inputs). The one reading of who runs which tiers: sdlc check, runenv, the Tests read and a draft's preview."""
+    from . import gate
+
     block = project.blocks.get(str(step.get("block", "")))
-    if block is None or block.role != VERIFY:
-        return None
+    if block is None:
+        return []
     inputs = step.get("inputs") if isinstance(step.get("inputs"), dict) else {}
-    words, cost = inputs.get("tiers", ""), inputs.get("cost", "")
-    return (words if isinstance(words, str) else "", cost if isinstance(cost, str) else "")
+    said = {k: v for k, v in inputs.items() if isinstance(v, str)}
+    found = [(said.get("tiers", ""), said.get("cost", ""), "step")] if block.role == VERIFY else []
+    for phase in ("before", "after"):
+        actions = step.get(phase, block.defaults.get(phase, []))
+        for action in actions if isinstance(actions, list) else []:
+            run = action.get("run") if isinstance(action, dict) else None
+            if isinstance(run, str) and (got := gate.line_asks(run, inputs)) is not None:
+                found.append((*got, phase))
+    return found
 
 
 def tier_problems(project: Project) -> list[tuple[str, str]]:
-    """(flow, problem) for each test step that names a tier the project does not declare, or a cost no tier has,
-    in the flows as they run (calls expanded, a caller's inputs given)."""
+    """(flow, problem) for each step that asks the runner for a tier the project does not declare, or a cost outside
+    free, paid and any, in the flows as they run (calls expanded, a caller's inputs given, actions read)."""
     from . import gate
 
     declared = config_mod.tiers(project.cfg)
     found = []
     for pid in project.processes:
         for step in flow_steps(project, pid):
-            got = step_tiers(project, step)
-            if got is None:
-                continue
-            ask, cost = gate.asked(got[0]), got[1] or gate.DEFAULT_COST
-            if missing := gate.unknown(project.cfg, ask):
-                found.append((pid, f"step `{step.get('id')}` asks for the tier {', '.join(missing)}, which "
-                                   f".factory.toml does not declare (tiers: {', '.join(t.name for t in declared)})"))
-            if cost not in gate.COSTS:
-                found.append((pid, f"step `{step.get('id')}`: cost is one of {', '.join(gate.COSTS)}"))
+            for words, said, _ in tier_asks(project, step):
+                ask, cost = gate.asked(words), said or gate.DEFAULT_COST
+                if missing := gate.unknown(project.cfg, ask):
+                    found.append((pid, f"step `{step.get('id')}` asks for the tier {', '.join(missing)}, which "
+                                       f".factory.toml does not declare (tiers: {', '.join(t.name for t in declared)})"))
+                if cost not in gate.COSTS:
+                    found.append((pid, f"step `{step.get('id')}`: cost is one of {', '.join(gate.COSTS)}"))
     return found
 
 
+def landed_in_ci(project: Project, step: dict[str, Any]) -> list[config_mod.Tier]:
+    """The tiers a step of role `lands` or `ci` runs in CI: each free tier whose `check` names its CI job (Part 1:
+    CI's workflows are written by hand, and a tier's `check` is the one fact that says a job runs it; Part 2 reads the
+    lane's `tiers` input)."""
+    from . import gate
+
+    block = project.blocks.get(str(step.get("block", "")))
+    if block is None or block.role not in ("lands", CI):
+        return []
+    return [t for t in config_mod.tiers(project.cfg) if t.cost == gate.FREE and t.check]
+
+
 def unrun_tiers(project: Project) -> list[str]:
-    """The tiers no flow runs: no test step asks for them (by name, `all` or `affected`, of their cost), and the
-    project's CI does not run them at landing (a step of role `lands` or `ci` runs every free tier there)."""
+    """The tiers no flow runs: no step asks the runner for them (`tier_asks`: by name, `all` or `affected`, of their
+    cost), and no landing runs them in CI (`landed_in_ci`)."""
     from . import gate
 
     run: set[str] = set()
     for pid in project.processes:
         for step in flow_steps(project, pid):
-            block = project.blocks.get(str(step.get("block", "")))
-            if block is not None and block.role in ("lands", CI):
-                run |= {t.name for t in config_mod.tiers(project.cfg) if t.cost == gate.FREE}
-            got = step_tiers(project, step)
-            if got is not None:
-                ask = gate.asked(got[0])
-                run |= {t.name for t in gate.select(project.cfg, ask, None, got[1] or gate.DEFAULT_COST)}
+            run |= {t.name for t in landed_in_ci(project, step)}
+            for words, cost, _ in tier_asks(project, step):
+                run |= {t.name for t in gate.select(project.cfg, gate.asked(words), None, cost or gate.DEFAULT_COST)}
     return [t.name for t in config_mod.tiers(project.cfg) if t.name not in run]
 ```
 
 `live_problems` adds `errors += [f"{project.paths[pid]}: {p}" for pid, p in tier_problems(project)]`, so a draft
 that names a missing tier is refused before it goes live. `check` adds the warnings
 `f"tier `{name}` is run by no flow: no step asks for it (by name, `all` or `affected`), so it never runs"` for each
-of `unrun_tiers(project)`. A step whose block is in `RETIRED_BLOCKS` is refused with
-`f"step `{id}`: block `{old}` is retired: write {RETIRED_BLOCKS[old]}"`, in `process_problems` where an unknown
-block is reported today. `BLOCK_KEYS` loses `run_from`; `Block` loses the field; `load_block`'s script check reads
+of `unrun_tiers(project)`. A step whose block is in `RETIRED_BLOCKS` is resolved where `BLOCK_ALIASES` are (it runs
+as the new block, its own inputs over the retired block's), and `check` warns
+`f"step `{id}`: block `{old}` is retired: write {RETIRED_BLOCKS[old][2]}"`, as it warns of an alias: an open run whose
+flow still names it goes on after the deploy. `BLOCK_KEYS` loses `run_from`; `Block` loses the field; `load_block`'s script check reads
 `raw.get("run")` alone; the `run_from` error in `check` and `step_face`'s `[run_from]` line go.
 
 ### The faces
@@ -1246,9 +1360,9 @@ class RunsIt:
     step: str
     step_name: str
     asks: str  # the words it asks with (`gate.Asked.words`)
-    when: str  # "when the change touches its paths", "always", "by name"
-    triggers: str  # what starts its flow, in words ("by hand", "on a schedule (0 3 * * *)", "on ci.failed")
-    where: str = gate.HERE
+    when: str  # "when the change touches its paths", "every time the step runs"
+    triggers: str  # what starts its flow, in words (`fmt.trigger_words`: "by hand", "Daily 03:00", "when CI fails")
+    where: str = gate.HERE  # gate.HERE: on this machine; "ci": in CI
 
 
 @dataclass(frozen=True)
@@ -1269,45 +1383,29 @@ class TierRead:
     units: str  # "unittest in engine/tests", "" for none
     cost: str
     check: str
-    runs_it: tuple[RunsIt, ...]  # () : no flow runs it
+    runs_it: tuple[RunsIt, ...] | None  # (): no flow runs it; None: the flows were not read
     here: Here
     ci: measure.TierCi | None  # None: no `check` names its CI job, or CI was not read
     flaky: tuple[measure.Rerun, ...]
 
 
-def triggers_words(proc: Mapping[str, Any]) -> str:
-    """What starts a flow, in words, each trigger once."""
-    words = []
-    for t in proc.get("triggers", []) if isinstance(proc.get("triggers"), list) else []:
-        if isinstance(t, dict) and t.get("manual"):
-            words.append("by hand")
-        elif isinstance(t, dict) and t.get("schedule"):
-            words.append(f"on a schedule ({t['schedule']})")
-        elif isinstance(t, dict) and t.get("event"):
-            words.append(f"on {t['event']}")
-    return ", ".join(dict.fromkeys(words)) or "by another flow"
-
-
 def runs_it(project: sdlc.Project, tier: config_mod.Tier) -> tuple[RunsIt, ...]:
-    """Every step of the flows in force that runs `tier`: a test step that asks for it (its cost too), and the step
-    that lands changes, whose CI runs every free tier."""
+    """Every step of the flows in force that runs `tier`: each ask of a step (`sdlc.tier_asks`: a test step's inputs,
+    a build's after action) that selects it, and a landing whose CI runs it (`sdlc.landed_in_ci`)."""
     found = []
     for pid, proc in sorted(project.processes.items()):
+        triggers = ui_fmt.trigger_words(proc.get("triggers"))
         for step in sdlc.flow_steps(project, pid):
             block = project.blocks.get(str(step.get("block", "")))
-            got = sdlc.step_tiers(project, step)
-            if got is not None:
-                ask = gate.asked(got[0])
-                if tier not in gate.select(project.cfg, ask, None, got[1] or gate.DEFAULT_COST):
-                    continue
-                when = ("when the change touches its paths" if ask.affected else
-                        "always" if ask.every else "by name")
-                found.append(RunsIt(pid, str(proc.get("name") or pid), str(step.get("id")), shown_name(step, block),
-                                    ask.words(), when, triggers_words(proc)))
-            elif block is not None and block.role in (LANDS, CI) and tier.cost == gate.FREE:
-                found.append(RunsIt(pid, str(proc.get("name") or pid), str(step.get("id")), shown_name(step, block),
-                                    gate.ALL, "always", triggers_words(proc), "ci"))
-    return tuple(found)
+            name = (pid, str(proc.get("name") or pid), str(step.get("id")), shown_name(step, block))
+            for words, cost, _ in sdlc.tier_asks(project, step):
+                ask = gate.asked(words)
+                if tier in gate.select(project.cfg, ask, None, cost or gate.DEFAULT_COST):
+                    when = "when the change touches its paths" if ask.affected else "every time the step runs"
+                    found.append(RunsIt(*name, ask.words(), when, triggers))
+            if tier in sdlc.landed_in_ci(project, step):
+                found.append(RunsIt(*name, gate.ALL, "every time the step runs", triggers, "ci"))
+    return tuple(dict.fromkeys(found))
 
 
 def here_of(project_name: str, tier: str, since: float) -> Here:
@@ -1324,22 +1422,34 @@ def tier_reads(project: sdlc.Project | None, cfg: config_mod.Config, week: measu
         units = f"{tier.suite.kind} in {tier.suite.workdir}/{tier.suite.start}" if tier.suite else ""
         ci = measure.of_check(week, tier.check) if tier.check else None
         out.append(TierRead(tier.name, tuple(tier.when), tuple(tier.commands), units, tier.cost, tier.check,
-                            runs_it(project, tier) if project is not None else (), here_of(cfg.project, tier.name, week.since),
+                            runs_it(project, tier) if project is not None else None, here_of(cfg.project, tier.name, week.since),
                             ci, measure.flaky_of(week, tier.check) if tier.check else ()))
     return tuple(out)
 ```
 
 `Tests` gains `tiers: tuple[TierRead, ...] = ()`. `read()` keeps the loaded project (`project = sdlc.load(cfg)`, inside
 the `try` that reads `places`) and sets `tiers=tier_reads(project_or_None, cfg, week)`. `summary` adds
-`"tiers": [...]`, each tier's fields with `ci` and `here` as their dicts (an unread figure null, never 0). `text`
-prints "Tiers:" with a line per tier (`name (cost): last here; median here; CI job-minutes; runs it: flow · step,
-when, trigger`). `ci/fulltests.py` imports `gate`, `statistics` and `Mapping`.
+`"tiers": [...]`, each tier's fields with `ci` and `here` as their dicts (an unread figure null, never 0; `runs_it`
+null when the flows were not read). `text` prints "Tiers:" with a line per tier (`name (cost): last on this machine;
+median on this machine; CI job-minutes; runs it: flow · step, when, trigger`, or "runs it: not read"). `ci/fulltests.py`
+imports `gate`, `statistics`, `Mapping` and `ui.fmt`.
+
+A flow's triggers in words have one owner, `ui/fmt.py` (the design system's formatters), moved there from the Desk's
+`pages.py`: `cron_words(cron)` as it is, and `trigger_words(triggers)`, the plain words of a flow's triggers, each once
+("by hand", a schedule through `cron_words`, an event in plain words through the catalog's event description, "by
+another flow" when it has none). `pages.trigger_words(view)` wraps it ("Starts … · runs in the engine"), and
+`flows_pages.py` imports `cron_words` from `ui/fmt.py`, so the same flow reads the same on the flow page and the Tests
+read.
 
 `SETTINGS` gains `Setting("verify.tier", "The project's tests, in groups: the paths each goes with, what it runs,
 what it costs, and its CI job. Which of them a flow runs is that flow's test step's inputs.")`. `label` reads
-`config.WRITABLE_FACTS` for it as it does for `[landing]`, or says "Test tiers" when there is no entry: it gets a
-`WRITABLE_FACTS["verify.tier"]` entry with the label "Test tiers" (`config.py`, file 1). `shown` picks the action by
-the setting's section, not its home:
+`config.WRITABLE_FACTS` for it as it does for `[landing]`: it gets a `WRITABLE_FACTS["verify.tier"]` entry with the
+label "Test tiers" and the kind `settings`, which writes a table as TOML (`config.py`, file 1). Its value in force is
+read through `config.IN_FORCE["verify.tier"]` (the fact `verify_tiers`; `config.fact(cfg, "verify.tier")` walks
+`cfg.verify`, the list of commands, and finds nothing) and shown as the tier names with their cost ("gate, tools,
+runtime, engine, evals (paid)"), the Tiers table beside it holding the rest. The settings form gives it as TOML text
+(it is in `TABLES`); its home is the code, so saving it opens a pull request, which the row says. `shown` picks the
+action by the setting's section, not its home:
 
 ```python
 # plugins/factory/sfactory/ci/fulltests.py
@@ -1354,10 +1464,13 @@ def shown(cfg: config_mod.Config) -> tuple[Shown, ...]:
     out = []
     for s in SETTINGS:
         section, key = s.name.split(".", 1)
-        value, _ = config_mod.fact(cfg, s.name) or ("", "")
+        if s.name == "verify.tier":  # a list of tables: its names and costs, the Tiers table holds the rest
+            words = ", ".join(t.name + (f" ({t.cost})" if t.cost != config_mod.FREE else "") for t in config_mod.tiers(cfg))
+        else:
+            words = _words((config_mod.fact(cfg, s.name) or ("", ""))[0])
         action = CHANGED_BY["ci" if section == "ci" else ""]
-        out.append(Shown(s, _words(value), HOME_WORDS[confighome.home((section, key)) or confighome.CODE], action))
-    out.append(Shown(RERUNS, "", "", ""))
+        out.append(Shown(s, words, HOME_WORDS[confighome.home((section, key)) or confighome.CODE], action))
+    out.append(Shown(RERUNS, "once", "fixed", ""))  # as today: its value, and why it cannot change
     return tuple(out)
 ```
 
@@ -1366,36 +1479,49 @@ def shown(cfg: config_mod.Config) -> tuple[Shown, ...]:
 ```python
 # plugins/factory/sfactory/ci/fulltests.py
 def moved(before: sdlc.Project, after: sdlc.Project, read: Tests | None) -> tuple[tuple[str, str, str], ...]:
-    """(what, now, after) for each tier a flow change adds to or drops from a step: the step, and the tier's figures
-    there this week (its runs on the machine and in CI, its CI job-minutes, how often it failed): what moving it saves
-    and what it risks. () when no step's tiers change."""
+    """(what, now, after) for each tier a flow change adds to or drops from a step: the tier, the flow and the step by
+    the names people read, and the tier's figures this week in the place that step runs it (on this machine or in
+    CI): what moving it saves and what it risks. A tier no flow runs after the change says so. () when no step's
+    tiers change. Each cell names the tier, so a phone, which hides the first column, still reads it."""
     rows = []
     by_tier = {t.name: t for t in (read.tiers if read else ())}
     for tier in config_mod.tiers(before.cfg):
-        was = {(r.flow, r.step) for r in runs_it(before, tier)}
-        now = {(r.flow, r.step) for r in runs_it(after, tier)}
-        figures = _figures(by_tier.get(tier.name))
-        for flow_id, step in sorted(was - now):
-            rows.append((f"Tier {tier.name} · {flow_id} · {step}", f"runs here: {figures}", "no longer runs here"))
-        for flow_id, step in sorted(now - was):
-            rows.append((f"Tier {tier.name} · {flow_id} · {step}", "not run here", f"runs here: {figures}"))
+        was = {(r.flow, r.step): r for r in runs_it(before, tier)}
+        now = {(r.flow, r.step): r for r in runs_it(after, tier)}
+        stops = not now
+        for key in sorted(was.keys() - now.keys()):
+            r = was[key]
+            figures = _figures(by_tier.get(tier.name), r.where)
+            rows.append((f"{tier.name} · {r.flow_name} · {r.step_name}", f"{tier.name} runs at this step: {figures}",
+                         f"{tier.name}: no flow runs it after this: its tests stop" if stops
+                         else f"{tier.name} is not run at this step"))
+        for key in sorted(now.keys() - was.keys()):
+            r = now[key]
+            rows.append((f"{tier.name} · {r.flow_name} · {r.step_name}", f"{tier.name} is not run at this step",
+                         f"{tier.name} runs at this step: {_figures(by_tier.get(tier.name), r.where)}"))
     return tuple(rows)
 
 
-def _figures(t: TierRead | None) -> str:
+def _figures(t: TierRead | None, where: str) -> str:
+    """The tier's figures this week in one place (`where`): never the step's, which the record does not keep."""
     if t is None:
         return "its figures not read"
-    parts = [f"{t.here.runs} on this machine, {t.here.failed} failed" if t.here.runs else "none on this machine"]
-    if t.ci is not None:
-        parts.append(f"{t.ci.runs} in CI, {t.ci.failed} failed, {round(t.ci.minutes):,} job-minutes"
-                     if t.ci.minutes is not None else f"{t.ci.runs} in CI")
-    return "; ".join(parts) + " this week"
+    if where == "ci":
+        if t.ci is None:
+            return "its CI figures not read" if t.check else "no CI job named for it"
+        minutes = f", {round(t.ci.minutes):,} job-minutes" if t.ci.minutes is not None else ", job-minutes not read"
+        return f"{t.name} in CI this week: {t.ci.runs:,} runs, {t.ci.failed:,} failed{minutes}"
+    if not t.here.runs:
+        return f"{t.name} did not run on this machine this week"
+    median = f", {ui_fmt.duration(t.here.median_seconds)} median" if t.here.median_seconds is not None else ""
+    return f"{t.name} on this machine this week: {t.here.runs:,} runs, {t.here.failed:,} failed{median}"
 ```
 
 In `ops.preview_change` and `ops.draft_preview`, the project after the change is `before` with the changed process
 (`dataclasses.replace(project, processes={**project.processes, process: changed})`), and the preview's rows end with
 `factory_ci_fulltests.moved(before, after, tests)`. Here `tests` is the cached `ci.tests` reading the server passes when it
-has one (`None`: the rows say "its figures not read"). `ChangePreview` is unchanged: these are more rows.
+has one (`None`: the rows say "its figures not read"). `ChangePreview` is unchanged: these are more rows, and a tier the
+change leaves run by no flow says so in its row, the same fact `sdlc check`'s `unrun_tiers` warns of.
 
 #### CI figures per tier: `ci/measure.py`
 
@@ -1419,7 +1545,8 @@ def of_check(week: Week, check: str) -> TierCi | None:
     """The tier's figures from the week's finished runs' jobs (`Week.jobs`); None when CI was not read."""
     if week.jobs is None:
         return None
-    clocks, runs, failed, minutes = [], 0, 0, 0.0
+    clocks, runs, failed = [], 0, 0
+    minutes: float | None = 0.0
     for _, jobs in week.jobs:
         its = [j for j in jobs if mine(j.name, check)]
         if not its:
@@ -1429,7 +1556,10 @@ def of_check(week: Week, check: str) -> TierCi | None:
         spans = [(j.started, j.finished) for j in its if j.started and j.finished]
         if spans:
             clocks.append(max(f for _, f in spans) - min(s for s, _ in spans))
-        minutes += sum((f - s) / 60 for s, f in spans)
+        if minutes is not None and len(spans) == len(its):
+            minutes += sum((f - s) / 60 for s, f in spans)
+        else:
+            minutes = None  # a job with no times: the week's job-minutes are unknown, never counted as 0
     clocks.sort()
     return TierCi(runs, failed, statistics.median(clocks) if clocks else None, minutes)
 
@@ -1449,7 +1579,7 @@ In `tests_part`, after "Where they run":
 
 ```python
 # engine/engine/desk/ci_pages.py  (tests_part, after `body += f"<h3>Where they run ..."`)
-    body += f"<h3>Tiers {info(TIERS_INFO)}</h3>{tiers_table(name, t, zone)}"
+    body += f"<h3>Tiers {info(TIERS_INFO)}</h3>{tiers_lead(t)}{tiers_table(name, t, zone)}"
 ```
 
 ```python
@@ -1459,37 +1589,53 @@ TIERS_INFO = ("The project's tests in groups ([[verify.tier]]): what is in each,
               "that step's input `tiers`, in the flow's draft.")
 
 
-def tiers_table(name: str, t: Tests, zone: Any = None) -> str:
-    """One row per tier: its name and cost, what is in it, who runs it, its last result and its figures; a tier no
-    flow runs is marked."""
+def tiers_lead(t: Tests) -> str:
+    """The finding first, from the reads: how many tiers failed their last run on this machine and how many no flow
+    runs; "" when there is no tier to speak of."""
     if not t.tiers:
-        return empty("The project declares no tier: [verify] commands are its one test")
+        return ""
+    failed = sum(x.here.last == "failed" for x in t.tiers)
+    unrun = sum(x.runs_it == () for x in t.tiers)
+    said = ([f"{failed} of {len(t.tiers)} tiers failed their last run on this machine"] if failed else []) + (
+        [f"{unrun} {'is' if unrun == 1 else 'are'} run by no flow"] if unrun else [])
+    return lede(e("; ".join(said) + ".") if said else "Every tier that ran on this machine passed its last run.")
+
+
+def tiers_table(name: str, t: Tests, zone: Any = None) -> str:
+    """One row per tier: its name and cost, what it runs and the paths that take it, who runs it, its last result and
+    its figures; a tier no flow runs is marked."""
+    if not t.tiers or all(not x.commands and not x.units for x in t.tiers):
+        return empty("No tests declared: add [verify] commands or a [[verify.tier]] in .factory.toml")
     rows = []
     for x in t.tiers:
-        inside = ", ".join(f"<code>{e(w)}</code>" for w in x.when) + (
-            f'<br><span class="note">{e(x.units)}</span>' if x.units else "")
-        runs = ("<br>".join(f"{link(flow_url(name, r.flow), r.flow_name)} · {e(r.step_name)} "
+        what = "<br>".join([*(f"<code>{e(c)}</code>" for c in x.commands), *([e(x.units)] if x.units else [])])
+        taken = ", ".join(f"<code>{e(w)}</code>" for w in x.when)
+        runs = (_not_read("the flows could not be read") if x.runs_it is None else
+                "<br>".join(f"{link(flow_url(name, r.flow), r.flow_name)} · {e(r.step_name)} "
                             f'<span class="note">{e(r.when)}, {e(r.triggers)}, '
                             f"{'in CI' if r.where == 'ci' else 'on this machine'}</span>" for r in x.runs_it)
                 if x.runs_it else mark("paused", "No flow runs it"))
         last = mark("passed", "Passed") if x.here.last == "passed" else mark("failed", "Failed") \
-            if x.here.last == "failed" else '<span class="note">not run here this week</span>'
+            if x.here.last == "failed" else '<span class="note">not run on this machine this week</span>'
         here = (f"{x.here.runs:,} runs, {x.here.failed:,} failed"
                 + (f", {duration(x.here.median_seconds)} median" if x.here.median_seconds is not None else "")
                 if x.here.runs else '<span class="note">none</span>')
         ci = (_not_read(t.week.why(ci_measure.CI_SOURCE)) if x.check and x.ci is None else
               '<span class="note">no CI job named</span>' if not x.check else
               f"{x.ci.runs:,} runs, {x.ci.failed:,} failed"
-              + (f", {round(x.ci.minutes):,} job-minutes" if x.ci.minutes is not None else ""))
+              + (f", {round(x.ci.minutes):,} job-minutes" if x.ci.minutes is not None else ", job-minutes not read"))
         flaky = ", ".join(e(r.test or r.check) for r in x.flaky) or '<span class="note">none</span>'
-        rows.append([f"<strong>{e(x.name)}</strong>" + (" " + mark("paused", "Paid") if x.cost == "paid" else ""),
-                     inside, runs, last, here, ci, flaky])
-    return table([Col("Tier"), Col("What is in it", phone=False), Col("Run by"), Col("Last here"),
-                   Col("This machine", phone=False), Col("CI", phone=False), Col("Flaky", phone=False)], rows)
+        cost = ' <span class="note">paid: a model\'s calls</span>' if x.cost == "paid" else ""
+        rows.append([f"<strong>{e(x.name)}</strong>{cost}", what, taken, runs, last, here, ci, flaky])
+    return table([Col("Tier"), Col("Runs"), Col("Taken by changes to", phone=False), Col("Run by"),
+                  Col("Last on this machine"), Col("This machine", phone=False), Col("CI", phone=False),
+                  Col("Flaky", phone=False)], rows)
 ```
 
 Each state reads in words and a mark, never by colour alone. "Passed" and "Failed" are marks with their word, and
-"No flow runs it" and "Paid" are marks with words too. `duration` is `ci_pages.py`'s own, which wraps the design
+"No flow runs it" is a mark with its words. A tier's cost is a plain note ("paid: a model's calls"), not a status mark:
+`status.mark` would draw a pause sign on it. The lead line states the finding before the table. On a phone the table
+keeps the tier, what it runs, who runs it and its last result. `duration` is `ci_pages.py`'s own, which wraps the design
 system's one formatter of a span (`ui/fmt.py` `duration`). `api.py`'s `tests` read says "…, the project's tiers (what is in each, which steps run it and when, its
 figures here and in CI) …", and `TESTS_FORM` picks up `verify.tier` from `SETTINGS`.
 
@@ -1503,15 +1649,28 @@ figures here and in CI) …", and `TESTS_FORM` picks up `verify.tier` from `SETT
   - **The record** lives in 891's CI memory (`control.update_memory`), under its lock.
   - **The content** is read with `outputs.snapshot`.
   - **A call's inputs** extend `callflow`'s push-down, the way `on_fail` and `when` already reach the called steps.
-  - **The build's check** is its existing after action.
+  - **The build's check** is its existing after action, reading the step's input as any action does (`$FACTORY_IN_*`).
+  - **This repo's own build inputs** are a patch flow, the way any project changes a shipped step.
+  - **Open runs at deploy** keep working through `RETIRED_KEYS` (accepted, ignored, warned).
   - **The faces** extend the Tests read, the flow page and the change preview's rows.
   - **New things, and why each is needed:**
     - `Tier.cost`: no fact said a tier spends money. A `$CI` guard and a step naming `evals` stood in for it.
     - `FlowView.placed_by`: the callers were only on the library's list, not on a project's flow page.
+    - `sdlc.tier_asks`: "which steps run a tier" was read two ways (test-step inputs in one place, actions in another);
+      it is now read once, by `sdlc check`, runenv, the Tests read and a draft's preview.
+    - `atonce.held`: `atonce.run` and `atonce.slots` bound one process; every run place runs its own build check, so
+      the machine's `[at_once] local` needs a slot shared across processes.
+    - `RETIRED_BLOCKS`: `BLOCK_ALIASES` maps a block to a block; the retired `factory:tiers` also needs the input
+      default (`cost: any`) that reproduces what it did, so an open run's step behaves as before.
+    - `github.check_problems`: a tier's `check` and the CI job names in `[ci.checks]` and `[[ci.stages]]` are held to
+      the workflows by `factory ci check`, as `suite_problems` holds a suite's.
+  - **Moved, not added:** `cron_words` and the triggers' words go to `ui/fmt.py`, the one owner the flow page and the
+    Tests read both use.
 - principles.a-flow: Which tiers run, where and when comes only from steps and their inputs, the flow they sit in
-  and its triggers. The engine's special path for `run_from = "verify"` goes. `flow.py` then names no block and reads
-  no tier: the step runs its command like any script step. Changing what a step runs goes through the flow's draft
-  and "change it live".
+  and its triggers. The build's check reads its step's input `tiers` (the shipped flows state `affected`), so what
+  proves a build is a step input like any other, not text fixed in a block. The engine's special path for
+  `run_from = "verify"` goes. `flow.py` then names no block and reads no tier: the step runs its command like any
+  script step. Changing what a step runs goes through the flow's draft and "change it live".
 - principles.generic: No tier name, path or schedule is in code or in a shipped flow:
   - The shipped evals step asks `affected` with `cost: paid` instead of naming `evals`.
   - `gate` is a name the factory declares for `[verify] commands`.
@@ -1519,8 +1678,10 @@ figures here and in CI) …", and `TESTS_FORM` picks up `verify.tier` from `SETT
   - A project with no `[[verify.tier]]` has the one tier `gate`, and `affected` runs it with no setting.
 - principles.root-cause: The cause of the test waiting is that the agent chose which tests to run and the runner
   ran them one after another, with no memory of what had passed. Code now chooses (`select`), runs side by side
-  (`parts`) and remembers (`identity`, `recorded`), for every caller. The duplicate declaration goes for the whole
-  class: `[ci.suites]` is removed, not kept in step with the tiers by a check.
+  (`parts`) and remembers (`identity`, `recorded`), for every caller, and the build skills stop telling the agent to
+  prove its attempt by running tests by name. The duplicate declaration goes for the whole class: `[ci.suites]` is
+  no longer read, not kept in step with the tiers by a check. In this repo the build's check stays the gate until its
+  tiers are narrow enough that `affected` is no whole suite (CLAUDE.md), which an Open Question puts to the owner.
 - principles.simple: Each part maps to an item of the ask or a criterion:
   - The words and cost are ask item 1, and the units in the tier are item 2.
   - The after action is item 3, and the record is item 5.
@@ -1533,16 +1694,20 @@ figures here and in CI) …", and `TESTS_FORM` picks up `verify.tier` from `SETT
   What was left from each is named in "Prior art".
 - principles.scales: Tiers, steps, flows and callers are lists read from data. The Tiers table has one row per tier,
   and the "Run by" cell lists whatever steps there are. A hundred tiers are a hundred rows, and a new runner kind is
-  an `ADAPTERS` entry.
+  an `ADAPTERS` entry. Many runs on one machine share `[at_once] local` slots, so test processes never grow with the
+  run places.
 - principles.a-setting: Each number has an owner and a reason:
-  - **How many parts at once** is `[at_once] local`, the machine's existing setting, which defaults to its cores.
+  - **How many parts at once** is `[at_once] local`, the machine's existing setting, which defaults to its cores,
+    held machine-wide by `atonce.held`.
   - **The CI shard budget and ceiling** move with their written reasons into the tier.
   - **Cost** is a tier's declared fact.
   - **The defaults `affected` and `free`** are the runner's (`DEFAULT_TIERS`, `DEFAULT_COST`), each declared once.
   - **No new number** is added.
 - principles.one-owner: Each fact has one owner, and the duplicate copy is removed rather than checked against:
   - **A tier and its units:** `config._tiers` and `suites.parse`. `[ci.suites]` is removed.
-  - **What runs:** `gate.select`.
+  - **What runs:** `gate.select`; **who asks for it:** `sdlc.tier_asks`; **which tiers a landing runs in CI:** the
+    tier's `check` (`sdlc.landed_in_ci`), held to the workflows by `factory ci check`.
+  - **A flow's triggers in words:** `ui/fmt.py` `trigger_words`.
   - **What was tested:** `gate.identity`, and the record is the CI memory.
   - **Which flows place a flow:** the flows' own steps (`callflow.calls`).
   - **A tier's CI figures:** the CI port's runs (`Week.jobs`).
@@ -1560,34 +1725,43 @@ figures here and in CI) …", and `TESTS_FORM` picks up `verify.tier` from `SETT
   - **Reuse** follows the content's identity, never a time.
   - **Tests** drive time with the injected `now` and never sleep.
 - principles.code-over-agent: The build's agent no longer chooses, runs or repeats the tests that prove its attempt.
-  Code selects, splits, runs and records them, and the agent gets the failure's lines to judge and fix. No agent
-  step is added or changed. The evals step is a script step.
+  Code selects, splits, runs and records them, and the agent gets the failure's lines to judge and fix. The
+  implement-feature and quick-change skills say so: the agent runs only the tests it writes, while it writes them,
+  and a failure's rerun is the after action's. No agent step is added. The evals step is a script step.
 
 ## Constraints & Verification
 
-- **Names:** `gate.asked`, `gate.select`, `gate.identity`, `gate.prove`, `gate.record`, `config.tiers`,
-  `config.goes_with`, `suites.parse`, `sdlc.tier_problems`, `sdlc.unrun_tiers`, `sdlc.VERIFY`,
-  `sdlc.RETIRED_BLOCKS`, `fulltests.TierRead`, `fulltests.runs_it`, `fulltests.moved`, `measure.of_check`. The step
+- **Names:** `gate.asked`, `gate.line_asks`, `gate.select`, `gate.identity`, `gate.prove`, `gate.exit_code`,
+  `gate.record`, `config.tiers`, `config.goes_with`, `suites.parse`, `sdlc.tier_asks`, `sdlc.landed_in_ci`,
+  `sdlc.tier_problems`, `sdlc.unrun_tiers`, `sdlc.VERIFY`, `sdlc.RETIRED_BLOCKS`, `atonce.held`, `fmt.trigger_words`,
+  `fmt.cron_words`, `github.check_problems`, `fulltests.TierRead`, `fulltests.runs_it`, `fulltests.moved`,
+  `measure.of_check`. The step
   input names are `tiers` and `cost`. The record's file stays `tiers.md`.
-- **Imports:** `gate.py` imports `ci.control`, `ci.shards` and `ci.suites` (no `ci.github`, no `merge`). `config.py`
+- **Imports:** `gate.py` imports `ci.control`, `ci.shards`, `ci.suites` and `ui.fmt` (no `ci.github`, no `merge`); `sdlc.tier_asks` imports `gate` locally, as `tier_problems` does. `config.py`
   imports `ci.suites` (it already imports `ci.settings`, which imports `ci.suites`). `callflow.py` reads
   `sdlc.INPUT` through its local import.
 - **Errors:**
   - A tier named that does not exist: `factory verify` exits 2 naming the tiers, and `sdlc check` and a draft refuse it.
   - A cost outside `free`, `paid` and `any`: exit 2, and `sdlc check` refuses it.
   - A suite whose units cannot be listed fails that tier with the adapter's message, and the others run on.
+  - A part a signal from outside stopped: the step exits the signal's shell code (the world's) only when every failed
+    part was stopped so; any other failure exits 1 (the change's).
   - Git cannot tell the content: nothing is reused and nothing is recorded as a pass. Git cannot tell the change:
     `affected` takes every tier asked for, and the record says so.
-  - A `[ci.suites]` table left in a project: `config.load` refuses it, saying where its keys go.
-  - A flow naming `factory:tiers`: refused with what to write.
+  - A `[ci.suites]` table left in a project: it loads, nothing reads it, and `check` warns where its keys go.
+  - A flow naming `factory:tiers`: it runs as `factory:verify` with `cost: any` under its own inputs, and `check`
+    warns with what to write.
   - A call giving an input no step states: refused, naming the input and the flow.
 - **Never:**
   - The runner reads no step id, flow id or tier name of a project.
   - No reuse of a failed result.
   - Never sleep in a test.
-  - Never run a whole suite in a shipped flow on the machine: the shipped inputs are `affected` (the build),
-    `affected`+`paid` (evals), `gate` (doctor and a merge's check), and `test-suite` runs only by hand.
-  - Never keep `[ci.suites]` beside the tiers.
+  - Never run a whole suite on the machine by what a flow gives the step: the shipped inputs are `affected` (the
+    build), `affected`+`paid` (evals), `gate` (doctor and a merge's check), and `test-suite` runs only by hand. A
+    project whose tier is a whole suite gives its builds `gate` in its own patch, as this repo does (held by
+    `tests/test_suite_rule.py`).
+  - Never record a pass outside a flow run.
+  - Never read `[ci.suites]` beside the tiers.
 
 ## Testing Approach
 
@@ -1599,37 +1773,54 @@ figures here and in CI) …", and `TESTS_FORM` picks up `verify.tier` from `SETT
 | 4 | `Select.test_a_paid_tier_runs_only_when_paid_is_asked` | `tests/test_verify_gate.py` | unit | `free` leaves it out, `paid` takes only it, `any` takes all |
 | 5 | `Select.test_names_with_affected_take_those_the_change_touches` | `tests/test_verify_gate.py` | unit | `b affected` with a change to a's path: nothing |
 | 6 | `Identity.test_the_same_content_is_the_same_key_and_a_docs_change_is_too` | `tests/test_verify_gate.py` | integration | A git repo in a temp dir: the key stays across a docs-only edit, changes with a tier path's edit, with the declaration, and with an undeclared path's edit |
-| 7 | `Run.test_the_parts_run_side_by_side_and_each_output_is_kept` | `tests/test_verify_gate.py` | integration | A tier of `command` kind whose units each write their start time to a file and wait on a file the next unit writes; with `[at_once] local = 3`, three units are seen started before any ends (an event, never a sleep) |
-| 8 | `Run.test_a_second_run_on_the_same_content_runs_nothing_for_that_tier` | `tests/test_verify_gate.py` | integration | Run twice: the second's record says "passed before on the same content", and the command's marker file was written once |
-| 9 | `Run.test_a_failure_is_run_again_and_its_lines_lead` | `tests/test_verify_gate.py` | integration | A failing tier: exit code is its command's; `tiers.md` names the part, its log and its failure lines; run again it runs again |
-| 10 | `Run.test_the_step_keeps_its_record_and_reads_its_inputs` | `tests/test_verify_gate.py` | integration | `--step` with `FACTORY_IN_TIERS=b`, `FACTORY_IN_COST=free`, `FACTORY_OUT`: `tiers.md` and each log in it |
+| 7 | `Run.test_the_parts_run_side_by_side_and_each_output_is_kept` | `tests/test_verify_gate.py` | unit | `prove` with `width=3` over a tier of five units hands `atonce.run` three parts and width 3 (`atonce.run`'s concurrency is its own tested contract), and each part's whole output is a file in the folder |
+| 8 | `Run.test_a_second_run_on_the_same_content_runs_nothing_for_that_tier` | `tests/test_verify_gate.py` | integration | In a flow run (`FACTORY_RUN` set), run twice: the second's record says "passed before on the same content", and the command's marker file was written once. A pass under `affected` is not reused by an `all` ask; a tier that said it ran nothing records no pass |
+| 8a | `Run.test_by_hand_the_record_is_read_and_never_written` | `tests/test_verify_gate.py` | integration | `FACTORY_RUN` unset: a recorded pass is reused and said; a fresh pass leaves the CI memory as it was |
+| 9 | `Run.test_a_failure_is_run_again_and_its_lines_lead` | `tests/test_verify_gate.py` | integration | A failing tier: exit 1; `tiers.md` names the part, its log and its failure lines; run again it runs again |
+| 9a | `Exit.test_the_steps_exit_says_whose_failure_it_was` | `tests/test_verify_gate.py` | unit | `exit_code`: a part's exit 3 → 1; every failed part a signal stopped (code -9) → 137; one stopped and one failed 3 → 1; a test's own exit 130 beside a 3 → 1; a broken tier → 1 |
+| 9b | `Run.test_a_suite_that_cannot_be_listed_fails_its_tier_and_the_others_run_on` | `tests/test_verify_gate.py` | integration | A unit tier whose listing fails beside a commands tier: the first fails with the adapter's words, the second runs and its pass is recorded, the first's is not |
+| 9c | `Run.test_when_git_cannot_tell_nothing_is_reused_or_recorded_and_affected_takes_every_tier` | `tests/test_verify_gate.py` | integration | `outputs.snapshot` and `lenses.diff` faked at their boundary to say nothing: no pass read or written, `affected` runs every tier asked for, and `tiers.md` says git could not tell |
+| 10 | `Run.test_the_step_keeps_its_record_and_reads_its_inputs` | `tests/test_verify_gate.py` | integration | `--step` with `FACTORY_IN_TIERS=b`, `FACTORY_IN_COST=free`, `FACTORY_OUT`: `tiers.md` and each log in it; `line_asks` reads `--step` from a step's inputs and flags over them |
 | 11 | `Run.test_a_typed_result_not_written_fails_and_ran_nothing_excuses_it` | `tests/test_verify_gate.py` | integration | Kept from today's tier tests, moved to the runner |
 | 12 | `Run.test_an_unknown_tier_or_cost_is_refused` | `tests/test_verify_gate.py` | unit | Exit 2 with the tiers named |
+| 12a | `Run.test_parts_hold_the_machines_slots` | `tests/test_verify_gate.py` | unit | `run_part` takes a slot of `atonce.held(SLOTS, local)` for its whole run (a fake `held` records enter and exit around the command) |
 | 13 | `Run.test_the_record_keeps_runs_and_unit_times_and_forgets_past_the_retention` | `tests/test_verify_gate.py` | unit | `remember` with an injected `now`: older entries gone |
-| 14 | `Shipped.test_the_build_blocks_run_affected_after_and_merge_runs_the_gate` | `tests/test_verify_gate.py` | unit | implement-feature, quick-change: `factory verify --tiers affected`; resolve-merge: `--tiers gate` |
+| 14 | `Shipped.test_the_build_steps_run_their_input_after_and_merge_runs_the_gate` | `tests/test_verify_gate.py` | unit | implement-feature, quick-change, and quick change's own `build` after list: `factory verify --step`; the shipped build and revise-merge steps state `tiers: affected`; resolve-merge: `--tiers gate` |
 | 15 | `AdapterContract` (each adapter) | `tests/test_ci_suites.py` | integration | Runs in the given env (a marker variable seen by the test), writes to the given sink, lists the same units twice |
-| 16 | `Parse.test_a_tiers_unit_keys_hold_the_suite_rules` | `tests/test_ci_suites.py` | unit | The old `_suites` cases, on `suites.parse` and `config.load` |
+| 16 | `Parse.test_a_tiers_unit_keys_hold_the_suite_rules` | `tests/test_ci_suites.py` | unit | The old `_suites` cases, on `suites.parse` and `config.load`; a tier's `top = "src"` reaches `Suite.top`; a `[ci.suites]` table loads, is read by nothing, and its warning names `[[verify.tier]]` |
 | 17 | `Shard.test_ci_shard_reads_the_tier_and_its_setup` | `tests/test_ci_suites.py` | integration | `factory ci shard setup|count|run` on a tier with units |
 | 18 | `Calls.test_a_calls_inputs_reach_the_steps_that_state_them` | `tests/test_callflow.py` | unit | `test-suite`-like child with `tiers: all`; a call with `tiers: affected` gives it; the child run alone keeps `all` |
-| 19 | `Calls.test_an_input_no_step_states_is_refused_and_a_from_names_the_callers_step` | `tests/test_callflow.py` | unit | The refusal's words; `{"from": "plan", ...}` becomes the caller's prefixed id |
+| 19 | `Calls.test_an_input_no_step_states_is_refused_and_a_from_names_the_callers_step` | `tests/test_callflow.py` | unit | The refusal's words; an input stated by a test step and an agent step is refused naming both; `{"from": "plan", ...}` becomes the caller's prefixed id |
 | 20 | `Calls.test_inputs_pass_through_a_call_in_a_call` | `tests/test_callflow.py` | unit | Outer → middle → inner, the input reaches inner's step |
-| 21 | `Tiers.test_a_step_naming_a_tier_not_declared_is_refused_and_a_draft_too` | `tests/test_sdlc.py` | unit | `check` and `live_problems` |
-| 22 | `Tiers.test_a_tier_no_flow_runs_is_warned` | `tests/test_sdlc.py` | unit | A fixture with tier c asked by nobody |
-| 23 | `Tiers.test_a_retired_block_says_what_to_write` | `tests/test_sdlc.py` | unit | A flow with `factory:tiers` |
+| 21 | `Tiers.test_a_step_naming_a_tier_not_declared_is_refused_and_a_draft_too` | `tests/test_sdlc.py` | unit | `check` and `live_problems`, for a test step's input and for a build step's `tiers` read by its after action; a cost `cheap` is refused |
+| 22 | `Tiers.test_a_tier_no_flow_runs_is_warned` | `tests/test_sdlc.py` | unit | A fixture with tier c asked by nobody is warned; a tier only a build's after action asks for is not; a free tier with no `check` is not counted as run by the landing |
+| 23 | `Tiers.test_a_retired_block_runs_as_its_replacement_and_says_what_to_write` | `tests/test_sdlc.py` | unit | A flow with `factory:tiers` naming a paid tier: it plans as `factory:verify` with `cost: any`, and `check` warns with what to write |
 | 24 | `Tiers.test_run_from_is_not_a_block_key` | `tests/test_sdlc.py` | unit | A block with `run_from` is refused as an unknown key |
-| 25 | `SuiteFlows` cases | `tests/test_suite_flows.py` | unit | Test steps found by role; the shipped evals steps ask `affected` `paid`; upgrade placing `test-suite` with `tiers: affected` runs that |
+| 25 | `SuiteFlows` cases | `tests/test_suite_flows.py` | unit | Test steps found by role (`tests/shipped.py`); the shipped evals steps ask `affected` `paid`; every shipped step's `tiers` words, after `gate.asked`, name no tier but `gate`; a fixture flow placing `test-suite` with `tiers: affected` runs that |
 | 26 | `flow` cases that named `factory:tiers` / `run_from` | `tests/test_flow.py` | unit | `changed_since_tests` by role `verify` |
-| 27 | `TierReads.test_each_tier_with_who_runs_it_and_its_triggers` | `tests/test_ci_fulltests.py` | unit | Fixture flows: a delivery flow's build (after), a scheduled flow with a test step, a flow placing `test-suite` with inputs; each `RunsIt` with its words and trigger |
-| 28 | `TierReads.test_moving_a_tier_gives_its_rows` | `tests/test_ci_fulltests.py` | unit | Two projects differing by one step's `tiers`: one row dropped, one added, with the figures |
-| 29 | `TierReads.test_shown_picks_the_action_by_section` | `tests/test_ci_fulltests.py` | unit | `ci.*` → ci-settings; `landing.*`, `verify.tier` → settings-set |
-| 30 | `OfCheck.test_a_tiers_ci_figures_worked_by_hand` | `tests/test_ci_measure.py` | unit | Three fixture runs, jobs `Engine / shard (1..2)` and one other job: runs 3, failed 1, clock median and minutes as computed in the test |
+| 26a | `CalledTests.test_a_callers_inputs_reach_the_called_test_step_through_the_engine` | `tests/test_flow.py` | integration | A `make_project` fixture with tiers a and b and a flow that places a `test-suite`-like flow with `inputs: {"tiers": "b"}`: its step, run through `flow` (not `gate.main`), keeps a `tiers.md` where b ran and a is "not asked for" |
+| 26b | `OpenRuns.test_a_run_whose_worktree_predates_the_change_goes_on` | `tests/test_flow.py` | integration | A run whose worktree has `[ci.suites]` and a project flow with a `factory:tiers` step goes on at its next step: the config loads, the step runs as `factory:verify` |
+| 27 | `TierReads.test_each_tier_with_who_runs_it_and_its_triggers` | `tests/test_ci_fulltests.py` | unit | Fixture flows: a delivery flow's build (its after action, by its step's `tiers`), a scheduled flow with a test step, a flow placing `test-suite` with inputs, a landing with a free tier that has a `check` and one that has none; each `RunsIt` with its words and trigger in words; the flows not read give `runs_it` None |
+| 27a | `TierReads.test_the_figures_on_this_machine_worked_by_hand` | `tests/test_ci_fulltests.py` | unit | Fixture `TierRun`s: one before `week.since`, one failure, an even count: runs, failed, median and last computed in the test; `units` reads "unittest in engine/tests" |
+| 28 | `TierReads.test_moving_a_tier_gives_its_rows` | `tests/test_ci_fulltests.py` | unit | Two projects differing by one step's `tiers`: one row dropped, one added, each named by flow and step names, each cell naming the tier, with the figures of its place worked from fixture counts (a CI step's CI figures, a machine step's machine figures); dropping a tier from its last step says no flow runs it; no reading says "its figures not read" |
+| 29 | `TierReads.test_shown_picks_the_action_and_says_the_value` | `tests/test_ci_fulltests.py` | unit | `ci.*` → ci-settings; `landing.*`, `verify.tier` → settings-set; `verify.tier` reads "gate, a, b (paid)"; re-runs reads "once", "fixed" |
+| 30 | `OfCheck.test_a_tiers_ci_figures_worked_by_hand` | `tests/test_ci_measure.py` | unit | Three fixture runs, jobs `Engine / shard (1..2)` and one other job: runs 3, failed 1, clock median and minutes as computed in the test; a fourth run with a job that has no times makes the minutes None, never 0 |
+| 30a | `OfCheck.test_flaky_of_takes_only_its_jobs_reruns` | `tests/test_ci_measure.py` | unit | A re-run of another job is left out; one named `<workflow> / <job>` of its job is taken |
+| 30b | `Checks.test_a_tiers_check_that_names_no_job_is_named` | `tests/test_ci.py` | unit | `check_problems`: a tier's `check` that matches no job of the full-tests workflows, and one no `[ci.checks]` or `[[ci.stages]]` pattern takes |
 | 31 | `View.test_a_tiers_shards_are_found_by_its_check` | `tests/test_ci.py` | unit | `suite_runs` over a tier with a suite |
 | 32 | `RunEnvTest.test_a_test_step_and_a_verify_action_name_their_tier_commands` | `tests/test_doctor.py` | unit | The fixture project's flows; a tier command not on PATH is a preflight problem |
-| 33 | `TestsPart.test_the_tiers_sub_part_in_each_case` | `engine/tests/test_ci_desk.py` | unit | Read, CI not read, a tier no flow runs (its mark), a paid tier (its mark), none declared |
+| 33 | `TestsPart.test_the_tiers_sub_part_in_each_case` | `engine/tests/test_ci_desk.py` | unit | Read (its lead line), CI not read, the flows not read ("not read" in Run by, never "No flow runs it"), a tier no flow runs (its mark), a paid tier (its note), no tests declared (a gate with no commands and no tier) |
 | 34 | `FlowPage.test_a_placed_flow_names_and_links_its_callers` and `Draft.test_moving_a_tier_shows_its_rows` | `engine/tests/test_flow_desk.py` | unit | `placed_by` drawn; the preview's rows |
 | 35 | `TheFullTestsHaveEveryFace` | `engine/tests/test_every_face.py` | unit | `verify.tier` on the Tests read names `settings-set`; `api.perform(READS["tests"])` returns the sample's tiers |
+| 36 | `Held.test_no_more_than_n_slots_across_processes` | `tests/test_at_once.py` | integration | Three child processes each take `held("t", 2)` and write a marker, and wait on a file the test writes: two markers appear, the third only after one holder ends (events, a stated bound that fails red) |
+| 37 | `Fmt.test_triggers_and_crons_in_words` | `tests/test_design_system.py` | unit | `trigger_words` of manual, a daily schedule, an event, none; `cron_words` as before |
+| 38 | `RunEnvTest` guard case | `tests/test_suite_rule.py` | unit | `guard.full_suite`'s list is `gate.may_run(cfg, ALL, ANY)` with the deprecation check; this repository's build steps select no tier but `gate` for a change to `plugins/factory/sfactory/flow.py` (a self-check, in `SELF_CHECKS`) |
+| 39 | `Isolation` case | `tests/test_isolation.py` | unit | `gate.TOLD` equals the names `told(env, tier, every, folder)` sets for a named tier and for `all` |
+| 40 | `Evals` cases | `tests/test_evals.py` | unit | The evals tier is `cost = "paid"`, its command has no `$CI` guard, and its paths select it |
+| 41 | `ConflictCatchesUp` sync case | `tests/test_script_outcomes.py` | unit | The `sync` step's after action is `factory verify --tiers gate` |
 
-Fixtures to reuse: `make_project` in `tests/test_flow.py` for the fixture projects with three tiers. The git-repo
+Fixtures to reuse: `make_project` in `tests/test_flow.py` for the fixture projects with three tiers; `tests/shipped.py`
+for what the factory ships. The git-repo
 helpers `tests/test_verify_gate.py` already uses. `tests/isolation.py`, which clears `TOLD`, with
 `FACTORY_ENGINE_STATE` pointed at a temp dir so the CI memory is the test's own. `samples.ci_tests()` for the
 faces. The run fixtures in `tests/fixtures/ci/` for `of_check`.
@@ -1656,50 +1847,59 @@ flow sample is placed by two flows.
 ## Implementation Checklist
 
 1. Modify `plugins/factory/sfactory/ci/suites.py`: `Suite` without `check` and `setup`; `KEYS`, `KIND_KEYS`, `_inside`, `parse`; the adapters' `env` and `sink`; `plan_for` passes `env`.
-2. Modify `plugins/factory/sfactory/config.py`: `GATE`, `FREE`, `PAID`, `TIER_KEYS`, the new `Tier` and `_tiers`, `tiers`, `docs_only`, `covers`, `goes_with`, `tiers_for`; `WRITABLE_FACTS["verify.tier"]` labelled "Test tiers".
-3. Modify `plugins/factory/sfactory/ci/settings.py`: remove `suites` and its parser; refuse `[ci.suites]` saying where its keys went.
+2. Modify `plugins/factory/sfactory/config.py`: `GATE`, `FREE`, `PAID`, `TIER_KEYS`, the new `Tier` and `_tiers`, `tiers`, `docs_only`, `covers`, `goes_with`, `tiers_for`; `RETIRED_KEYS` without `verify.tier.top`, with `ci.suites`, and the `verify.tier.affected` text reworded; `WRITABLE_FACTS["verify.tier"]` labelled "Test tiers", kind `settings`.
+3. Modify `plugins/factory/sfactory/ci/settings.py`: remove `suites` and its parser.
 4. Modify `plugins/factory/sfactory/ci/write.py`: stop carrying `[ci.suites]` across a rewrite.
 5. Modify `plugins/factory/sfactory/ci/cli.py`: `shard_command` reads the tier.
 6. Modify `plugins/factory/sfactory/ci/view.py`: `suite_runs` over the tiers with a suite and a `check`.
-7. Modify `plugins/factory/sfactory/ci/github.py`: `suite_problems` and `suite_files` over the tiers; `render_suite`'s words; then regenerate `.github/workflows/factory-ci-suite.yml` with `factory ci init`.
-8. Modify `.factory.toml`: the four tiers as shown; remove `[ci.suites.engine]`.
-9. Modify `plugins/factory/sfactory/gate.py`: the whole module as shown.
-10. Modify `plugins/factory/sfactory/sdlc.py`: `VERIFY`, `RETIRED_BLOCKS`, `step_tiers`, `tier_problems`, `unrun_tiers`; their place in `live_problems`, `check` and `process_problems`; remove `run_from` from `BLOCK_KEYS`, `Block`, `load_block`, `check` and `step_face`.
-11. Modify `plugins/factory/sfactory/flow.py`: `_entry`'s script branch with `role`; `_execute` without the gate's path; `step_commands` and `changed_since_tests` as shown; remove `asked_tiers`, `every_tier`, `named_tiers` and `_actions`' `whole`.
-12. Modify `plugins/factory/sfactory/runenv.py`: `flow_commands` as shown.
-13. Modify `plugins/factory/sfactory/callflow.py`: `CALL_KEYS` with `inputs`; the inputs block in `_call`.
-14. Modify `plugins/factory/sdlc/blocks/verify.toml` as shown, and delete `plugins/factory/sdlc/blocks/tiers.toml`.
-15. Modify `plugins/factory/sdlc/blocks/implement-feature.toml`, `plugins/factory/sdlc/blocks/quick-change.toml` and `plugins/factory/sdlc/blocks/resolve-merge.toml`: their after actions and comments.
-16. Modify `plugins/factory/sdlc/catalog.toml`: the `verify` role's words.
-17. Modify `plugins/factory/sdlc/flows/feature-delivery.json`, `plugins/factory/sdlc/flows/quick-change.json`, `plugins/factory/sdlc/flows/doctor.json` and `plugins/factory/sdlc/flows/test-suite.json` as shown.
-18. Modify `plugins/factory/sfactory/ci/measure.py`: `Week.jobs`, `TierCi`, `mine`, `of_check`, `flaky_of`.
-19. Modify `plugins/factory/sfactory/ci/fulltests.py`: `RunsIt`, `Here`, `TierRead`, `triggers_words`, `runs_it`, `here`, `tier_reads`, `Tests.tiers`, `read`, `summary`, `text`, the `verify.tier` setting, `CHANGED_BY`, `HOME_WORDS`, `shown`, `moved`.
-20. Modify `engine/engine/ops.py`: `FlowView.placed_by` and its reading; `preview_change` and `draft_preview` add `moved`'s rows.
-21. Modify `engine/engine/api.py`: the `tests` read's words.
-22. Modify `engine/engine/desk/pages.py`: `flow_body`'s placed-by line.
-23. Modify `engine/engine/desk/ci_pages.py`: `TIERS_INFO`, `tiers_table`, and its place in `tests_part`.
-24. Modify `engine/engine/desk/samples.py`: three tiers in the CI sample's Tests read; two callers on the flow sample.
-25. Modify `docs/factory-toml.md`, `docs/factory-sdlc.md`, `docs/factory-ci.md` and `docs/designs/test-sharding.md` as the Files table says.
-26. Modify `tests/test_verify_gate.py`, `tests/test_ci_suites.py`, `tests/test_callflow.py`, `tests/test_sdlc.py`, `tests/test_suite_flows.py`, `tests/test_flow.py`, `tests/test_ci_fulltests.py`, `tests/test_ci_measure.py`, `tests/test_ci.py` and `tests/test_doctor.py` as the Testing Approach says.
-27. Modify `engine/tests/test_ci_desk.py`, `engine/tests/test_flow_desk.py` and `engine/tests/test_every_face.py` as the Testing Approach says.
-28. Run the tests named in Testing Approach and fix what they report.
+7. Modify `plugins/factory/sfactory/ci/github.py`: `suite_problems` and `suite_files` over the tiers; `check_problems` in `factory ci check`; `render_suite`'s words; then regenerate `.github/workflows/factory-ci-suite.yml` with `factory ci init`.
+8. Modify `.factory.toml`: the four tiers as shown, the `[verify]` comment; remove `[ci.suites.engine]`.
+9. Modify `plugins/factory/sfactory/atonce.py`: `held(name, n)`, the machine-wide slot.
+10. Modify `plugins/factory/sfactory/ui/fmt.py`: `cron_words` (moved) and `trigger_words`.
+11. Modify `plugins/factory/sfactory/gate.py`: the whole module as shown.
+12. Modify `plugins/factory/sfactory/guard.py`: `full_suite` lists `gate.may_run(cfg, gate.ALL, gate.ANY)`.
+13. Modify `plugins/factory/sfactory/sdlc.py`: `VERIFY`, `RETIRED_BLOCKS` resolved where `BLOCK_ALIASES` are and warned, `tier_asks`, `landed_in_ci`, `tier_problems`, `unrun_tiers`; their place in `live_problems` and `check`; remove `run_from` from `BLOCK_KEYS`, `Block`, `load_block`, `check` and `step_face`.
+14. Modify `plugins/factory/sfactory/flow.py`: `_entry`'s script branch with `role`; `_execute` without the gate's path; `step_commands` and `changed_since_tests` as shown; remove `asked_tiers`, `every_tier`, `named_tiers` and `_actions`' `whole`.
+15. Modify `plugins/factory/sfactory/runenv.py`: `flow_commands` as shown.
+16. Modify `plugins/factory/sfactory/callflow.py`: `CALL_KEYS` with `inputs`; the inputs block in `_call`, with the refusal of takers of different roles.
+17. Modify `plugins/factory/sdlc/blocks/verify.toml` as shown, and delete `plugins/factory/sdlc/blocks/tiers.toml`.
+18. Modify `plugins/factory/sdlc/blocks/implement-feature.toml`, `plugins/factory/sdlc/blocks/quick-change.toml` and `plugins/factory/sdlc/blocks/resolve-merge.toml`: their after actions and comments.
+19. Modify `plugins/factory/sdlc/catalog.toml`: the `verify` role's words.
+20. Modify `plugins/factory/sdlc/flows/feature-delivery.json`, `plugins/factory/sdlc/flows/quick-change.json` (its `build` step's own `after` list too), `plugins/factory/sdlc/flows/doctor.json` and `plugins/factory/sdlc/flows/test-suite.json` as shown.
+21. Create `.factory/processes/feature-delivery.json` and `.factory/processes/quick-change.json`: this repo's builds ask `tiers: gate`.
+22. Modify `plugins/factory/skills/implement-feature/SKILL.md` and `plugins/factory/skills/quick-change/SKILL.md`: the agent runs only the tests it writes; the after action proves the attempt and reruns a failure.
+23. Modify `plugins/factory/sfactory/ci/measure.py`: `Week.jobs`, `TierCi`, `mine`, `of_check`, `flaky_of`.
+24. Modify `plugins/factory/sfactory/ci/fulltests.py`: `RunsIt`, `Here`, `TierRead`, `runs_it`, `here_of`, `tier_reads`, `Tests.tiers`, `read`, `summary`, `text`, the `verify.tier` setting, `CHANGED_BY`, `HOME_WORDS`, `shown`, `moved`, `_figures`.
+25. Modify `engine/engine/ops.py`: `FlowView.placed_by` and its reading; `preview_change` and `draft_preview` add `moved`'s rows.
+26. Modify `engine/engine/api.py`: the `tests` read's words.
+27. Modify `engine/engine/desk/pages.py`: `flow_body`'s placed-by line; `trigger_words` over `fmt.trigger_words`; `cron_words` from `plugins/factory/sfactory/ui/fmt.py`.
+28. Modify `engine/engine/desk/flows_pages.py`: `cron_words` from `plugins/factory/sfactory/ui/fmt.py`.
+29. Modify `engine/engine/desk/ci_pages.py`: `TIERS_INFO`, `tiers_lead`, `tiers_table`, and their place in `tests_part`.
+30. Modify `engine/engine/desk/samples.py`: three tiers in the CI sample's Tests read; two callers on the flow sample.
+31. Modify `docs/factory-toml.md`, `docs/factory-sdlc.md`, `docs/factory-ci.md` and `docs/designs/test-sharding.md` as the Files table says.
+32. Create `tests/test_at_once.py`, and modify `tests/test_verify_gate.py`, `tests/test_ci_suites.py`, `tests/test_callflow.py`, `tests/test_sdlc.py`, `tests/test_suite_flows.py`, `tests/test_flow.py`, `tests/test_ci_fulltests.py`, `tests/test_ci_measure.py`, `tests/test_ci.py`, `tests/test_doctor.py`, `tests/test_isolation.py`, `tests/test_script_outcomes.py`, `tests/test_evals.py`, `tests/test_design_system.py`, `tests/test_suite_rule.py` and `tests/test_no_own_settings.py` as the Testing Approach says.
+33. Modify `engine/tests/test_ci_desk.py`, `engine/tests/test_flow_desk.py` and `engine/tests/test_every_face.py` as the Testing Approach says.
+34. Run the tests named in Testing Approach and fix what they report.
 
 ## Acceptance Criteria
 
-- [ ] `config.Tier` holds `cost`, `check`, `setup` and `suite`, and `[ci.suites]` is refused with where its keys went; `factory ci shard` reads a tier (tests 16, 17).
+- [ ] `config.Tier` holds `cost`, `check`, `setup` and `suite`, a tier's `top` is read, and `[ci.suites]` loads, is read by nothing and is warned of with where its keys went; `factory ci shard` reads a tier (tests 16, 17).
 - [ ] `gate.select` takes `all`, `affected`, names and names with `affected`, and a cost; a docs-only change selects nothing; a path no tier declares selects every tier (tests 1–5).
-- [ ] `factory verify` runs a tier's units in parts side by side, at most `[at_once] local` at once, and keeps each part's whole output (test 7).
-- [ ] A tier that passed is not run again on the same content: `gate.identity` is the declaration, where, and the blobs of the files it goes with, kept in the CI memory's `tiers` section; a failure runs again (tests 6, 8, 9, 13).
-- [ ] `factory:verify` ("Run the tests") runs `factory verify --step` with the inputs `tiers` and `cost` and keeps `tiers.md`; `factory:tiers` is deleted and a flow naming it is refused with what to write; `run_from` is not a block key (tests 10, 23, 24).
+- [ ] `factory verify` runs a tier's units in parts side by side, at most `[at_once] local` at once and within the machine's shared slots, and keeps each part's whole output (tests 7, 12a, 36).
+- [ ] A tier that passed is not run again on the same content asked the same way: `gate.identity` is the declaration, where, whether `all` was asked, and the blobs of the files it goes with, kept in the CI memory's `tiers` section inside a flow run only; a failure runs again, and a tier that ran nothing records no pass (tests 6, 8, 8a, 9, 13).
+- [ ] The step's exit is 1 for the change's failure and a signal's shell code only when every failed part was stopped from outside; a tier that cannot be listed fails alone; when git cannot tell, nothing is reused or recorded (tests 9a, 9b, 9c).
+- [ ] `factory:verify` ("Run the tests") runs `factory verify --step` with the inputs `tiers` and `cost` and keeps `tiers.md`, also when a caller's inputs reach it through the engine; `factory:tiers` runs as `factory:verify` with `cost: any` and is warned of with what to write; `run_from` is not a block key (tests 10, 23, 24, 26a).
 - [ ] `flow.py` holds no path of its own for the gate: `asked_tiers`, `every_tier`, `named_tiers` are gone, and `changed_since_tests` finds test steps by role `verify` (test 26).
-- [ ] The build blocks' after action is `factory verify --tiers affected`, and a merge's is `--tiers gate` (test 14).
-- [ ] The shipped evals steps ask `{"tiers": "affected", "cost": "paid"}` and no shipped flow names a tier, but doctor's `gate` (test 25).
-- [ ] A `factory:flow` step's `inputs` reach every step of the called flow that states them, through nested calls, and an input no step states is refused (tests 18–20).
-- [ ] `factory sdlc check` refuses a step naming an undeclared tier (and a draft that does), and warns of a tier no flow runs (tests 21, 22).
-- [ ] The Tests read (`fulltests.read`, API `tests`, `factory ci status`, the CI page) carries each tier: what is in it, every step that runs it with its flow's triggers, its last result and figures here, its CI runs, failures and job-minutes by its `check`, and its flaky re-runs (tests 27, 30, 35).
-- [ ] The CI page's Tests part shows the Tiers table at desk and phone width and reads in both themes, with a tier no flow runs and a paid tier marked in words (look:ci-tiers).
+- [ ] The build blocks' after action is `factory verify --step`, reading the build step's input `tiers`, which the shipped build steps state as `affected`; a merge's is `--tiers gate`; this repository's builds ask `gate` (tests 14, 38).
+- [ ] The shipped evals steps ask `{"tiers": "affected", "cost": "paid"}` and no shipped step names a tier but `gate` (test 25).
+- [ ] A `factory:flow` step's `inputs` reach every step of the called flow that states them, through nested calls; an input no step states, or one stated by steps of different kinds, is refused (tests 18–20).
+- [ ] `factory sdlc check` refuses a step, or an action, asking for an undeclared tier or an unknown cost (and a draft that does), and warns of a tier no flow runs, counting a build's after action and a landing only for a tier whose `check` names its CI job (tests 21, 22).
+- [ ] `factory ci check` names a tier's `check` that matches no job (test 30b).
+- [ ] An open run whose worktree predates the change goes on at its next step (test 26b).
+- [ ] The Tests read (`fulltests.read`, API `tests`, `factory ci status`, the CI page) carries each tier: what it runs and the paths that take it, every step that runs it with its flow's triggers in words, its last result and figures on this machine, its CI runs, failures and job-minutes by its `check` (unknown, never 0, when not read), and its flaky re-runs (tests 27, 27a, 29, 30, 30a, 35, 37).
+- [ ] The CI page's Tests part shows the Tiers lead line and table at desk and phone width and reads in both themes, with a tier no flow runs marked in words and a paid tier noted in words (look:ci-tiers).
 - [ ] A flow's page names the flows that place it, each a link, at desk and phone width and in both themes (look:flow-placed-by).
-- [ ] A flow change that moves a tier between steps previews, per tier, its runs, failures and job-minutes this week there (tests 28, 34).
+- [ ] A flow change that moves a tier between steps previews, per tier, the step by its names and the tier's runs, failures and minutes this week in the place that step runs it, and says when no flow runs the tier after it (tests 28, 34).
 
 ## Open Questions
 
@@ -1711,18 +1911,25 @@ flow sample is placed by two flows.
   Every project already declares `[[verify.tier]]` and the evals steps already pass `tiers`, so a rename would change
   every project's settings and flows for no behaviour. The faces say "tier", with "The project's tests in groups" in
   the Tiers part's info.
-- [ ] Build's tests as its after action or as a step after it (ask item 3)? Recommended: the after action. A failure
-  goes back to the same session with its output, the attempt is not done until it passes, and no route has to be
-  declared. A flow that wants a separate test step places `test-suite` with its inputs.
+- [ ] Build's tests as its after action or as a step after it (ask item 3)? Recommended: the after action, reading the
+  build step's input `tiers`. A failure goes back to the same session with its output, the attempt is not done until
+  it passes, no route has to be declared, and the input is moved in a draft like any step's. A flow that wants a
+  separate test step places `test-suite` with its inputs.
 - [ ] Reuse a failed result on the same content? Recommended: no. Only a pass is reused, because a failure's cause
   may be the world (a port, a missing tool). When the same failure comes back, the engine's once-per-cause rule asks
   the person.
-- [ ] This repo's `tools` tier covers `**`, so `affected` selects it for every change, and the build runs the whole
-  tools suite on the machine (side by side, and once per content). Recommended: leave it in this change. Narrowing
-  it to the paths its tests read is the project's own choice, through `.factory.toml`. The Tiers table will show
-  its cost.
+- [ ] This repo's `tools` tier covers `**` and its `engine` tier every `plugins/factory/**` change, so `affected`
+  would run a whole suite on the machine after every build, which CLAUDE.md forbids ("never run a whole suite on the
+  machine"). Recommended: in this change, this repo's own patches of feature-delivery and quick change give its build
+  steps `tiers: gate` (today's `--no-tiers`), held by a self-check, while the shipped flows give `affected`. Then
+  either narrow this repo's tiers so that `affected` takes no whole suite (split `tests/` into tiers by the paths each
+  part tests), or change the CLAUDE.md rule to let a flow's build run `affected` on the machine, side by side and once
+  per content; either one then drops the patch. The owner chooses which, because the rule is theirs.
 - [ ] This repo's `[merge] docs_only` is empty, because its tests read the docs. So here, a round that changed only
-  documents still runs the `tools` tier. Recommended: leave it empty. The docs-only rule is the project's setting,
-  and the fixture project proves the behaviour.
+  documents still runs the gate. Recommended: leave it empty. The docs-only rule is the project's setting, and the
+  fixture project proves the behaviour.
 - [ ] Doctor's gate step ran every tier on the machine. Recommended: `tiers: gate`, the quick checks. The whole suite
   belongs to CI and the quality department's nightly (Part 2).
+- [ ] How long does `factory:tiers` keep running as `factory:verify`? Recommended: one release, as `BLOCK_ALIASES`
+  keep a renamed block, then a flow that names it is refused with the same words. Open runs have moved to the new
+  build by then.
