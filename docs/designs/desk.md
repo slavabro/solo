@@ -138,7 +138,7 @@ Windows: Engine › │ Machines › │ Not built yet: Incidents (#135) │ Ide
   (open, the inbox's reader finds it waiting), running (open otherwise), failed (failed, interrupted), stopped
   (stopped, rejected, no answer, changes asked, its cost cap), didn't start (refused at its start) and finished (ok,
   approved). While who waits cannot be read, an open run is open (`runlog.OPEN`), never running, and the Waiting
-  count is not known, never 0. At a glance (`runlog.outcome`) the kinds fold into finished, didn't finish, didn't
+  count is not known, never 0, its pill leading to the open runs. At a glance (`runlog.outcome`) the kinds fold into finished, didn't finish, didn't
   start and still open.
   The Runs page and a project's Runs tab offer waiting for a person, failed, stopped, finished and all as quick filters.
 - **Trends** are small multiples, two by two, each a tile with its finding as its fact and its page as its title, a

@@ -931,7 +931,8 @@ def runs_list(runs: list[Any], waiting: Collection[str] | None = frozenset()) ->
     """The Runs list's registry: narrowed by flow, project and kind (runlog.kind; `waiting`: the runs that wait for a
     person, None when that is not known), grouped by any of them; newest first. Its quick views are the kinds a person
     comes to see first (runlog.Kind.quick), then All. While who waits is not known and a run is open, the open runs
-    are one kind (runlog.OPEN) and the open kinds' counts are not known, never 0. A new filter is one more `Facet`."""
+    are one kind (runlog.OPEN): an open kind's pill shows its count as not known, never 0, and leads to the open runs,
+    a choice the State menu names. A new filter is one more `Facet`."""
     flows = sorted({r.process for r in runs})
     projects_ = sorted({r.project for r in runs})
     told = waiting is not None or all(r.ended for r in runs)
@@ -961,8 +962,8 @@ def runs_list(runs: list[Any], waiting: Collection[str] | None = frozenset()) ->
                        order.index(kind(r).key), kind(r).key, kind(r).word))),
         sorts=(ui_list.Sort("started", "Newest first", lambda r: datetime.fromisoformat(r.started).timestamp()),
                ui_list.Sort("took", "Took longest", run_took)),
-        quick=(*(ui_list.Quick(k.key, k.word, {"state": k.key}, told or k.outcome != runlog.OPEN.outcome)
-                 for k in runlog.KINDS if k.quick),
+        quick=(*(ui_list.Quick(k.key, k.word, {"state": k.key if k.key in by_key else runlog.OPEN.key},
+                               k.key in by_key) for k in runlog.KINDS if k.quick),
                ui_list.Quick("all", "All")))
 
 

@@ -1644,8 +1644,8 @@ class RunsPageTest(unittest.TestCase):
         runs = [self.made("asks", None), self.made("broke", "failed")]
         html = pages.runs_page(settings, runs, waits=Reading(None, error="the inbox is locked"))
         pills = self.pills(html)
-        self.assertIn('Waiting for a person <span class="count" role="img" aria-label="not known" title="Not known">'
-                      '—</span></a>', pills)
+        self.assertIn('<a href="/runs?state=open">Waiting for a person <span class="count" role="img" '
+                      'aria-label="not known" title="Not known">—</span></a>', pills)  # it leads to the open runs
         self.assertIn('Failed <span class="count">1</span>', pills)
         self.assertIn('All <span class="count">2</span>', pills)
         menu = html.split('data-facet="state"', 1)[1].split("</details>", 1)[0]
@@ -1653,6 +1653,14 @@ class RunsPageTest(unittest.TestCase):
         self.assertNotIn("Running", menu)
         self.assertNotIn("Waiting for a person", menu)
         self.assertIn("the inbox is locked", html)
+        tapped = pages.runs_page(settings, runs, args={"state": "open"}, waits=Reading(None, error="locked"))
+        self.assertIn('<a href="/runs?state=open" aria-current="true">', self.pills(tapped))
+        listed = tapped.split("</nav>", 1)[1]
+        self.assertIn("id=asks", listed)
+        self.assertNotIn("id=broke", listed)
+        bands = pages.runs_page(settings, runs, args={"group": "state"}, waits=Reading(None, error="locked"))
+        self.assertIn('<span class="band-title">Open</span>', bands)
+        self.assertNotIn('<span class="band-title">Running</span>', bands)
         ended = pages.runs_page(settings, [self.made("broke", "failed")], waits=Reading(None, error="locked"))
         self.assertIn('Waiting for a person <span class="count">0</span>', self.pills(ended))  # none open: 0 is known
 

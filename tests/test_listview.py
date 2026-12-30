@@ -382,6 +382,15 @@ class ComponentsTest(unittest.TestCase):
         self.assertNotIn("aria-current", ui.quick_views(state(QUICK, tag="new", shelf="a"), BOOKS))  # neither one
         self.assertEqual(ui.quick_views(state(), BOOKS), "")
 
+    def test_a_count_that_cannot_be_told_is_a_dash_never_0(self):
+        """Quick.known False: the pill keeps its link and its place, its count a dash read as "not known", no number."""
+        spec = replace(SPEC, quick=(Quick("new", "New", {"tag": "new"}, known=False), Quick("all", "All")))
+        out = ui.quick_views(state(spec), BOOKS)
+        self.assertIn('<a href="/books?tag=new">New <span class="count" role="img" aria-label="not known" '
+                      'title="Not known">—</span></a>', out)
+        self.assertNotIn('New <span class="count">', out)
+        self.assertIn('All <span class="count">4</span></a>', out)
+
     def test_the_footer_pages_the_list_and_chooses_its_columns(self):
         """Test 8."""
         many = [Book(f"Book {n:03}", "b") for n in range(60)]
