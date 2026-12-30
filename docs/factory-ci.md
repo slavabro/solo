@@ -327,24 +327,29 @@ A workflow that is not the full tests (a CodeQL scan, a docs check on pull reque
 - **Who writes them:** `factory ci init` (in a checkout), and every save of CI's settings (`ci-settings`, on every
   face), whose pull request rewrites them beside `.factory.toml` and the router. A save that changes no value still
   opens that pull request when a workflow differs: it rewrites only the triggers, the fix `check` names, from the Desk,
-  the API or the CLI. The confirm page lists each workflow it rewrites.
+  the API or the CLI. The confirm page lists each workflow it rewrites, with what starts the full tests in it now and
+  after (`Provider.trigger_words`).
 - **What holds them:** `factory ci check` names each workflow of the full tests that also starts them on a push to
   another branch or on every push to a pull request, one that does not start them on pull requests when
   `pull_requests` asks it, one the factory cannot rewrite, and a workflow on `workflow_run` of them whose `branches`
   match no lane branch (a deploy on `branches: [main]`): it would never start again, so have it listen for `lane/**`
   or start it another way. The Tests sentence on every face makes its promise ("They start only where the factory
-  starts them") only when no workflow breaks it, and otherwise names the first that does.
+  starts them") only when none of their own workflows breaks it, and otherwise names the first that does, in its
+  first line; a workflow on `workflow_run` of them is left to `check`.
 - **When a rewrite is refused:** while any open run of the project waits for CI on a branch the new triggers never
   start (a test step recorded before the full tests started through the CI port waits on its pull request's branch;
-  `ci/control.py` `branch_waits`, read from this machine's run log). `init`, the save and its preview name each run and
-  the way out: stop it with the `flow-stop` action (Stop on its run's page), or let CI run on its branch, then try
-  again. Nothing is written meanwhile.
+  `ci/control.py` `branch_waits`, read from this machine's run log). `init`, the save and its preview name each run, a
+  line each, and the way out: stop each from its run's page (Stop), or let CI run on its branch, then try again.
+  Nothing is written meanwhile.
 - **What stays told:** `ci.failed` and `ci.passed` are CI's verdict on the default branch's newest commit, wherever
   the factory ran it ([factory-sdlc.md](factory-sdlc.md), "Events from GitHub"), so support's `ci` cases on the
-  default branch raise and clear as before. A support `ci` case open on a pull request's branch can no longer be
-  cleared by a run there once the default branch's workflows no longer start the full tests on pull requests: support's
-  sweep closes it then, with the reason "this project's full tests no longer run on pull requests", and the confirm
-  page of a save that turns those starts off says how many it will close.
+  default branch raise and clear as before; when one workflow has more than one run on that commit, its newest is
+  the verdict. A support `ci` case of the full tests' workflows open on a pull request's branch can no longer be
+  cleared by a run there once the default branch's workflows no longer start them on pull requests: support's sweep
+  closes it then (a fact the sweep hands the support core, which closes it), with the reason "this project's full
+  tests no longer run on pull requests", and a note under the confirm page of a save that turns those starts off says
+  how many it will close. Another workflow's case on that branch (a docs check that still runs on pull requests)
+  stays.
 
 ### The read on every face
 

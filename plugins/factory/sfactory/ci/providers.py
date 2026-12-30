@@ -196,6 +196,12 @@ class Provider(ABC):
         among them; none of those once its output is written."""
 
     @abstractmethod
+    def trigger_words(self, text: str) -> str:
+        """What starts the full tests in the workflow `text` (one of `ci_files`), of what the factory owns, in plain
+        words: "a push to main and lane/**, and every push to a pull request". What a rewrite's confirm page shows
+        before and after."""
+
+    @abstractmethod
     def plumbing(self) -> tuple[str, ...]:
         """Names (globs) of the jobs this provider adds to run CI itself (its router): folded away, never a stage."""
 

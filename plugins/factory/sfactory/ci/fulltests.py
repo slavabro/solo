@@ -48,7 +48,7 @@ class FullTests:
     outside: tuple[str, ...] = ()  # the checks on the default branch's newest commit when the port runs nothing here
     rule: str = ""  # Provider.full_tests_rule: what makes a workflow count as them, said when none is known
     pull_requests: bool = False  # [ci] pull_requests: they also start on every push to a pull request
-    problems: tuple[str, ...] = ()  # Provider.trigger_problems: each workflow of them that starts them elsewhere
+    problems: tuple[str, ...] = ()  # Provider.trigger_problems of their own workflows: each that starts them elsewhere
 
     def sentence(self) -> str:
         if self.configured is None:
@@ -107,9 +107,12 @@ def of(provider: Provider, files: dict[str, str], gate: str, since: float, forge
         checks = tuple(sorted({f"{w} / {j.name}" for w, p in newest.items() for j in provider.jobs(p)}))
     except (ProviderError, ForgeError) as e:
         return FullTests(provider.name, None, (), (), gate, str(e))
+    # the promise is about their own workflows: another that waits on their runs is `factory ci check`'s to name; a
+    # problem's first line is its sentence (a block to copy after it is for the check and the refusal)
+    own = {path: text for path, text in files.items() if path in {f for _, f in workflows}}
     return FullTests(provider.name, True, workflows, checks, gate, rule=provider.full_tests_rule(),
                      pull_requests=provider.settings.pull_requests,
-                     problems=tuple(provider.trigger_problems(files, branch)))
+                     problems=tuple(p.split("\n", 1)[0].rstrip(":") for p in provider.trigger_problems(own, branch)))
 
 
 @dataclass(frozen=True)

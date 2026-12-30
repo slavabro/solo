@@ -1418,13 +1418,13 @@ class Desk:
             fields = {k: v for k, v in args.items() if k not in ("action", "project", "form", "confirmed")}
             back = ci_pages.ci_url(name) + "#settings"
             try:
-                rows = ops.ci_settings_preview(settings, name, fields)
+                rows, note = ops.ci_settings_preview(settings, name, fields)
             except ops.OpError as e:
                 return Response(409, pages.error_page(settings, "CI settings", str(e), back))
             if not rows:
                 return Response(200, pages.message_page(settings, "Nothing to change",
                                                         "The form matches the project's [ci]; nothing was saved.", back))
-            return Response(200, ci_pages.confirm_ci_settings(settings, name, rows, fields, form))
+            return Response(200, ci_pages.confirm_ci_settings(settings, name, rows, fields, form, note))
         if action == "ci-use":
             name = args.get("project", "")
             if name not in {n for _, n in ops.ci_projects(settings)}:

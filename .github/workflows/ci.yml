@@ -2,8 +2,8 @@ name: CI
 on:
   push:
     branches: ['lane/**']  # the factory's starts only (factory ci init): the full tests run where a flow starts them
-# a new push cancels the pull request's older runs; a push to main or lane/** is never cancelled (#545): one run per
-# branch goes, and of those waiting only the newest (it tests every commit before it)
+# a push to lane/** (the one start left) is never cancelled (#545): one run per lane branch goes, and of those waiting
+# only the newest; the pull-request half stays as the factory's concurrency is written, word for word, for every project
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}

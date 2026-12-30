@@ -337,6 +337,11 @@ def _rows(rows: list[tuple[str, str, str]]) -> list[dict[str, str]]:
     return [{"what": w, "now": n, "after": a} for w, n, a in rows]
 
 
+def _ci_settings_preview(ctx: Ctx, f: dict[str, str]) -> Any:
+    rows, note = ops.ci_settings_preview(ctx.settings, _project(ctx, f), _all_but_project(f))
+    return {"changes": _rows(rows), "note": note}
+
+
 def _tasks_settings_preview(ctx: Ctx, f: dict[str, str]) -> Any:
     now, after, changes = backlog.settings_preview(ctx.settings, _project(ctx, f), _settings_form(f))
     return {"changes": _rows(changes), "now": now, "after": after}
@@ -855,8 +860,7 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
     Action("ci-settings", "/projects/{project}/ci/settings", "change [ci] in .factory.toml: opens a PR",
            _saved(lambda ctx, f, c: ops.ci_settings_save(c, ctx.settings, _project(ctx, f), _all_but_project(f),
                                                          who=ctx.who, person=ctx.person)),
-           (P,), preview=lambda ctx, f: {"changes": _rows(ops.ci_settings_preview(
-               ctx.settings, _project(ctx, f), _all_but_project(f)))}, settings=CI_FORM),
+           (P,), preview=_ci_settings_preview, settings=CI_FORM),
     Action("flow-change", "/projects/{project}/flows/change",
            "change one step's settings: starts flow.change, one commit on the config branch read by every run that "
            "starts after it (a PR for a project that has not moved)",

@@ -188,8 +188,8 @@ now…** on the Desk). The factory's templates `upgrade`, `skills-review` and `e
 numbers, branches, titles and links read. Each starts every flow listening for it in that repo, with its data
 (`pr`, `branch`, `title`, `url`; `workflow`, `commit` for CI; `issue`, `label`). `ci.failed` and `ci.passed` are
 CI's verdict on the default branch's newest commit (the forge's ref): the runs on that commit, wherever the factory
-ran them (the lane's `lane/<n>`, its own `lane/<default branch>` after a merge by hand), each told once with the
-default branch as its `branch`; a commit the branch passed between two reads is not told. `ci.branch_failed`,
+ran them (the lane's `lane/<n>`, its own `lane/<default branch>` after a merge by hand), each workflow's newest run
+told once with the default branch as its `branch`; a commit the branch passed between two reads is not told. `ci.branch_failed`,
 `ci.branch_passed`, `pr.conflicted`, `pr.behind` and `pr.clean` are about `factory/…` branches only, and are read the
 same way, for a flow that listens or for [support](#support). `pr.conflicted` fires only once git, asked in the
 checkout, conflicts merging the head into the base too, the base branch where it is now (the forge's ref, read once a

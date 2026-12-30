@@ -1745,7 +1745,8 @@ class EventTests(Base):
                 "head": {"ref": "f/5"}, "title": "t", "html_url": "u5"},
                {"number": 6, "state": "closed", "merged_at": "2026-12-25T10:00:00Z", "updated_at": "2026-12-25T10:00:00Z",
                 "created_at": "2026-12-25T09:00:00Z", "head": {"ref": "f/6"}, "title": "t", "html_url": "u6"}]
-        runs = [self.run_of(20, "main", None, status="in_progress", createdAt="2026-12-25T11:00:00Z"),
+        runs = [self.run_of(20, "main", None, status="in_progress", createdAt="2026-12-25T11:00:00Z",
+                            workflowName="Lint"),  # its own workflow: the tip's verdict is one per workflow
                 self.run_of(19, "main", createdAt="2026-12-25T10:00:00Z")]
         gh = self.routed_gh({"pulls?": prs, "git/ref/heads/main": {"object": {"sha": "abc"}}, "run list": runs})
         since = {"pr": "2026-12-25T10:30:00Z"}
@@ -1777,8 +1778,9 @@ class EventTests(Base):
     def test_a_ci_event_says_its_branch_its_run_when_and_whether_the_world_failed(self):
         from sfactory import events
         gh = self.routed_gh({"git/ref/heads/main": {"object": {"sha": "abc"}},
-                             "run list": [self.run_of(9, "main"), self.run_of(10, "main", "timed_out", attempt=2),
-                                          self.run_of(11, "main", "success")]})
+                             "run list": [self.run_of(9, "main"),
+                                          self.run_of(10, "main", "timed_out", attempt=2, workflowName="Lint"),
+                                          self.run_of(11, "main", "success", workflowName="Docs")]})
         work, world, passed = events.read(self.base, "main", {"ci.failed", "ci.passed"}, gh=gh)
         self.assertEqual((work.id, work.at), ("ci.failed:9", "2026-12-01T08:00:00Z"))
         self.assertEqual(work.data, {"workflow": "CI", "commit": "abc", "url": "r", "branch": "main", "run": "9",
@@ -1992,7 +1994,8 @@ class EventTests(Base):
 
     def test_a_ci_run_read_again_while_an_older_one_goes_on_is_told_once(self):
         from sfactory import events
-        going = self.run_of(20, "main", None, status="in_progress", createdAt="2026-12-25T10:00:00Z")
+        going = self.run_of(20, "main", None, status="in_progress", createdAt="2026-12-25T10:00:00Z",
+                            workflowName="Lint")  # its own workflow: the tip's verdict is one per workflow
         done = self.run_of(19, "main", createdAt="2026-12-25T10:05:00Z", updatedAt="2026-12-25T10:20:00Z")
         wanted = {"ci.failed"}
         seen: list[str] = []
@@ -2033,6 +2036,16 @@ class EventTests(Base):
         new_tip = "c" * 40
         _, fresh, seen = read(seen, new_tip, [self.run_of(42, "lane/main", "success", headSha=new_tip)])
         self.assertEqual([(e.id, e.data["branch"]) for e in fresh], [("ci.passed:42", "main")])
+
+    def test_the_default_branchs_verdict_is_each_workflows_newest_run_on_its_newest_commit(self):
+        # a pull request's run and the lane's on the same commit disagree: only the newer one is the default branch's
+        from sfactory import events
+        tip = "a" * 40
+        gh = self.routed_gh({"git/ref/heads/main": {"object": {"sha": tip}}, f"--commit {tip}": [
+            self.run_of(52, "lane/5", "success", headSha=tip, createdAt="2026-12-26T10:30:00Z"),
+            self.run_of(51, "factory/x", headSha=tip, createdAt="2026-12-26T10:00:00Z")]})
+        got = events.read(self.base, "main", {"ci.failed", "ci.passed"}, gh=gh)
+        self.assertEqual([(e.id, e.data["branch"]) for e in got], [("ci.passed:52", "main")])
 
     def test_a_newly_wanted_event_takes_stock_and_the_others_go_on(self):
         from sfactory import events

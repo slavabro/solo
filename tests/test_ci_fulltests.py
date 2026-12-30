@@ -136,6 +136,29 @@ class UnitTest(unittest.TestCase):
             unit = fulltests.summary(tests)["unit"]
         self.assertEqual((unit["pull_requests"], unit["problems"]), (False, list(two.problems)))
 
+    def test_a_workflow_that_waits_on_their_runs_does_not_withhold_their_promise(self):
+        # the promise is about the full tests' own workflows: a deploy on their runs is factory ci check's to name
+        ci, deploy = ".github/workflows/ci.yml", ".github/workflows/deploy.yml"
+        asked = []
+
+        def problems(provider, files, branch):
+            asked.append(set(files))
+            return [f"{deploy} waits for CI's runs on main, where the full tests no longer run, so it will never start"
+                    ] if deploy in files else []
+        with mock.patch.object(Stub, "trigger_problems", problems):
+            unit = self.of(files={ci: "on: the factory's starts\n", deploy: "on: workflow_run\n"})
+        self.assertEqual((asked, unit.problems), ([{ci}], ()))
+        self.assertTrue(unit.sentence().endswith("They start only where the factory starts them: at landing and where "
+                                                 "a flow places them."), unit.sentence())
+
+    def test_a_problems_sentence_is_its_first_line(self):
+        block = "concurrency:\n  group: x\n"
+        with mock.patch.object(Stub, "trigger_problems",
+                               lambda provider, files, branch: [f"ci.yml: put the factory's in its place first:\n{block}"]):
+            unit = self.of()
+        self.assertEqual(unit.problems, ("ci.yml: put the factory's in its place first",))
+        self.assertNotIn("group:", unit.sentence())
+
     def test_each_case_reads_in_words(self):
         usual = self.of()
         self.assertEqual((usual.configured, usual.workflows, usual.checks),

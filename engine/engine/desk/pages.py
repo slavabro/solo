@@ -2957,8 +2957,8 @@ def reading_page(settings: EngineSettings, title: str, what: str, back: str = ""
 
 
 def error_page(settings: EngineSettings, what: str, reason: str, back: str = "/") -> str:
-    """An action that did not happen, and why (never a traceback)."""
-    body = alert("failed", "Not done", e(reason)) + f'<p>{link(back, "Back")}</p>'
+    """An action that did not happen, and why (never a traceback), a line of the reason a line on the page."""
+    body = alert("failed", "Not done", "<br>".join(e(x) for x in reason.splitlines())) + f'<p>{link(back, "Back")}</p>'
     here, project = place_of(back)
     return layout(what, here, settings, None, body, project=project)
 

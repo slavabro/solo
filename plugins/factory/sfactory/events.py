@@ -233,6 +233,18 @@ def _labeled(root: Path, gh: str, issue: dict[str, Any], since: str) -> list[str
     return sorted(on & added)
 
 
+def _newest(runs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Each workflow's newest run among `runs` (by when it was created; `gh` gives each run's latest attempt, and
+    lists the newest first, which a tie keeps): one commit's verdict is one per workflow, never an older run's over
+    a newer one's (a pull request's run and the lane's on the same commit, say)."""
+    newest: dict[str, dict[str, Any]] = {}
+    for run in runs:
+        name = str(run.get("workflowName", ""))
+        if name not in newest or str(run.get("createdAt") or "") > str(newest[name].get("createdAt") or ""):
+            newest[name] = run
+    return list(newest.values())
+
+
 def _tip(root: Path, gh: str, base: str, tips: dict[str, str]) -> str:
     """Where the branch `base` is now, read through the forge port (`pushed`) once a read (`tips`); "" when the forge
     has no such branch. A read that fails is an EventReadError, as every other list's here: never a silent nothing."""
@@ -278,7 +290,7 @@ def read(root: Path, default_branch: str, wanted: set[str], gh: str = "gh",
     if wanted & set(CI_MAIN):  # CI's verdict on the default branch's newest commit, wherever the factory ran it (the
         tip = _tip(root, gh, default_branch, tips)  # lane's lane/<n>, its own lane/<default>, or a push there before 900)
         runs = _gh(root, gh, "run", "list", "--commit", tip, "--json", CI_FIELDS) if tip else []
-        out += _ci(runs, CI_MAIN, default_branch, wanted, read_at)
+        out += _ci(_newest(runs), CI_MAIN, default_branch, wanted, read_at)
     if wanted & set(CI_BRANCH):
         runs = _runs(root, gh, since.get("ci.branch", ""), "run", "list", "--json", CI_FIELDS)
         out += _ci(runs, CI_BRANCH, "", wanted, read_at, since.get("ci.branch.ended", ""))

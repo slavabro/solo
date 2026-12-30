@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import datetime as dt
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 
 from ..ports import CaseLog, Notifier, Operator, Tickets
 from . import model
@@ -26,6 +26,7 @@ class Facts:
     gone: frozenset[int] = frozenset()  # what the case is about exists no more
     busy: frozenset[int] = frozenset()  # an open run owns the work the case is about
     starting: frozenset[int] = frozenset()  # the run started for its wake (model.wake_key) still goes on, or can't be read
+    closes: Mapping[int, str] = field(default_factory=dict)  # nothing can clear the case any more: why it closes
 
     @staticmethod
     def read_for(case: Case) -> str:
@@ -199,11 +200,14 @@ class Support:
             self.notifier.send(case.summary, why)
 
     def sweep(self, project: str, facts: Facts, now: dt.datetime, start: bool = True) -> list[Wake]:
-        """Look at every open case: take back one whose run died, end a wait that ran out, close what is gone, and say
-        which runs to start (none unless `start`). Safe at any time and as often as wanted."""
+        """Look at every open case: take back one whose run died, end a wait that ran out, close what is gone or what
+        nothing can clear any more (with its why), and say which runs to start (none unless `start`). Safe at any time
+        and as often as wanted."""
         for case in self.log.cases(project):
             if case.id in facts.gone:
                 self.log.move(case.id, lambda c: model.closed_as(c, model.GONE, now))
+            elif case.id in facts.closes:
+                self.log.move(case.id, lambda c: model.closed_as(c, facts.closes[c.id], now))
             elif case.state == model.HANDLING and facts.has_ended(case):
                 before = any(a.level == model.CRASH and a.round == case.round for a in self.log.attempts(case.id))
                 died = self._attempt(case, case.run, model.CRASH, "support run", model.FAILED, "it ended early", now)

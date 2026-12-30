@@ -1061,31 +1061,69 @@ class Sweeps(Department):
     async def started(self) -> list[Any]:
         return [w async for w in self.client.list_workflows("WorkflowType = 'FlowWorkflow'")]
 
+    CI = ".github/workflows/ci.yml"
+    JOBS = "jobs:\n  t:\n    runs-on: ubuntu-latest\n    steps:\n      - run: true\n"
+    # the full tests, started on pull requests and on pushes to main and the lane's branches
+    TESTS = "name: CI\non:\n  pull_request:\n  push:\n    branches: [main, 'lane/**']\n" + JOBS
+
+    def on_a_pull_request(self, workflow: str = "CI") -> model.Case:
+        """A red run of `workflow` on a pull request's branch, still there, as support took it."""
+        git("push", "-q", "origin", "HEAD:refs/heads/factory/fix", cwd=self.repo)
+        return self.took("ci.branch_failed", workflow=workflow, branch="factory/fix", commit="abc", url="u",
+                         run=str(len(workflow)), cause="work")
+
     async def test_a_ci_case_on_a_pull_requests_branch_closes_once_the_full_tests_no_longer_run_there(self) -> None:
         # nothing is left for a person to close: once the default branch's test workflows no longer start the full
-        # tests on pull requests, no run on a pull request's branch can clear its `ci` case, so the sweep closes it;
-        # the default branch's case stays, as its CI is still told by its newest commit
+        # tests on pull requests, no run on a pull request's branch can clear their `ci` case, so the sweep closes it;
+        # the default branch's case stays (its CI is told by its newest commit), and so does another workflow's that
+        # still runs on pull requests
         from sfactory.ci import github as ci_github
-        ci, jobs = ".github/workflows/ci.yml", "jobs:\n  t:\n    runs-on: ubuntu-latest\n    steps:\n      - run: true\n"
-        before = "name: CI\non:\n  pull_request:\n  push:\n    branches: [main, 'lane/**']\n" + jobs
-        self.merge({ci: before, ".factory.toml": "\n[ci]\n"}, append=True)
-        git("push", "-q", "origin", "HEAD:refs/heads/factory/fix", cwd=self.repo)  # its branch is still there
-        on_pr = self.took("ci.branch_failed", workflow="CI", branch="factory/fix", commit="abc", url="u", run="1",
-                          cause="work")
+        docs = "name: Docs\non:\n  pull_request:\n" + self.JOBS
+        self.merge({self.CI: self.TESTS, ".github/workflows/docs.yml": docs, ".factory.toml": "\n[ci]\n"}, append=True)
+        on_pr, on_docs = self.on_a_pull_request(), self.on_a_pull_request("Docs")
         on_main = self.took("ci.failed", workflow="CI", branch="main", commit="def", url="u", run="2", cause="work")
-        rows = ops.ci_settings_preview(self.settings, PROJECT, {"gate": "CI OK"})
-        self.assertEqual(rows[-1], (ops.CASES_ROW, "1 open", f"closed once this merges: {service.NO_PR_RUNS}"))
-        self.assertNotIn(ops.CASES_ROW, [r[0] for r in ops.ci_settings_preview(
-            self.settings, PROJECT, {"pull_requests": "true"})])  # still started there: a run still clears it
-        await self.sweep()
+        rows, note = ops.ci_settings_preview(self.settings, PROJECT, {"gate": "CI OK"})
+        self.assertEqual(note, "Once this merges, support closes 1 open CI case on pull requests' branches, which no run "
+                               f"can clear any more: {service.NO_PR_RUNS}.")
+        self.assertEqual([r[0] for r in rows], ["Gate", ops.factory_ci.TRIGGER_ROW.format(self.CI)])  # the note: no row
+        self.assertEqual(ops.ci_settings_preview(self.settings, PROJECT, {"pull_requests": "true"})[1], "")  # still
+        await self.sweep()  # started there: a run still clears each
         self.assertNotEqual(self.log.get(on_pr.id).state, model.CLOSED)  # before the rewrite lands: a run may clear it
-        self.merge({ci: ci_github.triggers(before, False, "main")})  # the rewrite's pull request merged
-        said = await self.sweep()
+        self.merge({self.CI: ci_github.triggers(self.TESTS, False, "main")})  # the rewrite's pull request merged
+        await self.sweep()
         closed = self.log.get(on_pr.id)
         self.assertEqual((closed.state, closed.closed_why), (model.CLOSED, service.NO_PR_RUNS))
-        self.assertIn(f"case {on_pr.id} closed: {service.NO_PR_RUNS}", said)
         self.assertNotEqual(self.log.get(on_main.id).state, model.CLOSED)
-        self.assertNotIn(ops.CASES_ROW, [r[0] for r in ops.ci_settings_preview(self.settings, PROJECT, {"gate": "X"})])
+        self.assertNotEqual(self.log.get(on_docs.id).state, model.CLOSED)  # its runs still come on pull requests
+        self.assertEqual(ops.ci_settings_preview(self.settings, PROJECT, {"gate": "X"})[1], "")  # nothing rewritten
+
+    async def test_a_case_log_that_cannot_be_read_is_said_plainly_on_the_confirm_page(self) -> None:
+        self.merge({self.CI: self.TESTS, ".factory.toml": "\n[ci]\n"}, append=True)
+        unread = mock.MagicMock()
+        unread.cases.side_effect = sqlite3.OperationalError("database is locked")
+        with mock.patch.object(service, "case_log", lambda settings: unread):
+            rows, note = ops.ci_settings_preview(self.settings, PROJECT, {"gate": "CI OK"})
+        self.assertEqual(note, "Support's open CI cases on pull requests' branches could not be counted: the support "
+                               "log could not be read.")
+        self.assertNotIn("locked", note)
+        self.assertEqual(rows[-1][0], ops.factory_ci.TRIGGER_ROW.format(self.CI))  # the PR's changes still shown
+
+    async def test_nothing_closes_while_the_workflows_cannot_be_read_or_pull_requests_still_start_them(self) -> None:
+        from sfactory.ci import github as ci_github
+        on = ci_github.triggers(self.TESTS, True, "main")
+        self.merge({self.CI: on, ".factory.toml": "\n[ci]\npull_requests = true\n"}, append=True)
+        case = self.on_a_pull_request()
+        await self.sweep()
+        self.assertNotEqual(self.log.get(case.id).state, model.CLOSED)  # [ci] pull_requests: a run there clears it
+        toml = (self.repo / ".factory.toml").read_text().replace("pull_requests = true\n", "")
+        self.merge({self.CI: ci_github.triggers(self.TESTS, False, "main"), ".factory.toml": toml})
+        refused = service.ci_providers.ProviderError("git show failed")
+        with mock.patch.object(ci_github.GitHubActions, "ci_files", side_effect=refused):
+            self.assertEqual(service.tests_off_pull_requests(self.repo, config.load_committed(self.repo)), frozenset())
+            await self.sweep()
+        self.assertNotEqual(self.log.get(case.id).state, model.CLOSED)  # not known: nothing closes on a guess
+        await self.sweep()
+        self.assertEqual(self.log.get(case.id).closed_why, service.NO_PR_RUNS)
 
     async def test_a_run_that_stands_still_is_signalled_once(self) -> None:
         self.merge({".factory/processes/asks.json": json.dumps(

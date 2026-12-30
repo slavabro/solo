@@ -130,11 +130,17 @@ class CiRenderTest(unittest.TestCase):
         self.assertIn('<option value="true" selected>', on)
         self.assertIn(e(ci_fulltests.label(ci_fulltests.PULL_REQUESTS)), form)
         self.assertIn("and the workflows it rewrites", html)  # the form's info says what the PR touches
+        note = "Once this merges, support closes 2 open CI cases on pull requests' branches, which no run can clear"
         page = ci_pages.confirm_ci_settings(self.settings, "demo",
-                                            [(ci.TRIGGER_ROW, ".github/workflows/ci.yml",
-                                              "rewritten: the factory's starts only")], {"gate": "CI OK"}, "x")
-        self.assertIn(".github/workflows/ci.yml", page)
+                                            [("Gate", "CI OK", "Tests"),
+                                             (ci.TRIGGER_ROW.format(".github/workflows/ci.yml"),
+                                              "a push to main and lane/**, and every push to a pull request",
+                                              "a push to lane/**")], {"gate": "Tests"}, "x", note)
+        self.assertIn(e(ci.TRIGGER_ROW.format(".github/workflows/ci.yml")), page)
+        self.assertIn("a push to main and lane/**, and every push to a pull request", page)  # before and after
         self.assertIn("the test workflows listed above", page)
+        self.assertIn(f'<p class="note">{e(note)}</p>', page)  # a note under the table, not a change of the PR's
+        self.assertIn("these 2 changes", page)
 
     def test_a_down_target_and_a_stuck_job_say_why_and_what_to_do(self):
         queued = job("Tests", M.State.QUEUED, created=NOW - 900, started=None, finished=None)
@@ -383,7 +389,7 @@ class CiServedTest(unittest.TestCase, Isolated, Served):
         self.serve(self, self.settings)
         self.sign_in()
         for name, fake in (("ci_snapshot", lambda settings, name: snap()),
-                           ("ci_settings_preview", mock.MagicMock(return_value=[("Stuck after (minutes)", "10", "15")])),
+                           ("ci_settings_preview", mock.MagicMock(return_value=([("Stuck after (minutes)", "10", "15")], ""))),
                            ("ci_settings_save", mock.AsyncMock(return_value={"workflow": "w"})),
                            ("ci_use", mock.MagicMock(return_value=["order: hosted → pool"])),
                            ("ci_tick", mock.MagicMock(return_value=[]))):
@@ -445,9 +451,12 @@ class CiServedTest(unittest.TestCase, Isolated, Served):
         ops.ci_settings_save.assert_called_once_with(None, self.settings, "local/demo", {"stall_minutes": "15"},  # type: ignore[attr-defined]
                                                      who="desk", person=True)
         self.assertIn("the change runs now", page)  # started: the page never waits on its run
-        ops.ci_settings_preview.return_value = []  # type: ignore[attr-defined]
+        ops.ci_settings_preview.return_value = ([], "")  # type: ignore[attr-defined]
         status, headers, _ = self.post("ci-settings", project="local/demo", stall_minutes="10")
         self.assertIn("Nothing to change", self.get(headers["location"])[2])
+        ops.ci_settings_preview.side_effect = ops.OpError("these runs wait:\n- r1: CI\n- r2: CI\nStop each")  # type: ignore[attr-defined]
+        status, headers, _ = self.post("ci-settings", project="local/demo", stall_minutes="10")
+        self.assertIn("these runs wait:<br>- r1: CI<br>- r2: CI<br>Stop each", self.get(headers["location"])[2])
 
     def test_rerunning_what_is_stuck_needs_no_confirm(self):
         page = self.follow("ci-tick", project="local/demo")

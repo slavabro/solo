@@ -474,9 +474,8 @@ def _listed(value: object) -> list:
     return value
 
 
-# What every refusal over branch waits says after the runs: the person's act that ends the block
-END_WAITS = ("stop each with the flow-stop action (Stop on its run's page), or let CI run on its branch, then try "
-             "again")
+# What every refusal over branch waits says after the runs, a line each: the person's act that ends the block
+END_WAITS = "Stop each from its run's page (Stop), or let CI run on its branch, then try again."
 
 
 def branch_waits(name: str) -> list[str]:
@@ -502,8 +501,9 @@ def _triggers(provider: Provider, files: dict[str, str], default_branch: str, pr
     except TriggerError as e:
         raise CiSettingsError(f"the test workflows' triggers cannot be written: {e}") from None
     if rewritten and (waiting := branch_waits(project)):
+        runs = "".join(f"\n- {w}" for w in waiting)
         raise CiSettingsError("the test workflows' triggers cannot change yet: these runs wait for CI on a branch, "
-                              f"which the new triggers would never start: {'; '.join(waiting)}. {END_WAITS}")
+                              f"which the new triggers would never start:{runs}\n{END_WAITS}")
     return rewritten
 
 
@@ -632,15 +632,25 @@ def _committed_toml(proj: Project) -> str:
     return config_mod.text_at(proj.root, config_mod.revision(proj.root, proj.default_branch).code) or ""  # [ci] is the code's
 
 
-# The confirm page's row for each test workflow whose triggers a [ci] change rewrites
-TRIGGER_ROW = "Test workflow triggers"
+# The confirm page's row for each test workflow whose triggers a [ci] change rewrites, by its file
+TRIGGER_ROW = "What starts the full tests in {}"
 
 
-def settings_preview(root: Path, fields: dict[str, str]) -> list[tuple[str, str, str]]:
+@dataclass(frozen=True)
+class Preview:
+    """What a `[ci]` change would do: its (what, before, after) rows, and the names the full tests' runs carry when its
+    PR rewrites their workflows so they start on no pull request (`off_pull_requests`; () when they still start there
+    or nothing is rewritten)."""
+    rows: list[tuple[str, str, str]]
+    off_pull_requests: tuple[str, ...] = ()
+
+
+def settings_preview(root: Path, fields: dict[str, str]) -> Preview:
     """What the form would change in the project's [ci], as its default branch has it: (what, before, after) rows,
-    validated by the reader every run uses, then a row for each test workflow whose triggers the PR rewrites.
-    CiSettingsError with the reason when the form can't be written, or the triggers can't be rewritten now
-    (`_triggers`, the same refusal the change makes)."""
+    validated by the reader every run uses, then a row for each test workflow whose triggers the PR rewrites, with
+    what starts the full tests in it before and after (`Provider.trigger_words`). CiSettingsError with the reason when
+    the form can't be written, or the triggers can't be rewritten now (`_triggers`, the same refusal the change
+    makes)."""
     from . import write
 
     proj = project(root)
@@ -648,7 +658,10 @@ def settings_preview(root: Path, fields: dict[str, str]) -> list[tuple[str, str,
     provider = for_project(root, after)
     files = provider.ci_files(config_mod.revision(proj.root, proj.default_branch).code)  # as `_committed_toml` reads
     rewritten = _triggers(provider, files, proj.default_branch, proj.name)
-    return changed + [(TRIGGER_ROW, path, "rewritten: the factory's starts only") for path in rewritten]
+    rows = changed + [(TRIGGER_ROW.format(path), provider.trigger_words(files[path]), provider.trigger_words(text))
+                      for path, text in rewritten.items()]
+    off = () if not rewritten or after.pull_requests else tuple(name for name, _ in provider.full_tests(files))
+    return Preview(rows, off)
 
 
 def settings_change(cfg: config_mod.Config, name: str, fields: dict[str, str]) -> Callable[[Path], tuple[list[str], str, str]]:

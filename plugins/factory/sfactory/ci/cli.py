@@ -216,8 +216,9 @@ def main(argv: list[str], repo: Path | None = None) -> int:
             rewritten = provider.trigger_files(provider.ci_files(None), cfg.default_branch)
             if rewritten and (waiting := control.branch_waits(cfg.project)):
                 print("the test workflows' triggers are not written: these runs wait for CI on a branch, which the "
-                      f"new triggers would never start ({control.END_WAITS}):")
+                      "new triggers would never start:")
                 print("\n".join(f"    {w}" for w in waiting))
+                print(control.END_WAITS)
                 return 1
             for path, text in rewritten.items():
                 (cfg.root / path).write_text(text)

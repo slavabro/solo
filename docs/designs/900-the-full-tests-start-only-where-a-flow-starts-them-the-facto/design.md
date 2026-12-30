@@ -1088,3 +1088,14 @@ schemes = ["light", "dark"]
   preview and by the engine's row for cases, and the preview reads the workflows at the default branch's committed
   revision, as `_committed_toml` reads `.factory.toml`. `events._tip` takes a per-read cache so one read asks for a
   branch's tip once. Recommended: keep; each fills a detail the design left open in the repo's own pattern.
+- [ ] Build, after the review's bar (12 findings): five more files. `runtime/factory_runtime/support/core/support.py`
+  gains `Facts.closes` (case id → why), which `Support.sweep` closes through `model.closed_as`, so the support core
+  makes every case transition; the engine's `facts()` hands it the stranded cases (only the full tests' own workflows'),
+  and `_close_stranded` is gone. `runtime/factory_runtime/support/testing/cases.py` holds the conformance case.
+  `engine/engine/api.py` and `engine/engine/desk/server.py` carry the preview's note ("" when none) beside its rows,
+  so the cases count is a note under the confirm table, not a row the title counts. `engine/engine/desk/pages.py`
+  `error_page` shows a refusal's lines as lines, so each waiting run sits on its own. The port gains
+  `Provider.trigger_words` (what starts the full tests in a workflow, in plain words), the confirm row's before and
+  after, and `control.settings_preview` returns a `Preview` (its rows, and the full tests' names when its PR leaves
+  them off pull requests), so `ops` no longer applies the form itself. Recommended: keep them; each is the fix a
+  finding names, and no file of the 20 holds the core's transitions, the API's preview or the error page.

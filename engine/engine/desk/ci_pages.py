@@ -568,15 +568,16 @@ def confirm_ci_use(settings: EngineSettings, name: str, snap: Snapshot | None, o
 
 
 def confirm_ci_settings(settings: EngineSettings, name: str, rows: list[tuple[str, str, str]], fields: dict[str, str],
-                        form: str) -> str:
-    """The changes to [ci], before → after, and the one button that opens the PR."""
+                        form: str, note: str = "") -> str:
+    """The changes to [ci], before → after, and the one button that opens the PR; `note` (ops.ci_settings_preview:
+    what happens once it merges, no change of its own) under the table, outside the count."""
     tbl = table([Col("", phone=False), Col("Now"), Col("After")],
                 [[f"<strong>{e(what)}</strong>", _lines(before), f"<strong>{_lines(after)}</strong>"]
                  for what, before, after in rows])
     body = (f"<p><strong>{e(project_label(name))}</strong> · <code>.factory.toml</code> [ci]</p>{tbl}"
             "<p class=\"note\">This opens one PR that changes the [ci] table, and the router workflow and the test "
             "workflows listed above when the change rewrites them. Runs read the default branch, so it applies once "
-            "you merge it.</p>")
+            "you merge it.</p>" + (f'<p class="note">{e(note)}</p>' if note else ""))
     title = "Open a PR for this change?" if len(rows) == 1 else f"Open a PR for these {len(rows)} changes?"
     return confirm_page(settings, title, body, "ci-settings", {"project": name, **fields}, "Open the PR", form,
                         ci_url(name) + "#settings")

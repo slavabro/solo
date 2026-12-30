@@ -75,7 +75,6 @@ from engine.factory import ci_fulltests as factory_ci_fulltests
 from engine.factory import ci_model as factory_ci_model
 from engine.factory import ci_providers as factory_ci_providers
 from engine.factory import ci_settings as factory_ci_settings
-from engine.factory import ci_write as factory_ci_write
 from engine.factory import cost as factory_cost
 from engine.factory import identity as factory_identity
 from engine.factory import lenses as factory_lenses
@@ -4232,32 +4231,32 @@ def set_user_settings(settings: EngineSettings, fields: dict[str, str], who: Who
     return rows
 
 
-# The confirm page's row for support's `ci` cases a [ci] change leaves no run to clear (engine/support/service.py)
-CASES_ROW = "Support CI cases on pull requests' branches"
-
-
-def ci_settings_preview(settings: EngineSettings, project_id: str, fields: dict[str, str]) -> list[tuple[str, str, str]]:
-    """What a change to the project's [ci] would do, before anything is written: (what, before, after) rows. When its
-    PR rewrites the test workflows so the full tests no longer start on pull requests, a last row says how many of
-    support's `ci` cases on a pull request's branch close once it merges (support's sweep closes them then)."""
+def ci_settings_preview(settings: EngineSettings, project_id: str,
+                        fields: dict[str, str]) -> tuple[list[tuple[str, str, str]], str]:
+    """What a change to the project's [ci] would do, before anything is written: its (what, before, after) rows, and a
+    note ("" when none): when its PR rewrites the test workflows so the full tests start on no pull request, how many
+    of support's `ci` cases of theirs on a pull request's branch close once it merges (support's sweep closes them
+    then, engine/support/service.py). The note is no change the PR makes, so it is not a row."""
     from engine.support import service as support_service  # here, not at the top: it imports this module
 
     root = ci_root(settings, project_id)
     try:
-        rows = list(factory_ci.settings_preview(root, fields))
-        if not any(what == factory_ci.TRIGGER_ROW for what, _, _ in rows):
-            return rows
-        proj = factory_ci.project(root)
-        if factory_ci_write.from_fields(factory_ci_write.to_raw(proj.settings), fields).get("pull_requests", False):
-            return rows  # they go on starting on pull requests: a run there still clears each case
+        shown = factory_ci.settings_preview(root, fields)
+        proj = factory_ci.project(root) if shown.off_pull_requests else None
     except factory_ci_settings.CiSettingsError as e:
         raise OpError(str(e)) from None
-    closes = f"closed once this merges: {support_service.NO_PR_RUNS}"
+    if proj is None:
+        return list(shown.rows), ""
     try:
-        open_ = len(support_service.stranded(support_service.case_log(settings).cases(proj.name), proj.default_branch))
-    except sqlite3.Error as e:
-        return [*rows, (CASES_ROW, f"not read: {e}", closes)]
-    return [*rows, (CASES_ROW, f"{open_} open", closes)] if open_ else rows
+        cases = support_service.stranded(support_service.case_log(settings).cases(proj.name), proj.default_branch,
+                                         shown.off_pull_requests)
+    except sqlite3.Error:
+        return list(shown.rows), ("Support's open CI cases on pull requests' branches could not be counted: the "
+                                  "support log could not be read.")
+    if not cases:
+        return list(shown.rows), ""
+    return list(shown.rows), (f"Once this merges, support closes {ui_fmt.plural(len(cases), 'open CI case')} on pull "
+                              f"requests' branches, which no run can clear any more: {support_service.NO_PR_RUNS}.")
 
 
 async def ci_settings_save(client: Client, settings: EngineSettings, project_id: str, fields: dict[str, str],
@@ -4266,7 +4265,7 @@ async def ci_settings_save(client: Client, settings: EngineSettings, project_id:
     flow (engine/settings_change.py); logged with each setting before and after."""
     from engine import settings_change
 
-    rows = await asyncio.to_thread(ci_settings_preview, settings, project_id, fields)
+    rows, _ = await asyncio.to_thread(ci_settings_preview, settings, project_id, fields)
     if not rows:
         raise OpError("nothing to change: the form matches the project's [ci]")
     made = await settings_change.change(client, settings, project_id, "ci", "", fields, who, person)

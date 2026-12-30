@@ -11,7 +11,7 @@ import re
 import sqlite3
 import traceback
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -336,7 +336,10 @@ async def facts(client: Client, settings: EngineSettings, support: Support, repo
         there = heads(repo) if on_branch else None
         gone = {c.id for c in on_branch if there is not None and c.data["branch"] not in there}
         busy = {c.id for c in on_branch if _busy(settings, c)}
-        return Facts(frozenset(ended), frozenset(gone), frozenset(busy), frozenset(starting))
+        on_prs = on_pull_requests(cases, cfg.default_branch)  # the workflows are read only for them
+        tests = tests_off_pull_requests(repo, cfg) if on_prs else frozenset()
+        closes = {c.id: NO_PR_RUNS for c in stranded(on_prs, cfg.default_branch, tests)}
+        return Facts(frozenset(ended), frozenset(gone), frozenset(busy), frozenset(starting), closes)
 
     return await asyncio.to_thread(rest)
 
@@ -478,37 +481,36 @@ def _failed(e: BaseException) -> str:
 NO_PR_RUNS = "this project's full tests no longer run on pull requests"
 
 
-def stranded(cases: list[model.Case], default_branch: str) -> list[model.Case]:
+def on_pull_requests(cases: list[model.Case], default_branch: str) -> list[model.Case]:
     """The open `ci` cases on a pull request's branch: neither a lane branch (the lane's own, never a case) nor the
     default branch (its CI is told by its newest commit, wherever the factory ran it). Only a run on that branch
-    clears one, and once the project's full tests no longer start on pull requests (`no_pr_runs`) none comes."""
+    clears one."""
     return [c for c in cases if c.kind == "ci" and c.state != model.CLOSED
             and (branch := c.data.get("branch", "")) and branch != default_branch
             and not branch.startswith(factory_events.LANE_HEADS)]
 
 
-def no_pr_runs(root: Path, cfg: Any) -> bool:
-    """Whether the project's full tests no longer start on pull requests, as its default branch has its workflows:
-    `[ci] pull_requests` off, and the workflows of the full tests already as the factory writes their triggers (the CI
-    port has none to rewrite). False when that cannot be read, or no workflow is known as the full tests."""
+def stranded(cases: list[model.Case], default_branch: str, tests: Collection[str]) -> list[model.Case]:
+    """Those of `on_pull_requests` raised by the full tests' workflows `tests`, once these no longer start on pull
+    requests (`tests_off_pull_requests`): no run comes to clear them. Another workflow's case (a docs check that still
+    runs on pull requests) is never one."""
+    return [c for c in on_pull_requests(cases, default_branch) if c.data.get("workflow") in tests]
+
+
+def tests_off_pull_requests(root: Path, cfg: Any) -> frozenset[str]:
+    """The names the full tests' runs carry, once they no longer start on pull requests as the default branch has its
+    workflows: `[ci] pull_requests` off, and those workflows already as the factory writes their triggers (the CI port
+    has none to rewrite). None when that cannot be read, or no workflow is known as the full tests."""
     if cfg.ci.pull_requests:
-        return False
+        return frozenset()
     provider = ci_providers.for_project(root, cfg.ci)
     try:
         files = provider.ci_files(config.revision(root, cfg.default_branch).code)
-        return bool(provider.full_tests(files)) and not provider.trigger_files(files, cfg.default_branch)
+        if provider.trigger_files(files, cfg.default_branch):
+            return frozenset()
+        return frozenset(name for name, _ in provider.full_tests(files))
     except (ci_providers.ProviderError, config.ConfigError):  # TriggerError among them: not known, nothing closes
-        return False
-
-
-def _close_stranded(root: Path, cfg: Any, log: Any, now: dt.datetime) -> list[str]:
-    """Close each `ci` case no run can clear any more (`stranded`), once the default branch's workflows no longer
-    start the full tests on pull requests: a person never has to. What it closed, in words."""
-    cases = stranded(log.cases(cfg.project), cfg.default_branch)
-    if not cases or not no_pr_runs(root, cfg):
-        return []
-    return [f"case {c.id} closed: {NO_PR_RUNS}" for c in cases
-            if log.move(c.id, lambda held: model.closed_as(held, NO_PR_RUNS, now)) is not None]
+        return frozenset()
 
 
 def _limits(settings: EngineSettings, project: str, log: Any, now: dt.datetime) -> list[EmitInput]:
@@ -570,7 +572,6 @@ async def sweep(client: Client, settings: EngineSettings, repo: Path, now: dt.da
         await flow_acts.emit(client, settings, stuck.model_copy(update={"repo": str(repo)}))
     support = compose(client, settings, repo, cfg)
     said += await _end_left_asking(client, settings, cfg, support.log)
-    said += await asyncio.to_thread(_close_stranded, repo, cfg, support.log, now)
     for owner, read, key, tag in (("the limits", _limits, factory_limits.CASE_KEY, "limits"),
                                   ("the lane", _landing, lane_queue.CASE_KEY, "lane")):
         try:

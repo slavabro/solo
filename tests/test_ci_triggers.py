@@ -164,7 +164,7 @@ class GitHubTriggersTest(unittest.TestCase):
         self.assertEqual(list(written), [ci])
         problems = p.trigger_problems(files, "main")
         self.assertEqual(problems, [f"{ci} also starts the full tests on a push to main and on every push to a pull "
-                                    "request: `factory ci init`, or saving CI's settings, rewrites its triggers"])
+                                    "request: run factory ci init, or save CI's settings, to rewrite its triggers"])
         after = {**files, **written}
         self.assertEqual((p.trigger_files(after, "main"), p.trigger_problems(after, "main")), ({}, []))
         self.assertEqual(p.full_tests(after), p.full_tests(files))
@@ -180,6 +180,26 @@ class GitHubTriggersTest(unittest.TestCase):
             p.trigger_files(orphaned, "main")
         self.assertTrue(any(s.startswith(f"{ci}: the factory cannot write its triggers") for s in
                             p.trigger_problems(orphaned, "main")))
+
+    def test_a_branches_ignore_beside_the_lanes_branches_alone_is_named_and_rewritten(self):
+        ci = f"{W}ci.yml"
+        ignoring = ("name: CI\non:\n  push:\n    branches: ['lane/**']\n    branches-ignore: ['wip/**']\n" + JOBS)
+        p, files = provider(), {ci: ignoring}
+        self.assertEqual(p.trigger_problems(files, "main"),
+                         [f"{ci} lists branches-ignore beside branches under push, which GitHub refuses: run factory ci "
+                          "init, or save CI's settings, to rewrite its triggers"])
+        written = p.trigger_files(files, "main")
+        self.assertEqual(list(written), [ci])
+        self.assertNotIn("branches-ignore", written[ci])
+        self.assertEqual(p.trigger_problems(written, "main"), [])
+
+    def test_what_starts_them_reads_in_plain_words(self):
+        p = provider()
+        self.assertEqual(p.trigger_words(USUAL), "a push to main and lane/**, and every push to a pull request")
+        self.assertEqual(p.trigger_words(github.triggers(USUAL, False, "main")), "a push to lane/**")
+        self.assertEqual(p.trigger_words(github.triggers(USUAL, True, "main")),
+                         "a push to lane/**, and every push to a pull request")
+        self.assertNotIn("`", " ".join(p.trigger_problems({f"{W}ci.yml": USUAL, f"{W}x.yml": ORPHANED}, "main")))
 
     def test_a_workflow_waiting_on_their_runs_where_they_no_longer_run_is_named(self):
         files, p = full_tests_files(), provider()
@@ -315,7 +335,7 @@ class InitCheckTest(Repo, unittest.TestCase):
         code, said = cli_run(root, "init")
         self.assertEqual(code, 1)
         self.assertIn(run.id, said)
-        self.assertIn("flow-stop", said)
+        self.assertIn(control.END_WAITS, said)
         self.assertTrue((root / github.ROUTER_PATH).is_file() and (root / github.SUITE_PATH).is_file())
         self.assertEqual((root / W / "ci.yml").read_text(), before)
         runlog.finish(run.id, "stopped")
@@ -364,8 +384,8 @@ class SettingsChangeTest(Repo, unittest.TestCase):
         for fields in ({"pull_requests": "true"}, {"gate": "Tests"}):  # every change, while the triggers differ
             with self.subTest(fields=fields), self.assertRaises(CiSettingsError) as said:
                 self.change(root, fields)
-            self.assertIn(run.id, str(said.exception))
-            self.assertIn("flow-stop", str(said.exception))
+            self.assertIn(f"\n- {run.id}", str(said.exception))  # a run a line
+            self.assertTrue(str(said.exception).endswith(f"\n{control.END_WAITS}"))
             self.assertEqual(self.tree(root), before)
         done = self.repo({f"{W}ci.yml": FACTORY_CI})
         touched, _, _ = self.change(done, {"gate": "Tests"})  # no rewrite pending: the same wait refuses nothing
@@ -379,16 +399,19 @@ class SettingsChangeTest(Repo, unittest.TestCase):
 
     def test_the_preview_lists_the_rewritten_workflows_and_refuses_as_the_change_does(self):
         root = self.repo({f"{W}ci.yml": USUAL, f"{W}docs.yml": DOCS})
-        rows = control.settings_preview(root, {"gate": "Tests"})
-        self.assertEqual(rows[0][0], "Gate")
-        self.assertEqual(rows[-1], (control.TRIGGER_ROW, f"{W}ci.yml", "rewritten: the factory's starts only"))
-        self.assertEqual(control.settings_preview(root, {"gate": "CI OK"}),
-                         [(control.TRIGGER_ROW, f"{W}ci.yml", "rewritten: the factory's starts only")])
+        shown = control.settings_preview(root, {"gate": "Tests"})
+        row = (control.TRIGGER_ROW.format(f"{W}ci.yml"), "a push to main and lane/**, and every push to a pull request",
+               "a push to lane/**")  # what starts them now and after, never only a path
+        self.assertEqual((shown.rows[0][0], shown.rows[-1], shown.off_pull_requests), ("Gate", row, ("CI",)))
+        self.assertEqual(control.settings_preview(root, {"gate": "CI OK"}), control.Preview([row], ("CI",)))
+        on = control.settings_preview(root, {"pull_requests": "true"})  # they go on starting on pull requests
+        self.assertEqual((on.rows[-1][2], on.off_pull_requests),
+                         ("a push to lane/**, and every push to a pull request", ()))
         run = self.waiting(self.project(root), BRANCH, {"branch": "factory/x"}, "F-1")
         with self.assertRaises(CiSettingsError) as said:
             control.settings_preview(root, {"gate": "Tests"})
         self.assertIn(run.id, str(said.exception))
-        self.assertIn("flow-stop", str(said.exception))
+        self.assertIn(control.END_WAITS, str(said.exception))
 
 
 class ReplayTest(unittest.TestCase):

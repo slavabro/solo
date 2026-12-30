@@ -889,6 +889,9 @@ class FakeProvider(Provider):
         return [f"{path} starts the full tests elsewhere" for _, path in self.full_tests(files)
                 if files.get(path) != self._triggered()]
 
+    def trigger_words(self, text):
+        return text.removeprefix("on: ").strip().replace("\n", ", ")
+
 
 class FakeTriggerContract(TriggerContract, unittest.TestCase):
     """The stand-in CI system keeps the trigger rules."""

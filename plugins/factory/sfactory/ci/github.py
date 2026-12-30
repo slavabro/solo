@@ -458,7 +458,7 @@ class GitHubActions(Provider):
         from ..events import LANE_HEADS
         from ..merge.decide import glob_regex
 
-        on, fix = self.settings.pull_requests, ": `factory ci init`, or saving CI's settings, rewrites its triggers"
+        on, fix = self.settings.pull_requests, ": run factory ci init, or save CI's settings, to rewrite its triggers"
         problems, names = [], set()
         for name, path in self.full_tests(files):
             names.add(name)
@@ -470,11 +470,11 @@ class GitHubActions(Provider):
                 problems.append(f"{path}: the factory cannot write its triggers: {e}")
                 continue
             extra = [b for b in push_branches(have) or [] if b != f"{LANE_HEADS}**"]
-            starts = ([f"on a push to {' and '.join(extra)}"] if extra else []) + (
-                ["on every push to a pull request"] if "pull_request" in on_events(have) and not on else [])
+            starts = ([f"a push to {' and '.join(extra)}"] if extra else []) + (
+                [PR_WORDS] if "pull_request" in on_events(have) and not on else [])
             said = len(problems)
             if starts:
-                problems.append(f"{path} also starts the full tests {' and '.join(starts)}{fix}")
+                problems.append(f"{path} also starts the full tests on {' and on '.join(starts)}{fix}")
             if on and "pull_request" not in on_events(have):
                 problems.append(f"{path} does not start the full tests on pull requests, which [ci] pull_requests "
                                 f"asks{fix}")
@@ -492,6 +492,12 @@ class GitHubActions(Provider):
                                 f"{' and '.join(branches)}, where the full tests no longer run, so it will never start: "
                                 f"have it listen for the lane's branches ({LANE_HEADS}**), or start it another way")
         return problems
+
+    def trigger_words(self, text: str) -> str:
+        push = push_branches(text)
+        starts = ([f"a push to {' and '.join(push)}" if push else "a push to any branch"] if push is not None else []) + (
+            [PR_WORDS] if "pull_request" in on_events(text) else [])
+        return ", and ".join(starts) or "nothing the factory owns"
 
     def _attempt_log(self, pipeline_id: str, n: int) -> str:
         """The failed jobs' log of one attempt (`gh run view --attempt`); "" when GitHub no longer keeps it."""
@@ -910,6 +916,9 @@ def on_events(text: str) -> set[str]:
     return set() if block is None else set(re.findall(r"[\w-]+", block.short)) if block.short else set(block.events)
 
 
+# How every reading of a workflow's triggers says the pull-request start (trigger_problems, trigger_words)
+PR_WORDS = "every push to a pull request"
+
 # The trailing comment on the one line the factory writes in a workflow of the full tests: what owns it
 OWNED = "  # the factory's starts only (factory ci init): the full tests run where a flow starts them"
 
@@ -927,7 +936,7 @@ def triggers(text: str, pull_requests: bool, default_branch: str) -> str:
 
     lane, lines, block = f"{LANE_HEADS}**", text.split("\n"), on_block(text)
     if block is None or block.short or "push" not in block.events or not push_branches(text):
-        raise TriggerError("its push does not list its branches under `on:` in the long form, as a workflow of the "
+        raise TriggerError("its push does not list its branches under on: in the long form, as a workflow of the "
                            "full tests does")
     push, stop = block.events["push"]
     keys, has_pr = _keys(lines, push, stop), "pull_request" in block.events
@@ -940,7 +949,7 @@ def triggers(text: str, pull_requests: bool, default_branch: str) -> str:
         if CONCURRENCY not in text:
             if any(re.match(r"concurrency:", x) for x in lines):
                 raise TriggerError("it would start on pull requests with a concurrency of its own: put the factory's "
-                                   f"in its place first:\n{CONCURRENCY}")
+                                   f"concurrency in its place first:\n{CONCURRENCY}")
             add += ["", *CONCURRENCY.rstrip("\n").split("\n")]
         edits.append((block.end, block.end, add))
     if has_pr and not pull_requests:
@@ -956,7 +965,7 @@ def triggers(text: str, pull_requests: bool, default_branch: str) -> str:
     kept = "\n".join(out)
     for anchor in re.findall(r"&([\w-]+)", "\n".join(dropped)):
         if re.search(r"\*" + re.escape(anchor) + r"\b", kept):
-            raise TriggerError(f"a line the factory drops defines the anchor `&{anchor}`, which a kept line uses: "
+            raise TriggerError(f"a line the factory drops defines the anchor &{anchor}, which a kept line uses: "
                                "define it on a line the factory keeps first")
     return kept
 

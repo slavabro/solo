@@ -406,6 +406,14 @@ class SupportCases(_Cases):
         self.assertEqual(self.wakes(Facts(gone=frozenset({case.id}))), [])
         self.assertEqual(self.case(case.id).closed_why, model.GONE)
 
+    def test_what_nothing_can_clear_closes_with_its_why(self) -> None:
+        case, other = self.signal(), self.signal(lamp="b")
+        woken = self.wakes(Facts(closes={case.id: "no run can clear it any more"}))
+        self.assertEqual([w.case.id for w in woken], [other.id])
+        self.assertEqual((self.case(case.id).state, self.case(case.id).closed_why),
+                         (model.CLOSED, "no run can clear it any more"))
+        self.assertNotEqual(self.case(other.id).state, model.CLOSED)
+
     def test_a_dropped_ticket_closes_the_case_and_a_done_one_is_checked(self) -> None:
         tickets = (("a", "dropped", model.CLOSED, ""), ("b", "done", model.WAITING, model.VERIFY))
         self.support = self.department(policy=Policy(max_handling=len(tickets)))  # all handled at once
