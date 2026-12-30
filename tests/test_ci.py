@@ -18,7 +18,7 @@ import isolation  # noqa: F401,E402 — the user's state is never touched (tests
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
 from ci_contract import StartContract  # noqa: E402
 
-from sfactory import config  # noqa: E402
+from sfactory import atonce, config  # noqa: E402
 from sfactory import engine as install  # noqa: E402
 from sfactory.ci import cli, control, github, graph, measure, policy, providers, view, write  # noqa: E402
 from sfactory.ui import fmt  # noqa: E402
@@ -433,6 +433,23 @@ class GitHubTest(unittest.TestCase):
             "repos/{owner}/{repo}/actions/runs?head_sha=abc123&per_page=100&page=1",
             "repos/{owner}/{repo}/actions/runs?head_sha=abc123&per_page=100&page=2"])
 
+    def test_a_list_that_says_its_total_asks_the_rest_of_its_pages_side_by_side_each_once(self):
+        """A week of runs (846 on this project) costs the first page and then one round, not a call per page in turn:
+        GitHub's answer says how many there are; a run that moved to the next page while they were read is kept once."""
+        one = dict(RUNS["workflow_runs"][0])
+        total = 846
+        pages = {n: [{**one, "id": i} for i in range((n - 1) * 100, min(n * 100, total))] for n in range(1, 10)}
+        pages[2] = [pages[1][-1], *pages[2]]  # shifted by a new run while they were read
+
+        def page(path):
+            return {"total_count": total, "workflow_runs": pages[int(path.rsplit("page=", 1)[1])]}
+        p, fake = self.provider(gh_routes({("GET", "repos/{owner}/{repo}/actions/runs?created="): page}))
+        got = p.pipelines_where(since=NOW)
+        self.assertEqual(len(got), total)
+        self.assertEqual(len({r.id for r in got}), total)
+        asked = sorted(int(c[1].rsplit("page=", 1)[1]) for c in fake.calls)
+        self.assertEqual(asked, list(range(1, 10)))  # each page once
+
     def test_runs_of_a_branch_since_a_time_ask_github_for_just_those(self):
         p, fake = self.provider(gh_routes({("GET", "repos/{owner}/{repo}/actions/runs?branch="): RUNS}))
         p.pipelines_where(branch="main", since=NOW)
@@ -675,6 +692,11 @@ class FakeProvider(Provider):
             raise ProviderError(f"the CI system could not be reached to drop {name}")
         self.left.discard(name)
         self.forgot.append(name)
+
+    def names_left(self):
+        if self.unreachable:
+            raise ProviderError("the CI system could not be reached to read what starts left")
+        return tuple(sorted(self.left))
 
     def full_tests_rule(self):
         return "a workflow counts as them when the fake says so"
@@ -1216,6 +1238,40 @@ class HeldJobsTest(OwnState, unittest.TestCase):
         [got] = control.held_jobs("acme/App", p, [two], NOW - 10_000)
         self.assertEqual(got.jobs[0].state, State.PASSED)  # not served: asked again
         self.assertEqual(p.asked_jobs, ["r/1", "r/2", "r/2"])
+
+    def test_a_first_attempt_held_by_the_run_alone_is_served_after_the_deploy(self):
+        """What an earlier engine held under the run id alone is still true of a run on its first attempt: the first
+        read after the deploy asks none of them again."""
+        runs = [pipe(f"r{i}", jobs=[job("Tests", started=NOW - 300, finished=NOW - 200)]) for i in range(409)]
+        control.update_memory("acme/App", lambda m: {**m, control.HELD: {p.id: {"at": NOW, "jobs": [
+            ["Tests", "passed", None, NOW - 300, NOW - 200]]} for p in runs}})
+        p = Counting(settings(), {}, runs)
+        got = control.held_jobs("acme/App", p, runs, NOW - 10_000)
+        self.assertEqual(p.asked_jobs, [])
+        self.assertTrue(all(g.jobs and g.jobs[0].state is State.PASSED for g in got))
+
+    def test_a_read_asks_one_round_and_keeps_each_answer_as_it_comes(self):
+        runs = [pipe(f"r{i}", jobs=[job("Tests", started=NOW - 300, finished=NOW - 200)]) for i in range(7)]
+
+        class Stopped(BaseException):
+            """A read cut short (a stopped command)."""
+
+        class StopsAtThird(Counting):
+            def jobs(self, p):
+                if len(self.asked_jobs) == 2:
+                    self.asked_jobs.append("stopped")
+                    raise Stopped()
+                return super().jobs(p)
+
+        with mock.patch.object(atonce, "machine", return_value=atonce.AtOnce(remote=1)):  # one at a time: in order
+            p = StopsAtThird(settings(), {}, runs)
+            with self.assertRaises(Stopped):
+                control.held_jobs("acme/App", p, runs, NOW - 10_000, control.Round(5))
+            self.assertEqual(sorted(control.read_memory("acme/App")[control.HELD]), ["r0/1", "r1/1"])  # kept
+            p = Counting(settings(), {}, runs)
+            got = control.held_jobs("acme/App", p, runs, NOW - 10_000, control.Round(3))
+        self.assertEqual(p.asked_jobs, ["r2/1", "r3/1", "r4/1"])  # goes on where the last stopped, one round of them
+        self.assertEqual([g.jobs is not None for g in got], [True] * 5 + [False] * 2)  # past the round: not read yet
 
 
 class TipTest(OwnState, unittest.TestCase):

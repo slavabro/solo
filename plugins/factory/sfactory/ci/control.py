@@ -24,9 +24,10 @@ from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 from .. import config as config_mod
-from .. import display, identity, locks, stores
+from .. import atonce, display, identity, locks, stores
 from .. import engine as install
 from ..merge.checks import DOCS_ONLY, NO_CI
 from ..ui import fmt
@@ -171,8 +172,12 @@ def read(proj: Project, provider: Provider, now: float) -> Read:
     order, source, note = order_in_force(s, live)
     runners = provider.runners()
     since = now - s.listed_hours * 3600
-    pipelines = [_with_jobs(provider, p) if not p.state.finished or (p.created or 0.0) >= since else p
-                 for p in provider.pipelines(since)]
+    listed = provider.pipelines(since)
+    wanted = [i for i, p in enumerate(listed) if not p.state.finished or (p.created or 0.0) >= since]
+    pipelines = list(listed)
+    for i, got in zip(wanted, atonce.run(lambda i: _with_jobs(provider, listed[i]), wanted,
+                                          atonce.machine().remote)):  # each run's jobs asked side by side
+        pipelines[i] = got
     memory = read_memory(proj.name)
     held, seen = (_times(memory.get(k)) for k in ("held", "seen"))
     refused, started = policy.refusals(pipelines, s.targets)
@@ -283,8 +288,9 @@ HELD = "jobs"  # the memory's key for the finished runs' jobs a usual is read fr
 def pipeline(root: Path, pipeline_id: str, provider: Provider | None = None,
              now: float | None = None) -> tuple[CiSettings, view_mod.View | None]:
     """One pipeline's meaning (view.py), with its usual times from the earlier passing runs of the same workflow on any
-    branch (the full tests run where a flow starts them, not on the default branch), every one the record's window
-    holds (engine.toml `retention_days`); None when the CI system has no such pipeline."""
+    branch (the full tests run where a flow starts them, not on the default branch) the record's window holds
+    (engine.toml `retention_days`): those held, and one round more (`Round`), so a view never waits on a cold memory
+    and each one reads further; None when the CI system has no such pipeline."""
     proj = project(root)
     provider = provider or for_project(proj.root, proj.settings)
     found = provider.pipeline(pipeline_id)
@@ -298,35 +304,79 @@ def pipeline(root: Path, pipeline_id: str, provider: Provider | None = None,
     earlier = [p for p in provider.pipelines_where(enough=older)
                if p.workflow == found.workflow and p.state is State.PASSED and p.id != found.id
                and p.created is not None and since <= p.created < until]
-    history = held_jobs(proj.name, provider, earlier, since)
+    history = [p for p in held_jobs(proj.name, provider, earlier, since) if p.jobs is not None]
     return proj.settings, view_mod.build(_with_jobs(provider, found), proj.settings, provider.plumbing(), history)
 
 
-def held_jobs(name: str, provider: Provider, runs: list[Pipeline], since: float) -> list[Pipeline]:
-    """`runs` (finished), each with its jobs. A finished run's jobs never change, so each run's are asked of the CI
-    system once and held in the memory, keyed by the run and its attempt (a re-run keeps its run's id, and its jobs
-    are its last attempt's), until the run is older than `since` (the record's window): a view costs calls only for the
-    runs it has not seen, however many the window holds. What is held is what a usual reads of a job: its name, state
-    and times."""
-    held = read_memory(name).get(HELD, {})
+@dataclass
+class Round:
+    """What one read may still ask the CI system for about finished runs it does not hold: one round of calls at once
+    (`[at_once] remote`, the most calls the forge takes at once), asked side by side, so a read takes about as long as
+    one call however many runs the window holds, and a caller (a face, the Desk's stop) never waits on a cold memory.
+    The runs past it are left for the next read, which goes on from them, since what each read asks is held as it
+    comes. `held_jobs` and `held_attempts` draw on the same round, so one read asks at most one round over both."""
+    left: int
+
+    @classmethod
+    def one(cls) -> Round:
+        return cls(atonce.machine().remote)
+
+    def take(self, wanted: int) -> int:
+        got = min(wanted, self.left)
+        self.left -= got
+        return got
+
+
+def _hold(name: str, section: str, runs: list[Pipeline], since: float, round_: Round | None,
+          load: Callable[[dict, Pipeline], Any], ask: Callable[[Pipeline], Any],
+          store: Callable[[Pipeline, Any], dict]) -> list[Any]:
+    """Each of `runs` (finished, newest first) with what the memory's `section` holds of it (`load`), else what `ask`
+    asks the CI system, for as many as `round_` leaves (a fresh round when None), the newest first; None for a run past
+    it. Each answer is held as it comes (`store`, keyed by the run and its attempt), so a read cut short keeps what it
+    read and the next one goes on from there; an entry older than `since` (the record's window) is dropped."""
+    held = read_memory(name).get(section, {})
     held = held if isinstance(held, dict) else {}
-    got: dict[str, dict] = {}
-    out = []
-    for p in runs:
-        key = f"{p.id}/{p.attempt}"
-        jobs = _jobs_of(held.get(key))
-        if jobs is None:
-            jobs = tuple(provider.jobs(p))
-            got[key] = {"at": p.created, "jobs": [[j.name, j.state.value, j.created, j.started, j.finished]
-                                                   for j in jobs]}
-        out.append(replace(p, jobs=jobs))
-    if got:
+    found = [load(held, p) for p in runs]
+    missing = [i for i, got in enumerate(found) if got is None]
+    asked = missing[:(round_ or Round.one()).take(len(missing))]
+
+    def one(i: int) -> Any:
+        p = runs[i]
+        got = ask(p)
+        entry = {f"{p.id}/{p.attempt}": store(p, got)}
+
         def keep(m: dict) -> dict:
-            was = m.get(HELD) if isinstance(m.get(HELD), dict) else {}
-            return {**m, HELD: {k: v for k, v in {**was, **got}.items()
-                                if isinstance(v, dict) and (v.get("at") or 0) >= since}}
+            was = m.get(section) if isinstance(m.get(section), dict) else {}
+            return {**m, section: {k: v for k, v in {**was, **entry}.items()
+                                   if isinstance(v, dict) and (v.get("at") or 0) >= since}}
         update_memory(name, keep)
-    return out
+        return got
+
+    for i, got in zip(asked, atonce.run(one, asked, atonce.machine().remote)):
+        found[i] = got
+    return found
+
+
+def _held_entry(held: dict, p: Pipeline) -> object:
+    """What the memory holds for the run `p`: its entry by run and attempt; for a run on its first attempt, an entry an
+    earlier engine held by the run alone (its jobs are that attempt's, and a finished run's never change). A run on a
+    later attempt held by the run alone is asked again: which attempt was held cannot be known."""
+    kept = held.get(f"{p.id}/{p.attempt}")
+    return held.get(p.id) if kept is None and p.attempt <= 1 else kept
+
+
+def held_jobs(name: str, provider: Provider, runs: list[Pipeline], since: float,
+              round_: Round | None = None) -> list[Pipeline]:
+    """`runs` (finished, newest first), each with its jobs; `jobs` None for a run this read did not reach (`Round`).
+    A finished run's jobs never change, so each run's are asked of the CI system once and held in the memory, keyed by
+    the run and its attempt (a re-run keeps its run's id, and its jobs are its last attempt's), until the run is older
+    than `since` (the record's window): a view costs calls only for the runs it has not seen, at most one round of
+    them. What is held is what a usual reads of a job: its name, state and times."""
+    got = _hold(name, HELD, runs, since, round_, lambda held, p: _jobs_of(_held_entry(held, p)),
+                lambda p: tuple(provider.jobs(p)),
+                lambda p, jobs: {"at": p.created, "jobs": [[j.name, j.state.value, j.created, j.started, j.finished]
+                                                           for j in jobs]})
+    return [replace(p, jobs=jobs) for p, jobs in zip(runs, got)]
 
 
 def _jobs_of(kept: object) -> tuple[Job, ...] | None:
@@ -344,30 +394,17 @@ ATTEMPTS = "attempts"  # the memory's key for the finished runs' earlier attempt
 
 def held_attempts(name: str, provider: Provider, runs: list[Pipeline], since: float,
                   named: Callable[[str], tuple[tuple[str, str], ...]] = lambda log: (),
-                  ) -> list[tuple[Pipeline, tuple[Attempt, ...]]]:
-    """`runs` (finished, each on its second attempt or more), each with its earlier attempts. Finished attempts never
-    change, so each run's are asked of the CI system once and held in the memory, keyed by the run and its attempt,
-    until the run is older than `since` (the record's window), as held_jobs holds its jobs. A log is read once, as it
-    comes: what is held is the (job, test) pairs `named` finds in it, never the log itself, so the memory stays small."""
-    held = read_memory(name).get(ATTEMPTS, {})
-    held = held if isinstance(held, dict) else {}
-    got: dict[str, dict] = {}
-    out = []
-    for p in runs:
-        key = f"{p.id}/{p.attempt}"
-        attempts = _attempts_of(held.get(key))
-        if attempts is None:
-            attempts = tuple(replace(a, log="", tests=named(a.log)) for a in provider.attempts(p))
-            got[key] = {"at": p.created, "attempts": [[a.number, a.conclusion, list(a.failed), a.minutes,
-                                                       [list(t) for t in a.tests]] for a in attempts]}
-        out.append((p, attempts))
-    if got:
-        def keep(m: dict) -> dict:
-            was = m.get(ATTEMPTS) if isinstance(m.get(ATTEMPTS), dict) else {}
-            return {**m, ATTEMPTS: {k: v for k, v in {**was, **got}.items()
-                                    if isinstance(v, dict) and (v.get("at") or 0) >= since}}
-        update_memory(name, keep)
-    return out
+                  round_: Round | None = None) -> list[tuple[Pipeline, tuple[Attempt, ...] | None]]:
+    """`runs` (finished, each on its second attempt or more, newest first), each with its earlier attempts; None for a
+    run this read did not reach (`Round`). Finished attempts never change, so each run's are asked of the CI system
+    once and held in the memory as they come, keyed by the run and its attempt, until the run is older than `since`
+    (the record's window), as held_jobs holds its jobs. A log is read once, as it comes: what is held is the (job,
+    test) pairs `named` finds in it, never the log itself, so the memory stays small."""
+    got = _hold(name, ATTEMPTS, runs, since, round_, lambda held, p: _attempts_of(held.get(f"{p.id}/{p.attempt}")),
+                lambda p: tuple(replace(a, log="", tests=named(a.log)) for a in provider.attempts(p)),
+                lambda p, attempts: {"at": p.created, "attempts": [[a.number, a.conclusion, list(a.failed), a.minutes,
+                                                                    [list(t) for t in a.tests]] for a in attempts]})
+    return list(zip(runs, got))
 
 
 def _attempts_of(kept: object) -> tuple[Attempt, ...] | None:

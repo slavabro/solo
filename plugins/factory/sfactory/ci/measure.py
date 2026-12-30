@@ -17,8 +17,8 @@ from datetime import datetime, timezone, tzinfo
 from pathlib import Path
 from typing import Any
 
+from .. import atonce, flow, runlog
 from .. import engine as install
-from .. import flow, runlog
 from ..merge import lane as lane_mod
 from ..merge import queue as lane_queue
 from ..merge.checks import STEP_NAME
@@ -90,6 +90,9 @@ class Week:
     longest_wait: float | None  # seconds; None when nothing waits (`waiting` 0) or the queue was not read
     candidates: int
     errors: tuple[tuple[str, str], ...] = ()  # (the source, why it could not be read)
+    # (runs read, runs in the week) while reads are still going on through the week's runs (control.Round): the CI
+    # system's figures are None until every run is read, never a partial sum; None when they are all read
+    pending: tuple[int, int] | None = None
 
     @property
     def tests(self) -> int | None:
@@ -176,9 +179,44 @@ def _minutes(p: Pipeline, now: float) -> float:
                if j.started is not None) / 60
 
 
+def _ci_figures(counted: list[Pipeline], again: list[tuple[Pipeline, tuple[Attempt, ...]]], default_branch: str,
+                judged: frozenset[str], provider: Provider, now: float,
+                ) -> tuple[tuple[tuple[str, int, float], ...], Figure, Figure, Figure, int, int]:
+    """(places, clock, landing clock, waited, tested at landing, failed at landing) of the week's runs `counted`, every
+    one with its jobs, and their earlier attempts `again`."""
+    earlier = {p.id: sum(a.minutes for a in attempts) for p, attempts in again}
+    groups: dict[tuple[str, str], list[Pipeline]] = {}
+    for p in counted:
+        groups.setdefault((p.commit, p.branch), []).append(p)
+    totals: dict[str, list[float]] = {k: [0, 0.0] for k in PLACES}
+    spans: dict[bool, list[float]] = {True: [], False: []}
+    waits: list[float] = []
+    tested = failed = 0
+    for group in groups.values():
+        where = place(group[0], default_branch, judged, provider.started_as(group[0]))
+        totals[where][0] += 1
+        totals[where][1] += sum(_minutes(p, now) + earlier.get(p.id, 0.0) for p in group)
+        if not all(p.state in (State.PASSED, State.FAILED) for p in group):
+            continue  # going, or the world ended it: says nothing of how long the tests take
+        starts = [p.created for p in group if p.created is not None]
+        if starts:  # a test whose runs carry no start time has no span: left out, never 0
+            spans[where == "landing"].append(max(p.updated or min(starts) for p in group) - min(starts))
+        queued = [j.started - j.created for p in group for j in p.jobs or ()
+                  if j.started is not None and j.created is not None]
+        if queued:  # a test whose jobs carry no times was not measured: left out of `waited`, never 0
+            waits.append(max(queued))
+        if where == "landing":
+            tested += 1
+            failed += any(p.state is State.FAILED for p in group)
+    return (tuple((k, int(n), m) for k, (n, m) in totals.items()), figure(spans[True] + spans[False]),
+            figure(spans[True]), figure(waits), tested, failed)
+
+
 def week(name: str, default_branch: str, provider: Provider, workflows: set[str], candidates: int,
          now: float) -> Week:
-    """The week to `now` of the project `name`'s full tests (`workflows`: their names; empty: every run counts)."""
+    """The week to `now` of the project `name`'s full tests (`workflows`: their names; empty: every run counts). The
+    finished runs not held yet are asked one round at a time (control.Round): until every run is read, the CI system's
+    figures are None and `pending` says how far the reads got."""
     since = now - fmt.WEEK
     stamp = datetime.fromtimestamp(since, timezone.utc).isoformat(timespec="microseconds")
     errors: list[tuple[str, str]] = []
@@ -189,42 +227,30 @@ def week(name: str, default_branch: str, provider: Provider, workflows: set[str]
                                                     if e.outcome == lane_mod.CHECKS and e.candidate)
     except (sqlite3.Error, OSError):
         judged = frozenset()  # the queue's own figures below say it was not read; places then go by branch alone
+    pending: tuple[int, int] | None = None
     try:
         runs = [p for p in provider.pipelines_where(since=since) if not workflows or p.workflow in workflows]
         window = min(since, now - install.shared().retention_days * fmt.DAY)
         done = [p for p in runs if p.state.finished]
-        counted = [*control.held_jobs(name, provider, done, window),
-                   *(replace(p, jobs=provider.jobs(p)) for p in runs if not p.state.finished)]
-        again = control.held_attempts(name, provider, [p for p in done if p.attempt > 1], window, failed_tests)
-        earlier = {p.id: sum(a.minutes for a in attempts) for p, attempts in again}
-        groups: dict[tuple[str, str], list[Pipeline]] = {}
-        for p in counted:
-            groups.setdefault((p.commit, p.branch), []).append(p)
-        totals: dict[str, list[float]] = {k: [0, 0.0] for k in PLACES}
-        spans: dict[bool, list[float]] = {True: [], False: []}
-        waits: list[float] = []
-        tested = failed = 0
-        for group in groups.values():
-            where = place(group[0], default_branch, judged, provider.started_as(group[0]))
-            totals[where][0] += 1
-            totals[where][1] += sum(_minutes(p, now) + earlier.get(p.id, 0.0) for p in group)
-            if not all(p.state in (State.PASSED, State.FAILED) for p in group):
-                continue  # going, or the world ended it: says nothing of how long the tests take
-            starts = [p.created for p in group if p.created is not None]
-            if starts:  # a test whose runs carry no start time has no span: left out, never 0
-                spans[where == "landing"].append(max(p.updated or min(starts) for p in group) - min(starts))
-            queued = [j.started - j.created for p in group for j in p.jobs or ()
-                      if j.started is not None and j.created is not None]
-            if queued:  # a test whose jobs carry no times was not measured: left out of `waited`, never 0
-                waits.append(max(queued))
-            if where == "landing":
-                tested += 1
-                failed += any(p.state is State.FAILED for p in group)
-        places = tuple((k, int(n), m) for k, (n, m) in totals.items())
-        clock, landing_clock, waited = figure(spans[True] + spans[False]), figure(spans[True]), figure(waits)
+        round_ = control.Round.one()  # one read asks at most one round of the finished runs not held
+        going = [p for p in runs if not p.state.finished]  # they change: asked at every read, side by side
+        counted = [*control.held_jobs(name, provider, done, window, round_),
+                   *(replace(p, jobs=jobs) for p, jobs in
+                     zip(going, atonce.run(provider.jobs, going, atonce.machine().remote)))]
+        held = control.held_attempts(name, provider, [p for p in done if p.attempt > 1], window, failed_tests,
+                                     round_)
+        unread = {p.id for p in counted if p.jobs is None} | {p.id for p, attempts in held if attempts is None}
     except ProviderError as e:
         errors.append((CI_SOURCE, str(e)))
-        again = None
+    else:
+        if unread:  # a partial sum is never shown as the week's: the figures wait, saying how far the reads got
+            pending = (len(runs) - len(unread), len(runs))
+            errors.append((CI_SOURCE, f"{pending[0]:,} of {pending[1]:,} runs read so far; the next read goes on "
+                                      "from there"))
+        else:
+            again = [(p, attempts or ()) for p, attempts in held]
+            places, clock, landing_clock, waited, tested, failed = _ci_figures(counted, again, default_branch, judged,
+                                                                               provider, now)
     landed = yes = rounds = asked = waiting = longest = None
     try:
         out = lane_queue.entries(name, (lane_queue.LANDED,), landed_since=stamp)
@@ -252,7 +278,7 @@ def week(name: str, default_branch: str, provider: Provider, workflows: set[str]
         errors.append((LANE_SOURCE, str(e)))
     return Week(since, now, places, clock, landing_clock, waited, tested, failed,
                 None if again is None else reruns(again), landed, yes, rounds, asked, waiting, longest, candidates,
-                tuple(errors))
+                tuple(errors), pending)
 
 
 # ---- the words every face shows -----------------------------------------------------------------------------------
@@ -272,6 +298,9 @@ def _flaky(w: Week) -> list[Rerun]:
 def lede(w: Week) -> str:
     """The week's one headline, which the Tests part and `factory ci status` lead with: runs per landed change against
     the aim, the landings whose tests failed and the flaky checks; or the nothing-landed or not-read sentence."""
+    if w.pending is not None:
+        return (f"This week's test runs are still being read: {w.pending[0]:,} of {w.pending[1]:,} runs read so far; "
+                "the next read goes on from there.")
     if w.tests is None or w.minutes is None:
         return f"This week's test runs could not be read: {w.why(CI_SOURCE)}."
     if w.landed is None:
@@ -397,6 +426,13 @@ def _figure(f: Figure | None) -> dict[str, Any] | None:
     return None if f is None else {"n": f.n, "median": f.median, "slowest": f.slowest}
 
 
+def _pending(pending: tuple[int, int] | None) -> dict[str, int] | None:
+    if pending is None:
+        return None
+    read, runs = pending
+    return {"read": read, "runs": runs}
+
+
 def summary(w: Week, default_branch: str) -> dict[str, Any]:
     """The week as data (the API's `tests`, `factory ci status --json`): every figure a number or null, never 0 for one
     not read."""
@@ -410,4 +446,5 @@ def summary(w: Week, default_branch: str) -> dict[str, Any]:
             "reruns": None if w.reruns is None else [{"check": r.check, "test": r.test, "world": r.world,
                                                        "times": r.times, "commits": r.commits} for r in w.reruns],
             "waiting": w.waiting, "longest_wait": w.longest_wait, "per_hour": w.per_hour(),
-            "candidates": w.candidates, "errors": [{"source": s, "why": why} for s, why in w.errors]}
+            "candidates": w.candidates, "errors": [{"source": s, "why": why} for s, why in w.errors],
+            "pending": _pending(w.pending)}

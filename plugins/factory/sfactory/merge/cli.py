@@ -158,9 +158,12 @@ def lane_command(args: argparse.Namespace, cfg: config_mod.Config, pol, forge: G
         for e in shown:
             print(f"   #{e.pr:<6} {e.state:<8} {e.reason}  {e.title}")
         if result := os.environ.get("FACTORY_RESULT"):  # a flow step routes on the word (its `exits`)
+            from ..ci import providers
+
             try:
                 work = lane_mod.pending(cfg.project, cfg.default_branch, forge, pol, ci_configured(cfg),
-                                        rollouts.reader(cfg), PlainGit(cfg.root).contains)
+                                        rollouts.reader(cfg), PlainGit(cfg.root).contains,
+                                        providers.for_project(cfg.root, cfg.ci).names_left)
             except (ForgeError, ProviderError) as e:  # the lane's own run says what it cannot read
                 work = f"the forge could not be read ({e})"
             Path(result).write_text(json.dumps({"summary": work or "nothing to do", "outcome": "" if work else IDLE}))
@@ -180,7 +183,8 @@ def lane_command(args: argparse.Namespace, cfg: config_mod.Config, pol, forge: G
     ci = providers.for_project(cfg.root, cfg.ci)
     lane = lane_mod.Lane(cfg.project, cfg.default_branch, forge, PlainGit(cfg.root), pol, cfg.landing, ci_log(cfg),
                          print, rollouts.reader(cfg), live=lambda rev: lane_mod.live_at(cfg.root, rev),
-                         start=ci.start, configured=ci_configured(cfg), forget=ci.forget)
+                         start=ci.start, configured=ci_configured(cfg), forget=ci.forget,
+                         names_left=ci.names_left)
     if args.action in ("queue", "land"):
         code = lane.enter(args.number, os.environ.get("FACTORY_RUN") or "cli", args.first)
         if code == 0 and (result := os.environ.get("FACTORY_RESULT")):  # the runner delivers it: landing starts now

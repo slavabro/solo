@@ -10,6 +10,7 @@ import re
 import sqlite3
 import sys
 import tempfile
+import threading
 import tomllib
 import unittest
 from datetime import datetime, timezone
@@ -241,6 +242,107 @@ def sample(**over) -> Week:
                 failed_at_landing=2, reruns=flaky, landed=11, yes_to_landed=Figure(11, 2460.0, 11400.0),
                 fix_rounds=2, asked_again=1, waiting=2, longest_wait=1500.0, candidates=1)
     return Week(**{**week, **over})
+
+
+class Asked(FakeProvider):
+    """The stand-in CI system, counting each call for a run's jobs or earlier attempts (from the threads a read asks
+    them in); `stop_at`: the call that stops the read, as a stopped command or a closed Desk does."""
+
+    def __init__(self, *a, stop_at=None, **kw):
+        super().__init__(*a, **kw)
+        self.calls: list[str] = []
+        self.answered: set[str] = set()
+        self.stop_at = stop_at
+        self._lock = threading.Lock()
+
+    def _ask(self, kind, p):
+        with self._lock:
+            self.calls.append(f"{kind}:{p.id}")
+            if self.stop_at is not None and len(self.calls) == self.stop_at:
+                raise Stopped()
+
+    def jobs(self, p):
+        self._ask("jobs", p)
+        got = super().jobs(p)
+        with self._lock:
+            self.answered.add(f"jobs:{p.id}")
+        return got
+
+    def attempts(self, p):
+        self._ask("attempts", p)
+        got = super().attempts(p)
+        with self._lock:
+            self.answered.add(f"attempts:{p.id}")
+        return got
+
+
+class Stopped(BaseException):
+    """A read cut short half-way."""
+
+
+class ColdWeekTest(StateCase):
+    """The week at this project's measured size (846 runs in a week), from a cold memory: a read asks at most one
+    round of calls at once (control.Round, `[at_once] remote`), says how far it got instead of a partial sum, the next
+    read asks only what is left, and a read stopped half-way loses nothing it read."""
+
+    SIZE = 846
+
+    def runs(self):  # newest first, as the CI system lists them; every tenth a re-run with an earlier attempt
+        return [run(f"r{i}", f"lane/{i}", f"c{i}", created=NOW - 60 - i * 600, attempt=2 if i % 10 == 0 else 1)
+                for i in range(self.SIZE)]
+
+    def provider(self, stop_at=None):
+        runs = self.runs()
+        return Asked(settings(), {}, runs, stop_at=stop_at,
+                     attempts={p.id: (Attempt(1, "failure", (f"{p.id}-a",), 1.0),) for p in runs if p.attempt > 1})
+
+    def test_a_cold_week_is_read_a_round_at_a_time(self):
+        bound = measure.control.Round.one().left
+        p = self.provider()
+        first = self.week(provider=p)
+        self.assertEqual(len(p.calls), bound)  # one round, however many runs the week holds
+        assert first.pending is not None
+        read, of = first.pending
+        self.assertEqual(of, self.SIZE)
+        self.assertTrue(0 < read <= bound)
+        self.assertIn(f"{read:,} of {of:,} runs read so far", measure.lede(first))
+        self.assertIsNone(first.places)  # never a partial sum shown as the week's
+        self.assertIsNone(first.reruns)
+        self.assertTrue(all(f"{read:,} of {of:,} runs read so far" in x.words
+                            for x in measure.lines(first, "main") if x.unread is not None))
+        self.assertEqual(measure.summary(first, "main")["pending"], {"read": read, "runs": of})
+        before = set(p.calls)
+        p.calls.clear()
+        second = self.week(provider=p)
+        self.assertLessEqual(len(p.calls), bound)
+        self.assertFalse(before & set(p.calls))  # only what is left
+        assert second.pending is not None
+        self.assertGreater(second.pending[0], read)
+        asked = len(before) + len(p.calls)
+        reads, w = 2, second
+        while w.pending is not None:
+            p.calls.clear()
+            w = self.week(provider=p)
+            self.assertLessEqual(len(p.calls), bound)
+            asked, reads = asked + len(p.calls), reads + 1
+        rerun = sum(1 for r in self.runs() if r.attempt > 1)
+        self.assertEqual(asked, self.SIZE + rerun)  # each run's jobs and attempts asked once over all the reads
+        self.assertLessEqual(reads, -(-(self.SIZE + rerun) // bound))
+        self.assertEqual(w.tests, self.SIZE)
+        p.calls.clear()
+        self.week(provider=p)
+        self.assertEqual(p.calls, [])  # all held: a warm read asks nothing
+
+    def test_a_read_stopped_half_way_loses_nothing(self):
+        bound = measure.control.Round.one().left
+        p = self.provider(stop_at=bound // 2)
+        with self.assertRaises(Stopped):
+            self.week(provider=p)
+        answered = set(p.answered)
+        self.assertTrue(answered)
+        p = self.provider()
+        self.week(provider=p)
+        self.assertFalse(answered & set(p.calls))  # what the stopped read got is held: never asked again
 
 
 class LedeTest(unittest.TestCase):

@@ -935,6 +935,34 @@ class LaneStartsTests(StartingCase):
         self.assertEqual(self.entry(3).state, queue.GONE)
         self.assertIn(["3", "pr-3"], [self.forgot[i:i + 2] for i in range(len(self.forgot))])  # closed outside it
 
+    def test_a_name_left_by_a_pull_request_that_ended_outside_the_lane_is_dropped_by_the_next_pass(self):
+        """A run stopped at its test step (`pr-8` left), whose pull request is then closed by hand without entering
+        the lane: the landing's look counts it as work, so its hourly net runs, and the pass forgets it; the names of an
+        open pull request and the default branch's are kept."""
+        self.branch("eight", "e.txt", "e\n")
+        self.forge.add(8, "eight")
+        self.branch("nine", "n.txt", "n\n")
+        self.forge.add(9, "nine")
+        left = {"pr-8", "pr-9"}
+
+        def names_left():
+            return tuple(sorted(left))
+
+        def forget(name):
+            self.forgot.append(name)
+            left.discard(name)
+        self.assertEqual(lane.pending(self.project, "main", self.forge, POLICY, lambda: True, names_left=names_left),
+                         "")  # both open: nothing to do
+        self.forge.prs[8] = replace(self.forge.prs[8], state="CLOSED")
+        self.assertIn("pr-8", lane.pending(self.project, "main", self.forge, POLICY, lambda: True,
+                                           names_left=names_left))
+        lane_ = self.starting()
+        lane_.names_left, lane_.forget = names_left, forget
+        self.assertEqual(lane_.run(), (0, None))
+        self.assertEqual(left, {"pr-9"})
+        self.assertEqual(lane.pending(self.project, "main", self.forge, POLICY, lambda: True, names_left=names_left),
+                         "")
+
     def test_a_drop_that_fails_is_said_and_the_lane_goes_on(self):
         self.queued(1, "one", "b.txt", "b\n")
 
@@ -1086,6 +1114,9 @@ class CliTests(unittest.TestCase):
             (repo / ".factory.toml").write_text("")
             git(repo, "add", "-A")
             git(repo, "commit", "-qm", "start")
+            git(tmp, "init", "-q", "--bare", str(Path(tmp, "origin")))  # its remote, where the CI port's starts push
+            git(repo, "remote", "add", "origin", str(Path(tmp, "origin")))
+            git(repo, "push", "-q", "origin", "main")
             project = config.load(repo).project
             result = Path(tmp, "result.json")
 

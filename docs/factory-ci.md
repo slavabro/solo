@@ -190,7 +190,10 @@ reading of git's words) is `StartRefused`; a CI system it could not reach is a `
 Its other half, `Provider.forget(name)`, drops what a start left under a name once nothing reads it (on GitHub Actions,
 the `lane/<name>` branch): the lane calls it for a change's names when it lands, is put out or is closed, and for the
 default branch's name once its newest commit has checks; "Run the full tests" calls it for its own name when the pull
-request is merged or closed. `Provider.started_as(run)` reads a run back to the name it was started under, which is
+request is merged or closed. Those are early drops; the net under them is the landing's pass: `Provider.names_left()`
+lists the names a start left something under (on GitHub Actions, the `lane/*` branches), and each pass forgets those of
+a pull request no longer open, however it ended (`merge/lane.py` `sweep`; the landing's look counts them as work, so its
+hourly schedule runs it). A name whose pull request is open, and the default branch's, are kept. `Provider.started_as(run)` reads a run back to the name it was started under, which is
 how the measures tell where a run happened, never by a CI system's branches.
 
 Who calls it:
@@ -248,6 +251,17 @@ fix the yes at the merge question stands (`factory pr unasked`), whatever files 
 for them but a finished run's earlier attempts, held in the CI memory beside its jobs. A figure whose source could
 not be read says "not read" and why, never 0.
 
+A finished run's jobs and earlier attempts are asked of the CI system once and held as each answer comes, keyed by
+the run and its attempt (an entry an earlier engine held by the run alone still serves a run on its first attempt), so
+a read cut short keeps what it read. One read asks at most one round of the finished runs it does not hold, side by
+side: `[at_once] remote`, the most calls the forge takes at once (`ci/control.py` `Round`), plus the runs still going,
+which change and are asked at every read. The week's list itself is read side by side too: GitHub's first page says
+how many runs there are, and the rest are asked at once. A read therefore costs the list and one round, about the same
+however many runs the week holds (on this project's 846, about 10 s cold and 6 s warm), and no face, API caller or Desk
+stop waits on a cold memory. The CI page's snapshot asks its runs' jobs side by side the same way. Until every run of the week is read, the CI
+system's figures say "N of M runs read so far" and the next read goes on from there; never a partial sum shown as the
+week's. A pipeline's usual times read the same way: the runs held, and one round more.
+
 | Figure | From |
 |---|---|
 | Test runs per landed change (the aim: 1, plus 1 for each fix round) and job-minutes, by place: landing, test step, pull request, the default branch, elsewhere | the CI system's runs, jobs and earlier attempts; the lane's queue (which commits the landing judged, how many landed) |
@@ -300,13 +314,14 @@ main's newest commit reads passed with no run on main.
 `tests/ci_contract.py` `StartContract` holds every CI system's `start` to one contract, run against the stand-in CI
 system and against GitHub Actions over real git: a commit started once under one name, a commit with a result never
 started, a refusal for good told apart from a CI system it could not reach, a start that needs only a commit and
-a name, a run read back to the name it was started under, and `forget` dropping what a start left.
+a name, a run read back to the name it was started under, `forget` dropping what a start left, and the landing's
+sweep forgetting the names of pull requests no longer open (twice is no error; an open one's are kept).
 
 ## Adding
 
 - **A CI system:** a `Provider` subclass in `sfactory/ci/` (reads: pipelines, jobs, runners, health, the routing
   state; changes: route, set the order, re-run; the router files and their check; the full tests: `full_tests`,
-  `full_tests_rule`, `start`, `started_as`, `forget`, `attempts`) and its name in `PROVIDERS`. Its `start` passes `StartContract` (`tests/ci_contract.py`). The
+  `full_tests_rule`, `start`, `started_as`, `forget`, `names_left`, `attempts`) and its name in `PROVIDERS`. Its `start` passes `StartContract` (`tests/ci_contract.py`). The
   model, policy, graph, CLI, engine and Desk need no change.
 - **A test runner the flaky list reads:** one `[[runner]]` entry in `sfactory/ci/testnames.toml` (its pattern, a sample
   failure line and the test it names); `tests/test_ci_measure.py` holds every entry to its sample.

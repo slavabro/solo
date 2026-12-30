@@ -2622,3 +2622,15 @@ re-runs and both settings groups; the unread and nothing-landed cases are held b
   `tip_of` no longer tests docs-only itself. (3) `control.tip_words` gives (the sentence, its mark key, the mark's word
   or None) in place of (the sentence, its mark key): a docs-only newest commit is marked "» No tests needed", never
   "✓ Passed", and its sentence no longer names `[merge] docs_only`. Recommended: keep all three.
+- [ ] The person's changes at the merge question (build round 7) asked for three more: (1) The Tests read is bounded
+  and resumes: `control.Round`, one round of `[at_once] remote` calls for the finished runs not held, shared by
+  `held_jobs` and `held_attempts` and asked side by side (`atonce.run`), plus the runs still going; each answer is held
+  as it comes (`control._hold`); an entry an earlier engine held by the run alone serves a run on its first attempt;
+  until every run of the week is read, `Week.pending` (runs read, runs in the week) leaves the CI system's figures None
+  and every face says "N of M runs read so far" (`measure.lede`, `lines`, `summary["pending"]`); `control.pipeline`'s
+  usual times read the same way. (2) The landing's pass is the net that forgets what `start` left under a pull request
+  that is no longer open: `Provider.names_left()` (GitHub Actions: the `lane/*` branches, `PlainGit.heads`),
+  `lane.sweep`, `lane.pr_of`, `lane.ended_names`; `Lane.run` sweeps once a pass and `pending` counts such names as work,
+  so the hourly look runs it; `StartContract` holds it. (3) `engine/tests/test_flow_engine.py` `ConflictWaitTest`, a
+  file the Files table does not list, waits as the step now records its wait (`{"waits": {"commit": …}}`), its event
+  carries `commit`, and another pull request's differs by commit. Recommended: keep all three.

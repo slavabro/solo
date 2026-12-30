@@ -171,6 +171,12 @@ class PlainGit:
         if self.tip(branch):
             self._git("push", "-q", self.remote, "--delete", branch, check=False)
 
+    def heads(self, prefix: str) -> tuple[str, ...]:
+        """The remote's branches under `prefix`, each named without it."""
+        out = self._git("ls-remote", "--heads", self.remote, f"refs/heads/{prefix}*").stdout.splitlines()
+        return tuple(sorted(ref.removeprefix(f"refs/heads/{prefix}") for line in out if len(parts := line.split()) == 2
+                            and (ref := parts[1]).startswith(f"refs/heads/{prefix}")))
+
 
 MARKERS = ("<<<<<<< ", "||||||| ", "=======", ">>>>>>> ")
 

@@ -18,6 +18,7 @@ is online. A hosted target GitHub refused on billing is CI control's state (poli
 
 from __future__ import annotations
 
+import itertools
 import json
 import os
 import re
@@ -122,6 +123,15 @@ def _pipeline(r: dict[str, Any]) -> Pipeline:
         url=str(r.get("html_url") or ""), attempt=int(r.get("run_attempt") or 1))
 
 
+def _once(pages: list[list[Any]]) -> list[Pipeline]:
+    """The runs of the pages read, in their order, each once."""
+    seen: dict[str, Pipeline] = {}
+    for r in (r for got in pages for r in got):
+        p = _pipeline(r)
+        seen.setdefault(p.id, p)
+    return list(seen.values())
+
+
 class GitHubActions(Provider):
     name = "github-actions"
 
@@ -182,18 +192,28 @@ class GitHubActions(Provider):
         return self._where("&".join(f"{k}={quote(v, safe='')}" for k, v in query if v), enough)
 
     def _where(self, asked: str, enough: Callable[[list[Pipeline]], bool] | None = None) -> list[Pipeline]:
-        """The runs a query (`asked`) lists, a page at a time, newest first; with `enough`, to the page it says is
-        enough."""
-        out: list[Pipeline] = []
-        try:
-            for page in gh_mod.pages(self.root, f"repos/{{owner}}/{{repo}}/actions/runs?{asked}", "workflow_runs",
-                                     run_=self._run):
-                out += [_pipeline(r) for r in page]
-                if enough is not None and enough(out):
+        """The runs a query (`asked`) lists, newest first; with `enough`, a page at a time to the page it says is
+        enough. Without, every page: the first says how many runs there are (`total_count`), and the rest are asked
+        side by side (`[at_once] remote`), so a week of runs costs about two calls' time, not one per page; an answer
+        that gives no total is read on a page at a time. A run that moved to the next page while they were read is
+        listed once."""
+        path = f"repos/{{owner}}/{{repo}}/actions/runs?{asked}{'&' if asked else ''}per_page={gh_mod.PER_PAGE}&page="
+
+        def page(n: int) -> list[Any]:
+            return list((self.gh(f"{path}{n}") or {}).get("workflow_runs") or [])
+        first = self.gh(f"{path}1") or {}
+        found = [list(first.get("workflow_runs") or [])]
+        total = first.get("total_count")
+        if len(found[0]) == gh_mod.PER_PAGE and enough is None and isinstance(total, int):
+            found += atonce.run(page, range(2, -(-total // gh_mod.PER_PAGE) + 1), atonce.machine().remote)
+        elif len(found[0]) == gh_mod.PER_PAGE:
+            for n in itertools.count(2):
+                if enough is not None and enough(_once(found)):
                     break
-        except gh_mod.GhError as e:
-            raise ProviderError(str(e)) from None
-        return out
+                found.append(page(n))
+                if len(found[-1]) < gh_mod.PER_PAGE:
+                    break
+        return _once(found)
 
     def jobs(self, pipeline: Pipeline) -> tuple[Job, ...]:
         key = (pipeline.id, pipeline.attempt, pipeline.updated)
@@ -370,6 +390,15 @@ class GitHubActions(Provider):
             PlainGit(self.root).delete(f"{LANE_HEADS}{name}")  # the branch `start` pushed; one already gone is no error
         except GitError as e:
             raise ProviderError(f"what the full tests' start left under {name} could not be dropped: {e}") from None
+
+    def names_left(self) -> tuple[str, ...]:
+        from ..events import LANE_HEADS
+        from ..merge.gitrepo import GitError, PlainGit
+
+        try:
+            return PlainGit(self.root).heads(LANE_HEADS)  # the branches `start` pushed and `forget` has not deleted
+        except GitError as e:
+            raise ProviderError(f"what the full tests' starts left could not be read: {e}") from None
 
     def full_tests_rule(self) -> str:
         return ("a workflow counts as them when a push to the lane's branches (lane/**) starts it: add 'lane/**' to the "

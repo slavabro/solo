@@ -147,6 +147,12 @@ class Provider(ABC):
         reached."""
 
     @abstractmethod
+    def names_left(self) -> tuple[str, ...]:
+        """The names `start` left something under that `forget` has not dropped, whatever they were started for: what
+        the landing's pass reads to forget the names of pull requests that ended outside the lane and outside a running
+        test step (merge/lane.py `sweep`). ProviderError when the CI system could not be reached."""
+
+    @abstractmethod
     def full_tests_rule(self) -> str:
         """What makes a workflow count as the full tests in this CI system, and how to make one so, in words (one
         clause, no full stop): what a face says when none is known."""

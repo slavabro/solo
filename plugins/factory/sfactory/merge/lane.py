@@ -18,7 +18,9 @@ head. Each fact is about one exact commit:
 - a start the CI system refused for good is kept on the entry and the lane holds, trying it again first on each pass;
 - the base's newest commit with no tests (it reached the base outside the lane) has them started, holding nothing,
   unless it reads as the step reads a commit with none (docs-only, or no CI here: `untested`);
-- what the CI port's starts left under a change's names is dropped (`Provider.forget`) once it lands or leaves;
+- what the CI port's starts left under a change's names is dropped (`Provider.forget`) once it lands or leaves, and
+  each pass drops what they left under a pull request that is no longer open, however it ended (`sweep`): the net under
+  every other drop, which `pending` counts as work so the hourly look runs it;
 - failed checks are run again once before the change is put out, so one flaky test does not eject it, and checks
   that fail on their own re-run put it out;
 - the base moved by someone outside the lane: the candidate is built again on it;
@@ -42,7 +44,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
@@ -134,6 +136,8 @@ class Lane:
     configured: Callable[[], bool] = lambda: True
     # the CI port's other half of `start` (Provider.forget): drops what a start left under a name; None: nothing to drop
     forget: Callable[[str], None] | None = None
+    # the names the CI port's starts left something under (Provider.names_left), which each pass sweeps; None: none
+    names_left: Callable[[], Iterable[str]] | None = None
 
     # ---- entry -------------------------------------------------------------------------------------------------
 
@@ -181,6 +185,7 @@ class Lane:
         CI to finish on that commit (`ci.branch_passed`, `ci.branch_failed` with this data) and runs again, going on
         from the lane's record; (75, None) the world could not be read (the step runs again)."""
         last = ""
+        self.sweep()
         while True:
             self.waits_on = self.about = ""
             try:
@@ -473,6 +478,15 @@ class Lane:
             except ProviderError as e:
                 self.say(f"LANE: what the tests' start left under {name} could not be dropped: {e}")
 
+    def sweep(self) -> None:
+        """Drop what the CI port's starts left under the names of pull requests that are no longer open (`sweep`):
+        whatever ended them. What cannot be read or dropped is said, never raised: the next pass sweeps again."""
+        if self.names_left is not None and self.forget is not None:
+            sweep(self.names_left, self.forget, self.is_open, self.say)
+
+    def is_open(self, number: int) -> bool:
+        return self.forge.pull_request(number).state == "OPEN"
+
     def rebuild(self, entries: list[queue.Entry]) -> None:
         for e in entries:
             queue.put(e, state=queue.QUEUED, candidate="", base="", reruns=0, reason="waiting its turn")
@@ -481,6 +495,49 @@ class Lane:
 def names(pr: int) -> tuple[str, str]:
     """The names the full tests of a change are started under: the landing's (its number) and a flow's test step's."""
     return str(pr), STEP_NAME.format(pr)
+
+
+def pr_of(name: str) -> int | None:
+    """The pull request a name the full tests were started under is for (the other half of `names`): its number, or
+    `pr-<number>`; None for a name of no pull request (the default branch's)."""
+    number = name.removeprefix(STEP_NAME.format(""))
+    return int(number) if number.isdigit() else None
+
+
+def ended_names(names_: Iterable[str], is_open: Callable[[int], bool]) -> list[str]:
+    """The names among `names_` started for a pull request that is no longer open (`is_open`); a name of no pull
+    request is never one."""
+    open_: dict[int, bool] = {}
+    out = []
+    for name in names_:
+        number = pr_of(name)
+        if number is not None and not open_.setdefault(number, is_open(number)):
+            out.append(name)
+    return out
+
+
+def sweep(names_left: Callable[[], Iterable[str]], forget: Callable[[str], None], is_open: Callable[[int], bool],
+          say: Say) -> list[str]:
+    """Forget what the CI port's starts left under the names of pull requests that are no longer open, however they
+    ended (landed, put out, closed by hand, merged outside the lane, a run stopped before it got there): the net under
+    every other drop, so nothing a start left outlives what it was started for. The names forgotten; a name already
+    forgotten is no error, and one whose pull request is open is kept. What cannot be read or dropped is said."""
+    try:
+        gone = ended_names(names_left(), is_open)
+    except (ProviderError, ForgeError) as e:
+        say(f"LANE: what the tests' starts left could not be read: {e} (the next pass looks again)")
+        return []
+    out = []
+    for name in gone:
+        try:
+            forget(name)
+        except ProviderError as e:
+            say(f"LANE: what the tests' start left under {name} could not be dropped: {e}")
+        else:
+            out.append(name)
+    if out:
+        say("LANE: dropped what the tests' starts left under " + ", ".join(out) + ": their pull requests ended")
+    return out
 
 
 def untested(base: BaseCi, policy: Policy, configured: Callable[[], bool]) -> str:
@@ -531,10 +588,12 @@ def carried(project: str, found: list[rollouts_mod.Rollout], contains: rollouts_
 
 
 def pending(project: str, base: str, forge: Forge, policy: Policy, configured: Callable[[], bool],
-            rollouts: rollouts_mod.Read | None = None, contains: rollouts_mod.Contains | None = None) -> str:
+            rollouts: rollouts_mod.Read | None = None, contains: rollouts_mod.Contains | None = None,
+            names_left: Callable[[], Iterable[str]] | None = None) -> str:
     """What the lane has to do, in words; "" when it has nothing: no change waits, no landed change's rollout ended
     without the lane recording it, it holds nothing, the base's checks are not red, its newest commit is not one the
-    lane is to test (`untested`, with `policy` and `configured`), and no pull request is labelled for it by hand. Read from the lane's record, the rollout record (`rollouts`, with `contains` to tell which rollout
+    lane is to test (`untested`, with `policy` and `configured`), no pull request is labelled for it by hand, and the CI
+    port's starts left nothing under a pull request that is no longer open (`names_left`, which the pass sweeps). Read from the lane's record, the rollout record (`rollouts`, with `contains` to tell which rollout
     carries a change) and the forge, with no checkout: a landing that has nothing to do starts no run. A rollout not
     begun or still going is no work: only its own event (`rollout.succeeded`, `rollout.failed`) can end it, and that
     starts the landing. A red base is work: the lane's run records the hold, which shows where a person looks."""
@@ -560,6 +619,9 @@ def pending(project: str, base: str, forge: Forge, policy: Policy, configured: C
         return f"{base}'s newest commit {short(tip)} has no tests: the lane starts them"
     if labelled := unknown_labelled(project, forge):
         return "labelled by hand: " + ", ".join(f"#{n}" for n in labelled)
+    if names_left is not None and (gone := ended_names(names_left(),
+                                                       lambda n: forge.pull_request(n).state == "OPEN")):
+        return "the tests' starts left something under ended pull requests: " + ", ".join(gone)
     return ""
 
 

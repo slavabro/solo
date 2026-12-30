@@ -7,6 +7,7 @@ import inspect
 import unittest
 
 from sfactory.ci.providers import Provider, ProviderError, StartRefused
+from sfactory.merge import lane
 
 
 class StartContract:
@@ -56,6 +57,29 @@ class StartContract:
         tc.assertFalse(self.left("17"))
         ci.forget("17")  # nothing left under it
         ci.forget("never-started")
+
+    def test_the_landings_pass_forgets_the_names_of_pull_requests_no_longer_open(self) -> None:
+        """The net under every other drop (merge/lane.py `sweep`): whatever `start` made under a pull request's names
+        is forgotten once that pull request is no longer open, however it ended; a name whose pull request is open,
+        and a name of no pull request (the default branch's), are kept; a name forgotten twice is no error."""
+        tc: unittest.TestCase = self  # type: ignore[assignment]
+        ci = self.provider()
+        for name in ("pr-21", "21", "pr-22", "23", "main"):
+            ci.start(self.commit(), name)
+        tc.assertEqual(set(ci.names_left()), {"pr-21", "21", "pr-22", "23", "main"})
+        still_open = {21}
+        said: list[str] = []
+        gone = lane.sweep(ci.names_left, ci.forget, lambda n: n in still_open, said.append)
+        tc.assertEqual(sorted(gone), ["23", "pr-22"])
+        tc.assertEqual(set(ci.names_left()), {"pr-21", "21", "main"})
+        tc.assertTrue(self.left("pr-21") and self.left("21") and self.left("main"))
+        tc.assertFalse(self.left("pr-22") or self.left("23"))
+        ci.forget("pr-22")  # forgotten twice: no error
+        tc.assertEqual(lane.sweep(ci.names_left, ci.forget, lambda n: n in still_open, said.append), [])
+        still_open.clear()
+        tc.assertEqual(sorted(lane.sweep(ci.names_left, ci.forget, lambda n: n in still_open, said.append)),
+                       ["21", "pr-21"])
+        tc.assertEqual(set(ci.names_left()), {"main"})
 
     def test_a_commit_is_started_once_under_one_name(self) -> None:
         tc: unittest.TestCase = self  # type: ignore[assignment]
