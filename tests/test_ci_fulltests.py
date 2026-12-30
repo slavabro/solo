@@ -154,7 +154,7 @@ class UnitTest(unittest.TestCase):
     def test_a_problems_sentence_is_its_first_line(self):
         block = "concurrency:\n  group: x\n"
         with mock.patch.object(Stub, "trigger_problems",
-                               lambda provider, files, branch: [f"ci.yml: put the factory's in its place first:\n{block}"]):
+                               lambda provider, files, branch: [f"ci.yml: put the factory's in its place first\n{block}"]):
             unit = self.of()
         self.assertEqual(unit.problems, ("ci.yml: put the factory's in its place first",))
         self.assertNotIn("group:", unit.sentence())

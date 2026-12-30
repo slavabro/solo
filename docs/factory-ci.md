@@ -328,14 +328,16 @@ A workflow that is not the full tests (a CodeQL scan, a docs check on pull reque
   face), whose pull request rewrites them beside `.factory.toml` and the router. A save that changes no value still
   opens that pull request when a workflow differs: it rewrites only the triggers, the fix `check` names, from the Desk,
   the API or the CLI. The confirm page lists each workflow it rewrites, with what starts the full tests in it now and
-  after (`Provider.trigger_words`).
+  after (`Provider.trigger_words`, which names a `branches-ignore` beside the branches, so a rewrite that only drops
+  it still reads differently).
 - **What holds them:** `factory ci check` names each workflow of the full tests that also starts them on a push to
   another branch or on every push to a pull request, one that does not start them on pull requests when
   `pull_requests` asks it, one the factory cannot rewrite, and a workflow on `workflow_run` of them whose `branches`
   match no lane branch (a deploy on `branches: [main]`): it would never start again, so have it listen for `lane/**`
   or start it another way. The Tests sentence on every face makes its promise ("They start only where the factory
-  starts them") only when none of their own workflows breaks it, and otherwise names the first that does, in its
-  first line; a workflow on `workflow_run` of them is left to `check`.
+  starts them") only when none of their own workflows breaks it, and otherwise names the first that does, by its
+  sentence (a problem's first line, as the port's contract makes it: `providers.problem_sentence`; a block to copy
+  after it is for `check` and the refusal); a workflow on `workflow_run` of them is left to `check`.
 - **When a rewrite is refused:** while any open run of the project waits for CI on a branch the new triggers never
   start (a test step recorded before the full tests started through the CI port waits on its pull request's branch;
   `ci/control.py` `branch_waits`, read from this machine's run log). `init`, the save and its preview name each run, a

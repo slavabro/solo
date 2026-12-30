@@ -35,6 +35,12 @@ class TriggerError(ProviderError):
     elsewhere: the message names the file and what to move first."""
 
 
+def problem_sentence(problem: str) -> str:
+    """The sentence of a trigger problem (`Provider.trigger_problems`): its first line, as the port's contract makes
+    it; the block to copy after it is for the check and the refusal."""
+    return problem.split("\n", 1)[0]
+
+
 class Provider(ABC):
     name: str = ""
 
@@ -193,13 +199,16 @@ class Provider(ABC):
         and how to fix it: a workflow of them that also starts them elsewhere, one that does not start them on pull
         requests when the settings' `pull_requests` asks it, one the factory cannot rewrite, and a workflow that waits
         on their runs where they no longer run. Exactly the full tests' workflows `trigger_files` returns are named
-        among them; none of those once its output is written."""
+        among them; none of those once its output is written. A problem's first line is its whole sentence (it names
+        the file, and does not lead into what follows: `problem_sentence`); any lines after it are a block to copy,
+        which the check and the refusal print and a one-sentence summary leaves out."""
 
     @abstractmethod
     def trigger_words(self, text: str) -> str:
         """What starts the full tests in the workflow `text` (one of `ci_files`), of what the factory owns, in plain
         words: "a push to main and lane/**, and every push to a pull request". What a rewrite's confirm page shows
-        before and after."""
+        before and after, so it differs between a workflow `trigger_files` rewrites and its rewrite, and between the
+        rewrites with `pull_requests` off and on."""
 
     @abstractmethod
     def plumbing(self) -> tuple[str, ...]:

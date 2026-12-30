@@ -23,7 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factor
 from ci_contract import TriggerContract  # noqa: E402
 
 from sfactory import config, runlog  # noqa: E402
-from sfactory.ci import cli, control, github  # noqa: E402
+from sfactory.ci import cli, control, github, providers  # noqa: E402
 from sfactory.ci.providers import TriggerError  # noqa: E402
 from sfactory.ci.settings import CiSettingsError, parse  # noqa: E402
 from sfactory.merge.decide import glob_regex  # noqa: E402
@@ -127,6 +127,9 @@ class TriggersTest(unittest.TestCase):
         with self.assertRaises(TriggerError) as said:
             github.triggers(OWN_CONCURRENCY, True, "main")
         self.assertIn(github.CONCURRENCY, str(said.exception))  # the block to put in its place
+        first = providers.problem_sentence(str(said.exception))  # after its sentence, which reads whole on its own
+        self.assertNotIn(github.CONCURRENCY.strip(), first)
+        self.assertFalse(first.endswith(":"), first)
         self.assertEqual(github.triggers(OWN_CONCURRENCY, False, "main").split("\n")[4:],
                          OWN_CONCURRENCY.split("\n")[4:])  # off, its concurrency is never touched
 
@@ -200,6 +203,9 @@ class GitHubTriggersTest(unittest.TestCase):
         self.assertEqual(p.trigger_words(github.triggers(USUAL, True, "main")),
                          "a push to lane/**, and every push to a pull request")
         self.assertNotIn("`", " ".join(p.trigger_problems({f"{W}ci.yml": USUAL, f"{W}x.yml": ORPHANED}, "main")))
+        ignoring = "name: CI\non:\n  push:\n    branches: ['lane/**']\n    branches-ignore: ['wip/**']\n" + JOBS
+        self.assertEqual(p.trigger_words(ignoring), "a push to lane/** except wip/** (GitHub refuses this pair)")
+        self.assertEqual(p.trigger_words(github.triggers(ignoring, False, "main")), "a push to lane/**")
 
     def test_a_workflow_waiting_on_their_runs_where_they_no_longer_run_is_named(self):
         files, p = full_tests_files(), provider()

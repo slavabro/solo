@@ -2047,6 +2047,24 @@ class EventTests(Base):
         got = events.read(self.base, "main", {"ci.failed", "ci.passed"}, gh=gh)
         self.assertEqual([(e.id, e.data["branch"]) for e in got], [("ci.passed:52", "main")])
 
+    def test_a_newer_run_still_going_withholds_the_older_runs_verdict_until_it_ends(self):
+        # the workflow's verdict on the tip is its newest run's: while that run goes, an older finished one tells
+        # nothing, and once it ends its own verdict alone is told
+        from sfactory import events
+        tip, wanted = "a" * 40, {"ci.failed", "ci.passed"}
+        older = self.run_of(51, "factory/x", headSha=tip, createdAt="2026-12-26T10:00:00Z")
+        going = self.run_of(52, "lane/5", None, status="in_progress", headSha=tip, createdAt="2026-12-26T10:30:00Z")
+        seen: list[str] = []
+        fired = []
+        for runs in ([], [older, going], [older, going],
+                     [older, {**going, "status": "completed", "conclusion": "success"}]):  # the first read takes stock
+            since = events.since_of(seen)
+            got = events.read(self.base, "main", wanted, since=since, gh=self.routed_gh(
+                {"git/ref/heads/main": {"object": {"sha": tip}}, f"--commit {tip}": runs}))
+            fresh, seen = events.new(got, seen, wanted, since)
+            fired.append([e.id for e in fresh])
+        self.assertEqual(fired, [[], [], [], ["ci.passed:52"]])
+
     def test_a_newly_wanted_event_takes_stock_and_the_others_go_on(self):
         from sfactory import events
         merged = [events.Event("pr.merged", f"pr.merged:#{n}") for n in (1, 2)]

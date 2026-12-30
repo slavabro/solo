@@ -19,7 +19,7 @@ from . import control, measure, write
 from .model import Pipeline
 from ..merge.forge import Forge, ForgeError
 from ..merge.lane import refused_words
-from .providers import Provider, ProviderError, for_project
+from .providers import Provider, ProviderError, for_project, problem_sentence
 
 LANDS, CI = "lands", sdlc.CI  # the roles (catalog [roles]) of the step that lands changes and of a test step
 
@@ -107,12 +107,11 @@ def of(provider: Provider, files: dict[str, str], gate: str, since: float, forge
         checks = tuple(sorted({f"{w} / {j.name}" for w, p in newest.items() for j in provider.jobs(p)}))
     except (ProviderError, ForgeError) as e:
         return FullTests(provider.name, None, (), (), gate, str(e))
-    # the promise is about their own workflows: another that waits on their runs is `factory ci check`'s to name; a
-    # problem's first line is its sentence (a block to copy after it is for the check and the refusal)
+    # the promise is about their own workflows: another that waits on their runs is `factory ci check`'s to name
     own = {path: text for path, text in files.items() if path in {f for _, f in workflows}}
     return FullTests(provider.name, True, workflows, checks, gate, rule=provider.full_tests_rule(),
                      pull_requests=provider.settings.pull_requests,
-                     problems=tuple(p.split("\n", 1)[0].rstrip(":") for p in provider.trigger_problems(own, branch)))
+                     problems=tuple(map(problem_sentence, provider.trigger_problems(own, branch))))
 
 
 @dataclass(frozen=True)

@@ -6,7 +6,7 @@ from __future__ import annotations
 import inspect
 import unittest
 
-from sfactory.ci.providers import ForgetRefused, Provider, ProviderError, StartRefused
+from sfactory.ci.providers import ForgetRefused, Provider, ProviderError, StartRefused, problem_sentence
 from sfactory.merge import lane
 
 
@@ -161,6 +161,23 @@ class TriggerContract:
         not the full tests."""
         raise NotImplementedError
 
+    def test_what_starts_them_reads_differently_before_and_after_each_rewrite(self) -> None:
+        """The confirm page's before and after (`trigger_words`) differ for each workflow `trigger_files` rewrites,
+        and between its rewrites with `pull_requests` off and on (one names the pull-request start, one does not)."""
+        tc: unittest.TestCase = self  # type: ignore[assignment]
+        files, words = self.files(), {}
+        for on in (False, True):
+            ci = self.provider(on)
+            rewritten = ci.trigger_files(files, "trunk")
+            tc.assertTrue(rewritten)
+            for path, text in rewritten.items():
+                with tc.subTest(pull_requests=on, path=path):
+                    tc.assertNotEqual(ci.trigger_words(files[path]), ci.trigger_words(text))
+                    words[on, path] = ci.trigger_words(text)
+        for path in {p for _, p in words}:
+            if (False, path) in words and (True, path) in words:
+                tc.assertNotEqual(words[False, path], words[True, path], path)
+
     def test_only_the_full_tests_are_rewritten_they_stay_so_and_a_second_rewrite_changes_nothing(self) -> None:
         tc: unittest.TestCase = self  # type: ignore[assignment]
         for on in (False, True):
@@ -172,7 +189,10 @@ class TriggerContract:
                 tc.assertLessEqual(set(rewritten), full)
                 before = ci.trigger_problems(files, "trunk")
                 for path in rewritten:
-                    tc.assertTrue(any(path in p for p in before), (path, before))
+                    tc.assertTrue(any(path in problem_sentence(p) for p in before), (path, before))
+                for p in before:  # its first line is its whole sentence: it names the file and leads into nothing
+                    tc.assertTrue(any(path in problem_sentence(p) for path in files), p)
+                    tc.assertFalse(problem_sentence(p).rstrip().endswith(":"), p)
                 after = {**files, **rewritten}
                 tc.assertEqual(ci.full_tests(after), ci.full_tests(files))
                 tc.assertEqual(ci.trigger_files(after, "trunk"), {})

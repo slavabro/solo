@@ -494,9 +494,10 @@ class GitHubActions(Provider):
         return problems
 
     def trigger_words(self, text: str) -> str:
-        push = push_branches(text)
-        starts = ([f"a push to {' and '.join(push)}" if push else "a push to any branch"] if push is not None else []) + (
-            [PR_WORDS] if "pull_request" in on_events(text) else [])
+        push, ignored = push_branches(text), push_ignored(text)
+        pushes = (f"a push to {' and '.join(push)}" if push else "a push to any branch") + (
+            f" except {' and '.join(ignored)} (GitHub refuses this pair)" if push and ignored else "")
+        starts = ([pushes] if push is not None else []) + ([PR_WORDS] if "pull_request" in on_events(text) else [])
         return ", and ".join(starts) or "nothing the factory owns"
 
     def _attempt_log(self, pipeline_id: str, n: int) -> str:
@@ -896,6 +897,16 @@ def push_branches(text: str) -> list[str] | None:
     return _listed(lines, keys["branches"]) if "branches" in keys else []
 
 
+def push_ignored(text: str) -> list[str]:
+    """The branches-ignore filters of a workflow's `on: push:` trigger in the long form; [] when it has none."""
+    block = on_block(text)
+    if block is None or block.short or "push" not in block.events:
+        return []
+    lines = text.split("\n")
+    keys = _keys(lines, *block.events["push"])
+    return _listed(lines, keys["branches-ignore"]) if "branches-ignore" in keys else []
+
+
 # What every workflow a pull request starts carries, at its top level: a new push to a pull request cancels that pull
 # request's runs still going (they judge a head nobody reads any more). A push is a group per branch that never
 # cancels: a run that started finishes, and of the pushes waiting behind it only the newest runs (GitHub replaces a
@@ -949,7 +960,7 @@ def triggers(text: str, pull_requests: bool, default_branch: str) -> str:
         if CONCURRENCY not in text:
             if any(re.match(r"concurrency:", x) for x in lines):
                 raise TriggerError("it would start on pull requests with a concurrency of its own: put the factory's "
-                                   f"concurrency in its place first:\n{CONCURRENCY}")
+                                   f"concurrency (factory ci check prints it) in its place first\n{CONCURRENCY}")
             add += ["", *CONCURRENCY.rstrip("\n").split("\n")]
         edits.append((block.end, block.end, add))
     if has_pr and not pull_requests:
