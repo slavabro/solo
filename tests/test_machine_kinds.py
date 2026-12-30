@@ -3,6 +3,10 @@ stand-in host, so a new framework is proven the same way as the first ones."""
 
 from __future__ import annotations
 
+import contextlib
+import io
+import json
+import shutil
 import sys
 import tempfile
 import unittest
@@ -12,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import isolation  # noqa: F401,E402 — the user's state is never touched (tests/isolation.py)
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
 
-from sfactory.machine.core import SETUP, STAGES, TEARDOWN, Done, Host, MachineError, Part, Piece  # noqa: E402
+from sfactory.machine.core import SETUP, STAGES, TEARDOWN, Done, Host, MachineError, Part, Piece, StepFailed  # noqa: E402
 from sfactory.machine.kinds import KINDS  # noqa: E402
 
 STACK = Piece("stack", "compose", {"file": "c.yml", "project": "p", "env_file": ".env", "build": False, "wait_seconds": 600})
@@ -23,6 +27,8 @@ SAMPLES = {  # one valid configuration per kind; a new kind adds its own here
     "postgres": {"kind": "postgres", "compose": "stack", "service": "db", "user": "app", "database": "app"},
     "host-service": {"kind": "host-service", "labels": ["com.example.app.*"]},
     "factory": {"kind": "factory", "role": "control-plane"},
+    "tailnet": {"kind": "tailnet", "compose": "stack", "serve": [{"service": "web", "port": 3000},
+                                                                 {"service": "ui", "port": 8080, "https": 8443}]},
 }
 BEFORE = {"stack": STACK}
 
@@ -39,7 +45,7 @@ class StandIn(Host):
             raise AssertionError(f"acted while building steps: {what}")
         self.calls.append(what)
 
-    def run(self, argv, cwd=None, env=None, stdout=None):
+    def run(self, argv, cwd=None, env=None, stdout=None, input=None, tty=False):
         self._act(("run", tuple(argv)))
         return Done(0, "")
 
@@ -117,8 +123,9 @@ class KindConformance(unittest.TestCase):
             host = StandIn(self.tmp)
             steps = kind.steps(piece, TEARDOWN, self.part, host)
             host.loose = True
-            for step in steps:
-                step.run(host)
+            with contextlib.redirect_stdout(io.StringIO()):
+                for step in steps:
+                    step.run(host)
             with self.subTest(kind=name):
                 for call in host.calls:
                     if call[0] == "run":
@@ -210,6 +217,104 @@ class KindBehaviour(unittest.TestCase):
         with self.assertRaises(MachineError) as caught:
             KINDS["factory"].steps(piece, SETUP, self.part, StandIn(self.tmp))
         self.assertIn("--code", str(caught.exception))
+
+
+class OnATailnet(StandIn):
+    """A machine on a tailnet as `me`: `serving` is what `tailscale serve status --json` reports (https port → its
+    root's proxy), `published` the host port compose published for each service."""
+
+    def __init__(self, home, me="m1.tn.ts.net", serving=None, published=None):
+        super().__init__(home, platform="linux")
+        self.me, self.serving, self.published = me, dict(serving or {}), dict(published or {})
+        self.loose = True
+
+    def exists(self, path):
+        return True
+
+    def run(self, argv, cwd=None, env=None, stdout=None, input=None, tty=False):
+        self.calls.append(("run", tuple(argv)))
+        args = list(argv[1:])
+        if args == ["status", "--json"]:
+            return Done(0, json.dumps({"Self": {"DNSName": self.me + "."}}))
+        if args == ["serve", "status", "--json"]:
+            web = {f"{self.me}:{p}": {"Handlers": {"/": {"Proxy": t}}} for p, t in self.serving.items()}
+            return Done(0, json.dumps({"TCP": {str(p): {"HTTPS": True} for p in self.serving}, "Web": web}))
+        if "port" in args and "compose" in argv:
+            service = args[args.index("port") + 1]
+            return Done(0, f"127.0.0.1:{self.published[service]}\n") if service in self.published else Done(1, "")
+        return Done(0, "")
+
+    def tailscale(self):
+        return [c[1][1:] for c in self.calls if c[0] == "run" and c[1][1:2] == ("serve",) and "status" not in c[1]]
+
+
+class TailnetBehaviour(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.piece = Piece("door", "tailnet", KINDS["tailnet"].parse(SAMPLES["tailnet"], "here", BEFORE))
+
+    def part(self, address="https://m1.tn.ts.net:8500"):
+        return Part("o/r:production", self.tmp / "checkout", self.tmp / "backups", "m1", [STACK],
+                    options={"address": address} if address else {})
+
+    def run_steps(self, direction, host, part):
+        with contextlib.redirect_stdout(io.StringIO()):
+            for step in KINDS["tailnet"].steps(self.piece, direction, part, host):
+                step.run(host)
+
+    def test_it_serves_the_address_at_its_port_and_the_others_at_theirs(self):
+        host = OnATailnet(self.tmp, published={"web": 3100, "ui": 8180})
+        self.run_steps(SETUP, host, self.part())
+        self.assertEqual(host.tailscale(), [("serve", "--bg", "--https=8500", "http://127.0.0.1:3100"),
+                                            ("serve", "--bg", "--https=8443", "http://127.0.0.1:8180")])
+
+    def test_an_address_without_a_port_is_served_on_https_443(self):
+        host = OnATailnet(self.tmp, published={"web": 3000, "ui": 8080})
+        self.run_steps(SETUP, host, self.part("https://m1.tn.ts.net"))
+        self.assertIn(("serve", "--bg", "--https=443", "http://127.0.0.1:3000"), host.tailscale())
+
+    def test_a_port_that_serves_another_system_is_refused_before_anything_is_served(self):
+        host = OnATailnet(self.tmp, serving={8500: "http://127.0.0.1:4173"}, published={"web": 3100, "ui": 8180})
+        check = KINDS["tailnet"].steps(self.piece, SETUP, self.part(), host)[0]
+        with self.assertRaises(StepFailed) as said:
+            check.run(host)
+        self.assertIn("https 8500", str(said.exception))
+        self.assertIn("http://127.0.0.1:4173", str(said.exception))
+        self.assertEqual(host.tailscale(), [])
+
+    def test_a_port_that_already_serves_this_part_passes_again(self):
+        host = OnATailnet(self.tmp, serving={8500: "http://127.0.0.1:3100", 8443: "http://127.0.0.1:8180"},
+                          published={"web": 3100, "ui": 8180})
+        self.run_steps(SETUP, host, self.part())
+
+    def test_an_address_naming_another_machine_is_refused(self):
+        host = OnATailnet(self.tmp, me="m2.tn.ts.net", published={"web": 3100, "ui": 8180})
+        check = KINDS["tailnet"].steps(self.piece, SETUP, self.part(), host)[0]
+        with self.assertRaises(StepFailed) as said:
+            check.run(host)
+        self.assertIn("m2.tn.ts.net", str(said.exception))
+
+    def test_with_no_address_the_entry_that_needs_one_is_refused_in_words(self):
+        host = OnATailnet(self.tmp, published={"web": 3100, "ui": 8180})
+        check = KINDS["tailnet"].steps(self.piece, SETUP, self.part(address=""), host)[0]
+        with self.assertRaises(StepFailed) as said:
+            check.run(host)
+        self.assertIn("no address", str(said.exception))
+
+    def test_teardown_takes_off_only_the_ports_that_serve_this_part(self):
+        host = OnATailnet(self.tmp, serving={8500: "http://127.0.0.1:3100", 8443: "http://127.0.0.1:9999"},
+                          published={"web": 3100, "ui": 8180})
+        self.run_steps(TEARDOWN, host, self.part())
+        self.assertEqual(host.tailscale(), [("serve", "--https=8500", "off")])
+
+    def test_its_settings_are_checked(self):
+        bad = [{"serve": [{"service": "a", "port": 1}, {"service": "b", "port": 2}]},  # two at the address
+               {"serve": [{"service": "a", "port": 1, "https": 8443}, {"service": "b", "port": 2, "https": 8443}]},
+               {"serve": [{"service": "a", "port": 70000}]}, {"serve": []}, {"compose": "nope"}]
+        for change in bad:
+            with self.subTest(change=change), self.assertRaises(MachineError):
+                KINDS["tailnet"].parse({**SAMPLES["tailnet"], **change}, "here", BEFORE)
 
 
 if __name__ == "__main__":

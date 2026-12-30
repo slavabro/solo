@@ -439,7 +439,7 @@ its pieces. `factory machine setup | teardown` runs the factory's stages in orde
 checkout = "~/MyApp-prod"          # where its clone lives on a machine (~/… or absolute)
 secrets = [".env.prod"]            # required in the checkout; kept in the secret store, never in a backup
 requires = ["docker"]              # tools it needs (git and gh always): setup installs the missing ones
-pieces = ["stack", "db", "host", "own"]   # setup order; teardown runs the reverse (default: the tables' names, sorted)
+pieces = ["stack", "db", "host", "own", "door"]   # setup order; teardown runs the reverse (default: the tables' names, sorted)
 skip = []                          # stages turned off for this part: tools, pause, backup, stop, remove, check, start …
 
 [machine.secret_store]             # where the roles' secrets live: bitwarden, command (any store), folder
@@ -474,11 +474,19 @@ start = ["make smoke", "make deploy-install"]
 backup = ["make backup"]
 stop = ["make deploy-uninstall"]
 remove = []
+
+[machine.production.door]
+kind = "tailnet"                   # tailscale serve over https, each service on its own port of this machine's name
+compose = "stack"
+serve = [{ service = "frontend", port = 3000 },                 # no https: at the instance's address, its port
+         { service = "temporal-ui", port = 8080, https = 8443 }]
 ```
 
 A production part joins an instance of its first environment (paused, on the release its other instances run) and
 resumes it at the end of setup; teardown pauses it first and retires it last. Setup refuses a place the environment
-doesn't admit and an instance another machine holds (`--take` takes one whose holder no longer answers).
+doesn't admit and an instance another machine holds (`--take` takes one whose holder no longer answers). An instance's address is its environment's `url` unless setup is given one (`--url
+https://minipc.<tailnet>.ts.net:8500`), and it keeps that one on the record: a `tailnet` piece serves it there and
+refuses a port that already serves another system, so one machine serves many.
 
 A role's `requires` lists the tools it needs; setup installs the missing ones (git and `gh` always). `[machine.tools.<name>]`
 changes how one is checked or installed, and `[machine.secret_store]` says where the `secrets` live between machines

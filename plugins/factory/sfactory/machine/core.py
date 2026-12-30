@@ -124,7 +124,8 @@ class Part:
     machine: str = ""  # this machine's fleet id
     pieces: list[Piece] = field(default_factory=list)
     skip: tuple[str, ...] = ()
-    options: dict[str, str] = field(default_factory=dict)  # the factory part: role, join URL, id, code
+    options: dict[str, str] = field(default_factory=dict)  # the factory part: role, join URL, id, code;
+    # a production part: "address", its instance's
 
     @property
     def project(self) -> str:

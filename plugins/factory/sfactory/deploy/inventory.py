@@ -157,7 +157,7 @@ def join(deploy: DeploySettings, root: Path, record: Any, environment: str, name
     same = held and current.holder == machine
     entry = Entry(environment, name, place,
                   tuple(labels) if labels is not None else (current.labels if current else ()),
-                  url or (current.url if same else ""), machine,
+                  kept_url(current, machine, url), machine,
                   current.generation if same else (current.generation if current else 0) + 1,
                   current.since if same else now())
     if same and entry == current:
@@ -168,6 +168,13 @@ def join(deploy: DeploySettings, root: Path, record: Any, environment: str, name
         raise InventoryError(f"{entry.key} changed hands while joining (now {back.holder if back else 'nobody'}): "
                              "another machine joined it at the same time")
     return entry
+
+
+def kept_url(current: Entry | None, machine: str, url: str = "") -> str:
+    """The address an instance joining from `machine` keeps on the record: the one given, else the one it had while
+    this machine held it, else none (its environment's template then fills it, as `resolve` does)."""
+    same = current is not None and not current.retired and current.holder == machine
+    return url or (current.url if same else "")
 
 
 def retire(root: Path, record: Any, environment: str, name: str, machine: str, anyway: bool = False) -> Entry | None:

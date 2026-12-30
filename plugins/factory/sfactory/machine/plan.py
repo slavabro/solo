@@ -107,8 +107,11 @@ def _project(direction: str, part_id: str, host: Host, opts: Options, machine: s
         if settings.secrets:
             steps.append(secrets_mod.fetch(part, settings.secrets, store))
         if joins:
-            steps += _join_steps(cfg, project, checkout, machine, opts)
+            joining, part.options["address"] = _join_steps(cfg, project, checkout, machine, opts)
+            steps += joining
     held = _held(cfg, project, checkout, machine, opts) if joins and direction == TEARDOWN else None
+    if held is not None:
+        part.options["address"] = deploy_inventory.resolve(_env(cfg), held).url
     if held is not None and "pause" not in part.skip:
         steps.append(Step("pause", f"pause deploys of {held.key} on the record", _pause(cfg, project, checkout, held,
                                                                                        f"leaving {machine}")))
@@ -164,8 +167,10 @@ def _env(cfg: config_mod.Config) -> Any:
     return cfg.deploy.environments[0]
 
 
-def _join_steps(cfg: config_mod.Config, project: str, checkout: Path, machine: str, opts: Options) -> list[Step]:
-    """Read now, so a refusal comes before anything is cloned or started: the place, the floor and the hold."""
+def _join_steps(cfg: config_mod.Config, project: str, checkout: Path, machine: str,
+                opts: Options) -> tuple[list[Step], str]:
+    """Read now, so a refusal comes before anything is cloned or started: the place, the floor and the hold. With the
+    steps, the address the instance will have (the pieces that publish it read it from the part)."""
     env, rec = _env(cfg), _record(cfg)
     name = opts.instance or machine
     place = Place("machine", {"machine": machine})
@@ -185,10 +190,11 @@ def _join_steps(cfg: config_mod.Config, project: str, checkout: Path, machine: s
             f"take {env.name}/{name} from {current.holder} (only if it doesn't answer healthy)" if held else
             f"join {env.name} as instance {name}" + (" again" if current else ""))
     labels = tuple(opts.labels) if opts.labels else None
+    address = deploy_inventory.kept_url(current, machine, opts.url) or env.address(machine, name)
     return [Step("checkout", f"start on the release {env.name}'s other instances run (else the newest that passed "
                              "CI)", _start_release(cfg, project, checkout, env, name)),
             Step("join", says + (f", labels {', '.join(labels)}" if labels else "") + "; joins paused",
-                 _join(cfg, project, checkout, env, name, place, machine, labels, opts))]
+                 _join(cfg, project, checkout, env, name, place, machine, labels, opts))], address
 
 
 def _start_release(cfg: config_mod.Config, project: str, checkout: Path, env: Any, name: str):

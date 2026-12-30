@@ -9,6 +9,7 @@ from .compose import Compose
 from .factory import Factory
 from .host_service import HostService
 from .postgres import Postgres
+from .tailnet import Tailnet
 
-KINDS: dict[str, Kind] = {k.name: k for k in (Commands(), Compose(), Postgres(), HostService(), Factory())}
+KINDS: dict[str, Kind] = {k.name: k for k in (Commands(), Compose(), Postgres(), HostService(), Tailnet(), Factory())}
 PROJECT_KINDS = tuple(k for k in KINDS if k != Factory.name)  # the factory's own kind is never a project's piece

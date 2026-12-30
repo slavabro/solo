@@ -4,6 +4,7 @@ parts, the record's pause, this machine's record and the CLI, against a stand-in
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import io
 import json
 import shutil
@@ -347,6 +348,18 @@ class Running(MachineTest):
                                     "machine": "m1", "labels": ["canary"], "url": "https://m1.example",
                                     "generation": 1})
         self.assertEqual(record.find(f"{PROJECT}:production").checkout, engine.home_form(self.checkout))
+
+    def test_the_part_carries_the_address_its_instance_will_have_and_teardown_the_one_it_has(self):
+        part, _ = self.plan(SETUP, f"{PROJECT}:production")
+        self.assertEqual(part.options["address"], "https://m1.example")  # its environment's template
+        part, _ = self.plan(SETUP, f"{PROJECT}:production", url="https://m1.example:8500")
+        self.assertEqual(part.options["address"], "https://m1.example:8500")  # the one given
+        self.record.put(None, dataclasses.replace(self.hold(), url="https://m1.example:8500"))
+        part, _ = self.plan(SETUP, f"{PROJECT}:production")
+        self.assertEqual(part.options["address"], "https://m1.example:8500")  # the one it holds here, kept
+        self.adopt(f"{PROJECT}:production")
+        part, _ = self.plan(TEARDOWN, f"{PROJECT}:production")
+        self.assertEqual(part.options["address"], "https://m1.example:8500")
 
     def test_running_setup_again_keeps_the_hold_and_taking_it_moves_the_generation_on(self):
         self.hold(machine="m1", name="m1", generation=3)
