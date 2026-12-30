@@ -163,8 +163,8 @@ the API and the CLI), after which the rewrite goes through.
 # `from .. import atonce, display, identity, locks, stores`, and `from ..events import CI_BRANCH, LANE_HEADS`
 # follows `from .. import engine as install`)
 # What every refusal over branch waits says after the runs: the person's act that ends the block
-END_WAITS = ("stop each with the flow-stop action (Stop on its run's page), or let CI run on its branch, then try "
-             "again")
+END_WAITS = "Stop each from its run's page (Stop), or let CI run on its branch, then try again."
+# built as a line each, then this; the CLI's parenthesis keeps the lower-case form (a departure: review finding)
 
 
 def branch_waits(name: str) -> list[str]:
