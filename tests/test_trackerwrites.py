@@ -21,7 +21,7 @@ import isolation  # noqa: F401,E402 — the user's state is never touched (tests
 sys.path.insert(0, str(ROOT / "plugins" / "factory"))
 sys.path.insert(0, str(ROOT / "tests"))
 
-from sfactory import agentresult, config, guard, identity, projectfacts  # noqa: E402
+from sfactory import agentresult, config, gitfacts, guard, identity, projectfacts  # noqa: E402
 from sfactory.tasks import around, port  # noqa: E402
 from sfactory.tasks import cli as tasks_cli  # noqa: E402
 from sfactory.tasks import settings as task_settings  # noqa: E402
@@ -288,7 +288,8 @@ class Rewrite(unittest.TestCase):
 
     def test_the_hook_starts_no_process_and_reads_no_git_config(self):
         """Every hook case answers the same with processes and reads under `.git` made to fail; with no `[tracker]
-        repo`, the one process is the project's id, `identity.of`'s own git call."""
+        repo`, the one process is the project's id, `identity.of`'s own git call, started once by a hook's process
+        however many cases it answers (gitfacts remembers it)."""
         cases = ('gh -R o/r issue close 1 --reason "not planned"', "gh issue close 5", "gh issue close 5 -R other/repo",
                  "gh api -X POST repos/o/r/issues/1/comments -f body=x", "gh -R o/r issue close 1 && rm -rf x",
                  "gh api graphql -f query='mutation { closeIssue(input: {issueId: \"I\"}) { x } }'",
@@ -308,7 +309,8 @@ class Rewrite(unittest.TestCase):
 
         for tracker in (TRACKER, {}):
             with self.subTest(tracker=tracker):
-                expected, started = answers(tracker), []
+                started = []
+                gitfacts._kept.forget()  # a new process, as a hook's is: nothing of the repository is remembered
 
                 def popen(args, *a, **kw):
                     started.append(tuple(args))
@@ -318,8 +320,9 @@ class Rewrite(unittest.TestCase):
 
                 with mock.patch("subprocess.Popen", side_effect=popen), mock.patch("builtins.open", no_git_read), \
                         mock.patch("io.open", no_git_read):
-                    self.assertEqual(answers(tracker), expected)
-                self.assertEqual(set(started), set() if tracker else {identity_call})
+                    answered = answers(tracker)
+                self.assertEqual(answered, answers(tracker))
+                self.assertEqual(started, [] if tracker else [identity_call])
 
     def test_a_call_that_is_literal_text_in_a_quote_is_left_as_typed_with_the_context(self):
         for command in ('gh -R o/r issue create --title x --body "a\ngh issue close 2"', 'echo "x; gh issue close 1',
