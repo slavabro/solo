@@ -25,7 +25,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-from . import runlog, stores
+from . import gitfacts, runlog, stores
 from .sdlc import FILE_NAME  # noqa: F401  a kept file's name, as `makes` and inputs name it
 
 KINDS = ("code", "tests", "docs", "config", "schema")  # how a changed file is sorted; code is what nothing else claims
@@ -180,7 +180,7 @@ def _git(root: Path, *args: str, env: dict[str, str] | None = None, check: bool 
 
 def is_repo(root: Path) -> bool:
     """Whether `root` is in a git checkout: a folder that is not there (a removed worktree) is not."""
-    return root.is_dir() and subprocess.run(["git", "rev-parse", "--git-dir"], cwd=root, capture_output=True).returncode == 0
+    return gitfacts.is_repo(root)
 
 
 def snapshot(root: Path) -> str:

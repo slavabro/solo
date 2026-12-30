@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import confighome
+from . import confighome, gitfacts
 
 CONFIG_NAME = ".factory.toml"  # config.CONFIG_NAME
 SDLC_DIR = ".factory"  # [sdlc] dir's default, config.Sdlc.dir
@@ -28,15 +28,10 @@ FETCHED = f"refs/remotes/origin/{confighome.BRANCH}"  # the config branch as las
 
 
 def _refs(root: Path, run: str) -> dict[str, str]:
-    """The run's two pins (none when `run` is "") and the config branch as last fetched, by ref name -> commit: one
-    `git for-each-ref`; {} where `root` is no repo."""
+    """The run's two pins (none when `run` is "") and the config branch as last fetched, by ref name -> commit, each
+    asked of the repository's reader (gitfacts.at: no process per question); {} where `root` is no repo."""
     names = [*((f"{PIN}/{run}", f"{PIN_CONFIG}/{run}") if run else ()), FETCHED]
-    try:
-        found = subprocess.run(["git", "for-each-ref", "--format=%(refname) %(objectname)", *names], cwd=root,
-                               capture_output=True, text=True)
-    except OSError:  # no such folder: nothing is committed there
-        return {}
-    return dict(line.split(" ", 1) for line in found.stdout.splitlines()) if found.returncode == 0 else {}
+    return {name: commit for name in names if (commit := gitfacts.at(root, name))}
 
 
 def _config_of(have: Mapping[str, str], run: str) -> str:
@@ -49,8 +44,8 @@ def _config_of(have: Mapping[str, str], run: str) -> str:
 def config_commit(root: Path, run: str | None = None) -> str:
     """The config commit a project's factory files are read at in the clone at `root`, the one answer: the run's own
     pin (`run`; None: FLOW_RUN's, "": none; "" for a run pinned before its project moved, whose pair is its code commit
-    alone), else the config branch as last fetched (`origin/factory/config`); "" when there is neither. One
-    `git for-each-ref`."""
+    alone), else the config branch as last fetched (`origin/factory/config`); "" when there is neither. Read from
+    the repository's reader (gitfacts): no process is started."""
     run = os.environ.get(FLOW_RUN, "") if run is None else run
     return _config_of(_refs(root, run), run)
 
@@ -62,7 +57,7 @@ def side(root: Path, folder: str) -> str:
     run pinned before its project moved (a code pin, no config pin) whose checkout has since taken the move in (its
     `.factory.toml` says so), the run's code commit, where its files are: `config.laid` lays it as any config commit
     (configbranch.lay_branch). A copy left in a checkout's folder after the move is never read (`factory sdlc check`
-    names it). One `git for-each-ref`."""
+    names it). Read from the repository's reader (gitfacts): no process is started."""
     if (root / folder / confighome.SETTINGS_FILE).is_file():
         return ""
     run = os.environ.get(FLOW_RUN, "")

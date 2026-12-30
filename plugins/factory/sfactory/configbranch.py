@@ -16,7 +16,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import confighome, tomledit
+from . import confighome, gitfacts, tomledit
 from . import gh as gh_mod
 
 TRAILERS = ("Factory-By", "Factory-Why", "Factory-Run", "Factory-Change", "Factory-Kind", "Factory-Settings")
@@ -81,9 +81,7 @@ def _fetch(root: Path) -> None:
 
 
 def _local_head(root: Path) -> str:
-    found = subprocess.run(["git", "rev-parse", "--verify", "--quiet", f"{REMOTE_REF}^{{commit}}"], cwd=root,
-                           capture_output=True, text=True)
-    return found.stdout.strip() if found.returncode == 0 else ""
+    return gitfacts.commit(root, REMOTE_REF) or ""
 
 
 def head(root: Path) -> str:

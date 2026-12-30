@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from . import config as config_mod
-from . import manifests
+from . import gitfacts, manifests
 from .config import glob_match
 
 SKILLS_DIR = Path(__file__).resolve().parents[1] / "skills"
@@ -211,7 +211,7 @@ def _git(root: Path, *args: str) -> str | None:
 
 def default_ref(cfg: config_mod.Config) -> str:
     ref = f"origin/{cfg.default_branch}"
-    return ref if _git(cfg.root, "rev-parse", "--verify", "-q", ref) is not None else ""
+    return ref if gitfacts.at(cfg.root, ref) is not None else ""
 
 
 def project_files(cfg: config_mod.Config) -> dict[str, str]:
@@ -221,9 +221,10 @@ def project_files(cfg: config_mod.Config) -> dict[str, str]:
     folder = f"{cfg.sdlc.dir}/practices"
     ref = config_mod.revision(cfg.root, cfg.default_branch).config or default_ref(cfg)
     if ref:
-        listed = (_git(cfg.root, "ls-tree", "-r", "-z", "--name-only", ref, f"{folder}/") or "").split("\0")
+        listed = (gitfacts.of_commit(cfg.root, ref, "ls-tree", "-r", "-z", "--name-only", "{commit}", f"{folder}/",
+                                     errors="replace") or "").split("\0")
         return {p.removeprefix(f"{folder}/"): text for p in listed if p.endswith((".md", ".toml"))
-                if (text := _git(cfg.root, "show", f"{ref}:{p}")) is not None}
+                if (text := gitfacts.text(cfg.root, ref, p, errors="replace")) is not None}
     root = cfg.root / folder
     return {str(p.relative_to(root)): p.read_text() for p in sorted(root.rglob("*")) if p.is_file() and p.suffix in (".md", ".toml")} if root.is_dir() else {}
 
@@ -548,14 +549,16 @@ class Repo:
     @property
     def paths(self) -> list[str]:
         if self._paths is None:
-            listed = _git(self.cfg.root, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
+            listed = (_git(self.cfg.root, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
+                      if gitfacts.is_repo(self.cfg.root) else None)  # a tree laid out of a commit is no work tree
             found = set((listed or "").split("\0"))
             if listed is None:  # not a git work tree: walk it
                 skip = {".git", "node_modules", ".venv", "venv", "__pycache__"}
                 found = {str(p.relative_to(self.cfg.root)) for p in self.cfg.root.rglob("*")
                          if p.is_file() and not skip & set(p.relative_to(self.cfg.root).parts)}
             if self.ref:
-                found |= set((_git(self.cfg.root, "ls-tree", "-r", "-z", "--name-only", self.ref) or "").split("\0"))
+                found |= set((gitfacts.of_commit(self.cfg.root, self.ref, "ls-tree", "-r", "-z", "--name-only",
+                                                 "{commit}", errors="replace") or "").split("\0"))
             self._paths = sorted(p for p in found if p)
         return self._paths
 
@@ -563,7 +566,7 @@ class Repo:
         key = (path, at_default)
         if key not in self._reads:
             if at_default and self.ref:
-                text = _git(self.cfg.root, "show", f"{self.ref}:{path}") or ""
+                text = gitfacts.text(self.cfg.root, self.ref, path, errors="replace") or ""
             else:
                 file = self.cfg.root / path
                 try:

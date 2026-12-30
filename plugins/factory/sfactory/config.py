@@ -19,7 +19,7 @@ from enum import Enum
 from typing import Any
 from pathlib import Path
 
-from . import agentclients, confighome, costconfig, envcache, identity, oscheck, supportsettings, tomledit, projectfacts
+from . import agentclients, confighome, costconfig, envcache, gitfacts, identity, oscheck, supportsettings, tomledit, projectfacts
 from .branches import settings as branches_settings
 from .ci import settings as ci_settings
 from .deploy import settings as deploy_settings
@@ -999,8 +999,7 @@ def refuse_unread(here: bool, code: str | None) -> None:
 
 def text_at(root: Path, ref: str) -> str | None:
     """`.factory.toml`'s text as committed at `ref`; None when it has none."""
-    shown = subprocess.run(["git", "show", f"{ref}:{CONFIG_NAME}"], cwd=root, capture_output=True, text=True)
-    return shown.stdout if shown.returncode == 0 else None
+    return gitfacts.text(root, ref, CONFIG_NAME)
 
 
 @dataclass(frozen=True)
@@ -1012,11 +1011,7 @@ class Revision:
 
 
 def _has_commit(root: Path, ref: str) -> bool:
-    try:
-        return subprocess.run(["git", "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"], cwd=root,
-                              capture_output=True).returncode == 0
-    except OSError:  # no such folder: nothing is committed there
-        return False
+    return gitfacts.commit(root, ref) is not None  # no such folder: nothing is committed there
 
 
 def fetch(root: Path, branch: str = "") -> None:
@@ -1047,8 +1042,7 @@ def lost(root: Path, branch: str = "") -> confighome.BranchState | None:
     refuses then), or the branch is here and the default branch does not say the project has moved (UNMARKED: the
     move's pull request is not merged, or was closed). What the `config-history` read shows, so every face does."""
     ref = f"origin/{confighome.BRANCH}"
-    seen = subprocess.run(["git", "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"], cwd=root,
-                          capture_output=True, text=True).stdout.strip()
+    seen = gitfacts.commit(root, ref) or ""
     code = text_at(root, f"origin/{branch or default_branch(root.resolve())}")
     return confighome.branch_state(seen, not (seen and _has_commit(root, LOST)),
                                    None if code is None else marked(code))
@@ -1084,9 +1078,7 @@ def settings_text_at(root: Path, ref: str, folder: str) -> str | None:
     is empty."""
     if not ref:
         return None
-    shown = subprocess.run(["git", "show", f"{ref}:{folder}/{confighome.SETTINGS_FILE}"], cwd=root,
-                           capture_output=True, text=True)
-    return shown.stdout if shown.returncode == 0 else ""
+    return gitfacts.text(root, ref, f"{folder}/{confighome.SETTINGS_FILE}") or ""
 
 
 def load_at(root: Path, rev: Revision, project: str | None = None) -> Config:
@@ -1112,9 +1104,7 @@ def default_branch(root: Path) -> str:
     HEAD, else "main". Everything else comes from that branch as committed (`load_committed`)."""
     if value := _lenient_repo_key(root, "default_branch"):
         return value
-    head = subprocess.run(["git", "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"], cwd=root,
-                          capture_output=True, text=True)
-    return head.stdout.strip().removeprefix("origin/") if head.returncode == 0 and head.stdout.strip() else "main"
+    return gitfacts.origin_head(root) or "main"
 
 
 PIN = projectfacts.PIN  # one ref per open flow run: the commit its flow, settings and skills were read at
@@ -1127,9 +1117,7 @@ def pinned(root: Path, run_id: str) -> str:
     """The commit a run is pinned to in the repo at `root`; empty when it has none there."""
     if not run_id or not root.is_dir():
         return ""
-    found = subprocess.run(["git", "rev-parse", "--verify", "--quiet", f"{PIN}/{run_id}^{{commit}}"], cwd=root,
-                           capture_output=True, text=True)
-    return found.stdout.strip() if found.returncode == 0 else ""
+    return gitfacts.commit(root, f"{PIN}/{run_id}") or ""
 
 
 # A run's work is governed by one commit from its start to its end, whoever reads: the engine, a step's command, an
@@ -1152,7 +1140,7 @@ def load_committed(root: Path, run: str = "") -> Config:
 
 def committed(root: Path, ref: str) -> bool:
     """Whether `ref` has a .factory.toml: a repo without one is not opted in to unattended factory work."""
-    return subprocess.run(["git", "cat-file", "-e", f"{ref}:{CONFIG_NAME}"], cwd=root, capture_output=True).returncode == 0
+    return gitfacts.has(root, ref, CONFIG_NAME)
 
 
 def _client_keys(cfg: Config, agent: dict[str, Any], spec: agentclients.Client, path: Path) -> None:
@@ -1372,16 +1360,13 @@ def protected_paths(cfg: "Config", edits_rules: bool = False) -> list[str]:
 
 def origin_head(root: Path) -> str:
     """The remote's default branch as the clone records it (`origin/HEAD`), "" when it records none."""
-    done = subprocess.run(["git", "symbolic-ref", "--short", "refs/remotes/origin/HEAD"], cwd=root, capture_output=True, text=True)
-    return done.stdout.strip().removeprefix("origin/") if done.returncode == 0 else ""
+    return gitfacts.origin_head(root)
 
 
 def main_checkout(root: Path) -> Path | None:
     """The repo's main checkout when `root` is a linked worktree of it (a run's worktree): where the project's own word on its
     default branch is, out of reach of the branch being worked on. None when `root` is itself the main checkout."""
-    out = subprocess.run(["git", "worktree", "list", "--porcelain"], cwd=root, capture_output=True, text=True)
-    first = next((ln.removeprefix("worktree ") for ln in out.stdout.splitlines() if ln.startswith("worktree ")), "")
-    return Path(first) if first and Path(first).resolve() != root.resolve() else None
+    return gitfacts.main_checkout(root)
 
 
 def trusted(root: Path, default_branch: str = "", run: str = "") -> "Config":
@@ -1401,9 +1386,9 @@ def trusted(root: Path, default_branch: str = "", run: str = "") -> "Config":
     if not branch:  # the last resort: this checkout's own word names the ref (still read from the remote's copy of it)
         here = load(root)
         branch = here.default_branch
-    shown = subprocess.run(["git", "show", f"origin/{branch}:{CONFIG_NAME}"], cwd=root, capture_output=True, text=True)
-    if shown.returncode:
+    shown = gitfacts.text(root, f"origin/{branch}", CONFIG_NAME)
+    if shown is None:
         return here or load(root)
     rev = revision(root, branch)  # the factory's settings from the config branch, which no branch of the code writes
-    return parse_pair(root, shown.stdout, root / CONFIG_NAME,
-                      settings=settings_text_at(root, rev.config, sdlc_folder(shown.stdout)))
+    return parse_pair(root, shown, root / CONFIG_NAME,
+                      settings=settings_text_at(root, rev.config, sdlc_folder(shown)))

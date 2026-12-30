@@ -24,6 +24,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
+from . import gitfacts
+
 
 
 @dataclass(frozen=True)
@@ -144,8 +146,7 @@ def _out(root: Path, *args: str) -> str | None:
 
 
 def default_branch(root: Path) -> str:
-    head = _out(root, "symbolic-ref", "--short", "-q", "refs/remotes/origin/HEAD")
-    return head.removeprefix("origin/") if head else "main"
+    return gitfacts.origin_head(root) or "main"
 
 
 class Source(Protocol):
@@ -179,7 +180,7 @@ class OriginClone:
         """From the config: `url` or else the origin of the checkout the engine was installed from."""
         url = cfg.url
         for where in () if url else (installed,):
-            url = _out(where, "remote", "get-url", "origin") or ""
+            url = gitfacts.origin_url(where) or ""
         if not url:
             raise SourceError("no origin to clone: set `url` in deploy-source.toml "
                               "(`factory engine deploy-source set url=…`)")
@@ -187,7 +188,7 @@ class OriginClone:
 
     def _prepare(self) -> None:
         if (self.root / ".git").exists():
-            have = _out(self.root, "remote", "get-url", "origin")
+            have = gitfacts.origin_url(self.root)
             if have != self.url:
                 raise SourceError(f"the deploy clone {self.root} comes from {have}, not {self.url}: remove the folder "
                                   "or set `path` to another one in deploy-source.toml")
@@ -227,7 +228,7 @@ class OriginClone:
         self._follow()
 
     def head(self) -> str | None:
-        return _out(self.root, "rev-parse", "--verify", f"origin/{self.branch()}^{{commit}}") if self.root.is_dir() else None
+        return gitfacts.commit(self.root, f"origin/{self.branch()}") if self.root.is_dir() else None
 
     def place(self, commit: str) -> Path:
         self._prepare()
@@ -264,7 +265,7 @@ class Checkout:
         return None  # a person's checkout is theirs: it is never fetched or moved
 
     def head(self) -> str | None:
-        return _out(self.root, "rev-parse", "--verify", "HEAD^{commit}")
+        return gitfacts.commit(self.root, "HEAD")
 
     def place(self, commit: str) -> Path:
         if self.head() != commit:
