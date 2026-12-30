@@ -8,6 +8,8 @@ import datetime as dt
 import hashlib
 import os
 import re
+import sqlite3
+import traceback
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -450,6 +452,21 @@ def _standing(project: str, log: Any, now: dt.datetime, wanted: dict[str, str], 
     return out
 
 
+def _failed(e: BaseException) -> str:
+    """What failed in a standing read, in the read's own words: an operation's refusal as it says it; a store's error
+    with the store's file and the code that read it (the deepest frame in a store's owner, sfactory/stores.py STORES),
+    then the error's kind and text, so a bug in the read is not taken for an unreadable file."""
+    if not isinstance(e, sqlite3.Error):
+        return str(e)
+    frames = traceback.extract_tb(e.__traceback__)
+    for frame in reversed(frames):
+        at = Path(frame.filename).as_posix()
+        if store := next((s for s in stores.STORES if s.owner and at.endswith("/" + s.owner)), None):
+            return f"{store.file}, read by {frame.name} ({store.owner}): {type(e).__name__}: {e}"
+    where = f" in {frames[-1].name} ({Path(frames[-1].filename).name})" if frames else ""
+    return f"{type(e).__name__}{where}: {e}"
+
+
 def _limits(settings: EngineSettings, project: str, log: Any, now: dt.datetime) -> list[EmitInput]:
     """The stop rule's case (sfactory/limits.py): the line stopped by a limit, until it is back under every limit or
     the person ends the stop (the case's `end-stop`, asked)."""
@@ -508,11 +525,15 @@ async def sweep(client: Client, settings: EngineSettings, repo: Path, now: dt.da
         await flow_acts.emit(client, settings, stuck.model_copy(update={"repo": str(repo)}))
     support = compose(client, settings, repo, cfg)
     said += await _end_left_asking(client, settings, cfg, support.log)
-    for owner, read in (("the limits", _limits), ("the lane", _landing)):
+    for owner, read, key, tag in (("the limits", _limits, factory_limits.CASE_KEY, "limits"),
+                                  ("the lane", _landing, lane_queue.CASE_KEY, "lane")):
         try:
             cases = await asyncio.to_thread(read, settings, cfg.project, support.log, now)
-        except ops.OpError as e:  # it can't be read: said, and the rest of the sweep goes on
-            said, cases = [*said, f"{owner} could not be read: {e}"], []
+        except (ops.OpError, sqlite3.Error) as e:  # it can't be read: its own case says so in the Inbox (cleared by
+            words = f"{owner} could not be read: {_failed(e)}"  # its read once it reads again), and the sweep goes on
+            said.append(words)
+            cases = await asyncio.to_thread(_standing, cfg.project, support.log, now,
+                                            {key: words[0].upper() + words[1:]}, lambda key: False, tag)
         for case in cases:
             await flow_acts.emit(client, settings, case.model_copy(update={"repo": str(repo)}))
     known = await facts(client, settings, support, repo, now)

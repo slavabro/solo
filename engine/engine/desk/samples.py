@@ -290,7 +290,7 @@ def ci_snapshot() -> ci_model.Snapshot:
 
 def ci_tests() -> Any:
     """`acme/shop`'s full tests: one workflow of 14 checks, the landing's place and one placed step, the sample week of
-    the design ("The week's measures"), and both settings groups."""
+    the design ("The week's measures"), both settings groups, and one name the CI system would not drop."""
     week = ci_measure.Week(
         _T - 7 * 86400, _T,
         (("landing", 16, 944.0), ("test step", 4, 236.0), ("pull request", 0, 0.0), ("default branch", 3, 177.0),
@@ -309,7 +309,10 @@ def ci_tests() -> Any:
                                  "approve-merge", "Approve the merge"))
     cfg = factory_config.Config(project=PROJECT, root=Path("/sample"))
     cfg.ci = _CI
-    return ci_fulltests.Tests(PROJECT, "main", unit, places, week, ci_fulltests.shown(cfg))
+    refused = "GitHub refused to delete the branch lane/pr-64: ! [remote rejected] lane/pr-64 (protected)"
+    return ci_fulltests.Tests(PROJECT, "main", unit, places, week, ci_fulltests.shown(cfg), "",
+                              (ci_fulltests.Refused("pr-64", refused, _at(-200),
+                                                    merge_lane.refused_words("pr-64", refused)),))
 
 
 def ci() -> str:

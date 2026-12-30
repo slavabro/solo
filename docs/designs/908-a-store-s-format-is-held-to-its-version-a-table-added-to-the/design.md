@@ -1,6 +1,6 @@
 # #908: A store's format is held to its version: a table added to the lane's store without a new version stopped every landing on every project for three hours
 
-**Design:** drafting
+**Design:** approved
 
 ## Description
 
@@ -700,6 +700,19 @@ wait = "#tests"
   case.
 - [ ] Split? Recommended: no. 18 files, but one cohesive fix: most are one-line moves of a read, and nothing is usable
   in parts (the move without the guard leaves the class open; the guard without the move fails CI).
+- [x] (build) Where the lane's record comes from, and what the other stores' records were checked against? Answered
+  by the approval: the lane's version 1 is what `open_db` makes from `queue.py` SCHEMA and INDEXES at d3686e4 (the last
+  commit before 891), which equals the entry above. Every other store's is what `open_db` makes today. Each was
+  compared, read-only, with this machine's file of that version: runs v5, run-ids v1, api v1, line v1 and support v1
+  are the same, and the lane differs only by the hand-added `refused_drops`. No second instance was found.
+- [x] (build) What the unreadable-read case says. Decided, by the approval's note: the read's own words. An `OpError`
+  is said as it is. A `sqlite3.Error` names the store's file and the code that read it (the deepest frame of the
+  traceback in a `STORES` owner), then the error's kind and text, for example "The lane could not be read:
+  lane.v1.db, read by held (sfactory/merge/queue.py): OperationalError: no such table: holds". The person can then
+  tell a bug in the read from a file an earlier build made. The test makes a real lane file without a table instead of
+  mocking `ops.landing`, so the traceback is the real one.
+- [x] (build) The lane tests' fixture project was `p<id>`, which is no project id, and the CI memory keys its file by
+  a project id (`identity.slug`). Decided: the fixture is `local/p<id>`, as the lane is always given one.
 - [ ] After it lands (by hand, as the ask says): drop the hand-added `refused_drops` table from this machine's
   `~/.local/state/solo/lane.v1.db` and remove the kept copy. Recommended: done by the person once the change is
   deployed, since nothing reads the table then. Other machines need nothing: their `lane.v1.db` never had it.

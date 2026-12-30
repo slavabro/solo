@@ -19,10 +19,11 @@ from test_ci import NOW, FakeProvider, job, settings  # noqa: E402
 from test_flow import make_project  # noqa: E402
 
 from sfactory import config, sdlc  # noqa: E402
-from sfactory.ci import fulltests, github, measure, write  # noqa: E402
+from sfactory.ci import control, fulltests, github, measure, write  # noqa: E402
 from sfactory.ci.model import Attempt, Pipeline, State  # noqa: E402
 from sfactory.ci.providers import ProviderError  # noqa: E402
 from sfactory.merge import cli as merge_cli  # noqa: E402
+from sfactory.merge.lane import refused_words  # noqa: E402
 from sfactory.merge.forge import ForgeError  # noqa: E402
 from sfactory.merge.model import Check  # noqa: E402
 
@@ -260,7 +261,8 @@ class ReadTest(StateCase):
         t = fulltests.read(self.root, self.provider(), NOW)
         data = fulltests.summary(t)
         self.assertEqual(set(data), {"project", "default_branch", "lede", "unit", "places", "places_error", "week",
-                                     "settings"})
+                                     "settings", "refused"})
+        self.assertEqual(data["refused"], [])  # none refused: an empty list
         self.assertEqual(data["lede"], measure.lede(t.week))
         self.assertEqual(data["lede"], "No change landed this week: 1 test run, 10 job-minutes.")
         self.assertEqual((data["unit"]["workflows"], data["unit"]["gate"], data["unit"]["configured"]),
@@ -283,6 +285,20 @@ class ReadTest(StateCase):
             self.assertIn(line, lines)
         self.assertIn("    Gate ([ci] gate): CI OK; in the code (.factory.toml): a pull request; change with "
                       "`factory engine do ci-settings`.", text)
+
+    def test_a_refused_name_is_in_the_summary_and_the_text(self):
+        """What the full tests' starts left that the CI system will not drop is shown by the full-tests read too
+        (`factory ci status`, the API's Tests read), from the CI port's memory, in the sentence every face shows."""
+        project = fulltests.read(self.root, self.provider(), NOW).project
+        reason = "GitHub refused to delete the branch lane/pr-42: protected"
+        control.refuse_drop(project, "pr-42", reason, now=NOW)
+        t = fulltests.read(self.root, self.provider(), NOW)
+        refused = fulltests.summary(t)["refused"]
+        self.assertEqual([(r["name"], r["reason"], r["words"]) for r in refused],
+                         [("pr-42", reason, refused_words("pr-42", reason))])
+        self.assertTrue(refused[0]["since"])
+        line = next(x for x in fulltests.text(t).splitlines() if x.startswith("    NOT DROPPED pr-42 since "))
+        self.assertIn(refused_words("pr-42", reason), line)
 
     def test_nulls_where_unread_and_flows_that_cannot_be_read(self):
         t = fulltests.read(self.root, self.provider(broken="gh: no answer"), NOW)

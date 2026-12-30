@@ -1146,6 +1146,36 @@ class Sweeps(Department):
         self.assertEqual(sorted((e.event, e.data["key"]) for e in sent),
                          [("support.cleared", "landing"), ("support.cleared", "landing:12")])
 
+    async def test_a_lane_that_cannot_be_read_is_its_case_and_clears_once_read(self) -> None:
+        """#908: a lane's file without a table today's code reads (an earlier build's) failed every landing pass, and
+        support's sweep died on it with no case. Now it is one case, in the read's own words (the store, the code that
+        read it, the error), reported once; the sweep goes on, and the case clears once the lane is read again."""
+        from engine.factory import lane_queue
+        sent: list[EmitInput] = []
+        lane = self.base / "lane-without-holds.db"
+        with contextlib.closing(sqlite3.connect(lane)) as con:  # the lane's entries, and no `holds`
+            con.executescript(lane_queue.SCHEMA.split("CREATE TABLE IF NOT EXISTS holds", 1)[0])
+
+        async def keep(client: Any, settings: Any, inp: EmitInput) -> EmitResult:
+            sent.append(inp)
+            return EmitResult()
+        with mock.patch.object(flow_acts, "emit", keep), mock.patch.dict(os.environ, {"FACTORY_LANE_DB": str(lane)}):
+            said = await self.sweep()
+            self.assertEqual([(e.event, e.data["key"]) for e in sent], [("support.reported", "landing")])
+            title = sent[0].data["title"]
+            self.assertTrue(title.startswith("The lane could not be read: lane.v1.db, read by held "
+                                             "(sfactory/merge/queue.py): OperationalError: no such table: holds"),
+                            title)
+            self.assertIn(title[0].lower() + title[1:], said)  # and said by the sweep, which went on
+            self.took("support.reported", **sent[0].data)
+            sent.clear()
+            await self.sweep(dt.timedelta(minutes=5))
+            self.assertEqual(sent, [])  # open: reported once
+            with contextlib.closing(sqlite3.connect(lane)) as con:  # the table it lacked: the lane reads again
+                con.executescript(lane_queue.SCHEMA)
+            await self.sweep(dt.timedelta(minutes=10))
+        self.assertEqual([(e.event, e.data["key"]) for e in sent], [("support.cleared", "landing")])
+
     async def test_the_support_feed_sweeps_each_project_with_support_on_or_a_question_open(self) -> None:
         kind = feeds.kinds()["support"]
         self.assertEqual(await kind.subjects(self.settings), [feeds.Subject(PROJECT, str(self.repo))])

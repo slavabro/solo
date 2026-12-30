@@ -243,6 +243,9 @@ def tests_part(name: str, read: Reading[Tests], form: str, zone: Any = None, ci_
                       [[e(n), f"<code>{e(f)}</code>"] for n, f in t.unit.workflows])
     if t.unit.checks:
         unit += details(f"Their checks ({len(t.unit.checks)})", ui_detail.plain_list(e(c) for c in t.unit.checks))
+    unit += "".join(alert("paused", "Not dropped", f"{e(x.words)} <span class=\"note\">Since "
+                                                   f"{e(ui_fmt.instant(x.since, zone))}.</span>")
+                    for x in t.refused)
     body += f"<h3>The full tests</h3>{unit}"
     rows = [[e(p.flow_name), e(p.step_name) if p.always else link(flow_url(name, p.flow), p.step_name),
              e(p.before_name or p.before) or '<span class="note">the flow\'s end</span>',

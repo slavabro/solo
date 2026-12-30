@@ -14,6 +14,7 @@ from engine.desk import ci_pages, pages, samples
 from engine.desk.pages import e, lede, mark
 from engine.readings import Reading
 from engine.factory import ci, ci_fulltests, ci_measure, ci_model, ci_settings, ci_view, ci_write, display, ui_fmt
+from engine.factory import merge_lane
 from engine.settings import EngineSettings
 from tests.repo_fixture import make_repo
 from tests.test_desk import Isolated, Served
@@ -224,6 +225,18 @@ class CiRenderTest(unittest.TestCase):
                 self.assertLess(html.index(said), html.index("<h3>The full tests</h3>"))
         self.assertIn("The full tests have not been read yet.", ci_pages.tests_part("demo", Reading(None, None), "x"))
         self.assertIn("gh failed", ci_pages.tests_part("demo", Reading(None, None, "gh failed"), "x"))
+
+    def test_the_tests_part_shows_what_the_ci_system_would_not_drop(self):
+        """A name the CI system refused for good to drop is the same "Not dropped" notice the lane part draws, with
+        what it is, what ends it, and since when; with none, no notice."""
+        t = samples.ci_tests()
+        x = t.refused[0]
+        html = self.render_tests(t)
+        self.assertIn("Not dropped", html)
+        self.assertIn(e(merge_lane.refused_words("pr-64", x.reason)), html)
+        self.assertIn(f"Since {e(ui_fmt.instant(x.since))}.", html)
+        self.assertLess(html.index("Not dropped"), html.index("<h3>Where they run"))  # with what the tests are
+        self.assertNotIn("Not dropped", self.render_tests(replace(t, refused=())))
 
     def test_the_tests_part_says_what_they_are_where_they_run_and_this_weeks_figures(self):
         t = samples.ci_tests()
