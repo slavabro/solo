@@ -2,6 +2,9 @@
   "extends": "factory:quick-change",
   "patch": {
     "set": {
+      "design": {
+        "model": "opus"
+      },
       "build": {
         "model": "opus"
       }
