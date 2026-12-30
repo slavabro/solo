@@ -1056,8 +1056,9 @@ schemes = ["light", "dark"]
 - [ ] An open support `ci` case keyed on a pull request's branch (`<workflow>:factory/…`, raised by
   `ci.branch_failed` before the rewrite) is never cleared by a pass once `pull_request` is gone. Recommended: no
   refusal over it, because a case has no bound and the delivery flows no longer wait on a pull request's CI since
-  891; `docs/factory-ci.md` says a person closes such a case in support after the rewrite. Cases on the default
-  branch keep raising and clearing, now by its newest commit.
+  891. Departure, from the approval's point 1: nothing is left for a person; support's sweep closes such a case by
+  code (see the Build item below) and `docs/factory-ci.md` says so. Cases on the default branch keep raising and
+  clearing, now by its newest commit.
 - [ ] `ci.failed` and `ci.passed` read by the default branch's newest commit, or retired. Recommended: read by
   commit, because support's `ci` kind and any project flow listen for them, and the lane already reads the base by
   commit (`base_ci`). A commit the tip passed between two reads is not told, as the lane does not read it either.
