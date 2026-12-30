@@ -1,0 +1,10 @@
+{
+  "extends": "factory:quick-change",
+  "patch": {
+    "set": {
+      "build": {
+        "model": "opus"
+      }
+    }
+  }
+}
