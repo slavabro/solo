@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from .. import stores
+from .. import identity, stores
 from .model import Attempt, Health, Job, Pipeline, Runner, State
 
 SCHEMA_VERSION = 1  # source: the version of SCHEMA below, kept in the file (PRAGMA user_version)
@@ -53,6 +53,12 @@ CREATE TABLE IF NOT EXISTS feeds(
 ROUTING = "routing"  # the live routing state, the runners and each target's health (control.read)
 TIP = "tip"  # the default branch's newest commit and its tests (control.tip_of)
 CONFIGURED = "configured"  # whether the CI system runs anything for the repo (Provider.configured)
+
+
+def fed(project: str) -> bool:
+    """Whether a feed keeps a copy of the project's CI: every project but a local checkout, which has no forge and so
+    no CI system a feed could read. The one rule the feed's subjects and the faces' reader share."""
+    return not identity.is_local(project)
 
 
 def db_path() -> Path:

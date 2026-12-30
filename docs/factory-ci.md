@@ -151,8 +151,8 @@ attempts, and what the CI system last said of where runs go (the routing, the ru
 default branch's newest commit and its tests). A projection: the CI system is the record, and the copy is rebuilt by
 reading it again.
 
-- **One reader on a clock.** The `ci` feed (`engine/feedkinds.py`, one per project; `sfactory/ci/feed.py` is its
-  read) keeps the copy, as every feed keeps its source's (docs/designs/platform.md §5): pull at its interval, a full
+- **One reader on a clock.** The `ci` feed (`engine/feedkinds.py`, one per project on a forge: a local checkout has
+  no CI system to read, and its faces ask as before; `sfactory/ci/feed.py` is its read) keeps the copy, as every feed keeps its source's (docs/designs/platform.md §5): pull at its interval, a full
   read of the window at its reconcile interval, and a GitHub `workflow_run` event pushes a read where push is on. So
   what the faces cost the CI system does not grow with the pages open, the people looking or the history's length.
 - **A read asks only what is behind.** Nothing going on is told by one call (no held run is unfinished, and the runs

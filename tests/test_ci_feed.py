@@ -200,6 +200,8 @@ class ReaderTest(CopyCase):
             self.assertIsInstance(control.reader(self.proj, NOW + HOUR - 1), held.Held)
             self.assertIs(control.reader(self.proj, NOW + HOUR), system)  # no read for a whole interval: not kept
             self.assertIsInstance(control.reader(self.proj, NOW + HOUR, held=True), held.Held)  # the engine's faces
+            local = replace(self.proj, name="local/app")  # a local checkout: no forge, no feed, never the copy
+            self.assertIs(control.reader(local, NOW, held=True), system)
 
     def test_a_run_the_copy_does_not_hold_is_asked_once(self):
         system = self.system(ran("a", 600))

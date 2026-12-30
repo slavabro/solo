@@ -128,12 +128,14 @@ class CiKindTest(unittest.IsolatedAsyncioTestCase):
     (sfactory/ci/feed.py), told whether an event started it."""
 
     def setUp(self):
-        served = mock.patch.object(feedkinds, "repo_refs", lambda settings: [(Path("/r"), "Owner/Repo")])
+        served = mock.patch.object(feedkinds, "repo_refs",
+                                   lambda settings: [(Path("/r"), "Owner/Repo"), (Path("/l"), "local/demo")])
         served.start()
         self.addCleanup(served.stop)
         self.settings, self.kind = EngineSettings(), feeds.kinds()["ci"]
 
-    async def test_every_served_project_has_one_and_a_runs_event_concerns_it(self):
+    async def test_every_served_project_on_a_forge_has_one_and_a_runs_event_concerns_it(self):
+        # a local checkout has no forge, so no CI system to read: no feed, and its faces ask as they always did
         self.assertEqual([(s.id, s.repo) for s in await self.kind.subjects(self.settings)], [("Owner/Repo", "/r")])
         run = {"repository": {"full_name": "owner/repo"}, "action": "requested"}
         self.assertEqual(self.kind.hooks["github"](self.settings, "workflow_run", run), ["Owner/Repo"])

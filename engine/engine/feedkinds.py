@@ -10,7 +10,8 @@ events concern it. A new one is one `register(Kind(...))`.
 - **support**: a project's support cases (engine/support): each read is one sweep. One per project with support on, or
   with a support question still open.
 - **ci**: a project's CI system, read into the factory's copy of its runs, their jobs and where runs go
-  (sfactory/ci/feed.py), which every face reads: no page, API read or command asks the CI system. One per project.
+  (sfactory/ci/feed.py), which every face reads: no page, API read or command asks the CI system. One per project
+  on a forge (a local checkout has no CI system to read).
 """
 
 from __future__ import annotations
@@ -21,7 +22,7 @@ from typing import Any
 
 from engine import backlog, delivery, ops, rescue, schedules, watch
 from engine.activities.flows import merged, repo_refs
-from engine.factory import ci_feed, ci_settings, config, confighome, tasks_port, tasks_settings, tasks_store
+from engine.factory import ci_feed, ci_settings, ci_store, config, confighome, tasks_port, tasks_settings, tasks_store
 from engine.feeds import Context, Kind, Subject, register
 from engine.models import MACHINE, EmitInput, FeedRef, FeedResult, FlowRef
 from engine.settings import EngineSettings
@@ -216,8 +217,10 @@ CI_READINGS = ("ci.snapshot", "ci.tests")  # the Desk's readings of the copy (en
 
 
 async def _ci_subjects(settings: EngineSettings) -> list[Subject]:
-    """Every project the engine serves: each shows its CI, steered or not (ops.ci_projects)."""
-    return [Subject(project_id, str(root)) for root, project_id in await asyncio.to_thread(repo_refs, settings)]
+    """Every project the engine serves that has a CI system to read (the store's `fed`: not a local checkout): each
+    shows its CI, steered or not (ops.ci_projects)."""
+    return [Subject(project_id, str(root)) for root, project_id in await asyncio.to_thread(repo_refs, settings)
+            if ci_store.fed(project_id)]
 
 
 async def _ci_read(ctx: Context, ref: FeedRef, full_read: bool) -> tuple[FeedResult, list[EmitInput]]:

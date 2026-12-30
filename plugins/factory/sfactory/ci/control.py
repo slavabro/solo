@@ -250,8 +250,11 @@ def keep(name: str, r: Read, now: float) -> int:
 def reader(proj: Project, now: float, held: bool = False) -> Provider:
     """The project's CI for a face: the copy the factory holds (ci/held.py) while a feed keeps it current on this
     machine (`Feed.kept`), else the CI system itself. `held`: the copy whatever its age (the engine's faces, where the
-    feed runs: a copy its feed could not bring up to date says so, `Held.behind`, and no face asks in its place)."""
+    feed runs: a copy its feed could not bring up to date says so, `Held.behind`, and no face asks in its place). A
+    project no feed keeps a copy of (`store.fed`) is always read from the CI system itself."""
     system = for_project(proj.root, proj.settings)
+    if not store_mod.fed(proj.name):
+        return system
     if held:
         return held_mod.Held(system, proj.name)
     feed = store_mod.CiStore().feed(proj.name)
