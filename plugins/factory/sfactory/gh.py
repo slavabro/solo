@@ -170,7 +170,7 @@ def api_all(root: Path, path: str, key: str = "", until: Callable[[list[Any]], b
     repeats, never hides; a last page that came back full goes on a page at a time to a short one. `most`: the most
     items the forge gives for this list however long it says it is (a filtered list's cap, from the forge's own
     documentation): the length is taken as at most that, so no page past it is asked and a list at its cap is not
-    taken as changed."""
+    taken as changed; the caller reads on past it (`ci/github.py` `_where`, by the time its runs were created)."""
     from . import atonce
 
     read = get or (lambda asked: api(root, asked, run_=run_))
@@ -182,7 +182,7 @@ def api_all(root: Path, path: str, key: str = "", until: Callable[[list[Any]], b
         if until is None or not until(found):
             for items in (pages(root, path, key, get=read, start=2) if len(found) == PER_PAGE else ()):
                 out += items
-                if until is not None and until(items):
+                if (until is not None and until(items)) or (most is not None and len(out) >= most):
                     break
         return once(out)
     answers = atonce.run(lambda n: read(_paged(path, n)), range(2, -(-total // PER_PAGE) + 1), atonce.machine().remote)

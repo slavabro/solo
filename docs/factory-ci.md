@@ -267,7 +267,10 @@ costs more than a round is read by a round of its own. The runs still going chan
 week's list itself is read side by side too (`gh.py` `api_all`, the one pager): GitHub's first page says how many runs
 there are, and the rest are asked at once; a list that changed meanwhile is read again in order. GitHub gives at most
 1,000 runs of a filtered list however many it counts (`ci/github.py` `FILTERED_RUNS`, from its documentation), so no
-page past that is asked and a list at that cap is not read again. A read therefore costs
+page past that is asked; a list that came back with fewer runs than GitHub counted is read on from its oldest run
+(`created` up to that run's time), so a week of more than 1,000 runs is read whole. More than 1,000 runs created in
+one second, which GitHub gives no way past, fail the read in words: the figures then say "not read" and why, never
+the 1,000 as the week's. A read therefore costs
 the list and at most one round of calls, and waits about as long as the longest run's calls in turn, however many runs
 the week holds, so no face, API caller or Desk stop waits on a cold memory. (Measured on this project, 846 runs: reads
 of jobs took 9 to 12 s each; the read that reached the re-runs' attempts and logs took 38.5 s, inside an agent's box

@@ -1087,6 +1087,17 @@ class LaneStartsTests(StartingCase):
         self.assertTrue(lane.failure_cause(three))
         self.assertEqual(read(2), ("conflict", {"against": self.entry(1).landed}, ""))
 
+    def test_a_refused_drop_of_the_default_branchs_start_names_that_name_and_no_pull_request(self):
+        """The default branch's tests start under its own name (the lane's base), no pull request's: the sentence
+        names that name, holds no '#', and still says what ends the entry."""
+        self.assertIsNone(lane.pr_of("main"))
+        words = lane.refused_words("main", "GitHub refused to delete the branch lane/main: protected")
+        self.assertIn("the full tests started under main left stays", words)
+        self.assertIn("GitHub refused to delete the branch lane/main: protected", words)
+        self.assertNotIn("#", words)
+        self.assertIn("delete it by hand or lift what protects it", words)
+        self.assertIn("the full tests of #42", lane.refused_words(lane.names(42)[1], "refused"))  # a change's: its PR
+
 
 class TheYesAfterAFix(LaneCase):
     """`unasked.fixed`: the person's yes stands after the lane put the change out for its full tests and the build

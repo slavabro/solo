@@ -28,6 +28,7 @@ from sfactory.ci.providers import Provider, ProviderError, StartRefused  # noqa:
 from sfactory.ci.settings import CiSettings, CiSettingsError, hosted, parse, pool  # noqa: E402
 
 NOW = 1_800_000_000.0
+WEEK_AGO = NOW - 7 * 24 * 3600
 FO = {"provider": "github-actions", "order": ["pool", "hosted"], "gate": "CI OK", "fail_over_minutes": 40,
       "targets": {"pool": {"kind": "pool", "label": "app-ci"},
                   "hosted": {"kind": "hosted", "light": "ubuntu-slim", "heavy": "ubuntu-latest"}}}
@@ -474,20 +475,59 @@ class GitHubTest(unittest.TestCase):
         self.assertEqual(sorted(got, key=str), sorted(["new", *(str(i) for i in range(846))], key=str))
         self.assertEqual(len(got), len(set(got)))
 
-    def test_a_list_past_githubs_cap_asks_no_page_past_it_and_is_not_read_twice(self):
-        """GitHub says 1500 runs for a filtered list but gives the first 1,000 (FILTERED_RUNS): pages 1 to 10 are
-        asked once each, and the runs found are not taken as a list that changed while read."""
+    @staticmethod
+    def _week_of(count, one_second=False):
+        """`count` runs newest first, each a minute older than the one before (all in one second with `one_second`), and
+        a page reader that answers as GitHub does: the window a `created` filter names, its length, and at most
+        FILTERED_RUNS of it."""
+        from urllib.parse import unquote
         one = dict(RUNS["workflow_runs"][0])
-        runs = [{**one, "id": i} for i in range(github.FILTERED_RUNS)]
+        start = datetime(2027, 1, 15, 8, 0, tzinfo=timezone.utc).timestamp()
+        runs = [{**one, "id": i, "created_at": datetime.fromtimestamp(start - (0 if one_second else 60 * i),
+                                                                      timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
+                for i in range(count)]
 
         def page(path):
-            n = int(path.rsplit("page=", 1)[1])
-            return {"total_count": 1500, "workflow_runs": runs[(n - 1) * 100:n * 100]}
+            query = dict(kv.split("=", 1) for kv in path.split("?", 1)[1].split("&"))
+            created, n = unquote(query.get("created", "")), int(query["page"])
+            low, high = (created.split("..") if ".." in created else (created[2:], "") if created.startswith(">=")
+                         else ("", created[2:]))
+            window = [r for r in runs if (not low or r["created_at"] >= low) and (not high or r["created_at"] <= high)]
+            given = window[:github.FILTERED_RUNS]
+            return {"total_count": len(window), "workflow_runs": given[(n - 1) * 100:n * 100]}
+        return runs, page
+
+    def test_a_list_past_githubs_cap_is_read_on_by_the_time_its_runs_were_created(self):
+        """GitHub counts 1500 runs since the time asked but gives the newest 1,000 (FILTERED_RUNS): no page past
+        the cap is asked, and the list is read on from the oldest run given (`created` from the time asked up to that
+        run's), so every run of the 1500 comes back once."""
+        runs, page = self._week_of(1500)
         p, fake = self.provider(gh_routes({("GET", "repos/{owner}/{repo}/actions/runs?created="): page}))
-        got = p.pipelines_where(since=NOW)
-        self.assertEqual(len(got), github.FILTERED_RUNS)
-        asked = sorted(int(c[1].rsplit("page=", 1)[1]) for c in fake.calls)
-        self.assertEqual(asked, list(range(1, 11)))
+        got = p.pipelines_where(since=WEEK_AGO)
+        self.assertEqual([r.id for r in got], [str(r["id"]) for r in runs])
+        first = [c[1] for c in fake.calls if "created=%3E%3D" in c[1]]
+        self.assertEqual(sorted(int(c.rsplit("page=", 1)[1]) for c in first), list(range(1, 11)))  # none past the cap
+        since = datetime.fromtimestamp(WEEK_AGO, timezone.utc).strftime("%Y-%m-%dT%H%%3A%M%%3A%SZ")
+        edge = runs[github.FILTERED_RUNS - 1]["created_at"].replace(":", "%3A")
+        self.assertTrue(any(f"created={since}..{edge}&" in c[1] for c in fake.calls))
+
+    def test_a_list_waited_on_a_page_at_a_time_reads_on_past_the_cap_until_it_has_enough(self):
+        """With `enough`, the pages come one at a time; the cap's last page asks no page past it, and the next window
+        goes on until `enough` says the list reached what is wanted."""
+        runs, page = self._week_of(1300)
+        p, fake = self.provider(gh_routes({("GET", "repos/{owner}/{repo}/actions/runs?created="): page}))
+        got = p.pipelines_where(since=WEEK_AGO, enough=lambda ps: len(ps) >= 1150)
+        self.assertEqual([r.id for r in got][:1150], [str(r["id"]) for r in runs[:1150]])
+        self.assertFalse(any("page=11" in c[1] for c in fake.calls))
+        self.assertLessEqual(len(got), 1200)  # stopped at the page that said enough, not at the end of the list
+
+    def test_more_runs_in_one_second_than_github_gives_is_said_never_a_list_shown_whole(self):
+        """GitHub gives no way past 1,000 runs created in the same second: the read fails in words (the measures
+        then say "not read" and why) rather than return the 1,000 as the whole list."""
+        _, page = self._week_of(1200, one_second=True)
+        p, _ = self.provider(gh_routes({("GET", "repos/{owner}/{repo}/actions/runs?created="): page}))
+        with self.assertRaisesRegex(ProviderError, "more than 1000 runs created at 2027-01-15T08:00:00Z"):
+            p.pipelines_where(since=WEEK_AGO)
 
     def test_runs_of_a_branch_since_a_time_ask_github_for_just_those(self):
         p, fake = self.provider(gh_routes({("GET", "repos/{owner}/{repo}/actions/runs?branch="): RUNS}))

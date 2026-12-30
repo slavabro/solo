@@ -81,7 +81,7 @@ ATTEMPT_CALLS = len(("attempt", "jobs", "log"))
 UNFINISHED = ("queued", "waiting", "pending", "requested", "action_required", "in_progress")
 # The most runs GitHub gives of a filtered list, however many `total_count` says: "This endpoint will return up to
 # 1,000 results for each search when using the following parameters: actor, branch, check_suite_id, created, event,
-# head_sha, status"; every query `_where` asks names one of them
+# head_sha, status"; every query `_where` asks names one of them, and it reads on past the cap by `created`
 FILTERED_RUNS = 1000  # source: GitHub REST API, "List workflow runs for a repository"
 
 
@@ -161,7 +161,7 @@ class GitHubActions(Provider):
     def pipelines(self, since: float) -> list[Pipeline]:
         if since in self._pipelines:
             return self._pipelines[since]
-        going = [p for by in atonce.run(lambda status: self._where(f"status={status}"), UNFINISHED,
+        going = [p for by in atonce.run(lambda status: self._where([("status", status)]), UNFINISHED,
                                          atonce.machine().remote) for p in by]  # each status asked, side by side
         start = min([since, *(p.created for p in going if p.created is not None)])
         found = {p.id: p for p in [*going, *self.pipelines_where(since=start)]}  # a run's newest word wins
@@ -184,23 +184,55 @@ class GitHubActions(Provider):
     def pipelines_where(self, commit: str = "", branch: str = "", since: float | None = None, failed: bool = False,
                         enough: Callable[[list[Pipeline]], bool] | None = None) -> list[Pipeline]:
         query = [("head_sha", commit), ("branch", branch), ("status", "failure" if failed else "")]
-        if since is not None:
-            query.append(("created", ">=" + datetime.fromtimestamp(since, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")))
-        return self._where("&".join(f"{k}={quote(v, safe='')}" for k, v in query if v), enough)
+        start = "" if since is None else datetime.fromtimestamp(since, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        return self._where([(k, v) for k, v in query if v], start, enough)
 
-    def _where(self, asked: str, enough: Callable[[list[Pipeline]], bool] | None = None) -> list[Pipeline]:
-        """The runs a query (`asked`) lists, newest first, each once (sfactory/gh.py `api_all`, the one pager: the
-        pages side by side when GitHub gives the list's length); with `enough`, a page at a time to the page it says
-        is enough (`enough` reads every run listed so far)."""
-        path = f"repos/{{owner}}/{{repo}}/actions/runs{'?' if asked else ''}{asked}"
+    def _where(self, query: list[tuple[str, str]], since: str = "",
+               enough: Callable[[list[Pipeline]], bool] | None = None) -> list[Pipeline]:
+        """The runs a query lists (`query`, created at or after `since` when given), newest first, each once
+        (sfactory/gh.py `api_all`, the one pager: the pages side by side when GitHub gives the list's length); with
+        `enough`, a page at a time to the page it says is enough (`enough` reads every run listed so far). GitHub gives
+        at most FILTERED_RUNS runs of a filtered list: a window that came back with fewer runs than its pages said it
+        holds is read on from its oldest run (`created` up to that run's time; the run at the edge comes twice and is
+        kept once), so every run is read however many the list holds. ProviderError when more runs than that share one
+        second, which GitHub gives no way past: a list cut there is never shown as whole."""
+        raw: list[Any] = []
         listed: list[Pipeline] = []
+        seen: set[str] = set()
+        enough_said = False
 
         def reached(items: list[Any]) -> bool:
-            listed.extend(_pipeline(r) for r in items)
-            return enough is not None and enough(listed)
-        return [_pipeline(r) for r in gh_mod.api_all(self.root, path, "workflow_runs",
-                                                     until=reached if enough is not None else None, get=self.gh,
-                                                     most=FILTERED_RUNS if asked else None)]
+            nonlocal enough_said
+            for r in items:
+                if str(r.get("id")) not in seen:
+                    seen.add(str(r.get("id")))
+                    listed.append(_pipeline(r))
+            enough_said = enough is not None and enough(listed)
+            return enough_said
+        counted = 0  # the most runs a page of this window said the list holds (`total_count`)
+
+        def read(path: str) -> Any:
+            nonlocal counted
+            got = self.gh(path)
+            if isinstance(got, dict) and isinstance(got.get("total_count"), int):
+                counted = max(counted, got["total_count"])
+            return got
+        upto = ""
+        while True:
+            created = f"{since}..{upto}" if since and upto else f"<={upto}" if upto else f">={since}" if since else ""
+            asked = "&".join(f"{k}={quote(v, safe='')}" for k, v in [*query, ("created", created)] if v)
+            path = f"repos/{{owner}}/{{repo}}/actions/runs{'?' if asked else ''}{asked}"
+            counted = 0
+            window = gh_mod.api_all(self.root, path, "workflow_runs", until=reached if enough is not None else None,
+                                    get=read, most=FILTERED_RUNS if asked else None)
+            raw += window
+            if not asked or counted <= len(window) or enough_said:
+                return [_pipeline(r) for r in gh_mod.once(raw)]
+            oldest = min(str(r.get("created_at") or "") for r in window)
+            if oldest == upto or not oldest:
+                raise ProviderError(f"GitHub lists more than {FILTERED_RUNS} runs created at {oldest or 'one time'} "
+                                    "and gives no way to read past them, so this list of runs is not whole")
+            upto = oldest
 
     def jobs(self, pipeline: Pipeline) -> tuple[Job, ...]:
         key = (pipeline.id, pipeline.attempt, pipeline.updated)
