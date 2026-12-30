@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MOCKUP · #900 · CI · When the full tests start</title>
+<style>
+/* tokens copied from plugins/factory/sfactory/ui/tokens.py */
+:root{--bg:#ffffff;--card:#fbfbfa;--fg:#1e1d1b;--muted:#544e4c;--border:#1e1d1b1f;--head:#f1f0ee;--stripe:#f7f7f5;
+--ink:#3a5bc7;--done:#00705f;--warn:#8f5300;--danger:#c01048;--pill-done:#e0f5ef;--pill-attention:#fff1c2;
+--pill-negative:#ffe6ec;--pill-neutral:#efeeec;--accent:#3e63dd;--on-accent:#ffffff;
+--sans:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;--mono:ui-monospace,SFMono-Regular,Menlo,monospace;
+--size-title:24px;--size-finding:14px;--size-body:14px;--size-note:12px;--size-label:12px;--size-input:16px;
+--space-xs:4px;--space-s:8px;--space-m:14px;--space-l:22px;--space-xl:32px;--radius:4px;--prose-measure:62ch;color-scheme:light dark}
+@media (prefers-color-scheme:dark){:root{--bg:#111111;--card:#191919;--fg:#fbfbfa;--muted:#c3c2bb;--border:#fbfbfa24;
+--head:#222221;--stripe:#161616;--ink:#9eb1ff;--done:#0bd8b6;--warn:#ffca16;--danger:#ff92ad;--pill-done:#0d2d2a;
+--pill-attention:#302008;--pill-negative:#3a141e;--pill-neutral:#2a2a28}}
+body{margin:0;background:var(--bg);color:var(--fg);font:var(--size-body)/1.45 var(--sans)}
+.banner{background:var(--pill-attention);color:var(--warn);padding:var(--space-s) var(--space-m);font-weight:600}
+.frames{display:flex;gap:var(--space-xl);padding:var(--space-l);flex-wrap:wrap;align-items:flex-start}
+.rowcap{width:100%;font-weight:600;margin:var(--space-m) 0 0}
+.frame{border:1px solid var(--border);border-radius:var(--radius);background:var(--bg);overflow:hidden}
+.frame>.cap{font-size:var(--size-note);color:var(--muted);padding:var(--space-xs) var(--space-s);background:var(--card);border-bottom:1px solid var(--border)}
+.frame>.cap b{color:var(--fg)}
+.desk{width:1000px;max-width:100%}.phone{width:390px}
+main{padding:var(--space-l)}
+h2{font-size:var(--size-body);margin:var(--space-l) 0 var(--space-s)}
+h3{font-size:var(--size-label);color:var(--muted);margin:var(--space-m) 0 var(--space-xs);font-weight:600}
+h4{font-size:var(--size-label);margin:var(--space-m) 0 var(--space-xs)}
+.lede{font-size:var(--size-finding);max-width:var(--prose-measure);margin:0 0 var(--space-s)}
+.note{color:var(--muted);font-size:var(--size-note)}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:var(--space-m)}
+.field.wide{grid-column:1/-1}
+.field label{display:block;font-size:var(--size-label);color:var(--muted);margin-bottom:2px}
+.field select,.field input{font-size:var(--size-input);width:100%;box-sizing:border-box;padding:4px;background:var(--bg);color:var(--fg);border:1px solid var(--border);border-radius:var(--radius)}
+.field .help{font-size:var(--size-note);color:var(--muted);margin-top:2px;max-width:var(--prose-measure)}
+.sticky{display:flex;gap:var(--space-m);align-items:center;flex-wrap:wrap;margin-top:var(--space-m);padding-top:var(--space-s);border-top:1px solid var(--border)}
+button{font:inherit;padding:6px 12px;border-radius:var(--radius);border:0;background:var(--accent);color:var(--on-accent)}
+ul.plain{list-style:none;padding:0;margin:0}
+ul.plain li{padding:var(--space-xs) 0;border-bottom:1px solid var(--border)}
+code{font-family:var(--mono);font-size:var(--size-note)}
+a{color:var(--ink)}
+.attention{display:inline-flex;gap:4px;align-items:center;border-radius:999px;padding:0 8px;font-size:var(--size-label);background:var(--pill-attention);color:var(--warn);white-space:nowrap}
+.new{outline:2px dashed var(--ink);outline-offset:4px}
+</style>
+</head>
+<body>
+<div class="banner">MOCKUP: not production code. The project's CI page (/projects/acme/shop/ci, sample /sample/ci), at desk (1000 px) and phone (390 px) width. Dashed outlines mark what #900 adds; the rest is the page as it is after #891.</div>
+<div class="frames" id="frames"></div>
+<script>
+// Values have the shapes the code gives: CI's form fields (ci/write.py to_fields: pull_requests "false" | "true"),
+// the Tests settings rows (fulltests.shown: value, home, does, choices) and the unit's sentence (FullTests.sentence).
+const PR = {label: "Full tests on pull requests",
+  does: "On: the full tests also start on every push to a pull request, for pull requests from outside this project's flows. Off: they start at landing and where a flow places them. Changing it rewrites the test workflows' triggers.",
+  choices: [["false", "No: at landing, and where a flow places them"], ["true", "Yes: also on every push to a pull request"]]};
+const BASE = "The full tests are 1 workflow (Tests), 14 checks; the gate is 'CI OK' ([ci] gate). They always run whole: no step runs a part of them.";
+const STATES = [
+  {cap: "Usual: off, every test workflow written by the factory", value: "false",
+   sentence: BASE + " They start only where the factory starts them: at landing and where a flow places them.", problems: []},
+  {cap: "A workflow still starts them elsewhere (before the project's next `factory ci init`)", value: "false",
+   sentence: BASE + " They start only where the factory starts them: at landing and where a flow places them.",
+   problems: [".github/workflows/test.yml starts the full tests on a push to main, lane/** and on every pull request; the factory starts them on the lane's branches only: `factory ci init` rewrites its triggers."]},
+  {cap: "On: a project that takes pull requests from outside its flows", value: "true",
+   sentence: BASE + " They start where the factory starts them, and on every push to a pull request ([ci] pull_requests).", problems: []},
+];
+const esc = s => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/`([^`]+)`/g, "<code>$1</code>");
+function tests(st) {
+  const elsewhere = st.problems.length ? ` <span class="new">Still started elsewhere: ${esc(st.problems[0])}</span>` : "";
+  const words = PR.choices.find(c => c[0] === st.value)[1];
+  return `<h2>Tests</h2><p class="lede">${esc(st.sentence).replace(/ They start[^.]*\(\[ci\] pull_requests\)\.| They start only[^.]*\./, m => `<span class="new">${m}</span>`)}${elsewhere}</p>
+  <h3>Settings</h3><h4>In the code: a pull request</h4>
+  <ul class="plain">
+   <li><strong>Provider</strong>: <code>github-actions</code> <span class="note">The CI system that runs the full tests. Changing it rewrites the router workflow.</span></li>
+   <li><strong>Order</strong>: <code>pool, hosted</code> <span class="note">The targets they run on, the first healthy one first.</span></li>
+   <li><strong>Gate</strong>: <code>CI OK</code> <span class="note">The one check the verdict waits on; with none, every check decides.</span></li>
+   <li class="new"><strong>${PR.label}</strong>: <code>${esc(words)}</code> <span class="note">${esc(PR.does)}</span></li>
+  </ul><p><a href="#settings">Change them in CI’s settings below</a></p>`;
+}
+function settings(st) {
+  const opts = PR.choices.map(([v, w]) => `<option value="${v}"${v === st.value ? " selected" : ""}>${esc(w)}</option>`).join("");
+  return `<h2 id="settings">Settings</h2>
+  <h3>Where it runs</h3><div class="grid">
+   <div class="field"><label>Provider</label><select><option selected>github-actions</option></select><div class="help">where the router workflow runs CI; changing it rewrites that workflow</div></div>
+   <div class="field"><label>Order (from the file)</label><input value="pool, hosted"><div class="help">targets, first healthy runs CI; the order buttons above override it live</div></div>
+   <div class="field"><label>Gate</label><input value="CI OK"><div class="help">the job merge and deploy wait for</div></div></div>
+  <h3>What a run means</h3><p class="note">Stages, what each check proves, plumbing: as today.</p>
+  <div class="new"><h3>When the full tests start</h3><div class="grid">
+   <div class="field wide"><label for="ci-pull-requests">${PR.label}</label><select id="ci-pull-requests" name="pull_requests">${opts}</select><div class="help">${esc(PR.does)}</div></div></div></div>
+  <div class="sticky"><button type="button">Review changes…</button><span class="note">Nothing changes until you open the PR on the next page.</span></div>`;
+}
+const out = [];
+for (const st of STATES) {
+  out.push(`<div class="rowcap">${esc(st.cap)}</div>`);
+  for (const [cls, w] of [["desk", "Desk · 1000 px"], ["phone", "Phone · 390 px"]])
+    out.push(`<div class="frame ${cls}"><div class="cap"><b>${w}</b> · acme/shop · CI</div><main>${tests(st)}${settings(st)}</main></div>`);
+}
+document.getElementById("frames").innerHTML = out.join("");
+</script>
+</body>
+</html>
