@@ -1293,7 +1293,7 @@ margin:0 0 var(--space-m)}
 nav.tabs a{display:inline-flex;align-items:center;gap:var(--space-xs);min-height:var(--control);color:var(--muted);
 text-decoration:none;border-bottom:2px solid transparent}
 nav.tabs a[aria-current]{color:var(--fg);font-weight:600;border-bottom-color:var(--accent)}
-nav.quick{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:var(--space-s);margin:0 0 var(--space-s)}
+nav.quick{display:flex;flex-wrap:wrap;gap:var(--space-s);margin:0 0 var(--space-s)}
 nav.quick a{display:inline-flex;align-items:center;gap:var(--space-xs);min-height:var(--control);
 padding:0 var(--space-m);border:1px solid var(--border);border-radius:999px;color:var(--fg);text-decoration:none}
 nav.quick a[aria-current]{background:var(--track);border-color:var(--fg);font-weight:600}
@@ -1526,15 +1526,17 @@ def _facet(state: listview.State[T], facet: listview.Facet[T], items: Sequence[T
 
 def quick_views(state: listview.State[T], items: Sequence[T]) -> str:
     """The list's named views above its toolbar, as a row of pills, each with how many it would show under the other
-    filters and the search; the one in use is shaded, bold, ticked and `aria-current`, never colour alone. Choosing one
-    keeps every filter it does not set (listview.State.quick_url). "" when the list names none."""
+    filters and the search (a count that cannot be told, `Quick.known`, is a dash read as "not known", never 0); the one
+    in use is shaded, bold, ticked and `aria-current`, never colour alone. Choosing one keeps every filter it does not
+    set (listview.State.quick_url). "" when the list names none."""
     out = ""
     for q in state.spec.quick:
         on = state.in_quick(q)
         here = ' aria-current="true"' if on else ""
         tick = '<span class="tick" aria-hidden="true">✓</span>' if on else ""
-        out += (f'<a href="{e(state.quick_url(q))}"{here}>{tick}{e(q.label)} '
-                f'<span class="count">{state.count_of(q, items):,}</span></a>')
+        count = (f'<span class="count">{state.count_of(q, items):,}</span>' if q.known
+                 else '<span class="count" role="img" aria-label="not known" title="Not known">—</span>')
+        out += f'<a href="{e(state.quick_url(q))}"{here}>{tick}{e(q.label)} {count}</a>'
     return f'<nav class="quick" aria-label="Quick views">{out}</nav>' if out else ""
 
 

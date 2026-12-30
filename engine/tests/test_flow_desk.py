@@ -1638,11 +1638,23 @@ class RunsPageTest(unittest.TestCase):
             self.assertIn(result, runlog.ENDED_KINDS)
 
     def test_a_run_whose_waits_were_not_read_says_so(self):
-        """Who waits could not be read: no run counts as waiting, and the page says why rather than guess."""
+        """Who waits could not be read: the Waiting count is not known (never 0), no open run is called running, the
+        ended runs are still counted, and the page says why rather than guess."""
         settings = settings_mod.EngineSettings(time_zone="UTC")
-        html = pages.runs_page(settings, [self.made("asks", None)], waits=Reading(None, error="the inbox is locked"))
-        self.assertIn('Waiting for a person <span class="count">0</span>', self.pills(html))
+        runs = [self.made("asks", None), self.made("broke", "failed")]
+        html = pages.runs_page(settings, runs, waits=Reading(None, error="the inbox is locked"))
+        pills = self.pills(html)
+        self.assertIn('Waiting for a person <span class="count" role="img" aria-label="not known" title="Not known">'
+                      '—</span></a>', pills)
+        self.assertIn('Failed <span class="count">1</span>', pills)
+        self.assertIn('All <span class="count">2</span>', pills)
+        menu = html.split('data-facet="state"', 1)[1].split("</details>", 1)[0]
+        self.assertIn("Open", menu)
+        self.assertNotIn("Running", menu)
+        self.assertNotIn("Waiting for a person", menu)
         self.assertIn("the inbox is locked", html)
+        ended = pages.runs_page(settings, [self.made("broke", "failed")], waits=Reading(None, error="locked"))
+        self.assertIn('Waiting for a person <span class="count">0</span>', self.pills(ended))  # none open: 0 is known
 
 
 class CostsRenderTest(unittest.TestCase):

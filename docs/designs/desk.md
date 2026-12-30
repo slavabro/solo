@@ -137,7 +137,9 @@ Windows: Engine › │ Machines › │ Not built yet: Incidents (#135) │ Ide
 - **Runs are counted one way** on every page and in the API (`runlog.kind`, `runlog.KINDS`): waiting for a person
   (open, the inbox's reader finds it waiting), running (open otherwise), failed (failed, interrupted), stopped
   (stopped, rejected, no answer, changes asked, its cost cap), didn't start (refused at its start) and finished (ok,
-  approved). At a glance (`runlog.outcome`) the kinds fold into finished, didn't finish, didn't start and still open.
+  approved). While who waits cannot be read, an open run is open (`runlog.OPEN`), never running, and the Waiting
+  count is not known, never 0. At a glance (`runlog.outcome`) the kinds fold into finished, didn't finish, didn't
+  start and still open.
   The Runs page and a project's Runs tab offer waiting for a person, failed, stopped, finished and all as quick filters.
 - **Trends** are small multiples, two by two, each a tile with its finding as its fact and its page as its title, a
   day chart labelled with today's value and the peak, its days the engine's (`time_zone`): runs per day (finished

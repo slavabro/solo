@@ -649,6 +649,9 @@ class KindTest(unittest.TestCase):
             self.assertIn(runlog.outcome(r), runlog.OUTCOMES)
             self.assertEqual(runlog.KIND[runlog.kind(r, waiting)].outcome, runlog.outcome(r))  # derived, not a second
         self.assertEqual(runlog.kind(runs[0]), "running")  # nobody said it waits: it runs
+        self.assertEqual(runlog.kind(runs[0], None), runlog.OPEN.key)  # who waits not known: open, neither of the two
+        self.assertEqual(runlog.kind(runs[2], None), "finished")  # an ended run needs no one to say who waits
+        self.assertEqual(runlog.OPEN.outcome, "open")
         counted = runlog.tally(runs, waiting)
         self.assertEqual(set(counted), set(runlog.KIND))
         self.assertEqual(sum(counted.values()), len(runs))

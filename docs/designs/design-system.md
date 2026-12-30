@@ -212,7 +212,7 @@ found by). No page writes a control, a band or a list table of its own.
 
 | Rule | What it means |
 |---|---|
-| Quick views first | A named set of filters above the toolbar, as pills, each with its count under the other filters and the search; choosing one changes only the filters the quick views set |
+| Quick views first | A named set of filters above the toolbar, as pills, each with its count under the other filters and the search (a count that cannot be told is a dash read as "not known", never 0); choosing one changes only the filters the quick views set |
 | Add filter, then chips | Each filter in use is a tag to remove; "Clear all" from two |
 | The address is the view | Quick view, filters, search, group, sort, view, page, page size and hidden columns are all in it. An unknown value of a choice is the default; an unknown filter value matches nothing |
 | A choice starts at page one | Changing a filter, search, group, sort or page size goes back to the first page |

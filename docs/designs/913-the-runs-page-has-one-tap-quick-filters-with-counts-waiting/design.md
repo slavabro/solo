@@ -192,7 +192,7 @@ def quick_views(state: listview.State[T], items: Sequence[T]) -> str:
 
 ```css
 /* plugins/factory/sfactory/ui/html.py — in CSS, right after the three `nav.tabs` rules */
-nav.quick{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:var(--space-s);margin:0 0 var(--space-s)}
+nav.quick{display:flex;flex-wrap:wrap;gap:var(--space-s);margin:0 0 var(--space-s)}
 nav.quick a{display:inline-flex;align-items:center;gap:var(--space-xs);min-height:var(--control);
 padding:0 var(--space-m);border:1px solid var(--border);border-radius:999px;color:var(--fg);text-decoration:none}
 nav.quick a[aria-current]{background:var(--track);border-color:var(--fg);font-weight:600}
@@ -529,6 +529,7 @@ wait = "nav.quick"
 - [ ] Should Running and Didn't start get pills? Recommended: no. The ask names four kinds plus All. Both count in All and stay in the State filter menu.
 - [ ] Does "Waiting for a person" include a wait that support's case asks the person about? Recommended: yes (`Waits.ids`). The run still waits for a person, and run places and stalls already go by that set.
 - [ ] What should the page show when who waits could not be read? Recommended: no run counts as waiting, and the page says why the read failed (`as_of`), as the flow page's runs table does. It never invents a count.
+  Changed at the review's bar: while a run is open, its open runs are one kind, `runlog.OPEN` ("Open": `runlog.kind` with `waiting` None), in the State menu and its grouping, never Running; the Waiting for a person pill's count is a dash read as "not known" (`listview.Quick.known`), never 0. With no run open, 0 is known and shown. The pill row starts at the left edge, in line with the toolbar under it.
 - [ ] Should the pill look and the filters a quick view keeps change for every list, including the backlog and `/design`, or the Runs page alone? Recommended: every list. One pattern (`principles.one-pattern`). Every existing quick view behaves the same, because each sets all of its list's quick keys.
 - [ ] Should the address key stay `state` once its values are the kind keys? Recommended: yes. It is the same filter, and no stored link to the old outcome values was found.
 - [ ] Is a split needed? Recommended: no. One cohesive change of 14 files, most of them small edits and tests.

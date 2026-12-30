@@ -102,10 +102,12 @@ class Sort(Generic[T]):
 
 @dataclass(frozen=True)
 class Quick:
-    """A named set of filter values (All, Failures, Running), shown above the list. `filters`: facet key → value."""
+    """A named set of filter values (All, Failures, Running), shown above the list. `filters`: facet key → value;
+    `known`: False while how many it would show cannot be told (a read it needs failed), said as not known, never 0."""
     key: str
     label: str
     filters: Mapping[str, str] = field(default_factory=dict)
+    known: bool = True
 
 
 @dataclass(frozen=True)

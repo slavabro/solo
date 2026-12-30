@@ -222,6 +222,8 @@ KINDS = (Kind("waiting", "Waiting for a person", "open", True), Kind("failed", "
          Kind("didnt_start", "Didn’t start", "didnt_start"),
          Kind("finished", "Finished", "finished", True))  # in the order a reader looks
 KIND = {k.key: k for k in KINDS}
+OPEN = Kind("open", "Open", "open")  # an open run while who waits is not known (`kind`'s waiting None): it may be
+# either of KINDS' open ones, so it is neither; a page that could not read who waits says this, never "running"
 ENDED_KINDS = {"ok": "finished", "approved": "finished", "skipped": "didnt_start",  # skipped: refused at its start
                "failed": "failed", "interrupted": "failed",  # its work or its machine broke
                "stopped": "stopped", "rejected": "stopped", "budget": "stopped", "timeout": "stopped",
@@ -229,11 +231,12 @@ ENDED_KINDS = {"ok": "finished", "approved": "finished", "skipped": "didnt_start
 # an ended run's result → its kind (a KINDS key); a result not named here failed
 
 
-def kind(run: Run, waiting: Collection[str] = frozenset()) -> str:
+def kind(run: Run, waiting: Collection[str] | None = frozenset()) -> str:
     """How a run is told apart (a KINDS key): open, it waits for a person (its id in `waiting`, the runs the inbox's
-    reader finds waiting, ops.waits) or it runs; ended, by its result (ENDED_KINDS)."""
+    reader finds waiting, ops.waits) or it runs, and OPEN's key when who waits is not known (`waiting` None); ended,
+    by its result (ENDED_KINDS)."""
     if not run.ended:
-        return "waiting" if run.id in waiting else "running"
+        return OPEN.key if waiting is None else "waiting" if run.id in waiting else "running"
     return ENDED_KINDS.get(run.result or "", "failed")
 
 
