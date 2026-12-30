@@ -529,6 +529,20 @@ class GitHubTest(unittest.TestCase):
         with self.assertRaisesRegex(ProviderError, "more than 1000 runs created at 2027-01-15T08:00:00Z"):
             p.pipelines_where(since=WEEK_AGO)
 
+    def test_the_runs_going_past_githubs_cap_are_read_on_up_to_the_oldest_given(self):
+        """An unfinished status asks no start time: 1200 runs queued come 1,000 at a time, and the list is read on with
+        `created` up to the oldest run given (`<=` that run's time), so the runs going come back each once."""
+        runs, week = self._week_of(1200)
+
+        def page(path):
+            return week(path) if "status=queued" in path else {"total_count": 0, "workflow_runs": []}
+        p, fake = self.provider(gh_routes({("GET", "repos/{owner}/{repo}/actions/runs?status="): page,
+                                           ("GET", "repos/{owner}/{repo}/actions/runs?created="): {"workflow_runs": []}}))
+        got = p.pipelines(WEEK_AGO)
+        self.assertEqual([r.id for r in got], [str(r["id"]) for r in runs])
+        edge = runs[github.FILTERED_RUNS - 1]["created_at"].replace(":", "%3A")
+        self.assertTrue(any(f"status=queued&created=%3C%3D{edge}&" in c[1] for c in fake.calls))
+
     def test_runs_of_a_branch_since_a_time_ask_github_for_just_those(self):
         p, fake = self.provider(gh_routes({("GET", "repos/{owner}/{repo}/actions/runs?branch="): RUNS}))
         p.pipelines_where(branch="main", since=NOW)
