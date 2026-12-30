@@ -62,6 +62,9 @@ def lane_part(lane: dict[str, Any] | None, error: str) -> str:
         return part("Lane onto the default branch", alert("failed", "Not read", e(error)))
     head = (alert("paused", "Held", e(lane["held"]) + (f" (since {e(lane['since'])})" if lane["since"] else ""))
             if lane["held"] else "")
+    head += "".join(alert("paused", "Not dropped", f"What the full tests' start left under {e(x['name'])} stays: the CI "
+                                                   f"system refused to drop it ({e(x['reason'])}, since {e(x['since'])})")
+                    for x in lane.get("refused_drops", ()))
 
     def rows(entries: list[dict[str, Any]]) -> list[list[str]]:
         return [[f"#{x['pr']}" + (f' <span class="note">{e(x["title"])}</span>' if x["title"] else ""),

@@ -51,7 +51,7 @@ from pathlib import Path
 from typing import Any
 
 from ..causes import TEMPFAIL
-from ..ci.providers import ProviderError, StartRefused
+from ..ci.providers import ForgetRefused, ProviderError, StartRefused
 from .. import config as config_mod
 from .. import confighome
 from .. import gh as gh_mod, runlog
@@ -471,18 +471,29 @@ class Lane:
 
     def drop(self, *names_: str) -> None:
         """Drop what the CI port's starts left under these names (`forget`): nothing reads it any more. One that
-        cannot be dropped is said, never raised: the next landing or put-out of the name drops it."""
+        cannot be dropped is said, never raised: the next landing, put-out or pass drops it (`forget_one`)."""
         for name in names_ if self.forget is not None else ():
-            try:
-                self.forget(name)  # type: ignore[misc]
-            except ProviderError as e:
-                self.say(f"LANE: what the tests' start left under {name} could not be dropped: {e}")
+            forget_one(name, self.forget, self.say, self.kept)  # type: ignore[arg-type]
 
     def sweep(self) -> None:
         """Drop what the CI port's starts left under the names of pull requests that are no longer open (`sweep`):
-        whatever ended them. What cannot be read or dropped is said, never raised: the next pass sweeps again."""
-        if self.names_left is not None and self.forget is not None:
-            sweep(self.names_left, self.forget, self.is_open, self.say)
+        whatever ended them. What cannot be read or dropped is said, never raised: the next pass sweeps again. A
+        refusal kept for a name no start left anything under any more (dropped by hand) is let go."""
+        if self.names_left is None or self.forget is None:
+            return
+        seen: list[str] | None = None
+
+        def left() -> list[str]:
+            nonlocal seen
+            seen = list(self.names_left())  # type: ignore[misc]
+            return seen
+        sweep(left, self.forget, self.is_open, self.say, self.kept)
+        for name in set(queue.refused_drops(self.project)) - set(seen) if seen is not None else ():
+            queue.refuse_drop(self.project, name, "")
+
+    def kept(self, name: str, refused: str) -> None:
+        """Keep that the CI system refused for good to drop `name` (its words), or that it dropped it ("")."""
+        queue.refuse_drop(self.project, name, refused)
 
     def is_open(self, number: int) -> bool:
         return self.forge.pull_request(number).state == "OPEN"
@@ -516,25 +527,38 @@ def ended_names(names_: Iterable[str], is_open: Callable[[int], bool]) -> list[s
     return out
 
 
+def forget_one(name: str, forget: Callable[[str], None], say: Say,
+               kept: Callable[[str, str], None] = lambda name, refused: None) -> bool:
+    """Drop what the CI port's start left under `name` (`forget`): whether it was dropped. One the CI system could
+    not drop is said, never raised; one it refused for good (ForgetRefused) is also kept (`kept(name, words)`), so the
+    landing's look counts it as no work (`pending`) until a pass drops it, which lets it go (`kept(name, "")`)."""
+    try:
+        forget(name)
+    except ForgetRefused as e:
+        kept(name, str(e))
+        say(f"LANE: the CI system refused to drop what the tests' start left under {name}: {e} (kept where `factory "
+            "pr queued` shows it; the landing's look counts it as no work until a pass drops it)")
+        return False
+    except ProviderError as e:
+        say(f"LANE: what the tests' start left under {name} could not be dropped: {e} (the next pass tries again)")
+        return False
+    kept(name, "")
+    return True
+
+
 def sweep(names_left: Callable[[], Iterable[str]], forget: Callable[[str], None], is_open: Callable[[int], bool],
-          say: Say) -> list[str]:
+          say: Say, kept: Callable[[str, str], None] = lambda name, refused: None) -> list[str]:
     """Forget what the CI port's starts left under the names of pull requests that are no longer open, however they
     ended (landed, put out, closed by hand, merged outside the lane, a run stopped before it got there): the net under
     every other drop, so nothing a start left outlives what it was started for. The names forgotten; a name already
-    forgotten is no error, and one whose pull request is open is kept. What cannot be read or dropped is said."""
+    forgotten is no error, and one whose pull request is open is kept. What cannot be read or dropped is said, and
+    only what was dropped is said dropped (`forget_one`, `kept` its record of a refusal for good)."""
     try:
         gone = ended_names(names_left(), is_open)
     except (ProviderError, ForgeError) as e:
         say(f"LANE: what the tests' starts left could not be read: {e} (the next pass looks again)")
         return []
-    out = []
-    for name in gone:
-        try:
-            forget(name)
-        except ProviderError as e:
-            say(f"LANE: what the tests' start left under {name} could not be dropped: {e}")
-        else:
-            out.append(name)
+    out = [name for name in gone if forget_one(name, forget, say, kept)]
     if out:
         say("LANE: dropped what the tests' starts left under " + ", ".join(out) + ": their pull requests ended")
     return out
@@ -593,8 +617,9 @@ def pending(project: str, base: str, forge: Forge, policy: Policy, configured: C
     """What the lane has to do, in words; "" when it has nothing: no change waits, no landed change's rollout ended
     without the lane recording it, it holds nothing, the base's checks are not red, its newest commit is not one the
     lane is to test (`untested`, with `policy` and `configured`), no pull request is labelled for it by hand, and the CI
-    port's starts left nothing under a pull request that is no longer open (`names_left`, which the pass sweeps). Read from the lane's record, the rollout record (`rollouts`, with `contains` to tell which rollout
-    carries a change) and the forge, with no checkout: a landing that has nothing to do starts no run. A rollout not
+    port's starts left nothing under a pull request that is no longer open (`names_left`, which the pass sweeps), but
+    what the CI system refused for good to drop (`queue.refused_drops`, shown by `factory pr queued`). Read from the
+    lane's record, the rollout record (`rollouts`, with `contains` to tell which rollout carries a change) and the forge, with no checkout: a landing that has nothing to do starts no run. A rollout not
     begun or still going is no work: only its own event (`rollout.succeeded`, `rollout.failed`) can end it, and that
     starts the landing. A red base is work: the lane's run records the hold, which shows where a person looks."""
     if waiting := queue.waiting(project):
@@ -619,9 +644,15 @@ def pending(project: str, base: str, forge: Forge, policy: Policy, configured: C
         return f"{base}'s newest commit {short(tip)} has no tests: the lane starts them"
     if labelled := unknown_labelled(project, forge):
         return "labelled by hand: " + ", ".join(f"#{n}" for n in labelled)
-    if names_left is not None and (gone := ended_names(names_left(),
-                                                       lambda n: forge.pull_request(n).state == "OPEN")):
-        return "the tests' starts left something under ended pull requests: " + ", ".join(gone)
+    if names_left is not None:
+        refused = queue.refused_drops(project)  # refused for good: kept, and no work until a pass drops it
+        try:
+            gone = [n for n in ended_names(names_left(), lambda n: forge.pull_request(n).state == "OPEN")
+                    if n not in refused]
+        except ProviderError as e:  # the CI system's: the lane's run reads it and says
+            return f"what the tests' starts left could not be read ({str(e)[:200]}): the lane's run reads it"
+        if gone:
+            return "the tests' starts left something under ended pull requests: " + ", ".join(gone)
     return ""
 
 

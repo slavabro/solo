@@ -825,6 +825,10 @@ class FlowsReadTest(Fixture, unittest.TestCase):
                          ("main's checks are red", [4], [5]))
         self.assertEqual((read["queue"][0]["reason"], read["recent"][0]["reason"]), ("waiting its turn", "checks failed"))
         self.assertEqual(read["recent"][0]["log"], "x\n" * 100)  # kept as the excerpt it was made: told as kept
+        self.assertEqual(read["refused_drops"], [])
+        lane_queue.refuse_drop("local/web", "pr-5", "! [remote rejected] lane/pr-5")
+        self.assertEqual([(x["name"], x["reason"]) for x in api.encode(api.run(entry, ctx, values))["refused_drops"]],
+                         [("pr-5", "! [remote rejected] lane/pr-5")])
 
     def test_every_deploy_is_read_a_page_at_a_time(self):
         deploys = [ops.DeployRun(f"202611{n:02}T090000Z", "", "done", 0, {}) for n in range(28, 1, -1)]

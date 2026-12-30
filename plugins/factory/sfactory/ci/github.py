@@ -18,7 +18,6 @@ is online. A hosted target GitHub refused on billing is CI control's state (poli
 
 from __future__ import annotations
 
-import itertools
 import json
 import os
 import re
@@ -34,7 +33,7 @@ from urllib.parse import quote
 from .. import atonce, confighome, runner
 from .. import gh as gh_mod
 from .model import Attempt, Health, Job, Kind, Pipeline, Runner, State, Target
-from .providers import Provider, ProviderError, StartRefused
+from .providers import ForgetRefused, Provider, ProviderError, StartRefused
 from .settings import CiSettings
 
 VAR_TARGET, VAR_LIGHT, VAR_HEAVY, VAR_ORDER = "FACTORY_CI_TARGET", "FACTORY_CI_LIGHT", "FACTORY_CI_HEAVY", "FACTORY_CI_ORDER"
@@ -76,6 +75,9 @@ def iso(stamp: object) -> float | None:
 
 
 # source: GitHub REST API, "List workflow runs for a repository": the `status` values of a run that has not completed
+# the calls `attempts` makes for each earlier attempt: the attempt, its jobs (one page: up to gh.PER_PAGE jobs), and its
+# failed jobs' log when a job failed
+ATTEMPT_CALLS = len(("attempt", "jobs", "log"))
 UNFINISHED = ("queued", "waiting", "pending", "requested", "action_required", "in_progress")
 
 
@@ -121,15 +123,6 @@ def _pipeline(r: dict[str, Any]) -> Pipeline:
         event=str(r.get("event") or ""), title=str(r.get("display_title") or ""),
         created=iso(r.get("run_started_at") or r.get("created_at")), updated=iso(r.get("updated_at")),
         url=str(r.get("html_url") or ""), attempt=int(r.get("run_attempt") or 1))
-
-
-def _once(pages: list[list[Any]]) -> list[Pipeline]:
-    """The runs of the pages read, in their order, each once."""
-    seen: dict[str, Pipeline] = {}
-    for r in (r for got in pages for r in got):
-        p = _pipeline(r)
-        seen.setdefault(p.id, p)
-    return list(seen.values())
 
 
 class GitHubActions(Provider):
@@ -192,28 +185,17 @@ class GitHubActions(Provider):
         return self._where("&".join(f"{k}={quote(v, safe='')}" for k, v in query if v), enough)
 
     def _where(self, asked: str, enough: Callable[[list[Pipeline]], bool] | None = None) -> list[Pipeline]:
-        """The runs a query (`asked`) lists, newest first; with `enough`, a page at a time to the page it says is
-        enough. Without, every page: the first says how many runs there are (`total_count`), and the rest are asked
-        side by side (`[at_once] remote`), so a week of runs costs about two calls' time, not one per page; an answer
-        that gives no total is read on a page at a time. A run that moved to the next page while they were read is
-        listed once."""
-        path = f"repos/{{owner}}/{{repo}}/actions/runs?{asked}{'&' if asked else ''}per_page={gh_mod.PER_PAGE}&page="
+        """The runs a query (`asked`) lists, newest first, each once (sfactory/gh.py `api_all`, the one pager: the
+        pages side by side when GitHub gives the list's length); with `enough`, a page at a time to the page it says
+        is enough (`enough` reads every run listed so far)."""
+        path = f"repos/{{owner}}/{{repo}}/actions/runs{'?' if asked else ''}{asked}"
+        listed: list[Pipeline] = []
 
-        def page(n: int) -> list[Any]:
-            return list((self.gh(f"{path}{n}") or {}).get("workflow_runs") or [])
-        first = self.gh(f"{path}1") or {}
-        found = [list(first.get("workflow_runs") or [])]
-        total = first.get("total_count")
-        if len(found[0]) == gh_mod.PER_PAGE and enough is None and isinstance(total, int):
-            found += atonce.run(page, range(2, -(-total // gh_mod.PER_PAGE) + 1), atonce.machine().remote)
-        elif len(found[0]) == gh_mod.PER_PAGE:
-            for n in itertools.count(2):
-                if enough is not None and enough(_once(found)):
-                    break
-                found.append(page(n))
-                if len(found[-1]) < gh_mod.PER_PAGE:
-                    break
-        return _once(found)
+        def reached(items: list[Any]) -> bool:
+            listed.extend(_pipeline(r) for r in items)
+            return enough is not None and enough(listed)
+        return [_pipeline(r) for r in gh_mod.api_all(self.root, path, "workflow_runs",
+                                                     until=reached if enough is not None else None, get=self.gh)]
 
     def jobs(self, pipeline: Pipeline) -> tuple[Job, ...]:
         key = (pipeline.id, pipeline.attempt, pipeline.updated)
@@ -384,12 +366,17 @@ class GitHubActions(Provider):
 
     def forget(self, name: str) -> None:
         from ..events import LANE_HEADS
-        from ..merge.gitrepo import GitError, PlainGit
+        from ..merge.gitrepo import GitError, PlainGit, refused as refused_for_good
 
+        branch = f"{LANE_HEADS}{name}"
         try:
-            PlainGit(self.root).delete(f"{LANE_HEADS}{name}")  # the branch `start` pushed; one already gone is no error
+            refused = PlainGit(self.root).delete(branch)  # the branch `start` pushed; one already gone is no error
         except GitError as e:
             raise ProviderError(f"what the full tests' start left under {name} could not be dropped: {e}") from None
+        if refused:
+            kind = ForgetRefused if refused_for_good(refused) else ProviderError
+            raise kind(f"what the full tests' start left under {name} could not be dropped (a delete of {branch}): "
+                       f"{refused}")
 
     def names_left(self) -> tuple[str, ...]:
         from ..events import LANE_HEADS
@@ -415,6 +402,9 @@ class GitHubActions(Provider):
             log = self._attempt_log(pipeline.id, n) if failed else ""
             out.append(Attempt(n, str(run.get("conclusion") or "").lower(), failed, minutes, log))
         return tuple(out)
+
+    def attempts_calls(self, pipeline: Pipeline) -> int:
+        return ATTEMPT_CALLS * max(pipeline.attempt - 1, 0)
 
     def _attempt_log(self, pipeline_id: str, n: int) -> str:
         """The failed jobs' log of one attempt (`gh run view --attempt`); "" when GitHub no longer keeps it."""

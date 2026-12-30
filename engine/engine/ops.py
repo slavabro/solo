@@ -1409,7 +1409,8 @@ def limits(settings: EngineSettings, project_id: str) -> Any:
 def landing(settings: EngineSettings, project_id: str, page: tuple[int, int] | None = None) -> dict[str, Any]:
     """The lane onto the default branch now (sfactory/merge/queue.py, the record the landing flow keeps): whether it
     holds and why, the changes in it in their order, and every one that left it, newest first, each with its state and
-    why; `page` (where it starts, how many): only those, read through the lane's index (the API pages them)."""
+    why; `page` (where it starts, how many): only those, read through the lane's index (the API pages them); and the
+    names whose drop the CI system refused for good (`refused_drops`: what the full tests' starts left, which stays)."""
     _sdlc_repo(settings, project_id)  # one of the engine's projects
     held, since = lane_queue.held(project_id)
 
@@ -1419,7 +1420,9 @@ def landing(settings: EngineSettings, project_id: str, page: tuple[int, int] | N
     done = tuple(s for s in lane_queue.STATES if s not in lane_queue.WAITING)
     return {"held": held, "since": since, "queue": [shown(e) for e in lane_queue.waiting(project_id)],
             "recent": [shown(e) for e in lane_queue.entries(project_id, done, newest_first=True,
-                                                            **({"offset": page[0], "limit": page[1]} if page else {}))]}
+                                                            **({"offset": page[0], "limit": page[1]} if page else {}))],
+            "refused_drops": [{"name": n, "reason": r, "since": at}
+                              for n, (r, at) in lane_queue.refused_drops(project_id).items()]}
 
 
 def flow_view(settings: EngineSettings, project_id: str, process: str, with_draft: bool = True,

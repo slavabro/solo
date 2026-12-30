@@ -871,7 +871,9 @@ def line() -> str:
                          {"pr": 69, "title": "Export orders as CSV", "state": "queued", "priority": 0,
                           "reason": "waits for main", "outcome": "", "updated": _at(-30)}],
                "recent": [{"pr": 66, "title": "Round the total once", "state": "landed", "priority": 0,
-                           "reason": "", "outcome": "merged", "updated": _at(-90)}]}
+                           "reason": "", "outcome": "merged", "updated": _at(-90)}],
+               "refused_drops": [{"name": "pr-64", "reason": "! [remote rejected] lane/pr-64 (protected)",
+                                  "since": _at(-200)}]}
     run = ops.PlaceRun("feature-delivery-20261201-085000-1a2b", "feature-delivery", "task", "7", _at(-40))
     places = ops.RunPlaces(4, 3, (ops.ProjectPlaces(PROJECT, 2, (run, replace(run, run="fix-20261201-091000-3c4d",
                                                                               flow="fix", subject="12",

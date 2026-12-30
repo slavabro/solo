@@ -22,7 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factor
 from test_ci import NOW, FakeProvider, job, settings  # noqa: E402
 
 from sfactory import flow, outputs, runlog  # noqa: E402
-from sfactory.ci import measure  # noqa: E402
+from sfactory.ci import github, measure  # noqa: E402
 from sfactory.ci.measure import Figure, Rerun, Week  # noqa: E402
 from sfactory.ci.model import Attempt, Pipeline, State  # noqa: E402
 from sfactory.ci.providers import ProviderError  # noqa: E402
@@ -245,8 +245,10 @@ def sample(**over) -> Week:
 
 
 class Asked(FakeProvider):
-    """The stand-in CI system, counting each call for a run's jobs or earlier attempts (from the threads a read asks
-    them in); `stop_at`: the call that stops the read, as a stopped command or a closed Desk does."""
+    """The stand-in CI system, counting each call GitHub would be asked for a run's jobs or earlier attempts (from the
+    threads a read asks them in): a run's jobs are one call; each earlier attempt is the attempt, its jobs, and its
+    failed jobs' log when a job failed (ci/github.py `attempts`). `stop_at`: the call that stops the read, as a stopped
+    command or a closed Desk does."""
 
     def __init__(self, *a, stop_at=None, **kw):
         super().__init__(*a, **kw)
@@ -269,11 +271,33 @@ class Asked(FakeProvider):
         return got
 
     def attempts(self, p):
-        self._ask("attempts", p)
         got = super().attempts(p)
+        for a in got:
+            for kind in ("attempt", "attempt-jobs", *(("log",) if a.failed else ())):
+                self._ask(f"{kind}/{a.number}", p)
         with self._lock:
             self.answered.add(f"attempts:{p.id}")
         return got
+
+
+class RoundTest(unittest.TestCase):
+    """A round is counted in calls: the runs it asks, in their order, up to the first that does not fit; a run whose
+    attempts alone cost more than a round is read by a fresh round of its own, so it is never left out for good."""
+
+    def test_it_takes_in_order_up_to_the_first_that_does_not_fit(self):
+        r = measure.control.Round(10)
+        self.assertEqual(r.take([1, 3, 3]), 3)
+        self.assertEqual(r.take([6, 1]), 0)  # 3 left: the next in order does not fit, and none is skipped over
+        self.assertEqual(r.take([3]), 1)
+        self.assertEqual(r.left, 0)
+
+    def test_a_run_dearer_than_a_round_is_read_by_a_fresh_one(self):
+        r = measure.control.Round(10)
+        self.assertEqual(r.take([30, 1]), 1)
+        self.assertEqual(r.take([1]), 0)
+        r = measure.control.Round(10)
+        r.take([1])
+        self.assertEqual(r.take([30]), 0)  # not fresh: it waits for the next read
 
 
 class Stopped(BaseException):
@@ -311,6 +335,8 @@ class ColdWeekTest(StateCase):
         self.assertTrue(all(f"{read:,} of {of:,} runs read so far" in x.words
                             for x in measure.lines(first, "main") if x.unread is not None))
         self.assertEqual(measure.summary(first, "main")["pending"], {"read": read, "runs": of})
+        self.assertEqual(measure.summary(first, "main")["errors"], [])  # a read still going is no source unread
+        self.assertIn(f"{read:,} of {of:,} runs read so far", first.why(measure.CI_SOURCE))  # the Desk's "Not read"
         before = set(p.calls)
         p.calls.clear()
         second = self.week(provider=p)
@@ -326,8 +352,10 @@ class ColdWeekTest(StateCase):
             self.assertLessEqual(len(p.calls), bound)
             asked, reads = asked + len(p.calls), reads + 1
         rerun = sum(1 for r in self.runs() if r.attempt > 1)
-        self.assertEqual(asked, self.SIZE + rerun)  # each run's jobs and attempts asked once over all the reads
-        self.assertLessEqual(reads, -(-(self.SIZE + rerun) // bound))
+        per_rerun = github.ATTEMPT_CALLS  # its one earlier attempt failed: the attempt, its jobs, its log
+        self.assertEqual(asked, self.SIZE + rerun * per_rerun)  # each run's jobs and attempts asked once in all
+        # a round leaves unspent at most what one run's attempts cost less one
+        self.assertLessEqual(reads, -(-(self.SIZE + rerun * per_rerun) // (bound - per_rerun + 1)))
         self.assertEqual(w.tests, self.SIZE)
         p.calls.clear()
         self.week(provider=p)

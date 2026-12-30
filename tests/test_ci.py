@@ -9,6 +9,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from dataclasses import replace
 from pathlib import Path
@@ -450,6 +451,29 @@ class GitHubTest(unittest.TestCase):
         asked = sorted(int(c[1].rsplit("page=", 1)[1]) for c in fake.calls)
         self.assertEqual(asked, list(range(1, 10)))  # each page once
 
+    def test_a_run_added_between_two_pages_reads_hides_no_run(self):
+        """A run created after page 4 is read and before page 3 is: page 3's last run moved onto page 4, already
+        read, so it is on no page read. Fewer runs found than the newest total says: the list is read again in
+        order, where a move only repeats a run."""
+        one = dict(RUNS["workflow_runs"][0])
+        old = [{**one, "id": i} for i in range(846)]
+        new = [{**one, "id": "new"}, *old]
+        served: dict[int, int] = {}
+        lock = threading.Lock()
+
+        def page(path):
+            n = int(path.rsplit("page=", 1)[1])
+            with lock:
+                served[n] = served.get(n, 0) + 1
+                later = served[n] > 1 or n == 4  # page 4 is answered after the new run, the rest before it
+            runs = new if later else old
+            return {"total_count": len(runs), "workflow_runs": runs[(n - 1) * 100:n * 100]}
+        p, _ = self.provider(gh_routes({("GET", "repos/{owner}/{repo}/actions/runs?created="): page}))
+        got = [r.id for r in p.pipelines_where(since=NOW)]
+        self.assertIn("399", got)  # the run the move hid from the side-by-side read
+        self.assertEqual(sorted(got, key=str), sorted(["new", *(str(i) for i in range(846))], key=str))
+        self.assertEqual(len(got), len(set(got)))
+
     def test_runs_of_a_branch_since_a_time_ask_github_for_just_those(self):
         p, fake = self.provider(gh_routes({("GET", "repos/{owner}/{repo}/actions/runs?branch="): RUNS}))
         p.pipelines_where(branch="main", since=NOW)
@@ -664,7 +688,7 @@ class FakeProvider(Provider):
         self.reran: list[str] = []
         self._full = tuple(full)  # the workflows it names as the full tests: (name, file)
         self._attempts = dict(attempts or {})  # pipeline id → its earlier attempts
-        self.refused: set[str] = set()  # the names a start under is refused for good
+        self.refused: set[str] = set()  # the names a start, or a drop, under is refused for good
         self.unreachable = False  # every start raises ProviderError
         self.left: set[str] = set()  # the names a start left something under (forget drops it)
         self.forgot: list[str] = []  # the names forget was asked for, in order
@@ -690,6 +714,8 @@ class FakeProvider(Provider):
     def forget(self, name):
         if self.unreachable:
             raise ProviderError(f"the CI system could not be reached to drop {name}")
+        if name in self.refused and name in self.left:
+            raise providers.ForgetRefused(f"a drop of {name} is refused")
         self.left.discard(name)
         self.forgot.append(name)
 
@@ -703,6 +729,9 @@ class FakeProvider(Provider):
 
     def attempts(self, pipeline):
         return tuple(self._attempts.get(pipeline.id, ()))
+
+    def attempts_calls(self, pipeline):
+        return github.GitHubActions.attempts_calls(self, pipeline)  # type: ignore[arg-type]  # GitHub's count
 
     def pipelines(self, since):
         unfinished = [p for p in self._pipelines if not p.state.finished]
@@ -1220,6 +1249,26 @@ class PipelineTest(OwnState, unittest.TestCase):
         _, v = control.pipeline(Path("."), "now", p)
         assert v is not None and v.checks()[0].usual is not None
         self.assertEqual(v.checks()[0].usual.median, 40)
+
+    def test_a_cold_view_reads_one_round_and_the_next_goes_on_from_what_is_held(self):
+        """More earlier passing runs than a round: a view asks one round of their jobs (and the run viewed), its usual
+        rests on the runs read, never on runs counted with no jobs, and the next view asks only the runs not held."""
+        def ran(pid, created):
+            return pipe(pid, jobs=[job("Tests", created=created, started=created + 2, finished=created + 42)],
+                        created=created, branch="lane/3")
+        history = [ran(f"h{i}", NOW - (i + 1) * 3600) for i in range(9)]
+        with mock.patch.object(atonce, "machine", return_value=atonce.AtOnce(remote=4)):  # a usual needs four
+            p = Counting(settings(), {}, [*history, ran("now", NOW)])
+            _, v = control.pipeline(Path("."), "now", p)
+            assert v is not None and v.checks()[0].usual is not None
+            first = sorted(a for a in p.asked_jobs if a != "now/1")  # asked side by side, in no fixed order
+            self.assertEqual(first, ["h0/1", "h1/1", "h2/1", "h3/1"])  # one round, the newest first
+            self.assertEqual((v.checks()[0].usual.n, v.checks()[0].usual.median), (4, 40))
+            p.asked_jobs.clear()
+            _, v = control.pipeline(Path("."), "now", p)
+            assert v is not None and v.checks()[0].usual is not None
+            self.assertEqual(sorted(a for a in p.asked_jobs if a != "now/1"), ["h4/1", "h5/1", "h6/1", "h7/1"])
+            self.assertEqual(v.checks()[0].usual.n, 8)
 
 
 class HeldJobsTest(OwnState, unittest.TestCase):

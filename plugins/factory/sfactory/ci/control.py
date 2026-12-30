@@ -310,35 +310,45 @@ def pipeline(root: Path, pipeline_id: str, provider: Provider | None = None,
 
 @dataclass
 class Round:
-    """What one read may still ask the CI system for about finished runs it does not hold: one round of calls at once
-    (`[at_once] remote`, the most calls the forge takes at once), asked side by side, so a read takes about as long as
-    one call however many runs the window holds, and a caller (a face, the Desk's stop) never waits on a cold memory.
-    The runs past it are left for the next read, which goes on from them, since what each read asks is held as it
-    comes. `held_jobs` and `held_attempts` draw on the same round, so one read asks at most one round over both."""
+    """What one read may still ask the CI system about finished runs it does not hold, counted in calls: one round of
+    calls at once (`[at_once] remote`, the most calls the forge takes at once), asked side by side. A run's jobs cost
+    one call; its earlier attempts cost what its provider says they ask (`Provider.attempts_calls`), each run's in
+    turn, so a read waits about as long as the longest run's calls one after another, however many runs the window
+    holds, and a caller (a face, the Desk's stop) never waits on a cold memory. The runs past it are left for the next
+    read, which goes on from them, since what each read asks is held as it comes. `held_jobs` and `held_attempts` draw
+    on the same round, so one read asks at most one round of calls over both; a run that alone costs more than a whole
+    round is read by a round of its own (`take`), so it is never left out for good."""
     left: int
+    fresh: bool = True  # nothing taken from it yet
 
     @classmethod
     def one(cls) -> Round:
         return cls(atonce.machine().remote)
 
-    def take(self, wanted: int) -> int:
-        got = min(wanted, self.left)
-        self.left -= got
+    def take(self, costs: list[int]) -> int:
+        """How many of the runs, in their order, this round asks, each `costs` calls: up to the first that does not
+        fit in what is left; a fresh round takes its first whatever it costs."""
+        got = 0
+        for cost in costs:
+            if cost > self.left and not (self.fresh and got == 0):
+                break
+            self.left, got = max(self.left - cost, 0), got + 1
+        self.fresh = self.fresh and got == 0
         return got
 
 
 def _hold(name: str, section: str, runs: list[Pipeline], since: float, round_: Round | None,
           load: Callable[[dict, Pipeline], Any], ask: Callable[[Pipeline], Any],
-          store: Callable[[Pipeline, Any], dict]) -> list[Any]:
+          store: Callable[[Pipeline, Any], dict], cost: Callable[[Pipeline], int] = lambda p: 1) -> list[Any]:
     """Each of `runs` (finished, newest first) with what the memory's `section` holds of it (`load`), else what `ask`
-    asks the CI system, for as many as `round_` leaves (a fresh round when None), the newest first; None for a run past
-    it. Each answer is held as it comes (`store`, keyed by the run and its attempt), so a read cut short keeps what it
+    asks the CI system, for as many as `round_` leaves (a fresh round when None), each charged the calls `ask` makes
+    for it (`cost`), the newest first; None for a run past it. Each answer is held as it comes (`store`, keyed by the run and its attempt), so a read cut short keeps what it
     read and the next one goes on from there; an entry older than `since` (the record's window) is dropped."""
     held = read_memory(name).get(section, {})
     held = held if isinstance(held, dict) else {}
     found = [load(held, p) for p in runs]
     missing = [i for i, got in enumerate(found) if got is None]
-    asked = missing[:(round_ or Round.one()).take(len(missing))]
+    asked = missing[:(round_ or Round.one()).take([cost(runs[i]) for i in missing])]
 
     def one(i: int) -> Any:
         p = runs[i]
@@ -403,7 +413,8 @@ def held_attempts(name: str, provider: Provider, runs: list[Pipeline], since: fl
     got = _hold(name, ATTEMPTS, runs, since, round_, lambda held, p: _attempts_of(held.get(f"{p.id}/{p.attempt}")),
                 lambda p: tuple(replace(a, log="", tests=named(a.log)) for a in provider.attempts(p)),
                 lambda p, attempts: {"at": p.created, "attempts": [[a.number, a.conclusion, list(a.failed), a.minutes,
-                                                                    [list(t) for t in a.tests]] for a in attempts]})
+                                                                    [list(t) for t in a.tests]] for a in attempts]},
+                provider.attempts_calls)
     return list(zip(runs, got))
 
 

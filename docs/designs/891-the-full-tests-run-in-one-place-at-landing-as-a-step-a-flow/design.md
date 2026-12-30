@@ -2634,3 +2634,16 @@ re-runs and both settings groups; the unread and nothing-landed cases are held b
   so the hourly look runs it; `StartContract` holds it. (3) `engine/tests/test_flow_engine.py` `ConflictWaitTest`, a
   file the Files table does not list, waits as the step now records its wait (`{"waits": {"commit": …}}`), its event
   carries `commit`, and another pull request's differs by commit. Recommended: keep all three.
+- [ ] The review's bar (build round 8) asked for five more: (1) A drop the CI system refuses is never said done:
+  `gitrepo.Git.delete` returns why not (as `push` does), `ci.providers.ForgetRefused` is a refusal for good,
+  `GitHubActions.forget` raises it or a ProviderError, and `lane.forget_one` (used by `drop` and `sweep`) says it and
+  keeps it in the lane's record (`queue.refused_drops`, a table beside `holds`; `refuse_drop`), which every face
+  shows (`ops.landing`'s `refused_drops` for the API and the Desk's lane part, "Not dropped", in
+  `engine/engine/{ops,api}.py`, `desk/line_pages.py` and its sample; `factory pr queued`, "NOT DROPPED"); `pending` counts a refused name as no work, and a
+  pass that drops it, or finds it gone, lets the record go. A refusal is not a hold: a stray branch never stops a
+  landing. (2) A read's round is counted in calls: `Round.take(costs)`, `Provider.attempts_calls` (GitHub:
+  `ATTEMPT_CALLS` per earlier attempt), a run dearer than a round read by a round of its own. (3) `gh.py` `api_all` is
+  the one pager, with the pages side by side when the answer gives `total_count`, each item once (`gh.once`), and the
+  list read again in order when it changed meanwhile; `GitHubActions._where` calls it and its own pager is gone. (4)
+  `Week.why(CI_SOURCE)` takes the read-so-far words from `pending`, which is no longer kept in `errors`. (5) Tests for
+  the net's failures and for a cold pipeline view. Recommended: keep all five.

@@ -6,7 +6,7 @@ from __future__ import annotations
 import inspect
 import unittest
 
-from sfactory.ci.providers import Provider, ProviderError, StartRefused
+from sfactory.ci.providers import ForgetRefused, Provider, ProviderError, StartRefused
 from sfactory.merge import lane
 
 
@@ -29,7 +29,7 @@ class StartContract:
         raise NotImplementedError
 
     def refuse(self, name: str) -> None:
-        """Make the CI system refuse, for good, a start under `name`."""
+        """Make the CI system refuse, for good, a start under `name`, and a drop of what one left there."""
         raise NotImplementedError
 
     def unreachable(self) -> None:
@@ -80,6 +80,33 @@ class StartContract:
         tc.assertEqual(sorted(lane.sweep(ci.names_left, ci.forget, lambda n: n in still_open, said.append)),
                        ["21", "pr-21"])
         tc.assertEqual(set(ci.names_left()), {"main"})
+
+    def test_a_refused_drop_is_an_error_the_caller_sees_and_never_said_dropped(self) -> None:
+        """`forget` returns only once the name is dropped: a CI system that refuses for good (a protected ref, a token
+        that may push and not delete) is a ForgetRefused, one out of reach a ProviderError, and the landing's pass says
+        it could not drop the name, keeps the refusal, and never says it dropped it."""
+        tc: unittest.TestCase = self  # type: ignore[assignment]
+        ci = self.provider()
+        ci.start(self.commit(), "pr-31")
+        ci.start(self.commit(), "32")
+        self.refuse("pr-31")
+        with tc.assertRaises(ForgetRefused):
+            ci.forget("pr-31")
+        tc.assertTrue(self.left("pr-31"))
+        said: list[str] = []
+        kept: dict[str, str] = {}
+        gone = lane.sweep(ci.names_left, ci.forget, lambda n: False, said.append, kept.__setitem__)
+        tc.assertEqual(gone, ["32"])  # the other name is still dropped
+        tc.assertTrue(self.left("pr-31"))
+        tc.assertTrue(kept["pr-31"])
+        tc.assertEqual(kept["32"], "")
+        tc.assertTrue(any("refused to drop" in s and "pr-31" in s for s in said), said)
+        tc.assertFalse(any(s.startswith("LANE: dropped") and "pr-31" in s for s in said), said)
+        ci.start(self.commit(), "33")
+        self.unreachable()
+        with tc.assertRaises(ProviderError) as e:
+            ci.forget("33")
+        tc.assertNotIsInstance(e.exception, ForgetRefused)
 
     def test_a_commit_is_started_once_under_one_name(self) -> None:
         tc: unittest.TestCase = self  # type: ignore[assignment]

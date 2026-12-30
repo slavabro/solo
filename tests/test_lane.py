@@ -25,7 +25,8 @@ from sfactory.merge import gitrepo, lane, queue, rollouts, unasked  # noqa: E402
 from sfactory.merge.decide import Policy  # noqa: E402
 from sfactory.merge.gitrepo import PlainGit  # noqa: E402
 from sfactory.causes import TEMPFAIL  # noqa: E402
-from sfactory.ci.providers import ProviderError, StartRefused  # noqa: E402
+from sfactory.ci.providers import ForgetRefused, ProviderError, StartRefused  # noqa: E402
+from sfactory.merge.forge import ForgeError  # noqa: E402
 from sfactory.merge.model import BaseCi, Check, PullRequest  # noqa: E402
 
 GREEN = (Check("Tests", True, "success"), Check("CI OK", True, "success"))
@@ -741,7 +742,7 @@ class RecordingGit(PlainGit):
 
     def delete(self, branch):
         self.deletes.append(branch)
-        super().delete(branch)
+        return super().delete(branch)
 
 
 class Starts:
@@ -973,6 +974,96 @@ class LaneStartsTests(StartingCase):
         self.assertEqual(self.landing(lane_), 0)
         self.assertEqual(self.entry(1).state, queue.LANDED)
         self.assertTrue(any("could not be dropped" in s for s in self.said), self.said)
+
+    def test_what_the_net_cannot_read_is_said_and_the_lane_lands_as_before(self):
+        """The net (`sweep`) never stops a pass: the CI system's list out of reach, or the forge unable to say whether a
+        pull request is open, is said, and the queue lands as it would have."""
+        for broken in ("ci", "forge"):
+            with self.subTest(broken):
+                n = 11 if broken == "ci" else 12
+                self.queued(n, f"b{n}", f"b{n}.txt", "b\n")
+                self.said.clear()
+
+                def names_left():
+                    if broken == "ci":
+                        raise ProviderError("the CI system could not be reached")
+                    return ("pr-40",)
+
+                def is_open(number):
+                    raise ForgeError("the forge could not be reached")
+                lane_ = self.starting()
+                lane_.names_left = names_left
+                lane_.is_open = is_open
+                self.assertEqual(self.landing(lane_), 0)
+                self.assertEqual(self.entry(n).state, queue.LANDED)
+                self.assertTrue(any("starts left could not be read" in s for s in self.said), self.said)
+
+    def test_a_drop_that_fails_for_one_name_still_drops_the_others(self):
+        self.branch("b41", "b41.txt", "b\n")
+        self.forge.add(41, "b41")
+        self.forge.prs[41] = replace(self.forge.prs[41], state="CLOSED")
+        left = {"41", "pr-41"}
+
+        def forget(name):
+            if name == "41":
+                raise ProviderError("the CI system could not be reached")
+            left.discard(name)
+        self.said.clear()
+        lane_ = self.starting()
+        lane_.names_left, lane_.forget = lambda: tuple(sorted(left)), forget
+        self.assertEqual(lane_.run(), (0, None))
+        self.assertEqual(left, {"41"})
+        self.assertTrue(any("under 41 could not be dropped" in s for s in self.said), self.said)
+        self.assertIn("LANE: dropped what the tests' starts left under pr-41: their pull requests ended", self.said)
+
+    def test_a_drop_refused_for_good_is_kept_shown_and_no_work_until_a_pass_drops_it(self):
+        """A drop the CI system refuses for good (a protected ref) is never said dropped, is kept where `factory pr
+        queued` shows it, and the landing's look counts it as no work, so one stuck name never starts a landing every
+        hour; once a pass drops it (the rule lifted), or a person dropped it by hand, the record lets it go."""
+        self.branch("b42", "b42.txt", "b\n")
+        self.forge.add(42, "b42")
+        self.forge.prs[42] = replace(self.forge.prs[42], state="CLOSED")
+        left, refusing = {"pr-42"}, {"pr-42"}
+
+        def forget(name):
+            if name in refusing:
+                raise ForgetRefused(f"a delete of lane/{name}: ! [remote rejected] (protected)")
+            left.discard(name)
+
+        def names_left():
+            return tuple(sorted(left))
+
+        def look():
+            return lane.pending(self.project, "main", self.forge, POLICY, lambda: True, names_left=names_left)
+        self.assertIn("pr-42", look())  # not tried yet: work
+        self.said.clear()
+        lane_ = self.starting()
+        lane_.names_left, lane_.forget = names_left, forget
+        self.assertEqual(lane_.run(), (0, None))
+        self.assertFalse(any(s.startswith("LANE: dropped") for s in self.said), self.said)
+        self.assertTrue(any("refused to drop" in s and "pr-42" in s for s in self.said), self.said)
+        self.assertIn("pr-42", queue.refused_drops(self.project))
+        self.assertEqual(look(), "")  # kept: no work for the hourly look
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):  # tests/isolation.py clears FACTORY_RESULT: no flow step's word
+            merge_cli.lane_command(mock.Mock(action="queued", json=False), mock.Mock(project=self.project,
+                                                                                    default_branch="main"),
+                                   POLICY, self.forge)
+        self.assertIn("NOT DROPPED pr-42", out.getvalue())
+        refusing.clear()  # the rule is lifted: the next pass drops it, and lets the record go
+        self.assertEqual(lane_.run(), (0, None))
+        self.assertEqual((left, queue.refused_drops(self.project)), (set(), {}))
+        left.add("pr-43")  # refused, then dropped by hand: the record goes with it
+        queue.refuse_drop(self.project, "pr-43", "refused")
+        left.discard("pr-43")
+        self.assertEqual(lane_.run(), (0, None))
+        self.assertEqual(queue.refused_drops(self.project), {})
+
+    def test_a_look_whose_ci_list_cannot_be_read_leaves_it_to_the_lanes_run(self):
+        def names_left():
+            raise ProviderError("the CI system could not be reached")
+        self.assertIn("could not be read", lane.pending(self.project, "main", self.forge, POLICY, lambda: True,
+                                                        names_left=names_left))
 
     def test_failed_tests_give_the_log_as_cause_and_no_base(self):
         self.queued(1, "one", "a.txt", "one\nTWO\nthree\n")

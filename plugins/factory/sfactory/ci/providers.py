@@ -25,6 +25,11 @@ class StartRefused(ProviderError):
     message names what refused. A ProviderError that is not this one is the world's, and passes."""
 
 
+class ForgetRefused(ProviderError):
+    """The CI system refused to drop what a start left (`Provider.forget`: a protected ref, a token that may push and
+    not delete), and a retry will not change that: the message names what refused."""
+
+
 class Provider(ABC):
     name: str = ""
 
@@ -143,8 +148,8 @@ class Provider(ABC):
     @abstractmethod
     def forget(self, name: str) -> None:
         """Drop whatever `start` left under `name` once nothing reads it (a pull request landed, put out or closed): the
-        other half of `start`. Nothing left under it is no error; ProviderError when the CI system could not be
-        reached."""
+        other half of `start`. Nothing left under it is no error; ForgetRefused when the CI system refused for good;
+        ProviderError when it could not be reached. It returns only once the name is dropped."""
 
     @abstractmethod
     def names_left(self) -> tuple[str, ...]:
@@ -162,6 +167,11 @@ class Provider(ABC):
         """The earlier attempts of a run the CI system ran again (`pipeline.attempt` > 1), oldest first: how each
         ended, its failed jobs, its job-minutes and its failed jobs' log (read once: the memory keeps only the tests it
         names). () for a first attempt."""
+
+    @abstractmethod
+    def attempts_calls(self, pipeline: Pipeline) -> int:
+        """The most calls `attempts(pipeline)` makes of the CI system (0 for a first attempt): what a read's round of
+        calls (ci/control.py `Round`) charges for it."""
 
     @abstractmethod
     def plumbing(self) -> tuple[str, ...]:

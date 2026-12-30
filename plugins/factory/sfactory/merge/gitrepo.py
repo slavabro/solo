@@ -77,8 +77,9 @@ class Git(Protocol):
         """Point the remote's `branch` at `sha`: "" when done, else why not. Without `force` only a fast-forward is
         taken, so a branch that moved meanwhile refuses it."""
 
-    def delete(self, branch: str) -> None:
-        """Delete the remote's `branch`; one already gone is no error."""
+    def delete(self, branch: str) -> str:
+        """Delete the remote's `branch`: "" when done, or when it was already gone; else why not (the remote's words,
+        which `refused` tells apart: a refusal for good, or the world)."""
 
 
 class PlainGit:
@@ -167,9 +168,11 @@ class PlainGit:
                          check=False)
         return "" if done.returncode == 0 else (done.stderr or done.stdout).strip()[:300] or "the remote refused"
 
-    def delete(self, branch: str) -> None:
-        if self.tip(branch):
-            self._git("push", "-q", self.remote, "--delete", branch, check=False)
+    def delete(self, branch: str) -> str:
+        if not self.tip(branch):
+            return ""
+        done = self._git("push", "-q", self.remote, "--delete", branch, check=False)
+        return "" if done.returncode == 0 else (done.stderr or done.stdout).strip()[:300] or "the remote refused"
 
     def heads(self, prefix: str) -> tuple[str, ...]:
         """The remote's branches under `prefix`, each named without it."""

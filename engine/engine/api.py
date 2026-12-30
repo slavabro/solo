@@ -1290,7 +1290,8 @@ READS: dict[str, Read] = {r.name: r for r in (
          lambda ctx, p: ops.blocks(ctx.settings, _project(ctx, p))),
     Read("landing", "/projects/{project}/landing", "the lane onto the default branch: whether it holds and why, the "
          "changes in it in their order and every one that left it, newest first and paged (per, page), each with its "
-         "state and why (landed, put out with the reason and the failed log, the rollout that carries it)", _landing),
+         "state and why (landed, put out with the reason and the failed log, the rollout that carries it), and the names "
+         "whose drop the CI system refused for good (`refused_drops`)", _landing),
     Read("ci", "/projects/{project}/ci", "a project's CI: where it runs, targets, runs, what is stuck, and the "
          "default branch's newest commit with its tests (`tip`, `tip_ci`, and `tip_words`, the one sentence for it)",
          lambda ctx, p: _ci_read(ops.ci_snapshot(ctx.settings, _project(ctx, p))), settings=CI_FORM),

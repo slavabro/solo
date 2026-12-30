@@ -13,7 +13,7 @@ import json
 import os
 import re
 import subprocess
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -109,30 +109,81 @@ def every(read: Callable[[int], list[Any]], until: Callable[[list[Any]], bool] |
     return got
 
 
+def _paged(path: str, page: int) -> str:
+    """`path` asked for one page of its list: the one place a page's path is built."""
+    return f"{path}{'&' if '?' in path else '?'}per_page={PER_PAGE}&page={page}"
+
+
+def _items(got: Any, key: str) -> list[Any]:
+    return list((got.get(key, []) if key else got) if got else [])
+
+
 def pages(root: Path, path: str, key: str = "", run_: Run | None = None,
-          get: Callable[[str], Any] | None = None) -> Iterator[list[Any]]:
-    """A REST list (`path`, its items under `key` when the answer is an object), a page at a time to the last: the
-    reader stops when it has what it wants, and nothing past that is asked for. `get`: a reader of its own (a path in,
-    the JSON out) for one that calls GitHub another way; by default `api` in the checkout at `root`."""
+          get: Callable[[str], Any] | None = None, start: int = 1) -> Iterator[list[Any]]:
+    """A REST list (`path`, its items under `key` when the answer is an object), a page at a time from page `start` to
+    the last: the reader stops when it has what it wants, and nothing past that is asked for. `get`: a reader of its own
+    (a path in, the JSON out) for one that calls GitHub another way; by default `api` in the checkout at `root`."""
     read = get or (lambda asked: api(root, asked, run_=run_))
-    for page in itertools.count(1):
-        got = read(f"{path}{'&' if '?' in path else '?'}per_page={PER_PAGE}&page={page}") or []
-        items = list(got.get(key, []) if key else got)
+    for page in itertools.count(start):
+        items = _items(read(_paged(path, page)), key)
         yield items
         if len(items) < PER_PAGE:
             return
 
 
+IDENTS = ("id", "sha")  # what names an item of a REST list: its id, or a commit's sha (a commit has no id)
+
+
+def _ident(item: Any) -> object:
+    return next((item[k] for k in IDENTS if k in item), None) if isinstance(item, dict) else None
+
+
+def once(items: Iterable[Any]) -> list[Any]:
+    """`items` in their order, each once (`IDENTS`; one with no name is kept as it is): a list read while it changed
+    gives an item that moved to the next page twice, and its first word is kept."""
+    seen: set[object] = set()
+    out = []
+    for item in items:
+        name = _ident(item)
+        if name is None or name not in seen:
+            out.append(item)
+            if name is not None:
+                seen.add(name)
+    return out
+
+
 def api_all(root: Path, path: str, key: str = "", until: Callable[[list[Any]], bool] | None = None,
             run_: Run | None = None, get: Callable[[str], Any] | None = None) -> list[Any]:
-    """Every item of a REST list (`pages`); with `until`, up to the first page `until` says is past what is wanted
-    (a list sorted newest first)."""
-    out: list[Any] = []
-    for items in pages(root, path, key, run_=run_, get=get):
-        out += items
-        if until is not None and until(items):
-            break
-    return out
+    """Every item of a REST list, each once (`once`). With `until`, a page at a time (`pages`) up to the first page
+    `until` says is past what is wanted (a list sorted newest first). Without, when the first page gives the list's
+    length (`total_count`), the rest of its pages are asked side by side (`[at_once] remote`, the most calls the forge
+    takes at once), so a long list costs about two calls' time, not one per page; an answer with no length is read a
+    page at a time. A list that changed while its pages were read side by side (fewer items found than the newest
+    length a page gave) is read again a page at a time from the first, which an item added or removed meanwhile only
+    repeats, never hides; a last page that came back full goes on a page at a time to a short one."""
+    from . import atonce
+
+    read = get or (lambda asked: api(root, asked, run_=run_))
+    first = read(_paged(path, 1))
+    found = _items(first, key)
+    total = first.get("total_count") if isinstance(first, dict) else None
+    if until is not None or not isinstance(total, int) or len(found) < PER_PAGE:
+        out: list[Any] = found
+        if until is None or not until(found):
+            for items in (pages(root, path, key, get=read, start=2) if len(found) == PER_PAGE else ()):
+                out += items
+                if until is not None and until(items):
+                    break
+        return once(out)
+    answers = atonce.run(lambda n: read(_paged(path, n)), range(2, -(-total // PER_PAGE) + 1), atonce.machine().remote)
+    rest = [_items(a, key) for a in answers]
+    found = once([*found, *(i for items in rest for i in items)])
+    newest = max([total, *(t for a in answers if isinstance(a, dict) and isinstance(t := a.get("total_count"), int))])
+    if len(found) < newest:  # it changed while read: once more in order, where a move only repeats an item
+        return once([*found, *(i for items in pages(root, path, key, get=read) for i in items)])
+    if rest and len(rest[-1]) == PER_PAGE:
+        found = once([*found, *(i for items in pages(root, path, key, get=read, start=len(rest) + 2) for i in items)])
+    return found
 
 
 def missing(e: GhError) -> bool:

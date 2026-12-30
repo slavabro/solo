@@ -112,7 +112,11 @@ class Week:
         return self.candidates * 3600 / median if median else None
 
     def why(self, source: str) -> str:
-        """Why a source could not be read, as its figures say it."""
+        """Why a source's figures are not shown, as they say it: why it could not be read (`errors`), or, for the CI
+        system while its runs are still being read, how far the reads got (`pending`, its one owner)."""
+        if source == CI_SOURCE and self.pending is not None:
+            return (f"{self.pending[0]:,} of {self.pending[1]:,} runs read so far; the next read goes on from "
+                    "there")
         return next((w for s, w in self.errors if s == source), "")
 
 
@@ -244,9 +248,7 @@ def week(name: str, default_branch: str, provider: Provider, workflows: set[str]
         errors.append((CI_SOURCE, str(e)))
     else:
         if unread:  # a partial sum is never shown as the week's: the figures wait, saying how far the reads got
-            pending = (len(runs) - len(unread), len(runs))
-            errors.append((CI_SOURCE, f"{pending[0]:,} of {pending[1]:,} runs read so far; the next read goes on "
-                                      "from there"))
+            pending = (len(runs) - len(unread), len(runs))  # said by Week.why, never kept as an error
         else:
             again = [(p, attempts or ()) for p, attempts in held]
             places, clock, landing_clock, waited, tested, failed = _ci_figures(counted, again, default_branch, judged,
