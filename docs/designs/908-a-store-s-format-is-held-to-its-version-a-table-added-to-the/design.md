@@ -633,7 +633,7 @@ on 30 Dec, and each is the same.
 | 9 | `ReadTest.test_a_refused_name_is_in_the_summary_and_the_text` (new) | `tests/test_ci_fulltests.py` | integration | After `control.refuse_drop(project, "pr-42", "GitHub refused to delete the branch lane/pr-42: protected", now=NOW)`, `summary(t)["refused"]` holds that name and reason with the sentence of `refused_words`, and `text(t)` has a line starting `    NOT DROPPED pr-42 since ` that holds the sentence |
 | 10 | `test_the_landing_read` case at `engine/tests/test_api.py` line 828 | `engine/tests/test_api.py` | integration | `lane_queue.refuse_drop(...)` becomes `factory_ci.refuse_drop(...)` (import `from engine.factory import ci as factory_ci`); the read is unchanged |
 | 11 | `test_the_tests_part_shows_what_the_ci_system_would_not_drop` (new) | `engine/tests/test_ci_desk.py` | unit | `samples.ci_tests()` rendered holds "Not dropped", `e(refused_words("pr-64", ...))` and "Since"; with `refused=()` it holds no "Not dropped" |
-| 12 | `test_a_lane_that_cannot_be_read_is_its_case_and_clears_once_read` (new) | `engine/tests/test_support.py` | integration | With `ops.landing` raising `sqlite3.OperationalError("no such table: refused_drops")`, a sweep reports one `support.reported` with key `landing` and title "The lane could not be read: no such table: refused_drops". A sweep 5 minutes later reports nothing, and once `ops.landing` returns an empty lane, one `support.cleared` for `landing` |
+| 12 | `test_a_lane_that_cannot_be_read_is_its_case_and_clears_once_read` (new) | `engine/tests/test_support.py` | integration | With `ops.landing` raising `sqlite3.OperationalError("no such table: refused_drops")`, a sweep reports one `support.reported` with key `landing:unread` (built so; first design: `landing`) and title "The lane could not be read: no such table: refused_drops". A sweep 5 minutes later reports nothing, and once `ops.landing` returns an empty lane, one `support.cleared` for `landing` |
 
 Fixtures to reuse: `test_stores.owner_file`; `tests/isolation.py` (its own state folder); `LaneCase` and the
 `ForgetRefused` setup of the existing refused-drop test in `tests/test_lane.py`; `StateCase`, `ReadTest.provider` and
@@ -681,7 +681,7 @@ wait = "#tests"
 - [x] `ci/control.py` `refuse_drop`/`refused_drops` keep the refused names in `ci/<project>.json` under `refused_drops`. `tests/test_lane.py`'s refused-drop case records, shows (`factory pr queued`), counts as no work and lets go of a name through it.
 - [x] `fulltests.summary` has `refused` and `fulltests.text` a `NOT DROPPED <name>` line with the `refused_words` sentence (`factory ci status`, the API's Tests read), proven in `tests/test_ci_fulltests.py`.
 - [ ] The CI page's Tests part shows a refused name as a "Not dropped" notice with its sentence and since when, readable at phone width and in both themes (look:ci-tests-refused).
-- [x] `support/service.py` `sweep` turns a lane read that raises `sqlite3.Error` into one `landing` case titled "The lane could not be read: …". The sweep goes on, and the case clears on the next readable sweep (`engine/tests/test_support.py`).
+- [x] `support/service.py` `sweep` turns a lane read that raises `sqlite3.Error` into one case of its own key `landing:unread` (departure from the first design, which used `landing`; see Open Questions) titled "The lane could not be read: …". The sweep goes on, and the case clears on the next readable sweep (`engine/tests/test_support.py`).
 
 ## Open Questions
 
