@@ -74,11 +74,15 @@ def iso(stamp: object) -> float | None:
         return None
 
 
-# source: GitHub REST API, "List workflow runs for a repository": the `status` values of a run that has not completed
 # the calls `attempts` makes for each earlier attempt: the attempt, its jobs (one page: up to gh.PER_PAGE jobs), and its
 # failed jobs' log when a job failed
 ATTEMPT_CALLS = len(("attempt", "jobs", "log"))
+# source: GitHub REST API, "List workflow runs for a repository": the `status` values of a run that has not completed
 UNFINISHED = ("queued", "waiting", "pending", "requested", "action_required", "in_progress")
+# The most runs GitHub gives of a filtered list, however many `total_count` says: "This endpoint will return up to
+# 1,000 results for each search when using the following parameters: actor, branch, check_suite_id, created, event,
+# head_sha, status"; every query `_where` asks names one of them
+FILTERED_RUNS = 1000  # source: GitHub REST API, "List workflow runs for a repository"
 
 
 def state_of(status: object, conclusion: object) -> State:
@@ -195,7 +199,8 @@ class GitHubActions(Provider):
             listed.extend(_pipeline(r) for r in items)
             return enough is not None and enough(listed)
         return [_pipeline(r) for r in gh_mod.api_all(self.root, path, "workflow_runs",
-                                                     until=reached if enough is not None else None, get=self.gh)]
+                                                     until=reached if enough is not None else None, get=self.gh,
+                                                     most=FILTERED_RUNS if asked else None)]
 
     def jobs(self, pipeline: Pipeline) -> tuple[Job, ...]:
         key = (pipeline.id, pipeline.attempt, pipeline.updated)
@@ -375,8 +380,7 @@ class GitHubActions(Provider):
             raise ProviderError(f"what the full tests' start left under {name} could not be dropped: {e}") from None
         if refused:
             kind = ForgetRefused if refused_for_good(refused) else ProviderError
-            raise kind(f"what the full tests' start left under {name} could not be dropped (a delete of {branch}): "
-                       f"{refused}")
+            raise kind(f"GitHub refused to delete the branch {branch}: {refused}")
 
     def names_left(self) -> tuple[str, ...]:
         from ..events import LANE_HEADS

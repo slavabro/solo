@@ -152,21 +152,31 @@ def once(items: Iterable[Any]) -> list[Any]:
     return out
 
 
+def _length(answer: Any, most: int | None) -> int | None:
+    """The length a list's answer says it has (`total_count`), at most `most` (what the forge gives of it); None when
+    it says none."""
+    total = answer.get("total_count") if isinstance(answer, dict) else None
+    return None if not isinstance(total, int) else total if most is None else min(total, most)
+
+
 def api_all(root: Path, path: str, key: str = "", until: Callable[[list[Any]], bool] | None = None,
-            run_: Run | None = None, get: Callable[[str], Any] | None = None) -> list[Any]:
+            run_: Run | None = None, get: Callable[[str], Any] | None = None, most: int | None = None) -> list[Any]:
     """Every item of a REST list, each once (`once`). With `until`, a page at a time (`pages`) up to the first page
     `until` says is past what is wanted (a list sorted newest first). Without, when the first page gives the list's
     length (`total_count`), the rest of its pages are asked side by side (`[at_once] remote`, the most calls the forge
     takes at once), so a long list costs about two calls' time, not one per page; an answer with no length is read a
     page at a time. A list that changed while its pages were read side by side (fewer items found than the newest
     length a page gave) is read again a page at a time from the first, which an item added or removed meanwhile only
-    repeats, never hides; a last page that came back full goes on a page at a time to a short one."""
+    repeats, never hides; a last page that came back full goes on a page at a time to a short one. `most`: the most
+    items the forge gives for this list however long it says it is (a filtered list's cap, from the forge's own
+    documentation): the length is taken as at most that, so no page past it is asked and a list at its cap is not
+    taken as changed."""
     from . import atonce
 
     read = get or (lambda asked: api(root, asked, run_=run_))
     first = read(_paged(path, 1))
     found = _items(first, key)
-    total = first.get("total_count") if isinstance(first, dict) else None
+    total = _length(first, most)
     if until is not None or not isinstance(total, int) or len(found) < PER_PAGE:
         out: list[Any] = found
         if until is None or not until(found):
@@ -178,10 +188,10 @@ def api_all(root: Path, path: str, key: str = "", until: Callable[[list[Any]], b
     answers = atonce.run(lambda n: read(_paged(path, n)), range(2, -(-total // PER_PAGE) + 1), atonce.machine().remote)
     rest = [_items(a, key) for a in answers]
     found = once([*found, *(i for items in rest for i in items)])
-    newest = max([total, *(t for a in answers if isinstance(a, dict) and isinstance(t := a.get("total_count"), int))])
+    newest = max([total, *(t for a in answers if isinstance(t := _length(a, most), int))])
     if len(found) < newest:  # it changed while read: once more in order, where a move only repeats an item
         return once([*found, *(i for items in pages(root, path, key, get=read) for i in items)])
-    if rest and len(rest[-1]) == PER_PAGE:
+    if rest and len(rest[-1]) == PER_PAGE and (most is None or len(found) < most):
         found = once([*found, *(i for items in pages(root, path, key, get=read, start=len(rest) + 2) for i in items)])
     return found
 

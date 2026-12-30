@@ -827,8 +827,10 @@ class FlowsReadTest(Fixture, unittest.TestCase):
         self.assertEqual(read["recent"][0]["log"], "x\n" * 100)  # kept as the excerpt it was made: told as kept
         self.assertEqual(read["refused_drops"], [])
         lane_queue.refuse_drop("local/web", "pr-5", "! [remote rejected] lane/pr-5")
-        self.assertEqual([(x["name"], x["reason"]) for x in api.encode(api.run(entry, ctx, values))["refused_drops"]],
-                         [("pr-5", "! [remote rejected] lane/pr-5")])
+        refused = api.encode(api.run(entry, ctx, values))["refused_drops"]
+        self.assertEqual([(x["name"], x["reason"]) for x in refused], [("pr-5", "! [remote rejected] lane/pr-5")])
+        self.assertIn("#5", refused[0]["words"])  # the pull request it was for, and what ends it
+        self.assertIn("delete it by hand", refused[0]["words"])
 
     def test_every_deploy_is_read_a_page_at_a_time(self):
         deploys = [ops.DeployRun(f"202611{n:02}T090000Z", "", "done", 0, {}) for n in range(28, 1, -1)]

@@ -18,7 +18,7 @@ from engine.desk import act_pages, backlog_pages, ci_pages, design_page, flows_p
 from engine.desk import overview as overview_page
 from engine.desk.repos import CI, PR, RepoGitHub
 from engine.factory import causes, ci_model, ci_settings, ci_view, ci_write, endingsources, flowlib, flowstats, runlog
-from engine.factory import ci_fulltests, ci_measure
+from engine.factory import ci_fulltests, ci_measure, merge_lane
 from engine.factory import bindings as factory_bindings
 from engine.factory import board as factory_board
 from engine.factory import config as factory_config
@@ -865,6 +865,7 @@ def line() -> str:
               "figures": [lead, _figure("failed_percent", "failed", factory_config.Limits().failed_percent / 2, window,
                                         "percent"),
                           _figure("open_hours", "open", None, 0)]}
+    refused = "GitHub refused to delete the branch lane/pr-64: ! [remote rejected] lane/pr-64 (protected)"
     landing = {"held": "main's checks are red", "since": _at(-40),
                "queue": [{"pr": 71, "title": "Fix the flaky checkout test", "state": "queued", "priority": 1,
                           "reason": "", "outcome": "", "updated": _at(-12)},
@@ -872,8 +873,8 @@ def line() -> str:
                           "reason": "waits for main", "outcome": "", "updated": _at(-30)}],
                "recent": [{"pr": 66, "title": "Round the total once", "state": "landed", "priority": 0,
                            "reason": "", "outcome": "merged", "updated": _at(-90)}],
-               "refused_drops": [{"name": "pr-64", "reason": "! [remote rejected] lane/pr-64 (protected)",
-                                  "since": _at(-200)}]}
+               "refused_drops": [{"name": "pr-64", "reason": refused, "since": _at(-200),
+                                  "words": merge_lane.refused_words("pr-64", refused)}]}
     run = ops.PlaceRun("feature-delivery-20261201-085000-1a2b", "feature-delivery", "task", "7", _at(-40))
     places = ops.RunPlaces(4, 3, (ops.ProjectPlaces(PROJECT, 2, (run, replace(run, run="fix-20261201-091000-3c4d",
                                                                               flow="fix", subject="12",

@@ -527,17 +527,28 @@ def ended_names(names_: Iterable[str], is_open: Callable[[int], bool]) -> list[s
     return out
 
 
+def refused_words(name: str, reason: str) -> str:
+    """What a drop the CI system refused for good (`queue.refused_drops`) is to a person, and what ends it: the one
+    sentence every face shows (the Desk's lane part, `factory pr queued`, the API's landing read) and the pass says.
+    `reason`: the CI system's own words, which name what it kept (on GitHub Actions, the branch)."""
+    number = pr_of(name)
+    whose = f"the full tests of #{number}" if number is not None else f"the full tests started under {name}"
+    return (f"What {whose} left stays: {reason}. It starts no landing and stays listed until it is gone: delete it by "
+            "hand or lift what protects it, and the lane's next pass clears this.")
+
+
 def forget_one(name: str, forget: Callable[[str], None], say: Say,
                kept: Callable[[str, str], None] = lambda name, refused: None) -> bool:
     """Drop what the CI port's start left under `name` (`forget`): whether it was dropped. One the CI system could
-    not drop is said, never raised; one it refused for good (ForgetRefused) is also kept (`kept(name, words)`), so the
-    landing's look counts it as no work (`pending`) until a pass drops it, which lets it go (`kept(name, "")`)."""
+    not drop is said, never raised; one it refused for good (ForgetRefused) is also kept (`kept(name, words)`) and said
+    as `refused_words` says it; the landing's look counts it as no work (`pending`) until a pass drops it, which lets
+    it go (`kept(name, "")`)."""
     try:
         forget(name)
     except ForgetRefused as e:
         kept(name, str(e))
-        say(f"LANE: the CI system refused to drop what the tests' start left under {name}: {e} (kept where `factory "
-            "pr queued` shows it; the landing's look counts it as no work until a pass drops it)")
+        say(f"LANE: the CI system refused to drop what the tests' start left under {name}. "
+            f"{refused_words(name, str(e))}")
         return False
     except ProviderError as e:
         say(f"LANE: what the tests' start left under {name} could not be dropped: {e} (the next pass tries again)")

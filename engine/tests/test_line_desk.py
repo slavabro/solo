@@ -8,6 +8,7 @@ import unittest
 from engine import ops
 from engine.desk import line_pages
 from engine.desk.settings_pages import section_anchor
+from engine.factory import merge_lane
 from engine.settings import EngineSettings
 from tests.repo_fixture import make_repo
 from tests.test_desk import Isolated, Served
@@ -45,6 +46,7 @@ class LineServedTest(unittest.TestCase, Isolated, Served):
         self.assertEqual(self.get(f"/line?project={PROJECT}&since=never")[0], 200)  # a bad window: said in its part
 
     def test_a_crossed_limit_and_a_held_lane_are_the_finding_and_the_rest_says_why(self):
+        refused = "GitHub refused to delete the branch lane/pr-64: ! [remote rejected] lane/pr-64 (protected)"
         reads = {"limits": ({"window": 20, "tasks": ["1.1", "1.2"], "until": "", "over": ["lead_hours"],
                              "stops": ["lead_hours"], "ended": None,
                              "says": "lead time is 30.0 h, over its limit of 24 h",
@@ -53,7 +55,10 @@ class LineServedTest(unittest.TestCase, Isolated, Served):
                  "landing": ({"held": "main's checks are red", "since": "2026-12-25T06:00:00+00:00",
                               "queue": [{"pr": 7, "title": "Fix the line", "state": "queued", "priority": 1,
                                          "reason": "", "outcome": "", "updated": "2026-12-25T06:01:00+00:00"}],
-                              "recent": []}, ""),
+                              "recent": [],
+                              "refused_drops": [{"name": "pr-64", "reason": refused,
+                                                 "since": "2026-12-25T06:00:00+00:00",
+                                                 "words": merge_lane.refused_words("pr-64", refused)}]}, ""),
                  "places": (None, "no engine"), "ruler": (None, "since: a window like 7d")}
         page = line_pages.line_page(self.settings, PROJECT, "7d", reads)
         self.assertIn("Over a limit: lead time is 30.0 h, over its limit of 24 h. Only a fix to the line starts. "
@@ -63,6 +68,12 @@ class LineServedTest(unittest.TestCase, Isolated, Served):
         self.assertIn("#7", page)
         self.assertIn("queued · first", page)
         self.assertIn("no engine", page)  # a part that couldn't be read says why, in its place
+        self.assertIn("Not dropped", page)  # a drop the CI system refused: what it is, whose, and what ends it
+        self.assertIn("the branch lane/pr-64", page)
+        self.assertIn("(protected)", page)
+        self.assertIn("#64", page)
+        self.assertIn("delete it by hand or lift what protects it", page)
+        self.assertIn("Since Fri 25 Dec 06:00.", page)  # the stored instant in the engine's zone (UTC here)
 
     def test_a_stop_the_person_ended_is_said_and_starts_tasks_again(self):
         reading = {"window": 20, "tasks": ["1.1"], "until": "", "over": ["lead_hours"], "stops": [], "says": "",

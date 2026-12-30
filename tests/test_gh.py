@@ -102,6 +102,40 @@ class ApiAllTest(unittest.TestCase):
         got = gh.api_all(Path("."), "x", until=lambda page: page[-1] >= 150, run_=self.pages(list(range(1000)), asked))
         self.assertEqual((len(got), len(asked)), (200, 2))
 
+    def test_a_last_page_that_comes_back_full_goes_on_to_a_short_one(self):
+        """The first answer says 200, and the list grew to 230 while it was read: page 2 comes back full, so page 3
+        is asked, and every item is kept once."""
+        items = [{"id": i} for i in range(230)]
+        asked = []
+
+        def get(path):
+            asked.append(path)
+            page = int(path.rsplit("page=", 1)[1])
+            return {"total_count": 200, "items": items[(page - 1) * gh.PER_PAGE:page * gh.PER_PAGE]}
+        got = gh.api_all(Path("."), "x", "items", get=get)
+        self.assertEqual(got, items)
+        self.assertIn(f"x?per_page={gh.PER_PAGE}&page=3", asked)
+
+    def test_a_list_past_the_forges_cap_asks_no_page_past_it_and_is_read_once(self):
+        """A filtered list says 1500 but the forge gives 1,000 of it (`most`): pages 1 to 10 are asked once each, and
+        the cap is not taken as a list that changed while read."""
+        items = [{"id": i} for i in range(1000)]
+        asked = []
+
+        def get(path):
+            asked.append(path)
+            page = int(path.rsplit("page=", 1)[1])
+            return {"total_count": 1500, "items": items[(page - 1) * gh.PER_PAGE:page * gh.PER_PAGE]}
+        got = gh.api_all(Path("."), "x", "items", get=get, most=1000)
+        self.assertEqual(got, items)
+        self.assertEqual(sorted(int(a.rsplit("page=", 1)[1]) for a in asked), list(range(1, 11)))
+
+
+class OnceTest(unittest.TestCase):
+    def test_an_item_is_named_by_its_id_or_its_sha_and_one_with_neither_is_kept(self):
+        commits = [{"sha": "a"}, {"sha": "b"}, {"sha": "a", "later": True}, {"name": "x"}, {"name": "x"}]
+        self.assertEqual(gh.once(commits), [{"sha": "a"}, {"sha": "b"}, {"name": "x"}, {"name": "x"}])
+
 
 class RulesetTest(unittest.TestCase):
     """A branch's ruleset is asked for, check then act: one found by its name makes none; a missing one is made once."""

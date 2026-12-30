@@ -474,6 +474,21 @@ class GitHubTest(unittest.TestCase):
         self.assertEqual(sorted(got, key=str), sorted(["new", *(str(i) for i in range(846))], key=str))
         self.assertEqual(len(got), len(set(got)))
 
+    def test_a_list_past_githubs_cap_asks_no_page_past_it_and_is_not_read_twice(self):
+        """GitHub says 1500 runs for a filtered list but gives the first 1,000 (FILTERED_RUNS): pages 1 to 10 are
+        asked once each, and the runs found are not taken as a list that changed while read."""
+        one = dict(RUNS["workflow_runs"][0])
+        runs = [{**one, "id": i} for i in range(github.FILTERED_RUNS)]
+
+        def page(path):
+            n = int(path.rsplit("page=", 1)[1])
+            return {"total_count": 1500, "workflow_runs": runs[(n - 1) * 100:n * 100]}
+        p, fake = self.provider(gh_routes({("GET", "repos/{owner}/{repo}/actions/runs?created="): page}))
+        got = p.pipelines_where(since=NOW)
+        self.assertEqual(len(got), github.FILTERED_RUNS)
+        asked = sorted(int(c[1].rsplit("page=", 1)[1]) for c in fake.calls)
+        self.assertEqual(asked, list(range(1, 11)))
+
     def test_runs_of_a_branch_since_a_time_ask_github_for_just_those(self):
         p, fake = self.provider(gh_routes({("GET", "repos/{owner}/{repo}/actions/runs?branch="): RUNS}))
         p.pipelines_where(branch="main", since=NOW)

@@ -9,6 +9,7 @@ machine's `max_parallel`).
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 from urllib.parse import urlencode
 
@@ -57,13 +58,14 @@ def limits_part(project: str, reading: dict[str, Any] | None, error: str) -> str
     return part("Limits", body, info(LIMITS_INFO), anchor="limits")
 
 
-def lane_part(lane: dict[str, Any] | None, error: str) -> str:
+def lane_part(lane: dict[str, Any] | None, error: str, when: Callable[[str], str] = ui_fmt.instant) -> str:
+    """`when`: how a stored instant is said (ops.said_when, the engine's zone)."""
     if lane is None:
         return part("Lane onto the default branch", alert("failed", "Not read", e(error)))
     head = (alert("paused", "Held", e(lane["held"]) + (f" (since {e(lane['since'])})" if lane["since"] else ""))
             if lane["held"] else "")
-    head += "".join(alert("paused", "Not dropped", f"What the full tests' start left under {e(x['name'])} stays: the CI "
-                                                   f"system refused to drop it ({e(x['reason'])}, since {e(x['since'])})")
+    head += "".join(alert("paused", "Not dropped", f"{e(x['words'])} <span class=\"note\">Since {e(when(x['since']))}."
+                                                   "</span>")
                     for x in lane.get("refused_drops", ()))
 
     def rows(entries: list[dict[str, Any]]) -> list[list[str]]:
@@ -143,6 +145,6 @@ def line_page(settings: EngineSettings, project: str, since: str,
     if lane and lane["held"]:
         finding += f" The lane holds: {lane['held']}."
     body = (lede(e(finding)) + limits_part(project, limits, limits_error)
-            + lane_part(lane, reads["landing"][1])
+            + lane_part(lane, reads["landing"][1], ops.said_when(settings))
             + places_part(project, *reads["places"]) + ruler_part(project, *reads["ruler"], since))
     return layout(f"{project_label(project)} · Line", "/projects", settings, None, body, project=project, tab="line")

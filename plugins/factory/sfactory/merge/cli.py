@@ -154,14 +154,16 @@ def lane_command(args: argparse.Namespace, cfg: config_mod.Config, pol, forge: G
         refused = lane_queue.refused_drops(cfg.project)
         if args.json:
             print(json.dumps({"held": held, "since": since, "entries": [asdict(e) for e in shown],
-                              "refused_drops": [{"name": n, "reason": r, "since": at} for n, (r, at) in refused.items()]},
+                              "refused_drops": [{"name": n, "reason": r, "since": at,
+                                                 "words": lane_mod.refused_words(n, r)}
+                                                for n, (r, at) in refused.items()]},
                              indent=2))
             return 0
         print(f"LANE {cfg.default_branch}: " + (f"held since {since[:16]}: {held}" if held else "goes on"))
         for e in shown:
             print(f"   #{e.pr:<6} {e.state:<8} {e.reason}  {e.title}")
         for name, (reason, at) in refused.items():  # what the tests' start left, which the CI system will not drop
-            print(f"   NOT DROPPED {name} since {at[:16]}: {reason}")
+            print(f"   NOT DROPPED {name} since {at[:16]}: {lane_mod.refused_words(name, reason)}")
         if result := os.environ.get("FACTORY_RESULT"):  # a flow step routes on the word (its `exits`)
             from ..ci import providers
 

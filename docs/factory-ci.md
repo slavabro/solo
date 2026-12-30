@@ -197,7 +197,8 @@ hourly schedule runs it). A name whose pull request is open, and the default bra
 once the name is dropped: a drop the CI system refuses for good (a protected `lane/*` ref, a token that may push and
 not delete) is `ForgetRefused`, said by the pass and never said dropped, and kept in the lane's record, which the
 landing read shows in every face (`refused_drops`: the Desk's lane part says "Not dropped", `factory pr queued` "NOT
-DROPPED"); the landing's look counts such a name as no work, so one stuck name never
+DROPPED", each with one sentence, `merge/lane.py` `refused_words`: whose pull request it was, what the CI system kept
+in its own words, and that a person ends it by deleting it or lifting what protects it); the landing's look counts such a name as no work, so one stuck name never
 starts a landing every hour, and a later pass that drops it (or finds it dropped by hand) lets the record go. `Provider.started_as(run)` reads a run back to the name it was started under, which is
 how the measures tell where a run happened, never by a CI system's branches.
 
@@ -264,7 +265,9 @@ are one call; its earlier attempts are what the CI system says they cost (`Provi
 for each earlier attempt, the attempt, its jobs and its failed jobs' log), asked one after another; a run that alone
 costs more than a round is read by a round of its own. The runs still going change, and are asked at every read. The
 week's list itself is read side by side too (`gh.py` `api_all`, the one pager): GitHub's first page says how many runs
-there are, and the rest are asked at once; a list that changed meanwhile is read again in order. A read therefore costs
+there are, and the rest are asked at once; a list that changed meanwhile is read again in order. GitHub gives at most
+1,000 runs of a filtered list however many it counts (`ci/github.py` `FILTERED_RUNS`, from its documentation), so no
+page past that is asked and a list at that cap is not read again. A read therefore costs
 the list and at most one round of calls, and waits about as long as the longest run's calls in turn, however many runs
 the week holds, so no face, API caller or Desk stop waits on a cold memory. (Measured on this project, 846 runs: reads
 of jobs took 9 to 12 s each; the read that reached the re-runs' attempts and logs took 38.5 s, inside an agent's box

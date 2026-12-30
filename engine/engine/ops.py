@@ -91,7 +91,7 @@ from engine.factory import flowlib as factory_flowlib
 from engine.factory import flowstats as factory_flowstats
 from engine.factory import flowsteps as factory_flowsteps
 from engine.factory import goals as factory_goals
-from engine.factory import lane_queue
+from engine.factory import lane_queue, merge_lane
 from engine.factory import limits as factory_limits
 from engine.factory import org as factory_org
 from engine.factory import practices as factory_practices
@@ -1410,7 +1410,8 @@ def landing(settings: EngineSettings, project_id: str, page: tuple[int, int] | N
     """The lane onto the default branch now (sfactory/merge/queue.py, the record the landing flow keeps): whether it
     holds and why, the changes in it in their order, and every one that left it, newest first, each with its state and
     why; `page` (where it starts, how many): only those, read through the lane's index (the API pages them); and the
-    names whose drop the CI system refused for good (`refused_drops`: what the full tests' starts left, which stays)."""
+    names whose drop the CI system refused for good (`refused_drops`: what the full tests' starts left, which stays,
+    each with the sentence every face shows, merge/lane.py `refused_words`)."""
     _sdlc_repo(settings, project_id)  # one of the engine's projects
     held, since = lane_queue.held(project_id)
 
@@ -1421,7 +1422,7 @@ def landing(settings: EngineSettings, project_id: str, page: tuple[int, int] | N
     return {"held": held, "since": since, "queue": [shown(e) for e in lane_queue.waiting(project_id)],
             "recent": [shown(e) for e in lane_queue.entries(project_id, done, newest_first=True,
                                                             **({"offset": page[0], "limit": page[1]} if page else {}))],
-            "refused_drops": [{"name": n, "reason": r, "since": at}
+            "refused_drops": [{"name": n, "reason": r, "since": at, "words": merge_lane.refused_words(n, r)}
                               for n, (r, at) in lane_queue.refused_drops(project_id).items()]}
 
 

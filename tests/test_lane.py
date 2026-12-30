@@ -1027,7 +1027,7 @@ class LaneStartsTests(StartingCase):
 
         def forget(name):
             if name in refusing:
-                raise ForgetRefused(f"a delete of lane/{name}: ! [remote rejected] (protected)")
+                raise ForgetRefused(f"GitHub refused to delete the branch lane/{name}: ! [remote rejected] (protected)")
             left.discard(name)
 
         def names_left():
@@ -1042,6 +1042,8 @@ class LaneStartsTests(StartingCase):
         self.assertEqual(lane_.run(), (0, None))
         self.assertFalse(any(s.startswith("LANE: dropped") for s in self.said), self.said)
         self.assertTrue(any("refused to drop" in s and "pr-42" in s for s in self.said), self.said)
+        self.assertTrue(any("It starts no landing and stays listed until it is gone" in s for s in self.said),
+                        self.said)  # what it is to the person, and what ends it
         self.assertIn("pr-42", queue.refused_drops(self.project))
         self.assertEqual(look(), "")  # kept: no work for the hourly look
         out = io.StringIO()
@@ -1050,6 +1052,9 @@ class LaneStartsTests(StartingCase):
                                                                                     default_branch="main"),
                                    POLICY, self.forge)
         self.assertIn("NOT DROPPED pr-42", out.getvalue())
+        self.assertIn("the full tests of #42 left stays: GitHub refused to delete the branch lane/pr-42",
+                      out.getvalue())  # the pull request, the branch to delete, and what ends it
+        self.assertIn("delete it by hand or lift what protects it", out.getvalue())
         refusing.clear()  # the rule is lifted: the next pass drops it, and lets the record go
         self.assertEqual(lane_.run(), (0, None))
         self.assertEqual((left, queue.refused_drops(self.project)), (set(), {}))
