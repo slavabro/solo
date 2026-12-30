@@ -4,6 +4,7 @@ entry in each table and nothing else changes."""
 
 from __future__ import annotations
 
+import ast
 import io
 import os
 import queue
@@ -22,7 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import isolation  # noqa: F401,E402 — the user's state is never touched (tests/isolation.py)
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
 
-from sfactory import hostos  # noqa: E402
+from sfactory import hostos, pin  # noqa: E402
 from sfactory import engine as install  # noqa: E402
 
 BOUND = float(install.Shared().heartbeat_timeout_seconds)  # how long the OS may take to answer: the shipped bound
@@ -468,6 +469,31 @@ class EveryOsTest(unittest.TestCase):
         self.assertFalse(opened(lambda line: ["sh", "-c", "exit 3"]))  # ended at once, failed, its line never ran
         self.assertTrue(opened(lambda line: ["true"]))  # handed on: the command ended well
         self.assertFalse(opened(lambda line: [str(self.tmp / "no-such-program")]))
+
+    def test_nothing_it_starts_carries_the_pin_to_this_trees_factory_code(self):
+        """An OS tool is never factory code, and an app the OS starts for one (a terminal) keeps its environment for
+        every window opened in it later, long after the build the pin names is retired (hostos.own_env)."""
+        said = self.tmp / "said"
+        os.mkfifo(said)  # the window's line writes here and this reads to its end: no settling time
+        window = hostos.Terminal(lambda line: ["sh", "-c", line], window=True)
+        with mock.patch.dict(os.environ, {pin.VAR: str(self.tmp / "a-build-long-retired")}), \
+                mock.patch.dict(hostos.TERMINALS, {hostos.PLATFORM: window}), \
+                mock.patch.object(hostos.shutil, "which", lambda t: "/bin/" + t):
+            self.assertEqual(hostos.run_here(["printenv", pin.VAR])[0], 1)  # printenv: 1 for a name that is not set
+            self.assertEqual(hostos.run_here(["printenv", "PATH"])[0], 0)  # the rest of the environment is there
+            self.assertTrue(hostos.open_terminal(f'{{ printenv {pin.VAR}; echo end; }} > "{said}"'))
+            self.assertEqual(said.read_text(), "end\n")
+
+    def test_every_process_it_starts_says_which_environment_it_runs_with(self):
+        """A start added later cannot leave the pin in by saying nothing: each names `own_env()`, or its caller's
+        (spawn_detached, which runs the code its caller names)."""
+        tree = ast.parse(Path(hostos.__file__).read_text())
+        starts = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+                  and isinstance(n.func.value, ast.Name) and n.func.value.id == "subprocess"]
+        self.assertTrue(starts)
+        silent = [f"line {n.lineno}: subprocess.{n.func.attr}" for n in starts  # type: ignore[attr-defined]
+                  if "env" not in {k.arg for k in n.keywords}]
+        self.assertEqual(silent, [], "pass env=own_env()")
 
     @unittest.skipIf(isolation.IN_A_RUN, "a flow step's box refuses reading the machine's memory size")
     def test_this_machine_reads_its_own_size_and_name(self):

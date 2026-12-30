@@ -31,6 +31,8 @@ from enum import Enum
 from pathlib import Path
 from typing import Callable, Iterable, Protocol
 
+from . import pin
+
 PLATFORM = sys.platform  # the one read of it
 
 Runner = Callable[[list[str]], tuple[int, str]]  # argv -> (exit code, its output's last words)
@@ -49,11 +51,20 @@ def _bound() -> float:
     return runner.liveness_bound()
 
 
+def own_env() -> dict[str, str]:
+    """The environment of everything this module starts itself: this process's, without the pin to its factory code
+    (pin.py). What it starts is the OS's own tools, never factory code, and some of them hand their environment to
+    what outlives this process tree: a desktop app the OS starts for one (a terminal, a browser) keeps it for as long
+    as it runs and gives it to every window opened in it later, when the build the pin names is long retired."""
+    return {k: v for k, v in os.environ.items() if k != pin.VAR}
+
+
 def run_here(argv: list[str]) -> tuple[int, str]:
     """A Runner on this machine: never raises; a missing program reads as exit 127, one unanswered for the liveness
     bound as gone."""
     try:
-        proc = subprocess.run(argv, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=_bound())
+        proc = subprocess.run(argv, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=_bound(),
+                              env=own_env())
     except (OSError, subprocess.SubprocessError) as exc:
         return 127, str(exc)
     return proc.returncode, (proc.stderr or proc.stdout or "").strip()[-300:]
@@ -633,7 +644,7 @@ def wake_up() -> None:
 def _start(cmd: list[str]) -> subprocess.Popen[bytes] | None:
     """The one door through which a hold or a wake starts (tests/isolation.py records what reaches it instead)."""
     try:
-        return subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=own_env())
     except OSError:
         return None
 
@@ -652,7 +663,8 @@ def _meminfo() -> int | None:
 
 
 def _sysctl() -> int | None:
-    out = subprocess.run(["sysctl", "-n", "hw.memsize"], capture_output=True, text=True, timeout=_bound())
+    out = subprocess.run(["sysctl", "-n", "hw.memsize"], capture_output=True, text=True, timeout=_bound(),
+                         env=own_env())
     return int(out.stdout.strip()) if out.returncode == 0 else None
 
 
@@ -726,7 +738,8 @@ def _lsof_holders(roots: tuple[str, ...], within: float) -> list[Holder]:
     """macOS: lsof, answered within `within` seconds. It exits 1 when nothing holds the folders: its output says, not
     its code."""
     argv = ["lsof", "-nPw", "-F", "pcfan", *(arg for root in roots for arg in ("+D", root))]
-    return _lsof_fields(subprocess.run(argv, capture_output=True, text=True, timeout=within).stdout, roots)
+    said = subprocess.run(argv, capture_output=True, text=True, timeout=within, env=own_env())
+    return _lsof_fields(said.stdout, roots)
 
 
 def _lsof_fields(out: str, roots: tuple[str, ...]) -> list[Holder]:
@@ -841,7 +854,7 @@ def _in_window(terminal: Terminal, line: str) -> bool:
             try:
                 child = subprocess.Popen(terminal.argv(f"printf . > {shlex.quote(str(began))}; {line}"),
                                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                         stderr=subprocess.DEVNULL, start_new_session=True)
+                                         stderr=subprocess.DEVNULL, start_new_session=True, env=own_env())
             except OSError:
                 os.close(ended_w)
                 return False

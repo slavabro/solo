@@ -729,7 +729,9 @@ run goes on, through the draft (`set-revise`), so nobody edits `exits` by hand.
 
 **Discuss** is Revise done by the person with that agent, in a terminal: the Desk's Discuss (or `factory engine flow
 discuss RUN`, run by the person, never by a flow step) opens the resumed session in the run's worktree, in a window of
-this machine (`engine.toml` `discuss_in`; from another machine the Desk shows the command). The session has the same box
+this machine (`engine.toml` `discuss_in`; from another machine the Desk shows the command). The window is the person's
+own: its command runs their installed `factory` with no pin to an engine build, and nothing the factory starts on
+the desktop (a window, a link, a notification) carries one (`hostos.own_env`). The session has the same box
 and deny list as an unattended step, the person answers its prompts, and it cannot answer the decision. When it ends,
 the engine records what it changed as the answer `revise`, and the revise step commits it, with no agent session of its
 own, and asks again; a session that changed nothing leaves the decision waiting. While a discussion is open, or has left
