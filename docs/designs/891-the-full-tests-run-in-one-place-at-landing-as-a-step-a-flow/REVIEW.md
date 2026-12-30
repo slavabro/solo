@@ -90,13 +90,13 @@ landing, and you can see, measure, move and steer them on the Desk, in the API a
 ## Modified Files
 
 - `plugins/factory/sfactory/ci/providers.py`
-  The CI port gains `full_tests(files)` (which workflows are the full tests), `start(commit, name)` (the one way the factory starts them, nothing new on a commit that has a run), `attempts(pipeline)` (a re-run's earlier attempts) and `StartRefused`
+  The CI port gains `full_tests(files)` (which workflows are the full tests), `start(commit, name)` (the one way the factory starts them, nothing new on a commit that has a run), `attempts(pipeline)` (a re-run's earlier attempts), `names_left()` (the names a start left something under) and `StartRefused`
 - `plugins/factory/sfactory/ci/github.py`
   GitHub Actions: the full tests are the workflows a push to a lane branch (`lane/**`) starts; `start` pushes the commit to `lane/<name>` unless a run of them is on it, and tells a refusal (`gitrepo.refused`) from a forge it could not reach; `attempts` reads each earlier attempt's conclusion, failed jobs, minutes and failed log. The shard plan reads the last successful run's timings from any branch
 - `plugins/factory/sfactory/ci/model.py`
   `Attempt`. `Snapshot` gains `tip` and `tip_ci`
 - `plugins/factory/sfactory/ci/control.py`
-  The snapshot reads the default branch's newest commit and its tests; `tip_words`, the one sentence for them. Usual times come from runs on any branch. `held_jobs` keys a run's jobs by the run and its attempt; `held_attempts` holds a finished run's earlier attempts in the CI memory beside them. `summary()` carries `tip` and `tip_ci`
+  The snapshot reads the default branch's newest commit and its tests; `tip_words`, the one sentence for them. Usual times come from runs on any branch. `held_jobs` keys a run's jobs by the run and its attempt; `held_attempts` holds a finished run's earlier attempts in the CI memory beside them. Reads are bounded and resume: `Round` asks at most `[at_once] remote` finished runs not held, side by side, and each answer is held as it comes (an entry held by the run alone serves a run on its first attempt); until every run of the week is read the figures say "N of M runs read so far" (`Week.pending`). `summary()` carries `tip` and `tip_ci`
 - `plugins/factory/sfactory/ci/write.py`
   `WORDS`: the name each `[ci]` key has on the form and in `changes` (today inline in `changes`), read by the Tests form too
 - `plugins/factory/sfactory/merge/gitrepo.py`
@@ -110,7 +110,7 @@ landing, and you can see, measure, move and steer them on the Desk, in the API a
 - `plugins/factory/sfactory/merge/checks.py`
   The checks step reads the head's checks from the commit (any branch). With none, it starts the full tests through the CI port under `pr-<number>`, then waits on that commit; a refusal for good ends it with the word `refused`. `STEP_NAME`, `REFUSED_WORD`, and `without_checks`, the one reading of a commit with no checks that the step and the lane share
 - `plugins/factory/sfactory/merge/lane.py`
-  The lane publishes a built candidate and starts its full tests through the CI port, starts a head current with main, starts a newest default-branch commit with none without holding the queue on it, reads a commit with no checks through `checks.without_checks`, records a start the CI system refused on the entry and holds until a start goes through, keeps the candidate of a `checks` put-out, and gives that put-out the failed jobs' log, its commits masked, as the step's cause
+  The lane publishes a built candidate and starts its full tests through the CI port, starts a head current with main, starts a newest default-branch commit with none without holding the queue on it, reads a commit with no checks through `checks.without_checks`, records a start the CI system refused on the entry and holds until a start goes through, keeps the candidate of a `checks` put-out, and gives that put-out the failed jobs' log, its commits masked, as the step's cause. Each pass sweeps: it forgets what `start` left under the names of pull requests no longer open (`sweep`), and `pending` counts such names as work
 - `plugins/factory/sfactory/merge/unasked.py`
   `fixed()`: the person's yes stands after the lane put the change out for failed tests and the build fixed it (`[landing] ask_after_failed_tests`)
 - `plugins/factory/sfactory/merge/cli.py`
@@ -229,10 +229,9 @@ Totals: 13 new, 62 modified, 0 deleted
 
 ## Open Questions
 
-- Part 2 as its own task: file it blocked by this task and by #695, with design-part-2.md as its design.
-  Recommended, because an unattended run files no task and this task's build must not build it.
-- Part 2 now also waits for #695, so its saving waits for it too. Recommended: keep it so, because you asked for the
-  whole with nothing left to a follow-up. If #695 lags, the open-run case can move to a part of its own.
+- Part 2 is its own task, blocked by this task only, with design-part-2.md as its design. It does not wait for #695:
+  a run in flight following a changed flow at its next step is #695's own proof, and Part 2 keeps only its own guard
+  (it refuses to change a project's triggers while a run there waits on a branch's CI). The person files it.
 - A test runner the factory does not know yet (the list ships with unittest, pytest, go test and jest): such a
   project gets the flaky list by check only, until the runner is added to the factory's list. Recommended: keep the
   list the factory's for now. A project-side setting would be a key the engine on main cannot read while this task
