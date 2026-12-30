@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>#908 mockup: the CI page's Tests part with a name the CI system would not drop</title>
+<style>
+/* tokens copied from plugins/factory/sfactory/ui/tokens.py (light, then dark) */
+:root{--bg:#ffffff;--card:#fbfbfa;--fg:#1e1d1b;--muted:#544e4c;--border:#1e1d1b1f;--head:#f1f0ee;--stripe:#f7f7f5;
+  --warn:#8f5300;--pill-attention:#fff1c2;--ink:#3a5bc7;
+  --sans:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;--mono:ui-monospace,SFMono-Regular,Menlo,monospace;
+  --size-body:14px;--size-note:12px;--space-s:8px;--space-m:14px;--space-l:22px;--radius:4px}
+@media (prefers-color-scheme:dark){:root{--bg:#111111;--card:#191919;--fg:#fbfbfa;--muted:#c3c2bb;--border:#fbfbfa24;
+  --head:#222221;--stripe:#161616;--warn:#ffca16;--pill-attention:#302008;--ink:#9eb1ff}}
+body{margin:0;background:var(--bg);color:var(--fg);font:var(--size-body)/1.5 var(--sans)}
+.banner{background:var(--pill-attention);color:var(--fg);padding:var(--space-s) var(--space-m);font-weight:600}
+.frames{display:flex;gap:var(--space-l);padding:var(--space-l);flex-wrap:wrap;align-items:flex-start}
+.frame{border:1px solid var(--border);border-radius:var(--radius);background:var(--bg);overflow:hidden}
+.frame.desk{width:900px;max-width:100%}.frame.phone{width:390px}
+.frame>.label{font-size:var(--size-note);color:var(--muted);padding:var(--space-s) var(--space-m);background:var(--card);
+  border-bottom:1px solid var(--border)}
+section.part{padding:var(--space-m)}
+h2{font-size:16px;margin:0 0 var(--space-s)}h3{font-size:14px;margin:var(--space-l) 0 var(--space-s)}
+.lede{max-width:62ch;font-weight:600}
+.note{color:var(--muted);font-size:var(--size-note)}
+.callout{border-left:3px solid var(--warn);background:var(--card);padding:var(--space-s) var(--space-m);margin:var(--space-s) 0;
+  border-radius:var(--radius);max-width:62ch}
+.mark{color:var(--warn);font-weight:700}
+.wrap{overflow-x:auto}
+table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:6px var(--space-s);border-bottom:1px solid var(--border)}
+th{background:var(--head);font-size:var(--size-note);color:var(--muted)}tr:nth-child(even) td{background:var(--stripe)}
+code{font-family:var(--mono);font-size:12px}
+.new{outline:2px dashed var(--ink);outline-offset:3px}
+</style>
+</head>
+<body>
+<div class="banner">MOCKUP: not production code. The dashed outline marks what #908 adds; everything else is the Tests part as it is.</div>
+<div class="frames" id="frames"></div>
+<template id="part">
+<section class="part" id="tests">
+  <h2>Tests</h2>
+  <p class="lede">2.1 test runs per landed change this week; the aim is 1, plus 1 for each fix round. 2 landings' tests failed; 2 checks were flaky.</p>
+  <p class="note">As of 2 min ago.</p>
+  <h3>The full tests</h3>
+  <p class="lede">GitHub Actions runs them: the workflow Tests, 14 checks, gated by CI OK.</p>
+  <div class="wrap"><table><thead><tr><th>Workflow</th><th>File</th></tr></thead>
+    <tbody><tr><td>Tests</td><td><code>.github/workflows/test.yml</code></td></tr></tbody></table></div>
+  <div class="callout new" role="note"><strong><span class="mark">‖</span> Not dropped</strong>
+    What the full tests of #64 left stays: GitHub refused to delete the branch lane/pr-64: ! [remote rejected] lane/pr-64 (protected).
+    It starts no landing and stays listed until it is gone: delete it by hand or lift what protects it, and the lane's next pass clears this.
+    <span class="note">Since 1 Dec, 05:20.</span></div>
+  <h3>Where they run</h3>
+  <div class="wrap"><table><thead><tr><th>Flow</th><th>Step</th><th>Before</th><th>Why</th></tr></thead>
+    <tbody><tr><td>Landing</td><td>Land what is queued, one after another</td><td><span class="note">the flow's end</span></td>
+      <td>Always, because every change lands through the lane</td></tr>
+      <tr><td>Feature delivery</td><td><a href="#">Run the full tests</a></td><td>Approve the merge</td><td>placed in the flow</td></tr></tbody></table></div>
+</section>
+</template>
+<script>
+const t = document.getElementById('part');
+for (const [cls, label] of [['desk', 'Desk width'], ['phone', 'Phone, 390 px']]) {
+  const f = document.createElement('div'); f.className = 'frame ' + cls;
+  f.innerHTML = '<div class="label">' + label + '</div>'; f.appendChild(t.content.cloneNode(true));
+  document.getElementById('frames').appendChild(f);
+}
+</script>
+</body>
+</html>
