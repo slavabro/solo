@@ -674,14 +674,14 @@ wait = "#tests"
 
 ## Acceptance Criteria
 
-- [ ] `plugins/factory/sfactory/merge/queue.py` `SCHEMA` holds only `entries` and `holds`, and no code names a `refused_drops` table (grep).
-- [ ] `tests/store_formats.json` records each SQLite store's current version, and the lane's version 1 has no `refused_drops`.
-- [ ] `FormatGuardTest` fails, naming the store and saying "make it a new version ... or put it back", when a store's format differs from its version's record. It is found from `stores.STORES`, and its test of 891's change passes.
-- [ ] `EarlierFileTest` opens a file of each store's recorded format with today's `open_db` and selects every declared column, for every SQLite store of `STORES`.
-- [ ] `ci/control.py` `refuse_drop`/`refused_drops` keep the refused names in `ci/<project>.json` under `refused_drops`. `tests/test_lane.py`'s refused-drop case records, shows (`factory pr queued`), counts as no work and lets go of a name through it.
-- [ ] `fulltests.summary` has `refused` and `fulltests.text` a `NOT DROPPED <name>` line with the `refused_words` sentence (`factory ci status`, the API's Tests read), proven in `tests/test_ci_fulltests.py`.
+- [x] `plugins/factory/sfactory/merge/queue.py` `SCHEMA` holds only `entries` and `holds`, and no code names a `refused_drops` table (grep).
+- [x] `tests/store_formats.json` records each SQLite store's current version, and the lane's version 1 has no `refused_drops`.
+- [x] `FormatGuardTest` fails, naming the store and saying "make it a new version ... or put it back", when a store's format differs from its version's record. It is found from `stores.STORES`, and its test of 891's change passes.
+- [x] `EarlierFileTest` opens a file of each store's recorded format with today's `open_db` and selects every declared column, for every SQLite store of `STORES`.
+- [x] `ci/control.py` `refuse_drop`/`refused_drops` keep the refused names in `ci/<project>.json` under `refused_drops`. `tests/test_lane.py`'s refused-drop case records, shows (`factory pr queued`), counts as no work and lets go of a name through it.
+- [x] `fulltests.summary` has `refused` and `fulltests.text` a `NOT DROPPED <name>` line with the `refused_words` sentence (`factory ci status`, the API's Tests read), proven in `tests/test_ci_fulltests.py`.
 - [ ] The CI page's Tests part shows a refused name as a "Not dropped" notice with its sentence and since when, readable at phone width and in both themes (look:ci-tests-refused).
-- [ ] `support/service.py` `sweep` turns a lane read that raises `sqlite3.Error` into one `landing` case titled "The lane could not be read: …". The sweep goes on, and the case clears on the next readable sweep (`engine/tests/test_support.py`).
+- [x] `support/service.py` `sweep` turns a lane read that raises `sqlite3.Error` into one `landing` case titled "The lane could not be read: …". The sweep goes on, and the case clears on the next readable sweep (`engine/tests/test_support.py`).
 
 ## Open Questions
 
