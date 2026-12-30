@@ -812,6 +812,7 @@ class FlowsReadTest(Fixture, unittest.TestCase):
     def test_the_landing_read_says_the_lane_with_each_reason(self):
         """Plan item 6: the landing queue is one read, from the lane's own record; it needs no engine."""
         from sfactory.merge import queue as lane_queue
+        from engine.factory import ci as factory_ci
 
         ctx = api.Ctx(self.settings, "cli", lambda op: self.fail("a read needs no engine"), readings=Readings())
         entry, values, _ = api.match("GET", "/projects/local/web/landing")
@@ -826,7 +827,7 @@ class FlowsReadTest(Fixture, unittest.TestCase):
         self.assertEqual((read["queue"][0]["reason"], read["recent"][0]["reason"]), ("waiting its turn", "checks failed"))
         self.assertEqual(read["recent"][0]["log"], "x\n" * 100)  # kept as the excerpt it was made: told as kept
         self.assertEqual(read["refused_drops"], [])
-        lane_queue.refuse_drop("local/web", "pr-5", "! [remote rejected] lane/pr-5")
+        factory_ci.refuse_drop("local/web", "pr-5", "! [remote rejected] lane/pr-5")  # kept in the CI memory
         refused = api.encode(api.run(entry, ctx, values))["refused_drops"]
         self.assertEqual([(x["name"], x["reason"]) for x in refused], [("pr-5", "! [remote rejected] lane/pr-5")])
         self.assertIn("#5", refused[0]["words"])  # the pull request it was for, and what ends it

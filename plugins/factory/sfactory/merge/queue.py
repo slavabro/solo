@@ -33,7 +33,6 @@ CREATE TABLE IF NOT EXISTS entries(project TEXT, pr INTEGER, title TEXT DEFAULT 
     landed_at TEXT DEFAULT '', revert_of INTEGER DEFAULT 0, rollout TEXT DEFAULT '', rollout_state TEXT DEFAULT '',
     updated TEXT, PRIMARY KEY(project, pr));
 CREATE TABLE IF NOT EXISTS holds(project TEXT PRIMARY KEY, reason TEXT, since TEXT);
-CREATE TABLE IF NOT EXISTS refused_drops(project TEXT, name TEXT, reason TEXT, since TEXT, PRIMARY KEY(project, name));
 """
 # access aids (stores.open_db), each for a read of `entries`, so it reads what it asks for and not the lane's history:
 INDEXES = """
@@ -44,7 +43,8 @@ CREATE INDEX IF NOT EXISTS entries_updated ON entries(project, updated);  -- the
 QUEUED, TESTING, LANDED, OUT, GONE = "queued", "testing", "landed", "out", "gone"
 STATES = (QUEUED, TESTING, LANDED, OUT, GONE)
 WAITING = (QUEUED, TESTING)
-CASE_KEY = "landing"  # support's case while the lane holds; `landing:<pr>` for a change made by hand it put out
+CASE_KEY = "landing"  # support's case while the lane holds; `landing:<pr>` for a change made by hand it put out;
+# `landing:unread` while the lane cannot be read (engine/support/service.py `unread`)
 
 
 @dataclass(frozen=True)
@@ -175,25 +175,6 @@ def hold(project: str, reason: str) -> None:
                         "SET reason=excluded.reason WHERE holds.reason != excluded.reason", (project, reason, now()))
         else:
             con.execute("DELETE FROM holds WHERE project=?", (project,))
-
-
-def refuse_drop(project: str, name: str, reason: str) -> None:
-    """Keep that the CI system refused for good to drop what the full tests' start left under `name` (`reason`, its
-    words), or that it no longer does (""): a refused name is no work for the landing's look until a pass drops it."""
-    with _db() as con:
-        if reason:
-            con.execute("INSERT INTO refused_drops(project, name, reason, since) VALUES (?, ?, ?, ?) ON CONFLICT(project, "
-                        "name) DO UPDATE SET reason=excluded.reason", (project, name, reason, now()))
-        else:
-            con.execute("DELETE FROM refused_drops WHERE project=? AND name=?", (project, name))
-
-
-def refused_drops(project: str) -> dict[str, tuple[str, str]]:
-    """The names whose drop the CI system refused for good: name → (its words, since when)."""
-    with _db() as con:
-        rows = con.execute("SELECT name, reason, since FROM refused_drops WHERE project=? ORDER BY name",
-                           (project,)).fetchall()
-    return {name: (reason, since) for name, reason, since in rows}
 
 
 def held(project: str) -> tuple[str, str]:

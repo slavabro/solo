@@ -21,6 +21,7 @@ from . import lane as lane_mod
 from . import queue as lane_queue
 from . import rollouts
 from . import unasked as unasked_mod
+from ..ci import control as ci_control
 from ..ci.providers import ProviderError
 from .forge import ForgeError
 from .github import GitHubForge
@@ -151,7 +152,7 @@ def lane_command(args: argparse.Namespace, cfg: config_mod.Config, pol, forge: G
     if args.action == "queued":
         held, since = lane_queue.held(cfg.project)
         shown = lane_queue.entries(cfg.project)
-        refused = lane_queue.refused_drops(cfg.project)
+        refused = ci_control.refused_drops(cfg.project)
         if args.json:
             print(json.dumps({"held": held, "since": since, "entries": [asdict(e) for e in shown],
                               "refused_drops": [{"name": n, "reason": r, "since": at,

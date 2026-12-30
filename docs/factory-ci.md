@@ -195,9 +195,11 @@ lists the names a start left something under (on GitHub Actions, the `lane/*` br
 a pull request no longer open, however it ended (`merge/lane.py` `sweep`; the landing's look counts them as work, so its
 hourly schedule runs it). A name whose pull request is open, and the default branch's, are kept. `forget` returns only
 once the name is dropped: a drop the CI system refuses for good (a protected `lane/*` ref, a token that may push and
-not delete) is `ForgetRefused`, said by the pass and never said dropped, and kept in the lane's record, which the
-landing read shows in every face (`refused_drops`: the Desk's lane part says "Not dropped", `factory pr queued` "NOT
-DROPPED", each with one sentence, `merge/lane.py` `refused_words`: whose pull request it was, what the CI system kept
+not delete) is `ForgetRefused`, said by the pass and never said dropped, and kept in the CI port's memory
+(`ci/<project>.json`, key `refused_drops`, `ci/control.py` `refuse_drop`; never the lane's store, whose format is its
+version's), which the landing read and the full-tests read show in every face (`refused_drops`: the Desk's lane part
+and the CI page's Tests part say "Not dropped", `factory pr queued` and `factory ci status` "NOT DROPPED", the API's
+landing and Tests reads carry it, each with one sentence, `merge/lane.py` `refused_words`: whose pull request it was, what the CI system kept
 in its own words, and that a person ends it by deleting it or lifting what protects it); the landing's look counts such a name as no work, so one stuck name never
 starts a landing every hour, and a later pass that drops it (or finds it dropped by hand) lets the record go. `Provider.started_as(run)` reads a run back to the name it was started under, which is
 how the measures tell where a run happened, never by a CI system's branches.

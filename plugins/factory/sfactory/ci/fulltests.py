@@ -18,6 +18,7 @@ from ..ui import fmt
 from . import control, measure, write
 from .model import Pipeline
 from ..merge.forge import Forge, ForgeError
+from ..merge.lane import refused_words
 from .providers import Provider, ProviderError, for_project
 
 LANDS, CI = "lands", sdlc.CI  # the roles (catalog [roles]) of the step that lands changes and of a test step
@@ -232,6 +233,16 @@ def shown(cfg: config_mod.Config) -> tuple[Shown, ...]:
 
 
 @dataclass(frozen=True)
+class Refused:
+    """A name whose drop the CI system refused for good (ci/control.py `refused_drops`): its words, since when, and
+    the sentence every face shows (merge/lane.py `refused_words`)."""
+    name: str
+    reason: str
+    since: str
+    words: str
+
+
+@dataclass(frozen=True)
 class Tests:
     """A project's full tests, one read for every face."""
     project: str
@@ -241,6 +252,7 @@ class Tests:
     week: measure.Week
     settings: tuple[Shown, ...]
     error: str = ""  # the project's flows could not be read: `places` is empty for that reason, not for none
+    refused: tuple[Refused, ...] = ()  # what the full tests' starts left, which the CI system will not drop
 
 
 def forge_of(root: Path) -> Forge:
@@ -269,7 +281,8 @@ def read(root: Path, provider: Provider | None = None, now: float | None = None,
         found, error = (), str(e)
     week = measure.week(proj.name, proj.default_branch, provider, {n for n, _ in unit.workflows},
                         cfg.landing.candidates, now)
-    return Tests(proj.name, proj.default_branch, unit, found, week, shown(cfg), error)
+    refused = tuple(Refused(n, r, at, refused_words(n, r)) for n, (r, at) in control.refused_drops(proj.name).items())
+    return Tests(proj.name, proj.default_branch, unit, found, week, shown(cfg), error, refused)
 
 
 def summary(t: Tests) -> dict[str, Any]:
@@ -286,14 +299,17 @@ def summary(t: Tests) -> dict[str, Any]:
                           "value_words": s.value_words(), "choices": [{"value": v, "words": w}
                                                                       for v, w in s.setting.choices],
                           "home": s.home, "does": s.setting.does, "fixed": s.setting.fixed, "change": s.action}
-                         for s in t.settings]}
+                         for s in t.settings],
+            "refused": [vars(r) for r in t.refused]}
 
 
 def text(t: Tests, zone: tzinfo | None = None) -> str:
     """The read as `factory ci status` prints it, the decision first: the week's headline (`measure.lede`), then what
-    the full tests are, where they run, the week's figures and re-runs, and the settings; moments in `zone` (None:
-    this machine's)."""
-    out = [measure.lede(t.week), t.unit.sentence(), "Where they run:"]
+    the full tests are (and what their starts left that the CI system will not drop), where they run, the week's
+    figures and re-runs, and the settings; moments in `zone` (None: this machine's)."""
+    out = [measure.lede(t.week), t.unit.sentence()]
+    out += [f"    NOT DROPPED {r.name} since {fmt.instant(r.since, zone)}: {r.words}" for r in t.refused]
+    out.append("Where they run:")
     out += [f"    {p.flow_name} · {p.step_name}" + (f" (before {p.before_name or p.before})" if p.before else "")
             + (f": always, because {p.always}" if p.always else ": placed in the flow") for p in t.places]
     if t.error:

@@ -51,6 +51,7 @@ from pathlib import Path
 from typing import Any
 
 from ..causes import TEMPFAIL
+from ..ci import control as ci_control
 from ..ci.providers import ForgetRefused, ProviderError, StartRefused
 from .. import config as config_mod
 from .. import confighome
@@ -488,12 +489,13 @@ class Lane:
             seen = list(self.names_left())  # type: ignore[misc]
             return seen
         sweep(left, self.forget, self.is_open, self.say, self.kept)
-        for name in set(queue.refused_drops(self.project)) - set(seen) if seen is not None else ():
-            queue.refuse_drop(self.project, name, "")
+        for name in set(ci_control.refused_drops(self.project)) - set(seen) if seen is not None else ():
+            ci_control.refuse_drop(self.project, name, "")
 
     def kept(self, name: str, refused: str) -> None:
-        """Keep that the CI system refused for good to drop `name` (its words), or that it dropped it ("")."""
-        queue.refuse_drop(self.project, name, refused)
+        """Keep that the CI system refused for good to drop `name` (its words), or that it dropped it (""): in the CI
+        port's memory (ci/control.py `refuse_drop`)."""
+        ci_control.refuse_drop(self.project, name, refused)
 
     def is_open(self, number: int) -> bool:
         return self.forge.pull_request(number).state == "OPEN"
@@ -528,7 +530,7 @@ def ended_names(names_: Iterable[str], is_open: Callable[[int], bool]) -> list[s
 
 
 def refused_words(name: str, reason: str) -> str:
-    """What a drop the CI system refused for good (`queue.refused_drops`) is to a person, and what ends it: the one
+    """What a drop the CI system refused for good (`ci_control.refused_drops`) is to a person, and what ends it: the one
     sentence every face shows (the Desk's lane part, `factory pr queued`, the API's landing read) and the pass says.
     `reason`: the CI system's own words, which name what it kept (on GitHub Actions, the branch)."""
     number = pr_of(name)
@@ -629,8 +631,8 @@ def pending(project: str, base: str, forge: Forge, policy: Policy, configured: C
     without the lane recording it, it holds nothing, the base's checks are not red, its newest commit is not one the
     lane is to test (`untested`, with `policy` and `configured`), no pull request is labelled for it by hand, and the CI
     port's starts left nothing under a pull request that is no longer open (`names_left`, which the pass sweeps), but
-    what the CI system refused for good to drop (`queue.refused_drops`, shown by `factory pr queued`). Read from the
-    lane's record, the rollout record (`rollouts`, with `contains` to tell which rollout carries a change) and the forge, with no checkout: a landing that has nothing to do starts no run. A rollout not
+    what the CI system refused for good to drop (`ci_control.refused_drops`, shown by `factory pr queued`). Read from
+    the lane's record, the rollout record (`rollouts`, with `contains` to tell which rollout carries a change) and the forge, with no checkout: a landing that has nothing to do starts no run. A rollout not
     begun or still going is no work: only its own event (`rollout.succeeded`, `rollout.failed`) can end it, and that
     starts the landing. A red base is work: the lane's run records the hold, which shows where a person looks."""
     if waiting := queue.waiting(project):
@@ -656,7 +658,7 @@ def pending(project: str, base: str, forge: Forge, policy: Policy, configured: C
     if labelled := unknown_labelled(project, forge):
         return "labelled by hand: " + ", ".join(f"#{n}" for n in labelled)
     if names_left is not None:
-        refused = queue.refused_drops(project)  # refused for good: kept, and no work until a pass drops it
+        refused = ci_control.refused_drops(project)  # refused for good: kept, and no work until a pass drops it
         try:
             gone = [n for n in ended_names(names_left(), lambda n: forge.pull_request(n).state == "OPEN")
                     if n not in refused]

@@ -125,6 +125,43 @@ def moves(name: str, limit: int | None = None) -> tuple[dict, ...]:
     return tuple(out)
 
 
+REFUSED = "refused_drops"  # the memory's key for what the CI system refused for good to drop, by the name started under
+
+
+def refuse_drop(name: str, left: str, reason: str, now: float | None = None) -> None:
+    """Keep that the CI system refused for good to drop what a full tests' start left under `left` (`reason`, its
+    words), or that it no longer does (""): kept in the CI port's memory, since the names are its, where a new key
+    changes no store's format. A refusal kept again keeps its first `since`; letting go of a name not kept writes
+    nothing."""
+    if not reason and left not in refused_drops(name):
+        return
+    at = _now_iso(time.time() if now is None else now)
+
+    def change(m: dict) -> dict:
+        kept = _refused(m)
+        if reason:
+            kept[left] = (reason, kept.get(left, ("", at))[1])
+        else:
+            kept.pop(left, None)
+        return {**m, REFUSED: {n: {"reason": r, "since": s} for n, (r, s) in sorted(kept.items())}}
+    update_memory(name, change)
+
+
+def refused_drops(name: str) -> dict[str, tuple[str, str]]:
+    """The names whose drop the CI system refused for good, by name: name → (its words, since when)."""
+    return _refused(read_memory(name))
+
+
+def _refused(memory: dict) -> dict[str, tuple[str, str]]:
+    """What the memory keeps under REFUSED; an entry that cannot be read is left out (the next refusal keeps it
+    again)."""
+    kept = memory.get(REFUSED)
+    if not isinstance(kept, dict):
+        return {}
+    return {n: (str(v["reason"]), str(v.get("since", ""))) for n, v in sorted(kept.items())
+            if isinstance(v, dict) and v.get("reason")}
+
+
 def _now_iso(now: float) -> str:
     return datetime.fromtimestamp(now, timezone.utc).isoformat(timespec="seconds")
 

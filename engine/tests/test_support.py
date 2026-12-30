@@ -1146,6 +1146,106 @@ class Sweeps(Department):
         self.assertEqual(sorted((e.event, e.data["key"]) for e in sent),
                          [("support.cleared", "landing"), ("support.cleared", "landing:12")])
 
+    async def test_a_lane_that_cannot_be_read_is_its_case_and_clears_once_read(self) -> None:
+        """#908: a lane's file without a table today's code reads (an earlier build's) failed every landing pass, and
+        support's sweep died on it with no case. Now it is a case of its own (`landing:unread`), in the read's own words
+        (the store, the code that read it, the error), reported once even while the lane's hold is open; the sweep goes
+        on, and once the lane is read again the case clears and the hold keeps its own sentence."""
+        from engine.factory import lane_queue
+        sent: list[EmitInput] = []
+        lane = self.base / "lane-without-holds.db"
+        with contextlib.closing(sqlite3.connect(lane)) as con:  # the lane's entries, and no `holds`
+            con.executescript(lane_queue.SCHEMA.split("CREATE TABLE IF NOT EXISTS holds", 1)[0])
+        held = {"held": "main's checks are red", "since": "", "queue": [], "recent": []}
+
+        async def keep(client: Any, settings: Any, inp: EmitInput) -> EmitResult:
+            sent.append(inp)
+            return EmitResult()
+        self.took("support.reported", key="landing", title="The lane onto the default branch holds: main's checks are red")
+        with mock.patch.object(flow_acts, "emit", keep), mock.patch.dict(os.environ, {"FACTORY_LANE_DB": str(lane)}):
+            said = await self.sweep()
+            self.assertEqual([(e.event, e.data["key"]) for e in sent], [("support.reported", "landing:unread")])
+            title = sent[0].data["title"]
+            self.assertTrue(title.startswith("The lane could not be read: lane.v1.db, read by held "
+                                             "(sfactory/merge/queue.py): OperationalError: no such table: holds"),
+                            title)
+            self.assertIn(title[0].lower() + title[1:], said)  # and said by the sweep, which went on
+            self.took("support.reported", **sent[0].data)
+            sent.clear()
+            await self.sweep(dt.timedelta(minutes=5))
+            self.assertEqual(sent, [])  # open: reported once
+            with mock.patch.object(ops, "landing", lambda s, p: held):  # read again, and still held
+                await self.sweep(dt.timedelta(minutes=10))
+            self.assertEqual([(e.event, e.data["key"]) for e in sent], [("support.cleared", "landing:unread")])
+            self.took("support.cleared", **sent[0].data)
+            sent.clear()
+            with contextlib.closing(sqlite3.connect(lane)) as con:  # the table it lacked: the lane reads, and goes on
+                con.executescript(lane_queue.SCHEMA)
+            await self.sweep(dt.timedelta(minutes=15))
+        self.assertEqual([(e.event, e.data["key"]) for e in sent], [("support.cleared", "landing")])
+
+    async def test_limits_that_cannot_be_read_are_their_case_never_a_stop_to_end(self) -> None:
+        """#908: the limits refused (an OpError) are a case of their own (`limits:unread`) in the read's words, which
+        `end-stop` never applies to; once read and over a limit, the stop's own case is raised and that one clears."""
+        from engine.factory import limits as factory_limits
+        sent: list[EmitInput] = []
+        over = factory_limits.Reading(20, ("7",), "", (
+            factory_limits.Figure("open_hours", "the oldest open change", "hours", 11.0, 10, 1, 1),))
+
+        def refused(settings: Any, project: str) -> Any:
+            raise ops.OpError("the flows at main could not be read: no process feature")
+
+        async def keep(client: Any, settings: Any, inp: EmitInput) -> EmitResult:
+            sent.append(inp)
+            return EmitResult()
+        offered = catalog.operations(config.load_committed(self.repo).support)
+
+        def stop_ends(data: dict[str, str]) -> bool:
+            return any(o.id == "end-stop" and applies(o, "reported", "support.reported", data) for o in offered)
+        with mock.patch.object(flow_acts, "emit", keep):
+            with mock.patch.object(ops, "limits", refused):
+                said = await self.sweep()
+                self.assertEqual([(e.event, e.data) for e in sent], [("support.reported", {
+                    "key": "limits:unread",
+                    "title": "The limits could not be read: the flows at main could not be read: no process feature"})])
+                self.assertIn("the limits could not be read: the flows at main could not be read: no process feature",
+                              said)
+                self.assertFalse(stop_ends(sent[0].data))
+                self.took("support.reported", **sent[0].data)
+                sent.clear()
+                await self.sweep(dt.timedelta(minutes=5))
+                self.assertEqual(sent, [])  # open: reported once
+            with mock.patch.object(ops, "limits", lambda settings, project: over):
+                await self.sweep(dt.timedelta(minutes=10))
+        self.assertEqual(sorted((e.event, e.data["key"]) for e in sent),
+                         [("support.cleared", "limits:unread"), ("support.reported", "limits")])
+        self.assertTrue(stop_ends(next(e.data for e in sent if e.event == "support.reported")))
+
+    async def test_a_line_store_without_its_table_is_the_limits_case_in_the_stores_words(self) -> None:
+        """#908: the line's store (sfactory/limits.py) read without its table: the case names the store, the code that
+        read it and the error, and clears once the store is read again."""
+        from engine.factory import limits as factory_limits
+        sent: list[EmitInput] = []
+        line = runlog.beside("line")
+        line.parent.mkdir(parents=True, exist_ok=True)
+        with contextlib.closing(sqlite3.connect(line)) as con:  # a file of the line, and no `ended`
+            con.executescript("DROP TABLE IF EXISTS ended; CREATE TABLE IF NOT EXISTS other(x);")
+
+        async def keep(client: Any, settings: Any, inp: EmitInput) -> EmitResult:
+            sent.append(inp)
+            return EmitResult()
+        with mock.patch.object(flow_acts, "emit", keep):
+            await self.sweep()
+            self.assertEqual([(e.event, e.data) for e in sent], [("support.reported", {
+                "key": "limits:unread", "title": "The limits could not be read: line.v1.db, read by ended "
+                                                 "(sfactory/limits.py): OperationalError: no such table: ended"})])
+            self.took("support.reported", **sent[0].data)
+            sent.clear()
+            with contextlib.closing(sqlite3.connect(line)) as con:
+                con.executescript(factory_limits.SCHEMA)
+            await self.sweep(dt.timedelta(minutes=5))
+        self.assertEqual([(e.event, e.data["key"]) for e in sent], [("support.cleared", "limits:unread")])
+
     async def test_the_support_feed_sweeps_each_project_with_support_on_or_a_question_open(self) -> None:
         kind = feeds.kinds()["support"]
         self.assertEqual(await kind.subjects(self.settings), [feeds.Subject(PROJECT, str(self.repo))])
@@ -1275,6 +1375,29 @@ class Sweeps(Department):
         case = self.took("support.reported", key="a", title="a")
         self.log.move(case.id, lambda c: model.woken(c, service.now()))
         self.assertEqual((await self.facts()).starting, frozenset())  # Temporal has no run under its wake's key
+
+
+class ReadFailures(unittest.TestCase):
+    """What failed in a standing read, in its own words (service._failed), when no store's owner read it."""
+
+    def test_an_operations_refusal_is_said_as_it_says_it(self) -> None:
+        self.assertEqual(service._failed(ops.OpError("no project p")), "no project p")
+
+    def test_a_sqlite_error_outside_every_stores_owner_names_its_frame_and_file(self) -> None:
+        def read_nothing() -> None:
+            with contextlib.closing(sqlite3.connect(":memory:")) as con:
+                con.execute("SELECT * FROM absent")
+        try:  # caught here, with its traceback (assertRaises drops it)
+            read_nothing()
+        except sqlite3.Error as e:
+            said = service._failed(e)
+        else:
+            self.fail("the read raised nothing")
+        self.assertEqual(said, "OperationalError in read_nothing (test_support.py): no such table: absent")
+
+    def test_a_sqlite_error_with_no_traceback_is_its_kind_and_text(self) -> None:
+        self.assertEqual(service._failed(sqlite3.DatabaseError("file is not a database")),
+                         "DatabaseError: file is not a database")
 
 
 class Adapters(unittest.TestCase):
