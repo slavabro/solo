@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MOCKUP · #899 · Tiers</title>
+<style>
+/* tokens copied from plugins/factory/sfactory/ui/tokens.py */
+:root{--bg:#ffffff;--card:#fbfbfa;--fg:#1e1d1b;--muted:#544e4c;--border:#1e1d1b1f;--head:#f1f0ee;--stripe:#f7f7f5;
+--ink:#3a5bc7;--done:#00705f;--warn:#8f5300;--danger:#c01048;--pill-done:#e0f5ef;--pill-attention:#fff1c2;
+--pill-negative:#ffe6ec;--pill-neutral:#efeeec;--accent:#3e63dd;--on-accent:#ffffff;
+--sans:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;--mono:ui-monospace,SFMono-Regular,Menlo,monospace;
+--size-title:24px;--size-finding:14px;--size-body:14px;--size-note:12px;--size-label:12px;--size-input:16px;
+--space-xs:4px;--space-s:8px;--space-m:14px;--space-l:22px;--space-xl:32px;--radius:4px;--prose-measure:62ch;color-scheme:light dark}
+@media (prefers-color-scheme:dark){:root{--bg:#111111;--card:#191919;--fg:#fbfbfa;--muted:#c3c2bb;--border:#fbfbfa24;
+--head:#222221;--stripe:#161616;--ink:#9eb1ff;--done:#0bd8b6;--warn:#ffca16;--danger:#ff92ad;--pill-done:#0d2d2a;
+--pill-attention:#302008;--pill-negative:#3a141e;--pill-neutral:#2a2a28}}
+body{margin:0;background:var(--bg);color:var(--fg);font:var(--size-body)/1.45 var(--sans)}
+.banner{background:var(--pill-attention);color:var(--warn);padding:var(--space-s) var(--space-m);font-weight:600}
+.frames{display:flex;gap:var(--space-xl);padding:var(--space-l);flex-wrap:wrap;align-items:flex-start}
+.frame{border:1px solid var(--border);border-radius:var(--radius);background:var(--bg);overflow:hidden}
+.frame>.cap{font-size:var(--size-note);color:var(--muted);padding:var(--space-xs) var(--space-s);background:var(--card);border-bottom:1px solid var(--border)}
+.frame>.cap b{color:var(--fg)}
+.desk{width:1000px}.phone{width:390px}
+main{padding:var(--space-l)}
+h1{font-size:var(--size-title);margin:0 0 var(--space-m)}
+h2{font-size:var(--size-body);margin:var(--space-l) 0 var(--space-s)}
+h3{font-size:var(--size-label);color:var(--muted);margin:var(--space-m) 0 var(--space-xs);font-weight:600}
+.lede{font-size:var(--size-finding);max-width:var(--prose-measure);margin:0 0 var(--space-s)}
+.note{color:var(--muted);font-size:var(--size-note)}
+/* the marks of sfactory/status.py: each with its symbol and word, never colour alone */
+.mark{display:inline-flex;gap:4px;align-items:center;border-radius:999px;padding:0 8px;font-size:var(--size-label);white-space:nowrap}
+.mark.passed{background:var(--pill-done);color:var(--done)}
+.mark.failed{background:var(--pill-negative);color:var(--danger)}
+.mark.running{background:var(--pill-neutral);color:var(--ink)}
+.mark.cancelled,.mark.unknown{background:var(--pill-neutral);color:var(--muted)}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%}
+th,td{text-align:left;padding:var(--space-xs) var(--space-s);border-bottom:1px solid var(--border);vertical-align:top}
+th{background:var(--head);font-size:var(--size-label);color:var(--muted);white-space:nowrap}
+tr:nth-child(even) td{background:var(--stripe)}
+td.num,th.num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+tr.total td{font-weight:600}
+.new{outline:2px dashed var(--ink);outline-offset:4px}
+.row{display:flex;gap:var(--space-xl);flex-wrap:wrap;align-items:flex-start;width:100%}
+.rowcap{width:100%;font-weight:600;margin:var(--space-m) 0 0}
+dl.facts{display:grid;grid-template-columns:max-content 1fr;gap:var(--space-xs) var(--space-m);margin:0}
+dl.facts dt{color:var(--muted);font-size:var(--size-label)}
+dl.facts dd{margin:0}
+.phone dl.facts{grid-template-columns:1fr}
+.settings{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:var(--space-m)}
+.field label{display:block;font-size:var(--size-label);color:var(--muted);margin-bottom:2px}
+.field select,.field input{font-size:var(--size-input);width:100%;box-sizing:border-box;padding:4px;background:var(--bg);color:var(--fg);border:1px solid var(--border);border-radius:var(--radius)}
+.field .help{font-size:var(--size-note);color:var(--muted);margin-top:2px}
+button{font:inherit;padding:6px 12px;border-radius:var(--radius);border:0;background:var(--accent);color:var(--on-accent)}
+details summary{cursor:pointer;color:var(--ink)}
+.info{color:var(--ink);font-size:var(--size-note);max-width:var(--prose-measure)}
+a{color:var(--ink)}
+code{font-family:var(--mono);font-size:var(--size-note)}
+.mark.paused{background:var(--pill-attention);color:var(--warn)}
+.phone .desk-only{display:none}
+</style>
+</head>
+<body>
+<div class="banner">MOCKUP: not production code. #899 Part 1: the Tiers part of the Tests read, a flow placed by others, and a tier's move in a change's preview. Sample data in the shapes of fulltests.TierRead, measure.TierCi and gate.TierRun. Dashed outline: new.</div>
+<div class="frames"><p class="rowcap">CI page · Tests part · Tiers (look:ci-tiers)</p><div class="row"><div class="frame desk"><div class="cap"><b>Desk</b> · 1000 px</div><main><h1>acme-shop · CI</h1>
+<h2>Tests</h2>
+<p class="lede">This week the full tests ran 23 times for 9 landed changes: 944 job-minutes at landing.</p>
+<p class="note">as of 30 Dec, 16:41</p>
+<h3>… The full tests, Where they run (as today) …</h3>
+<h3>Tiers <span class="info" title="The project's tests in groups ([[verify.tier]]): what is in each, which flows' steps run it and when, and how it went this week on this machine and in CI. A tier moves from one step to another through that step's input tiers, in the flow's draft.">ⓘ</span></h3>
+<div class="new"><div class="scroll"><table><tr><th>Tier</th><th>What is in it</th><th>Run by</th><th>Last here</th><th>This machine</th><th>CI</th><th>Flaky</th></tr><tr><td><strong>gate</strong></td><td><code>**</code></td><td>Feature delivery · Build <span class="note">when the change touches its paths, by hand, on task.started, on this machine</span><br>Doctor · The project's gate <span class="note">by name, by hand, on this machine</span><br>Landing · Land what is queued <span class="note">always, on a schedule (0 * * * *), in CI</span></td><td><span class="mark passed">✓ Passed</span></td><td>41 runs, 3 failed, 9 s median</td><td>16 runs, 0 failed, 22 job-minutes</td><td><span class="note">none</span></td></tr><tr><td><strong>tools</strong></td><td><code>**</code><br><span class="note">unittest in ./tests</span></td><td>Feature delivery · Build <span class="note">when the change touches its paths, by hand, on task.started, on this machine</span><br>Landing · Land what is queued <span class="note">always, on a schedule (0 * * * *), in CI</span></td><td><span class="mark failed">✕ Failed</span></td><td>38 runs, 5 failed, 1 min 52 s median</td><td>16 runs, 1 failed, 214 job-minutes</td><td>test_flow.Walks.test_back_to_build</td></tr><tr><td><strong>engine</strong></td><td><code>engine/**</code>, <code>runtime/**</code>, <code>plugins/factory/**</code>, <code>home/bin/**</code><br><span class="note">unittest in engine/tests</span></td><td>Feature delivery · Build <span class="note">when the change touches its paths, by hand, on task.started, on this machine</span><br>Landing · Land what is queued <span class="note">always, on a schedule (0 * * * *), in CI</span></td><td><span class="mark passed">✓ Passed</span></td><td>22 runs, 2 failed, 1 min 10 s median</td><td>16 runs, 2 failed, 611 job-minutes</td><td>test_flow_engine.Resume.test_a_workflow_a_resume_took</td></tr><tr><td><strong>runtime</strong></td><td><code>runtime/**</code><br><span class="note">unittest in runtime/tests</span></td><td>Landing · Land what is queued <span class="note">always, on a schedule (0 * * * *), in CI</span></td><td><span class="note">not run here this week</span></td><td><span class="note">none</span></td><td>16 runs, 0 failed, 97 job-minutes</td><td><span class="note">none</span></td></tr><tr><td><strong>evals</strong> <span class="mark paused">$ Paid</span></td><td><code>plugins/factory/skills/**</code>, <code>plugins/factory/evals/**</code>, <code>plugins/factory/sfactory/agentresult.py</code></td><td>Feature delivery · Run the paid tests the change touches <span class="note">when the change touches its paths, by hand, on task.started, on this machine</span></td><td><span class="mark passed">✓ Passed</span></td><td>6 runs, 1 failed, 4 min 30 s median</td><td><span class="note">no CI job named</span></td><td><span class="note">none</span></td></tr><tr><td><strong>docs-links</strong></td><td><code>docs/**</code></td><td><span class="mark paused">‖ No flow runs it</span></td><td><span class="note">not run here this week</span></td><td><span class="note">none</span></td><td><span class="note">no CI job named</span></td><td><span class="note">none</span></td></tr></table></div></div>
+<h3>… This week, Re-runs, Settings (Test tiers joins them, changed through the settings form) …</h3></main></div><div class="frame phone"><div class="cap"><b>Phone</b> · 390 px: the narrow columns leave, the table scrolls in its own box</div><main><h1>acme-shop · CI</h1>
+<h2>Tests</h2>
+<p class="lede">This week the full tests ran 23 times for 9 landed changes: 944 job-minutes at landing.</p>
+<p class="note">as of 30 Dec, 16:41</p>
+<h3>… The full tests, Where they run (as today) …</h3>
+<h3>Tiers <span class="info" title="The project's tests in groups ([[verify.tier]]): what is in each, which flows' steps run it and when, and how it went this week on this machine and in CI. A tier moves from one step to another through that step's input tiers, in the flow's draft.">ⓘ</span></h3>
+<div class="new"><div class="scroll"><table><tr><th>Tier</th><th class="desk-only">What is in it</th><th>Run by</th><th>Last here</th><th class="desk-only">This machine</th><th class="desk-only">CI</th><th class="desk-only">Flaky</th></tr><tr><td><strong>gate</strong></td><td class="desk-only"><code>**</code></td><td>Feature delivery · Build <span class="note">when the change touches its paths, by hand, on task.started, on this machine</span><br>Doctor · The project's gate <span class="note">by name, by hand, on this machine</span><br>Landing · Land what is queued <span class="note">always, on a schedule (0 * * * *), in CI</span></td><td><span class="mark passed">✓ Passed</span></td><td class="desk-only">41 runs, 3 failed, 9 s median</td><td class="desk-only">16 runs, 0 failed, 22 job-minutes</td><td class="desk-only"><span class="note">none</span></td></tr><tr><td><strong>tools</strong></td><td class="desk-only"><code>**</code><br><span class="note">unittest in ./tests</span></td><td>Feature delivery · Build <span class="note">when the change touches its paths, by hand, on task.started, on this machine</span><br>Landing · Land what is queued <span class="note">always, on a schedule (0 * * * *), in CI</span></td><td><span class="mark failed">✕ Failed</span></td><td class="desk-only">38 runs, 5 failed, 1 min 52 s median</td><td class="desk-only">16 runs, 1 failed, 214 job-minutes</td><td class="desk-only">test_flow.Walks.test_back_to_build</td></tr><tr><td><strong>engine</strong></td><td class="desk-only"><code>engine/**</code>, <code>runtime/**</code>, <code>plugins/factory/**</code>, <code>home/bin/**</code><br><span class="note">unittest in engine/tests</span></td><td>Feature delivery · Build <span class="note">when the change touches its paths, by hand, on task.started, on this machine</span><br>Landing · Land what is queued <span class="note">always, on a schedule (0 * * * *), in CI</span></td><td><span class="mark passed">✓ Passed</span></td><td class="desk-only">22 runs, 2 failed, 1 min 10 s median</td><td class="desk-only">16 runs, 2 failed, 611 job-minutes</td><td class="desk-only">test_flow_engine.Resume.test_a_workflow_a_resume_took</td></tr><tr><td><strong>runtime</strong></td><td class="desk-only"><code>runtime/**</code><br><span class="note">unittest in runtime/tests</span></td><td>Landing · Land what is queued <span class="note">always, on a schedule (0 * * * *), in CI</span></td><td><span class="note">not run here this week</span></td><td class="desk-only"><span class="note">none</span></td><td class="desk-only">16 runs, 0 failed, 97 job-minutes</td><td class="desk-only"><span class="note">none</span></td></tr><tr><td><strong>evals</strong> <span class="mark paused">$ Paid</span></td><td class="desk-only"><code>plugins/factory/skills/**</code>, <code>plugins/factory/evals/**</code>, <code>plugins/factory/sfactory/agentresult.py</code></td><td>Feature delivery · Run the paid tests the change touches <span class="note">when the change touches its paths, by hand, on task.started, on this machine</span></td><td><span class="mark passed">✓ Passed</span></td><td class="desk-only">6 runs, 1 failed, 4 min 30 s median</td><td class="desk-only"><span class="note">no CI job named</span></td><td class="desk-only"><span class="note">none</span></td></tr><tr><td><strong>docs-links</strong></td><td class="desk-only"><code>docs/**</code></td><td><span class="mark paused">‖ No flow runs it</span></td><td><span class="note">not run here this week</span></td><td class="desk-only"><span class="note">none</span></td><td class="desk-only"><span class="note">no CI job named</span></td><td class="desk-only"><span class="note">none</span></td></tr></table></div></div>
+<h3>… This week, Re-runs, Settings (Test tiers joins them, changed through the settings form) …</h3></main></div></div><p class="rowcap">A flow's page · Placed by (look:flow-placed-by)</p><div class="row"><div class="frame desk"><div class="cap"><b>Desk</b> · 1000 px</div><main><h1>acme-shop · Tests</h1>
+<p class="note new">Placed as a step by <a href="#">Nightly tests</a>, <a href="#">Upgrade</a>: a change here changes what each of them runs.</p>
+<p class="note">Open a step for how it runs, what it costs and what you can change.</p>
+<div style="border:1px solid var(--border);border-radius:var(--radius);padding:var(--space-m);max-width:320px">
+<div class="note">1 · Run the tests</div><strong>The tests</strong><div class="note">tiers: all · cost: free</div></div></main></div><div class="frame phone"><div class="cap"><b>Phone</b> · 390 px: the narrow columns leave, the table scrolls in its own box</div><main><h1>acme-shop · Tests</h1>
+<p class="note new">Placed as a step by <a href="#">Nightly tests</a>, <a href="#">Upgrade</a>: a change here changes what each of them runs.</p>
+<p class="note">Open a step for how it runs, what it costs and what you can change.</p>
+<div style="border:1px solid var(--border);border-radius:var(--radius);padding:var(--space-m);max-width:320px">
+<div class="note">1 · Run the tests</div><strong>The tests</strong><div class="note">tiers: all · cost: free</div></div></main></div></div><p class="rowcap">A flow change's preview · a tier moved</p><div class="row"><div class="frame desk"><div class="cap"><b>Desk</b> · 1000 px</div><main><h1>acme-shop · Landing · Review the change</h1>
+<div class="scroll"><table><tr><th>What</th><th>Now</th><th>After</th></tr>
+<tr><td>Tiers · Land what is queued</td><td>all</td><td>gate tools runtime</td></tr>
+<tr class="new"><td>Tier engine · landing · land</td><td>runs here: 22 on this machine, 2 failed; 16 in CI, 2 failed, 611 job-minutes this week</td><td>no longer runs here</td></tr>
+<tr class="new"><td>Tier engine · tests-nightly · tests.run</td><td>not run here</td><td>runs here: 22 on this machine, 2 failed; 16 in CI, 2 failed, 611 job-minutes this week</td></tr>
+</table></div></main></div><div class="frame phone"><div class="cap"><b>Phone</b> · 390 px: the narrow columns leave, the table scrolls in its own box</div><main><h1>acme-shop · Landing · Review the change</h1>
+<div class="scroll"><table><tr><th>What</th><th>Now</th><th>After</th></tr>
+<tr><td>Tiers · Land what is queued</td><td>all</td><td>gate tools runtime</td></tr>
+<tr class="new"><td>Tier engine · landing · land</td><td>runs here: 22 on this machine, 2 failed; 16 in CI, 2 failed, 611 job-minutes this week</td><td>no longer runs here</td></tr>
+<tr class="new"><td>Tier engine · tests-nightly · tests.run</td><td>not run here</td><td>runs here: 22 on this machine, 2 failed; 16 in CI, 2 failed, 611 job-minutes this week</td></tr>
+</table></div></main></div></div></div>
+</body>
+</html>
