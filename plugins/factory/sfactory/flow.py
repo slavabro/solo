@@ -39,7 +39,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from . import config as config_mod
-from . import configbranch, confighome
+from . import configbranch, confighome, gitfacts
 from . import gh as gh_mod
 from . import engine as engine_mod
 from . import lenses
@@ -3600,12 +3600,11 @@ def skills_at(root: Path, ref: str, skills_dirs: list[str]) -> dict[str, str]:
     """The repo's own skills as committed at `ref`: name -> description."""
     texts = {}
     for d in skills_dirs:
-        listed = subprocess.run(["git", "ls-tree", "--name-only", f"{ref}:{d}"], cwd=root, capture_output=True, text=True)
-        for name in listed.stdout.split() if listed.returncode == 0 else []:
-            shown = subprocess.run(["git", "show", f"{ref}:{d}/{name}/SKILL.md"], cwd=root, capture_output=True,
-                                   text=True)
-            if shown.returncode == 0:
-                texts.setdefault(name, shown.stdout)
+        listed = gitfacts.of_commit(root, ref, "ls-tree", "--name-only", "{commit}:" + d)
+        for name in (listed or "").split():
+            shown = gitfacts.text(root, ref, f"{d}/{name}/SKILL.md")
+            if shown is not None:
+                texts.setdefault(name, shown)
     return skill_descriptions(texts)
 
 
@@ -3803,11 +3802,10 @@ pinned = config_mod.pinned  # the one reader of a run's pin
 
 
 def _commit(root: Path, ref: str) -> str:
-    found = subprocess.run(["git", "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"], cwd=root,
-                           capture_output=True, text=True)
-    if found.returncode:
+    found = gitfacts.commit(root, ref)
+    if found is None:
         raise FlowError(f"{ref} is not a commit in {root}")
-    return found.stdout.strip()
+    return found
 
 
 def pin_run(root: Path, run_id: str, rev: config_mod.Revision) -> config_mod.Revision:

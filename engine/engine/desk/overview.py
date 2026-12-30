@@ -102,12 +102,14 @@ def counted(runs: list[Any], now: float) -> Counted:
 @dataclass(frozen=True)
 class Window:
     """The overview.runs reading's value: the runs started in the trend's window and the endings kept with their
-    steps, read together behind the page, so a refresh reads neither (the problem rows and the endings line), and what
-    of them turns with time alone, as of the read (`counted`)."""
+    steps, read together behind the page, so a refresh reads neither (the problem rows and the endings line), what
+    of them turns with time alone, as of the read (`counted`), and how completely the steps that ended badly said
+    why (`measured`: it reads each run's project for its own words, so it is made behind the page too)."""
 
     runs: list[Any]  # runlog.Run, newest first
     endings: Mapping[tuple[str, int], Any]  # runlog.endings_of over those runs
     counted: Counted = Counted()
+    measured: Mapping[str, Any] | None = None  # runlog.measure_of over those runs and endings; None: not measured
 
 
 @dataclass(frozen=True)
@@ -121,6 +123,7 @@ class Reads:
     runs: list[Any] = field(default_factory=list)  # runlog.Run started in the last `days`, newest first
     # the endings kept with those runs' steps (runlog.endings_of), read with them (Window); None: read when told
     endings: Mapping[tuple[str, int], Any] | None = None
+    measured: Mapping[str, Any] | None = None  # Window.measured: the endings line draws it and reads nothing
     running: dict[str, Reading[Any]] = field(default_factory=dict)  # project → its open runs (ops.FlowRunNow), named
     steps: dict[str, Reading[Any]] = field(default_factory=dict)  # project → process → step id → name (ops.flow_step_names)
     ci: dict[str, Reading[Any]] = field(default_factory=dict)  # project → its CI snapshot (sfactory/ci/model.py)
@@ -861,12 +864,10 @@ def needs_html(broken: list[Problem]) -> str:
 
 def endings_line(r: Reads) -> str:
     """How completely the steps that ended badly in the page's window were recorded (runlog.measure_of, the
-    `ending-measure` read's own count, over the runs the page read): its finding as a line of the trends, naming its
-    window; none when no step ended badly in it."""
-    if runs_unknown(r) is not None:
-        return ""
-    measured = runlog.measure_of(r.runs, r.endings)
-    if not measured["ended"]:
+    `ending-measure` read's own count, made with the read of the runs, behind the page): its finding as a line of the
+    trends, naming its window; none when no step ended badly in it."""
+    measured = r.measured
+    if runs_unknown(r) is not None or measured is None or not measured["ended"]:
         return ""
     return f'<p class="note">In the last {e(plural(r.days, "day"))}: {e(measured["says"])}</p>'
 

@@ -82,20 +82,29 @@ def _table(path: Path, _stamp: int) -> dict[str, Any]:
     return tomllib.loads(path.read_text())
 
 
+@cache
+def _factory_catalogue() -> endings.Catalogue:
+    return endings.Catalogue([_factory()])
+
+
+@lru_cache(maxsize=64)  # built once per change of the project's file: a page of runs asks for it once a row
+def _catalogue_with(path: Path, stamp: int) -> endings.Catalogue:
+    return endings.Catalogue([_factory(), _table(path, stamp)])
+
+
 def catalogue(root: Path, strict: bool = False) -> endings.Catalogue:
     """The factory's catalogue with the project's beside it. A project file that does not load is `factory sdlc
     check`'s to name (`strict`); every other reader says so once in the log and tells with the factory's table."""
-    factory = _factory()
     own = project_file(root)
     if own is None or not own.is_file():
-        return endings.Catalogue([factory])
+        return _factory_catalogue()
     try:
-        return endings.Catalogue([factory, _table(own, own.stat().st_mtime_ns)])
+        return _catalogue_with(own, own.stat().st_mtime_ns)
     except (endings.CatalogueError, tomllib.TOMLDecodeError, KeyError, TypeError, ValueError, OSError) as e:
         if strict:
             raise endings.CatalogueError(f"{own}: {e}") from e
         _broken_once(str(own), str(e))
-        return endings.Catalogue([factory])
+        return _factory_catalogue()
 
 
 def own_kinds(root: Path) -> frozenset[str]:

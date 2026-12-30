@@ -694,7 +694,8 @@ class Desk:
 
     def _runs_read(self, days: int) -> overview.Window:
         runs = list(runlog.started_since(overview.since_trend(days)))  # runlog is untyped here: its runs, as a list
-        return overview.Window(runs, runlog.endings_of(runs), overview.counted(runs, time.time()))
+        endings = runlog.endings_of(runs)
+        return overview.Window(runs, endings, overview.counted(runs, time.time()), runlog.measure_of(runs, endings))
 
     def answered(self, settings: EngineSettings, days: int | None) -> Reading[list[dict[str, Any]]]:
         """Decisions answered, every one or those in the last `days`, kept behind the pages (`answered`): with no value
@@ -718,6 +719,7 @@ class Desk:
             answered_today=overview.answered_today(answered.value or [], settings),
             counted=runs.value.counted if runs.value else None,
             runs=runs.value.runs if runs.value else [], endings=runs.value.endings if runs.value else None,
+            measured=runs.value.measured if runs.value else None,
             running={name: self.readings.ask("flow.runs", name)
                      for name in projects},  # each project's open runs, named, as the production console reads them
             steps={name: self.readings.ask("flow.steps", name)

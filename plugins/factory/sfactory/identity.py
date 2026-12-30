@@ -11,9 +11,10 @@ so the slug reads back), so every segment is checked: letters, digits, `.`, `_` 
 from __future__ import annotations
 
 import re
-import subprocess
 from collections import Counter
 from pathlib import Path
+
+from . import gitfacts
 
 LOCAL = "local"
 GITHUB = "github.com"
@@ -51,14 +52,14 @@ def from_remote(url: str) -> str | None:
 
 
 def of(root: Path) -> str:
-    """The project id of the checkout at `root` (a worktree's id is its repository's). Read each time (one quick git
-    call): a remote that changes, or a folder cloned again, is never seen as it was. IdentityError when `root` is not
-    there: a checkout that is gone has no id to read, so whoever keeps it must know its id another way."""
+    """The project id of the checkout at `root` (a worktree's id is its repository's). Read from where origin is now
+    (gitfacts.origin_url, asked of git again whenever the repository's config changed): a remote that changes, or a
+    folder cloned again, is never seen as it was. IdentityError when `root` is not there: a checkout that is gone has
+    no id to read, so whoever keeps it must know its id another way."""
     root = root.expanduser().resolve()
     if not root.is_dir():
         raise IdentityError(f"{root} is not a folder, so its repository can't be read")
-    got = subprocess.run(["git", "remote", "get-url", "origin"], cwd=root, capture_output=True, text=True)
-    if got.returncode == 0 and (project := from_remote(got.stdout)):
+    if (url := gitfacts.origin_url(root)) and (project := from_remote(url)):
         return project
     return check(f"{LOCAL}/{_safe(_main_folder(root).name)}")
 
@@ -66,10 +67,7 @@ def of(root: Path) -> str:
 def _main_folder(root: Path) -> Path:
     """The folder of the checkout whose repository `root` is: `root` itself, or for a worktree (a run's) the main
     checkout's, so a local project keeps one id in all its worktrees."""
-    got = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=root,
-                         capture_output=True, text=True)
-    common = Path(got.stdout.strip()) if got.returncode == 0 and got.stdout.strip() else None
-    return common.parent if common is not None and common.name == ".git" else root
+    return gitfacts.main_folder(root)
 
 
 def _safe(name: str) -> str:

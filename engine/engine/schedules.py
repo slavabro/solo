@@ -25,7 +25,6 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import subprocess
 import threading
 from dataclasses import dataclass, field, replace
 from datetime import timedelta
@@ -48,7 +47,7 @@ from temporalio.api.common.v1 import Payload
 from temporalio.service import RPCError, RPCStatusCode
 
 from engine import attributes
-from engine.factory import config, deploy_records, events, flow, identity, install, targets, ui_fmt
+from engine.factory import config, deploy_records, events, flow, gitfacts, identity, install, targets, ui_fmt
 from engine.models import FlowInput, FlowRef, schedule_of
 from engine.settings import TASK_QUEUE, EngineSettings
 from engine.support import catalog
@@ -137,19 +136,18 @@ def read_committed(root: Path) -> Committed:
             "Until it is back, nothing of it is read from its default branch alone and its schedules stay as they "
             "are."))
     ref = rev.code
-    found = subprocess.run(["git", "rev-parse", "--verify", "--quiet", ref], cwd=root, capture_output=True, text=True)
-    configured = subprocess.run(["git", "rev-parse", "--verify", "--quiet", rev.config], cwd=root, capture_output=True,
-                                text=True).stdout.strip() if rev.config else ""
+    found = gitfacts.at(root, ref)  # each asked of the repository's reader: no process per look
+    configured = (gitfacts.at(root, rev.config) or "") if rev.config else ""
     # A refusal is "the repo's own" or "the engine is older" by what the deploy source's code reads: so a read is kept per
     # commit of the repo (its code and its config) AND of the deploy source (a source fetched since may read what it
     # could not).
-    key = found.stdout.strip() + "+" + configured + "@" + install.deploy_source_commit()
+    key = (found or "") + "+" + configured + "@" + install.deploy_source_commit()
     with _COMMITTED_LOCK:
-        kept = _COMMITTED.get(root) if not found.returncode else None
+        kept = _COMMITTED.get(root) if found is not None else None
     if kept is not None and kept[0] == key:
         return kept[1]
-    read = _read_committed(root, name, rev, found.returncode)
-    if not found.returncode:
+    read = _read_committed(root, name, rev, int(found is None))
+    if found is not None:
         with _COMMITTED_LOCK:
             _COMMITTED[root] = (key, read)
     return read

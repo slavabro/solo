@@ -8,6 +8,7 @@ import contextlib
 import io
 import json
 import os
+import subprocess
 import tempfile
 import unittest
 import sys
@@ -183,7 +184,7 @@ class OpsServerTest(unittest.IsolatedAsyncioTestCase, Isolated):
     async def test_a_read_never_fetches(self):
         await ops.reconcile(self.client, self.settings)
         with mock.patch.object(schedules, "fetch_default", side_effect=AssertionError("a read fetched")), \
-             mock.patch.object(schedules.subprocess, "run", wraps=schedules.subprocess.run) as run:
+             mock.patch.object(subprocess, "run", wraps=subprocess.run) as run:
             snap = await ops.snapshot(self.client, self.settings)
         self.assertIsNone(snap.repos[0].problem)
         self.assertFalse([c for c in run.call_args_list if "fetch" in c.args[0]])
