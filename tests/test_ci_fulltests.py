@@ -9,6 +9,7 @@ import os
 import sys
 import tempfile
 import unittest
+from datetime import timezone
 from pathlib import Path
 from unittest import mock
 
@@ -26,6 +27,7 @@ from sfactory.merge import cli as merge_cli  # noqa: E402
 from sfactory.merge.lane import refused_words  # noqa: E402
 from sfactory.merge.forge import ForgeError  # noqa: E402
 from sfactory.merge.model import Check  # noqa: E402
+from sfactory.ui import fmt  # noqa: E402
 
 CI_TOML = """[ci]
 provider = "github-actions"
@@ -50,6 +52,8 @@ def run(pid, workflow="CI", state=State.PASSED, branch="lane/3", commit="c1", jo
         updated=NOW - 3000, event="push", attempt=1) -> Pipeline:
     return Pipeline(pid, workflow, state, branch, commit, event, "t", created, updated, attempt=attempt,
                     jobs=tuple(jobs))
+
+AT_NOW = "2027-01-15T08:00:00+00:00"  # test_ci.NOW, as the CI memory keeps a moment (UTC, to the second)
 
 
 class Stub(FakeProvider):
@@ -243,6 +247,33 @@ class SettingsTest(unittest.TestCase):
                 self.assertTrue(words[0].isupper() and words.endswith("."), words)
 
 
+class RefusedDropsTest(StateCase):
+    """The names whose drop the CI system refused for good, kept in the CI port's memory (ci/control.py)."""
+    NAME = "local/p"
+
+    def test_a_refusal_kept_again_keeps_its_first_since_and_takes_the_new_words(self):
+        control.refuse_drop(self.NAME, "pr-42", "protected", now=NOW)
+        control.refuse_drop(self.NAME, "pr-42", "protected by a rule", now=NOW + 3600)
+        self.assertEqual(control.refused_drops(self.NAME), {"pr-42": ("protected by a rule", AT_NOW)})
+
+    def test_letting_go_of_a_name_not_kept_writes_nothing(self):
+        control.refuse_drop(self.NAME, "pr-42", "", now=NOW)
+        self.assertFalse(control._memory_path(self.NAME).exists())
+        control.refuse_drop(self.NAME, "pr-42", "protected", now=NOW)
+        before = control._memory_path(self.NAME).read_bytes()
+        control.refuse_drop(self.NAME, "pr-7", "", now=NOW + 60)
+        self.assertEqual(control._memory_path(self.NAME).read_bytes(), before)
+        control.refuse_drop(self.NAME, "pr-42", "", now=NOW + 60)
+        self.assertEqual(control.refused_drops(self.NAME), {})
+
+    def test_an_entry_that_cannot_be_read_is_left_out(self):
+        control.write_memory(self.NAME, {control.REFUSED: {"pr-1": "protected", "pr-2": {"since": AT_NOW},
+                                                           "pr-3": {"reason": "protected", "since": AT_NOW}}})
+        self.assertEqual(control.refused_drops(self.NAME), {"pr-3": ("protected", AT_NOW)})
+        control.write_memory(self.NAME, {control.REFUSED: ["pr-1"]})
+        self.assertEqual(control.refused_drops(self.NAME), {})
+
+
 class ReadTest(StateCase):
     def setUp(self):
         super().setUp()
@@ -296,9 +327,11 @@ class ReadTest(StateCase):
         refused = fulltests.summary(t)["refused"]
         self.assertEqual([(r["name"], r["reason"], r["words"]) for r in refused],
                          [("pr-42", reason, refused_words("pr-42", reason))])
-        self.assertTrue(refused[0]["since"])
-        line = next(x for x in fulltests.text(t).splitlines() if x.startswith("    NOT DROPPED pr-42 since "))
-        self.assertIn(refused_words("pr-42", reason), line)
+        self.assertEqual(refused[0]["since"], AT_NOW)  # NOW in UTC, to the second (control._now_iso)
+        line = next(x for x in fulltests.text(t, timezone.utc).splitlines() if x.startswith("    NOT DROPPED pr-42 "))
+        self.assertEqual(line, f"    NOT DROPPED pr-42 since {fmt.instant(AT_NOW, timezone.utc)}: "
+                               f"{refused_words('pr-42', reason)}")
+        self.assertIn("since Fri 15 Jan 08:00: ", line)
 
     def test_nulls_where_unread_and_flows_that_cannot_be_read(self):
         t = fulltests.read(self.root, self.provider(broken="gh: no answer"), NOW)

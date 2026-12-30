@@ -1,12 +1,14 @@
 """A store's format is held to its version (sfactory/stores.py: a change to a store's tables is a new version). Each
 SQLite store's current version has its format recorded in tests/store_formats.json, read from a store `stores.open_db`
 makes, never from its SCHEMA's text, so a comment or spacing is no change. The guard fails when a store's format is not
-what its version recorded; the contract case opens a file an earlier build made (the recorded format) with today's code
-and reads every table and column today's code declares. Both are found from `stores.STORES`."""
+what its version recorded, and when that record is not the one the version was recorded with (the fingerprint STORES
+pins); the contract case opens a file an earlier build made (the recorded format) with today's code and reads every
+table and column today's code declares. Both are found from `stores.STORES`."""
 
 from __future__ import annotations
 
 import ast
+import hashlib
 import json
 import sqlite3
 import sys
@@ -83,12 +85,33 @@ def problem(store: stores.Store, now: dict, record: dict) -> str:
     if was is None:
         return (f"{store.name} v{store.version}: no format recorded for this version; add it to "
                 f"tests/store_formats.json under {store.name!r}: "
-                f"{json.dumps({str(store.version): now}, sort_keys=True)}")
+                f"{json.dumps({str(store.version): now}, sort_keys=True)}, and pin it in sfactory/stores.py STORES: "
+                f"recorded={fingerprint(now)!r}")
     if now != was:
         return (f"{store.name} v{store.version}: its format is not what version {store.version} recorded "
                 f"({changes(was, now)}). A store's format is never migrated, and every installed file keeps the "
                 "recorded one: make it a new version (sfactory/stores.py STORES) and record that, or put it back.")
     return ""
+
+
+def fingerprint(fmt: dict) -> str:
+    """A recorded format's fingerprint, as a store of STORES pins it (`Store.recorded`)."""
+    return hashlib.sha256(json.dumps(fmt, sort_keys=True, separators=(",", ":")).encode()).hexdigest()[:16]
+
+
+def edited(store: stores.Store, record: dict) -> str:
+    """Why the record of the store's version is not the one that version was recorded with, in words; "" when it is
+    (or none is recorded yet: `problem` says so)."""
+    fmt = record.get(store.name, {}).get(str(store.version))
+    if fmt is None or fingerprint(fmt) == store.recorded:
+        return ""
+    if not store.recorded:
+        return (f"{store.name} v{store.version}: pin its record's fingerprint in sfactory/stores.py STORES: "
+                f"recorded={fingerprint(fmt)!r}")
+    return (f"{store.name} v{store.version}: its record in tests/store_formats.json is not the one version "
+            f"{store.version} was recorded with (sfactory/stores.py STORES pins {store.recorded}, the record is "
+            f"{fingerprint(fmt)}). A version's record never changes, as no installed file of it does: put the record "
+            "back, and make a new version for a new format.")
 
 
 def create(fmt: dict) -> str:
@@ -132,6 +155,22 @@ class FormatGuardTest(unittest.TestCase):
         lane = stores.BY_NAME["lane"]
         said = problem(lane, made(lane, self.folder, literal(lane, lane.schema) + ADDED_BY_891), recorded())
         for words in ("lane v1", "table refused_drops added", "make it a new version", "or put it back"):
+            self.assertIn(words, said)
+
+    def test_each_versions_record_is_the_one_it_was_recorded_with(self):
+        record = recorded()
+        found = [p for s in sqlite_stores() if (p := edited(s, record))]
+        self.assertEqual(found, [], "\n".join(found))
+
+    def test_a_record_edited_to_fit_a_changed_format_names_the_store_and_what_to_do(self):
+        """891's change with the lane's record of version 1 edited to fit it: the format guard passes, this does not."""
+        lane = stores.BY_NAME["lane"]
+        changed = made(lane, self.folder, literal(lane, lane.schema) + ADDED_BY_891)
+        record = {**recorded(), "lane": {str(lane.version): changed}}
+        self.assertEqual(problem(lane, changed, record), "")
+        said = edited(lane, record)
+        for words in ("lane v1", f"pins {lane.recorded}", "never changes", "put the record back",
+                      "make a new version"):
             self.assertIn(words, said)
 
     def test_spacing_and_comments_are_no_change(self):

@@ -452,6 +452,13 @@ def _standing(project: str, log: Any, now: dt.datetime, wanted: dict[str, str], 
     return out
 
 
+def unread(key: str) -> str:
+    """The key of the case a standing read raises when it cannot be read, beside the key of the fact it reads: its own,
+    so an operation keyed on the fact (`end-stop` on `limits`) never applies to it, a fact's open case never hides it,
+    and it never keeps a fact's place once the read works (its read's `ours` claims it, and clears it then)."""
+    return f"{key}:unread"
+
+
 def _failed(e: BaseException) -> str:
     """What failed in a standing read, in the read's own words: an operation's refusal as it says it; a store's error
     with the store's file and the code that read it (the deepest frame in a store's owner, sfactory/stores.py STORES),
@@ -472,7 +479,8 @@ def _limits(settings: EngineSettings, project: str, log: Any, now: dt.datetime) 
     the person ends the stop (the case's `end-stop`, asked)."""
     reading = ops.limits(settings, project)
     wanted = {factory_limits.CASE_KEY: f"The line is over a limit: {reading.says()}"} if reading.stops else {}
-    return _standing(project, log, now, wanted, lambda key: key == factory_limits.CASE_KEY, "limits")
+    return _standing(project, log, now, wanted,
+                     lambda key: key in (factory_limits.CASE_KEY, unread(factory_limits.CASE_KEY)), "limits")
 
 
 def _landing(settings: EngineSettings, project: str, log: Any, now: dt.datetime) -> list[EmitInput]:
@@ -533,7 +541,7 @@ async def sweep(client: Client, settings: EngineSettings, repo: Path, now: dt.da
             words = f"{owner} could not be read: {_failed(e)}"  # its read once it reads again), and the sweep goes on
             said.append(words)
             cases = await asyncio.to_thread(_standing, cfg.project, support.log, now,
-                                            {key: words[0].upper() + words[1:]}, lambda key: False, tag)
+                                            {unread(key): words[0].upper() + words[1:]}, lambda key: False, tag)
         for case in cases:
             await flow_acts.emit(client, settings, case.model_copy(update={"repo": str(repo)}))
     known = await facts(client, settings, support, repo, now)

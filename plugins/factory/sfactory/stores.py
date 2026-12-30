@@ -18,7 +18,7 @@ takes its path from `path` (a test refuses a `.v<N>` name built anywhere else), 
 others without anyone remembering to. What holds a change to that rule: each SQLite store names the constant of its
 owner that holds its tables (`schema`), and tests/test_store_formats.py compares the format `open_db` makes from it with
 what its version recorded (tests/store_formats.json), so a table, a column or a rule added without a new version fails
-CI.
+CI; and each pins its record's fingerprint (`recorded`), so the record of a version is never edited to fit.
 
 `factory engine upgrade` deletes a store's older files (sfactory/engine.py, `prune_stores`; `prune` here): every
 version older than the current build's that no installed build uses, and `<name><suffix>`, the name a store had before
@@ -72,6 +72,10 @@ class Store:
     # access aids (`open_db`'s `indexes`); tests/test_store_formats.py holds the format to the version's record
     schema: str = ""
     indexes: str = ""
+    # the fingerprint of the format this version recorded (tests/store_formats.json): a version's record never changes,
+    # as no installed file of it does, so a record edited to fit a changed format fails the guard unless this changes
+    # too, here, beside the version it would have to change instead
+    recorded: str = ""
 
     @property
     def file(self) -> str:
@@ -81,22 +85,24 @@ class Store:
 STORES = (
     # a change to runlog.SCHEMA is a new version
     Store("runs", 5, ".db", "sfactory/runlog.py", "FACTORY_RUNS_DB", "outputs", "SELECT id FROM runs",
-          schema="SCHEMA", indexes="INDEXES"),
+          schema="SCHEMA", indexes="INDEXES", recorded="7cb00a92d80b530d"),
     # the last run number each flow took in each second on this machine, which every run log's version numbers on
     # from: its form never changes (a new version would number from 0 again)
-    Store("run-ids", 1, ".db", "sfactory/runlog.py", schema="NUMBERS"),
+    Store("run-ids", 1, ".db", "sfactory/runlog.py", schema="NUMBERS", recorded="4af09ab6e1859159"),
     # retired: a flow's reads at its trigger are Temporal's (engine/attributes.py READ). No code makes version 2, so an
     # upgrade deletes version 1 as any older version
     Store("trigger-reads", 2, ".db"),
-    Store("api", 1, ".db", "engine/tokens.py", schema="SCHEMA"),
+    Store("api", 1, ".db", "engine/tokens.py", schema="SCHEMA", recorded="b5af380d4241557f"),
     # what was seen, by project: one JSON file each; 2: the newest succeeded rollout too
     Store("production-events", 2, "", "engine/watch.py"),
     Store("agent-proof", 1, ".json", "sfactory/agentprobe.py"),  # what the agent probe last proved, by project
     # the landing lane's order and outcomes
-    Store("lane", 1, ".db", "sfactory/merge/queue.py", "FACTORY_LANE_DB", schema="SCHEMA", indexes="INDEXES"),
-    Store("line", 1, ".db", "sfactory/limits.py", schema="SCHEMA"),  # the crossings a person ended the stop for
+    Store("lane", 1, ".db", "sfactory/merge/queue.py", "FACTORY_LANE_DB", schema="SCHEMA", indexes="INDEXES",
+          recorded="b42b4670fc7c80a8"),
+    # the crossings a person ended the stop for
+    Store("line", 1, ".db", "sfactory/limits.py", schema="SCHEMA", recorded="f36b93026f8fbee9"),
     Store("support", 1, ".db", "runtime/factory_runtime/support/bindings/sqlite/store.py", "FACTORY_SUPPORT_DB",
-          schema="SCHEMA", indexes="INDEXES"),
+          schema="SCHEMA", indexes="INDEXES", recorded="1b8b2c6558dd4417"),
 )
 BY_NAME = {s.name: s for s in STORES}
 

@@ -713,6 +713,18 @@ wait = "#tests"
   mocking `ops.landing`, so the traceback is the real one.
 - [x] (build) The lane tests' fixture project was `p<id>`, which is no project id, and the CI memory keys its file by
   a project id (`identity.slug`). Decided: the fixture is `local/p<id>`, as the lane is always given one.
+- [x] (build, from the review) The unreadable read's case key. The design gave it the read's own key (`landing`,
+  `limits`), which made one key stand for two facts: support.toml's `end-stop` (keyed on `limits`) was offered for limits
+  that could not be read, a lane's open hold case hid the unreadable lane, and a read that worked again kept the
+  "could not be read" title. Decided: its own key, `<key>:unread` (`landing:unread`, `limits:unread`, service.py
+  `unread`), which no operation's `when` matches. Each read's `ours` claims it, so it clears on the next read that
+  works, and the fact's own case is raised in its own words. The acceptance criterion's "one `landing` case" is met as
+  one case of the lane (`landing:unread`).
+- [x] (build, from the review) What keeps the record append-only. Decided: each SQLite store in `STORES` pins its
+  version's record's fingerprint (`Store.recorded`, sha256 of the record's canonical JSON, 16 hex), and
+  `test_store_formats.py` fails when the record is not the pinned one, naming the store and "put the record back, and
+  make a new version". Editing a version's record now means changing that version's identity in the registry beside
+  `version`, not only the test data; no git history is read, so the check is the same in CI and on a laptop.
 - [ ] After it lands (by hand, as the ask says): drop the hand-added `refused_drops` table from this machine's
   `~/.local/state/solo/lane.v1.db` and remove the kept copy. Recommended: done by the person once the change is
   deployed, since nothing reads the table then. Other machines need nothing: their `lane.v1.db` never had it.

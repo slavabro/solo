@@ -43,7 +43,8 @@ CREATE INDEX IF NOT EXISTS entries_updated ON entries(project, updated);  -- the
 QUEUED, TESTING, LANDED, OUT, GONE = "queued", "testing", "landed", "out", "gone"
 STATES = (QUEUED, TESTING, LANDED, OUT, GONE)
 WAITING = (QUEUED, TESTING)
-CASE_KEY = "landing"  # support's case while the lane holds; `landing:<pr>` for a change made by hand it put out
+CASE_KEY = "landing"  # support's case while the lane holds; `landing:<pr>` for a change made by hand it put out;
+# `landing:unread` while the lane cannot be read (engine/support/service.py `unread`)
 
 
 @dataclass(frozen=True)
