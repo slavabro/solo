@@ -1219,6 +1219,34 @@ def _paged(items: Iterable[Any], p: dict[str, str]) -> list[Any]:
     return list(itertools.islice(items, start, start + per))
 
 
+def _runs_of(p: dict[str, str]) -> Iterator[Any]:
+    """The runs a read asks for, newest first, read as they are walked: every run, or one project's (project=) and
+    one flow's (flow=)."""
+    project, flow = (p.get("project") or "").strip(), (p.get("flow") or "").strip()
+    runs: Iterator[Any] = factory_runlog.each(project, **({"process": flow} if flow else {}))
+    return runs
+
+
+def _runs_read(ctx: Ctx, p: dict[str, str]) -> list[Any]:
+    """A page of runs (`_paged`), narrowed to one kind (kind=, a runlog.KINDS key) by the one classification,
+    runlog.kind, with who waits as the inbox's reader finds it (ops.waits): read only when a kind is asked for."""
+    runs = _runs_of(p)
+    if asked := (p.get("kind") or "").strip():
+        if asked not in factory_runlog.KIND:
+            raise Refused("kind: one of " + ", ".join(factory_runlog.KIND))
+        waiting = ops.waits(ctx.settings).ids
+        runs = (r for r in runs if factory_runlog.kind(r, waiting) == asked)
+    return _paged(runs, p)
+
+
+def _run_kinds(ctx: Ctx, p: dict[str, str]) -> dict[str, Any]:
+    """How many runs of each kind (runlog.tally), narrowed as `runs` is, each kind with its words and whether the Runs
+    page offers it in one tap; `all`: every run counted."""
+    counted = factory_runlog.tally(_runs_of(p), ops.waits(ctx.settings).ids)
+    return {"kinds": [{"key": k.key, "word": k.word, "runs": counted[k.key], "quick": k.quick}
+                      for k in factory_runlog.KINDS], "all": sum(counted.values())}
+
+
 def _window(p: dict[str, str]) -> int | None:
     """The `days` a read is narrowed to: none or `all` is every record (a view's window is the person's, never ours)."""
     raw = (p.get("days") or "").strip()
@@ -1314,8 +1342,11 @@ READS: dict[str, Read] = {r.name: r for r in (
          "(project= one project; days=, else the history the engine keeps): ended, complete, legacy (from before the "
          "record), each fallback by step and kind with its sentence, and `says`, the finding in words",
          _ending_measure),
-    Read("runs", "/runs", "every flow run, newest first, a page at a time (per, page)",
-         lambda ctx, p: _paged(factory_runlog.each(), p)),
+    Read("runs", "/runs", "every flow run, newest first, a page at a time (per, page); project= and flow= narrow it to "
+         "one project's or one flow's runs, kind= to one kind of run (a key run-kinds lists)", _runs_read),
+    Read("run-kinds", "/runs/kinds", "how many runs of each kind, the one way every face tells runs apart: each kind's "
+         "key, words, count and whether the Runs page offers it in one tap (quick), and all: every run; project= and "
+         "flow= narrow it as runs does", _run_kinds),
     Read("run", "/runs/{id}", "one run: its steps and what each did (actions: each command and its exit; a `woke` "
          "row is the event a waiting step's wait was for, ts when it happened and seconds the lag to hear it), with "
          "the files each step attempt kept (by name and size), and where its machine time was lost (`lost`: each "

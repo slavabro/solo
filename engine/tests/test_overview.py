@@ -475,7 +475,7 @@ class UnreadTest(unittest.TestCase):
 
 
 class RunCountTest(unittest.TestCase):
-    """The Overview counts runs the Runs page's way (pages.run_outcome)."""
+    """The Overview counts runs the Runs page's way (runlog.outcome)."""
 
     def test_stopped_and_rejected_didnt_finish_and_a_refused_run_didnt_start(self):
         day = [run("ok", 1), run("stopped", 2), run("rejected", 3), run("skipped", 4), run(None, 5)]

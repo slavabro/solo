@@ -17,7 +17,7 @@ from dataclasses import dataclass, field, fields, replace
 from datetime import datetime, timezone
 from functools import partial
 from pathlib import Path
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from typing import Any
 from urllib.parse import parse_qsl, quote, urlencode, urlsplit
 from zoneinfo import ZoneInfo
@@ -901,10 +901,6 @@ def runlog_holds(held: str, data: dict[str, str] | None = None) -> str:
     return said[:1].upper() + said[1:]
 
 
-RUN_OUTCOME_WORDS = {"open": "Still open", "didnt_finish": "Didn’t finish", "didnt_start": "Didn’t start",
-                     "finished": "Finished"}  # a heading per RUN_OUTCOMES, in the order a reader looks
-
-
 def run_took(r: Any) -> float | None:
     """How long an ended run took, in seconds; None while it is open."""
     return ((datetime.fromisoformat(r.ended) - datetime.fromisoformat(r.started)).total_seconds()
@@ -931,32 +927,38 @@ def logged_run_state(r: Any) -> str:
         mark("paused", "Waiting") if r.open_step is None else mark("running", "Running"))
 
 
-def runs_list(runs: list[Any]) -> ui_list.Spec[Any]:
-    """The Runs list's registry: narrowed by flow, project and how it counts (run_outcome), grouped by any of them;
-    newest first. A new filter is one more `Facet`."""
-    order = list(RUN_OUTCOME_WORDS)
+def runs_list(runs: list[Any], waiting: Collection[str] = frozenset()) -> ui_list.Spec[Any]:
+    """The Runs list's registry: narrowed by flow, project and kind (runlog.kind; `waiting`: the runs that wait for a
+    person), grouped by any of them; newest first. Its quick views are the kinds a person comes to see first
+    (runlog.Kind.quick), then All. A new filter is one more `Facet`."""
     flows = sorted({r.process for r in runs})
     projects_ = sorted({r.project for r in runs})
+    order = list(runlog.KIND)
+
+    def kind(r: Any) -> runlog.Kind:
+        return runlog.KIND[runlog.kind(r, waiting)]
 
     def words(r: Any) -> list[str]:
         return [w for w in (r.id, r.project, project_label(r.project), r.process, r.target, r.who, r.event,
-                            RUN_OUTCOME_WORDS[run_outcome(r)]) if w]
+                            kind(r).word) if w]
 
     return ui_list.Spec(
         "/runs", name=lambda r: r.subject or r.id, words=words, per=50,
         facets=(ui_list.Facet("flow", "Flow", [ui_list.Choice(f, f) for f in flows], lambda r: (r.process,)),
                 ui_list.Facet("project", "Project", [ui_list.Choice(p, project_label(p)) for p in projects_],
                               lambda r: (r.project,)),
-                ui_list.Facet("state", "State", [ui_list.Choice(k, w) for k, w in RUN_OUTCOME_WORDS.items()],
-                              lambda r: (run_outcome(r),))),
+                ui_list.Facet("state", "State", [ui_list.Choice(k.key, k.word) for k in runlog.KINDS],
+                              lambda r: (kind(r).key,))),
         groupings=(ui_list.ONE_LIST,
                    ui_list.Grouping("flow", "Flow", lambda r: ui_list.Band(0, r.process, r.process)),
                    ui_list.Grouping("project", "Project",
                                     lambda r: ui_list.Band(0, r.project, project_label(r.project))),
                    ui_list.Grouping("state", "State", lambda r: ui_list.Band(
-                       order.index(run_outcome(r)), run_outcome(r), RUN_OUTCOME_WORDS[run_outcome(r)]))),
+                       order.index(kind(r).key), kind(r).key, kind(r).word))),
         sorts=(ui_list.Sort("started", "Newest first", lambda r: datetime.fromisoformat(r.started).timestamp()),
-               ui_list.Sort("took", "Took longest", run_took)))
+               ui_list.Sort("took", "Took longest", run_took)),
+        quick=(*(ui_list.Quick(k.key, k.word, {"state": k.key}) for k in runlog.KINDS if k.quick),
+               ui_list.Quick("all", "All")))
 
 
 def runs_columns(settings: EngineSettings, step: str = "",
@@ -987,18 +989,19 @@ def runs_columns(settings: EngineSettings, step: str = "",
 
 def flow_runs_html(runs: list[Any], settings: EngineSettings, project: str = "",
                    args: Mapping[str, str] | None = None, step: str = "", reasons: Mapping[str, str] | None = None,
-                   none: str = "", behind: bool = False) -> str:
+                   none: str = "", behind: bool = False, waiting: Collection[str] = frozenset()) -> str:
     """The latest flow runs (`project`: whose), from the run log (every run in the engine), newest first; narrowed,
-    grouped and sorted through the list's toolbar (`args`: the address's choices). `step`: each run links to that step's
-    latest attempt on its page; `reasons`: run id → the words kept with that step's bad attempt, a Reason column when
-    given; `none`: what an empty list says instead of how to start a run; `behind`: a figure's runs, no toolbar."""
+    grouped and sorted through the list's quick views and toolbar (`args`: the address's choices; `waiting`: the runs
+    that wait for a person, runlog.kind). `step`: each run links to that step's latest attempt on its page; `reasons`:
+    run id → the words kept with that step's bad attempt, a Reason column when given; `none`: what an empty list says
+    instead of how to start a run; `behind`: a figure's runs, no toolbar."""
     if not runs:
         if none:
             return f'<p class="note">{e(none)}</p>'
         on = f" on {e(project_label(project))}" if project else ""
         return (f'<p class="note">No flow has run{on} yet. Start one with <code>factory engine flow run</code> '
                 '(<code>/factory:run</code> in a session starts and watches one the same way).</p>')
-    state = ui_list.State.read(runs_list(runs), {**({"project": project} if project else {}), **(args or {})})
+    state = ui_list.State.read(runs_list(runs, waiting), {**({"project": project} if project else {}), **(args or {})})
     out = "" if behind else str(ui.toolbar(state, runs, "run", "Search runs"))
     page = state.paged(runs)
     if not page.bands:
@@ -1007,11 +1010,13 @@ def flow_runs_html(runs: list[Any], settings: EngineSettings, project: str = "",
 
 
 def runs_page(settings: EngineSettings, flow_runs: list[Any], project: str = "", args: Mapping[str, str] | None = None,
-              behind: tuple[Any, Any, str, str, str] | None = None) -> str:
-    """The latest flow runs, from the run log: every project's, or one's (its Runs tab). With `behind` (the figure's
-    `flowstats.Metric`, its own times, its step, the step's name, the URL of every run of the flow), `flow_runs` are
-    the runs that figure counts (`ops.runs_behind`), said in words first, each linked to its step and with the words
-    kept with it."""
+              behind: tuple[Any, Any, str, str, str] | None = None, waits: Reading[ops.Waits] | None = None) -> str:
+    """The latest flow runs, from the run log: every project's, or one's (its Runs tab), with a quick filter for each
+    kind a person comes to see (runlog.KINDS). `waits`: who waits on what (Desk.waits_read), which tells a run waiting
+    for a person from one that runs; while a run is open the page says how current that read is (as_of). With `behind`
+    (the figure's `flowstats.Metric`, its own times, its step, the step's name, the URL of every run of the flow),
+    `flow_runs` are the runs that figure counts (`ops.runs_behind`), said in words first, each linked to its step and
+    with the words kept with it."""
     if behind is not None:
         metric, times, step, step_name, all_runs = behind
         whys = getattr(times, "whys", ())
@@ -1020,12 +1025,14 @@ def runs_page(settings: EngineSettings, flow_runs: list[Any], project: str = "",
         body += part("Runs", flow_runs_html(flow_runs, settings, project, None, step, reasons,
                                             "No run counts in this figure.", True))
         return layout(f"Runs behind {metric.label.lower()}", "/runs", settings, None, body, project=project, tab="runs")
+    waiting = waits.value.ids if waits is not None and waits.value is not None else frozenset()
+    current = as_of(waits) if waits is not None and any(not r.ended for r in flow_runs) else ""
     older = info("Every run, newest first, a page at a time. Each run's steps, spend and log are on its page.")
     said = tally_words(run_tally(flow_runs))
     finding = ((f"{plural(len(flow_runs), 'run')}: " + ", ".join(said) if said
                 else f"{plural(len(flow_runs), 'run')}, all finished well") if flow_runs else "")
     body = ((lede(e(finding.rstrip(": ")) + ".") if finding else "")
-            + part("Flow runs", flow_runs_html(flow_runs, settings, project, args), older))
+            + part("Flow runs", current + flow_runs_html(flow_runs, settings, project, args, waiting=waiting), older))
     return layout(f"{project_label(project)} runs" if project else "Runs", "/runs", settings, None, body,
                   project=project, tab="runs")
 
@@ -1330,26 +1337,13 @@ RESULT_MARKS = {"ok": ("done", "Done"), "approved": ("done", "Approved"), "faile
                 "interrupted": ("interrupted", "Interrupted"), "budget": ("stopped", "Cost cap reached"),
                 "skipped": ("skipped", "Skipped")}  # a step: its `when` wasn't set
 RUN_RESULT_MARKS = {**RESULT_MARKS, "skipped": ("skipped", "Didn’t start")}  # a run: refused at its start, says why
-RUN_FINISHED = frozenset({"ok", "approved"})  # a run's results that are a finish; skipped didn't start; the rest didn't finish
-RUN_OUTCOMES = ("finished", "didnt_finish", "didnt_start", "open")  # how every page counts runs (run_outcome)
-
-
-def run_outcome(run: Any) -> str:
-    """How a run counts, the one way every page counts it: open (not ended), finished (ok, approved), didnt_start
-    (refused at its start, RUN_RESULT_MARKS' "Didn’t start") or didnt_finish (ended any other way: failed, stopped,
-    rejected, interrupted, no answer, its cost cap)."""
-    if not run.ended:
-        return "open"
-    if run.result in RUN_FINISHED:
-        return "finished"
-    return "didnt_start" if run.result == "skipped" else "didnt_finish"
 
 
 def run_tally(runs: list[Any]) -> dict[str, int]:
-    """How many runs of each outcome (RUN_OUTCOMES), every key present."""
-    out = dict.fromkeys(RUN_OUTCOMES, 0)
+    """How many runs of each outcome (runlog.OUTCOMES, the kinds counted at a glance), every key present."""
+    out = dict.fromkeys(runlog.OUTCOMES, 0)
     for r in runs:
-        out[run_outcome(r)] += 1
+        out[runlog.outcome(r)] += 1
     return out
 
 

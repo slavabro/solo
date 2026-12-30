@@ -351,14 +351,34 @@ class ComponentsTest(unittest.TestCase):
                                r".*How this is counted</summary>.*Counted by hand")
         self.assertNotIn("<details", ui.summary("4 books"))
 
+    def test_a_quick_view_keeps_the_filters_it_does_not_name(self):
+        """Test 2: quick views that set the tag alone keep the shelf and the search; on shelf b, Cells is new and long
+        and apes is new."""
+        spec = replace(SPEC, quick=(Quick("all", "All"), Quick("new", "New", {"tag": "new"}),
+                                    Quick("long", "Long", {"tag": "long"})))
+        self.assertEqual(spec.quick_keys, frozenset({"tag"}))
+        on_b = state(spec, shelf="b")
+        all_, new, long = spec.quick
+        self.assertEqual([on_b.count_of(q, BOOKS) for q in spec.quick], [2, 2, 1])
+        self.assertEqual((on_b.quick_url(new), on_b.quick_url(all_)), ("/books?shelf=b&tag=new", "/books?shelf=b"))
+        self.assertTrue(on_b.in_quick(all_))
+        chosen = state(spec, tag="long", shelf="b")
+        self.assertTrue(chosen.in_quick(long) and not chosen.in_quick(all_))
+        self.assertEqual(dict(chosen.with_quick(new).chosen), {"shelf": "b", "tag": "new"})
+        self.assertEqual(chosen.quick_url(new), "/books?shelf=b&tag=new")
+        self.assertEqual(state(spec, shelf="b", q="cells").count_of(new, BOOKS), 1)  # under the search too
+
     def test_quick_views_stand_above_the_toolbar(self):
-        """Test 5."""
+        """Test 5: a row of pills, the one in use shaded, ticked and aria-current, never colour alone."""
         out = ui.toolbar(state(QUICK, tag="new", view="table"), BOOKS, "book")
-        self.assertLess(out.index('aria-label="Quick views"'), out.index('class="toolbar"'))
-        self.assertIn('<a href="/books?view=table&amp;tag=new" aria-current="page">New <span class="count">2</span></a>', out)
+        self.assertLess(out.index('<nav class="quick" aria-label="Quick views">'), out.index('class="toolbar"'))
+        self.assertIn('<a href="/books?view=table&amp;tag=new" aria-current="true"><span class="tick" aria-hidden="true">'
+                      '✓</span>New <span class="count">2</span></a>', out)
         self.assertIn('<a href="/books?view=table">All <span class="count">4</span></a>', out)
         self.assertIn('<a href="/books?view=table&amp;shelf=b&amp;tag=long">Long in Biology', out)
         self.assertEqual(out.split("</nav>")[0].count("aria-current"), 1)
+        self.assertEqual(out.split("</nav>")[0].count("✓"), 1)
+        self.assertNotIn("tone", out.split("</nav>")[0])  # no status colour on a pill
         self.assertNotIn("aria-current", ui.quick_views(state(QUICK, tag="new", shelf="a"), BOOKS))  # neither one
         self.assertEqual(ui.quick_views(state(), BOOKS), "")
 

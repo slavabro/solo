@@ -623,5 +623,39 @@ class WaitTimesTest(ReasonsTest):
         self.assertEqual(runlog.remind("open", 1, "approve", 1200.0), 2)
 
 
+class KindTest(unittest.TestCase):
+    """How a run is told apart (`runlog.kind`) and counted at a glance (`runlog.outcome`), from its state, its result
+    and who waits: no store, runs built here."""
+
+    @staticmethod
+    def made(rid: str, result: str | None) -> runlog.Run:
+        ended = None if result is None else "2026-12-01T10:00:00+00:00"
+        return runlog.Run(rid, "p", "", "feature", "task", rid, "desk", "", "engine", "plan",
+                          "2026-12-01T09:00:00+00:00", ended, result)
+
+    def test_a_run_is_told_apart_by_its_state_its_result_and_who_waits(self):
+        expect = {"asks": (None, "waiting", "open"), "works": (None, "running", "open"),
+                  "ok": ("ok", "finished", "finished"), "approved": ("approved", "finished", "finished"),
+                  "failed": ("failed", "failed", "didnt_finish"), "slept": ("interrupted", "failed", "didnt_finish"),
+                  "stopped": ("stopped", "stopped", "didnt_finish"), "no": ("rejected", "stopped", "didnt_finish"),
+                  "cap": ("budget", "stopped", "didnt_finish"), "late": ("timeout", "stopped", "didnt_finish"),
+                  "refused": ("skipped", "didnt_start", "didnt_start"), "odd": ("nonsense", "failed", "didnt_finish")}
+        runs = [self.made(rid, result) for rid, (result, _, _) in expect.items()]
+        waiting = {"asks"}
+        for r in runs:
+            _, kind, outcome = expect[r.id]
+            self.assertEqual((runlog.kind(r, waiting), runlog.outcome(r)), (kind, outcome), r.id)
+            self.assertIn(runlog.kind(r, waiting), runlog.KIND)
+            self.assertIn(runlog.outcome(r), runlog.OUTCOMES)
+            self.assertEqual(runlog.KIND[runlog.kind(r, waiting)].outcome, runlog.outcome(r))  # derived, not a second
+        self.assertEqual(runlog.kind(runs[0]), "running")  # nobody said it waits: it runs
+        counted = runlog.tally(runs, waiting)
+        self.assertEqual(set(counted), set(runlog.KIND))
+        self.assertEqual(sum(counted.values()), len(runs))
+        self.assertEqual((counted["waiting"], counted["failed"], counted["stopped"], counted["finished"]), (1, 3, 4, 2))
+        for k in ("waiting", "failed", "stopped", "finished"):
+            self.assertTrue(runlog.KIND[k].quick, k)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -30,6 +30,8 @@ and a new `run-kinds` read gives the counts, so the CLI lists runs by the same k
 | 12 | `engine/tests/test_api.py` | Modify | Tests `runs` narrowed by kind and flow, `run-kinds` counts, and that an unknown kind is refused |
 | 13 | `engine/tests/test_flow_desk.py` | Modify | Tests the Runs page pills, their counts, the chosen one and the project kept. The State filter test uses a kind. Every run result shown has a kind |
 | 14 | `engine/tests/test_overview.py` | Modify | The `RunCountTest` docstring names `runlog.outcome`, the classification it now checks |
+| 15 | `engine/tests/test_backlog_engine.py` | Modify | The backlog's chosen quick view is now `aria-current="true"` with the ✓ tick (the pill markup) |
+| 16 | `docs/designs/desk.md` | Modify | "Runs are counted one way" names `runlog.kind` and the kinds, not the removed `pages.run_outcome` |
 
 ## Technical Design
 
@@ -397,8 +399,8 @@ def runs_project() -> str:
 
 ```markdown
 <!-- docs/designs/design-system.md — the `tabs` row, and a row added after it -->
-| `tabs` | A project's places, the parts of one detail page, each with its count; the address holds the tab | Quick views: `quick_views` |
-| `quick_views` (in `toolbar`) | A list's named views as a row of pills above its toolbar, each with its count, the one in use shaded, ticked and `aria-current`; choosing one keeps the filters it does not set and the search | A filter of one value: Add filter |
+| `tabs` | A project's places, the parts of one detail page, each with its count; the address holds the tab | Quick views (in `toolbar`) |
+| Quick views (in `toolbar`) | A list's named views as a row of pills above its toolbar, each with its count, the one in use shaded, ticked and `aria-current`; choosing one keeps the filters it does not set and the search | A filter of one value: Add filter |
 <!-- the "Quick views first" rule row -->
 | Quick views first | A named set of filters above the toolbar, as pills, each with its count under the other filters and the search; choosing one changes only the filters the quick views set |
 ```

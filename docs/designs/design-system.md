@@ -88,7 +88,7 @@ Never a grid of cards for facts: facts of many things are a table, of one thing 
 | Inbox | Waiting, Answered | none, Project | oldest first | queue |
 | Backlog (one project) | All, In a flow, Blocked | lanes: milestone, department, kind, priority, none | plan order | Board, List, Plan |
 | Backlog (every project) | All, In a flow, Blocked | Project, none | plan order | table, a row a task |
-| Runs | All, Running, Waiting for you, Didn't finish, Today | Day, Flow, Project, none | newest | table |
+| Runs | Waiting for a person, Failed, Stopped, Finished, All (`runlog.KINDS`) | none, Flow, Project, State | newest | table |
 | Flows | All, On a schedule, Attached to none | none, Department, What starts it, Who has it | name | Table (Department is a column), Cards |
 | All projects | — | none | waiting first | table |
 | CI runs | All, Failed, Running | none, Project | newest | table |
@@ -141,7 +141,8 @@ Light and dark follow the system setting. No state is told by colour alone: ever
 | `table`, `list_table` | Rows to compare; framed, compact, underlined links | Named values of one thing: `facts` |
 | `Fold` (a row of `table`) | A row whose detail is read on demand | Detail everyone needs: a column |
 | table footer (`list_table`) | Page size, paging, shown columns | A table that is not a list |
-| `tabs` | A project's places, the parts of one detail page, quick views, each with its count; the address holds the tab | |
+| `tabs` | A project's places, the parts of one detail page, each with its count; the address holds the tab | Quick views (in `toolbar`) |
+| Quick views (in `toolbar`) | A list's named views as a row of pills above its toolbar, each with its count, the one in use shaded, ticked and `aria-current`; choosing one keeps the filters it does not set and the search | A filter of one value: Add filter |
 | `facts` | A detail page's facts, as a grid | A comparison |
 | `toolbar` (quick views, search, Add filter, Group, view, Sort) | Narrowing and arranging a list | Anything a page draws by hand |
 | `picker` | Giving a thing to some of a list | Bulk actions on a list |
@@ -211,7 +212,7 @@ found by). No page writes a control, a band or a list table of its own.
 
 | Rule | What it means |
 |---|---|
-| Quick views first | A named set of filters above the toolbar, each with its count |
+| Quick views first | A named set of filters above the toolbar, as pills, each with its count under the other filters and the search; choosing one changes only the filters the quick views set |
 | Add filter, then chips | Each filter in use is a tag to remove; "Clear all" from two |
 | The address is the view | Quick view, filters, search, group, sort, view, page, page size and hidden columns are all in it. An unknown value of a choice is the default; an unknown filter value matches nothing |
 | A choice starts at page one | Changing a filter, search, group, sort or page size goes back to the first page |

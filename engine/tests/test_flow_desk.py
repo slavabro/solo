@@ -1584,13 +1584,65 @@ class RunsPageTest(unittest.TestCase):
                             who="", session="", executor="engine", billing="plan",
                             started="2026-11-30T08:00:00+00:00", ended="2026-11-30T08:02:00+00:00", result="failed")
         for args, kept, gone in (({"flow": "feature"}, "id=f-1", "id=f-3"), ({"project": "web"}, "id=f-3", "id=f-1"),
-                                 ({"state": "didnt_finish"}, "id=f-3", "id=f-1")):
+                                 ({"state": "failed"}, "id=f-3", "id=f-1")):
             html = pages.flow_runs_html([failed, done], settings, args=args)
             self.assertIn(kept, html, args)
             self.assertNotIn(gone, html, args)
             [(key, value)] = args.items()
             self.assertIn(f"/runs?group=flow&amp;{key}={value}", html)  # grouping keeps the filter
         self.assertIn("Flow: feature", pages.runs_page(settings, [failed, done], args={"flow": "feature"}))
+
+    @staticmethod
+    def made(rid: str, result: str | None, project: str = "demo") -> runlog.Run:
+        ended = None if result is None else "2026-11-30T08:02:00+00:00"
+        return runlog.Run(id=rid, project=project, root="/x", process="feature", target="task", subject=rid, who="",
+                          session="", executor="engine", billing="plan", started="2026-11-30T08:00:00+00:00",
+                          ended=ended, result=result)
+
+    @staticmethod
+    def pills(html: str) -> str:
+        return html.split('<nav class="quick" aria-label="Quick views">', 1)[1].split("</nav>", 1)[0]
+
+    def test_the_quick_filters_count_each_kind_and_keep_the_project(self):
+        """#913: a pill for each kind a person comes to see, then All, each with its count by runlog.kind; the chosen
+        one is shaded, ticked and aria-current, and each keeps the project of a project's Runs tab."""
+        settings = settings_mod.EngineSettings(time_zone="UTC")
+        runs = [self.made("asks", None), self.made("works", None), self.made("broke", "failed"),
+                self.made("halted", "stopped"), self.made("refused-by-you", "rejected"), self.made("done", "ok"),
+                self.made("elsewhere", "stopped", "web")]
+        waits = known(ops.Waits({"asks": ""}))
+        pills = self.pills(pages.runs_page(settings, runs, waits=waits))
+        for words, count in (("Waiting for a person", 1), ("Failed", 1), ("Stopped", 3), ("Finished", 1), ("All", 7)):
+            self.assertIn(f'{words} <span class="count">{count}</span></a>', pills)
+        self.assertLess(pills.index("Waiting for a person"), pills.index("Failed"))
+        self.assertLess(pills.index("Finished"), pills.index("All"))
+        self.assertIn('<a href="/runs" aria-current="true">', pills)  # nothing chosen: All is in use
+        self.assertEqual(pills.count("aria-current"), 1)
+        demo = [r for r in runs if r.project == "demo"]
+        html = pages.runs_page(settings, demo, "demo", {"state": "stopped"}, waits=waits)
+        pills = self.pills(html)
+        self.assertIn('<a href="/runs?project=demo&amp;state=stopped" aria-current="true"><span class="tick" '
+                      'aria-hidden="true">✓</span>Stopped <span class="count">2</span></a>', pills)
+        self.assertIn('<a href="/runs?project=demo&amp;state=failed">Failed', pills)
+        self.assertIn('<a href="/runs?project=demo">All <span class="count">6</span></a>', pills)
+        self.assertEqual(pills.count("aria-current"), 1)
+        listed = html.split("</nav>", 1)[1]
+        for shown in ("id=halted", "id=refused-by-you"):
+            self.assertIn(shown, listed)
+        for gone in ("id=asks", "id=broke", "id=done", "id=elsewhere"):
+            self.assertNotIn(gone, listed)
+
+    def test_every_run_result_shown_has_a_kind(self):
+        """The page's run-result marks and the run log's kinds are two owners: each result shown is told apart."""
+        for result in pages.RUN_RESULT_MARKS:
+            self.assertIn(result, runlog.ENDED_KINDS)
+
+    def test_a_run_whose_waits_were_not_read_says_so(self):
+        """Who waits could not be read: no run counts as waiting, and the page says why rather than guess."""
+        settings = settings_mod.EngineSettings(time_zone="UTC")
+        html = pages.runs_page(settings, [self.made("asks", None)], waits=Reading(None, error="the inbox is locked"))
+        self.assertIn('Waiting for a person <span class="count">0</span>', self.pills(html))
+        self.assertIn("the inbox is locked", html)
 
 
 class CostsRenderTest(unittest.TestCase):

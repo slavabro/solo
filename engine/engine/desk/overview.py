@@ -1059,21 +1059,21 @@ def runlog_unread(r: Reads, title: str, href: str) -> str | None:
 
 
 def runs_trend(r: Reads, settings: EngineSettings) -> str:
-    """Runs per day, counted the Runs page's way (pages.run_outcome): finished or open solid, didn't finish hollow,
+    """Runs per day, counted the Runs page's way (runlog.outcome): finished or open solid, didn't finish hollow,
     didn't start dashed."""
     if (unknown := runlog_unread(r, "Runs per day", "/runs")) is not None:
         return unknown
     days = by_day(r, settings)
-    parts = {k: dict.fromkeys(days, 0.0) for k in pages.RUN_OUTCOMES}
+    parts = {k: dict.fromkeys(days, 0.0) for k in runlog.OUTCOMES}
     for x in r.runs:
         d = datetime.fromtimestamp(_started(x), settings.zone).date().isoformat()
         if d in parts["open"]:
-            parts[pages.run_outcome(x)][d] += 1
+            parts[runlog.outcome(x)][d] += 1
     tally = {k: int(sum(v.values())) for k, v in parts.items()}
     total = sum(tally.values())
     if not total:
         return tile("Runs per day", "/runs", empty(f"No flow ran in the last {r.days} days."), fact="0")
-    whole = [sum(parts[k][d] for k in pages.RUN_OUTCOMES) for d in days]
+    whole = [sum(parts[k][d] for k in runlog.OUTCOMES) for d in days]
     chart = str(ui.bars([parts["finished"][d] + parts["open"][d] for d in days],
                         f"Runs per day, the last {r.days} days, today last",
                         last=peak_words(days, whole, lambda v: str(int(v))),
@@ -1087,7 +1087,7 @@ def runs_trend(r: Reads, settings: EngineSettings) -> str:
         latest_of.setdefault((x.project, x.process), x.id)
 
     def needs(x: Any) -> bool:
-        return x.id in waits or (latest_of[(x.project, x.process)] == x.id and pages.run_outcome(x) == "didnt_finish")
+        return x.id in waits or (latest_of[(x.project, x.process)] == x.id and runlog.outcome(x) == "didnt_finish")
     shown, folded = ui_list.fold(r.runs, needs, r.glance)
     latest = ui_detail.plain_list(f'{mark(*run_mark(x))} '
                                   f'{link(pages.run_url_of(x.project, x.process, x.id), subject_words(r, x))} '

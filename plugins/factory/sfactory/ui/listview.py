@@ -135,6 +135,11 @@ class Spec(Generic[T]):
         return {"view": self.views[0].key if self.views else "", "group": self.groupings[0].key,
                 "sort": self.sorts[0].key, "q": "", "per": str(self.per), "page": "1", "hide": ""}
 
+    @property
+    def quick_keys(self) -> frozenset[str]:
+        """The filters the list's quick views set: choosing one changes these only, every other filter stays."""
+        return frozenset(k for q in self.quick for k in q.filters)
+
 
 @dataclass(frozen=True)
 class Page(Generic[T]):
@@ -210,8 +215,23 @@ class State(Generic[T]):
                   if f.key != skip and (self.chosen.get(f.key) or f.default)]
         return [x for x in items if all(value in f.of(x) for f, value in wanted) and self.found(x)]
 
+    def with_quick(self, quick: Quick) -> State[T]:
+        """This state with `quick` chosen: its filters in place of the quick views' own, every other filter and the
+        search kept."""
+        kept = {k: v for k, v in self.chosen.items() if k not in self.spec.quick_keys}
+        return replace(self, chosen={**kept, **quick.filters})
+
     def count_of(self, quick: Quick, items: Sequence[T]) -> int:
-        return len(replace(self, chosen=dict(quick.filters)).shown(items))
+        """How many items `quick` would show, under the other filters and the search in use."""
+        return len(self.with_quick(quick).shown(items))
+
+    def quick_url(self, quick: Quick) -> str:
+        """The list's address with `quick` chosen (`with_quick`)."""
+        return self.url(**{k: quick.filters.get(k, "") for k in self.spec.quick_keys})
+
+    def in_quick(self, quick: Quick) -> bool:
+        """Whether `quick` is the view in use: the quick views' filters in use are exactly its own."""
+        return {k: v for k, v in self.chosen.items() if k in self.spec.quick_keys} == dict(quick.filters)
 
     def paged(self, items: Sequence[T]) -> Page[T]:
         """The arranged list's page in use; a page past the end is the last one."""

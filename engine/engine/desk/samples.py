@@ -411,6 +411,41 @@ def overview() -> str:
                                            "session."))
 
 
+# ---- the Runs page -----------------------------------------------------------------------------------------------
+
+WAITING_RUN = "feature-delivery-21"  # the sample run that waits for a person
+
+
+def flow_runs() -> list[runlog.Run]:
+    """The run log's latest runs over two projects, newest first: one waits for a person, one runs, and the rest
+    ended each way a run ends."""
+    def ran(n: int, hours: float, result: str | None, process: str = "feature-delivery",
+            project: str = PROJECT) -> runlog.Run:
+        start = NOW - timedelta(hours=hours)
+        end = None if result is None else (start + timedelta(minutes=20)).isoformat()
+        return runlog.Run(f"{process}-{n}", project, f"/srv/{project}", process, "task", str(n), "desk", "", "engine",
+                          "plan", start.isoformat(), end, result)
+
+    return [ran(21, 0.2, None), ran(20, 0.5, None), ran(19, 1, "failed"), ran(18, 2, "ok"),
+            ran(7, 3, "stopped", "upgrade", "acme/site"), ran(17, 4, "ok"), ran(6, 5, "failed", "upgrade", "acme/site"),
+            ran(16, 6, "rejected"), ran(15, 8, "ok"), ran(14, 9, "skipped"), ran(13, 10, "ok"), ran(12, 12, "budget"),
+            ran(11, 14, "ok"), ran(10, 16, "interrupted"), ran(9, 20, "ok")]
+
+
+def _waits() -> Reading[ops.Waits]:
+    return Reading(ops.Waits({WAITING_RUN: ""}), _T)
+
+
+def runs() -> str:
+    """Every project's runs with the quick filters: 1 waiting for a person, 3 failed, 3 stopped, 6 finished, 15 in all."""
+    return pages.runs_page(settings(), flow_runs(), waits=_waits())
+
+
+def runs_project() -> str:
+    """`acme/shop`'s Runs tab: the same quick filters, counted over its runs alone, the project kept in each."""
+    return pages.runs_page(settings(), [r for r in flow_runs() if r.project == PROJECT], PROJECT, waits=_waits())
+
+
 # ---- the report page ---------------------------------------------------------------------------------------------
 
 def report_record() -> dict[str, Any]:
@@ -996,10 +1031,11 @@ PAGES: dict[str, Callable[[], str]] = {"run": run, "run-going": run_going, "run-
                                        "project-settings": project_settings, "review": review, "rules": rules,
                                        "line": line, "project-settings-unmoved": project_settings_unmoved,
                                        "confirm-revert": confirm_revert, "confirm-flow-live": confirm_flow_live,
-                                       "endings-settings": endings_settings}
+                                       "endings-settings": endings_settings, "runs": runs,
+                                       "runs-project": runs_project}
 
 ROUTES: dict[str, str] = {"/": "overview", "/flows": "flows", "/engine": "engine", "/fleet": "fleet",
-                          "/costs": "costs", "/production": "production-list", "/rules": "rules"}
+                          "/costs": "costs", "/production": "production-list", "/rules": "rules", "/runs": "runs"}
 """The Desk's own path of each sample whose real page needs no query: a look names the path the change touched.
 `/production` is the list of products (`production-list`), not the one-product console (`production`): the server
 draws `pages.production_page` there, and the keep-in-step test is what found it."""
@@ -1020,7 +1056,6 @@ UNSAMPLED: dict[str, str] = {
     "/ci": "no sample yet: the `ci` sample is one project's page (/ci/project), not every project's",
     "/ci/project": "needs ?project: under /sample/ci",
     "/ci/pipeline": "needs ?project and ?id: under /sample/ci-pipeline",
-    "/runs": "no sample yet: the page reads the run log",
     "/backlog": "with no ?project the index of every repo's backlog (no sample yet); with one its board, under "
                 "/sample/backlog-board, and a task's details under /sample/backlog-task",
     "/backlog/new": "needs ?project: under /sample/new-task",

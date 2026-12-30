@@ -311,7 +311,7 @@ class BacklogEngineTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
             self.assertIn(">Show all ", page)
             # narrowed through the list toolbar: the filter in use is a tag, its quick view is the current one
             self.assertIn('aria-label="Remove filter In a flow: Yes"', page)
-            self.assertRegex(page, r'<a href="[^"]*in_flow=1" aria-current="page">In a flow')
+            self.assertRegex(page, r'<a href="[^"]*in_flow=1" aria-current="true"><span class="tick" aria-hidden="true">✓</span>In a flow')
             self.assertNotIn('class="bfilters', page)
             status, _, page = self.get(f"/backlog?project={PROJECT}&group=none")  # Group is the board's lanes
             self.assertEqual(status, 200, page)

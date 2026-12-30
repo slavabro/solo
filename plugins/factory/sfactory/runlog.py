@@ -23,6 +23,7 @@ the old session executor keeps `session` in its history); spend per step joins i
                                                 `says` its own record when no step says why
     lose_trust(project, process, step, reason, run) / trust_lost(...)   D-8: a trusted step asks again, and why
     get(run_id) -> Run | None;  runs(project, process, since) -> list[Run];  recent(limit) -> list[Run]
+    kind(run, waiting) / outcome(run) / tally(runs, waiting)   how a run is told apart (KINDS) and counted at a glance
     step_times(project, process, since, before) -> {step: [seconds]}   what each step of a flow took, when it passed
     why(run, seq, when=) -> endings.Told | None why a step or the run ended, as every face tells it: the one reader of
                                                 the record; endings_of(run_ids), words_of(run), ending_measure(...) read
@@ -48,7 +49,7 @@ import datetime as dt
 import json
 import re
 import sqlite3
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -202,6 +203,51 @@ class Run:
         """The run as plain data, without its root and its stored record (`why` tells that)."""
         return {k: getattr(self, k) for k in RUN_FIELDS if k not in ("root", "says")} | {
             "steps": [s.__dict__ for s in self.steps]}
+
+
+@dataclass(frozen=True)
+class Kind:
+    """A kind of run, the one way every face tells runs apart: its key (an address's and the API's), its words, the
+    outcome it counts in at a glance (OUTCOMES), and whether a person comes to see it first (`quick`: the Runs list
+    offers it in one tap)."""
+    key: str
+    word: str
+    outcome: str
+    quick: bool = False
+
+
+OUTCOMES = ("finished", "didnt_finish", "didnt_start", "open")  # how a page counts runs at a glance (`outcome`)
+KINDS = (Kind("waiting", "Waiting for a person", "open", True), Kind("failed", "Failed", "didnt_finish", True),
+         Kind("stopped", "Stopped", "didnt_finish", True), Kind("running", "Running", "open"),
+         Kind("didnt_start", "Didn’t start", "didnt_start"),
+         Kind("finished", "Finished", "finished", True))  # in the order a reader looks
+KIND = {k.key: k for k in KINDS}
+ENDED_KINDS = {"ok": "finished", "approved": "finished", "skipped": "didnt_start",  # skipped: refused at its start
+               "failed": "failed", "interrupted": "failed",  # its work or its machine broke
+               "stopped": "stopped", "rejected": "stopped", "budget": "stopped", "timeout": "stopped",
+               "changes": "stopped", "revise": "stopped"}  # a person, a limit or no answer ended it
+# an ended run's result → its kind (a KINDS key); a result not named here failed
+
+
+def kind(run: Run, waiting: Collection[str] = frozenset()) -> str:
+    """How a run is told apart (a KINDS key): open, it waits for a person (its id in `waiting`, the runs the inbox's
+    reader finds waiting, ops.waits) or it runs; ended, by its result (ENDED_KINDS)."""
+    if not run.ended:
+        return "waiting" if run.id in waiting else "running"
+    return ENDED_KINDS.get(run.result or "", "failed")
+
+
+def outcome(run: Run) -> str:
+    """How a run counts at a glance (an OUTCOMES key), its kind's: whether it waits does not change that it is open."""
+    return KIND[kind(run)].outcome
+
+
+def tally(runs: Iterable[Run], waiting: Collection[str] = frozenset()) -> dict[str, int]:
+    """How many runs of each kind, every KINDS key present."""
+    out = dict.fromkeys(KIND, 0)
+    for r in runs:
+        out[kind(r, waiting)] += 1
+    return out
 
 
 SLOT = "slot"  # the run data of a run that takes a slot, recorded at its start: counting needs no flow of any project

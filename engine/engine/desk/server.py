@@ -1200,7 +1200,8 @@ class Desk:
             project = args.get("project", "")
             if "figure" in args:  # the runs behind one figure: a read, it changes nothing
                 return self.runs_behind_page(settings, args)
-            return Response(200, pages.runs_page(settings, runlog.recent(project=project), project, args))
+            return Response(200, pages.runs_page(settings, runlog.recent(project=project), project, args,
+                                                 waits=self.waits_read(settings)))
         if path == "/engine":
             live = self.live(settings)
             running = self.feeds(settings)  # its value None: the page says why the feeds couldn't be read

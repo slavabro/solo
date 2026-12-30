@@ -926,6 +926,39 @@ class FlowsReadTest(Fixture, unittest.TestCase):
             page = api.encode(api.run(entry, ctx, {**values, "per": "5"}))
         self.assertEqual([c["target"] for c in page], [f"key{n}" for n in range(49, 44, -1)])
 
+    def test_runs_narrow_by_kind_and_flow_and_the_kinds_are_counted(self):
+        """#913: /runs takes kind= and flow=, /runs/kinds counts each kind and all, by runlog.kind with who waits as
+        the inbox's reader finds it; an unknown kind is refused, and without kind= who waits is not read."""
+        now = datetime.now(timezone.utc)
+        write_run([{"id": "asks", "process": "upgrade", "started": 600, "ended": None, "result": None},
+                   {"id": "works", "process": "upgrade", "started": 500, "ended": None, "result": None},
+                   {"id": "broke", "process": "feature", "started": 400, "ended": 300, "result": "failed"},
+                   {"id": "slept", "process": "upgrade", "started": 350, "ended": 300, "result": "interrupted"},
+                   {"id": "capped", "process": "upgrade", "started": 300, "ended": 200, "result": "budget"},
+                   {"id": "done", "process": "feature", "started": 200, "ended": 100, "result": "ok"}], now)
+        ctx = api.Ctx(self.settings, "cli", lambda op: self.fail("a read needs no engine"), readings=Readings())
+
+        def read(path: str, **args: str) -> Any:
+            entry, values, _ = api.match("GET", path)
+            return api.encode(api.run(entry, ctx, {**values, **args}))
+
+        with mock.patch.object(ops, "waits", return_value=ops.Waits({"asks": ""})) as waits:
+            self.assertEqual([r["id"] for r in read("/runs")], ["done", "capped", "slept", "broke", "works", "asks"])
+            waits.assert_not_called()
+            self.assertEqual([r["id"] for r in read("/runs", kind="waiting")], ["asks"])
+            self.assertEqual([r["id"] for r in read("/runs", kind="failed")], ["slept", "broke"])
+            self.assertEqual([r["id"] for r in read("/runs", kind="failed", flow="feature")], ["broke"])
+            self.assertEqual([r["id"] for r in read("/runs", flow="feature")], ["done", "broke"])
+            counted = read("/runs/kinds")
+            with self.assertRaises(api.Refused):
+                read("/runs", kind="nope")
+        by = {k["key"]: k for k in counted["kinds"]}
+        self.assertEqual({k: by[k]["runs"] for k in ("waiting", "running", "failed", "stopped", "finished")},
+                         {"waiting": 1, "running": 1, "failed": 2, "stopped": 1, "finished": 1})
+        self.assertEqual(counted["all"], 6)
+        self.assertTrue(by["waiting"]["quick"] and not by["running"]["quick"])
+        self.assertEqual(by["waiting"]["word"], "Waiting for a person")
+
 
 if __name__ == "__main__":
     unittest.main()

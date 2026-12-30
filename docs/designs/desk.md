@@ -134,9 +134,11 @@ Windows: Engine › │ Machines › │ Not built yet: Incidents (#135) │ Ide
   keeps (`retention_days`), from four or more; its usual is their median. The Running stage names the slowest open
   step and its usual. The same definition says what is slow on a report's timeline and on a CI run, and which wait
   for a runner is long.
-- **Runs are counted one way** on every page (`pages.run_outcome`, beside the result marks): finished (ok, approved),
-  didn't finish (failed, stopped, rejected, interrupted, no answer, its cost cap), didn't start (refused at its start)
-  and still open.
+- **Runs are counted one way** on every page and in the API (`runlog.kind`, `runlog.KINDS`): waiting for a person
+  (open, the inbox's reader finds it waiting), running (open otherwise), failed (failed, interrupted), stopped
+  (stopped, rejected, no answer, changes asked, its cost cap), didn't start (refused at its start) and finished (ok,
+  approved). At a glance (`runlog.outcome`) the kinds fold into finished, didn't finish, didn't start and still open.
+  The Runs page and a project's Runs tab offer waiting for a person, failed, stopped, finished and all as quick filters.
 - **Trends** are small multiples, two by two, each a tile with its finding as its fact and its page as its title, a
   day chart labelled with today's value and the peak, its days the engine's (`time_zone`): runs per day (finished
   or open solid, didn't finish hollow, didn't start dashed: shapes, not colours), spend per day (today darkest), CI
