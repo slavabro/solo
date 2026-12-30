@@ -420,12 +420,15 @@ def document(title: str, here: str, main: str, nav: Sequence[ui_frame.NavSection
     """The one HTML document every page is, the preview's included (desk/preview.py). `templates`: the `<template>`s
     the page's script copies (the held part's "Updated" note), in the head, so no page's body carries a control it is
     not showing."""
+    from engine.desk import assets  # it is made of this module's script, so it is read when a page is drawn
+
     zone = f' data-zone="{e(ui.zone_name())}"' if ui.zone_name() else ""  # what the script writes a time in
     return (f'<!doctype html><html lang="en"{zone}><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1">'
-            f'<title>{e(title)} · Solo Desk</title><link rel="icon" href="{ICON_PATH}" type="image/svg+xml">'
-            '<link rel="stylesheet" href="/desk.css">'
-            f'<script src="/desk.js" defer></script>{templates}</head><body>'
+            f'<title>{e(title)} · Solo Desk</title>'
+            f'<link rel="icon" href="{e(assets.address(ICON_PATH))}" type="image/svg+xml">'
+            f'<link rel="stylesheet" href="{e(assets.address("/desk.css"))}">'
+            f'<script src="{e(assets.address("/desk.js"))}" defer></script>{templates}</head><body>'
             f'{ui_frame.frame("Solo Desk", nav, here, main, status)}</body></html>')
 
 

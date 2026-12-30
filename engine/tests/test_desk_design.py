@@ -480,7 +480,7 @@ class PreviewTest(unittest.TestCase):
                 assert page is not None
                 icons = re.findall(r'<link rel="icon"[^>]*href="([^"]+)"', page[0])
                 self.assertEqual(len(icons), 1, "a page names its icon, or the browser asks for /favicon.ico")
-                asked = {*(icon for icon in icons if not icon.startswith("data:")), *re.findall(r'<(?:link|script|img|iframe)\b[^>]*\b(?:href|src)="(/[^"#?]*)', page[0])}
+                asked = {*(icon.partition("?")[0] for icon in icons if not icon.startswith("data:")), *re.findall(r'<(?:link|script|img|iframe)\b[^>]*\b(?:href|src)="(/[^"#?]*)', page[0])}
                 for path in sorted(asked - {"/kept"}):  # the framed report: its own page, its own test (DecidePageTest)
                     self.assertIsNotNone(preview.answer(path), path)
                     self.assertEqual(desk.page(path, {}, shown, "").body, preview.answer(path)[0], path)

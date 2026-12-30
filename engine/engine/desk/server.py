@@ -103,6 +103,10 @@ HEADERS = {
     "Cache-Control": "no-store",
     MARKER: "1",
 }
+# What a file asked for by its content's name is answered with (assets.address): that address never holds anything
+# else, so the browser keeps it and asks no more (`immutable`, RFC 8246). `max-age` must be a number: a year is the
+# longest a cache is asked to honour (RFC 9111 has no "for ever"); `private`, as the Desk is one signed-in person's.
+KEPT_FOR_GOOD = {"Cache-Control": "private, max-age=31536000, immutable"}
 SECRET = re.compile(r"(token=)[^&\s'\"]*")
 REFUSED = ("This is the Solo Desk. Open it with the link `factory engine desk` prints (`factory engine desk --open` "
            "opens it); the link signs this browser in.\n")
@@ -928,7 +932,7 @@ class Desk:
             return Response(200, pages.unreadable_page(settings, args["project"], tab))
         if path in assets.FILES:
             body, kind = assets.FILES[path]
-            return Response(200, body, f"{kind}; charset=utf-8")
+            return Response(200, body, f"{kind}; charset=utf-8", dict(KEPT_FOR_GOOD) if assets.named(path, args) else {})
         if path == "/design":
             return Response(200, pages.design_page(settings, args))
         if path == "/":
@@ -1925,6 +1929,9 @@ class Handler(BaseHTTPRequestHandler):
     desk: Desk
     server_version = "FactoryDesk"
     sys_version = ""
+    # a browser's connection is kept open for its next request (every answer but the stream says its length): a page
+    # and its files come down one connection, with no new one opened per click
+    protocol_version = "HTTP/1.1"
     # how long a connection's client may go silent, mid-request or idle between kept-alive requests, before its thread
     # is given back (StreamRequestHandler.timeout): a client that stopped sending says nothing to the server. The
     # engine's one liveness bound, heartbeat_timeout_seconds, set by make_server
@@ -1964,7 +1971,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(resp.status)
         sized = {} if resp.status == HTTPStatus.NOT_MODIFIED else {"Content-Type": resp.content_type,
                                                                    "Content-Length": str(len(body))}
-        for key, value in {**HEADERS, **resp.headers, **sized}.items():
+        closing = {"Connection": "close"} if self.close_connection else {}  # a body left unread: no next request
+        for key, value in {**HEADERS, **resp.headers, **sized, **closing}.items():
             self.send_header(key, value)
         self.end_headers()
         try:
@@ -1977,7 +1985,8 @@ class Handler(BaseHTTPRequestHandler):
         closing the stream leaves the hub."""
         assert resp.stream is not None
         self.send_response(resp.status)
-        for key, value in {**HEADERS, **resp.headers, "Content-Type": resp.content_type}.items():
+        for key, value in {**HEADERS, **resp.headers, "Content-Type": resp.content_type,
+                           "Connection": "close"}.items():  # its end is the connection's: it has no length to say
             self.send_header(key, value)
         self.end_headers()
         try:
@@ -1998,6 +2007,12 @@ class Handler(BaseHTTPRequestHandler):
         """Only failures, and never the query (a first visit carries the token)."""
         if str(code).isdigit() and int(code) >= HTTPStatus.INTERNAL_SERVER_ERROR:
             sys.stderr.write(f"factory desk: {self.command} {urlsplit(self.path).path} {code}\n")
+
+    def log_error(self, format: str, *args: Any) -> None:
+        """A kept-open connection whose browser sent nothing more to the bound (`timeout`) is given back: that is
+        how every one of them ends, so nothing is said of it."""
+        if not any(isinstance(arg, TimeoutError) for arg in args):
+            super().log_error(format, *args)
 
     def log_message(self, format: str, *args: Any) -> None:
         """Errors (log_error) only; anything that could quote the request line has its token blanked."""
