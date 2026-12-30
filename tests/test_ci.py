@@ -22,6 +22,8 @@ from ci_contract import StartContract, TriggerContract  # noqa: E402
 from sfactory import atonce, config  # noqa: E402
 from sfactory import engine as install  # noqa: E402
 from sfactory.ci import cli, control, github, graph, measure, policy, providers, view, write  # noqa: E402
+from sfactory.ci import store as store_mod  # noqa: E402
+from sfactory.ci.store import CiStore  # noqa: E402
 from sfactory.ui import fmt  # noqa: E402
 from sfactory.ci.model import Attempt, Health, Job, Kind, Pipeline, Runner, Snapshot, State, queue  # noqa: E402
 from sfactory.ci.providers import Provider, ProviderError, StartRefused  # noqa: E402
@@ -1191,8 +1193,8 @@ class ControlTest(unittest.TestCase):
         history = [ran(f"h{i}", NOW - (i + 1) * day) for i in range(4)]
         p = Counted(settings(), {"pool": True, "hosted": True},
                     pipelines=[ran("old", NOW - (kept + 1) * day), *history, ran("now", NOW)])
-        control.update_memory("acme/App", lambda m: {**m, control.HELD: {"gone/1": {"at": NOW - (kept + 2) * day,
-                                                                                    "jobs": []}}})
+        gone = ran("gone", NOW - (kept + 2) * day)
+        CiStore().hold_jobs("acme/App", gone, gone.jobs or ())
         _, v = control.pipeline(Path("."), "now", p)
         assert v is not None and v.checks()[0].usual is not None
         self.assertEqual(sorted(p.asked), ["h0", "h1", "h2", "h3", "now"])  # the old run is past the window: unread
@@ -1201,8 +1203,8 @@ class ControlTest(unittest.TestCase):
         p.asked.clear()
         control.pipeline(Path("."), "now", p)
         self.assertEqual(p.asked, ["now"])  # every earlier run's jobs are held: only the run viewed is asked
-        self.assertEqual(sorted(control.read_memory("acme/App")[control.HELD]),
-                         ["h0/1", "h1/1", "h2/1", "h3/1"])  # gone: let go
+        self.assertEqual([jobs is not None for jobs in CiStore().jobs("acme/App", [*history, gone])],
+                         [True] * 4 + [False])  # gone: past the window, let go
 
     def test_the_first_tick_routes_to_the_first_healthy_target_and_says_why(self):
         p = FakeProvider(settings(), {"pool": True, "hosted": True})
@@ -1341,15 +1343,12 @@ class HeldAttemptsTest(OwnState, unittest.TestCase):
         self.assertEqual(first, again)
         named = (Attempt(1, "failure", ("engine",), 4.0, tests=(("engine", "tests.test_a.A.test_x"),)),)
         self.assertEqual(first[0], (new, named))  # the tests its log names, read once; the log itself is not held
-        self.assertNotIn("a line of the log", json.dumps(control.read_memory("acme/App")))
+        self.assertNotIn(b"a line of the log", store_mod.db_path().read_bytes())
         self.assertEqual(p.asked_attempts, ["n", "o"])  # each asked once, then held
-        control.update_memory("acme/App", lambda m: {**m, control.ATTEMPTS: {"n/2": {"at": NOW, "attempts": [
-            [1, "failure", ["engine"], 4.0, log]]}}})  # held as an earlier build kept it, with the log
-        control.held_attempts("acme/App", p, [new], NOW - 10_000, measure.failed_tests)
-        self.assertEqual(p.asked_attempts, ["n", "o", "n"])  # not served: asked again
         newer = replace(pipe("m", created=NOW - 50), attempt=3)
         control.held_attempts("acme/App", p, [newer], NOW - 1000)  # a new one written prunes what left the window
-        self.assertEqual(sorted(control.read_memory("acme/App")[control.ATTEMPTS]), ["m/3", "n/2"])
+        self.assertEqual([held is not None for held in CiStore().attempts("acme/App", [newer, new, old])],
+                         [True, True, False])
 
 
 class PipelineTest(OwnState, unittest.TestCase):
@@ -1395,22 +1394,9 @@ class HeldJobsTest(OwnState, unittest.TestCase):
         [got] = control.held_jobs("acme/App", p, [two], NOW - 10_000)  # re-run: the same id, its last attempt
         self.assertEqual((got.jobs[0].state, got.jobs[0].started), (State.PASSED, NOW - 300))
         self.assertEqual(p.asked_jobs, ["r/1", "r/2"])
-        control.update_memory("acme/App", lambda m: {**m, control.HELD: {"r": {"at": NOW, "jobs": [
-            ["Tests", "failed", None, None, None]]}}})  # a record kept under the run id alone
-        [got] = control.held_jobs("acme/App", p, [two], NOW - 10_000)
-        self.assertEqual(got.jobs[0].state, State.PASSED)  # not served: asked again
-        self.assertEqual(p.asked_jobs, ["r/1", "r/2", "r/2"])
-
-    def test_a_first_attempt_held_by_the_run_alone_is_served_after_the_deploy(self):
-        """What an earlier engine held under the run id alone is still true of a run on its first attempt: the first
-        read after the deploy asks none of them again."""
-        runs = [pipe(f"r{i}", jobs=[job("Tests", started=NOW - 300, finished=NOW - 200)]) for i in range(409)]
-        control.update_memory("acme/App", lambda m: {**m, control.HELD: {p.id: {"at": NOW, "jobs": [
-            ["Tests", "passed", None, NOW - 300, NOW - 200]]} for p in runs}})
-        p = Counting(settings(), {}, runs)
-        got = control.held_jobs("acme/App", p, runs, NOW - 10_000)
-        self.assertEqual(p.asked_jobs, [])
-        self.assertTrue(all(g.jobs and g.jobs[0].state is State.PASSED for g in got))
+        [got] = control.held_jobs("acme/App", p, [one], NOW - 10_000)
+        self.assertEqual(got.jobs[0].state, State.FAILED)  # each attempt's own, and neither asked again
+        self.assertEqual(p.asked_jobs, ["r/1", "r/2"])
 
     def test_a_read_asks_one_round_and_keeps_each_answer_as_it_comes(self):
         runs = [pipe(f"r{i}", jobs=[job("Tests", started=NOW - 300, finished=NOW - 200)]) for i in range(7)]
@@ -1429,7 +1415,8 @@ class HeldJobsTest(OwnState, unittest.TestCase):
             p = StopsAtThird(settings(), {}, runs)
             with self.assertRaises(Stopped):
                 control.held_jobs("acme/App", p, runs, NOW - 10_000, control.Round(5))
-            self.assertEqual(sorted(control.read_memory("acme/App")[control.HELD]), ["r0/1", "r1/1"])  # kept
+            self.assertEqual([jobs is not None for jobs in CiStore().jobs("acme/App", runs)],
+                             [True] * 2 + [False] * 5)  # kept
             p = Counting(settings(), {}, runs)
             got = control.held_jobs("acme/App", p, runs, NOW - 10_000, control.Round(3))
         self.assertEqual(p.asked_jobs, ["r2/1", "r3/1", "r4/1"])  # goes on where the last stopped, one round of them

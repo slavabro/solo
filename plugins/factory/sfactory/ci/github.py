@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-from .. import atonce, confighome, runner
+from .. import atonce, confighome, gitfacts, runner
 from .. import gh as gh_mod
 from .model import Attempt, Health, Job, Kind, Pipeline, Runner, State, Target
 from .providers import ForgetRefused, Provider, ProviderError, StartRefused, TriggerError
@@ -537,15 +537,14 @@ class GitHubActions(Provider):
             folder = self.root / WORKFLOWS
             return ({f"{WORKFLOWS}{p.name}": p.read_text() for p in sorted(folder.iterdir())
                      if p.suffix in (".yml", ".yaml")} if folder.is_dir() else {})
-        listed = subprocess.run(["git", "ls-tree", "--name-only", f"{ref}:{WORKFLOWS}"], cwd=self.root,
-                                capture_output=True, text=True)
+        commit = gitfacts.commit(self.root, ref)  # one commit for the listing and every file, whatever moves `ref`
+        if commit is None:
+            return {}
+        listed = gitfacts.of_commit(self.root, commit, "ls-tree", "--name-only", f"{{commit}}:{WORKFLOWS}")
         out = {}
-        for name in listed.stdout.split() if listed.returncode == 0 else ():
-            if name.endswith((".yml", ".yaml")):
-                shown = subprocess.run(["git", "show", f"{ref}:{WORKFLOWS}{name}"], cwd=self.root,
-                                       capture_output=True, text=True)
-                if shown.returncode == 0:
-                    out[WORKFLOWS + name] = shown.stdout
+        for name in (listed or "").split():
+            if name.endswith((".yml", ".yaml")) and (text := gitfacts.text(self.root, commit, WORKFLOWS + name)) is not None:
+                out[WORKFLOWS + name] = text
         return out
 
 

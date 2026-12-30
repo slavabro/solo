@@ -253,7 +253,7 @@ class TheFullTestsHaveEveryFace(unittest.TestCase):
         with mock.patch.object(ci_fulltests, "read", return_value=t) as read:  # nothing reaches the network
             ctx = api.Ctx(settings, "api", lambda op: None)
             got = api.perform(api.READS["tests"], ctx, {"project": project})
-        read.assert_called_once_with(root)
+        read.assert_called_once_with(root, held=True)  # the copy its feed keeps: no face asks the CI system
         self.assertEqual(got, ci_fulltests.summary(t))
         self.assertEqual(api.match("GET", f"/projects/{project}/tests")[0].name, "tests")
         with self.assertRaises(api.Refused):

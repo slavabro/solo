@@ -45,6 +45,7 @@ class Context:
     client: Client
     settings: EngineSettings
     readings: Readings
+    stale: tuple[tuple[str, str], ...] = ()  # (reading kind, subject) pushed events said changed since the last read
 
 
 Read = Callable[[Context, FeedRef, bool], Awaitable[tuple[FeedResult, list[EmitInput]]]]

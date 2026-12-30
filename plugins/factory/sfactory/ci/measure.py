@@ -236,7 +236,7 @@ def week(name: str, default_branch: str, provider: Provider, workflows: set[str]
         runs = [p for p in provider.pipelines_where(since=since) if not workflows or p.workflow in workflows]
         window = min(since, now - install.shared().retention_days * fmt.DAY)
         done = [p for p in runs if p.state.finished]
-        round_ = control.Round.one()  # one read asks at most one round of the finished runs not held
+        round_ = control.Round.of(provider)  # one read asks at most one round of the finished runs not held
         going = [p for p in runs if not p.state.finished]  # they change: asked at every read, side by side
         counted = [*control.held_jobs(name, provider, done, window, round_),
                    *(replace(p, jobs=jobs) for p, jobs in

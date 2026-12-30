@@ -134,8 +134,10 @@ general mechanism"), designed with the backlog ([backlog.md](backlog.md)):
 - **Built (`engine/feeds.py`, `feedkinds.py`, `hooks.py`):** one `FeedWorkflow` per feed, `feed/<subject>/<kind>`
   (a subject is a project, or the machine), whatever it keeps. A **kind** is declared once with its words, defaults,
   the subjects it exists for, how it reads and which webhook events concern it; a new source of change is one
-  `register(Kind(...))`, and every face already knows it. Kinds today: `tasks` (a project's tracker) and `delivery`
-  (the machine's: what ships next into every product, and production's changes). **Push** is the signed route
+  `register(Kind(...))`, and every face already knows it. Kinds today: `tasks` (a project's tracker), `delivery`
+  (the machine's: what ships next into every product, and production's changes), `config` (a project's config
+  branch), `support` (a project's cases) and `ci` (a project's CI system, read into the copy every face reads:
+  docs/factory-ci.md, "The record of runs"). **Push** is the signed route
   `POST /api/v1/hooks/<provider>` (GitHub first; the proof is the signature, constant-time, never a token): it only
   tells the feeds the event concerns to read now, so a forged, replayed or reordered delivery can at worst cause a
   read that was due anyway. It is on only when a secret exists (`factory engine hooks new-secret`) and `public_url` is
