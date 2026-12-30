@@ -30,6 +30,11 @@ class ForgetRefused(ProviderError):
     not delete), and a retry will not change that: the message names what refused."""
 
 
+class TriggerError(ProviderError):
+    """A workflow of the full tests whose triggers the factory cannot rewrite without changing what the project wrote
+    elsewhere: the message names the file and what to move first."""
+
+
 class Provider(ABC):
     name: str = ""
 
@@ -172,6 +177,23 @@ class Provider(ABC):
     def attempts_calls(self, pipeline: Pipeline) -> int:
         """The most calls `attempts(pipeline)` makes of the CI system (0 for a first attempt): what a read's round of
         calls (ci/control.py `Round`) charges for it."""
+
+    @abstractmethod
+    def trigger_files(self, files: dict[str, str], default_branch: str) -> dict[str, str]:
+        """The full tests' workflows among the CI files `files` (`ci_files`) whose triggers differ from the factory's,
+        each rewritten: they start the full tests only where `start` does, and on every push to a pull request when
+        the settings' `pull_requests` is on. Only what the factory owns changes, and only in the workflows
+        `full_tests` names, which it still names afterwards; one that already starts them only there, however it
+        spells it, is not returned, so applied to its own output it returns {}. TriggerError, naming the file, when one
+        cannot be rewritten without changing what the project wrote elsewhere."""
+
+    @abstractmethod
+    def trigger_problems(self, files: dict[str, str], default_branch: str) -> list[str]:
+        """Each way `files` start the full tests other than the factory's, in words that name the file, what differs
+        and how to fix it: a workflow of them that also starts them elsewhere, one that does not start them on pull
+        requests when the settings' `pull_requests` asks it, one the factory cannot rewrite, and a workflow that waits
+        on their runs where they no longer run. Exactly the full tests' workflows `trigger_files` returns are named
+        among them; none of those once its output is written."""
 
     @abstractmethod
     def plumbing(self) -> tuple[str, ...]:

@@ -374,8 +374,9 @@ def targets_section(snap: Snapshot, name: str, form: str, read: Reading[Snapshot
     return part("Where CI runs", live_region("ci-targets", [read], tbl) + choose)
 
 
-SETTINGS_INFO = ("Saved as one PR to the project's .factory.toml ([ci]), which applies once you merge it; the order "
-                 "buttons above switch where CI runs at once instead. Each change is shown before and after first.")
+SETTINGS_INFO = ("Saved as one PR to the project's .factory.toml ([ci]) and the workflows it rewrites, which applies "
+                 "once you merge it; the order buttons above switch where CI runs at once instead. Each change is "
+                 "shown before and after first.")
 
 
 def has_settings(snap: Snapshot) -> bool:
@@ -421,8 +422,15 @@ def settings_section(snap: Snapshot, name: str, form: str) -> str:
     meaning = (area("stages", "Stages", "one per line, in order: Name: job, job* (globs on job names)")
                + area("checks", "What each check proves", "one per line: job (or glob) = what it proves")
                + text("plumbing", "Plumbing", "workflows or jobs that only run CI itself, comma-separated", wide=True))
+    pr = ci_fulltests.PULL_REQUESTS  # its words and choices have one owner, which the Tests form reads too
+    pr_options = "".join(f'<option value="{e(v)}"{" selected" if v == f.get("pull_requests") else ""}>{e(w)}</option>'
+                         for v, w in pr.choices)
+    starts = str(ui_form.field(ci_fulltests.label(pr),
+                               f'<select id="ci-pull-requests" name="pull_requests">{pr_options}</select>',
+                               help=pr.does, wide=True, for_id="ci-pull-requests"))
     inner = (f'<h3>Where it runs</h3>{ui_form.form_grid([where, targets])}'
-             f'<h3>What a run means</h3>{ui_form.form_grid([meaning])}')
+             f'<h3>What a run means</h3>{ui_form.form_grid([meaning])}'
+             f'<h3>When the full tests start</h3>{ui_form.form_grid([starts])}')
     submit = ui_form.sticky_actions('<button type="submit">Review changes…</button>',
                                     '<span class="note">Nothing changes until you open the PR on the next page.</span>')
     body = (f'<form method="post" action="/act/ci-settings" class="settings-form" data-dirty>'
@@ -566,8 +574,9 @@ def confirm_ci_settings(settings: EngineSettings, name: str, rows: list[tuple[st
                 [[f"<strong>{e(what)}</strong>", _lines(before), f"<strong>{_lines(after)}</strong>"]
                  for what, before, after in rows])
     body = (f"<p><strong>{e(project_label(name))}</strong> · <code>.factory.toml</code> [ci]</p>{tbl}"
-            "<p class=\"note\">This opens one PR that changes only the [ci] table (and the router workflow when its "
-            "fallback changes). Runs read the default branch, so it applies once you merge it.</p>")
+            "<p class=\"note\">This opens one PR that changes the [ci] table, and the router workflow and the test "
+            "workflows listed above when the change rewrites them. Runs read the default branch, so it applies once "
+            "you merge it.</p>")
     title = "Open a PR for this change?" if len(rows) == 1 else f"Open a PR for these {len(rows)} changes?"
     return confirm_page(settings, title, body, "ci-settings", {"project": name, **fields}, "Open the PR", form,
                         ci_url(name) + "#settings")

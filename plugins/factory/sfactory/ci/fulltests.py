@@ -34,9 +34,11 @@ def always(default_branch: str) -> str:
 class FullTests:
     """What a project's full tests are: the CI system, whether it runs anything here (None: it could not be asked),
     the workflows it names as them, the checks those reported on their newest finished run, the gate, and the checks
-    a CI with no port reports on the default branch (`outside`, read only when the port runs nothing here), and what
-    makes a workflow count as them in this CI system (`rule`, the port's words). Every start runs all of them today;
-    naming groups of them later is an added argument whose default is all, so no caller changes."""
+    a CI with no port reports on the default branch (`outside`, read only when the port runs nothing here), what
+    makes a workflow count as them in this CI system (`rule`, the port's words), whether they also start on pull
+    requests (`[ci] pull_requests`), and each workflow of them that still starts them elsewhere (`problems`, the
+    port's `trigger_problems`). Every start runs all of them today; naming groups of them later is an added argument
+    whose default is all, so no caller changes."""
     provider: str
     configured: bool | None
     workflows: tuple[tuple[str, str], ...]  # (the name its runs carry, its file)
@@ -45,6 +47,8 @@ class FullTests:
     error: str = ""
     outside: tuple[str, ...] = ()  # the checks on the default branch's newest commit when the port runs nothing here
     rule: str = ""  # Provider.full_tests_rule: what makes a workflow count as them, said when none is known
+    pull_requests: bool = False  # [ci] pull_requests: they also start on every push to a pull request
+    problems: tuple[str, ...] = ()  # Provider.trigger_problems: each workflow of them that starts them elsewhere
 
     def sentence(self) -> str:
         if self.configured is None:
@@ -62,8 +66,15 @@ class FullTests:
         names = ", ".join(n for n, _ in self.workflows)
         checks = fmt.plural(len(self.checks), "check") if self.checks else "no finished run yet to name its checks"
         gate = f"the gate is '{self.gate}' ([ci] gate)" if self.gate else "every check decides"
+        where = ("at landing and where a flow places them"
+                 + (", and on every push to a pull request ([ci] pull_requests)" if self.pull_requests else ""))
+        # what happens now first: the promise only when no workflow breaks it
+        starts = (f"They start only where the factory starts them: {where}." if not self.problems else
+                  f"The factory starts them {where}, but {fmt.plural(len(self.problems), 'workflow')} "
+                  f"{'does' if len(self.problems) == 1 else 'do'} not follow that yet: {self.problems[0]}"
+                  + (f" (and {len(self.problems) - 1} more)" if len(self.problems) > 1 else "") + ".")
         return (f"The full tests are {fmt.plural(len(self.workflows), 'workflow')} ({names}), {checks}; {gate}. They "
-                "always run whole: no step runs a part of them.")
+                f"always run whole: no step runs a part of them. {starts}")
 
 
 def runs_here(provider: Provider, forge: Forge, branch: str) -> tuple[bool, tuple[str, ...]]:
@@ -96,7 +107,9 @@ def of(provider: Provider, files: dict[str, str], gate: str, since: float, forge
         checks = tuple(sorted({f"{w} / {j.name}" for w, p in newest.items() for j in provider.jobs(p)}))
     except (ProviderError, ForgeError) as e:
         return FullTests(provider.name, None, (), (), gate, str(e))
-    return FullTests(provider.name, True, workflows, checks, gate, rule=provider.full_tests_rule())
+    return FullTests(provider.name, True, workflows, checks, gate, rule=provider.full_tests_rule(),
+                     pull_requests=provider.settings.pull_requests,
+                     problems=tuple(provider.trigger_problems(files, branch)))
 
 
 @dataclass(frozen=True)
@@ -177,12 +190,27 @@ def label(s: Setting) -> str:
     return write.WORDS[key] if section == "ci" else config_mod.WRITABLE_FACTS[s.name].label
 
 
+PULL_REQUESTS = Setting(
+    "ci.pull_requests", "On: the full tests also start on every push to a pull request, for pull requests from "
+    "outside this project's flows. Off: they start at landing and where a flow places them. Changing it rewrites the "
+    "test workflows' triggers.",
+    choices=(("false", "Off: at landing, and where a flow places them"),
+             ("true", "On: also on every push to a pull request")))
+
+
+def choice(key: str, value: str) -> str:
+    """The words of `value` among the choices of the setting `key` (write.changes reads them), or `value` itself, as
+    `Shown.value_words` says a shown value."""
+    return next((dict(s.choices).get(value, value) for s in SETTINGS if s.name == key), value)
+
+
 SETTINGS = (
     Setting("ci.provider", "The CI system that runs the full tests. Changing it rewrites the router workflow."),
     Setting("ci.order", "The targets they run on, the first healthy one first. Changing it rewrites the router "
             "workflow; the CI page's live order overrides it for now."),
     Setting("ci.gate", "The one check the verdict waits on; with none, every check decides. Changing it changes what "
             "passes a change at landing and at a test step."),
+    PULL_REQUESTS,
     Setting("landing.ask_after_failed_tests", "Off: your yes stands after the build fixed failed landing tests, "
             "whatever files the fix needed. On: you are asked again.",
             choices=(("false", "Off: your yes stands"), ("true", "On: ask again"))),
@@ -292,7 +320,7 @@ def summary(t: Tests) -> dict[str, Any]:
             "unit": {"sentence": t.unit.sentence(), "provider": t.unit.provider, "configured": t.unit.configured,
                      "workflows": [{"name": n, "file": f} for n, f in t.unit.workflows], "checks": list(t.unit.checks),
                      "gate": t.unit.gate, "outside": list(t.unit.outside), "rule": t.unit.rule,
-                     "error": t.unit.error},
+                     "error": t.unit.error, "pull_requests": t.unit.pull_requests, "problems": list(t.unit.problems)},
             "places": [vars(p) for p in t.places], "places_error": t.error,
             "week": measure.summary(t.week, t.default_branch),
             "settings": [{"name": s.setting.name, "label": label(s.setting), "value": s.value,

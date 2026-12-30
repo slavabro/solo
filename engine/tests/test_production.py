@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import html
+import json
 import re
+import subprocess
 import time
 import unittest
 from datetime import datetime, timezone
@@ -38,6 +40,67 @@ record = "factory-engine"
 order = ["production"]
 [deploy.environments.production]
 '''
+
+
+FAKE_GH = """#!/usr/bin/env python3
+import json, os, sys
+state = json.load(open(os.environ["FAKE_GH_STATE"]))
+said = " ".join(sys.argv[1:])
+with open(os.environ["FAKE_GH_STATE"] + ".calls", "a") as f:
+    f.write(said + "\\n")
+found = [k for k in state if k in said]
+print(json.dumps(state[max(found, key=len)] if found else []))
+"""
+
+
+class GhState:
+    """GitHub as a `gh` first on PATH: main's tip, the runs and check runs on each commit (wherever they ran), and the
+    pull request each commit merged as, each answered by the longest route the call's words hold."""
+
+    def __init__(self, case: unittest.TestCase):
+        import os
+        import tempfile
+        from pathlib import Path
+
+        folder = Path(tempfile.mkdtemp())
+        self.path, self.state = folder / "gh.json", {"actions/runs": {"total_count": 0, "workflow_runs": []}}
+        (folder / "gh").write_text(FAKE_GH)
+        (folder / "gh").chmod(0o755)
+        self.save()
+        env = mock.patch.dict(os.environ, {"FAKE_GH_STATE": str(self.path),
+                                           "PATH": f"{folder}:{os.environ['PATH']}"})
+        env.start()
+        case.addCleanup(env.stop)
+
+    def save(self) -> None:
+        self.path.write_text(json.dumps(self.state))
+
+    def calls(self) -> list[str]:
+        calls = self.path.with_name("gh.json.calls")
+        return calls.read_text().splitlines() if calls.exists() else []
+
+    def tip(self, sha: str, below: list[str] = (), pr: int = 0) -> None:
+        """main is at `sha` (its newest commits `sha`, then `below`); a commit merged as `pr`, with no checks yet."""
+        self.state["git/ref/heads/main"] = {"object": {"sha": sha}}
+        self.state["commits?sha=main"] = [{"sha": c} for c in (sha, *below)]
+        self.state.setdefault(f"commits/{sha}/check-runs", {"total_count": 0, "check_runs": []})
+        self.state[f"commits/{sha}?per_page"] = [{"files": [{"filename": "app.py"}]}]
+        if pr:
+            self.state[f"commits/{sha}/pulls"] = [{"number": pr, "title": f"Change {pr}", "merge_commit_sha": sha,
+                                                   "merged_at": "2026-12-30T08:00:00Z"}]
+        self.save()
+
+    def passed(self, sha: str, branch: str, run: int, pr: int) -> None:
+        """The full tests ran on `sha`, on `branch`, and passed."""
+        self.state[f"--commit {sha}"] = [{"databaseId": run, "status": "completed", "conclusion": "success",
+                                          "workflowName": "CI", "headSha": sha, "headBranch": branch, "url": "u",
+                                          "attempt": 1, "updatedAt": "2026-12-30T08:00:00Z",
+                                          "createdAt": "2026-12-30T07:50:00Z"}]
+        self.state[f"commits/{sha}/check-runs"] = {"total_count": 1, "check_runs": [
+            {"name": "t", "status": "completed", "conclusion": "success", "html_url": "u"}]}
+        self.state[f"commits/{sha}/pulls"] = [{"number": pr, "title": f"Change {pr}", "merge_commit_sha": sha,
+                                               "merged_at": "2026-12-30T08:00:00Z"}]
+        self.save()
 
 
 class ProductionTest(unittest.TestCase, Isolated, Served):
@@ -110,6 +173,84 @@ class ProductionTest(unittest.TestCase, Isolated, Served):
                 mock.patch.object(production, "rollout_run", mock.AsyncMock(return_value=None)):
             asyncio.run(delivery.deliver(mock.AsyncMock(), self.settings, Readings(background=False)))
         self.assertEqual(said, ["work"])
+
+    def test_the_release_ships_from_the_lanes_tests_with_no_run_on_the_default_branch(self):
+        """The full tests start only where a flow starts them (task 900): a landing moves main to the commit the lane
+        tested on `lane/<n>`, and no run starts on main itself. CI's verdict on main's newest commit still says
+        `ci.passed` once for it, and the engine's own rollout starts from it. A commit merged by GitHub's button has no
+        tests anywhere: it says neither, and ships nothing, until the landing pass has had it tested on `lane/main`."""
+        from engine import delivery
+        from engine.factory import ci_providers, config, events, merge_lane, merge_settings
+        from engine.factory import deploy_releases
+        from engine.models import RolloutProgress
+        from sfactory.merge.github import GitHubForge
+
+        def git(*args: str, cwd) -> str:
+            return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout
+
+        gh = GhState(self)
+        ci = ".github/workflows/ci.yml"  # as `factory ci init` writes it: a push to the lane's branches only
+        (self.repo / ".github" / "workflows").mkdir(parents=True)
+        (self.repo / ci).write_text("name: CI\non:\n  push:\n    branches: ['lane/**']\njobs:\n  t:\n"
+                                    "    runs-on: ubuntu-latest\n    steps:\n      - run: true\n")
+        git("add", ".", cwd=self.repo)
+        git("commit", "-q", "-m", "ci", cwd=self.repo)
+        git("push", "-q", "origin", "main", cwd=self.repo)
+        base = git("rev-parse", "HEAD", cwd=self.repo).strip()
+        (install.BUILDS / "b-new" / install.COMMIT).write_text(base + "\n")  # the engine runs main's tip
+        gh.tip(base)
+        wanted, seen = set(events.CI_MAIN), []
+
+        def told() -> list[tuple[str, str]]:
+            nonlocal seen
+            fresh, seen = events.new(events.read(self.repo, "main", wanted), seen, wanted)
+            return [(e.name, e.data["commit"]) for e in fresh]
+
+        def ships() -> list[str]:
+            client = mock.AsyncMock()
+
+            async def none(c, project, env):  # none until it is started
+                return RolloutProgress(version="", by="", doing="asking") if client.start_workflow.called else None
+            deploy_releases._SETTLED.clear()
+            with mock.patch.object(production, "rollout_run", none), \
+                    mock.patch.object(production, "confirmed", mock.AsyncMock(return_value=True)):
+                asyncio.run(delivery.deliver(client, self.settings, Readings(background=False)))
+            return [c.args[1].version for c in client.start_workflow.call_args_list]
+
+        def commit(name: str) -> str:
+            (self.repo / name).write_text(name)
+            git("add", name, cwd=self.repo)
+            git("commit", "-q", "-m", name, cwd=self.repo)
+            return git("rev-parse", "HEAD", cwd=self.repo).strip()
+
+        self.assertEqual(told(), [])  # the first read takes stock
+        # the lane tests its candidate on lane/7, then moves main to it by fast-forward: no run on main
+        landed = commit("landed.py")
+        git("push", "-q", "origin", "HEAD:refs/heads/lane/7", cwd=self.repo)
+        gh.passed(landed, "lane/7", 70, pr=7)
+        git("push", "-q", "origin", "main", cwd=self.repo)
+        gh.tip(landed)
+        self.assertEqual(told(), [("ci.passed", events.commit_of(landed))])
+        self.assertEqual(told(), [])  # once
+        self.assertEqual(ships(), [landed])  # the engine's own rollout starts from the commit the lane tested
+        self.assertFalse(any("--branch main" in c for c in gh.calls()))  # nothing reads runs by main's name
+        # merged by GitHub's button: on main with no tests anywhere
+        (install.BUILDS / "b-new" / install.COMMIT).write_text(landed + "\n")  # the rollout went out
+        button = commit("button.py")
+        git("push", "-q", "origin", "main", cwd=self.repo)
+        gh.tip(button, below=[landed], pr=8)
+        self.assertEqual(told(), [])
+        self.assertEqual(ships(), [])
+        # the landing pass finds it untested and starts its tests on lane/main, as the CI port starts them
+        cfg = config.load_committed(self.repo)
+        policy = merge_settings.policy(cfg)
+        base_ci = GitHubForge(self.repo, policy=policy).base_ci("main")
+        self.assertEqual(merge_lane.untested(base_ci, policy, lambda: True), button)
+        self.assertTrue(ci_providers.for_project(self.repo, cfg.ci).start(button, "main"))
+        self.assertIn(button, git("ls-remote", "origin", "refs/heads/lane/main", cwd=self.repo))
+        gh.passed(button, "lane/main", 80, pr=8)
+        self.assertEqual(told(), [("ci.passed", events.commit_of(button))])
+        self.assertEqual(ships(), [button])
 
     def test_a_product_shows_where_it_runs_what_it_runs_and_its_rollouts(self):
         prod = production.read(self.settings, Readings(background=False))

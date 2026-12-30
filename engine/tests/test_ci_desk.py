@@ -117,6 +117,25 @@ class CiRenderTest(unittest.TestCase):
         self.assertIn('name="stall_minutes" value="15"', page)
         self.assertIn("Open the PR", page)
 
+    def test_the_settings_form_says_when_the_full_tests_start(self):
+        html = self.project(snap())
+        form = html.split('action="/act/ci-settings"', 1)[1].split("</form>", 1)[0]
+        self.assertIn("<h3>When the full tests start</h3>", form)
+        select = form.split('<select id="ci-pull-requests" name="pull_requests">', 1)[1].split("</select>", 1)[0]
+        for value, words in ci_fulltests.PULL_REQUESTS.choices:  # the one owner of its words, which every face reads
+            self.assertIn(f'<option value="{value}"', select)
+            self.assertIn(e(words), select)
+        self.assertIn('<option value="false" selected>', select)  # the current value
+        on = self.project(snap(fields={**ci_write.to_fields(SETTINGS), "pull_requests": "true"}))
+        self.assertIn('<option value="true" selected>', on)
+        self.assertIn(e(ci_fulltests.label(ci_fulltests.PULL_REQUESTS)), form)
+        self.assertIn("and the workflows it rewrites", html)  # the form's info says what the PR touches
+        page = ci_pages.confirm_ci_settings(self.settings, "demo",
+                                            [(ci.TRIGGER_ROW, ".github/workflows/ci.yml",
+                                              "rewritten: the factory's starts only")], {"gate": "CI OK"}, "x")
+        self.assertIn(".github/workflows/ci.yml", page)
+        self.assertIn("the test workflows listed above", page)
+
     def test_a_down_target_and_a_stuck_job_say_why_and_what_to_do(self):
         queued = job("Tests", M.State.QUEUED, created=NOW - 900, started=None, finished=None)
         p = pipeline("9", M.State.QUEUED, (queued,))
@@ -314,8 +333,11 @@ class CiRenderTest(unittest.TestCase):
                     self.assertNotIn(f'name="{s.setting.name.removeprefix("ci.")}"', code)  # CI's own form changes it
                 else:
                     self.assertIn(f"Fixed: {e(s.setting.fixed)}", code)
-        self.assertEqual({s.setting.name for s in t.settings if s.action == "ci-settings"},
-                         {"ci.provider", "ci.order", "ci.gate"})
+        self.assertLessEqual({"ci.provider", "ci.order", "ci.gate", "ci.pull_requests"},
+                             {s.setting.name for s in t.settings if s.action == "ci-settings"})
+        prs = next(s for s in t.settings if s.setting.name == "ci.pull_requests")
+        self.assertIn(e(prs.value_words()), code)  # shown by its words, a fact of the code group: no control here
+        self.assertNotIn('name="pull_requests"', code)
         self.assertIn('href="#settings"', code)
         no_ci = self.render_tests(t, ci_form=False).split("<h4>In the code: a pull request</h4>", 1)[1]
         self.assertNotIn('href="#settings"', no_ci)  # no [ci]: the page has no CI settings to link to

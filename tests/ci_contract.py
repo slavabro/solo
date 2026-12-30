@@ -145,3 +145,38 @@ class StartContract:
         tc.assertEqual([p.name for p in params[:3]], ["self", "commit", "name"])
         tc.assertEqual([p.name for p in params[3:] if p.default is inspect.Parameter.empty
                         and p.kind not in (p.VAR_POSITIONAL, p.VAR_KEYWORD)], [])
+
+
+class TriggerContract:
+    """The trigger rules every CI system's port keeps (`Provider.trigger_files`, `trigger_problems`), run against each:
+    only the full tests' workflows are rewritten, they stay the full tests, a second rewrite changes nothing, and no
+    rewritten workflow is left without the factory's concurrency. Mixed into a unittest.TestCase."""
+
+    def provider(self, pull_requests: bool) -> Provider:
+        """The CI system, built for a project whose `[ci] pull_requests` is `pull_requests`."""
+        raise NotImplementedError
+
+    def files(self) -> dict[str, str]:
+        """The CI files of a project: one workflow of the full tests that also starts them elsewhere, and one that is
+        not the full tests."""
+        raise NotImplementedError
+
+    def test_only_the_full_tests_are_rewritten_they_stay_so_and_a_second_rewrite_changes_nothing(self) -> None:
+        tc: unittest.TestCase = self  # type: ignore[assignment]
+        for on in (False, True):
+            with tc.subTest(pull_requests=on):
+                ci, files = self.provider(on), self.files()
+                full = {path for _, path in ci.full_tests(files)}
+                rewritten = ci.trigger_files(files, "trunk")
+                tc.assertTrue(rewritten)
+                tc.assertLessEqual(set(rewritten), full)
+                before = ci.trigger_problems(files, "trunk")
+                for path in rewritten:
+                    tc.assertTrue(any(path in p for p in before), (path, before))
+                after = {**files, **rewritten}
+                tc.assertEqual(ci.full_tests(after), ci.full_tests(files))
+                tc.assertEqual(ci.trigger_files(after, "trunk"), {})
+                problems = ci.trigger_problems(after, "trunk")
+                tc.assertFalse([p for p in problems if any(path in p for path in rewritten)], problems)
+                concurrency = ci.concurrency_problems(after)
+                tc.assertFalse([p for p in concurrency if any(path in p for path in rewritten)], concurrency)

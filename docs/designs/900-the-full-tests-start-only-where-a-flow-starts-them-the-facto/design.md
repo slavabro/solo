@@ -1,6 +1,6 @@
 # #900: The full tests start only where a flow starts them: the factory owns the test workflows' triggers, and a pull request or a push to main starts none
 
-**Design:** drafting
+**Design:** approved
 
 ## Description
 
@@ -996,27 +996,27 @@ schemes = ["light", "dark"]
 
 ## Implementation Checklist
 
-1. Modify `plugins/factory/sfactory/ci/settings.py`: add `pull_requests` to `KEYS` and `CiSettings`, and read and check it in `parse`.
-2. Modify `plugins/factory/sfactory/ci/write.py`: `pull_requests` in `FORM_KEYS`, `to_raw`, `from_fields`, `to_fields`, `WORDS` and `render`'s key loop; `changes` shows a key's choice words (`fulltests.choice`).
-3. Modify `plugins/factory/sfactory/ci/providers.py`: add `TriggerError` and the abstract `trigger_files` and `trigger_problems`.
-4. Modify `tests/ci_contract.py`: add `TriggerContract`.
-5. Modify `plugins/factory/sfactory/ci/github.py`: add `_code`, `_depth`, `_span`, `OnBlock`, `on_block`, `_keys` and `_listed`, and make `push_branches` and `on_events` read `on_block`; run `FullTestsGitHubTest` and `RouterTest` unchanged; add `OWNED` and `triggers`, and `GitHubActions.trigger_files` and `trigger_problems`.
-6. Modify `plugins/factory/sfactory/ci/control.py`: add `END_WAITS`, `branch_waits`, `_triggers` and their imports; `settings_change` rewrites the test workflows' triggers (a form with no changed value too) and refuses before writing anything; `settings_preview` adds the trigger rows and refuses the same way.
-7. Modify `plugins/factory/sfactory/ci/cli.py`: `init` writes the triggers or names the waiting runs; `check` adds `trigger_problems`; the docstring's two lines.
-8. Modify `plugins/factory/sfactory/ci/fulltests.py`: `FullTests.pull_requests`, `problems` and the sentence; `of` sets them; `PULL_REQUESTS` in `SETTINGS` and `choice`; `summary` carries both.
-9. Modify `engine/engine/desk/ci_pages.py`: the "When the full tests start" group in `settings_section`; the confirm page's note and `SETTINGS_INFO`.
-10. Modify `plugins/factory/sfactory/events.py`: lift `tip` to `_tip`, and read `ci.failed`/`ci.passed` from the runs on the default branch's newest commit.
-11. Modify `.github/workflows/ci.yml`: run `PYTHONPATH=plugins/factory python3 -m sfactory ci init` and keep what it writes.
-12. Modify `docs/factory-ci.md`: in "The full tests", what starts them and the two owned triggers (and the concurrency added with `pull_request`); `[ci] pull_requests` in the settings table and when to turn it on; saving CI's settings with no change to apply the rewrite; the refusal while runs wait and its way out; a `workflow_run` on the full tests; replace the paragraph that says the triggers are Part 2's.
-13. Modify `docs/factory-sdlc.md`: in "Events from GitHub", `ci.failed` and `ci.passed` are CI's verdict on the default branch's newest commit, wherever the factory ran it.
-14. Modify `docs/factory-toml.md`: `pull_requests` in the `[ci]` example with its reason, and in the `[ci]` row of the table of keys by home.
-15. Create `tests/fixtures/ci/runs-2026-12-26.json`: read the runs once with the command in Testing Approach.
-16. Create `tests/test_ci_triggers.py` with tests 1 to 8, 10 to 15 and 22.
-17. Modify `tests/test_ci.py`: `FakeProvider.trigger_files` and `trigger_problems`, `FakeTriggerContract` (test 9), test 16, and test 24's assertions.
-18. Modify `tests/test_ci_fulltests.py`: add test 17 and the `ci.pull_requests` row of test 18.
-19. Modify `tests/test_flow.py`: add test 23 to `EventTests`.
-20. Modify `engine/tests/test_ci_desk.py`: add test 19 and change test 20's code-group assertion to membership including `ci.pull_requests`.
-21. Run the tests named in Testing Approach (`python3 -m unittest tests.test_ci_triggers tests.test_ci tests.test_ci_fulltests tests.test_flow.EventTests tests.test_confighome tests.test_no_own_settings`, and `(cd engine && python -m unittest tests.test_ci_desk tests.test_every_face)`), then `PYTHONPATH=plugins/factory python3 -m sfactory ci check`, and fix what they report.
+1. [x] Modify `plugins/factory/sfactory/ci/settings.py`: add `pull_requests` to `KEYS` and `CiSettings`, and read and check it in `parse`.
+2. [x] Modify `plugins/factory/sfactory/ci/write.py`: `pull_requests` in `FORM_KEYS`, `to_raw`, `from_fields`, `to_fields`, `WORDS` and `render`'s key loop; `changes` shows a key's choice words (`fulltests.choice`).
+3. [x] Modify `plugins/factory/sfactory/ci/providers.py`: add `TriggerError` and the abstract `trigger_files` and `trigger_problems`.
+4. [x] Modify `tests/ci_contract.py`: add `TriggerContract`.
+5. [x] Modify `plugins/factory/sfactory/ci/github.py`: add `_code`, `_depth`, `_span`, `OnBlock`, `on_block`, `_keys` and `_listed`, and make `push_branches` and `on_events` read `on_block`; run `FullTestsGitHubTest` and `RouterTest` unchanged; add `OWNED` and `triggers`, and `GitHubActions.trigger_files` and `trigger_problems`.
+6. [x] Modify `plugins/factory/sfactory/ci/control.py`: add `END_WAITS`, `branch_waits`, `_triggers` and their imports; `settings_change` rewrites the test workflows' triggers (a form with no changed value too) and refuses before writing anything; `settings_preview` adds the trigger rows and refuses the same way.
+7. [x] Modify `plugins/factory/sfactory/ci/cli.py`: `init` writes the triggers or names the waiting runs; `check` adds `trigger_problems`; the docstring's two lines.
+8. [x] Modify `plugins/factory/sfactory/ci/fulltests.py`: `FullTests.pull_requests`, `problems` and the sentence; `of` sets them; `PULL_REQUESTS` in `SETTINGS` and `choice`; `summary` carries both.
+9. [x] Modify `engine/engine/desk/ci_pages.py`: the "When the full tests start" group in `settings_section`; the confirm page's note and `SETTINGS_INFO`.
+10. [x] Modify `plugins/factory/sfactory/events.py`: lift `tip` to `_tip`, and read `ci.failed`/`ci.passed` from the runs on the default branch's newest commit.
+11. [x] Modify `.github/workflows/ci.yml`: run `PYTHONPATH=plugins/factory python3 -m sfactory ci init` and keep what it writes.
+12. [x] Modify `docs/factory-ci.md`: in "The full tests", what starts them and the two owned triggers (and the concurrency added with `pull_request`); `[ci] pull_requests` in the settings table and when to turn it on; saving CI's settings with no change to apply the rewrite; the refusal while runs wait and its way out; a `workflow_run` on the full tests; replace the paragraph that says the triggers are Part 2's.
+13. [x] Modify `docs/factory-sdlc.md`: in "Events from GitHub", `ci.failed` and `ci.passed` are CI's verdict on the default branch's newest commit, wherever the factory ran it.
+14. [x] Modify `docs/factory-toml.md`: `pull_requests` in the `[ci]` example with its reason, and in the `[ci]` row of the table of keys by home.
+15. [x] Create `tests/fixtures/ci/runs-2026-12-26.json`: read the runs once with the command in Testing Approach.
+16. [x] Create `tests/test_ci_triggers.py` with tests 1 to 8, 10 to 15 and 22.
+17. [x] Modify `tests/test_ci.py`: `FakeProvider.trigger_files` and `trigger_problems`, `FakeTriggerContract` (test 9), test 16, and test 24's assertions.
+18. [x] Modify `tests/test_ci_fulltests.py`: add test 17 and the `ci.pull_requests` row of test 18.
+19. [x] Modify `tests/test_flow.py`: add test 23 to `EventTests`.
+20. [x] Modify `engine/tests/test_ci_desk.py`: add test 19 and change test 20's code-group assertion to membership including `ci.pull_requests`.
+21. [x] Run the tests named in Testing Approach (`python3 -m unittest tests.test_ci_triggers tests.test_ci tests.test_ci_fulltests tests.test_flow.EventTests tests.test_confighome tests.test_no_own_settings`, and `(cd engine && python -m unittest tests.test_ci_desk tests.test_every_face)`), then `PYTHONPATH=plugins/factory python3 -m sfactory ci check`, and fix what they report.
 
 ## Acceptance Criteria
 
@@ -1072,3 +1072,18 @@ schemes = ["light", "dark"]
 - [ ] Split: the build touches 20 files, all for one capability: the triggers, their setting, their faces and the
   default branch's CI events the rewrite would otherwise silence. Nothing is usable alone: the events change is what
   keeps the rewrite from taking a signal away. Recommended: no split.
+- [ ] Build: the approval's two points reach four files beyond the 20. `engine/engine/support/service.py` closes, in
+  the support sweep, each open `ci` case on a branch that is neither the default branch nor a lane's once the
+  committed `[ci]` has `pull_requests` off and `trigger_files` has nothing left to rewrite, through the existing
+  `model.closed_as` path with the reason "this project's full tests no longer run on pull requests";
+  `engine/engine/ops.py` adds the row "Support CI cases on pull requests' branches" with that count to the `[ci]`
+  confirm page when the change rewrites triggers; `engine/tests/test_support.py` and `engine/tests/test_production.py`
+  hold the tests the approval asked for. Recommended: keep them, as the approval asks for that behaviour and those
+  tests, and no other file holds the support sweep, the confirm rows or the engine-level release path. The open
+  question above on such cases is answered by them: code closes them, `docs/factory-ci.md` says so.
+- [ ] Build: the design's `settings_change` snippet omits writing `.factory.toml` back when its `[ci]` table changed.
+  Recommended: write it (`if changed: path.write_text(text)`), as the change existed to do before.
+- [ ] Build: the confirm row's label "Test workflow triggers" is one constant (`control.TRIGGER_ROW`) read by the
+  preview and by the engine's row for cases, and the preview reads the workflows at the default branch's committed
+  revision, as `_committed_toml` reads `.factory.toml`. `events._tip` takes a per-read cache so one read asks for a
+  branch's tip once. Recommended: keep; each fills a detail the design left open in the repo's own pattern.

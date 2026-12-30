@@ -28,7 +28,7 @@ KEYLINE = re.compile(r'^\s*("(?:[^"\\]|\\.)*"|[A-Za-z0-9_-]+)\s*=\s*(.*)$')
 # The [ci] keys CI's own form changes (from_fields): the router follows them. The rest of [ci] (its suites) the
 # project's settings form changes as its TOML.
 NUMBERS = ("fail_over_minutes", "stall_minutes", "refused_retry_minutes", "listed_hours")  # whole numbers, each its unit
-FORM_KEYS = ("provider", "order", "gate", *NUMBERS, "plumbing", "targets", "stages", "checks")
+FORM_KEYS = ("provider", "order", "gate", *NUMBERS, "plumbing", "pull_requests", "targets", "stages", "checks")
 
 
 def to_raw(s: CiSettings) -> dict[str, Any]:
@@ -38,6 +38,8 @@ def to_raw(s: CiSettings) -> dict[str, Any]:
         raw["gate"] = s.gate
     if s.plumbing:
         raw["plumbing"] = list(s.plumbing)
+    if s.pull_requests:
+        raw["pull_requests"] = True
     targets: dict[str, Any] = {}
     for name, t in s.targets.items():
         if t.kind is Kind.POOL:
@@ -82,6 +84,11 @@ def from_fields(base: dict[str, Any], fields: dict[str, str]) -> dict[str, Any]:
         raw["order"] = _split(fields["order"])
     if "plumbing" in fields:
         raw["plumbing"] = _split(fields["plumbing"])
+    if "pull_requests" in fields:
+        value = fields["pull_requests"].strip()
+        if value not in ("true", "false"):
+            raise CiSettingsError("pull_requests: true or false")
+        raw["pull_requests"] = value == "true"
     for key, value in fields.items():
         if key.startswith("target."):
             _, name, part = key.split(".", 2)
@@ -108,7 +115,7 @@ def from_fields(base: dict[str, Any], fields: dict[str, str]) -> dict[str, Any]:
                 raise CiSettingsError(f"checks: “{line.strip()}” is not “job = what it proves”")
             checks[glob.strip()] = words.strip()
         raw["checks"] = checks
-    for key in ("gate", "plumbing", "stages", "checks"):
+    for key in ("gate", "plumbing", "pull_requests", "stages", "checks"):
         if key in raw and not raw[key]:
             del raw[key]
     return raw
@@ -118,6 +125,7 @@ def to_fields(s: CiSettings) -> dict[str, str]:
     """The settings as the form shows them (the inverse of from_fields)."""
     out = {"provider": s.provider, "order": ", ".join(s.order), "gate": s.gate,
            **{k: str(getattr(s, k)) for k in NUMBERS}, "plumbing": ", ".join(s.plumbing),
+           "pull_requests": "true" if s.pull_requests else "false",
            "stages": "\n".join(f"{n}: {', '.join(js)}" for n, js in s.stages),
            "checks": "\n".join(f"{g} = {w}" for g, w in s.checks)}
     for name, t in s.targets.items():
@@ -132,16 +140,18 @@ def to_fields(s: CiSettings) -> dict[str, str]:
 # the name each `[ci]` key has on the form and in `changes`: the one set of words, which the Tests form reads too
 WORDS = {"provider": "Provider", "order": "Order", "gate": "Gate", "fail_over_minutes": "Fail over after (minutes)",
          "stall_minutes": "Stuck after (minutes)", "refused_retry_minutes": "Try a refused target again after (minutes)",
-         "listed_hours": "Finished runs listed (hours)", "plumbing": "Plumbing"}
+         "listed_hours": "Finished runs listed (hours)", "plumbing": "Plumbing",
+         "pull_requests": "Full tests on pull requests"}
 
 
 def changes(before: CiSettings, after: CiSettings) -> list[tuple[str, str, str]]:
     """(what, before, after) for each thing that differs, item by item, in the form's words; "—" for none."""
     a, b = to_fields(before), to_fields(after)
+    from .fulltests import choice  # here, not at the top: fulltests imports this module
     out = []
     for key, word in WORDS.items():
         if a[key] != b[key]:
-            out.append((word, a[key] or "—", b[key] or "—"))
+            out.append((word, choice(f"ci.{key}", a[key]) or "—", choice(f"ci.{key}", b[key]) or "—"))
     for key in sorted(k for k in set(a) | set(b) if k.startswith("target.")):
         if a.get(key) != b.get(key):
             _, name, part = key.split(".", 2)
@@ -235,7 +245,7 @@ def render(raw: dict[str, Any], old_block: str = "") -> str:
         return list(above.get(name, [])) + [kept[0] if kept else shown]
 
     lines = head("ci", "[ci]")
-    for k in ("provider", "order", "gate", "plumbing", *NUMBERS):
+    for k in ("provider", "order", "gate", "plumbing", "pull_requests", *NUMBERS):
         if k not in raw or (k in DEFAULTS and raw[k] == DEFAULTS[k] and ("ci", k) not in old):
             continue
         lines += above.get(f"ci.{k}", []) + [line("ci", k, raw[k])]

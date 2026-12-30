@@ -109,19 +109,43 @@ class UnitTest(unittest.TestCase):
             run("older", jobs=[job("gone")], created=NOW - 7200),
             run("scan", workflow="CodeQL", jobs=[job("analyze")])]
 
-    def of(self, gate="", tip=(), forge=None, **kw):
-        p = Stub(settings(), {}, self.RUNS, full=kw.pop("full", (("CI", ".github/workflows/ci.yml"),)), **kw)
-        return fulltests.of(p, {}, gate, NOW - 86400, forge or TipForge(tip), "trunk")
+    def of(self, gate="", tip=(), forge=None, pull_requests=False, files=None, **kw):
+        p = Stub(settings(pull_requests=pull_requests), {}, self.RUNS,
+                 full=kw.pop("full", (("CI", ".github/workflows/ci.yml"),)), **kw)
+        files = {path: p._triggered() for _, path in p._full} if files is None else files  # the factory's triggers
+        return fulltests.of(p, files, gate, NOW - 86400, forge or TipForge(tip), "trunk")
+
+    def test_the_sentence_says_what_starts_them_and_where_else(self):
+        off = self.of()
+        self.assertEqual((off.pull_requests, off.problems), (False, ()))
+        self.assertTrue(off.sentence().endswith("They start only where the factory starts them: at landing and where "
+                                                "a flow places them."), off.sentence())
+        on = self.of(pull_requests=True)
+        self.assertTrue(on.sentence().endswith("They start only where the factory starts them: at landing and where a "
+                                               "flow places them, and on every push to a pull request ([ci] "
+                                               "pull_requests)."), on.sentence())
+        two = self.of(full=(("CI", ".github/workflows/ci.yml"), ("Engine", ".github/workflows/engine.yml")), files={})
+        self.assertEqual(len(two.problems), 2)
+        self.assertNotIn("only", two.sentence())
+        self.assertIn("The factory starts them at landing and where a flow places them, but 2 workflows do not follow "
+                      f"that yet: {two.problems[0]} (and 1 more).", two.sentence())
+        self.assertIn("but 1 workflow does not follow that yet", self.of(files={}).sentence())
+        tests = fulltests.Tests("p", "trunk", two, (), None, ())  # type: ignore[arg-type]
+        with mock.patch.object(fulltests.measure, "lede", lambda week: ""), \
+                mock.patch.object(fulltests.measure, "summary", lambda week, branch: {}):
+            unit = fulltests.summary(tests)["unit"]
+        self.assertEqual((unit["pull_requests"], unit["problems"]), (False, list(two.problems)))
 
     def test_each_case_reads_in_words(self):
         usual = self.of()
         self.assertEqual((usual.configured, usual.workflows, usual.checks),
                          (True, (("CI", ".github/workflows/ci.yml"),), ("CI / engine", "CI / tools")))
+        starts = " They start only where the factory starts them: at landing and where a flow places them."
         self.assertEqual(usual.sentence(), "The full tests are 1 workflow (CI), 2 checks; every check decides. They "
-                                           "always run whole: no step runs a part of them.")
+                                           "always run whole: no step runs a part of them." + starts)
         self.assertEqual(self.of("CI OK").sentence(), "The full tests are 1 workflow (CI), 2 checks; the gate is "
                                                       "'CI OK' ([ci] gate). They always run whole: no step runs a part "
-                                                      "of them.")
+                                                      "of them." + starts)
         self.assertEqual(self.of(runs_here=False).sentence(),
                          "No CI is configured here, so a change has no full tests: it lands on its review.")
         self.assertEqual(self.of("CI OK", runs_here=False).sentence(),
@@ -229,7 +253,8 @@ class SettingsTest(unittest.TestCase):
         live = ("settings-set", "live (factory/config): read by the next run and the lane's next pass")
         self.assertEqual({n: (s.value, s.action, s.home) for n, s in shown.items() if n},
                          {"ci.provider": ("github-actions", *code), "ci.order": ("pool, hosted", *code),
-                          "ci.gate": ("CI OK", *code), "landing.ask_after_failed_tests": ("true", *live),
+                          "ci.gate": ("CI OK", *code), "ci.pull_requests": ("false", *code),
+                          "landing.ask_after_failed_tests": ("true", *live),
                           "landing.candidates": ("2", *live)})
         rule = shown[""]
         self.assertEqual((rule.value, rule.home, rule.action), ("once", "fixed", ""))
@@ -303,7 +328,8 @@ class ReadTest(StateCase):
         self.assertEqual(data["week"]["tests"], 1)
         self.assertIsNone(data["week"]["per_landed"])  # nothing landed: no ratio, never 0
         self.assertEqual([s["change"] for s in data["settings"]],
-                         ["ci-settings", "ci-settings", "ci-settings", "settings-set", "settings-set", ""])
+                         ["ci-settings", "ci-settings", "ci-settings", "ci-settings", "settings-set", "settings-set",
+                          ""])
         json.dumps(data)  # data, as the API and --json give it
         text = fulltests.text(t)
         lines = text.splitlines()

@@ -25,6 +25,7 @@ import subprocess
 import threading
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -33,7 +34,7 @@ from urllib.parse import quote
 from .. import atonce, confighome, runner
 from .. import gh as gh_mod
 from .model import Attempt, Health, Job, Kind, Pipeline, Runner, State, Target
-from .providers import ForgetRefused, Provider, ProviderError, StartRefused
+from .providers import ForgetRefused, Provider, ProviderError, StartRefused, TriggerError
 from .settings import CiSettings
 
 VAR_TARGET, VAR_LIGHT, VAR_HEAVY, VAR_ORDER = "FACTORY_CI_TARGET", "FACTORY_CI_LIGHT", "FACTORY_CI_HEAVY", "FACTORY_CI_ORDER"
@@ -442,6 +443,56 @@ class GitHubActions(Provider):
     def attempts_calls(self, pipeline: Pipeline) -> int:
         return ATTEMPT_CALLS * max(pipeline.attempt - 1, 0)
 
+    def trigger_files(self, files: dict[str, str], default_branch: str) -> dict[str, str]:
+        out = {}
+        for _, path in self.full_tests(files):
+            try:
+                text = triggers(files[path], self.settings.pull_requests, default_branch)
+            except TriggerError as e:
+                raise TriggerError(f"{path}: {e}") from None
+            if text != files[path]:
+                out[path] = text
+        return out
+
+    def trigger_problems(self, files: dict[str, str], default_branch: str) -> list[str]:
+        from ..events import LANE_HEADS
+        from ..merge.decide import glob_regex
+
+        on, fix = self.settings.pull_requests, ": `factory ci init`, or saving CI's settings, rewrites its triggers"
+        problems, names = [], set()
+        for name, path in self.full_tests(files):
+            names.add(name)
+            have = files[path]
+            try:
+                if triggers(have, on, default_branch) == have:
+                    continue
+            except TriggerError as e:
+                problems.append(f"{path}: the factory cannot write its triggers: {e}")
+                continue
+            extra = [b for b in push_branches(have) or [] if b != f"{LANE_HEADS}**"]
+            starts = ([f"on a push to {' and '.join(extra)}"] if extra else []) + (
+                ["on every push to a pull request"] if "pull_request" in on_events(have) and not on else [])
+            said = len(problems)
+            if starts:
+                problems.append(f"{path} also starts the full tests {' and '.join(starts)}{fix}")
+            if on and "pull_request" not in on_events(have):
+                problems.append(f"{path} does not start the full tests on pull requests, which [ci] pull_requests "
+                                f"asks{fix}")
+            if len(problems) == said:  # only a branches-ignore beside the branches, which GitHub does not take
+                problems.append(f"{path} lists branches-ignore beside branches under push, which GitHub refuses{fix}")
+        for path, text in sorted(files.items()):  # a workflow that waits on their runs where they no longer run
+            block, lines = on_block(text), text.split("\n")
+            if block is None or "workflow_run" not in block.events:
+                continue
+            keys = _keys(lines, *block.events["workflow_run"])
+            listens = set(_listed(lines, keys["workflows"])) if "workflows" in keys else set()
+            branches = _listed(lines, keys["branches"]) if "branches" in keys else []
+            if listens & names and branches and not any(glob_regex(b).fullmatch(f"{LANE_HEADS}1") for b in branches):
+                problems.append(f"{path} waits for {', '.join(sorted(listens & names))}'s runs on "
+                                f"{' and '.join(branches)}, where the full tests no longer run, so it will never start: "
+                                f"have it listen for the lane's branches ({LANE_HEADS}**), or start it another way")
+        return problems
+
     def _attempt_log(self, pipeline_id: str, n: int) -> str:
         """The failed jobs' log of one attempt (`gh run view --attempt`); "" when GitHub no longer keeps it."""
         try:
@@ -766,37 +817,77 @@ def suite_problems(settings: CiSettings, files: dict[str, str]) -> list[str]:
     return problems
 
 
+def _code(line: str) -> str:
+    """The line less its comment: what GitHub reads of it."""
+    return re.sub(r"(^|\s)#.*$", "", line).rstrip()
+
+
+def _depth(line: str) -> int:
+    return len(line) - len(line.lstrip())
+
+
+def _span(lines: list[str], start: int) -> int:
+    """The index after the block `lines[start]` opens: the lines after it that are blank, a comment or deeper, less
+    the blank and comment lines at its end (they belong to what follows)."""
+    end = start + 1
+    while end < len(lines) and (not _code(lines[end]) or _depth(lines[end]) > _depth(lines[start])):
+        end += 1
+    while end > start + 1 and not _code(lines[end - 1]):
+        end -= 1
+    return end
+
+
+@dataclass(frozen=True)
+class OnBlock:
+    """A workflow's `on:` as GitHub reads it, by index into `text.split("\\n")`: the one reader of it."""
+    line: int  # the `on:` line
+    end: int  # the index after its block
+    short: str  # what follows `on:` on its line (`push`, `[push, pull_request]`); "" in the long form
+    events: dict[str, tuple[int, int]]  # the long form: each key at event depth -> (its line, the index after its block)
+
+
+def on_block(text: str) -> OnBlock | None:
+    """The workflow's `on:`, or None when it has none."""
+    lines = text.split("\n")
+    on = next((i for i, x in enumerate(lines) if re.match(r"^(on|\"on\"|'on'):", x)), None)
+    if on is None:
+        return None
+    end = _span(lines, on)
+    keyed = [i for i in range(on + 1, end) if _code(lines[i])]
+    depth = min((_depth(lines[i]) for i in keyed), default=0)
+    return OnBlock(on, end, _code(lines[on]).split(":", 1)[1].strip(),
+                   {lines[i].strip().split(":", 1)[0]: (i, _span(lines, i)) for i in keyed if _depth(lines[i]) == depth})
+
+
+def _keys(lines: list[str], start: int, end: int) -> dict[str, int]:
+    """The keys one level inside the block `lines[start]` opens (to `end`), each with its line's index."""
+    inner = [i for i in range(start + 1, end) if _code(lines[i])]
+    depth = min((_depth(lines[i]) for i in inner), default=0)
+    return {lines[i].strip().split(":", 1)[0]: i for i in inner if _depth(lines[i]) == depth}
+
+
+def _listed(lines: list[str], at: int) -> list[str]:
+    """The values the key on `lines[at]` lists, in the flow (`[a, 'b']`) or block (`- a`) form."""
+    flow = _code(lines[at]).split(":", 1)[1].strip()
+    if flow:
+        return [v.strip().strip("'\"") for v in flow.strip("[]").split(",") if v.strip()]
+    return [_code(x).strip()[1:].strip().strip("'\"") for x in lines[at + 1:_span(lines, at)]
+            if _code(x).strip().startswith("-")]
+
+
 def push_branches(text: str) -> list[str] | None:
     """The branch filters of a workflow's `on: push:` trigger: None when it has no push trigger, [] when a push to any
     branch starts it. Read by indentation, as GitHub's own short and long forms write it."""
-    lines = [line for line in (re.sub(r"(^|\s)#.*$", "", raw).rstrip() for raw in text.splitlines()) if line.strip()]
-    on = next((i for i, line in enumerate(lines) if re.match(r"^(on|\"on\"|'on'):", line)), None)
-    if on is None:
+    block = on_block(text)
+    if block is None:
         return None
-    short = lines[on].split(":", 1)[1].strip()
-    if short:  # on: push  |  on: [push, pull_request]
-        return [] if "push" in re.findall(r"[\w-]+", short) else None
-    block = []
-    for line in lines[on + 1:]:
-        if not line.startswith((" ", "\t")):
-            break
-        block.append(line)
-    push = next((i for i, line in enumerate(block) if line.strip().split(":", 1)[0] == "push"), None)
-    if push is None:
+    if block.short:  # on: push  |  on: [push, pull_request]
+        return [] if "push" in re.findall(r"[\w-]+", block.short) else None
+    if "push" not in block.events:
         return None
-    depth = len(block[push]) - len(block[push].lstrip())
-    inner = []
-    for line in block[push + 1:]:
-        if len(line) - len(line.lstrip()) <= depth:
-            break
-        inner.append(line)
-    found = next((i for i, line in enumerate(inner) if line.strip().startswith("branches:")), None)
-    if found is None:
-        return []
-    listed = inner[found].split(":", 1)[1].strip()
-    if listed:
-        return [b.strip().strip("'\"") for b in listed.strip("[]").split(",") if b.strip()]
-    return [line.strip()[1:].strip().strip("'\"") for line in inner[found + 1:] if line.strip().startswith("-")]
+    lines = text.split("\n")
+    keys = _keys(lines, *block.events["push"])
+    return _listed(lines, keys["branches"]) if "branches" in keys else []
 
 
 # What every workflow a pull request starts carries, at its top level: a new push to a pull request cancels that pull
@@ -815,20 +906,59 @@ CONCURRENCY = """concurrency:
 
 def on_events(text: str) -> set[str]:
     """The events a workflow's `on:` names, in GitHub's short (`on: [push, pull_request]`) or long form."""
-    lines = [line for line in (re.sub(r"(^|\s)#.*$", "", raw).rstrip() for raw in text.splitlines()) if line.strip()]
-    on = next((i for i, line in enumerate(lines) if re.match(r"^(on|\"on\"|'on'):", line)), None)
-    if on is None:
-        return set()
-    short = lines[on].split(":", 1)[1].strip()
-    if short:
-        return set(re.findall(r"[\w-]+", short))
-    block = []
-    for line in lines[on + 1:]:
-        if not line.startswith((" ", "\t")):
-            break
-        block.append(line)
-    depth = min((len(line) - len(line.lstrip()) for line in block), default=0)
-    return {line.strip().split(":", 1)[0] for line in block if len(line) - len(line.lstrip()) == depth}
+    block = on_block(text)
+    return set() if block is None else set(re.findall(r"[\w-]+", block.short)) if block.short else set(block.events)
+
+
+# The trailing comment on the one line the factory writes in a workflow of the full tests: what owns it
+OWNED = "  # the factory's starts only (factory ci init): the full tests run where a flow starts them"
+
+
+def triggers(text: str, pull_requests: bool, default_branch: str) -> str:
+    """`text`, a workflow of the full tests (`GitHubActions.full_tests`), with its `on:` as the factory owns it: a push
+    only to the lane's branches, and `pull_request` only when `pull_requests` (added with `default_branch` as its
+    filter, and the factory's CONCURRENCY when the workflow has no concurrency, when missing; kept as written when
+    there). `text` itself when it already starts the tests only there, however it spells it, so applied to its own
+    output it changes nothing. Every other event, filter, comment and anchor stays as written. TriggerError when the
+    workflow's push does not list its branches in the long form (it is not a workflow of the full tests), when a line
+    it drops defines an anchor that a kept line uses, or when it adds `pull_request` to a workflow with a concurrency
+    of its own."""
+    from ..events import LANE_HEADS
+
+    lane, lines, block = f"{LANE_HEADS}**", text.split("\n"), on_block(text)
+    if block is None or block.short or "push" not in block.events or not push_branches(text):
+        raise TriggerError("its push does not list its branches under `on:` in the long form, as a workflow of the "
+                           "full tests does")
+    push, stop = block.events["push"]
+    keys, has_pr = _keys(lines, push, stop), "pull_request" in block.events
+    if push_branches(text) == [lane] and "branches-ignore" not in keys and has_pr == pull_requests:
+        return text  # already the factory's starts
+    step = " " * _depth(lines[keys["branches"]])
+    edits: list[tuple[int, int, list[str]]] = []  # (from, to, the lines in their place), applied from the bottom up
+    if pull_requests and not has_pr:
+        add = [f"{' ' * _depth(lines[push])}pull_request:", f"{step}branches: [{default_branch}]"]
+        if CONCURRENCY not in text:
+            if any(re.match(r"concurrency:", x) for x in lines):
+                raise TriggerError("it would start on pull requests with a concurrency of its own: put the factory's "
+                                   f"in its place first:\n{CONCURRENCY}")
+            add += ["", *CONCURRENCY.rstrip("\n").split("\n")]
+        edits.append((block.end, block.end, add))
+    if has_pr and not pull_requests:
+        edits.append((*block.events["pull_request"], []))
+    for key in ("branches", "branches-ignore"):
+        if key in keys:
+            edits.append((keys[key], _span(lines, keys[key]),
+                          [f"{step}branches: ['{lane}']{OWNED}"] if key == "branches" else []))
+    out, dropped = list(lines), []
+    for start, end, put in sorted(edits, reverse=True):
+        dropped += out[start:end]
+        out[start:end] = put
+    kept = "\n".join(out)
+    for anchor in re.findall(r"&([\w-]+)", "\n".join(dropped)):
+        if re.search(r"\*" + re.escape(anchor) + r"\b", kept):
+            raise TriggerError(f"a line the factory drops defines the anchor `&{anchor}`, which a kept line uses: "
+                               "define it on a line the factory keeps first")
+    return kept
 
 
 def concurrency_problems(files: dict[str, str]) -> list[str]:

@@ -51,7 +51,7 @@ from .suites import ADAPTERS, Suite
 PROVIDER = "github-actions"
 HOSTED_LIGHT, HOSTED_HEAVY = "ubuntu-slim", "ubuntu-latest"
 KEYS = {"provider", "order", "gate", "fail_over_minutes", "stall_minutes", "refused_retry_minutes", "listed_hours", "targets", "stages", "checks", "plumbing",
-        "suites"}
+        "suites", "pull_requests"}
 TARGET_KEYS = {Kind.HOSTED: {"kind", "light", "heavy"}, Kind.POOL: {"kind", "label"}}
 NAME = re.compile(r"^[a-z][a-z0-9-]{0,30}$")
 LABEL = re.compile(r"^[A-Za-z0-9._-]{1,41}$")
@@ -86,6 +86,10 @@ class CiSettings:
     refused_retry_minutes: int = 180
     # chosen: how far back a person wants finished runs listed is theirs; every run still going is listed regardless
     listed_hours: int = 24
+    # start the full tests on every push to a pull request too: a person's choice, on only for a project that takes
+    # pull requests from outside its flows (contributors, a bot), so tests show before anyone looks; off, they start
+    # at landing and where a flow places them (the CI port's starts)
+    pull_requests: bool = False
     targets: dict[str, Target] = field(default_factory=lambda: {"hosted": hosted()})
     stages: tuple[tuple[str, tuple[str, ...]], ...] = ()  # (name, job globs), in order
     checks: tuple[tuple[str, str], ...] = ()  # (job glob, what it proves), first match wins
@@ -148,6 +152,9 @@ def parse(raw: object, path: Path | str, project: str) -> CiSettings:
     gate = raw.get("gate", "")
     if not isinstance(gate, str):
         raise CiSettingsError(f"{path}: ci.gate must be a job's name")
+    pull_requests = raw.get("pull_requests", CiSettings.pull_requests)
+    if not isinstance(pull_requests, bool):
+        raise CiSettingsError(f"{path}: ci.pull_requests must be true or false")
     minutes = {}
     for key, low, high in (("fail_over_minutes", 1, 24 * 60), ("stall_minutes", 1, 24 * 60)):
         value = raw.get(key, getattr(CiSettings, key))
@@ -162,7 +169,7 @@ def parse(raw: object, path: Path | str, project: str) -> CiSettings:
     return CiSettings(provider=provider, order=order, gate=gate.strip(), targets=targets, declared=True,
                       stages=_stages(raw.get("stages", []), path), checks=_checks(raw.get("checks", {}), path),
                       plumbing=_globs(raw.get("plumbing", []), f"{path}: ci.plumbing"),
-                      suites=_suites(raw.get("suites", {}), path), **minutes)
+                      suites=_suites(raw.get("suites", {}), path), pull_requests=pull_requests, **minutes)
 
 
 SUITE_KEYS = {"check", "kind", "workdir", "start", "top", "list", "run", "setup", "budget_seconds", "max_shards"}

@@ -1719,7 +1719,7 @@ class EventTests(Base):
         from sfactory import events
         pr = {"number": 4, "state": "closed", "head": {"ref": "f/x"}, "title": "x", "html_url": "u",
               "merged_at": "2026-11-30", "updated_at": "2026-11-30"}  # as the REST list gives it
-        gh = self.gh({"api -X": [pr], "run list": [
+        gh = self.routed_gh({"pulls?": [pr], "git/ref/heads/main": {"object": {"sha": "abc"}}, "run list": [
             {"databaseId": 9, "status": "completed", "conclusion": "failure", "workflowName": "CI", "headSha": "abc",
              "url": "r"}, {"databaseId": 10, "status": "in_progress", "conclusion": "", "workflowName": "CI"}]})
         got = events.read(self.base, "main", {"pr.merged", "ci.failed"}, gh=gh)
@@ -1734,7 +1734,7 @@ class EventTests(Base):
         fresh, seen = events.new(later, seen, wanted)
         self.assertEqual([e.id for e in fresh], ["pr.merged:#5"])
         self.assertEqual(events.new(later, seen, wanted)[0], [])
-        calls = (self.base / "gh-state.json.calls").read_text().split()
+        calls = " ".join(self.routed_calls()).split()
         self.assertNotIn("issue", calls)  # only what some flow listens for is read
 
     def test_each_list_is_read_from_where_its_last_read_reached_to_its_end(self):
@@ -1747,16 +1747,14 @@ class EventTests(Base):
                 "created_at": "2026-12-25T09:00:00Z", "head": {"ref": "f/6"}, "title": "t", "html_url": "u6"}]
         runs = [self.run_of(20, "main", None, status="in_progress", createdAt="2026-12-25T11:00:00Z"),
                 self.run_of(19, "main", createdAt="2026-12-25T10:00:00Z")]
-        gh = self.gh({"api -X": prs, "run list": runs})
-        since = {"pr": "2026-12-25T10:30:00Z", "ci.main": "2026-12-25T09:00:00Z"}
+        gh = self.routed_gh({"pulls?": prs, "git/ref/heads/main": {"object": {"sha": "abc"}}, "run list": runs})
+        since = {"pr": "2026-12-25T10:30:00Z"}
         got = events.read(self.base, "main", {"pr.opened", "pr.merged", "ci.failed"}, gh=gh, since=since)
         # #6 changed before the last read reached: not read again; #5 opened before it: changed, not opened since
         self.assertEqual([e.id for e in got], ["pr.opened:#7", "pr.merged:#7", "ci.failed:19"])
-        # the PRs' newest change; the CI run still going, made at 11:00, is read again until it ends
-        # and where its finished runs reached: one of them read again is not told again
-        self.assertEqual(since, {"pr": "2026-12-25T12:00:00Z", "ci.main": "2026-12-25T11:00:00Z",
-                                 "ci.main.ended": "2026-12-01T08:00:00Z"})
-        calls = (self.base / "gh-state.json.calls").read_text().splitlines()
+        # the PRs' newest change; the default branch's CI is the runs on its newest commit, read whole: no mark kept
+        self.assertEqual(since, {"pr": "2026-12-25T12:00:00Z"})
+        calls = self.routed_calls()
         self.assertTrue(any("sort=updated&direction=desc" in c for c in calls), calls)
         _, seen = events.new(got, [], {"pr.opened", "pr.merged", "ci.failed"}, since)
         self.assertEqual(events.since_of(seen), since)  # kept with the seen ids, read back by the next poll
@@ -1764,11 +1762,11 @@ class EventTests(Base):
 
     def test_a_first_read_takes_its_newest_page_and_where_it_reached(self):
         from sfactory import events, gh as gh_mod
-        full = [self.run_of(3, "main", createdAt="2026-12-25T07:00:00Z")] * gh_mod.PER_PAGE
+        full = [self.run_of(3, "factory/x", createdAt="2026-12-25T07:00:00Z")] * gh_mod.PER_PAGE
         gh = self.gh({"run list": full})
         since: dict[str, str] = {}
-        events.read(self.base, "main", {"ci.failed"}, gh=gh, since=since)
-        self.assertEqual(since, {"ci.main": "2026-12-25T07:00:00Z", "ci.main.ended": "2026-12-01T08:00:00Z"})
+        events.read(self.base, "main", {"ci.branch_failed"}, gh=gh, since=since)
+        self.assertEqual(since, {"ci.branch": "2026-12-25T07:00:00Z", "ci.branch.ended": "2026-12-01T08:00:00Z"})
         [call] = (self.base / "gh-state.json.calls").read_text().splitlines()
         self.assertIn(f"--limit {gh_mod.PER_PAGE}", call)  # one page, though it came back full
 
@@ -1778,8 +1776,9 @@ class EventTests(Base):
 
     def test_a_ci_event_says_its_branch_its_run_when_and_whether_the_world_failed(self):
         from sfactory import events
-        gh = self.gh({"run list": [self.run_of(9, "main"), self.run_of(10, "main", "timed_out", attempt=2),
-                                   self.run_of(11, "main", "success")]})
+        gh = self.routed_gh({"git/ref/heads/main": {"object": {"sha": "abc"}},
+                             "run list": [self.run_of(9, "main"), self.run_of(10, "main", "timed_out", attempt=2),
+                                          self.run_of(11, "main", "success")]})
         work, world, passed = events.read(self.base, "main", {"ci.failed", "ci.passed"}, gh=gh)
         self.assertEqual((work.id, work.at), ("ci.failed:9", "2026-12-01T08:00:00Z"))
         self.assertEqual(work.data, {"workflow": "CI", "commit": "abc", "url": "r", "branch": "main", "run": "9",
@@ -2002,11 +2001,38 @@ class EventTests(Base):
                      [done, {**going, "status": "completed", "conclusion": "failure",
                              "updatedAt": "2026-12-25T11:00:00Z"}]):
             since = events.since_of(seen)
-            got = events.read(self.base, "main", wanted, gh=self.gh({"run list": runs}), since=since)
+            got = events.read(self.base, "main", wanted, since=since, gh=self.routed_gh(
+                {"git/ref/heads/main": {"object": {"sha": "abc"}}, "run list": runs}))
             fresh, seen = events.new(got, seen, wanted, since)
             fired += [e.id for e in fresh]
         self.assertEqual(fired, ["ci.failed:19", "ci.failed:20"])
-        self.assertEqual(events.since_of(seen)["ci.main.ended"], "2026-12-25T11:00:00Z")
+        self.assertNotIn("ci.main.ended", events.since_of(seen))  # the tip's runs are read whole: the seen ids tell
+
+    def test_the_default_branchs_ci_is_the_verdict_on_its_newest_commit(self):
+        # no run has the default branch as its branch once the factory owns the triggers: the runs on its newest
+        # commit, whatever branch the factory ran them on, tell ci.failed and ci.passed, with the default branch as
+        # their branch, each once
+        from sfactory import events
+        wanted = {"ci.failed", "ci.passed"}
+        tip, other = "a" * 40, "b" * 40
+
+        def read(seen, sha, runs):
+            gh = self.routed_gh({"git/ref/heads/main": {"object": {"sha": sha}}, f"--commit {sha}": runs,
+                                 "run list": [self.run_of(99, "lane/9", "success", headSha=other)]})
+            got = events.read(self.base, "main", wanted, gh=gh)
+            fresh, seen = events.new(got, seen, wanted)
+            return got, fresh, seen
+        _, _, seen = read([], other, [])  # the first read takes stock
+        _, fresh, seen = read(seen, tip, [self.run_of(41, "lane/4", headSha=tip)])
+        [failed] = fresh  # the run on another commit (lane/9) is not the default branch's verdict
+        self.assertEqual((failed.id, failed.data["branch"], failed.data["commit"]),
+                         ("ci.failed:41", "main", events.commit_of(tip)))
+        self.assertTrue(any(f"--commit {tip}" in c for c in self.routed_calls()))
+        _, fresh, seen = read(seen, tip, [self.run_of(41, "lane/4", headSha=tip)])
+        self.assertEqual(fresh, [])  # the same tip read again tells nothing new
+        new_tip = "c" * 40
+        _, fresh, seen = read(seen, new_tip, [self.run_of(42, "lane/main", "success", headSha=new_tip)])
+        self.assertEqual([(e.id, e.data["branch"]) for e in fresh], [("ci.passed:42", "main")])
 
     def test_a_newly_wanted_event_takes_stock_and_the_others_go_on(self):
         from sfactory import events

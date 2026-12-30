@@ -231,6 +231,9 @@ stall_minutes = 10            # a job queued this long, with nothing to take it,
 refused_retry_minutes = 180   # a target refused on billing is tried again after this long (or when a run there
                               # starts, or you set the order): GitHub says nothing when a limit is raised
 listed_hours = 24             # finished runs this recent are listed; every run still going always is
+pull_requests = false         # the full tests also start on every push to a pull request: on only for pull requests
+                              # from outside the flows (contributors, a bot); off, they start at landing and where a
+                              # flow places them. `factory ci init` and a save of CI's settings rewrite the triggers
 
 [ci.targets.pool]             # one table per target; the name is yours (lowercase letters, digits, dashes)
 kind = "pool"                 # runners on your own machines, found by their label
@@ -312,7 +315,7 @@ Every key has one home, owned by `confighome.py` (one registry; nothing else lis
 | `[review]` | `detail`, `finding_returns`, `form`, `lenses_at_once`, `set`, `views` | live: config branch |
 | `[efficiency]` | `corrections`, `disabled`, `expensive_models`, `ignore`, `poll_commands`, `projects_dir`, `repos`, `runtime_usage`, `scope`, `since`, `sources`, `thresholds` | live: config branch |
 | `[practices]` | `addendum_lines` | live: config branch |
-| `[ci]` | `checks`, `fail_over_minutes`, `gate`, `listed_hours`, `order`, `plumbing`, `provider`, `refused_retry_minutes`, `stages`, `stall_minutes`, `suites`, `targets` | with the code: by PR |
+| `[ci]` | `checks`, `fail_over_minutes`, `gate`, `listed_hours`, `order`, `plumbing`, `provider`, `pull_requests`, `refused_retry_minutes`, `stages`, `stall_minutes`, `suites`, `targets` | with the code: by PR |
 | `[deploy]` | `environments`, `order`, `release` | live: config branch |
 | `[deploy]` | `record`, `services` | with the code: by PR |
 | `[machine]` | `dev`, `production`, `secret_store`, `tools` | live: config branch |

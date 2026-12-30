@@ -474,6 +474,43 @@ def _failed(e: BaseException) -> str:
     return f"{type(e).__name__}{where}: {e}"
 
 
+# Why a `ci` case on a pull request's branch closes once the project's full tests no longer start there
+NO_PR_RUNS = "this project's full tests no longer run on pull requests"
+
+
+def stranded(cases: list[model.Case], default_branch: str) -> list[model.Case]:
+    """The open `ci` cases on a pull request's branch: neither a lane branch (the lane's own, never a case) nor the
+    default branch (its CI is told by its newest commit, wherever the factory ran it). Only a run on that branch
+    clears one, and once the project's full tests no longer start on pull requests (`no_pr_runs`) none comes."""
+    return [c for c in cases if c.kind == "ci" and c.state != model.CLOSED
+            and (branch := c.data.get("branch", "")) and branch != default_branch
+            and not branch.startswith(factory_events.LANE_HEADS)]
+
+
+def no_pr_runs(root: Path, cfg: Any) -> bool:
+    """Whether the project's full tests no longer start on pull requests, as its default branch has its workflows:
+    `[ci] pull_requests` off, and the workflows of the full tests already as the factory writes their triggers (the CI
+    port has none to rewrite). False when that cannot be read, or no workflow is known as the full tests."""
+    if cfg.ci.pull_requests:
+        return False
+    provider = ci_providers.for_project(root, cfg.ci)
+    try:
+        files = provider.ci_files(config.revision(root, cfg.default_branch).code)
+        return bool(provider.full_tests(files)) and not provider.trigger_files(files, cfg.default_branch)
+    except (ci_providers.ProviderError, config.ConfigError):  # TriggerError among them: not known, nothing closes
+        return False
+
+
+def _close_stranded(root: Path, cfg: Any, log: Any, now: dt.datetime) -> list[str]:
+    """Close each `ci` case no run can clear any more (`stranded`), once the default branch's workflows no longer
+    start the full tests on pull requests: a person never has to. What it closed, in words."""
+    cases = stranded(log.cases(cfg.project), cfg.default_branch)
+    if not cases or not no_pr_runs(root, cfg):
+        return []
+    return [f"case {c.id} closed: {NO_PR_RUNS}" for c in cases
+            if log.move(c.id, lambda held: model.closed_as(held, NO_PR_RUNS, now)) is not None]
+
+
 def _limits(settings: EngineSettings, project: str, log: Any, now: dt.datetime) -> list[EmitInput]:
     """The stop rule's case (sfactory/limits.py): the line stopped by a limit, until it is back under every limit or
     the person ends the stop (the case's `end-stop`, asked)."""
@@ -533,6 +570,7 @@ async def sweep(client: Client, settings: EngineSettings, repo: Path, now: dt.da
         await flow_acts.emit(client, settings, stuck.model_copy(update={"repo": str(repo)}))
     support = compose(client, settings, repo, cfg)
     said += await _end_left_asking(client, settings, cfg, support.log)
+    said += await asyncio.to_thread(_close_stranded, repo, cfg, support.log, now)
     for owner, read, key, tag in (("the limits", _limits, factory_limits.CASE_KEY, "limits"),
                                   ("the lane", _landing, lane_queue.CASE_KEY, "lane")):
         try:

@@ -233,6 +233,20 @@ def _labeled(root: Path, gh: str, issue: dict[str, Any], since: str) -> list[str
     return sorted(on & added)
 
 
+def _tip(root: Path, gh: str, base: str, tips: dict[str, str]) -> str:
+    """Where the branch `base` is now, read through the forge port (`pushed`) once a read (`tips`); "" when the forge
+    has no such branch. A read that fails is an EventReadError, as every other list's here: never a silent nothing."""
+    from .merge.forge import ForgeError  # here, not at the top: merge.checks imports this module
+    from .merge.github import GitHubForge
+
+    if base not in tips:
+        try:
+            tips[base] = (GitHubForge(root, _runner(gh)).pushed(base) or "") if base else ""
+        except ForgeError as e:
+            raise EventReadError(f"gh api git/ref/heads/{base} failed: {e}") from None
+    return tips[base]
+
+
 def read(root: Path, default_branch: str, wanted: set[str], gh: str = "gh",
          conflicts: Conflicts | None = None, since: MutableMapping[str, str] | None = None) -> list[Event]:
     """The GitHub events `wanted` names, as GitHub shows them now. A pull request the forge says conflicts is
@@ -241,7 +255,8 @@ def read(root: Path, default_branch: str, wanted: set[str], gh: str = "gh",
     last recorded): one git merges clean is behind, and one git cannot be asked about yet (or whose base branch the
     forge does not have) fires nothing; a base the forge cannot be read for is an EventReadError. `since` (since_of: where each list's last read reached) is where each list is read from, to
     its end, and is moved to where this read reached; none for a list: its newest page, as its first read takes
-    stock. What stands now (the open pull requests) is read whole each time.
+    stock. What stands now (the open pull requests, and the runs on the default branch's newest commit, whose verdict
+    `ci.failed` and `ci.passed` tell with the default branch as their branch) is read whole each time.
 
     An item a list shows again (a pull request or an issue changed since, a CI run read again while an older one
     goes on) is news only for what happened to it since the last read reached: a pull request merged or closed, a
@@ -259,33 +274,17 @@ def read(root: Path, default_branch: str, wanted: set[str], gh: str = "gh",
                                  str(pr.get("updatedAt") or read_at)))
             out += _pr_ended(pr, wanted, read_at, since.get("pr", ""))
         since["pr"] = _reached(prs, "updated_at", since.get("pr", ""))
-    if wanted & set(CI_MAIN):
-        runs = _runs(root, gh, since.get("ci.main", ""), "run", "list", "--branch", default_branch, "--json",
-                       CI_FIELDS)
-        out += _ci(runs, CI_MAIN, default_branch, wanted, read_at, since.get("ci.main.ended", ""))
-        since["ci.main"] = _runs_reached(runs, since.get("ci.main", ""))
-        since["ci.main.ended"] = _ended_reached(runs, since.get("ci.main.ended", ""))
+    tips: dict[str, str] = {}  # each branch's tip, read once a read
+    if wanted & set(CI_MAIN):  # CI's verdict on the default branch's newest commit, wherever the factory ran it (the
+        tip = _tip(root, gh, default_branch, tips)  # lane's lane/<n>, its own lane/<default>, or a push there before 900)
+        runs = _gh(root, gh, "run", "list", "--commit", tip, "--json", CI_FIELDS) if tip else []
+        out += _ci(runs, CI_MAIN, default_branch, wanted, read_at)
     if wanted & set(CI_BRANCH):
         runs = _runs(root, gh, since.get("ci.branch", ""), "run", "list", "--json", CI_FIELDS)
         out += _ci(runs, CI_BRANCH, "", wanted, read_at, since.get("ci.branch.ended", ""))
         since["ci.branch"] = _runs_reached(runs, since.get("ci.branch", ""))
         since["ci.branch.ended"] = _ended_reached(runs, since.get("ci.branch.ended", ""))
     if wanted & set(PR_STATES):
-        from .merge.forge import ForgeError  # here, not at the top: merge.checks imports this module
-        from .merge.github import GitHubForge
-
-        forge, tips = GitHubForge(root, _runner(gh)), {}
-
-        def tip(base: str) -> str:
-            """Where the base branch is now, read once a read through the forge port; "" when the forge has no such
-            branch. A read that fails is an EventReadError, as every other list's here: never a silent nothing."""
-            if base not in tips:
-                try:
-                    tips[base] = (forge.pushed(base) or "") if base else ""
-                except ForgeError as e:
-                    raise EventReadError(f"gh api git/ref/heads/{base} failed: {e}") from None
-            return tips[base]
-
         open_ = []
         for pr in gh_mod.every(lambda n: _gh(root, gh, "pr", "list", "--state", "open", "--limit", str(n), "--json",
                                              "number,url,headRefName,headRefOid,baseRefName,mergeable,mergeStateStatus")):
@@ -295,7 +294,7 @@ def read(root: Path, default_branch: str, wanted: set[str], gh: str = "gh",
             open_.append(f"#{pr['number']}")
             if not name:
                 continue
-            base = tip(str(pr.get("baseRefName", "")))
+            base = _tip(root, gh, str(pr.get("baseRefName", "")), tips)
             if name == "pr.conflicted":
                 said = (conflicts or git_conflicts(root))(base, head) if base else None
                 name = "" if said is None else name if said else "pr.behind"

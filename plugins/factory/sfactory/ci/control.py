@@ -27,15 +27,16 @@ from pathlib import Path
 from typing import Any
 
 from .. import config as config_mod
-from .. import atonce, display, identity, locks, stores
+from .. import atonce, display, identity, locks, runlog, stores
 from .. import engine as install
+from ..events import CI_BRANCH, LANE_HEADS
 from ..merge.checks import DOCS_ONLY, NO_CI
 from ..ui import fmt
 from . import policy
 from . import view as view_mod
 from . import write as write_mod
 from .model import Attempt, Health, Job, Pipeline, Snapshot, State
-from .providers import Provider, ProviderError, for_project
+from .providers import Provider, ProviderError, TriggerError, for_project
 from .settings import CiSettings, CiSettingsError
 
 
@@ -473,6 +474,39 @@ def _listed(value: object) -> list:
     return value
 
 
+# What every refusal over branch waits says after the runs: the person's act that ends the block
+END_WAITS = ("stop each with the flow-stop action (Stop on its run's page), or let CI run on its branch, then try "
+             "again")
+
+
+def branch_waits(name: str) -> list[str]:
+    """The open runs of the project that wait for a CI run's end on a branch the factory's triggers never start (a
+    test step recorded before the full tests started through the CI port matched its pull request's branch): a
+    rewrite of the test workflows' triggers could leave each waiting for a run nobody starts. Each as "<run> (<what
+    it acts on>): <what it waits for>", or "<run>: <what it waits for>" when it acts on nothing, from the run log this
+    machine keeps (the engine's, where flows run)."""
+    out = []
+    for run in runlog.find(name, open_only=True):
+        wait = runlog.waiting(run)
+        branch = str(wait.match.get("branch", "")) if wait is not None else ""
+        if wait is not None and branch and not branch.startswith(LANE_HEADS) and set(wait.events) & set(CI_BRANCH):
+            out.append(f"{run.id}" + (f" ({run.about})" if run.about else "") + f": {wait.words}")
+    return out
+
+
+def _triggers(provider: Provider, files: dict[str, str], default_branch: str, project: str) -> dict[str, str]:
+    """The test workflows a `[ci]` change rewrites (`Provider.trigger_files`), for the change and its preview alike.
+    CiSettingsError when one cannot be rewritten, or when it rewrites any while `branch_waits` names a run."""
+    try:
+        rewritten = provider.trigger_files(files, default_branch)
+    except TriggerError as e:
+        raise CiSettingsError(f"the test workflows' triggers cannot be written: {e}") from None
+    if rewritten and (waiting := branch_waits(project)):
+        raise CiSettingsError("the test workflows' triggers cannot change yet: these runs wait for CI on a branch, "
+                              f"which the new triggers would never start: {'; '.join(waiting)}. {END_WAITS}")
+    return rewritten
+
+
 
 # ---- changes -------------------------------------------------------------------------------------------------------
 
@@ -598,21 +632,33 @@ def _committed_toml(proj: Project) -> str:
     return config_mod.text_at(proj.root, config_mod.revision(proj.root, proj.default_branch).code) or ""  # [ci] is the code's
 
 
+# The confirm page's row for each test workflow whose triggers a [ci] change rewrites
+TRIGGER_ROW = "Test workflow triggers"
+
+
 def settings_preview(root: Path, fields: dict[str, str]) -> list[tuple[str, str, str]]:
     """What the form would change in the project's [ci], as its default branch has it: (what, before, after) rows,
-    validated by the reader every run uses. CiSettingsError with the reason when the form can't be written."""
+    validated by the reader every run uses, then a row for each test workflow whose triggers the PR rewrites.
+    CiSettingsError with the reason when the form can't be written, or the triggers can't be rewritten now
+    (`_triggers`, the same refusal the change makes)."""
     from . import write
 
     proj = project(root)
-    _, _, changed = write.apply(_committed_toml(proj), proj.name, fields)
-    return changed
+    _, after, changed = write.apply(_committed_toml(proj), proj.name, fields)
+    provider = for_project(root, after)
+    files = provider.ci_files(config_mod.revision(proj.root, proj.default_branch).code)  # as `_committed_toml` reads
+    rewritten = _triggers(provider, files, proj.default_branch, proj.name)
+    return changed + [(TRIGGER_ROW, path, "rewritten: the factory's starts only") for path in rewritten]
 
 
 def settings_change(cfg: config_mod.Config, name: str, fields: dict[str, str]) -> Callable[[Path], tuple[list[str], str, str]]:
     """The `ci` kind of a settings change (sfactory/settingskinds.py): the form's change to [ci], applied to the tree
-    off the default branch: `.factory.toml`, and the router workflow when the settings change what it falls back to
-    (the provider's files, rendered from the new settings). Runs read the default branch, so it applies once merged.
-    CiSettingsError when the form can't be written or changes nothing."""
+    off the default branch: `.factory.toml`, the router workflow when the settings change what it falls back to, and
+    the test workflows' triggers wherever they differ from the factory's (the provider's files, rendered from the new
+    settings). Runs read the default branch, so it applies once merged. A form that changes no value still opens a
+    PR when the triggers differ: that PR rewrites only them, the fix `factory ci check` names, from every face.
+    CiSettingsError when the form can't be written, changes nothing at all, or would rewrite triggers it cannot or
+    while a run waits for CI on a branch (`_triggers`)."""
     from . import write
 
     if name:
@@ -621,20 +667,30 @@ def settings_change(cfg: config_mod.Config, name: str, fields: dict[str, str]) -
     def change(tree: Path) -> tuple[list[str], str, str]:
         path = tree / config_mod.CONFIG_NAME
         text, after, changed = write.apply(path.read_text() if path.is_file() else "", cfg.project, fields)
-        if not changed:
-            raise CiSettingsError("nothing to change: the form matches the project's [ci]")
-        path.write_text(text)
-        touched = [config_mod.CONFIG_NAME]
-        for rel, body in for_project(tree, after).router_files().items():
+        provider = for_project(tree, after)
+        rewritten = _triggers(provider, provider.ci_files(None), cfg.default_branch, cfg.project)
+        if not changed and not rewritten:
+            raise CiSettingsError("nothing to change: the form matches the project's [ci], and the test workflows' "
+                                  "triggers are the factory's")
+        touched = [config_mod.CONFIG_NAME] if changed else []
+        if changed:
+            path.write_text(text)
+        for rel, body in provider.router_files().items():
             target = tree / rel
             if target.is_file() and target.read_text() != body:  # only a project that uses the router
                 target.write_text(body)
                 touched.append(rel)
+        for rel, body in rewritten.items():
+            (tree / rel).write_text(body)
+            touched.append(rel)
         lines = "\n".join(f"- **{what}:** {before} → {after_}" for what, before, after_ in changed)
         title = (f"ci: {changed[0][0][0].lower()}{changed[0][0][1:]}" if len(changed) == 1
-                 else f"ci: {len(changed)} changes to [ci]")
-        body = (f"Changes `[ci]` in `.factory.toml` from the Solo Desk:\n\n{lines}\n\n"
-                + ("The router workflow is rewritten to match (`factory ci init`).\n\n" if len(touched) > 1 else "")
+                 else f"ci: {len(changed)} changes to [ci]" if changed else "ci: the test workflows' triggers")
+        rewrote = ", ".join(f"`{rel}`" for rel in touched if rel != config_mod.CONFIG_NAME)
+        body = ((f"Changes `[ci]` in `.factory.toml` from the Solo Desk:\n\n{lines}\n\n" if changed else
+                 "Rewrites the test workflows' triggers to the factory's, from the Solo Desk: the full tests start only "
+                 "where the factory starts them.\n\n")
+                + (f"Rewritten to match (`factory ci init`): {rewrote}.\n\n" if rewrote else "")
                 + "Runs read the default branch, so this applies once it merges.")
         return touched, title, body
 

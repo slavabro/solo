@@ -21,6 +21,7 @@ import io
 import json
 import os
 import re
+import sqlite3
 import subprocess
 import tempfile
 import threading
@@ -74,6 +75,7 @@ from engine.factory import ci_fulltests as factory_ci_fulltests
 from engine.factory import ci_model as factory_ci_model
 from engine.factory import ci_providers as factory_ci_providers
 from engine.factory import ci_settings as factory_ci_settings
+from engine.factory import ci_write as factory_ci_write
 from engine.factory import cost as factory_cost
 from engine.factory import identity as factory_identity
 from engine.factory import lenses as factory_lenses
@@ -4230,12 +4232,32 @@ def set_user_settings(settings: EngineSettings, fields: dict[str, str], who: Who
     return rows
 
 
+# The confirm page's row for support's `ci` cases a [ci] change leaves no run to clear (engine/support/service.py)
+CASES_ROW = "Support CI cases on pull requests' branches"
+
+
 def ci_settings_preview(settings: EngineSettings, project_id: str, fields: dict[str, str]) -> list[tuple[str, str, str]]:
-    """What a change to the project's [ci] would do, before anything is written: (what, before, after) rows."""
+    """What a change to the project's [ci] would do, before anything is written: (what, before, after) rows. When its
+    PR rewrites the test workflows so the full tests no longer start on pull requests, a last row says how many of
+    support's `ci` cases on a pull request's branch close once it merges (support's sweep closes them then)."""
+    from engine.support import service as support_service  # here, not at the top: it imports this module
+
+    root = ci_root(settings, project_id)
     try:
-        return list(factory_ci.settings_preview(ci_root(settings, project_id), fields))
+        rows = list(factory_ci.settings_preview(root, fields))
+        if not any(what == factory_ci.TRIGGER_ROW for what, _, _ in rows):
+            return rows
+        proj = factory_ci.project(root)
+        if factory_ci_write.from_fields(factory_ci_write.to_raw(proj.settings), fields).get("pull_requests", False):
+            return rows  # they go on starting on pull requests: a run there still clears each case
     except factory_ci_settings.CiSettingsError as e:
         raise OpError(str(e)) from None
+    closes = f"closed once this merges: {support_service.NO_PR_RUNS}"
+    try:
+        open_ = len(support_service.stranded(support_service.case_log(settings).cases(proj.name), proj.default_branch))
+    except sqlite3.Error as e:
+        return [*rows, (CASES_ROW, f"not read: {e}", closes)]
+    return [*rows, (CASES_ROW, f"{open_} open", closes)] if open_ else rows
 
 
 async def ci_settings_save(client: Client, settings: EngineSettings, project_id: str, fields: dict[str, str],

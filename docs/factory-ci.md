@@ -151,8 +151,8 @@ A project without `[ci]` is shown, not steered: its page says what to add.
 | `factory ci pipeline ID [--json]` | one pipeline's stages and jobs |
 | `factory ci use pool,hosted` · `factory ci use default` | the live order; CI control routes by it at once |
 | `factory ci tick` | one pass of CI control now (what the engine does every `poll_seconds`) |
-| `factory ci init` | write the router workflow from `[ci]`, and the suite workflow when `[ci.suites]` declares a suite |
-| `factory ci check` | `[ci]` is valid, every job follows the router and every pull request workflow cancels its superseded runs; exit 1 with each problem |
+| `factory ci init` | write the router workflow from `[ci]`, the suite workflow when `[ci.suites]` declares a suite, and the test workflows' triggers ("What starts them" below) |
+| `factory ci check` | `[ci]` is valid, every job follows the router, every pull request workflow cancels its superseded runs, and nothing but the factory starts the full tests; exit 1 with each problem |
 
 ## The full tests
 
@@ -300,14 +300,51 @@ that changes it. Two homes cannot change in one save, so each home has its own g
 
 | Setting | Home | Changed by |
 |---|---|---|
-| `[ci] provider`, `order`, `gate` | the code (`.factory.toml`): a pull request | `ci-settings` (CI's own settings form) |
+| `[ci] provider`, `order`, `gate`, `pull_requests` | the code (`.factory.toml`): a pull request | `ci-settings` (CI's own settings form) |
 | `[landing] ask_after_failed_tests`, `candidates` | live (`factory/config`): the next run, the lane's next pass | `settings-set` |
 | Re-runs before a red check counts | fixed, shown with why: red checks run again once, a job the world ended once (the once-per-cause rule; `landing.reruns` is retired), and the flaky list names every flake it would hide | none |
 
-Part 2 of this work ([designs/891-…/design-part-2.md](designs/891-the-full-tests-run-in-one-place-at-landing-as-a-step-a-flow/design-part-2.md))
-generates the test workflows' triggers from this unit, so nothing else starts the full tests: `[ci] pull_requests`
-(default false) keeps them starting on pull requests to the default branch for a project that takes pull requests
-from outside its flows. Until then every project's triggers stay as they are.
+`[ci] pull_requests` ("Full tests on pull requests", default false) turns on a start on every push to a pull request
+too ("What starts them" below). Turn it on only for a project that takes pull requests from outside its flows
+(contributors, a bot), so their tests show before anyone looks; the flows' own pull requests are tested at landing and
+where a flow places the tests. On the Desk it is the "When the full tests start" select in CI's settings form; the
+Tests form shows it in its code group.
+
+### What starts them
+
+The factory owns two things in each workflow of the full tests (the ones `Provider.full_tests` names), and nothing
+else: **the `push` branch list**, which is the lane's branches only (`['lane/**']`, where `Provider.start` pushes; a
+`branches-ignore` under `push` goes too, as GitHub takes one or the other), never the default branch, which moves by
+fast-forward to a commit the lane already tested and keeps its checks; and **whether `pull_request` is there**, only
+when `[ci] pull_requests` is true. Turned on, a workflow without `pull_request` gains one filtered on the default
+branch, and the factory's `CONCURRENCY` when it has no `concurrency` of its own (one with its own is refused, naming
+the block to put in its place); an existing `pull_request` is kept as written. Add the push's `paths` filters to it by
+hand if you want them: copying filters written for another event is a guess. Every other event, filter, comment and
+YAML anchor (`paths-ignore`, `tags`, `schedule`, `workflow_dispatch`, `workflow_call`, `merge_group`) stays as you wrote
+it. A rewrite that would drop a line defining an anchor a kept line uses is refused: define it on a kept line first.
+A workflow that is not the full tests (a CodeQL scan, a docs check on pull requests, a retry) is never written.
+
+- **Who writes them:** `factory ci init` (in a checkout), and every save of CI's settings (`ci-settings`, on every
+  face), whose pull request rewrites them beside `.factory.toml` and the router. A save that changes no value still
+  opens that pull request when a workflow differs: it rewrites only the triggers, the fix `check` names, from the Desk,
+  the API or the CLI. The confirm page lists each workflow it rewrites.
+- **What holds them:** `factory ci check` names each workflow of the full tests that also starts them on a push to
+  another branch or on every push to a pull request, one that does not start them on pull requests when
+  `pull_requests` asks it, one the factory cannot rewrite, and a workflow on `workflow_run` of them whose `branches`
+  match no lane branch (a deploy on `branches: [main]`): it would never start again, so have it listen for `lane/**`
+  or start it another way. The Tests sentence on every face makes its promise ("They start only where the factory
+  starts them") only when no workflow breaks it, and otherwise names the first that does.
+- **When a rewrite is refused:** while any open run of the project waits for CI on a branch the new triggers never
+  start (a test step recorded before the full tests started through the CI port waits on its pull request's branch;
+  `ci/control.py` `branch_waits`, read from this machine's run log). `init`, the save and its preview name each run and
+  the way out: stop it with the `flow-stop` action (Stop on its run's page), or let CI run on its branch, then try
+  again. Nothing is written meanwhile.
+- **What stays told:** `ci.failed` and `ci.passed` are CI's verdict on the default branch's newest commit, wherever
+  the factory ran it ([factory-sdlc.md](factory-sdlc.md), "Events from GitHub"), so support's `ci` cases on the
+  default branch raise and clear as before. A support `ci` case open on a pull request's branch can no longer be
+  cleared by a run there once the default branch's workflows no longer start the full tests on pull requests: support's
+  sweep closes it then, with the reason "this project's full tests no longer run on pull requests", and the confirm
+  page of a save that turns those starts off says how many it will close.
 
 ### The read on every face
 

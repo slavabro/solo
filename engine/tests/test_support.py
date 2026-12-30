@@ -797,7 +797,8 @@ class Guards(Department):
         await acts.poll_events()
         red = {"databaseId": 5, "status": "completed", "conclusion": "failure", "workflowName": "CI", "headSha": "a"}
         (self.base / "gh.json").write_text(json.dumps({"run list": [{**red, "headBranch": "factory/x"}], "pr list": [],
-                                                                "pulls": []}))
+                                                                "pulls": [], "git/ref/heads/main": {"object": {"sha": "a"}}}))
+        # main's newest commit is "a": the run on it is the default branch's verdict too (ci.failed), whatever its branch
         sent: list[str] = []
 
         async def send(client: Any, settings: Any, inp: EmitInput) -> EmitResult:
@@ -1059,6 +1060,32 @@ class Sweeps(Department):
 
     async def started(self) -> list[Any]:
         return [w async for w in self.client.list_workflows("WorkflowType = 'FlowWorkflow'")]
+
+    async def test_a_ci_case_on_a_pull_requests_branch_closes_once_the_full_tests_no_longer_run_there(self) -> None:
+        # nothing is left for a person to close: once the default branch's test workflows no longer start the full
+        # tests on pull requests, no run on a pull request's branch can clear its `ci` case, so the sweep closes it;
+        # the default branch's case stays, as its CI is still told by its newest commit
+        from sfactory.ci import github as ci_github
+        ci, jobs = ".github/workflows/ci.yml", "jobs:\n  t:\n    runs-on: ubuntu-latest\n    steps:\n      - run: true\n"
+        before = "name: CI\non:\n  pull_request:\n  push:\n    branches: [main, 'lane/**']\n" + jobs
+        self.merge({ci: before, ".factory.toml": "\n[ci]\n"}, append=True)
+        git("push", "-q", "origin", "HEAD:refs/heads/factory/fix", cwd=self.repo)  # its branch is still there
+        on_pr = self.took("ci.branch_failed", workflow="CI", branch="factory/fix", commit="abc", url="u", run="1",
+                          cause="work")
+        on_main = self.took("ci.failed", workflow="CI", branch="main", commit="def", url="u", run="2", cause="work")
+        rows = ops.ci_settings_preview(self.settings, PROJECT, {"gate": "CI OK"})
+        self.assertEqual(rows[-1], (ops.CASES_ROW, "1 open", f"closed once this merges: {service.NO_PR_RUNS}"))
+        self.assertNotIn(ops.CASES_ROW, [r[0] for r in ops.ci_settings_preview(
+            self.settings, PROJECT, {"pull_requests": "true"})])  # still started there: a run still clears it
+        await self.sweep()
+        self.assertNotEqual(self.log.get(on_pr.id).state, model.CLOSED)  # before the rewrite lands: a run may clear it
+        self.merge({ci: ci_github.triggers(before, False, "main")})  # the rewrite's pull request merged
+        said = await self.sweep()
+        closed = self.log.get(on_pr.id)
+        self.assertEqual((closed.state, closed.closed_why), (model.CLOSED, service.NO_PR_RUNS))
+        self.assertIn(f"case {on_pr.id} closed: {service.NO_PR_RUNS}", said)
+        self.assertNotEqual(self.log.get(on_main.id).state, model.CLOSED)
+        self.assertNotIn(ops.CASES_ROW, [r[0] for r in ops.ci_settings_preview(self.settings, PROJECT, {"gate": "X"})])
 
     async def test_a_run_that_stands_still_is_signalled_once(self) -> None:
         self.merge({".factory/processes/asks.json": json.dumps(

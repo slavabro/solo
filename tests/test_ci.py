@@ -17,7 +17,7 @@ from unittest import mock
 
 import isolation  # noqa: F401,E402 — the user's state is never touched (tests/isolation.py)
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
-from ci_contract import StartContract  # noqa: E402
+from ci_contract import StartContract, TriggerContract  # noqa: E402
 
 from sfactory import atonce, config  # noqa: E402
 from sfactory import engine as install  # noqa: E402
@@ -95,6 +95,26 @@ class RefusalHold(unittest.TestCase):
 
 
 class SettingsTest(unittest.TestCase):
+    def test_pull_requests_is_true_or_false_and_round_trips(self):
+        self.assertFalse(settings().pull_requests)  # absent: off, the default in code
+        self.assertTrue(settings(pull_requests=True).pull_requests)
+        for wrong in ("yes", 1):
+            with self.assertRaisesRegex(CiSettingsError, r"ci\.pull_requests must be true or false"):
+                settings(pull_requests=wrong)
+        new, after, rows = write.apply(FO_TOML, "App", {"pull_requests": "true"})
+        self.assertTrue(after.pull_requests)
+        self.assertIn("\npull_requests = true\n", new)
+        self.assertEqual(rows, [("Full tests on pull requests", "Off: at landing, and where a flow places them",
+                                 "On: also on every push to a pull request")])
+        off, after, rows = write.apply(new, "App", {"pull_requests": "false"})
+        self.assertFalse(after.pull_requests)
+        self.assertNotIn("pull_requests", off)  # false, the default, is never written
+        self.assertEqual(off, FO_TOML)
+        self.assertEqual(rows[0][1:], ("On: also on every push to a pull request",
+                                       "Off: at landing, and where a flow places them"))
+        with self.assertRaisesRegex(CiSettingsError, "pull_requests: true or false"):
+            write.apply(FO_TOML, "App", {"pull_requests": "maybe"})
+
     def test_without_ci_a_project_runs_on_hosted_runners(self):
         s = parse(None, "f.toml", "x")
         self.assertEqual(s.order, ("hosted",))
@@ -858,6 +878,27 @@ class FakeProvider(Provider):
     def configured(self):
         return True
 
+    def _triggered(self):
+        """A workflow of its full tests as the factory writes its triggers."""
+        return "on: the factory's starts\n" + ("and pull requests\n" if self.settings.pull_requests else "")
+
+    def trigger_files(self, files, default_branch):
+        return {path: self._triggered() for _, path in self.full_tests(files) if files.get(path) != self._triggered()}
+
+    def trigger_problems(self, files, default_branch):
+        return [f"{path} starts the full tests elsewhere" for _, path in self.full_tests(files)
+                if files.get(path) != self._triggered()]
+
+
+class FakeTriggerContract(TriggerContract, unittest.TestCase):
+    """The stand-in CI system keeps the trigger rules."""
+
+    def provider(self, pull_requests):
+        return FakeProvider(settings(pull_requests=pull_requests), {}, full=(("CI", ".github/workflows/ci.yml"),))
+
+    def files(self):
+        return {".github/workflows/ci.yml": "on: a push to main\n", ".github/workflows/docs.yml": "on: pull_request\n"}
+
 
 class FakeStartContract(StartContract, unittest.TestCase):
     """The stand-in CI system keeps the start's contract."""
@@ -1493,8 +1534,9 @@ class CiStatusCliTest(unittest.TestCase):
         week = measure.Week(NOW - 7 * 86400, NOW, (("landing", 2, 20.0),), measure.Figure(2, 600.0, 700.0),
                             measure.Figure(2, 600.0, 700.0), measure.Figure(2, 10.0, 20.0), 2, 0, (), None, None, None,
                             None, None, None, 1, ((measure.LANE_SOURCE, "the queue is locked"),))
+        shown = fulltests.Shown(fulltests.PULL_REQUESTS, "false", *fulltests.CHANGED_BY["code"][::-1])
         tests = fulltests.Tests("acme/App", "main", fulltests.FullTests("fake", True, (("CI", "ci.yml"),),
-                                                                         ("CI / engine",)), (), week, (), "")
+                                                                         ("CI / engine",)), (), week, (shown,), "")
         snap = Snapshot("acme/App", "fake", ("hosted",), "file", "hosted", True, default_branch="main",
                         tip="5d1e0c2" + "0" * 33, tip_ci="passed")
         root = tempfile.mkdtemp()
@@ -1513,8 +1555,12 @@ class CiStatusCliTest(unittest.TestCase):
         self.assertTrue(text.rstrip("\n").endswith(fulltests.text(tests)))
         self.assertIn("\n\n" + measure.lede(week) + "\n", text)  # the tests read leads with the week's headline
         self.assertIn("This week's landings could not be read: the queue is locked", text)
+        self.assertIn("They start only where the factory starts them", text)
+        self.assertIn("    Full tests on pull requests ([ci] pull_requests): Off: at landing, and where a flow places "
+                      "them; in the code", text)
         data = json.loads(status("--json"))
         self.assertEqual(data["tests"], fulltests.summary(tests))
+        self.assertEqual((data["tests"]["unit"]["pull_requests"], data["tests"]["unit"]["problems"]), (False, []))
         self.assertIsNone(data["tests"]["week"]["landed"])  # unread: null, never 0
         self.assertIsNone(data["tests"]["week"]["per_landed"])
         self.assertEqual(data["tip_ci"], "passed")

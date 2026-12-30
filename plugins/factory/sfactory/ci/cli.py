@@ -7,8 +7,10 @@
     factory ci use TARGET[,TARGET…]       the order to try targets in, live (the first healthy one runs CI)
     factory ci use default                back to .factory.toml [ci] order
     factory ci tick                       one pass of CI control now: route by the order, re-run what is stuck
-    factory ci init                       write the router workflow from .factory.toml [ci]
-    factory ci check                      [ci] is valid and the workflows follow the router (for the repo's CI)
+    factory ci init                       write the router workflow from .factory.toml [ci], and the test workflows'
+                                          triggers
+    factory ci check                      [ci] is valid and the workflows follow the router (for the repo's CI), and
+                                          nothing else starts the full tests
 
 Every command takes --repo PATH (default: the repo of the current directory). status, pipeline, use and tick read
 the project's settings as its default branch has them; init and check read the checkout.
@@ -211,6 +213,16 @@ def main(argv: list[str], repo: Path | None = None) -> int:
                 changed = not target.is_file() or target.read_text() != text
                 target.write_text(text)
                 print(f"{'wrote' if changed else 'unchanged'} {path}")
+            rewritten = provider.trigger_files(provider.ci_files(None), cfg.default_branch)
+            if rewritten and (waiting := control.branch_waits(cfg.project)):
+                print("the test workflows' triggers are not written: these runs wait for CI on a branch, which the "
+                      f"new triggers would never start ({control.END_WAITS}):")
+                print("\n".join(f"    {w}" for w in waiting))
+                return 1
+            for path, text in rewritten.items():
+                (cfg.root / path).write_text(text)
+                print(f"wrote the triggers of {path}: the full tests start only where the factory starts them"
+                      + (", and on every push to a pull request ([ci] pull_requests)" if cfg.ci.pull_requests else ""))
             print("every other job: runs-on: ${{ fromJSON(needs.<router job>.outputs.light) }} (or .heavy); "
                   "`factory ci check` lists any that isn't, and any workflow a pull request starts without the "
                   "factory's concurrency (a new push cancels the pull request's older runs; a branch runs its newest push)")
@@ -218,7 +230,8 @@ def main(argv: list[str], repo: Path | None = None) -> int:
         if args.cmd == "check":
             files = provider.ci_files(None)
             problems = (provider.router_problems(files) + provider.suite_problems(files)
-                        + provider.branch_problems(files, f"{lane.BRANCH}1") + provider.concurrency_problems(files))
+                        + provider.branch_problems(files, f"{lane.BRANCH}1") + provider.concurrency_problems(files)
+                        + provider.trigger_problems(files, cfg.default_branch))
             for p in problems:
                 print(p)
             if problems:
