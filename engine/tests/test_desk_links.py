@@ -32,7 +32,9 @@ from tests.test_desk import Isolated, Served
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
 from test_runlog import write_run  # noqa: E402 — runs written at given times (tests/test_runlog.py)
 
-LIMIT = 400  # pages a crawl reads at most: every kind of page, many times over
+LIMIT = 800  # pages a crawl reads at most, only a stop for a crawl that never ends: keys_of already makes it finite,
+# and no state says how many pages the Desk has, so this is a chosen value: about twice what it reads (402 when the
+# Runs page's quick views came), so one more page or filter doesn't meet it
 SHOWN = {path: ("view", "group", "sort") for path in ("/flows", "/runs", "/costs", "/projects")}  # a list's presentation (keys_of)
 SHOWN |= {"/backlog": ("view", "group", "lanes", "sort", "fold"), "/inbox": ("open",)}  # the board's lanes; the open panel
 SHOWN |= {"/flow": ()}  # a flow page: its time window is read once, as a page size is (keys_of)
