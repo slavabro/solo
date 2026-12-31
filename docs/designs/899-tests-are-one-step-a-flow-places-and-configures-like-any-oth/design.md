@@ -1492,6 +1492,8 @@ Nothing is made for tests alone; each fact is where that kind of fact already is
 - A command that fails stops its group; the other groups still run, so one step shows every failure. The exit code
   is the first failure's, so `causes.said` reads it.
 - The report folder is emptied before each group runs, so a stale report is never read.
+- A report folder that git tracks files in is refused by one rule, `gate.tracked_reports(cfg, tiers)`: `sdlc check`
+  asks it of every tier on the change's own tree, and the runner asks it of the tiers it runs, as a guard.
 - An agent never runs a group whole (`guard.full_suite` holds `gate.whole`), and never `factory verify`.
 - No test sleeps: `held` is tested with real processes and locks, holding and releasing them in order.
 - Do not add a page, a page part or a store for tests. Do not keep a map of tests to files, a content identity, or
@@ -1677,10 +1679,14 @@ Found while answering the review's bar (31 Dec; each built with the recommended 
 - [ ] The build blocks say `needs_after = ["factory:verify"]`, and the shipped quick-change gains a `revise-tests` step
   after `revise-merge`, as feature-delivery has; the support-sync step "The project's gate on the merged tree" gives
   `tiers: gate`. Recommended: keep.
+  Built so: `landing_problems` matches a later step through `_stands_for`, so a step that names the old id
+  `factory:tiers` (a `BLOCK_ALIASES` entry) or a block the project `replace`s counts as `factory:verify`; `sdlc check`
+  still warns to rename it.
 - [ ] `tests/test_suite_rule.py` is the module it was (with Pants cases), not empty: the guard it tests is live.
-  `suite._named` reads `pants test`: a recursive spec or a folder's target runs a whole area. Recommended: keep.
+  `suite._named` reads `pants test`: a recursive spec or a folder's target runs a whole area. Words after `--` go to the test
+  tool and name no target (`pants test tests/test_x.py -- -k test_y` is a named run). Recommended: keep.
 - [ ] A tier's report folder: `.` is refused, only its `*.xml` are removed and kept, and a folder git tracks files in
-  is refused when the step runs. A wait for a test slot says whom it waits behind, and `tiers.md` keeps it apart from
+  is refused when the step runs and by `sdlc check` on the change's own tree. A wait for a test slot says whom it waits behind, and `tiers.md` keeps it apart from
   the run; a waiter takes whichever slot frees first. Recommended: keep. Showing the slots' holders on the counts' read
   is not built (a face change beyond this design).
 - [ ] Without a draft, a step's declared inputs are read only, each value in words; the folded Inputs line names each
