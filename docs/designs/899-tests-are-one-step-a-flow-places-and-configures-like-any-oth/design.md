@@ -1723,6 +1723,10 @@ Found when the landing's tests failed (31 Dec, build 11; each built with the rec
     `__main__.py` no import brings (18 files). `tests/BUILD` gives `isolation.py` that one dependency, in `overrides`.
   - A test reads a fixture, a top-level file or a script by its path (`:fixtures`, `//:docs`, `//:home`,
     `//:github`, `//:settings`, `sfactory/ci/unitrunner.py`): an `overrides` entry each.
+  - Departure, found at landing: `plugins/factory/sfactory/` has no BUILD file, so a bare file address
+    (`.../__main__.py`, `.../unitrunner.py`) made Pants fail with "does not contain any BUILD files". Those two
+    entries name the owning target in the plugin's folder (`...:../code`, `...:../../code`), and
+    `tests/repo/test_scans_declared.py` reads that form as a file's address, not a target's.
   - A test reads the engine's or the runtime's code as text (`desk/pages.py`, `activities/agent.py`, the runtime's
     copies of the endings core). Naming those files as Python would bring their imports, Temporal among them, into a
     stdlib test's sandbox. So `engine/BUILD` and `runtime/BUILD` each gain one more line beyond the design's text,
