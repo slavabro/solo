@@ -715,18 +715,33 @@ def plain(value: Any) -> Any:
     return value
 
 
+FREE, PAID = "free", "paid"  # what a tier costs to run: nothing but the machine, or a model's calls
+SCOPE_CHANGED, SCOPE_ALL = "changed", "all"  # how much of a tier a step asks for (gate.py owns the words)
+
+
 @dataclass(frozen=True)
 class Tier:
-    """The tests that go with some paths (`[[verify.tier]]`): they run when the change touches those paths, not for every
-    change. A path no tier declares runs every tier."""
+    """A group of the project's tests (`[[verify.tier]]`). At scope `all` it runs `commands`. At scope `changed` it runs
+    `changed`, the project's tool given the commit the change starts from ($FACTORY_BASE), or, with none, `commands`
+    when the change touches `when`."""
     name: str
-    when: list[str]  # path globs (`common/**`, `*.sql`) a change must touch for it to run
-    commands: list[str]  # empty: the paths it declares need only the gate
+    commands: list[str]  # every test of the tier; empty: the paths it declares need only the gate
+    changed: str = ""  # the tests of what the change touches, as the project's tool selects them
+    when: list[str] = field(default_factory=lambda: ["**"])  # the paths a change must touch for it to run at `changed`
+    cost: str = FREE
+    report: str = ""  # the repo-relative folder its commands write JUnit XML in (sfactory/junit.py)
     result: str = ""  # the file its commands write in the step's folder ($FACTORY_OUT): its typed result, kept whole
+
+    def at(self, scope: str) -> list[str]:
+        """The commands it runs at `scope`."""
+        return [self.changed] if scope == SCOPE_CHANGED and self.changed else list(self.commands)
+
+
+TIER_KEYS = ("name", "when", "commands", "changed", "cost", "report", "result")
 
 
 def _tiers(raw: object, path: Path) -> list[Tier]:
-    """`[[verify.tier]]` tables, checked: a name, the paths it covers, the commands it runs."""
+    """`[[verify.tier]]` tables, checked: a name, what it runs, the paths it covers, what it costs, where it reports."""
     if not isinstance(raw, list):
         raise ConfigError(f"{path}: verify.tier must be an array of tables ([[verify.tier]])")
     out = []
@@ -735,21 +750,34 @@ def _tiers(raw: object, path: Path) -> list[Tier]:
         if not isinstance(body, dict):
             raise ConfigError(f"{where} must be a table")
         body = {k: v for k, v in body.items() if f"verify.tier.{k}" not in RETIRED_KEYS}
-        if bad := sorted(set(body) - {"name", "when", "commands", "result"}):
-            raise ConfigError(f"{where}: unknown key {', '.join(bad)} (known: name, when, commands, result)")
+        if bad := sorted(set(body) - set(TIER_KEYS)):
+            raise ConfigError(f"{where}: unknown key {', '.join(bad)} (known: {', '.join(TIER_KEYS)})")
         name = body.get("name")
         if not isinstance(name, str) or not name.strip():
             raise ConfigError(f"{where}.name must be text")
-        when, commands = body.get("when"), body.get("commands")
+        if name in ("gate", "all"):
+            raise ConfigError(f"{where}: `{name}` is a word of the runner (the gate is [verify] commands; `all` asks "
+                              "every tier): name the tier otherwise")
+        when, commands = body.get("when", ["**"]), body.get("commands")
         if not isinstance(when, list) or not when or not all(isinstance(v, str) and v.strip() for v in when):
-            raise ConfigError(f"{where} ({name}).when must be a non-empty list of text")
+            raise ConfigError(f"{where} ({name}).when must be a non-empty list of text (left out: every path)")
         if not isinstance(commands, list) or not all(isinstance(v, str) and v.strip() for v in commands):
             raise ConfigError(f"{where} ({name}).commands must be a list of text (empty: its paths need only the gate)")
+        changed = body.get("changed", "")
+        if not isinstance(changed, str):
+            raise ConfigError(f"{where} ({name}).changed must be text: the command that runs the tests of what the "
+                              "change touches ($FACTORY_BASE: the commit it starts from)")
+        cost = body.get("cost", FREE)
+        if cost not in (FREE, PAID):
+            raise ConfigError(f"{where} ({name}).cost is {FREE} or {PAID} (a model's calls)")
+        report = body.get("report", "")
+        if not isinstance(report, str) or ("report" in body and not _inside(report.strip().rstrip("/"))):
+            raise ConfigError(f"{where} ({name}).report must be a folder in the repo: where its commands write JUnit XML")
         result = body.get("result", "")
         if not isinstance(result, str) or (result and (Path(result).name != result or result in (".", ".."))):
             raise ConfigError(f"{where} ({name}).result must be a file name: the file its commands write in the step's "
                               "folder ($FACTORY_OUT)")
-        out.append(Tier(name, list(body["when"]), list(body["commands"]), result))
+        out.append(Tier(name, list(commands), changed.strip(), list(when), cost, report.strip().rstrip("/"), result))
     if len({t.name for t in out}) != len(out):
         raise ConfigError(f"{path}: verify.tier names must be distinct")
     return out
