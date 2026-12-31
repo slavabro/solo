@@ -18,6 +18,7 @@ own work. Standard library only.
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 from dataclasses import dataclass
@@ -89,9 +90,11 @@ class PlainGit:
     def __init__(self, root: Path, remote: str = "origin") -> None:
         self.root, self.remote = root, remote
 
-    def _git(self, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+    def _git(self, *args: str, check: bool = True,
+             env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
         try:
-            done = runner.outside(["git", *args], cwd=self.root)  # a fetch or a push: heard while it moves
+            done = runner.outside(["git", *args], cwd=self.root,  # a fetch or a push: heard while it moves
+                                  env={**os.environ, **env} if env else None)
         except (OSError, subprocess.TimeoutExpired) as e:
             raise GitError(f"git {args[0]}: {e}") from None
         if check and done.returncode:
@@ -142,8 +145,14 @@ class PlainGit:
         return self._asked("merge-base", a, b, have=(a, b))
 
     def same(self, base: str, message: str) -> str:
-        """A new commit on top of `base` with `base`'s very tree (it changes nothing), carrying `message`."""
-        return self._git("commit-tree", f"{base}^{{tree}}", "-p", base, "-m", message).stdout.strip()
+        """A new commit on top of `base` with `base`'s very tree (it changes nothing), carrying `message`. It is
+        `base`'s, so it carries `base`'s author, committer and dates: it needs no identity of the machine that makes it
+        (a CI runner has none), and the same `base` and `message` make the same commit wherever it is made."""
+        fields = self._git("log", "-1", "--date=raw", "--format=%an%x00%ae%x00%ad%x00%cn%x00%ce%x00%cd", base)
+        names = ("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_AUTHOR_DATE",
+                 "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL", "GIT_COMMITTER_DATE")
+        whose = dict(zip(names, fields.stdout.rstrip("\n").split("\0"), strict=True))
+        return self._git("commit-tree", f"{base}^{{tree}}", "-p", base, "-m", message, env=whose).stdout.strip()
 
     def _asked(self, *args: str, have: tuple[str, ...]) -> str:
         """What git says to `args` about the commits `have`; when one is not here yet, they are fetched and it is asked

@@ -24,6 +24,7 @@ from sfactory import engine as install  # noqa: E402
 from sfactory.ci import cli, control, github, graph, measure, policy, providers, view, write  # noqa: E402
 from sfactory.ci import store as store_mod  # noqa: E402
 from sfactory.ci.store import CiStore  # noqa: E402
+from sfactory.merge.gitrepo import PlainGit  # noqa: E402
 from sfactory.ui import fmt  # noqa: E402
 from sfactory.ci.model import Attempt, Health, Job, Kind, Pipeline, Runner, Snapshot, State, queue  # noqa: E402
 from sfactory.ci.providers import Provider, ProviderError, StartRefused  # noqa: E402
@@ -1096,6 +1097,24 @@ class GitHubStartTest(GitHubOverGit, unittest.TestCase):
         self.assertTrue(self.provider().start(head, "pr-30"))
         self.assertEqual(self.started("lane/pr-30"), (["src/app.py"], 1))
         self.assertEqual(sh(self.origin, "rev-parse", "lane/pr-30"), head)
+
+    def test_a_machine_with_no_git_identity_starts_them_and_the_same_base_stands_the_same(self):
+        """A CI runner or a fresh machine has no git user: the commit the start stands the branch on is its base's, so
+        it needs none, and starting again from the same base makes the very same commit."""
+        sh(self.work, "commit", "-q", "--allow-empty", "-m", "main moves on")
+        sh(self.work, "push", "-q", "origin", "HEAD:refs/heads/main")
+        head = self.change("feature", "src/app.py")
+        subprocess.run(["git", "config", "user.useConfigOnly", "true"], cwd=self.work, check=True)
+        for key in ("user.name", "user.email"):
+            subprocess.run(["git", "config", "--unset-all", key], cwd=self.work, check=False)
+        with mock.patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}):
+            for gone in ("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL", "EMAIL"):
+                os.environ.pop(gone, None)
+            self.assertTrue(self.provider().start(head, "pr-34"))
+            stood = [line.split()[1] for line in self.pushes.read_text().splitlines() if line.split()[2] == "lane/pr-34"]
+            again = PlainGit(self.work).same(sh(self.work, "merge-base", head, "main"), github.STANDS)
+        self.assertEqual(self.started("lane/pr-34"), (["src/app.py"], 1))
+        self.assertEqual(stood[0], again)
 
     def test_a_lane_branch_left_at_an_older_commit_still_carries_the_whole_change(self):
         first = self.change("feature", "src/one.py")
