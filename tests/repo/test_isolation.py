@@ -14,12 +14,12 @@ import unittest
 from pathlib import Path
 
 import isolation  # noqa: F401,E402 — the user's state is never touched (tests/isolation.py)
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "plugins" / "factory"))
 
 from sfactory import config, costconfig, engine, flow, gate, runenv, runlog, stores  # noqa: E402
 from sfactory.tasks import store  # noqa: E402
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 USERS = Path("~/.local/state/solo").expanduser()
 
 

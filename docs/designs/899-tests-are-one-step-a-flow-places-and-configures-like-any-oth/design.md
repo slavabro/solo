@@ -1714,3 +1714,30 @@ Found when the look step failed (31 Dec):
   Design's `ci.yml` example now writes it (quoted there in build 6). Unquoted, the colon that ends `tests::` opens a
   YAML mapping, so GitHub refused the whole file ("You have an error in your yaml syntax on line 39") and started no
   job: the landing's "checks ended with no check". Recommended answer, taken: quote it.
+
+Found when the landing's tests failed (31 Dec, build 11; each built with the recommended answer, nothing waits on them):
+
+- [ ] 40 test files failed in CI's Pants sandbox (`pants test tests::`), in four classes. Built in BUILD files, as
+  item 29 says. Recommended: keep.
+  - A flow step a test runs calls `factory`, and `tests/isolation.py`'s shim runs `python -m sfactory`, whose
+    `__main__.py` no import brings (18 files). `tests/BUILD` gives `isolation.py` that one dependency, in `overrides`.
+  - A test reads a fixture, a top-level file or a script by its path (`:fixtures`, `//:docs`, `//:home`,
+    `//:github`, `//:settings`, `sfactory/ci/unitrunner.py`): an `overrides` entry each.
+  - A test reads the engine's or the runtime's code as text (`desk/pages.py`, `activities/agent.py`, the runtime's
+    copies of the endings core). Naming those files as Python would bring their imports, Temporal among them, into a
+    stdlib test's sandbox. So `engine/BUILD` and `runtime/BUILD` each gain one more line beyond the design's text,
+    `files(name="text", sources=["**/*.py"])`: the area's code as text, with no imports. A test names it.
+  - `tests/test_isolation.py`, `tests/test_every_test_runs.py` and `tests/test_python_version.py` read the
+    `tests/` folders whole, or repository files no target owns (`engine/pyproject.toml`). They move to `tests/repo/`.
+- [ ] The trial's "none failed silently" did not hold. Tests that passed there scan a folder of code
+  (`rglob("*.py")` over `sfactory`, `engine/engine`, `runtime`), and in a sandbox they scanned only what their imports
+  brought, so they passed while checking almost nothing. Examples: `test_one_reader`, `test_one_store_open`,
+  `test_gh_one_way`, `test_starts`, `test_retry_rule`, `test_settings_kinds`, `test_endings_sources`. Each now names the
+  areas it scans (`plugins/factory:code`, `engine:text`, `runtime:text`), so its scan is whole again and a change to a
+  scanned area selects it. Recommended: keep. A new scan test declares its areas the same way. `tests/BUILD` says so.
+- [ ] Two tests were wrong against this design, so they now follow it (build.md, "Tests changed"). In
+  `tests/test_reentry.py` (`TheGateIsForCode`), the fixture flow places a build block with no `factory:verify` after it,
+  which `needs_after` now refuses. In `engine/tests/test_scenarios.py`, the shipped quick-change runs `tests` after
+  `build`. The scenario's local tier becomes paid, beside a `tests` tier on every path, as this repo's own groups are.
+  Otherwise its change to `work/` (a path no tier covered) ran the evals tier at the test step ("a path no tier's
+  `when` covers runs every tier"). This was CI's failing engine shard. Recommended: keep.

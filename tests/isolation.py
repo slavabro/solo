@@ -1,6 +1,6 @@
 """Every test runs on a state folder of its own, never the user's (`~/.local/state/solo`): the run log,
 the tasks projection, worktrees and outputs that a running engine, Desk or `factory` CLI on this machine uses; nor
-this machine's git config (GIT_CONFIG_GLOBAL, GIT_CONFIG_NOSYSTEM, below). Imported first by every test module (tests/test_isolation.py checks it), before any `sfactory` module reads where
+this machine's git config (GIT_CONFIG_GLOBAL, GIT_CONFIG_NOSYSTEM, below). Imported first by every test module (tests/repo/test_isolation.py checks it), before any `sfactory` module reads where
 its state is. A test that wants a folder of its own still sets FACTORY_ENGINE_STATE (or FACTORY_RUNS_DB) itself."""
 
 from __future__ import annotations
@@ -89,7 +89,7 @@ os.environ["FACTORY_USER_CONFIG"] = os.path.join(STATE, "config", "factory.toml"
 
 # No test starts a hold on this machine: caffeinate lights a Mac's display and keeps it awake, systemd-inhibit holds a
 # session. What a test asks sfactory/hostos.py to start to keep the machine awake or wake it is recorded here instead,
-# and nothing starts (hostos has no state to read, so it is imported now; tests/test_isolation.py checks it).
+# and nothing starts (hostos has no state to read, so it is imported now; tests/repo/test_isolation.py checks it).
 STARTED: list[list[str]] = []
 if _OWN not in sys.path:
     sys.path.insert(0, _OWN)

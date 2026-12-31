@@ -365,20 +365,22 @@ class Scenario(EngineCase):
             ran = {e.activity_task_scheduled_event_attributes.activity_type.name for e in history.events} - {""}
             self.assertNotIn("prepare_worktree", ran)
         self.assert_landed(run_id, "T-1")
-        self.assertEqual(self.ran(run_id), ["start", "design", "build", "gate", "bar", "open-pr", "evals", "name-in-pr",
-                                            "unasked", "approve-merge", "queue", "landed"])  # each once: no test step,
-        # the full tests ran once, at landing
+        self.assertEqual(self.ran(run_id), ["start", "design", "build", "tests", "gate", "bar", "open-pr", "evals",
+                                            "name-in-pr", "unasked", "approve-merge", "queue", "landed"])  # each once:
+        # the change's tests after the build, the full tests once, at landing
         self.assertNotIn("hold", self.forge.pr(self.pr_of(run_id)).get("labels"))  # the yes released it
 
     def local_tier(self) -> Path:
-        """Give the project an `evals` tier on skills/**: a stand-in for tests that never run in CI. Its first run fails
-        (an eval the change broke), and each run is counted in the file returned."""
+        """Give the project an `evals` tier on skills/**: a stand-in for tests that never run in CI, paid, so only the step
+        that names it runs it; beside it the project's tests, a tier on every path, so no path is left to every tier. Its
+        first run fails (an eval the change broke), and each run is counted in the file returned."""
         ran = self.base / "evals-ran"
         command = (f"echo run >> {ran}; test $(wc -l < {ran}) -gt 1 || "
                    "{ echo 'eval blocked-when-unclear: no result returned'; exit 1; }")
         toml = (self.repo / ".factory.toml").read_text()
-        self.commit({".factory.toml": toml.replace("[ci]", "[[verify.tier]]\nname = \"evals\"\nwhen = [\"skills/**\"]\n"
-                                                   f"commands = [{json.dumps(command)}]\n\n[ci]")})
+        tiers = ('[[verify.tier]]\nname = "tests"\ncommands = ["true"]\n\n'
+                 f'[[verify.tier]]\nname = "evals"\nwhen = ["skills/**"]\ncost = "paid"\ncommands = [{json.dumps(command)}]\n')
+        self.commit({".factory.toml": toml.replace("[ci]", f"{tiers}\n[ci]")})
         return ran
 
     async def test_a_change_to_what_the_local_tier_covers_runs_it_and_a_failure_goes_back_to_the_build(self):
@@ -392,8 +394,8 @@ class Scenario(EngineCase):
             await self.ended(run_id)
         run = self.assert_landed(run_id, "T-1")
         self.assertEqual(ran.read_text(), "run\nrun\n")  # failed once, then passed: the tier alone, not the gate
-        self.assertEqual(self.ran(run_id)[:11], ["start", "design", "build", "gate", "bar", "open-pr", "evals", "build",
-                                                 "gate", "bar", "open-pr"])
+        self.assertEqual(self.ran(run_id)[:13], ["start", "design", "build", "tests", "gate", "bar", "open-pr", "evals",
+                                                 "build", "tests", "gate", "bar", "open-pr"])
         self.assertIn("eval blocked-when-unclear: no result returned", self.calls_of("T-1")[1])  # the log, to the build
         self.assertEqual(run.failures("evals"), 1)
 
@@ -461,7 +463,7 @@ class Scenario(EngineCase):
         self.assertIn("FAILED tests/test_work.py::test_it - ci-red is in the tree", fixed)  # the failed jobs' log
         ran = self.ran(run_id)
         self.assertNotIn("checks", ran)  # no test step before the merge question
-        self.assertEqual(ran[ran.index("landed"):][:4], ["landed", "build", "gate", "bar"])
+        self.assertEqual(ran[ran.index("landed"):][:5], ["landed", "build", "tests", "gate", "bar"])
         self.assertTrue([s for s in run.steps if s.step == "approve-merge"][-1].auto)
         self.assertNotIn("ci-red", self.on_main())
 
@@ -474,7 +476,8 @@ class Scenario(EngineCase):
             await self.land(run_id)
             await self.ended(run_id)
         run = self.assert_landed(run_id, "T-1")  # asked once, on the head the second review passed
-        self.assertEqual(self.ran(run_id)[:8], ["start", "design", "build", "gate", "bar", "build", "gate", "bar"])
+        self.assertEqual(self.ran(run_id)[:10], ["start", "design", "build", "tests", "gate", "bar", "build", "tests",
+                                                 "gate", "bar"])
         self.assertIn("`work/x.txt`: the work is unnamed. Fix: name it.", self.calls_of("T-1")[1])  # to the build
         self.assertEqual(run.failures("bar"), 1)
 
@@ -484,7 +487,7 @@ class Scenario(EngineCase):
             await self.current()
             run_id = await self.start("T-1")
             await self.watch(lambda: factory_flow.asks_again(runlog.get(run_id)) == "gate", "it asks at the gate", run_id)
-            self.assertEqual(self.ran(run_id)[-4:], ["gate", "bar", "build", "gate"])
+            self.assertEqual(self.ran(run_id)[-5:], ["gate", "bar", "build", "tests", "gate"])
             self.assertEqual(len(self.calls_of("T-1", "review-code")), 1)  # the same tree is not reviewed again
             await self.result(await ops.answer_flow(self.client, self.settings, run_id, "gate", factory_flow.STOP))
             await self.ended(run_id)
@@ -499,7 +502,8 @@ class Scenario(EngineCase):
             await self.land(run_id)
             await self.ended(run_id)
         self.assert_landed(run_id, "T-1")
-        self.assertEqual(self.ran(run_id)[:8], ["start", "design", "build", "gate", "bar", "build", "gate", "bar"])
+        self.assertEqual(self.ran(run_id)[:10], ["start", "design", "build", "tests", "gate", "bar", "build", "tests",
+                                                 "gate", "bar"])
         self.assertEqual(len(self.calls_of("T-1", "review-code")), 2)
         self.assertIn("The finding stands", (outputs.folder(run_id, "build", 2) / "build.md").read_text())
         self.assertIn(str(outputs.folder(run_id, "build", 2) / "build.md"), self.calls_of("T-1", "review-code")[1])

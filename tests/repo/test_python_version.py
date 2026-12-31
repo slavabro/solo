@@ -5,7 +5,7 @@ from pathlib import Path
 
 import isolation  # noqa: F401 — the user's state is never touched (tests/isolation.py)
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parents[2]
 
 
 class OnePythonTest(unittest.TestCase):

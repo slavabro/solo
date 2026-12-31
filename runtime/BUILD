@@ -2,3 +2,5 @@ python_sources(name="code", sources=["factory_runtime/**/*.py"], dependencies=["
 resources(name="data", sources=["factory_runtime/**/*", "!factory_runtime/**/*.py", "!**/__pycache__/**"])
 python_sources(name="test-helpers", sources=["tests/**/*.py", "!tests/**/test_*.py"])
 python_tests(name="tests", sources=["tests/**/test_*.py"])
+# The runtime's Python as text, for a test of another area that scans it: it brings none of its imports (no Temporal)
+files(name="text", sources=["**/*.py"])

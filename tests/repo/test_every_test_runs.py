@@ -1,6 +1,6 @@
 """Every test the repo writes is one a runner collects: a `test_` function sits directly in a TestCase class, never
 nested in a block (an `if __name__ == "__main__":` below the class once held two tests no run ever ran) or another
-function, and none comes after the `__main__` guard, where the file run directly never reaches it. Run: python3 -m unittest discover -s tests"""
+function, and none comes after the `__main__` guard, where the file run directly never reaches it. Run: python3 -m unittest discover -s tests/repo -t tests"""
 
 import ast
 import unittest
@@ -8,7 +8,7 @@ from pathlib import Path
 
 import isolation  # noqa: F401 — the user's state is never touched
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 FOLDERS = ("tests", "engine/tests", "runtime/tests")
 
 

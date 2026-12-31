@@ -518,7 +518,8 @@ class TheGateIsForCode(Session):
         toml = f'[verify]\ncommands = ["true"]\n[sdlc]\nreplace = {{ {replace} }}\n' if replace else ""
         step = {"id": "design", "block": block, "stage": "Design",
                 **({"before": DESIGN_PLAN} if block == "factory:review-design" else {})}
-        flows = {"one": {**ROUND, "steps": [step, ROUND["steps"][1],
+        flows = {"one": {**ROUND, "steps": [step, {"id": "tests", "block": "factory:verify"},  # a build's tests after it
+                                        ROUND["steps"][1],
                                         {"id": "open-pr", "block": "factory:open-pr"},
                                         {"id": "file-tasks", "block": "factory:task-file"}]}}  # an upgrade needs both after
         base = self.base / f"p{len(list(self.base.iterdir()))}"
