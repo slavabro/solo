@@ -9,7 +9,9 @@ targets that would. Its subject is the whole repository, so it runs outside the 
 What a scan is: a call the test module makes of `rglob`, `glob`, `iterdir` or `walk` on a path (not on the test
 itself: `self.walk(...)` is its own method), of `os.walk`, `os.listdir`, `os.scandir` of one, or of `glob.glob`,
 `glob.iglob` by their pattern, whose pattern can match a `.py` file (`*.md` cannot; `*`, `*.py` or a pattern it cannot
-read can). What its folder is: the path the call is made on, followed through the names that build it, each read in
+read can); and a call of a function of another module of the repository that is given a folder of it, when that
+function, or one of its module's it calls, lists (`contract.check(root)`): it is read there with its parameters holding
+what it was given, and a folder it lists that cannot be read there is the folder it was given. What its folder is: the path the call is made on, followed through the names that build it, each read in
 the function it is used in, then the ones around it, then the module (an assignment, a tuple taken apart, a `for`, a
 `with`, a function's parameters at each call of it here and what it returns, a constant of the test's class or an
 attribute it sets on `self`, a name imported from another module of the repository), from a file: the module's own
@@ -24,8 +26,7 @@ or a folder the environment names (the isolation makes both temporary), an absol
 (the standard library, a dependency), an attribute or a helper of the test that this module never sets or defines
 (`self.home`, from a fixture class elsewhere), an item of one of these, and what a call this check cannot read makes
 when it is given one of them and no folder of the repository (the code under test, `outputs.folder(...)` of a run made
-in a temporary folder, makes its own there). A listing a function of another module makes on a folder it is given
-(`contract.check(root)`) is that module's: this does not follow it, so a test that calls one names its area by hand.
+in a temporary folder, makes its own there).
 
 The areas are what the BUILD files say, never a list here: a target whose sources include `**/*.py` under its folder
 brings that folder's Python whole. Run: python3 -m unittest discover -s tests/repo -t tests"""
@@ -152,7 +153,7 @@ class Repo:
         self.roots = sorted({p.strip("/") for p in patterns if p.startswith("/")}
                             | {f for p in patterns if not p.startswith("/") for f in folders
                                if f == p.strip("/") or f.endswith("/" + p.strip("/"))}, key=len, reverse=True)
-        self.read: dict[str, Paths] = {}
+        self.read: dict = {}  # a module's Paths by its file, and what a function lists by its call's values
 
     def root_of(self, module: str) -> str:
         return next((r for r in self.roots if not r or PurePosixPath(module).is_relative_to(r)), "")
@@ -177,6 +178,24 @@ class Repo:
         if module not in self.read:
             self.read[module] = Paths(parse((ROOT / module).read_text()), module, self)
         return self.read[module]
+
+    def lists(self, module: str, name: str, args: list[set], keywords: dict[str, set], seen: frozenset) -> set:
+        """The folders a function of a module lists when a caller elsewhere gives it these values, as values: its own
+        listings and those of the functions of its module it calls, read with its parameters holding what it was given.
+        A folder of one it cannot read is taken as the repository folders it was given (it lists what it is handed)."""
+        kept = tuple(sorted((k, frozenset(v)) for k, v in keywords.items()))
+        tag = (module, name, tuple(frozenset(a) for a in args), kept)
+        if tag in seen:
+            return set()
+        if tag not in self.read:
+            there = Paths(parse((ROOT / module).read_text()), module, self)
+            there.enter(name, args, keywords)
+            given = {v for a in [*args, *keywords.values()] for v in a if v[0] == "path"}
+            out = set()
+            for _, subject in there.listings(there.reachable(name), seen | {tag}):
+                out |= (subject - {UNKNOWN}) | given if UNKNOWN in subject else subject
+            self.read[tag] = out
+        return self.read[tag]
 
 
 # --- what a test module scans ----------------------------------------------------------------------------------------
@@ -214,6 +233,15 @@ def own(fn: ast.AST):
         todo += [c for c in ast.iter_child_nodes(node) if not isinstance(c, (*FUNCTIONS, ast.ClassDef))]
 
 
+class Given(ast.expr):
+    """A value a caller in another module passes a parameter: what it is there."""
+    _fields = ()
+
+    def __init__(self, values: set) -> None:
+        super().__init__()
+        self.values = values
+
+
 class Paths:
     """Follows a module's names to the repository paths they hold. A value is ("path", parts, open): parts from the
     repository's root, `open` when something it could not read was joined to it; ("str", s); ("mod", dotted, file) for
@@ -248,6 +276,76 @@ class Paths:
 
     def add(self, scope: tuple, name: str, value: ast.AST | None, where: tuple) -> None:
         self.bound.setdefault((scope, name), []).append((value, where))
+
+    def enter(self, name: str, args: list[set], keywords: dict[str, set]) -> None:
+        """A function of this module called from another, with what that caller gives each parameter."""
+        for fn, inner in self.defs.get(name, []):
+            params = [a.arg for a in [*fn.args.posonlyargs, *fn.args.args, *fn.args.kwonlyargs]]
+            for param, values in [*zip(params, args), *((k, v) for k, v in keywords.items() if k in params)]:
+                self.add(inner, param, Given(values), ())
+
+    def reachable(self, name: str) -> list[ast.Call]:
+        """The calls a function of this module makes, and those of each function of the module it calls in turn."""
+        todo, done, calls = [name], set(), []
+        while todo:
+            fn_name = todo.pop()
+            if fn_name in done or fn_name not in self.defs:
+                continue
+            done.add(fn_name)
+            for fn, _ in self.defs[fn_name]:
+                for node in (n for n in own(fn) if isinstance(n, ast.Call)):
+                    calls.append(node)
+                    if isinstance(node.func, ast.Name):
+                        todo.append(node.func.id)
+        return calls
+
+    def listings(self, calls: list[ast.Call], seen: frozenset = frozenset()) -> list[tuple[int, set]]:
+        """(line, what it lists) of each of these calls that can list Python: a listing made here, or a call of a
+        function of another module of the repository, given a folder of it, that lists one (`contract.check(root)`)."""
+        found = []
+        for call in calls:
+            func, scope = call.func, self.scopes.get(id(call), ())
+            if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name) and func.value.id in ("self", "cls"):
+                continue  # the test's own method (`self.walk(...)`)
+            if isinstance(func, ast.Attribute):
+                subject = self.listing(call, scope)
+                if subject is not None:
+                    found.append((call.lineno, subject))
+                    continue
+            elsewhere = {v for v in self.of(func, scope) if v[0] == "fn" and v[1] != self.module}
+            if not elsewhere:
+                continue
+            args = [self.of(a.value if isinstance(a, ast.Starred) else a, scope) for a in call.args]
+            keywords = {k.arg: self.of(k.value, scope) for k in call.keywords if k.arg}
+            if any(v[0] == "path" for values in [*args, *keywords.values()] for v in values):
+                subject = set().union(set(), *(self.repo.lists(fn[1], fn[2], args, keywords, seen) for fn in elsewhere))
+                if subject:
+                    found.append((call.lineno, subject))
+        return found
+
+    def listing(self, call: ast.Call, scope: tuple) -> set | None:
+        """What a call of `<x>.rglob/glob/iterdir/walk`, `os.walk/listdir/scandir` or `glob.glob/iglob` lists, when its
+        pattern can match a `.py` file; None for any other call."""
+        func = call.func
+        receiver = self.of(func.value, scope)
+        names = {f"{v[1]}.{func.attr}" for v in receiver if v[0] in ("ext", "mod")}
+        if names & BY_SUBJECT:
+            if not call.args:
+                return None
+            subject, pattern = self.of(call.args[0], scope), None
+        elif names & BY_PATTERN:
+            given = call.args[0] if call.args else next((k.value for k in call.keywords if k.arg == "pathname"), None)
+            if given is None:
+                return None
+            root = next((k.value for k in call.keywords if k.arg == "root_dir"), None)
+            pattern = self.of(given, scope)
+            subject = self.pattern(pattern, self.of(root, scope) if root is not None else {("path", (), False)})
+        elif names or func.attr not in LISTS:
+            return None  # a module's own function (`ast.walk`), or no listing
+        else:
+            given = call.args[0] if func.attr in ("glob", "rglob") and call.args else None
+            subject, pattern = receiver, (self.of(given, scope) if given is not None else None)
+        return subject if can_match_python(pattern) else None
 
     def visit(self, node: ast.AST, scope: tuple, calls: list) -> None:
         for child in ast.iter_child_nodes(node):
@@ -332,6 +430,8 @@ class Paths:
     def of(self, node: ast.AST | None, scope: tuple = (), seen: frozenset = frozenset()) -> set:
         if node is None:
             return {UNKNOWN}
+        if isinstance(node, Given):
+            return node.values
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
             return {("str", node.value)}
         if isinstance(node, ast.Name):
@@ -538,32 +638,9 @@ def can_match_python(values: set | None) -> bool:
 def scans(tree: ast.Module, module: str, repo: Repo) -> list[tuple[int, tuple[str, ...], bool]]:
     """(line, folder, open) of each listing in a module that can find Python in a repository folder."""
     paths = Paths(tree, module, repo)
-    found = []
-    for call in (n for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)):
-        func, scope = call.func, paths.scopes.get(id(call), ())
-        if isinstance(func.value, ast.Name) and func.value.id in ("self", "cls"):
-            continue  # the test's own method (`self.walk(...)`)
-        receiver = paths.of(func.value, scope)
-        names = {f"{v[1]}.{func.attr}" for v in receiver if v[0] in ("ext", "mod")}
-        if names & BY_SUBJECT:
-            if not call.args:
-                continue
-            subject, pattern = paths.of(call.args[0], scope), None
-        elif names & BY_PATTERN:
-            given = call.args[0] if call.args else next((k.value for k in call.keywords if k.arg == "pathname"), None)
-            if given is None:
-                continue
-            root = next((k.value for k in call.keywords if k.arg == "root_dir"), None)
-            pattern = paths.of(given, scope)
-            subject = paths.pattern(pattern, paths.of(root, scope) if root is not None else {("path", (), False)})
-        elif names or func.attr not in LISTS:
-            continue  # a module's own function (`ast.walk`), or no listing
-        else:
-            given = call.args[0] if func.attr in ("glob", "rglob") and call.args else None
-            subject, pattern = receiver, (paths.of(given, scope) if given is not None else None)
-        if can_match_python(pattern):
-            found += [(call.lineno, folder, near) for folder, near in sorted(paths.folders(subject))]
-    return found
+    calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call)]
+    return [(line, folder, near) for line, subject in paths.listings(calls)
+            for folder, near in sorted(paths.folders(subject))]
 
 
 def undeclared(every: list[str], builds: dict[tuple[str, str], Target]) -> list[str]:
@@ -604,17 +681,40 @@ class EveryScanSeesItsFolder(unittest.TestCase):
     def scan(self, code: str, module: str = "tests/test_x.py") -> list[tuple[int, tuple[str, ...], bool]]:
         return self.scan_in({module: code}, module)
 
-    def scan_in(self, texts: dict[str, str], module: str) -> list[tuple[int, tuple[str, ...], bool]]:
-        """Scans of `module` in a repository of these files, with this repository's source roots."""
+    def scan_in(self, texts: dict[str, str], module: str, roots: tuple[str, ...] = ("/", "/runtime", "/engine")
+                ) -> list[tuple[int, tuple[str, ...], bool]]:
+        """Scans of `module` in a repository of these files, whose pants.toml names these source roots."""
         global ROOT
         kept, ROOT = ROOT, Path(self.enterContext(__import__("tempfile").TemporaryDirectory()))
+        config = "[source]\nroot_patterns = [" + ", ".join(f'"{r}"' for r in roots) + "]\n"
         try:
-            for name, text in {**self.REPO, **texts, "pants.toml": (kept / "pants.toml").read_text()}.items():
+            for name, text in {**self.REPO, **texts, "pants.toml": config}.items():
                 (ROOT / name).parent.mkdir(parents=True, exist_ok=True)
                 (ROOT / name).write_text(text)
             return sorted(scans(ast.parse(texts[module]), module, Repo([*self.REPO, *texts])))
         finally:
             ROOT = kept
+
+    def test_a_root_pattern_with_no_leading_slash_is_every_folder_that_ends_so(self):
+        code = "from pathlib import Path\nimport lib\na = Path(lib.__file__).parent.rglob('*.py')\n"
+        texts = {"a/src/lib/__init__.py": "", "a/tests/test_x.py": code}
+        self.assertEqual(self.scan_in(texts, "a/tests/test_x.py", roots=("/", "src")), [(3, ("a", "src", "lib"), False)])
+        self.assertEqual(self.scan_in(texts, "a/tests/test_x.py", roots=("/",)), [])  # no root holds it: a dependency
+
+    def test_a_function_of_another_module_given_a_folder_lists_it_when_it_or_its_helpers_do(self):
+        lister = ("from pathlib import Path\n"
+                  "def check(root):\n    return [m for m in modules(root) for p in _files(m)]\n"
+                  "def modules(root):\n    return sorted(p for p in root.iterdir() if p.is_dir())\n"
+                  "def _files(module):\n    return sorted(module.rglob('*.py'))\n"
+                  "def names(root):\n    return [p.name for p in root.rglob('*.md')]\n"
+                  "def made(base):\n    return list((Path(__file__).parent / 'data').rglob('*.py'))\n")
+        code = ("import tempfile\nfrom pathlib import Path\nfrom pkg import contract\nfrom pkg.contract import names\n"
+                "ROOT = Path(__file__).resolve().parents[2]\n"
+                "a = contract.check(ROOT / 'runtime' / 'pkg')\nb = names(ROOT / 'runtime')\n"
+                "c = contract.check(Path(tempfile.mkdtemp()))\nd = contract.made(ROOT)\n")
+        texts = {"runtime/pkg/contract.py": lister, "runtime/tests/test_x.py": code}
+        self.assertEqual(self.scan_in(texts, "runtime/tests/test_x.py"), [
+            (6, ("runtime", "pkg"), False), (9, ("runtime", "pkg", "data"), False)])
 
     def test_it_follows_the_root_through_names_loops_and_parameters(self):
         code = ("from pathlib import Path\nROOT = Path(__file__).resolve().parents[1]\nENGINE = ROOT / 'engine' / 'engine'\n"

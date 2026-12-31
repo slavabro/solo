@@ -1,8 +1,8 @@
 python_sources(name="code", sources=["factory_runtime/**/*.py"], dependencies=[":data"])
 resources(name="data", sources=["factory_runtime/**/*", "!factory_runtime/**/*.py", "!**/__pycache__/**"])
 python_sources(name="test-helpers", sources=["tests/**/*.py", "!tests/**/test_*.py"])
-# A test that lists a folder of Python names the area whole (tests/repo/test_scans_declared.py holds every test to it;
-# contract.check lists the package it is given, which that check does not follow, so its two callers are named here)
+# A test that lists a folder of Python, or has a function list one it gives it (contract.check), names the area whole
+# (tests/repo/test_scans_declared.py holds every test to it)
 python_tests(
     name="tests",
     sources=["tests/**/test_*.py"],
