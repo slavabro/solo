@@ -1692,3 +1692,21 @@ Found while answering the review's bar (31 Dec; each built with the recommended 
 - [ ] Without a draft, a step's declared inputs are read only, each value in words; the folded Inputs line names each
   declared input and its value (`tiers: not given, scope: changed`). Recommended: keep.
 
+
+Found when the look step failed (31 Dec):
+
+- [x] Resolved on main: commit 5fe00b6 ("A task command in a flow step reads the run's own settings") makes every
+  `factory task` command read `config.governing`, and the engine's current build (305a80c45f13) carries it. Run with
+  that build and this run's `FLOW_RUN`, `factory task design-path 899` on this worktree prints the design's path. The
+  look step can run again as it is. This branch changes nothing for it. The question as first written:
+- [x] The look step cannot pass in this run, and no change on this branch can fix that. The engine runs main's build
+  (`FACTORY_CODE`). On main, `factory task` reads the checkout's `.factory.toml` (`config.load`) for every subcommand
+  but `step` (`cli.task`). This branch's file now has the tier keys `changed`, `report` and `cost`, and a tier without
+  `when`, and main's `_tiers` refuses them. So `factory task design-path` fails, the look gets no design ("give the
+  design file"), and the task file has read "could not be read from the tracker" since build 2. Main's own rule says a
+  step works by the run's pinned settings (`config.governing`: "reading the branch as it is now would hand old code new
+  settings"), and `task` breaks it. That is the class: any change that adds a `.factory.toml` key breaks its own run.
+  Recommended: land a small fix on main first, so `factory task` inside a flow step (`FLOW_RUN` set) reads
+  `config.governing`, as `task step` already does. Then run the look step again. Other options: take or waive the look
+  by hand for this run, or drop the new keys from this repo's `.factory.toml` until this lands. The last one leaves
+  checklist item 25 undone.
