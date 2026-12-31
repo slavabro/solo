@@ -92,7 +92,9 @@ def task(argv: list[str], repo: Path | None) -> int:
     if "--repo" in argv:  # also accepted after the subcommand
         i = argv.index("--repo")
         repo, argv = Path(argv[i + 1]), argv[:i] + argv[i + 2:]
-    cfg = (config_mod.governing if argv[:1] == ["step"] else config_mod.load)(_root(repo))  # a flow step: the run's own
+    # in a flow step, the run's own settings (a step's command names any of these, as the look names design-path);
+    # `check` judges the files as they are
+    cfg = (config_mod.load if argv[:1] == ["check"] else config_mod.governing)(_root(repo))
     from .tasks import cli as tasks_cli
 
     if argv[:1] == ["step"] or tasks_cli.uses_tracker(cfg):  # the tracker (docs/designs/backlog.md)
@@ -151,8 +153,7 @@ def show_brief(args: argparse.Namespace) -> int:
     root = Path(run.root)
     if (root / ".git").exists():
         try:
-            cfg = config_mod.load(root)
-            with flow.at_ref(root, config_mod.revision(root, cfg.default_branch)) as project:
+            with flow.at_ref(root, config_mod.revision(root, run=run.id)) as project:  # the run's own, as the engine reads
                 found = brief.build(project, run, step, write=not args.facts_only)
             brief.save(found)
         except (flow.FlowError, config_mod.ConfigError) as e:

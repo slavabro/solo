@@ -339,6 +339,15 @@ class Brief(unittest.TestCase):
         self.assertIn("answer with `factory engine flow answer RUN STEP OUTCOME`", gone.stderr)
         self.assertEqual((runlog.get(run.id).steps[-1].step, runlog.get(run.id).steps[-1].result), ("approve", None))
 
+    def test_a_run_whose_branch_changes_the_settings_shows_its_brief_by_the_runs_own(self):
+        run = self.waiting_run()
+        newer = self.repo / ".factory.toml"  # its branch adds a setting the code that reads it does not know
+        newer.write_text(newer.read_text() + "\n[a_later_section]\nx = 1\n")
+        done = subprocess.run([str(ROOT / "home/bin/factory"), "brief", run.id], cwd=self.base, capture_output=True,
+                              text=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("Code review (short)", done.stdout)
+
     def test_a_run_with_no_checkout_shows_the_brief_kept_when_it_started_waiting(self):
         run = self.waiting_run()
         with flow.at_ref(self.repo, config.Revision("origin/main", "")) as p:

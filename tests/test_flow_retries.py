@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factor
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from sfactory import cli, config, endingsources, engine, flow, runlog  # noqa: E402
+from sfactory.tasks import cli as tasks_cli  # noqa: E402
 from test_flow import FEATURE, SHOP, Base, ending_for, make_project  # noqa: E402
 
 # the check is slow enough that a second try starts while the first runs, as after a timeout the machine's sleep caused
@@ -141,6 +142,10 @@ class RunSettings(Base):
             with mock.patch.object(cli, "step", return_value=0) as ran:  # `factory step …`, as `open-pr` runs
                 cli.main(["step", "open-pr", "--repo", str(self.repo)])
             self.assertEqual(ran.call_args.args[0].verify, ["test -f built"])
+            with mock.patch.object(tasks_cli, "uses_tracker", return_value=True), \
+                    mock.patch.object(tasks_cli, "main", return_value=0) as ran:  # `factory task …`, as the look runs
+                cli.main(["task", "design-path", "1", "--repo", str(self.repo)])
+            self.assertEqual(ran.call_args.args[1].verify, ["test -f built"])
         self.assertEqual(config.load_committed(self.repo, "r1").verify, ["test -f built"])  # the engine names the run
 
     def test_outside_the_run_and_when_checking_a_tree_the_files_are_read_as_they_are(self):
@@ -150,6 +155,8 @@ class RunSettings(Base):
         with mock.patch.dict(os.environ, {flow.IN_FLOW: "r1"}):
             with self.assertRaisesRegex(config.ConfigError, "a_later_section"):
                 config.load(self.repo)  # a run's own check of its branch still judges the branch's file
+            with self.assertRaisesRegex(config.ConfigError, "a_later_section"):
+                cli.main(["task", "check", "--repo", str(self.repo)])  # as `factory task check` does
 
 
 class SettingsGone(Base):
