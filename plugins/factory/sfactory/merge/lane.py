@@ -16,6 +16,9 @@ head. Each fact is about one exact commit:
 - a change already current with the base lands on its own head's checks, without a second run (the port starts
   nothing on a commit that has a run of them);
 - a start the CI system refused for good is kept on the entry and the lane holds, trying it again first on each pass;
+- a candidate whose checks give no verdict with none still going (no check at all, or not the gate's) is red once
+  every run of the full tests on it has ended (the CI port's `ended`, by `checks.settle`): no verdict is coming, so
+  the wait ends, whatever kept the run from giving one;
 - the base's newest commit with no tests (it reached the base outside the lane) has them started, holding nothing,
   unless it reads as the step reads a commit with none (docs-only, or no CI here: `untested`);
 - what the CI port's starts left under a change's names is dropped (`Provider.forget`) once it lands or leaves, and
@@ -52,6 +55,7 @@ from typing import Any
 
 from ..causes import TEMPFAIL
 from ..ci import control as ci_control
+from ..ci.model import Pipeline
 from ..ci.providers import ForgetRefused, ProviderError, StartRefused
 from .. import config as config_mod
 from .. import confighome
@@ -59,7 +63,7 @@ from .. import gh as gh_mod, runlog
 from ..events import LANE_HEADS, commit_of
 from . import gitrepo, queue
 from . import rollouts as rollouts_mod
-from .checks import STEP_NAME, Reading, Say, State, judge, newest_failed, without_checks
+from .checks import STEP_NAME, Reading, Say, State, judge, newest_failed, settle, without_checks
 from .decide import Policy, permits, short
 from .forge import Forge, ForgeError
 from .gitrepo import Git, GitError
@@ -139,6 +143,9 @@ class Lane:
     forget: Callable[[str], None] | None = None
     # the names the CI port's starts left something under (Provider.names_left), which each pass sweeps; None: none
     names_left: Callable[[], Iterable[str]] | None = None
+    # the CI port's word that every run of the full tests on a commit has ended (Provider.ended): what ends the wait
+    # for a candidate whose checks give no verdict (checks.settle); None: nothing here can say (a test's lane)
+    ended: Callable[[str], tuple[Pipeline, ...]] | None = None
 
     # ---- entry -------------------------------------------------------------------------------------------------
 
@@ -319,6 +326,8 @@ class Lane:
                 queue.put(entry, reason=ruled.words)
                 return Turn.HELD, f"#{entry.pr}: {ruled.words}"
             seen = ruled or seen
+        if (ended := self.ended) is not None:  # no verdict and no check going: red once its runs have all ended
+            seen = settle(seen, found, self.policy, lambda: ended(entry.candidate))
         asked = self.rerunning.get(entry.candidate)
         if seen.state in (State.RED, State.WORLD) and asked and newest_failed(found) <= asked:
             return Turn.WAIT, f"#{entry.pr}: waiting for the re-run to show"  # what shows is the run before it

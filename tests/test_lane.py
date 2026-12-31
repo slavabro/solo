@@ -26,6 +26,7 @@ from sfactory.merge.decide import Policy  # noqa: E402
 from sfactory.merge.gitrepo import PlainGit  # noqa: E402
 from sfactory.causes import TEMPFAIL  # noqa: E402
 from sfactory.ci import control as ci_control  # noqa: E402
+from sfactory.ci.model import Pipeline, State as RunState  # noqa: E402
 from sfactory.ci.providers import ForgetRefused, ProviderError, StartRefused  # noqa: E402
 from sfactory.merge.forge import ForgeError  # noqa: E402
 from sfactory.merge.model import BaseCi, Check, PullRequest  # noqa: E402
@@ -775,11 +776,11 @@ class StartingCase(LaneCase):
         self.git, self.moves = RecordingGit(self.here), 0
         self.starts = Starts(self.git)
 
-    def starting(self, policy=POLICY, configured=True, log=None, git=None):
+    def starting(self, policy=POLICY, configured=True, log=None, git=None, ended=None):
         self.forgot = getattr(self, "forgot", [])
         return lane.Lane(self.project, "main", self.forge, git or self.git, policy, config.Landing(),
                          log or (lambda sha: "FAILED tests/test_x.py::test_y"), self.said.append,
-                         start=self.starts, configured=lambda: configured, forget=self.forgot.append)
+                         start=self.starts, configured=lambda: configured, forget=self.forgot.append, ended=ended)
 
     def move(self):
         """Main moves on by another change: a change queued before it gets a candidate of its own."""
@@ -909,6 +910,30 @@ class LaneStartsTests(StartingCase):
         entry = self.entry(7)
         self.assertEqual((code, on, entry.state), (0, {"commit": entry.candidate[:12]}, queue.TESTING))
         self.assertEqual(self.starts.calls, [(entry.candidate, "7")])
+
+    def test_a_candidate_whose_tests_ended_with_no_check_is_put_out_and_the_one_behind_it_goes_on(self):
+        """The CI system could not run the candidate's tests (it could not read the commit's own CI files): no check
+        ever shows, and the lane would wait for ever, holding every change behind it. Once every run of them on the
+        candidate has ended, it is red: out for its checks (its run goes back to the build), and the lane goes on."""
+        self.queued(7, "seven", "b.txt", "b\n")
+        self.queued(8, "eight", "c.txt", "c\n")
+        self.move()
+        real = self.forge.commit_checks
+        self.forge.commit_checks = lambda sha: () if sha == self.entry(7).candidate else real(sha)
+        ended = []  # nothing has ended yet: the lane waits, as it always has
+        self.starting(ended=lambda sha: tuple(ended)).run()
+        self.assertEqual(self.entry(7).state, queue.TESTING)
+        ended.append(Pipeline("9", "ci.yml", RunState.FAILED, "lane/7", self.entry(7).candidate, "push", "t", None, None,
+                              url="https://ci/9"))
+        over = lambda sha: tuple(ended) if sha == self.entry(7).candidate else ()  # noqa: E731
+        self.starting(ended=over).run()  # red: run again once before it counts, as failed checks are
+        self.assertIn("running them again, once", self.entry(7).reason)
+        self.starting(ended=over).run()
+        seven = self.entry(7)
+        self.assertEqual((seven.state, seven.outcome), (queue.OUT, lane.CHECKS))
+        self.assertIn("ended with no check: ci.yml failed (https://ci/9)", seven.reason)
+        self.assertTrue(seven.candidate)  # the commit the landing judged, kept for its run
+        self.assertNotEqual(self.entry(8).state, queue.QUEUED)  # the one behind it is taken up
 
     def no_checks(self, policy, files, configured):
         """A change whose candidate has no checks at all, landed with `policy` where CI does (not) run: its entry, and

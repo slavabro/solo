@@ -75,7 +75,9 @@ the lane with each reason.
   (`decide.permits`: the gate stays the one owner of may-this-land) puts the change out with its reason, and the
   failed jobs' log, on the pull request and in the record, with the word its run routes on (`conflict`, `checks`,
   `rules`). Queued again, it keeps its place. A start the CI system refused for good is not a put-out: it is kept on
-  the entry and the lane holds, trying it again first on each pass until it goes through.
+  the entry and the lane holds, trying it again first on each pass until it goes through. A candidate whose checks
+  give no verdict with none still going is red once every run of the full tests on it has ended (`checks.settle`
+  over the CI port's `ended`): the wait ends on state, and it is put out for its `checks`.
 - **One CI verdict.** Every reader of a commit's CI (the lane's candidate, the default branch's state, a release)
   judges its check runs by one rule (`checks.judge` over `decide.standing`): a check is its newest finished run when
   that passed, else a run of it still going, else failed; every gating check decides, and `[ci] gate` must pass too
