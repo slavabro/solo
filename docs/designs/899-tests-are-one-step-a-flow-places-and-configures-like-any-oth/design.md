@@ -1767,3 +1767,25 @@ Found when the landing's tests failed (31 Dec, build 11; each built with the rec
   `build`. The scenario's local tier becomes paid, beside a `tests` tier on every path, as this repo's own groups are.
   Otherwise its change to `work/` (a path no tier covered) ran the evals tier at the test step ("a path no tier's
   `when` covers runs every tier"). This was CI's failing engine shard. Recommended: keep.
+
+Found when the landing put the change out (31 Dec, build 16; answered by the person on main):
+
+- [x] The landing put the change out with "it would break the live config on factory/config: .factory.toml: verify.tier
+  #1: unknown key changed, report (known: name, when, commands, result)". No change on this branch can get it past.
+  The lane runs the engine's build, which is main's code. `merge/lane.py` `live_at` reads the candidate's files with
+  that code (`flow.at_ref` and then `config.load` in the engine's own process). But its docstring says the pair is
+  read "with the candidate's code". Main's `_tiers` does not know `changed`, `report` or `cost`, so any change that
+  adds a `.factory.toml` key fails its own landing. This is the class of the look step's earlier failure (5fe00b6), now
+  at landing. With its own code, this branch reads the pair cleanly (`sfactory sdlc check` passed: 21 processes). A fix
+  to `lane.py` on this branch would not help either: the lane runs main's code until this change lands.
+  Recommended: land a small fix on main first, so the lane's live check reads the pair with the candidate's code. It
+  would run the candidate's `sfactory` on the extracted pair in a child process, as the docstring promises. Then
+  start the landing again. Other options: waive the live check by hand for this pull request, or drop the new keys
+  from this repo's `.factory.toml` until this lands. The last is a stopgap. It leaves item 25 undone, and the
+  `evals` tier would need its `$CI` guard back, or CI would make paid calls.
+  Answered: the person landed the reader first on main (a96f715, "The settings reader knows a test group's changed,
+  cost and report keys"), taken as this branch has it. The order is the reader first, then the settings that use it.
+  The running engine now has it. Its `live_at` reads this branch's head with `factory/config`'s head and finds no
+  problem, as it does for main. Main merges into this branch without a conflict and leaves `config.py` as it is here.
+  Nothing on this branch changes. Whether the lane should read the pair with the candidate's code is not this task's
+  work.
