@@ -143,7 +143,7 @@ class Isolation(unittest.TestCase):
                 isolation.SLEPT.clear()
 
     def test_every_test_module_takes_the_isolation_before_the_factory(self):
-        for path in sorted((ROOT / "tests").glob("test_*.py")):
+        for path in sorted([*(ROOT / "tests").glob("test_*.py"), *(ROOT / "tests" / "repo").glob("test_*.py")]):
             text = path.read_text()
             first_factory = re.search(r"^(from|import) (sfactory|skillcheck|test_)", text, re.M)
             taken = re.search(r"^import isolation\b", text, re.M)

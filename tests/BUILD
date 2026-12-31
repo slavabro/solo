@@ -11,14 +11,15 @@ PINNED_GATE = ["test_values_guard.py", "test_at_once_guard.py", "test_flow_ids_g
                "test_nothing_unused.py", "test_stores.py", "test_launcher.py"]
 python_tests(name="pinned-gate", sources=PINNED_GATE, skip_tests=True)
 
-# A test that scans the code of an area as text names that area whole: the plugin's code (`plugins/factory:code`), or
-# the engine's and the runtime's text (`engine:text`, `runtime:text`), which brings none of their imports.
+# A test that lists a folder of Python names its area whole: the plugin's code (`plugins/factory:code`), or the engine's
+# and the runtime's text (`engine:text`, `runtime:text`), which brings none of their imports. Else its sandbox holds the
+# folder in part and the scan passes having read nothing: tests/repo/test_scans_declared.py fails on one that does not.
 PLUGIN, ENGINE, RUNTIME = "plugins/factory:code", "engine:text", "runtime:text"
 python_tests(
     name="tests",
     sources=["test_*.py", *(f"!{f}" for f in PINNED_GATE)],
     overrides={
-        "test_skillcheck.py": {"dependencies": ["//:docs", "//:settings", "//:manifest"]},
+        "test_skillcheck.py": {"dependencies": ["//:docs", "//:settings", "//:manifest", PLUGIN, ENGINE]},
         "test_engine_install.py": {"dependencies": ["//:home"]},
         "test_agentresult.py": {"dependencies": [":fixtures"]},
         "test_ci.py": {"dependencies": [":fixtures", "//:github"]},
@@ -50,7 +51,9 @@ python_tests(
         "test_settings_kinds.py": {"dependencies": [PLUGIN, ENGINE]},
         "test_specs.py": {"dependencies": [":fixtures"]},
         "test_starters.py": {"dependencies": ["//:home"]},
+        "test_step_waits.py": {"dependencies": [PLUGIN]},
         "test_starts.py": {"dependencies": [PLUGIN, ENGINE]},
+        "test_suite_rule.py": {"dependencies": [PLUGIN]},
         "test_terminals.py": {"dependencies": ["//:home"]},
         "test_test_servers_kit.py": {"dependencies": [ENGINE, RUNTIME]},
     },

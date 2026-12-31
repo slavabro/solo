@@ -1735,6 +1735,16 @@ Found when the landing's tests failed (31 Dec, build 11; each built with the rec
   `test_gh_one_way`, `test_starts`, `test_retry_rule`, `test_settings_kinds`, `test_endings_sources`. Each now names the
   areas it scans (`plugins/factory:code`, `engine:text`, `runtime:text`), so its scan is whole again and a change to a
   scanned area selects it. Recommended: keep. A new scan test declares its areas the same way. `tests/BUILD` says so.
+- [ ] A declaration is held for every scan, not only the ones found (build 12, the review's bar). A new file,
+  `tests/repo/test_scans_declared.py`, is beyond the Files table. It reads every module of every test target the tool
+  runs (`tests/`, `engine/tests/`, `runtime/tests/`), and follows each folder a listing (`rglob`, `glob`, `iterdir`,
+  `walk`, `os.walk`) is made on through the module's names. It fails when that folder holds Python that no target the
+  test declares brings whole. The areas come from the BUILD files (a target with `**/*.py` under its folder), not from a
+  list. A folder it cannot name counts as the whole folder it can, so it fails until the test names it. Its first run
+  found nine more tests whose scans passed vacuously: `tests/test_step_waits.py`, `tests/test_suite_rule.py` and
+  `tests/test_skillcheck.py`, and six engine tests (the gate's tier runs `pants test ::`). Each now declares its area.
+  `engine/BUILD` gains an `overrides` for its tests. `tests/repo/test_isolation.py` also reads `tests/repo/`.
+  Recommended: keep.
 - [ ] Two tests were wrong against this design, so they now follow it (build.md, "Tests changed"). In
   `tests/test_reentry.py` (`TheGateIsForCode`), the fixture flow places a build block with no `factory:verify` after it,
   which `needs_after` now refuses. In `engine/tests/test_scenarios.py`, the shipped quick-change runs `tests` after
