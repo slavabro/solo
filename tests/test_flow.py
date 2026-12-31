@@ -137,7 +137,13 @@ class PlanTests(Base):
         self.assertEqual((build["skill"], build["runs"], build["model"]), ("implement-feature", "subagent", "sonnet"))
         self.assertEqual(build["settings"]["model"], {"value": "sonnet", "from": "step"})
         self.assertEqual(design["before"][0]["script"], "scripts/ready.sh")
-        self.assertEqual(verify["commands"], ["test -f built"])  # from .factory.toml [verify]
+        self.assertEqual((verify["commands"], verify["role"]), (["factory verify --step"], sdlc.VERIFY))  # the runner
+        # its block's declared inputs, with the values each takes now: the project's groups, `all` and the gate first
+        self.assertEqual(verify["declares"]["tiers"]["choices"][:2],
+                         [("all", "Every group but the paid ones"), ("gate", "gate: the quick checks every change passes")])
+        self.assertTrue(verify["declares"]["tiers"]["many"])
+        self.assertEqual([v for v, _ in verify["declares"]["scope"]["choices"]], ["changed", "all"])
+        self.assertEqual(design["declares"], {})  # a block that declares none
         self.assertEqual(approve["asks"], "always")
         # the project's own, and the factory's incident flow's (an action flow every project has)
         self.assertLessEqual({"design-task", "implement-feature", "factory:fill-template"}, flow.stage_skills(project))  # and the shipped flows' own
@@ -209,6 +215,42 @@ class PlanTests(Base):
 
 
 
+class TestStepTests(Base):
+    """A test step is any step of role `verify`: what it runs comes from its inputs, given by its flow or its caller."""
+
+    TOML = ('[verify]\ncommands = ["true"]\n'
+            '[[verify.tier]]\nname = "unit"\ncommands = ["touch unit.ran"]\n'
+            '[[verify.tier]]\nname = "slow"\ncommands = ["touch slow.ran"]\n')
+
+    def test_a_called_test_suite_runs_the_groups_its_caller_gives(self):
+        outer = {"name": "Outer", "description": "d", "triggers": [{"manual": True, "on": "project"}],
+                 "steps": [{"id": "suite", "block": "factory:flow", "flow": "test-suite", "inputs": {"tiers": "unit"}}]}
+        repo = make_project(self.base, {"feature": FEATURE, "outer": outer}, toml=self.TOML)
+        project = sdlc.load(config.load(repo))
+        self.assertEqual(sdlc.check(config.load(repo)).errors, [])
+        run = runlog.start(SHOP, str(repo), "outer")
+        self.assertEqual(flow.advance(project, run)["step"]["id"], "suite.run")
+        self.assertTrue(flow.execute(project, run.id, "suite.run")["ok"])
+        self.assertEqual(((repo / "unit.ran").exists(), (repo / "slow.ran").exists()), (True, False))  # unit alone
+
+    def test_a_change_since_the_tests_is_read_by_the_steps_role_not_its_name(self):
+        steps = [{"id": "build", "block": "repo:build"}, {"id": "proof", "block": "factory:verify"},
+                 {"id": "docs", "block": "repo:build"}]
+        proved = {"name": "Proved", "description": "d", "triggers": [{"manual": True, "on": "project"}], "steps": steps}
+        repo = make_project(self.base, {"feature": FEATURE, "proved": proved}, toml=self.TOML)
+        project = sdlc.load(config.load(repo))
+        run = runlog.start(SHOP, str(repo), "proved")
+        flow.begin(project, run.id, "build")
+        (repo / "a.txt").write_text("work\n")
+        flow.end(project, run.id, "build", "ok")
+        self.assertEqual(flow.changed_since_tests(project, runlog.get(run.id), "build", "x"), (True, "Build"))
+        self.assertTrue(flow.execute(project, run.id, "proof")["ok"])  # `proof` has role verify: it proves the build
+        self.assertEqual(flow.changed_since_tests(project, runlog.get(run.id), "build", "x"), (False, "Build"))
+        flow.begin(project, run.id, "docs")
+        flow.end(project, run.id, "docs", "ok")  # changed nothing
+        self.assertEqual(flow.changed_since_tests(project, runlog.get(run.id), "docs", "x")[0], False)
+
+
 class RunTests(Base):
     def setUp(self):
         super().setUp()
@@ -265,7 +307,7 @@ class RunTests(Base):
         actions = runlog.hooks(run.id)
         self.assertEqual([(a["phase"], a["name"], a["code"]) for a in actions][:3],
                          [("before", "task is ready", 0), ("after", "note it", 0), ("before", "task is ready", 0)])
-        self.assertTrue(any(a["phase"] == "run" and a["name"] == "test -f built" and a["code"] == 1 for a in actions))
+        self.assertTrue(any(a["phase"] == "run" and a["name"] == "factory verify --step" and a["code"] == 1 for a in actions))  # the runner
         self.assertNotIn("output", json.dumps(actions))  # codes and times only
 
     def test_an_agent_step_blocked_on_a_question_waits_with_it_open_and_the_answer_goes_back_to_it(self):
@@ -2425,6 +2467,7 @@ class PreapprovedTests(Base):
     def build_widens(self, run_id: str) -> None:
         """The build ends done, having listed a rules file in the design's Scope; the step after it reports it."""
         for step, cause, note in (("build", "", "built all but the eval cases' tier"),
+                                  ("tests", "", "the tests of what the build changed passed"),
                                   ("scope", "widened", "the design's Scope now lists `.factory.toml`, which the "
                                                        "approved design did not")):
             self.assertEqual(self.next(run_id), step)
@@ -2791,7 +2834,7 @@ class ReviseTests(Base):
         runlog.output_end(run_id, row.seq, head="c0ffee2")
         runlog.end(run_id, "ok")
         again = walk_to("approve-merge")
-        self.assertEqual(again[:4], ["gate", "bar", "open-pr", "look"])  # reviewed and pushed: the full tests run at landing
+        self.assertEqual(again[:5], ["revise-tests", "gate", "bar", "open-pr", "look"])  # its tests, reviewed and pushed
         self.assertEqual(again[-1], "report-merge")
         self.assertFalse({"design", "review", "build", "docs"} & set(again))
         flow.answer(self.p, run_id, "approve-merge", "approved", who="desk", person=True)

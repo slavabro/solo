@@ -677,6 +677,27 @@ class FlowRenderTest(unittest.TestCase):
         for form in samples:
             self.assertIn(f"in_{form}", page)
 
+    def test_a_steps_declared_inputs_are_its_values_ticked_and_read_only_without_a_draft(self):
+        v = view()
+        v.plan.append({"id": "tests", "kind": "script", "face": "script", "name": "Run the tests", "block": "factory:verify",
+                       "role": "verify", "commands": ["factory verify --step"], "settings": {}, "before": [], "after": [],
+                       "inputs": {"tiers": "gate unit", "scope": "changed", "note": "kept"},
+                       "declares": {"tiers": {"says": "The groups to run", "many": True,
+                                              "choices": [("all", "Every free group"), ("gate", "gate"), ("unit", "unit")]},
+                                    "scope": {"says": "What of each group", "many": False,
+                                              "choices": [("changed", "Of the change"), ("all", "Every test")]}}})
+        entry = v.plan[-1]
+        html_ = pages.inputs_html(v, entry, "tok")
+        for ticked in ('name="pick.gate" checked', 'name="pick.unit" checked'):
+            self.assertIn(ticked, html_)  # tick boxes for the input that takes several, its values ticked
+        self.assertIn('name="pick.all">', html_)
+        self.assertIn('type="radio" name="pick" value="changed" checked', html_)  # the choice grid for one
+        self.assertIn("<strong>note</strong>", html_)  # an input the block does not declare: listed, with Remove
+        self.assertNotIn("<strong>tiers</strong>", html_)
+        read = pages.inputs_html(v, entry, "")
+        self.assertIn('name="pick.gate" checked', read)  # without a draft: the same parts, read only
+        self.assertNotIn("<form", read)
+
     def test_inputs_are_picked_from_lists_and_come_back_as_one_change(self):
         v = view()
         v.plan[0]["makes"] = ["design.md"]
@@ -2009,7 +2030,7 @@ class FlowDeskTest(unittest.TestCase, Isolated, Served):
         # a call of the QA flow has its box, and its panel removes the call by the flow's name
         page = self.get("/flow?project=local/demo&process=caller")[2]
         shown = panel(page, "suite.run")
-        self.assertIn("Remove Full test suite from the flow", shown)
+        self.assertIn("Remove Tests from the flow", shown)  # the test-suite flow is named Tests
         self.assertIn('name="step" value="suite"', shown)
         self.assertIn('href="#step-suite.run"', page.split('<div class="flowchart">')[1])
         # a call of two steps is one step of this flow: the first panel says so, the second has no button

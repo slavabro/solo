@@ -12,38 +12,45 @@ schedules, costs and Desk pages (docs/designs/fleet.md). There is no key for it.
 default_branch = "main"
 
 [verify]
-commands = ["make ci"]        # proves the code still works: the full test suite flow and the doctor run it. State it: a flow whose block
-                              # needs it (the doctor's gate, the test-suite flow) refuses to start here until the file says so.
-                              # A build step runs these, and no tier, after its agent and before the PR (`factory verify
-                              # --no-tiers`): state here what is worth that wait after every build, and put the rest
-                              # in a tier, which CI runs
+commands = ["make lint"]      # the gate (the group `gate`): the quick checks every change passes, run first in every test
+                              # step. Keep here what is worth that wait after every build; put the tests in groups below.
 
-# The tests that go with each path: a tier runs when a change touches a path it declares, not for every change. `when` globs
-# match the whole repo-relative path of what the run changed against the default branch (`common/**`, `**/*.sql`); a path
-# no tier declares runs every tier, so nothing goes untested for want of a declaration (`commands = []` declares paths
-# that need only the gate above). The tier's commands run after the gate's, in the same step. A step may ask for every
-# tier whatever changed (the input `tiers: all`: the full test suite and the health check's gate do). A step may instead
-# name tiers (`tiers: evals`, the block `factory:tiers`): it runs only those, each when the change touches its own `when`,
-# and not the gate. The delivery flows' `evals` step names `evals`: a tier for tests that run on this machine and never in
-# CI (a real agent's evals, paid calls); its command refuses to spend where CI is set. A tier's command may narrow what
-# it runs from the change (this repo's `evals` tier runs only the cases that read a skill it touched,
-# plugins/factory/evals/README.md), but not where a step asks every tier ($FACTORY_EVERY_TIER is set: it runs all it
-# has). A project with no such tier, or a
-# change that touches none of its paths, passes that step at once. Such a step keeps each command's whole output
-# (`output-<n>.txt`) and `tiers.md`, the view of them the merge report reads: which tiers ran, each command's end and
-# file, a failed one's first failure and last line, or why none ran. A tier may declare `result`: the file its commands
-# write in the step's folder ($FACTORY_OUT), its typed result, kept whole; `tiers.md` shows every case of it (the shape
-# `claude plugin eval --output-dir` writes, `aggregate-result.json`). A tier that ran without writing it fails the step,
-# unless its command said it found nothing of its own to run: each command is told its tier ($FACTORY_TIER) and says
-# so with `gate.ran_nothing(why)` (`<tier>.ran-nothing` in $FACTORY_OUT); `tiers.md` shows why in place of the result.
-# Each kept file opens from the run's page on the Desk, and reads as text through the API's `kept` read
-# (`factory engine get /runs/<run>/kept/<seq> name=tiers.md`; offset= and limit= read it a page at a time). Its
-# case table lists the cases that missed first, and every case.
+# The project's groups of tests (a tier each). The test step (`factory:verify`, "Run the tests") runs the groups its input
+# `tiers` names (the project's group names, several, or `all`: every group but the paid ones; the gate always runs), as
+# much of each as its input `scope` says: `changed`, the tests of what the change touches, or `all`, every test of each.
+# Where it runs and with which groups is the flow's: the delivery flows place it after the build (`scope: changed`), the
+# `test-suite` flow runs every free group whole, the doctor runs the gate alone, and a flow that calls `test-suite`
+# gives it the groups it wants (a call's `inputs`). `factory verify --list` shows what a step would run for this change.
 [[verify.tier]]
-name = "temporal"
-when = ["common/**", "workflows/**", "tests/temporal/**"]
-commands = ["make test-temporal"]
-# result = "aggregate-result.json"   # its typed result, written in $FACTORY_OUT
+name = "tests"                # not `gate` or `all`
+changed = "pants --changed-since=\"$FACTORY_BASE\" --changed-dependents=direct --filter-target-type=python_test test"
+                              # scope `changed`: the project's tool picks the tests of what the change touches, given
+                              # the commit the change starts from ($FACTORY_BASE: the merge base with the default branch)
+commands = ["pants test ::"]  # scope `all`, and `changed` with no `changed` command when the change touches `when`
+report = "dist/test/reports"  # repo-relative folder of the JUnit XML the tool writes: its count and each failing test by
+                              # name go into the record; a file it cannot read is named, never counted as zero
+# when = ["src/**"]           # without `changed`: run at scope `changed` only when the change touches these globs
+                              # (`**` crosses folders); left out, every path
+# cost = "paid"               # "free" (default) or "paid": a paid group (model calls) runs only where a step names it,
+                              # never under `all`
+# result = "aggregate-result.json"   # its typed result, written in $FACTORY_OUT and kept whole
+
+# Each group's command is told $FACTORY_SCOPE (changed or all), $FACTORY_BASE and $FACTORY_TIER (its name). A command may
+# narrow what it runs from the change at scope `changed` (this repo's `evals` group runs only the cases that read a skill
+# it touched, plugins/factory/evals/README.md) and runs all it has at `all`. A group with nothing of its own to run says
+# so with `gate.ran_nothing(why)` (`<tier>.ran-nothing` in $FACTORY_OUT). Each group runs holding one of the machine's
+# test slots (`[at_once] tests` in engine.toml, default 1), so parallel runs never fight over the tool's daemon or ports.
+# The step keeps `tiers.md`, the record the merge report reads: per group whether it ran and at which scope, each
+# command's end with its whole output beside it (`<tier>.<n>.log`), the tool's count of tests and each failing test by
+# name, a group's typed result whole (every case of `claude plugin eval --output-dir`'s `aggregate-result.json`), or
+# why it did not run. A step that names a group the project lacks records it "not run". Each kept file opens from the
+# run's page on the Desk and reads as text through the API's `kept` read
+# (`factory engine get /runs/<run>/kept/<seq> name=tiers.md`; offset= and limit= read it a page at a time).
+#
+# A new group, and where it runs: mark its tests in the tool (a Pants tag, a jest project, a pytest marker), declare the
+# group with commands that select only them (and leave them out of the other groups' commands), then name it in the
+# `tiers` input of the steps that should run it, ticked on the step's panel from the project's groups. `sdlc check`
+# warns of a group no flow runs.
 
 [tasks]
 system = "factory"            # the factory's task system (docs/tasks.md); "commands" = the two commands below
@@ -548,7 +555,8 @@ script step that needs no code (`checkout = false`: the wait for its landing); p
 before its sync or build works.
 
 Every other count of work at once on the machine is `engine.toml`'s `[at_once]`: work on its cores, calls to a forge,
-calls to Temporal, pull-request streams and the worker's slots, each with a default derived from the machine or from
+calls to Temporal, pull-request streams, the worker's slots and test runs (`tests`: groups of tests run at once, default
+1, so two runs' test tools never fight over one daemon or port), each with a default derived from the machine or from
 what is planned (`plugins/factory/sfactory/atonce.py`). The System page's *How many at once*, `factory engine at-once`
 and the API's `at-once` show each one and what its default comes from, and change it.
 

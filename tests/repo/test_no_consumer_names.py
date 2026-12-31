@@ -13,7 +13,7 @@ from pathlib import Path
 
 import isolation  # noqa: F401,E402 — the user's state is never touched (tests/isolation.py)
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 NAMES = ["family" + "office", "family" + "_" + "office", "family " + "office"]
 PATTERN = re.compile("|".join(NAMES), re.IGNORECASE)
 SKIP_PARTS = {"docs", ".git", "node_modules", "__pycache__", ".venv", "dist", "build"}

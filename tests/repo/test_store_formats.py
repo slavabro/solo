@@ -1,5 +1,5 @@
 """A store's format is held to its version (sfactory/stores.py: a change to a store's tables is a new version). Each
-SQLite store's current version has its format recorded in tests/store_formats.json, read from a store `stores.open_db`
+SQLite store's current version has its format recorded in tests/repo/store_formats.json, read from a store `stores.open_db`
 makes, never from its SCHEMA's text, so a comment or spacing is no change. The guard fails when a store's format is not
 what its version recorded, and when that record is not the one the version was recorded with (the fingerprint STORES
 pins); the contract case opens a file an earlier build made (the recorded format) with today's code and reads every
@@ -18,10 +18,10 @@ from contextlib import closing
 from pathlib import Path
 
 import isolation  # noqa: F401,E402 — the user's state is never touched (tests/isolation.py)
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "plugins" / "factory"))
 
 from sfactory import stores  # noqa: E402
-from test_stores import owner_file  # noqa: E402
+from repo.test_stores import owner_file  # noqa: E402
 
 RECORD = Path(__file__).resolve().parent / "store_formats.json"
 ADDED_BY_891 = ("CREATE TABLE IF NOT EXISTS refused_drops(project TEXT, name TEXT, reason TEXT, since TEXT, "
@@ -84,7 +84,7 @@ def problem(store: stores.Store, now: dict, record: dict) -> str:
     was = record.get(store.name, {}).get(str(store.version))
     if was is None:
         return (f"{store.name} v{store.version}: no format recorded for this version; add it to "
-                f"tests/store_formats.json under {store.name!r}: "
+                f"tests/repo/store_formats.json under {store.name!r}: "
                 f"{json.dumps({str(store.version): now}, sort_keys=True)}, and pin it in sfactory/stores.py STORES: "
                 f"recorded={fingerprint(now)!r}")
     if now != was:
@@ -108,7 +108,7 @@ def edited(store: stores.Store, record: dict) -> str:
     if not store.recorded:
         return (f"{store.name} v{store.version}: pin its record's fingerprint in sfactory/stores.py STORES: "
                 f"recorded={fingerprint(fmt)!r}")
-    return (f"{store.name} v{store.version}: its record in tests/store_formats.json is not the one version "
+    return (f"{store.name} v{store.version}: its record in tests/repo/store_formats.json is not the one version "
             f"{store.version} was recorded with (sfactory/stores.py STORES pins {store.recorded}, the record is "
             f"{fingerprint(fmt)}). A version's record never changes, as no installed file of it does: put the record "
             "back, and make a new version for a new format.")

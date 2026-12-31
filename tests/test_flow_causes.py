@@ -222,117 +222,78 @@ DOCS = '[[verify.tier]]\nname = "docs"\nwhen = ["docs/**"]\ncommands = []\n'
 
 
 class TierTests(Cases):
-    """A project declares which of its tests go with which paths: a change runs the tiers of the paths it touches, and a
-    path nobody declared runs every tier."""
+    """The flow's test step (`factory:verify`) runs the project's tests through the one runner (`factory verify --step`,
+    sfactory/gate.py): it is the step's one command, the step's inputs ask (`tiers`, `scope`), and the runner keeps the
+    record (`tiers.md`) and each command's whole output in the step's folder. The runner's own choices are
+    tests/test_verify_gate.py's; these hold the step that runs it."""
 
-    def verified(self, work: str, tiers: str = TIER):
-        repo = self.project(process(), "true", tiers)
+    RUNS = "factory verify --step"
+
+    def verified(self, work: str, tiers: str = TIER, inputs: dict | None = None, verify: str = "true") -> dict:
+        repo = self.project(process(verify={"inputs": inputs} if inputs else {}), verify, tiers)
         run = runlog.start(SHOP, str(repo), "feature")
         with self.merged(repo) as p:
-            self.to_verify(p, run, work)
-            return flow.execute(p, run.id, "verify")
-
-    def test_a_change_to_what_a_tier_covers_runs_it(self):
-        done = self.verified("one.sql")
-        self.assertFalse(done["ok"])
-        self.assertEqual([h["name"] for h in done["hooks"]], ["true", "exit 9"])
-
-    def test_a_step_can_ask_for_every_tier_whatever_changed(self):
-        repo = self.project(process(verify={"inputs": {"tiers": "all"}}), "true", TIER + DOCS)
-        run = runlog.start(SHOP, str(repo), "feature")
-        with self.merged(repo) as p:
-            (Path(run.root) / "docs").mkdir()
-            self.to_verify(p, run, "docs/a.md")  # touches nothing a tier with commands covers
-            done = flow.execute(p, run.id, "verify")
-        self.assertFalse(done["ok"])
-        self.assertEqual([h["name"] for h in done["hooks"]], ["true", "exit 9"])
-
-    def test_a_step_that_asks_every_tier_tells_each_tiers_command_so(self):
-        # the one decider (flow.every_tier): a tier's command that narrows what it runs runs all it has (gate.EVERY)
-        told = f'test "${gate.EVERY}" = 1 && test -z "${gate.TIER}"'
-        tier = f"[[verify.tier]]\nname = \"slow\"\nwhen = [\"slow/**\"]\ncommands = [{json.dumps(told)}]\n"
-        repo = self.project(process(verify={"inputs": {"tiers": "all"}}), f"test -z ${gate.EVERY}", tier + DOCS)
-        run = runlog.start(SHOP, str(repo), "feature")
-        with self.merged(repo) as p:
-            (Path(run.root) / "docs").mkdir()
-            self.to_verify(p, run, "docs/a.md")
-            done = flow.execute(p, run.id, "verify")
-        self.assertTrue(done["ok"], done)  # the gate's own command is told nothing
-        self.assertEqual([h["name"] for h in done["hooks"]], [f"test -z ${gate.EVERY}", told])
-
-    def named(self, work: str) -> dict:
-        """The verify step asked for the tier `slow` by name, on a change to `work`."""
-        repo = self.project(process(verify={"inputs": {"tiers": "slow"}}), "exit 7", TIER + DOCS)
-        run = runlog.start(SHOP, str(repo), "feature")
-        with self.merged(repo) as p:
-            (Path(run.root) / "docs").mkdir(exist_ok=True)
+            if work.startswith("docs/"):
+                (Path(run.root) / "docs").mkdir(exist_ok=True)
             self.to_verify(p, run, work)
             done = flow.execute(p, run.id, "verify")
         runlog.finish(run.id, "ok")  # one run on the project at a time
         self.run_id = run.id
         return done
 
-    def test_a_step_that_names_a_tier_runs_only_it_when_the_change_touches_its_paths(self):
-        done = self.named("one.sql")
-        self.assertFalse(done["ok"])
-        self.assertEqual([h["name"] for h in done["hooks"]], ["exit 9"])  # not the gate's own commands
-
-    def test_a_step_that_names_a_tier_passes_at_once_when_the_change_does_not_touch_it(self):
-        for work in ("docs/a.md", "other.txt"):  # a path nobody declared selects no named tier either
-            with self.subTest(work):
-                done = self.named(work)
-                self.assertTrue(done["ok"], done)
-                self.assertEqual(done["hooks"], [])
-
     def kept(self, done: dict) -> str:
-        """The record a step that names its tiers keeps: which ran and how, or why none did."""
+        """The record the runner keeps in the step's folder."""
         self.assertIn("tiers.md", [k["name"] for k in done["outputs"]["kept"]])
         return (outputs.folder(self.run_id, "verify", 1) / "tiers.md").read_text()
 
-    def test_a_step_that_names_a_tier_keeps_what_ran_and_how_it_ended(self):
-        said = self.kept(self.named("one.sql"))
-        self.assertIn("slow: ran", said)
-        self.assertIn("`exit 9`: failed (exit 9)", said)
+    def test_the_step_runs_the_runner_alone_and_a_change_to_what_a_tier_covers_runs_it(self):
+        done = self.verified("one.sql")
+        self.assertFalse(done["ok"])
+        self.assertEqual([h["name"] for h in done["hooks"]], [self.RUNS])
+        said = self.kept(done)
+        self.assertIn("- gate, at scope changed: passed", said)
+        self.assertIn("- slow, at scope changed: did not pass", said)
+        self.assertIn("`exit 9`: did not pass (exit 9)", said)
 
-    def test_a_step_that_names_a_tier_it_did_not_run_keeps_that_nothing_was_selected(self):
-        said = self.kept(self.named("docs/a.md"))
-        self.assertIn("Nothing ran", said)
-        self.assertIn("slow: not run, the change touches none of its paths (slow/**, *.sql)", said)
+    def test_a_step_asking_for_scope_all_runs_every_tier_whatever_changed(self):
+        done = self.verified("docs/a.md", TIER + DOCS, {"scope": "all"})  # touches nothing a tier with commands covers
+        self.assertFalse(done["ok"])
+        self.assertIn("- slow, at scope all: did not pass", self.kept(done))
+
+    def test_a_step_that_names_a_tier_runs_only_it_when_the_change_touches_its_paths(self):
+        done = self.verified("one.sql", TIER + DOCS, {"tiers": "slow"}, verify="exit 7")
+        self.assertFalse(done["ok"])
+        said = self.kept(done)
+        self.assertIn("- slow, at scope changed: did not pass", said)
+        self.assertNotIn("- gate", said)  # not the gate's own commands
+
+    def test_a_step_that_names_a_tier_it_did_not_run_keeps_why_and_passes(self):
+        done = self.verified("docs/a.md", TIER + DOCS, {"tiers": "slow"}, verify="exit 7")
+        self.assertTrue(done["ok"], done)
+        self.assertIn("- slow: not run: the change touches none of its paths (slow/**, *.sql)", self.kept(done))
 
     def test_a_tier_the_project_does_not_have_is_nothing_to_run(self):
-        repo = self.project(process(verify={"inputs": {"tiers": "evals"}}), "exit 7", TIER)
-        run = runlog.start(SHOP, str(repo), "feature")
-        with self.merged(repo) as p:
-            self.to_verify(p, run, "one.sql")
-            done = flow.execute(p, run.id, "verify")
+        done = self.verified("one.sql", TIER, {"tiers": "evals"}, verify="exit 7")
         self.assertTrue(done["ok"], done)
-        self.assertEqual(done["hooks"], [])
-        self.run_id = run.id
-        self.assertIn("evals: not run, the project has no tier of that name", self.kept(done))
+        self.assertIn("- evals: not run: the project declares no tier of that name", self.kept(done))
 
     def ran_tier(self, tier: str) -> tuple[dict, Path]:
         """The verify step asked for the tier `slow` by name, on a change it touches: its result and its folder."""
-        repo = self.project(process(verify={"inputs": {"tiers": "slow"}}), "exit 7", tier)
-        run = runlog.start(SHOP, str(repo), "feature")
-        with self.merged(repo) as p:
-            self.to_verify(p, run, "one.sql")
-            done = flow.execute(p, run.id, "verify")
-        runlog.finish(run.id, "ok")
-        self.run_id = run.id
-        return done, outputs.folder(run.id, "verify", 1)
+        done = self.verified("one.sql", tier, {"tiers": "slow"}, verify="exit 7")
+        return done, outputs.folder(self.run_id, "verify", 1)
 
     def test_each_command_keeps_its_whole_output_and_the_record_shows_the_first_failure_first(self):
         tier = ('[[verify.tier]]\nname = "slow"\nwhen = ["*.sql"]\ncommands = [\'echo fine\', '
                 '\'seq 1 300; echo "FAIL: test_a"; seq 301 400; echo "FAIL: test_b"; echo "2 failed"; exit 1\']\n')
         done, out = self.ran_tier(tier)
         self.assertFalse(done["ok"])
-        kept = sorted(k["name"] for k in done["outputs"]["kept"] if k["name"].startswith("output-"))
-        self.assertEqual(kept, ["output-1.txt", "output-2.txt"])  # a passing command's too
-        whole = (out / "output-2.txt").read_text()
+        kept = sorted(k["name"] for k in done["outputs"]["kept"] if k["name"].startswith("slow."))
+        self.assertEqual(kept, ["slow.1.log", "slow.2.log"])  # a passing command's too
+        whole = "\n" + (out / "slow.2.log").read_text()
         for line in ("1", "150", "300", "FAIL: test_a", "400", "FAIL: test_b", "2 failed"):
             self.assertIn(f"\n{line}\n", whole)  # nothing cut
         said = self.kept(done)
-        self.assertIn("output-2.txt", said)
+        self.assertIn("slow.2.log", said)
         self.assertLess(said.index("FAIL: test_a"), said.index("2 failed"))  # the first failure first, then the verdict
         self.assertNotIn("\n    150\n", said)  # the view shows part: the rest is in the file
 
@@ -383,17 +344,14 @@ class TierTests(Cases):
     def test_a_change_to_a_path_nobody_declared_runs_every_tier(self):
         done = self.verified("other.txt")
         self.assertFalse(done["ok"])
-        self.assertEqual([h["name"] for h in done["hooks"]], ["true", "exit 9"])
+        self.assertIn("- slow, at scope changed: did not pass", self.kept(done))
 
     def test_a_tier_with_no_commands_declares_paths_that_need_only_the_gate(self):
-        repo = self.project(process(), "true", TIER + DOCS)
-        run = runlog.start(SHOP, str(repo), "feature")
-        with self.merged(repo) as p:
-            (Path(run.root) / "docs").mkdir()
-            self.to_verify(p, run, "docs/a.md")
-            done = flow.execute(p, run.id, "verify")
-        self.assertTrue(done["ok"])
-        self.assertEqual([h["name"] for h in done["hooks"]], ["true"])
+        done = self.verified("docs/a.md", TIER + DOCS)
+        self.assertTrue(done["ok"], done)
+        said = self.kept(done)
+        self.assertIn("- docs: not run: it runs nothing of its own", said)
+        self.assertIn("- slow: not run: the change touches none of its paths", said)
 
     def test_the_tiers_are_checked_when_the_config_loads(self):
         root = Path(self.tmp.name)
@@ -419,8 +377,8 @@ class TierTests(Cases):
 
     def test_with_no_tiers_declared_a_change_runs_the_gate(self):
         done = self.verified("other.txt", tiers="")
-        self.assertTrue(done["ok"])
-        self.assertEqual([h["name"] for h in done["hooks"]], ["true"])
+        self.assertTrue(done["ok"], done)
+        self.assertIn("- gate, at scope changed: passed", self.kept(done))
 
 
 class GateRuleTests(unittest.TestCase):

@@ -25,7 +25,7 @@ MANUAL = [{"manual": True}]
 OK = 'kind = "script"\nname = "Ok"\ndoes = "Passes."\nrun = ["true"]\n'
 GATE = '[verify]\ncommands = ["test ! -f broken"]\n'
 CALLERS = ("upgrade",)  # the flows that place "Run the full tests": its checks prove their change
-DELIVERY = ("feature-delivery", "quick-change")  # they leave the full tests to the landing: no test step of their own
+DELIVERY = ("feature-delivery", "quick-change")  # a test step after the build, of what it changed; the whole run at landing
 
 
 def flow_of(*steps, **over):
@@ -105,7 +105,48 @@ class WholeGate(Suite):
         self.start("test-suite")
         done = self.script("run")
         self.assertFalse(done["ok"])
-        self.assertEqual([h["name"] for h in done["hooks"]], ["test ! -f broken", "exit 7"])
+        self.assertEqual([h["name"] for h in done["hooks"]], ["factory verify --step"])  # the one runner
+        said = (outputs.folder(self.run_id, "run", 1) / "tiers.md").read_text()
+        self.assertIn("Asked: tiers all, scope all.", said)
+        self.assertIn("- gate, at scope all: passed", said)
+        self.assertIn("- slow, at scope all: did not pass", said)  # its `when` misses nothing at scope all
+
+
+class TestSteps(Suite):
+    """Where the shipped flows place their test step (role `verify`) and what each asks of it."""
+
+    def steps(self, library: sdlc.Project, pid: str) -> dict[str, dict]:
+        return {s["id"]: s for s in sdlc.shipped(pid)["steps"]}
+
+    def test_a_tests_step_follows_each_build_of_what_it_changed_and_goes_back_to_it(self):
+        with flow.at_library() as library:
+            for pid in DELIVERY:
+                with self.subTest(pid):
+                    order = [s["id"] for s in sdlc.shipped(pid)["steps"]]
+                    tests = self.steps(library, pid)["tests"]
+                    self.assertEqual(order[order.index("build") + 1], "tests")
+                    self.assertEqual((tests["block"], tests["inputs"], tests["on_fail"]),
+                                     ("factory:verify", {"tiers": "all", "scope": "changed"}, {"back_to": "build"}))
+                    entry = next(e for e in flow.plan(library, pid) if e["id"] == "tests")
+                    self.assertEqual((entry["role"], entry["commands"]), (sdlc.VERIFY, ["factory verify --step"]))
+                    # no build block proves its own work after its agent: the test step does
+                    build = next(e for e in flow.plan(library, pid) if e["id"] == "build")
+                    self.assertFalse([a["run"] for a in build["after"] if "factory verify" in a.get("run", "")], pid)
+
+    def test_a_revision_is_tested_before_it_goes_back_to_the_gate(self):
+        with flow.at_library() as library:
+            by = self.steps(library, "feature-delivery")
+            self.assertEqual(by["revise-merge"]["exits"], {"ok": "revise-tests"})
+            tests = by["revise-tests"]
+            self.assertEqual((tests["block"], tests["side"], tests["inputs"]["scope"], tests["exits"], tests["on_fail"]),
+                             ("factory:verify", True, "changed", {"ok": "gate"}, {"back_to": "revise-merge"}))
+
+    def test_each_other_test_step_names_what_it_runs(self):
+        with flow.at_library() as library:
+            for pid in DELIVERY:
+                self.assertEqual(self.steps(library, pid)["evals"]["inputs"], {"tiers": "evals"}, pid)
+            self.assertEqual(self.steps(library, "test-suite")["run"]["inputs"], {"tiers": "all", "scope": "all"})
+            self.assertEqual(self.steps(library, "doctor")["gate"]["inputs"], {"tiers": "gate"})
 
 
 class CallRoutes(Suite):
@@ -115,9 +156,7 @@ class CallRoutes(Suite):
                 self.assertEqual(library.processes[fid]["department"], "quality")
             for pid in CALLERS:
                 entries = flow.plan(library, pid)
-                # no full test run: only the tiers that never run in CI, when the change touches them (gate.named)
-                local = [e for e in entries if e.get("run_from") == "verify"]
-                self.assertEqual([e["inputs"].get("tiers") for e in local], ["evals"] if pid != "upgrade" else [], pid)
+                self.assertEqual([e["id"] for e in entries if e["block"] == "factory:verify"], [], pid)  # its CI proves it
                 checks = [e for e in entries if e["block"] == "factory:ci-checks"]
                 work = "upgrade" if pid == "upgrade" else "build"
                 # one CI wait, on the head the person is asked about: nothing changes it after the checks
@@ -131,9 +170,8 @@ class CallRoutes(Suite):
                     titles.append(node.title)
                     nodes += [*node.inside, *node.branch]
                 self.assertNotIn("Run", titles, pid)
-            for pid in DELIVERY:  # the full tests run at landing; only the local-only tiers run in the flow
+            for pid in DELIVERY:  # the whole run is the landing's; the flow runs the tests of what the build changed
                 entries = flow.plan(library, pid)
-                self.assertEqual([e["inputs"].get("tiers") for e in entries if e.get("run_from") == "verify"], ["evals"])
                 self.assertEqual([e["id"] for e in entries if e["block"] == "factory:ci-checks"], [], pid)
             for pid in ("upgrade", "skills-review"):  # a start the CI system refused for good never goes to an agent
                 entries = flow.plan(library, pid)
@@ -417,7 +455,7 @@ class Removal(Suite):
     def test_every_test_run_of_a_flow_leaves_in_one_pr(self):
         self.make({"proved": PROVED})
         done, after = self.published("proved", ["verify", "tests-after-docs"])
-        self.assertFalse([e["id"] for e in flow.plan(after, "proved") if e.get("run_from") == "verify"])
+        self.assertFalse([e["id"] for e in flow.plan(after, "proved") if e.get("role") == sdlc.VERIFY])
         self.assertEqual(sdlc.check(config.load(self.repo)).errors, [])
         rows = {d.op.step: d.after for d in done}
         self.assertEqual(rows["verify"], "removed")
@@ -437,13 +475,14 @@ class FailedLog(Suite):
         self.start("proved")
         self.agent("build", **{"a.txt": "x\n"})
         self.assertFalse(self.script("verify.run")["ok"])
-        log = outputs.folder(self.run_id, "verify.run", 1) / "log.txt"
-        self.assertEqual(log.read_text().splitlines()[1:3], ["1", "2"])
-        self.assertTrue(log.read_text().endswith("the last line\n"))
+        kept = outputs.folder(self.run_id, "verify.run", 1)
+        whole = (kept / "gate.1.log").read_text()  # the command's own output, whole, beside the runner's record
+        self.assertEqual(whole.splitlines()[:2], ["1", "2"])
+        self.assertTrue(whole.endswith("the last line\n"))
         entry = next(e for e in flow.plan(self.p, "proved") if e["id"] == "build")
         told = flow.feedback(self.p, runlog.get(self.run_id), entry)
-        self.assertIn("(last 150 of 3002 lines; whole: log.txt)", told)  # the bound, and the kept file by its name
-        self.assertIn(f"Open the whole output: {log}\n", told)  # where it lies, as the step opens it
+        self.assertIn("its whole output: gate.1.log", told)  # the kept file by its name
+        self.assertIn(f"Open the whole output: {kept / 'log.txt'}\n", told)  # in the folder the step opens
         self.assertIn("the last line", told)
         self.assertIn("run the tests you name", told)
 

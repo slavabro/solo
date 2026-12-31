@@ -40,14 +40,9 @@ class Isolation(unittest.TestCase):
 
     def test_every_name_a_gate_step_tells_a_tiers_command_is_cleared(self):
         # isolation.py runs before any sfactory module, so it names them itself: held here to their owner, gate.TOLD,
-        # and gate.TOLD to what gate.told really sets, for a step that names a tier and one that asks every tier
+        # which is what the runner sets for each tier's commands (tests/test_verify_gate.py reads them from a command)
+        self.assertEqual(set(gate.TOLD), {"FACTORY_SCOPE", "FACTORY_BASE", "FACTORY_TIER"})
         self.assertLessEqual(set(gate.TOLD), set(isolation.RUN_VARS))
-        import tempfile
-        with tempfile.TemporaryDirectory() as tmp:
-            Path(tmp, ".factory.toml").write_text('[[verify.tier]]\nname = "unit"\nwhen = ["**"]\ncommands = ["u"]\n'
-                                                  '[[verify.tier]]\nname = "evals"\nwhen = ["**"]\ncommands = ["e"]\n')
-            told = gate.told(config.load(Path(tmp)), ["evals"], True)
-        self.assertEqual({name for env in told.values() for name in env}, set(gate.TOLD))
 
     def test_every_name_of_the_factorys_a_runs_environment_sets_is_cleared(self):
         # held to the two places that say what a run's commands see: runenv.start (what a run begins with) and

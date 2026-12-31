@@ -354,7 +354,7 @@ class FlowEngineTest(EngineCase):
             self.assertFalse(Path(run.root).exists())  # removed once done (nothing unpushed)
             actions = runlog.hooks(run_id)
             self.assertEqual([(a["phase"], a["name"], a["code"]) for a in actions][:2],
-                             [("before", "has a task", 0), ("run", "test -f built", 0)])
+                             [("before", "has a task", 0), ("run", "factory verify --step", 0)])  # the runner
             # the announcing script started the flow listening for demo.built
             started = [w async for w in self.client.list_workflows("WorkflowType = 'FlowWorkflow'")
                        if w.id.startswith("flow/local/demo/after/demo.built-")]

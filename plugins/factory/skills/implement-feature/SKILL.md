@@ -90,9 +90,12 @@ Build to them; the reviewers will check the same rules by their ids.
 
 - Write the tests the design's testing approach lists, in the repo's own test layout and naming (its CLAUDE.md says
   how). If the design has no test plan but the change needs tests, ask before adding test files.
-- Run only the tests you name (the ones the design names for the item, and any you add or touch); the full suite is
-  CI's, never yours, here or in a subagent. Run them after each logical group of items, not only at the end,
-  and fix what they report. The named tests pass before you report the build complete.
+- Run only the tests you name (the ones the design names for the item, and any you add or touch), by file, with the
+  project's own test tool (its CLAUDE.md says which; `factory verify --list` shows the groups and their commands); the
+  full suite is CI's, never yours, here or in a subagent. Run them after each logical group of items, not only at the
+  end, and fix what they report. The named tests pass before you report the build complete.
+- The flow's test step after you runs the project's tests of what you changed and proves the work; when it fails, the
+  run comes back to you here with its record (the failing tests by name, and where each one's whole output is).
 - Run only what is safe in this worktree: if a command needs a shared resource that parallel worktrees would fight over,
   the repo's CLAUDE.md says so; follow it.
 

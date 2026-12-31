@@ -1,9 +1,9 @@
 {
-  "name": "Full test suite",
-  "description": "Runs the project's whole gate. Delivery and upgrade flows call it: a change here changes what every caller runs.",
+  "name": "Tests",
+  "description": "Runs the project's tests: every free group, whole, on this machine. A flow that places it gives the groups and the scope it wants (its call's inputs); a change here changes what every flow that places it runs.",
   "department": "quality",
   "triggers": [{"manual": true, "on": "project"}],
   "steps": [
-    {"id": "run", "block": "factory:verify", "description": "The full test suite", "inputs": {"tiers": "all"}}
+    {"id": "run", "block": "factory:verify", "description": "The tests", "inputs": {"tiers": "all", "scope": "all"}}
   ]
 }

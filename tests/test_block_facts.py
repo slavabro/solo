@@ -36,7 +36,8 @@ class FactTests(unittest.TestCase):
     def test_a_value_is_shown_as_a_person_reads_it(self):
         cfg = cfg_of('[[verify.tier]]\nname = "t"\nwhen = ["a/**"]\ncommands = ["x"]\n')
         self.assertEqual(config.plain(config.fact(cfg, "verify_tiers")[0]),
-                         [{"name": "t", "when": ["a/**"], "commands": ["x"], "result": ""}])
+                         [{"name": "t", "commands": ["x"], "changed": "", "when": ["a/**"], "cost": "free", "report": "",
+                           "result": ""}])
 
 
 class Project(unittest.TestCase):
@@ -59,10 +60,11 @@ class Project(unittest.TestCase):
 
 class CheckTests(Project):
     def test_a_flow_whose_project_lacks_a_needed_setting_is_refused_and_told_where_to_set_it(self):
-        steps = [{"id": "gate", "block": "factory:verify"}]
-        errors = "\n".join(sdlc.check(self.write("", steps=steps)).errors)
-        self.assertIn("block `factory:verify` needs `verify` set in .factory.toml ([verify] commands)", errors)
-        self.assertEqual(sdlc.check(self.write('[verify]\ncommands = ["true"]\n', steps=steps)).errors, [])
+        steps = [{"id": "gate", "block": "repo:x"}]  # the test step needs nothing (an empty gate runs nothing)
+        needy = {"x": 'kind = "script"\nname = "X"\ndoes = "d"\nrun = ["true"]\nneeds = ["verify"]\n'}
+        errors = "\n".join(sdlc.check(self.write("", needy, steps=steps)).errors)
+        self.assertIn("block `repo:x` needs `verify` set in .factory.toml ([verify] commands)", errors)
+        self.assertEqual(sdlc.check(self.write('[verify]\ncommands = ["true"]\n', needy, steps=steps)).errors, [])
         # a name for the gate check is only read: a project whose bar is "every check passes" needs none
         self.assertEqual(sdlc.check(self.write("")).errors, [])
 

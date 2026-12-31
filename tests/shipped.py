@@ -1,7 +1,7 @@
 """The project every project starts from: the factory's own flows, blocks and catalog, no settings of any repo.
 
 A test of what the factory ships reads `shipped_project()`, never this repository's own project, whose flows and
-settings change the way any project's do (tests/test_no_own_settings.py holds that)."""
+settings change the way any project's do (tests/repo/test_no_own_settings.py holds that)."""
 
 from __future__ import annotations
 

@@ -7,12 +7,14 @@
     "skip": [
       "design-unasked",
       "build",
+      "tests",
       "scope",
       "docs",
       "look",
       "gate",
       "bar",
       "sync",
+      "revise-tests",
       "evals"
     ],
     "set": {

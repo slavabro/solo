@@ -1879,6 +1879,14 @@ def input_change(view: FlowView, entry: dict[str, Any], form: dict[str, str]) ->
         if inputs.pop(name, None) is None:
             raise OpError(f"the step has no input {name}")
         return inputs
+    declared = (entry.get("declares") or {}).get(name)
+    if declared is not None:  # its block offers the values: the ticks (several) or the pick (one), nothing typed
+        offered = [v for v, _ in declared["choices"]]
+        picked = [v for v in offered if form.get(f"pick.{v}")] if declared["many"] else [form.get("pick", "")]
+        if not picked or not set(picked) <= set(offered):
+            raise OpError(f"pick {'one or more' if declared['many'] else 'one'} of: {', '.join(offered)}")
+        inputs[name] = " ".join(picked)
+        return inputs
     pick, value = form.get("pick", ""), form.get("value", "").strip()
     if pick not in {v for v, _, _ in input_choices(view, entry)}:
         raise OpError("pick what the input is from the list")

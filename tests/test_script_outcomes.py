@@ -1067,7 +1067,7 @@ class ShippedFlows(Base):
                 sync = {e["id"]: e for e in flow.plan(self.p, fid)}["sync"]
                 self.assertTrue(sync["merges_main"])  # the default branch merged in first, the merge left open for it
                 # the block's own after: the project's gate on the resolved merge, never the design check
-                self.assertEqual([a["run"] for a in sync["after"]], ["factory verify --no-tiers"])
+                self.assertEqual([a["run"] for a in sync["after"]], ["factory verify --tiers gate"])
 
 
 class ConsumerPatches(Base):

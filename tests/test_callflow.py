@@ -259,6 +259,54 @@ class RuleTests(Base):
         self.assertTrue(any("requires: `c` is not an earlier step" in p for p in said), said)
 
 
+class CallInputTests(Base):
+    """A call's `inputs` reach every step of the called flow that states that input, through a call in a call too; the
+    called flow's own value is the one it runs with by itself."""
+
+    INNER = flow_of({"id": "run", "block": "repo:make", "inputs": {"tiers": "all", "scope": "all"}},
+                    {"id": "after", "block": "repo:make"}, name="Inner")
+
+    def steps(self, project: sdlc.Project, pid: str) -> dict[str, dict]:
+        made = callflow.expand(project, pid)
+        self.assertEqual(made.problems, [])
+        return {s["id"]: s for s in made.steps}
+
+    def test_an_input_given_reaches_the_steps_that_state_it_and_the_rest_keep_theirs(self):
+        caller = flow_of({"id": "tests", "block": "factory:flow", "flow": "inner", "inputs": {"scope": "changed"}})
+        by = self.steps(self.project(inner=self.INNER, main=caller), "main")
+        self.assertEqual(by["tests.run"]["inputs"], {"tiers": "all", "scope": "changed"})
+        self.assertNotIn("inputs", by["tests.after"])
+        self.assertEqual(self.steps(self.project(inner=self.INNER, main=caller), "inner")["run"]["inputs"],
+                         {"tiers": "all", "scope": "all"})  # by itself it runs with its own
+
+    def test_through_a_call_in_a_call(self):
+        mid = flow_of({"id": "deep", "block": "factory:flow", "flow": "inner"}, name="Mid")
+        outer = flow_of({"id": "top", "block": "factory:flow", "flow": "mid", "inputs": {"tiers": "gate unit"}})
+        by = self.steps(self.project(inner=self.INNER, mid=mid, main=outer), "main")
+        self.assertEqual(by["top.deep.run"]["inputs"]["tiers"], "gate unit")
+
+    def test_an_input_no_step_states_is_refused(self):
+        caller = flow_of({"id": "tests", "block": "factory:flow", "flow": "inner", "inputs": {"groups": "x"}})
+        made = callflow.expand(self.project(inner=self.INNER, main=caller), "main")
+        self.assertEqual(len(made.problems), 1, made.problems)
+        self.assertIn("`inputs.groups`: no step of `inner` states the input `groups`", made.problems[0])
+
+    def test_one_name_on_steps_of_two_kinds_is_refused(self):
+        inner = flow_of({"id": "run", "block": "factory:verify", "inputs": {"tiers": "all"}},
+                        {"id": "other", "block": "repo:make", "inputs": {"tiers": "x"}}, name="Inner")
+        caller = flow_of({"id": "tests", "block": "factory:flow", "flow": "inner", "inputs": {"tiers": "gate"}})
+        made = callflow.expand(self.project(inner=inner, main=caller), "main")
+        self.assertTrue(any("steps of different kinds state it in `inner` (tests.run, tests.other)" in p
+                            for p in made.problems), made.problems)
+
+    def test_inputs_that_are_not_a_table_of_names_are_refused(self):
+        for given in ("x", {"Bad-Name": "x"}):
+            with self.subTest(given=given):
+                caller = flow_of({"id": "tests", "block": "factory:flow", "flow": "inner", "inputs": given})
+                made = callflow.expand(self.project(inner=self.INNER, main=caller), "main")
+                self.assertTrue(any("`inputs` on a call is {NAME: value}" in p for p in made.problems), made.problems)
+
+
 class RunThroughACallTests(Base):
     REV = {"name": "Review", "triggers": MANUAL, "steps": [
         {"id": "write", "block": "repo:design"},

@@ -4,8 +4,9 @@ merges_main = true
 
 [defaults]
 model = "sonnet"
-# every flow's merge-and-resolve step: the project's gate with no tier ([verify] commands, factory verify --no-tiers)
-# runs on the resolved merge, and what it catches goes back to this session, not to a round of the checks on the PR
+# every flow's merge-and-resolve step: the project's gate group (`gate`, [verify] commands: factory verify --tiers gate)
+# runs on the resolved merge inside its own step, which is this block's contract, and what it catches goes back to
+# this session, not to a round of the checks on the PR
 after = [
-  { name = "the project's gate passes", run = "factory verify --no-tiers" },
+  { name = "the project's gate passes", run = "factory verify --tiers gate" },
 ]

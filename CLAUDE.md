@@ -11,7 +11,8 @@ never name a project's domain, paths or people (docs may cite a consumer as an e
    implementation; each layer keeps its duty. These are the engineering rules every system the factory builds
    follows: `plugins/factory/rules/engineering.md` (`factory rules`).
 2. **Portable.** What differs between macOS and Linux lives only in `plugins/factory/sfactory/hostos.py`
-   (`factory os check`, engineering rules §5). Python 3.15 (`.python-version`: the one version we support, test and require at install) standard library only (`runtime/` and `engine/` are the exceptions: Temporal code with its own dependencies and CI job); POSIX `sh` for scripts; no absolute home paths (use `~` or
+   (`factory os check`, engineering rules §5). Python 3.15 (`.python-version`: the one version we support, test and require at install) standard library only (`runtime/` and `engine/` are the exceptions: Temporal code with its own dependencies and CI job); a project's test tool (here
+   Pants, `pants.toml`) is a development tool its tiers run, installed by `factory machine setup`, never imported; POSIX `sh` for scripts; no absolute home paths (use `~` or
    resolve from the script). Everything must run on a fresh laptop after `install.sh` and in GitHub Actions.
 3. **Generic.** A project-specific rule belongs in that project's `.skillcheck.toml` or skills, not in a check here.
    Every check is configurable (severity override, budgets) and has a test in `tests/`.
@@ -44,7 +45,7 @@ A test of what the factory ships reads `tests/shipped.py` (`shipped_project()`) 
 `tests/test_flow.py`), never `sdlc.load(config.load(ROOT))`: the factory is an ordinary project, so its flows and
 settings change freely. Whether the real settings are valid is asked only by the self-checks below. A test that must
 read the repository itself (its workflows, its deploy config) is listed with its reason in `SELF_CHECKS` of
-`tests/test_no_own_settings.py`, which fails on any other.
+`tests/repo/test_no_own_settings.py`, which fails on any other.
 
 ## Check before you push
 
@@ -52,7 +53,8 @@ The same for work by hand and inside a flow's agent step: the tests that cover w
 quick self-checks. CI (`.github/workflows/ci.yml`) is the one full test run: never run a whole suite on the machine.
 
 ```sh
-python3 -m unittest tests.test_x tests.test_y     # the tests you name; `factory verify --list` says which suites your paths select
+factory verify --list                             # what the tiers would run for this change
+pants test tests/test_x.py tests/test_y.py        # the tests you name, in the sandbox CI uses
 PYTHONPATH=plugins/factory python3 -m skillcheck . --strict
 PYTHONPATH=plugins/factory python3 -m sfactory os check
 PYTHONPATH=plugins/factory python3 -m sfactory sdlc check   # a flow or a block changed

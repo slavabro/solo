@@ -31,7 +31,13 @@ jobs:
           if git ls-remote --exit-code origin refs/heads/factory/config >/dev/null; then
             git fetch --no-tags --depth=1 origin +refs/heads/factory/config:refs/remotes/origin/factory/config
           fi
-      - run: python3 -m unittest discover -s tests -v
+      - uses: pantsbuild/actions/init-pants@0aaef864bd133c4055feb6adad0bfdce0de1c2e4 # v11
+        with:
+          gha-cache-key: v0-${{ runner.os }}
+          named-caches-hash: ${{ hashFiles('engine/requirements.lock', 'pants.toml') }}
+      # every unit test of the repository through Pants, as on the machine; the whole-repository tests as the gate runs them
+      - run: pants test tests::
+      - run: python3 -m unittest discover -s tests/repo -t tests -v
       - run: PYTHONPATH=plugins/factory python3 -m skillcheck . --strict --format github
       - run: PYTHONPATH=plugins/factory python3 -m sfactory ci check
       - run: PYTHONPATH=plugins/factory python3 -m sfactory os check

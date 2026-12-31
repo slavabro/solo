@@ -203,7 +203,7 @@ class Brief(unittest.TestCase):
             self.assertNotIn("```diff", views["code_diff"]["text"])  # short: the stat only
             self.assertIn("CREATE TABLE export", views["stored_data"]["text"])
             self.assertIn("Tests changed (1): `tests/test_export.py`", views["tests_ci"]["text"])
-            self.assertIn("- Check: ok\n- true (a command of check): passed", views["tests_ci"]["text"])
+            self.assertIn("- Check: ok\n- factory verify --step (a command of check): passed", views["tests_ci"]["text"])
             self.assertFalse(views["cost"]["applies"])  # no usage records: nothing to show
             self.assertEqual(made["files"][0]["text"], "# Notes\n\nExport to CSV.\n")
             self.assertEqual(made["form"]["sections"][0], {"title": "Verdict", "answer": "Approve."})

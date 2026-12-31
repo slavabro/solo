@@ -16,7 +16,7 @@ from pathlib import Path
 import isolation  # noqa: F401,E402 — the user's state is never touched (tests/isolation.py)
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
 
-from sfactory import cli, config, flow, runlog, sdlc, starts  # noqa: E402
+from sfactory import cli, config, gate, flow, runlog, sdlc, starts  # noqa: E402
 from test_flow import ending_for  # noqa: E402
 
 PLUGIN = Path(__file__).resolve().parents[1] / "plugins" / "factory"
@@ -60,6 +60,97 @@ class Project(unittest.TestCase):
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             code = cli.main(["--repo", str(self.root), "sdlc", *argv])
         return code, out.getvalue(), err.getvalue()
+
+
+class DeclaredInputs(Project):
+    """A block may declare the values each of its inputs takes (`[inputs.<name>]`): a face offers them and `check`
+    refuses any other. The test step (`factory:verify`) declares its groups (a project fact) and its scope."""
+
+    GROUPS = ("[verify]\ncommands = ['true']\n\n[[verify.tier]]\nname = \"unit\"\ncommands = [\"true\"]\n\n"
+              "[[verify.tier]]\nname = \"slow\"\ncommands = [\"true\"]\n")
+
+    def test_a_fixed_table_a_project_fact_and_many_parse(self):
+        specs, problems = sdlc._input_specs({"scope": {"says": "How much", "choices": {"a": "A", "b": "B"}},
+                                             "tiers": {"choices": "verify_tiers", "many": True}})
+        self.assertEqual(problems, [])
+        self.assertEqual(specs["scope"], sdlc.InputSpec("How much", (("a", "A"), ("b", "B"))))
+        self.assertEqual((specs["tiers"].fact, specs["tiers"].many, specs["tiers"].choices), ("verify_tiers", True, ()))
+
+    def test_each_bad_declaration_is_named(self):
+        for raw, says in (({"x": {"choices": {"a": "A"}, "colour": 1}}, "inputs.x: unknown key colour"),
+                          ({"x": {"choices": "nope"}}, "inputs.x.choices: a table of value = words, or a project fact"),
+                          ({"x": {"choices": {}}}, "inputs.x.choices"),
+                          ({"Bad": {"choices": {"a": "A"}}}, "inputs.Bad: a lowercase name and a table"),
+                          ("x", "`inputs` is a table")):
+            with self.subTest(says=says):
+                self.assertTrue(any(says in p for p in sdlc._input_specs(raw)[1]), sdlc._input_specs(raw)[1])
+        self.write(".factory/blocks/odd.toml", 'kind = "script"\nname = "O"\ndoes = "x"\nrun = ["true"]\n'
+                                               '[inputs.x]\nchoices = "nope"\n')
+        self.proc("sample", process())
+        self.assertProblem("odd.toml: inputs.x.choices")
+
+    def test_the_groups_are_the_projects_with_all_and_the_gate_first(self):
+        self.write(".factory.toml", self.GROUPS)
+        cfg = config.load(self.root)
+        offered = [v for v, _ in sdlc.input_values(cfg, sdlc.factory_blocks()["factory:verify"].inputs["tiers"])]
+        self.assertEqual(offered, ["all", "gate", "unit", "slow"])
+
+    def test_a_step_giving_a_group_the_project_lacks_is_refused_and_one_it_has_passes(self):
+        self.write(".factory.toml", self.GROUPS)
+        self.proc("sample", process(steps=[{"id": "t", "block": "factory:verify", "inputs": {"tiers": "unit nope"}}]))
+        self.assertProblem("step `t`: input `tiers`: nope is not one of all, gate, unit, slow")
+        live = sdlc.live_problems(sdlc.load(config.load(self.root)))  # a draft is held to it before it goes live
+        self.assertTrue(any("nope is not one of" in p for p in live), live)
+        self.proc("sample", process(steps=[{"id": "t", "block": "factory:verify", "inputs": {"tiers": "gate unit"}}]))
+        self.assertEqual(self.errors(), [])
+
+    def test_two_values_to_a_one_value_input_and_a_value_off_its_list_are_refused(self):
+        self.proc("sample", process(steps=[{"id": "t", "block": "factory:verify", "inputs": {"scope": "changed all"}}]))
+        self.assertProblem("step `t`: input `scope`: changed all is not one of changed, all")  # one value
+        self.proc("sample", process(steps=[{"id": "t", "block": "factory:verify", "inputs": {"scope": "some"}}]))
+        self.assertProblem("step `t`: input `scope`: some is not one of changed, all")
+
+    def test_a_flow_the_factory_ships_may_name_a_group_the_project_lacks(self):
+        # the delivery flows' evals step names `evals`: it runs nothing where none is declared (gate.main --step)
+        self.proc("sample", process())
+        self.assertEqual([e for e in self.errors() if "feature-delivery" in e], [])
+
+
+class TierRules(Project):
+    """Who runs which groups (`sdlc.tier_asks`): a test step by its inputs, a before or after action by its
+    `factory verify` line. `check` refuses an action's unknown group, warns of a group no flow runs, and runs a retired
+    block as the one that replaced it."""
+
+    GROUPS = DeclaredInputs.GROUPS
+
+    def test_an_actions_unknown_group_or_scope_is_refused(self):
+        self.write(".factory.toml", self.GROUPS)
+        self.proc("sample", process(steps=[{"id": "v", "block": "factory:verify",
+                                            "after": [{"name": "more", "run": "factory verify --tiers nope --scope x"}]}]))
+        self.assertProblem("step `v`, its after action: no tier `nope`")
+        self.assertProblem("step `v`, its after action: scope is one of changed, all, not `x`")
+
+    def test_a_group_no_flow_runs_is_warned_of_and_one_a_step_names_is_not(self):
+        self.write(".factory.toml", self.GROUPS + '\n[[verify.tier]]\nname = "paid"\ncost = "paid"\ncommands = ["x"]\n')
+        project = sdlc.load(config.load(self.root))
+        self.assertIn("paid", sdlc.unrun_tiers(project))  # `all` never runs a paid group: a step must name it
+        self.assertNotIn("unit", sdlc.unrun_tiers(project))  # every shipped test step asks for `all`
+        warnings = sdlc.check(config.load(self.root)).warnings
+        self.assertTrue(any("group `paid` is run by no flow" in w for w in warnings), warnings)
+        self.proc("weekly", process(steps=[{"id": "t", "block": "factory:verify", "inputs": {"tiers": "paid"}}]))
+        self.assertNotIn("paid", sdlc.unrun_tiers(sdlc.load(config.load(self.root))))
+
+    def test_a_retired_block_runs_as_its_replacement_and_check_says_what_to_write(self):
+        self.write(".factory.toml", self.GROUPS)
+        self.proc("sample", process(steps=[{"id": "old", "block": "factory:tiers", "inputs": {"tiers": "slow"}}]))
+        project = sdlc.load(config.load(self.root))
+        self.assertIs(project.blocks["factory:tiers"], project.blocks["factory:verify"])
+        report = sdlc.check(config.load(self.root))
+        self.assertEqual(report.errors, [])
+        self.assertTrue(any("step `old`: block `factory:tiers` is retired: write `factory:verify` with the input "
+                            "`tiers` naming the groups" in w for w in report.warnings), report.warnings)
+        self.assertEqual(sdlc.tier_asks(project, {"id": "old", "block": "factory:tiers", "inputs": {"tiers": "slow"}}),
+                         [(gate.asked("slow"), "step")])
 
 
 class WorkThatNothingLands(Project):
@@ -214,11 +305,11 @@ class FactoryLayer(unittest.TestCase):
             if block.kind == "agent":
                 self.assertTrue((PLUGIN / "skills" / block.skill / "SKILL.md").is_file(), block.ref)
 
-    def test_run_from_names_a_config_setting(self):
-        names = {f.name for f in fields(config.Config)}
-        for block in sdlc.factory_blocks().values():
-            if block.run_from:
-                self.assertIn(block.run_from, names, block.ref)
+    def test_the_test_block_declares_its_groups_and_its_scope(self):
+        block = sdlc.factory_blocks()["factory:verify"]
+        self.assertEqual((block.role, block.run), (sdlc.VERIFY, ["factory verify --step"]))
+        self.assertEqual((block.inputs["tiers"].fact, block.inputs["tiers"].many), ("verify_tiers", True))
+        self.assertEqual([v for v, _ in block.inputs["scope"].choices], ["changed", "all"])
 
     def test_every_template_validates_in_a_plain_repo(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -227,8 +318,9 @@ class FactoryLayer(unittest.TestCase):
             for tid in sdlc.starters():
                 data = sdlc.shipped(tid)  # a variant of the main flow is a patch: judged whole
                 found = sdlc.process_problems(data, project, events | sdlc.emitted(data, project.blocks))
-                # what a starter needs of a project (its `[verify]`) is asked when a run starts, not of a plain repo
-                self.assertEqual([x for x in found if sdlc.NEEDS_UNSET not in x], [], tid)
+                # what a starter needs of a project (its `[verify]`) is asked when a run starts, not of a plain repo;
+                # a group it names that the project lacks (its `evals`) runs nothing there
+                self.assertEqual([x for x in found if sdlc.NEEDS_UNSET not in x and sdlc.UNDECLARED not in x], [], tid)
 
     def test_every_shipped_flow_looks_once_after_the_review_gate(self):
         """The look step runs outside the agent's box (a script block), once, after the review gate, so it sees the head
@@ -487,7 +579,8 @@ class Processes(Project):
 
     def test_needs_a_config_setting(self):
         self.write(".factory.toml", "[verify]\ncommands = []\n")
-        self.proc("sample", process())
+        self.write(".factory/blocks/needy.toml", 'kind = "script"\nname = "N"\ndoes = "x"\nrun = ["true"]\nneeds = ["verify"]\n')
+        self.proc("sample", process(steps=[{"id": "n", "block": "repo:needy"}]))
         self.assertProblem("needs `verify` set in .factory.toml")
 
     def test_three_kinds_and_a_scripts_settings(self):
@@ -797,7 +890,7 @@ class Revisions(Project):
         # (flow, decision) -> (the step it resumes, where the run goes on): the design's table
         designed = {
             ("feature-delivery", "approve"): ("design", "report"),
-            ("feature-delivery", "approve-merge"): ("build", "gate"),  # reviewed, pushed, and CI runs on it
+            ("feature-delivery", "approve-merge"): ("build", "revise-tests"),  # tested, then reviewed, pushed, and CI runs on it
             ("quick-change", "approve-merge"): ("build", "gate"),
             ("incident", "approve"): ("write", "check"),  # a revision is checked against the template like the first
             ("architecture-doc", "approve"): ("write", "check"),
@@ -870,6 +963,7 @@ class SideSteps(Project):
             {"id": "fix", "block": "factory:verify", "side": True, "exits": {"ok": "b"}}]
     GATE = 'kind = "script"\nname = "Gate"\ndoes = "Gates."\nrun = ["true"]\n' \
            'outcomes = ["conflict"]\n'
+    NEEDY = 'kind = "script"\nname = "Needy"\ndoes = "Needs the gate."\nrun = ["true"]\nneeds = ["verify"]\n'
 
     def made(self, pid="sample"):
         project = sdlc.load(config.load(self.root))
@@ -925,10 +1019,11 @@ class SideSteps(Project):
     def test_a_side_step_that_cannot_run_is_left_out_with_its_path_and_the_route_to_it(self):
         self.write(".factory.toml", "")  # no [verify] commands
         self.write(".factory/blocks/gate.toml", self.GATE)
+        self.write(".factory/blocks/needy.toml", self.NEEDY)
         self.proc("sample", process(steps=[
             {"id": "g", "block": "repo:gate", "exits": {"conflict": "first"}},
             {"id": "first", "block": "repo:gate", "side": True},  # falls through to `fix`, which cannot run
-            {"id": "fix", "block": "factory:verify", "side": True, "exits": {"ok": "g"}}]))
+            {"id": "fix", "block": "repo:needy", "side": True, "exits": {"ok": "g"}}]))
         report = self.report()
         self.assertEqual(report.errors, [])
         self.assertTrue(any("side step `fix`" in w and "needs `verify`" in w for w in report.warnings), report.warnings)
@@ -978,8 +1073,9 @@ class SideSteps(Project):
     def test_a_routed_side_step_left_out_always_says_so_and_names_the_route(self):
         self.write(".factory.toml", "")  # no [verify] commands
         self.write(".factory/blocks/gate.toml", self.GATE)
+        self.write(".factory/blocks/needy.toml", self.NEEDY)
         self.proc("sample", process(steps=[{"id": "g", "block": "repo:gate", "exits": {"conflict": "fix"}},
-                                           {"id": "fix", "block": "factory:verify", "side": True,
+                                           {"id": "fix", "block": "repo:needy", "side": True,
                                             "exits": {"ok": "g"}}]))
         warnings = self.report().warnings
         self.assertTrue(any("`g` exits.conflict → `fix` is left out" in w for w in warnings), warnings)
@@ -1158,7 +1254,7 @@ class Cli(Project):
         self.assertEqual(json.loads(out)["role"], "verify")  # its part in a flow, seen where the block is
         self.assertIn("Role:      verify", self.run_cli("block", "factory:verify")[1])
         self.assertTrue({"support-sync:verify", "test-suite:run"} <= set(used))
-        self.assertFalse([u for u in used if u.split(":")[0] in ("feature-delivery", "quality-fix", "quick-change")])
+        self.assertTrue({"feature-delivery:tests", "quick-change:tests"} <= set(used))  # each build's test step
         self.assertEqual(self.run_cli("block", "factory:nope")[0], 1)
 
     def test_check_fails_with_every_problem_named(self):
@@ -1298,7 +1394,7 @@ class ResolveMerge(Project):
         to run tests itself. The block runs it after the step (one owner); `support-sync`, whose own `verify` step after
         the resolver is the gate (a clean merge goes there too), drops it so the merge is not checked twice."""
         block = sdlc.load(config.load(self.root)).blocks["factory:resolve-merge"]
-        self.assertEqual([a["run"] for a in block.defaults["after"]], ["factory verify --no-tiers"])
+        self.assertEqual([a["run"] for a in block.defaults["after"]], ["factory verify --tiers gate"])
         steps = sdlc.shipped("support-sync")["steps"]
         ids = [s["id"] for s in steps]
         resolve, verify = steps[ids.index("resolve")], steps[ids.index("resolve") + 1]

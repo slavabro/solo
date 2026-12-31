@@ -140,6 +140,21 @@
       ]
     },
     {
+      "id": "tests",
+      "block": "factory:verify",
+      "description": "Run the tests of what the build changed: the gate and every free group, each as its tool picks",
+      "inputs": {
+        "tiers": "all",
+        "scope": "changed"
+      },
+      "makes": [
+        "tiers.md"
+      ],
+      "on_fail": {
+        "back_to": "build"
+      }
+    },
+    {
       "id": "scope",
       "block": "factory:scope",
       "description": "Check the build stayed in the approved scope",
@@ -224,8 +239,8 @@
     },
     {
       "id": "evals",
-      "block": "factory:tiers",
-      "description": "Run the tests that run on this machine and never in CI (the project's `evals` tier: a real agent's evals), when the change touches their paths; else it passes at once",
+      "block": "factory:verify",
+      "description": "Run the paid tests the change touches (a real agent's evals): on this machine, never in CI; with none touched it passes at once",
       "inputs": {
         "tiers": "evals"
       },
@@ -324,6 +339,25 @@
       "side": true,
       "resume": "build",
       "instructions": "Change only what the person asked for: leave everything else as it is, and say in your summary what you changed.",
+      "exits": {
+        "ok": "revise-tests"
+      }
+    },
+    {
+      "id": "revise-tests",
+      "block": "factory:verify",
+      "side": true,
+      "description": "Run the tests of what the revision changed",
+      "inputs": {
+        "tiers": "all",
+        "scope": "changed"
+      },
+      "makes": [
+        "tiers.md"
+      ],
+      "on_fail": {
+        "back_to": "revise-merge"
+      },
       "exits": {
         "ok": "gate"
       }

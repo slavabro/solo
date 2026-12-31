@@ -10,6 +10,7 @@ max_parallel = 10         # run places: task runs working at once on this machin
 
 [at_once]                 # every key may be left out: its default is derived
 local = 10                # work on this machine's cores at once: git and other subprocesses, transcript parsing
+tests = 1                 # the projects' test tiers running at once; default one: a test tool takes every core itself
 remote = 100              # calls to a forge or a package registry at once (GitHub allows no more than 100)
 temporal = 50             # calls to the engine's Temporal server at once; default: every one that is planned
 streams = 20              # PR-listener streams held at once; the rest are heard by the event reader's poll
@@ -18,16 +19,16 @@ workflow_tasks = 100      # its workflow tasks at once
 local_activities = 100    # its local activities at once
 ```
 
-A pool of threads or processes, a slot count and a fan-out are made here (`run`, `slots`) or, for async code and
-workflows, by factory_runtime/fanout.py `gather`: tests/test_at_once_guard.py holds every other place to that."""
+A pool of threads or processes, a slot count and a fan-out are made here (`run`, `slots`, `held` across processes) or, for async code and
+workflows, by factory_runtime/fanout.py `gather`: tests/repo/test_at_once_guard.py holds every other place to that."""
 
 from __future__ import annotations
 
 import os
 import threading
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
-from contextlib import AbstractContextManager, nullcontext
+from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass, field, fields
 from typing import Any, TypeVar
 
@@ -50,6 +51,8 @@ def cores() -> int:
 class AtOnce:
     """engine.toml `[at_once]`: how many of each kind of work run at once on this machine. None: every one planned."""
     local: int = field(default_factory=cores)  # subprocesses and parsing on this machine
+    tests: int = 1  # the project's test tiers running at once on this machine: one, because a test tool spreads one
+                    # run over every core itself (Pants' and pytest-xdist's default), so a second only shares them
     remote: int = FORGE_CONCURRENT  # calls to a forge or a package registry
     temporal: int | None = None  # calls to the engine's Temporal server
     streams: int | None = None  # PR-listener streams (engine/prlisten.py); the rest are left to the poll
@@ -73,6 +76,8 @@ COUNTS = (
           "worktree, an agent session and the project's environment (a venv, its tools)", "this machine's cores"),
     Count("local", "Work on this machine", "git and other subprocesses, and transcript parsing, at once",
           "this machine's cores"),
+    Count("tests", "Test runs", "the projects' test tiers running at once on this machine, over every run and "
+          "project; the test tool spreads each over every core itself", "one: each run takes every core"),
     Count("remote", "Calls to a forge", "calls to GitHub or a package registry at once",
           "GitHub's limit on concurrent requests"),
     Count("temporal", "Calls to Temporal", "calls to the engine's Temporal server at once", "every one that is planned"),
@@ -169,3 +174,23 @@ def run(fn: Callable[[T], R], items: Iterable[T], n: int | None, processes: bool
 def slots(n: int | None) -> AbstractContextManager[Any]:
     """A slot count shared by the threads that hold it: `with` one waits for a free slot (None: never waits)."""
     return nullcontext() if n is None else threading.Semaphore(n)
+
+
+@contextmanager
+def held(name: str, n: int) -> Iterator[None]:
+    """One of `n` slots named `name`, shared by every process on this machine: a lock file each, in the factory's state
+    folder. `with` it takes a free slot, else waits for one; the slot comes back when the block or its process ends,
+    a crash too (an flock goes with its process)."""
+    from . import locks, stores
+
+    folder = stores.place(stores.state_dir(), "at-once")
+    with ExitStack() as stack:
+        for i in range(n):
+            try:
+                stack.enter_context(locks.held(folder / f"{name}.{i}.lock", blocking=False))
+                break
+            except BlockingIOError:
+                continue
+        else:  # every slot is held: wait on one, which the OS hands over as its holder ends
+            stack.enter_context(locks.held(folder / f"{name}.{os.getpid() % n}.lock"))
+        yield

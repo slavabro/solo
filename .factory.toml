@@ -4,34 +4,30 @@
 default_branch = "main"
 config = "factory/config"
 
-[verify]                   # the quick self-checks run for every change; the tiers below are the tests that go with each path
-commands = [
+[verify]                   # the gate, the tier `gate`: every change passes it; the self-checks and the tests whose
+commands = [               # subject is the whole repository (tests/repo/), which no sandbox can hold
   "PYTHONPATH=plugins/factory python3 -m skillcheck . --strict",
   "PYTHONPATH=plugins/factory python3 -m sfactory os check",
-  # the guards: tests that read the whole repo and so judge every change, in seconds; a build hears them before its PR
-  # (factory verify --no-tiers), and the suites below are the checks on the PR
-  "cd tests && python3 -m unittest test_values_guard test_at_once_guard test_flow_ids_guard test_name test_nothing_unused test_stores test_suite_rule test_launcher",
+  "PYTHONPATH=plugins/factory python3 -m sfactory sdlc check",
+  "python3 -m unittest discover -s tests/repo -t tests",
 ]
 
-[[verify.tier]]            # the tools, skills, hooks and docs: their tests read the whole repo
-name = "tools"
-when = ["**"]
-commands = ["python3 -m unittest discover -s tests"]
+[[verify.tier]]            # every Python test, through Pants (pants.toml, the BUILD files): at `changed` the tests of what
+name = "tests"             # the change touches, read from the imports and the declared files; each in a sandbox, cached
+changed = "pants --changed-since=\"$FACTORY_BASE\" --changed-dependents=direct --filter-target-type=python_test test"
+commands = ["pants test ::"]
+report = "dist/test/reports"
 
-[[verify.tier]]            # the shared runtime ships apart and depends on nothing else here
-name = "runtime"
-when = ["runtime/**"]
-commands = ["cd runtime && ../.venv/bin/python -m unittest discover -s tests -t ."]
-
-[[verify.tier]]            # the engine runs on the runtime and the factory plugin, and its tests run home/bin/factory
-name = "engine"
-when = ["engine/**", "runtime/**", "plugins/factory/**", "home/bin/**"]
-commands = ["cd engine && ../.venv/bin/python -m mypy engine && ../.venv/bin/python -m unittest discover -s tests -t ."]
+[[verify.tier]]            # the engine's types: mypy keeps its own cache, so a run after a small change takes seconds
+name = "types"
+when = ["engine/**", "runtime/**", "plugins/factory/**"]
+commands = ["cd engine && ../.venv/bin/python -m mypy engine"]
 
 [[verify.tier]]            # a real agent with the changed skills returns its result and says blocked when it should
-name = "evals"             # (plugins/factory/evals/README.md): paid model calls, so on the engine's machine or by hand only
+name = "evals"             # (plugins/factory/evals/README.md): paid model calls, so only a step that names it runs it
+cost = "paid"
 when = ["plugins/factory/skills/**", "plugins/factory/evals/**", "plugins/factory/sfactory/agentresult.py"]  # what its cases read (evals/README.md)
-commands = ["test -n \"$CI\" || PYTHONPATH=plugins/factory python3 -m sfactory evals run -- claude plugin eval plugins/factory --trust-plugin --scaffold --ablation none --runs 1 --model sonnet --allow-tools Write Edit --no-publish --max-cost-usd 5 ${FACTORY_OUT:+--output-dir \"$FACTORY_OUT\"}"]  # CI set: it spends nothing
+commands = ["PYTHONPATH=plugins/factory python3 -m sfactory evals run -- claude plugin eval plugins/factory --trust-plugin --scaffold --ablation none --runs 1 --model sonnet --allow-tools Write Edit --no-publish --max-cost-usd 5 ${FACTORY_OUT:+--output-dir \"$FACTORY_OUT\"}"]
 result = "aggregate-result.json"   # in a flow step, written to the step's folder and kept whole: its record shows every case
 
 [worktree]                 # each run gets its own venv: an upgrade installs into it

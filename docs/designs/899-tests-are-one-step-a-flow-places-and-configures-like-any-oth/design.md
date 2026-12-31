@@ -1,6 +1,6 @@
 # #899: Tests are one step a flow places and configures like any other: which groups, where and when come from the step's inputs and its flow, for the build, the landing and a schedule alike
 
-**Design:** drafting
+**Design:** approved
 
 ## Description
 
@@ -116,6 +116,9 @@ The whole is designed here and built in two changes:
 | 69 | `tests/test_machine_tools.py` | Modify | The catalog's `pants` entry parses and names a check and an install for each platform |
 | 70 | `engine/tests/test_ops.py` | Modify | `input_change` sets a declared input from ticks and from a pick, and refuses an unoffered value |
 | 71 | `engine/tests/test_flow_desk.py` | Modify | A step whose block declares inputs offers them as tick boxes or a choice grid, with the step's values ticked |
+| 72 | `tests/test_values_guard.py`, `tests/test_at_once_guard.py`, `tests/test_flow_ids_guard.py`, `tests/test_name.py`, `tests/test_nothing_unused.py`, `tests/test_stores.py`, `tests/test_launcher.py` | Create | Each re-exports its moved test from `tests/repo/` for a run pinned to the gate from before this change; each goes when no open run is pinned to a commit before it |
+| 73 | `tests/test_suite_rule.py` | Create | Empty, for the same pinned gate, which names it; it goes under the same condition |
+| 74 | `tests/BUILD` | Modify | The eight modules above are a `pinned-gate` target with `skip_tests`, left out of `tests` |
 
 The rules files the build may change: `.factory.toml` (row 22: the groups and the gate), `CLAUDE.md` (row 25),
 `.github/workflows/ci.yml` (row 23), the shipped blocks and flows (rows 41 to 50) and the two skills (rows 51, 52).
@@ -1547,35 +1550,35 @@ schemes = ["light", "dark"]
 
 ## Implementation Checklist
 
-1. Create `pants.toml`, `BUILD`, `tests/BUILD`, `plugins/factory/BUILD`, `runtime/BUILD` and `engine/BUILD` as shown, and add Pants' work folders to `.gitignore`.
-2. Create `tests/repo/__init__.py`, and move with `git mv` into `tests/repo/` the tests of rows 8 to 15 and 17 to 19.
-3. Create `tests/repo/test_own_settings.py` from the repo-reading cases of `tests/test_evals.py` and `tests/test_ci_suites.py`, and delete those cases from both files.
-4. Delete `tests/test_suite_rule.py`.
-5. Add `[tools.pants]` to `plugins/factory/sfactory/machine/tools.toml`, with its test in `tests/test_machine_tools.py`.
-6. Change `Tier`, `_tiers`, `FREE`, `PAID` and the scope words in `plugins/factory/sfactory/config.py`, with their tests in `tests/test_verify_gate.py`.
-7. Create `plugins/factory/sfactory/junit.py` and `tests/test_junit.py`.
-8. Add `lenses.base` to `plugins/factory/sfactory/lenses.py` and read it in `diff`.
-9. Add `tests`, its `Count` and `held` to `plugins/factory/sfactory/atonce.py`, and create `tests/test_at_once.py`.
-10. Rewrite `plugins/factory/sfactory/gate.py` as shown, and the `verify` parser's help line in `plugins/factory/sfactory/cli.py`; then update `tests/test_verify_gate.py`.
-11. Change `full_suite` in `plugins/factory/sfactory/guard.py` to `gate.whole`.
-12. Change `plugins/factory/sfactory/evalselect.py` to read `gate.SCOPE`, and `tests/test_evalselect.py`.
-13. Change `tests/isolation.py` and `tests/test_isolation.py` to the three names of `gate.TOLD`.
-14. Add `InputSpec`, `INPUT_FACTS`, `_input_specs`, `input_values` and `declared_problems` to `plugins/factory/sfactory/sdlc.py`, read `inputs` in `load_block`, and add the declared check to `input_problems`.
-15. Add `inputs` to calls in `plugins/factory/sfactory/callflow.py`, with `tests/test_callflow.py`.
-16. Add `VERIFY`, `RETIRED_BLOCKS`, `tier_asks`, `tier_problems` and `unrun_tiers` to `plugins/factory/sfactory/sdlc.py`; drop `run_from`; wire `live_problems` and `check`; then update `tests/test_sdlc.py`.
-17. Add `declares` to `_entry` and remove the gate's special path from `plugins/factory/sfactory/flow.py` (`_entry`, `_execute`, `step_commands`, `changed_since_tests`, `_actions`' `whole`); update `tests/test_flow.py`.
-18. Change `flow_commands` in `plugins/factory/sfactory/runenv.py`, with `tests/test_doctor.py`.
-19. Rewrite `plugins/factory/sdlc/blocks/verify.toml`, delete `plugins/factory/sdlc/blocks/tiers.toml`, and change the after actions of `plugins/factory/sdlc/blocks/implement-feature.toml`, `plugins/factory/sdlc/blocks/quick-change.toml` and `plugins/factory/sdlc/blocks/resolve-merge.toml`.
-20. Change the role words in `plugins/factory/sdlc/catalog.toml`.
-21. Change `plugins/factory/sdlc/flows/feature-delivery.json`, `plugins/factory/sdlc/flows/quick-change.json`, `plugins/factory/sdlc/flows/doctor.json` and `plugins/factory/sdlc/flows/test-suite.json` as shown, then update `tests/test_suite_flows.py` and `tests/test_script_outcomes.py`.
-22. Change `plugins/factory/skills/implement-feature/SKILL.md` and `plugins/factory/skills/quick-change/SKILL.md`: the agent runs the tests it writes by name with the project's tool, and the flow's test step after it proves the work.
-23. Change `input_change` in `engine/engine/ops.py`, with `engine/tests/test_ops.py`.
-24. Add `declared_html` to `engine/engine/desk/pages.py` and start `inputs_html` with it; give the sample flow in `engine/engine/desk/samples.py` a "Run the tests" step; update `engine/tests/test_flow_desk.py`.
-25. Change `.factory.toml`'s `[verify]` and groups as shown.
-26. Change the Tests job of `.github/workflows/ci.yml` as shown.
-27. Change `CLAUDE.md` rule 2 and "Check before you push".
-28. Update `docs/factory-toml.md` (the group keys, the gate group, the scopes, `$FACTORY_BASE`, `[at_once] tests`, a new group) and `docs/factory-sdlc.md` (the one test step and its place after the build, a block's declared inputs, the retired block, a call's inputs).
-29. Run the tests named in Testing Approach (by file, `pants test <file>` for the unit tests and `python3 -m unittest` for `tests/repo/test_own_settings.py`) and fix what they report. Then add a `tests/BUILD` `overrides` entry, or move the test to `tests/repo/`, for each test the PR's CI shows failing only in the sandbox.
+1. [x] Create `pants.toml`, `BUILD`, `tests/BUILD`, `plugins/factory/BUILD`, `runtime/BUILD` and `engine/BUILD` as shown, and add Pants' work folders to `.gitignore`.
+2. [x] Create `tests/repo/__init__.py`, and move with `git mv` into `tests/repo/` the tests of rows 8 to 15 and 17 to 19.
+3. [x] Create `tests/repo/test_own_settings.py` from the repo-reading cases of `tests/test_evals.py` and `tests/test_ci_suites.py`, and delete those cases from both files.
+4. [x] Delete `tests/test_suite_rule.py`.
+5. [x] Add `[tools.pants]` to `plugins/factory/sfactory/machine/tools.toml`, with its test in `tests/test_machine_tools.py`.
+6. [x] Change `Tier`, `_tiers`, `FREE`, `PAID` and the scope words in `plugins/factory/sfactory/config.py`, with their tests in `tests/test_verify_gate.py`.
+7. [x] Create `plugins/factory/sfactory/junit.py` and `tests/test_junit.py`.
+8. [x] Add `lenses.base` to `plugins/factory/sfactory/lenses.py` and read it in `diff`.
+9. [x] Add `tests`, its `Count` and `held` to `plugins/factory/sfactory/atonce.py`, and create `tests/test_at_once.py`.
+10. [x] Rewrite `plugins/factory/sfactory/gate.py` as shown, and the `verify` parser's help line in `plugins/factory/sfactory/cli.py`; then update `tests/test_verify_gate.py`.
+11. [x] Change `full_suite` in `plugins/factory/sfactory/guard.py` to `gate.whole`.
+12. [x] Change `plugins/factory/sfactory/evalselect.py` to read `gate.SCOPE`, and `tests/test_evalselect.py`.
+13. [x] Change `tests/isolation.py` and `tests/test_isolation.py` to the three names of `gate.TOLD`.
+14. [x] Add `InputSpec`, `INPUT_FACTS`, `_input_specs`, `input_values` and `declared_problems` to `plugins/factory/sfactory/sdlc.py`, read `inputs` in `load_block`, and add the declared check to `input_problems`.
+15. [x] Add `inputs` to calls in `plugins/factory/sfactory/callflow.py`, with `tests/test_callflow.py`.
+16. [x] Add `VERIFY`, `RETIRED_BLOCKS`, `tier_asks`, `tier_problems` and `unrun_tiers` to `plugins/factory/sfactory/sdlc.py`; drop `run_from`; wire `live_problems` and `check`; then update `tests/test_sdlc.py`.
+17. [x] Add `declares` to `_entry` and remove the gate's special path from `plugins/factory/sfactory/flow.py` (`_entry`, `_execute`, `step_commands`, `changed_since_tests`, `_actions`' `whole`); update `tests/test_flow.py`.
+18. [x] Change `flow_commands` in `plugins/factory/sfactory/runenv.py`, with `tests/test_doctor.py`.
+19. [x] Rewrite `plugins/factory/sdlc/blocks/verify.toml`, delete `plugins/factory/sdlc/blocks/tiers.toml`, and change the after actions of `plugins/factory/sdlc/blocks/implement-feature.toml`, `plugins/factory/sdlc/blocks/quick-change.toml` and `plugins/factory/sdlc/blocks/resolve-merge.toml`.
+20. [x] Change the role words in `plugins/factory/sdlc/catalog.toml`.
+21. [x] Change `plugins/factory/sdlc/flows/feature-delivery.json`, `plugins/factory/sdlc/flows/quick-change.json`, `plugins/factory/sdlc/flows/doctor.json` and `plugins/factory/sdlc/flows/test-suite.json` as shown, then update `tests/test_suite_flows.py` and `tests/test_script_outcomes.py`.
+22. [x] Change `plugins/factory/skills/implement-feature/SKILL.md` and `plugins/factory/skills/quick-change/SKILL.md`: the agent runs the tests it writes by name with the project's tool, and the flow's test step after it proves the work.
+23. [x] Change `input_change` in `engine/engine/ops.py`, with `engine/tests/test_ops.py`.
+24. [x] Add `declared_html` to `engine/engine/desk/pages.py` and start `inputs_html` with it; give the sample flow in `engine/engine/desk/samples.py` a "Run the tests" step; update `engine/tests/test_flow_desk.py`.
+25. [x] Change `.factory.toml`'s `[verify]` and groups as shown.
+26. [x] Change the Tests job of `.github/workflows/ci.yml` as shown.
+27. [x] Change `CLAUDE.md` rule 2 and "Check before you push".
+28. [x] Update `docs/factory-toml.md` (the group keys, the gate group, the scopes, `$FACTORY_BASE`, `[at_once] tests`, a new group) and `docs/factory-sdlc.md` (the one test step and its place after the build, a block's declared inputs, the retired block, a call's inputs).
+29. [x] Run the tests named in Testing Approach (by file, `pants test <file>` for the unit tests and `python3 -m unittest` for `tests/repo/test_own_settings.py`) and fix what they report. Then add a `tests/BUILD` `overrides` entry, or move the test to `tests/repo/`, for each test the PR's CI shows failing only in the sandbox.
 
 ## Acceptance Criteria
 
@@ -1616,3 +1619,43 @@ schemes = ["light", "dark"]
   missing `pants` before any run uses it.
 - [ ] Should `sdlc check` stay in the gate? Recommended: yes, because flows and blocks are data that `changed` does
   not reach; if it proves slow, it moves to a group with `when` on the SDLC folders.
+
+Found while building (each built with the recommended answer; nothing waits on them):
+
+- [ ] A shipped flow, a project's patch of one, or a copy of one (`copied_from`) names the `evals` group, which most
+  projects lack. Refuse it there too? Recommended: no. `sdlc.on_factory_text` says which flows are built on the
+  factory's text. For those, `check`, the live check and `write_process` drop the "which the project does not declare"
+  problem. The runner in a step records such a group "not run: the project declares no tier of that name" and passes.
+  A project's own flow is still refused. A draft that newly names a missing group is refused everywhere
+  (`flow.preview` drops only the problems the flow already had). By hand, `factory verify --tiers evals` still exits 2.
+- [ ] The runner's own words for a failure: the design's record says `failed` for a group and a command, and the step
+  ends on `FAILS: <groups>`. Built: `did not pass` in the record, and the last line names the first failure
+  (`FAILS: unit: t.Case.test_bad: AssertionError: 1 != 2`). Recommended: keep this. With `failed` in its own lines,
+  the line a question quotes (`excerpt.cause_line`, `flow._gist`) was the runner's summary, never the tool's words.
+  A person asked about a step failing twice then saw "… FAILS: gate" in place of the failing test.
+- [ ] `gate.main` returns `128 + signal` for a command a signal ended (the shell's convention), so `causes.stopped`
+  reads it as stopped, not as a failure of the change. Recommended: keep.
+- [ ] `atonce.held` uses `stores.place(stores.state_dir(), "at-once")` with a `Place("at-once", ...)` in `stores.py`.
+  The design joined `state_dir() / "at-once"`, which `tests/repo/test_stores.py` refuses. Recommended: keep.
+- [ ] `tests/isolation.py` puts a `factory` shim first on PATH that runs this checkout's launcher. Without it, a flow
+  step's `factory verify --step` ran another clone's factory (~/.local/bin), or none in CI. Recommended: keep.
+- [ ] Files beyond the Files table, each a test that read what changed, or a reference the design's change made false:
+  `tests/repo/test_store_formats.py` and `store_formats.json` moved too (they import `owner_file` from `test_stores`);
+  `tests/test_flow_causes.py` (TierTests, for the runner step); `tests/test_delivery_flow.py`,
+  `tests/test_block_facts.py`, `tests/test_brief.py`, `tests/test_reentry.py`, `tests/test_retry_rule.py`
+  (the steps, the record, the test block's `needs` gone); `engine/tests/test_flow_engine.py`,
+  `engine/tests/test_actions.py`, `engine/tests/test_backlog_engine.py`; the shipped `design-to-main.json` (its
+  patch skips `tests` and `revise-tests`, which `sdlc check` warned of); `config.RETIRED_KEYS`' reason for
+  `verify.tier.affected`, which named `--no-tiers`. Recommended: keep. A project whose patch of `feature-delivery`
+  skips `build` skips `tests` too, as `sdlc check` warns.
+- [ ] Pants is not installed on this machine, so the build ran its tests with `python3 -m unittest` by name. Which
+  tests need a `tests/BUILD` `overrides` entry is the PR's CI's to show. `factory verify --list` here reads the
+  default branch's `.factory.toml` (a branch's file chooses nothing until it lands), so it still lists the old tiers.
+- [x] **The build's gate check: the person chose the modules at the old paths (31 Dec).** The gate a run is judged by
+  is the one pinned when the run started (`config.trusted`). For runs pinned before this change it runs `cd tests &&
+  python3 -m unittest test_values_guard test_at_once_guard test_flow_ids_guard test_name test_nothing_unused test_stores
+  test_suite_rule test_launcher`, and it runs again each time a run comes back to `build`, `revise-merge` or `sync`.
+  No face marks a step ok, and a stopped run starts anew, so letting the check fail "once" was not a way through.
+  Built (Files rows 72 to 74): seven modules at the old paths re-export the moved tests from `tests/repo/`, and
+  `test_suite_rule.py` is empty. Each one's docstring says why it is there. `tests/BUILD` keeps them out of Pants' run.
+  They go when no open run is pinned to a commit before this change.

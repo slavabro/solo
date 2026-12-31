@@ -21,7 +21,7 @@ from pathlib import Path
 RUN_VARS = ("FACTORY_RUN", "FACTORY_FLOW_RUN", "FACTORY_TARGET", "FACTORY_SUBJECT", "FACTORY_BRANCH", "FACTORY_REPORT",
             "FACTORY_DEFAULT_BRANCH", "FACTORY_ATTEMPT", "FACTORY_OUT", "FACTORY_RESULT", "FACTORY_ENGINE_PYTHON",
             "FACTORY_PROCESS", "FACTORY_STEP", "FACTORY_PROJECT", "FACTORY_PHASE",
-            "FACTORY_TIER", "FACTORY_EVERY_TIER")  # the last two: sfactory gate.TOLD
+            "FACTORY_SCOPE", "FACTORY_BASE", "FACTORY_TIER")  # the last three: sfactory gate.TOLD
 IN_A_RUN = any(os.environ.get(name) for name in RUN_VARS)
 for name in [*RUN_VARS, *(n for n in os.environ if n.startswith(("FACTORY_IN_", "FACTORY_DATA_")))]:
     os.environ.pop(name, None)
@@ -51,6 +51,7 @@ def _end() -> None:
     finally:
         shutil.rmtree(STATE, True)
         shutil.rmtree(GIT_HOME, True)
+        shutil.rmtree(BIN, True)
     if left:
         sys.stdout.flush()
         print(f"tests: the factory's state folder was left holding {', '.join(left)}, which no entry of "
@@ -68,6 +69,14 @@ os.environ["FACTORY_HOME"] = os.path.join(STATE, "cache")  # the usage store and
 _OWN = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "plugins", "factory")
 if os.path.realpath(os.environ.get("FACTORY_CODE") or os.devnull) != _OWN:
     os.environ.pop("FACTORY_CODE", None)
+# A flow step a test runs calls `factory` (the test step's `factory verify --step`): it is this checkout's code, never
+# the one installed on the machine (another clone, an engine build) nor none at all (CI). A shim first on PATH, in a
+# folder of the tests' own outside the state folder, as the doctor's own run does (sfactory/doctor.py `_shim`).
+BIN = tempfile.mkdtemp(prefix="factory-test-bin-")
+Path(BIN, "factory").write_text(f'#!/bin/sh\nFACTORY_CODE="{_OWN}" FACTORY_PYTHON="{sys.executable}" '
+                                f'exec sh "{os.path.join(_OWN, "launch")}" sfactory "$@"\n')
+os.chmod(os.path.join(BIN, "factory"), 0o755)
+os.environ["PATH"] = BIN + os.pathsep + os.environ.get("PATH", "")
 for name in ("FACTORY_RUNS_DB", "FACTORY_TASKS_DB", "FACTORY_SUPPORT_DB", "FACTORY_LANE_DB"):  # an override in the user's shell names the user's files
     os.environ.pop(name, None)
 # the engine's settings (engine.toml: the spend switch, the repos), its builds and the user's factory.toml: the

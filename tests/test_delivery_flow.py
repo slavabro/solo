@@ -414,7 +414,7 @@ class QuickChange(unittest.TestCase):
         self.assertEqual(design["block"], "factory:design-task")  # the main flow's design, with its code checks after it
 
     def test_it_keeps_every_gate_to_the_merge(self):
-        self.assertEqual(self.ids, ["start", "design", "build", "gate", "bar", "open-pr", "evals", "name-in-pr",
+        self.assertEqual(self.ids, ["start", "design", "build", "tests", "gate", "bar", "open-pr", "evals", "name-in-pr",
                                     "sync", "unasked", "approve-merge", "revise-merge", "queue", "landed"])
         main = next(s for s in self.project.processes["feature-delivery"]["steps"] if s["id"] == "approve-merge")
         mine = next(s for s in self.flow["steps"] if s["id"] == "approve-merge")
@@ -954,7 +954,7 @@ class ARunIsRefusedForWhatItNeeds(unittest.TestCase):
     def test_unmet_needs_are_named_by_step_before_a_run_starts(self):
         project = sdlc.load(repo_with(self))
         found = sdlc.unmet_needs(project, "doctor")
-        self.assertTrue(any("step `gate` (factory:verify) needs `verify` set in .factory.toml" in line for line in found), found)
+        self.assertFalse([line for line in found if "factory:verify" in line])  # the test step needs nothing: no group, no run
         self.assertEqual(sdlc.unmet_needs(sdlc.load(repo_with(self, '[verify]\ncommands = ["true"]\n')), "doctor"), [])
 
     def test_check_does_not_fail_a_project_for_a_flow_it_never_started(self):
@@ -1053,21 +1053,21 @@ class TheShippedStageSkills(unittest.TestCase):
 
 class TheShippedFlow(unittest.TestCase):
     IDS = ["start", "design", "review", "look-plan", "design-unasked", "report", "approve", "revise-design", "build",
-           "scope", "docs", "complete",
+           "tests", "scope", "docs", "complete",
            "gate", "bar", "open-pr", "look", "evals", "name-in-pr", "sync", "unasked", "report-merge",
-           "approve-merge", "revise-merge", "queue", "landed"]
-    PLAN = IDS  # it calls no other flow: the full tests run at landing, on the change with main as it is
+           "approve-merge", "revise-merge", "revise-tests", "queue", "landed"]
+    PLAN = IDS  # it calls no other flow: its tests step runs what the build changed; the whole run is the landing's
 
     def project(self, text='[verify]\ncommands = ["true"]\n[ci]\ngate = "Tests"\n', **kw):
         return sdlc.load(repo_with(self, text, **kw))
 
     def test_a_build_that_needs_a_rules_file_goes_back_to_the_design_approval_before_anything_else(self):
         """The approval opens the rules files the design lists, and no other (designscope.allowed). A build that finds
-        it needs another lists it in the design's Scope; the step right after it reports `widened`, and the run goes
+        it needs another lists it in the design's Scope; the step after its tests reports `widened`, and the run goes
         to the person's approval of the wider scope before docs, completion or the gate spend anything on it."""
         steps = {s["id"]: s for s in sdlc.shipped("feature-delivery")["steps"]}
         order = [s["id"] for s in sdlc.shipped("feature-delivery")["steps"]]
-        self.assertEqual(order[order.index("build") + 1], "scope")
+        self.assertEqual(order[order.index("build") + 1:order.index("build") + 3], ["tests", "scope"])
         self.assertEqual((steps["scope"]["block"], steps["scope"]["exits"]), ("factory:scope", {"widened": "approve"}))
         self.assertEqual(sdlc.factory_blocks()["factory:scope"].outcomes, ["widened"])
         self.assertNotIn("scope", [s["id"] for s in sdlc.shipped("design-to-main")["steps"]])  # it builds nothing

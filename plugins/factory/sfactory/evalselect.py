@@ -4,7 +4,7 @@ input every case reads. Standard library only.
 
     factory evals run -- CMD...   CMD (a tier's `claude plugin eval <plugin> ...`) with `--tag skill:<name>` for each
                                   touched skill, as is when a shared input changed or CMD names its own cases (`--case`,
-                                  `--tag`) or the step asks every tier (`gate.EVERY`), nothing run when no skill a
+                                  `--tag`) or the step asks for scope `all` (`gate.SCOPE`), nothing run when no skill a
                                   case reads changed
 
 The plugin is the one CMD evaluates, under the project's root. The change is the work in hand against the default
@@ -94,7 +94,7 @@ def names_its_cases(command: list[str]) -> bool:
 def run(command: list[str], cfg: config_mod.Config, out=print, env: dict[str, str] | None = None) -> int:
     env = dict(os.environ) if env is None else env
     root = cfg.root.resolve()
-    if names_its_cases(command) or env.get(gate.EVERY):  # the gate asked for every tier whatever changed: all of it
+    if names_its_cases(command) or env.get(gate.SCOPE) == gate.ALL:  # the step asked for every test: all of it
         return subprocess.run(command, cwd=root).returncode
     named = plugin_of(command)
     plugin = (root / named).resolve() if named else None

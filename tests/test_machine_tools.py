@@ -68,6 +68,14 @@ class CatalogTest(unittest.TestCase):
         with self.assertRaises(MachineError):
             tools.catalog(manager="nix")
 
+    def test_the_pants_launcher_has_a_check_a_brew_install_and_one_for_any_other_manager(self):
+        cat = tools.catalog()
+        self.assertEqual(cat.check("pants"), "pants --version")
+        self.assertEqual(cat.install("pants", "brew"), "brew install pantsbuild/tap/pants")
+        for manager in ("apt", "dnf", None):
+            with self.subTest(manager=manager):
+                self.assertIn("get-pants.sh", cat.install("pants", manager))
+
     def test_mistakes_in_an_entry_are_named(self):
         for raw, says in (({"docker": "x"}, "one table per tool"), ({"x": {"brw": "y"}}, "unknown brw"),
                           ({"x": {"check": ""}}, "non-empty")):

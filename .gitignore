@@ -6,3 +6,6 @@ build/
 dist/
 .venv/
 *.swp
+.pants.d/
+.pids/
+.pants.workdir.file_lock*

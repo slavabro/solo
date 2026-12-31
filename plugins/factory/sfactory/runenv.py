@@ -156,8 +156,8 @@ def unresolved(commands: dict[str, list[str]], worktree: Path, env: dict[str, st
 
 def flow_commands(cfg: Config, process: str | None = None) -> dict[str, list[str]]:
     """The shell lines each flow runs itself: a script step's commands, the `run` of a before/after action, and the
-    project's verify commands for a step that runs them. Every flow, or the one named."""
-    from . import flow, sdlc
+    tier commands each step may ask the runner for (`sdlc.tier_asks`, `gate.may_run`). Every flow, or the one named."""
+    from . import flow, gate, sdlc
 
     project = sdlc.load(cfg)
     found: dict[str, list[str]] = {}
@@ -170,16 +170,13 @@ def flow_commands(cfg: Config, process: str | None = None) -> dict[str, list[str
             continue  # a flow the factory cannot plan is `sdlc check`'s to report
         for entry in entries:
             where = f"flow {pid}, step {entry['id']}"
-            asked = str(entry.get("inputs", {}).get("tiers") or "")
-            named = entry.get("run_from") == "verify" and asked not in ("", "all")  # only the tiers it names (gate.named)
-            lines = [] if named else [c for c in entry.get("commands", []) if isinstance(c, str)]
+            lines = [c for c in entry.get("commands", []) if isinstance(c, str)]
             for phase in ("before", "after"):
                 lines += [a["run"] for a in entry.get(phase, []) if isinstance(a, dict) and isinstance(a.get("run"), str)]
-            if entry.get("run_from") == "verify":  # every tier the gate may add: each must be findable too
-                lines += [c for tier in cfg.verify_tiers for c in tier.commands
-                          if not named or tier.name in asked.replace(",", " ").split()]
+            for ask, _ in sdlc.tier_asks(project, entry):
+                lines += gate.may_run(cfg, ask)
             if lines:
-                found.setdefault(where, []).extend(lines)
+                found.setdefault(where, []).extend(dict.fromkeys(lines))
     return found
 
 

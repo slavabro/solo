@@ -264,11 +264,6 @@ class SettingsTest(unittest.TestCase):
                 self.parse(raw)
             self.assertIn(said, str(caught.exception), name)
 
-    def test_this_repos_own_suites_are_declared_and_valid(self):
-        from sfactory import config
-        got = config.load(Path(__file__).resolve().parents[1]).ci.suites
-        self.assertTrue({"engine"} <= set(got), list(got))  # the engine's tests are the suite that is split
-
 
 class CliTest(unittest.TestCase):
     """`factory ci shard count | run | verify` end to end, as the workflow's three jobs use it."""
@@ -425,36 +420,6 @@ class SuiteWorkflowTest(unittest.TestCase):
         self.assertTrue(any("no job calls" in p and "engine" in p for p in github.suite_problems(s, self.files(s, caller=False))))
         other = self.settings("engine", "unit")  # a second suite nobody calls
         self.assertTrue(any("suite: unit" in p for p in github.suite_problems(other, self.files(other))))
-
-    def test_every_job_fetches_the_config_branch_before_it_reads_the_projects_settings(self):
-        """A moved checkout refuses to be read without the config branch, and a CI checkout holds only its own ref: so
-        each job of the suite workflow, and this repo's own checks, fetch it before the first command that reads
-        `.factory.toml`."""
-        import re
-        from sfactory.ci import github
-        jobs = re.split(r"^  (?=\w+:\n)", github.render_suite().split("\njobs:\n", 1)[1], flags=re.M)[1:]
-        self.assertEqual(len(jobs), 3)
-        for job in jobs:
-            self.assertIn(github.FETCH_CONFIG_STEP, job)
-            self.assertLess(job.index(github.FETCH_CONFIG_STEP), job.index("python3 -m sfactory"), job[:40])
-        ci = (Path(__file__).resolve().parents[1] / ".github/workflows/ci.yml").read_text()
-        test_job = ci.split("\n  test:\n", 1)[1].split("\n  runtime:\n", 1)[0]
-        for reader in ("sfactory ci check", "sfactory os check", "sfactory sdlc check"):
-            self.assertLess(test_job.index(github.FETCH_CONFIG_STEP), test_job.index(reader), reader)
-
-    def test_this_repos_workflow_is_the_generated_one_and_its_callers_grant_what_it_asks_for(self):
-        import re
-        from sfactory import config
-        from sfactory.ci import github
-        root = Path(__file__).resolve().parents[1]
-        cfg = config.load(root)
-        files = {f".github/workflows/{p.name}": p.read_text() for p in sorted((root / ".github/workflows").glob("*.yml"))}
-        self.assertEqual(github.suite_problems(cfg.ci, files), [])  # generated, and every declared suite is called
-        for path, text in files.items():
-            if "uses: ./" + github.SUITE_PATH in text:
-                # a called workflow cannot hold more than its caller: without this the run does not even start
-                perms = re.search(r"^permissions:\n((?:  .*\n)+)", text, re.M)
-                self.assertTrue(perms and "actions: read" in perms.group(1), f"{path} must grant actions: read")
 
 
 if __name__ == "__main__":

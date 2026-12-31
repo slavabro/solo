@@ -213,30 +213,40 @@ def added_lines(patch: str) -> list[str]:
     return lines
 
 
-def diff(root: Path, base: str, work_tree: bool = False) -> tuple[list[str], list[str]] | None:
-    """(changed paths, added lines) of the branch against `base` (the remote's copy first), or None when git cannot tell.
-    Paths are NUL-separated and renames are listed as a delete and an add, so a path with a space or a moved file is not lost.
-    `work_tree`: also what is not committed yet (edits and new files), for a builder asking what applies to the work in hand."""
-    for ref in (f"origin/{base}", base):
-        if work_tree:
-            start = _git(root, "merge-base", ref, "HEAD")
-            if start is None:
-                continue
-            start = start.strip()
-            names = _git(root, "diff", "--name-only", "-z", "--no-renames", start)
-            patch = _git(root, "diff", "-U0", "--no-renames", start)
-            fresh = _git(root, "ls-files", "-z", "--others", "--exclude-standard")
-            if names is None or patch is None or fresh is None:
-                continue
-            paths = [p for p in names.split("\0") if p]
-            added = added_lines(patch)
-            for rel in (p for p in fresh.split("\0") if p):
-                paths.append(rel)
-                try:
-                    added += (root / rel).read_text(errors="replace").splitlines()  # a new file is added whole
-                except OSError:
-                    pass
-            return paths, added
+def base(root: Path, branch: str) -> str | None:
+    """The commit the checkout's branch starts from against `branch` (the merge base, the remote's copy first), or None
+    when git cannot tell. What a change is measured from: `diff` and a test tool's `--changed-since`."""
+    for ref in (f"origin/{branch}", branch):
+        got = _git(root, "merge-base", ref, "HEAD")
+        if got is not None and got.strip():
+            return got.strip()
+    return None
+
+
+def diff(root: Path, branch: str, work_tree: bool = False) -> tuple[list[str], list[str]] | None:
+    """(changed paths, added lines) of the branch against `branch` (the remote's copy first), or None when git cannot
+    tell. Paths are NUL-separated and renames are listed as a delete and an add, so a path with a space or a moved file is
+    not lost. `work_tree`: also what is not committed yet (edits and new files), measured from `base`, for a builder
+    asking what applies to the work in hand."""
+    if work_tree:
+        start = base(root, branch)
+        if start is None:
+            return None
+        names = _git(root, "diff", "--name-only", "-z", "--no-renames", start)
+        patch = _git(root, "diff", "-U0", "--no-renames", start)
+        fresh = _git(root, "ls-files", "-z", "--others", "--exclude-standard")
+        if names is None or patch is None or fresh is None:
+            return None
+        paths = [p for p in names.split("\0") if p]
+        added = added_lines(patch)
+        for rel in (p for p in fresh.split("\0") if p):
+            paths.append(rel)
+            try:
+                added += (root / rel).read_text(errors="replace").splitlines()  # a new file is added whole
+            except OSError:
+                pass
+        return paths, added
+    for ref in (f"origin/{branch}", branch):
         names = _git(root, "diff", "--name-only", "-z", "--no-renames", f"{ref}...HEAD")
         patch = _git(root, "diff", "-U0", "--no-renames", f"{ref}...HEAD")
         if names is not None and patch is not None:

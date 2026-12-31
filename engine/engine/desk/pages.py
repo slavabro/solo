@@ -1904,18 +1904,40 @@ def revise_html(view: ops.FlowView, entry: dict[str, Any], form: str) -> str:
                       inner, "Add to the draft", form, css="settings-form revise")
 
 
-def inputs_html(view: ops.FlowView, entry: dict[str, Any], form: str) -> str:
-    """A step's inputs, each with what it is and Remove; a form to give one, picked from lists (through the draft)."""
-    names = {x["id"]: x["name"] for x in view.plan}
+def declared_html(view: ops.FlowView, entry: dict[str, Any], form: str) -> str:
+    """The inputs the step's block declares, each offered with the Desk's own parts: tick boxes for one that takes
+    several, the choice grid for one; what the step gives now is ticked, and `says` tells what none means."""
     where = {"project": view.project_id, "process": view.process, "step": entry["id"]}
     given = entry.get("inputs") or {}
+    out = []
+    for name, d in (entry.get("declares") or {}).items():
+        now = str(given.get(name, "")).split()
+        if d["many"]:
+            control = ui_form.checks("", d["says"] or name, [(f"pick.{v}", w, v in now) for v, w in d["choices"]],
+                                     named=True)
+        else:
+            control = ui_form.choice_grid("pick", d["says"] or name,
+                                          [ui_form.Choice(v, v, w) for v, w in d["choices"]], picked=now[0] if now else "")
+        out.append(draft_form({**where, "op": "set-input", "name": name}, control, "Add to the draft", form)
+                   if form else control)
+    return "".join(out)
+
+
+def inputs_html(view: ops.FlowView, entry: dict[str, Any], form: str) -> str:
+    """A step's inputs: the ones its block declares, offered as its values (`declared_html`); every other with what it
+    is and Remove; a form to give one, picked from lists (through the draft)."""
+    names = {x["id"]: x["name"] for x in view.plan}
+    where = {"project": view.project_id, "process": view.process, "step": entry["id"]}
+    declares = entry.get("declares") or {}
+    given = {n: item for n, item in (entry.get("inputs") or {}).items() if n not in declares}
     rows = [f'<strong>{e(n)}</strong> <span>{e(ops.input_words(item, names))}</span>'
             + (draft_button({**where, "op": "remove-input", "name": n}, "Remove", form, danger=True) if form else "")
             for n, item in given.items()]
     missing = [t for t in entry.get("takes") or [] if t not in given]
     need = (f'<p class="note">{mark("degraded", "Needs")} its block takes '
             + ", ".join(f"<code>{e(t)}</code>" for t in missing) + ": give each below.</p>" if missing else "")
-    listed = (ui_detail.plain_list(rows) if rows else '<p class="note">None.</p>') + need
+    listed = declared_html(view, entry, form) + (
+        ui_detail.plain_list(rows) if rows else "" if declares else '<p class="note">None.</p>') + need
     if not form:
         return listed
     groups: dict[str, list[tuple[str, str]]] = {}

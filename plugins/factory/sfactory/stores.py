@@ -5,7 +5,7 @@ The folder is `state_dir()`: $FACTORY_ENGINE_STATE, else ~/.local/state/solo, re
 the variable or spells the default. Each entry at its top level is declared here once: a versioned store in STORES,
 anything else in PLACES, with the code that owns it and what removes it (`ends`). Code names an entry only through
 `path` (a store) or `place` (any other entry), which refuse a name not declared here, so a new file or folder in the
-state folder is declared, with what removes it, in this one file a reviewer reads (tests/test_stores.py refuses a
+state folder is declared, with what removes it, in this one file a reviewer reads (tests/repo/test_stores.py refuses a
 join onto the state folder anywhere else, and the tests' own state folder is checked for undeclared names as they
 end: `undeclared`).
 
@@ -16,8 +16,8 @@ A store's format (its tables) is never migrated. A change to it is a new version
 own file and nothing reads across versions. Every store whose format has a version is listed in STORES, and its code
 takes its path from `path` (a test refuses a `.v<N>` name built anywhere else), so a new store is cleaned up like the
 others without anyone remembering to. What holds a change to that rule: each SQLite store names the constant of its
-owner that holds its tables (`schema`), and tests/test_store_formats.py compares the format `open_db` makes from it with
-what its version recorded (tests/store_formats.json), so a table, a column or a rule added without a new version fails
+owner that holds its tables (`schema`), and tests/repo/test_store_formats.py compares the format `open_db` makes from it with
+what its version recorded (tests/repo/store_formats.json), so a table, a column or a rule added without a new version fails
 CI; and each pins its record's fingerprint (`recorded`), so the record of a version is never edited to fit.
 
 `factory engine upgrade` deletes a store's older files (sfactory/engine.py, `prune_stores`; `prune` here): every
@@ -69,10 +69,10 @@ class Store:
     children: str = ""  # a place (PLACES) with one entry per row of `ids` (the run log's outputs/<run>)
     ids: str = ""  # the SQL that lists the ids its children are named by
     # a SQLite store's: the string constants in `owner` that hold its tables, its format (`open_db`'s `schema`), and its
-    # access aids (`open_db`'s `indexes`); tests/test_store_formats.py holds the format to the version's record
+    # access aids (`open_db`'s `indexes`); tests/repo/test_store_formats.py holds the format to the version's record
     schema: str = ""
     indexes: str = ""
-    # the fingerprint of the format this version recorded (tests/store_formats.json): a version's record never changes,
+    # the fingerprint of the format this version recorded (tests/repo/store_formats.json): a version's record never changes,
     # as no installed file of it does, so a record edited to fit a changed format fails the guard unless this changes
     # too, here, beside the version it would have to change instead
     recorded: str = ""
@@ -145,6 +145,9 @@ PLACES = (
           "news owed (events/owed) goes once sent, or dropped once its repo is no longer served or it can't be read"),
     Place("live.sock", "sfactory/stores.py", "the Desk's change-notice socket (`notice_path`): made when the Desk "
           "starts, removed as it stops; one a crash left, the next Desk's start replaces"),
+    Place("at-once", "sfactory/atonce.py", "one lock file per slot of a count shared by every process on the machine "
+          "(`atonce.held`): each is held while its holder runs and freed as it ends; the files stay, one per slot, and "
+          "nothing removes them"),
     Place("uploads", "sfactory/outputs.py", "a start's staged images go as `flow_start` moves them into its run's folder "
           "(attachments.promote), or as the start is refused (attachments.discard); the engine's upkeep pass removes "
           "the folder of a start Temporal does not know (upkeep.sweep_uploads)"),

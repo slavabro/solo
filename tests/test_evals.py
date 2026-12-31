@@ -1,8 +1,8 @@
 """The factory plugin's eval cases (plugins/factory/evals/, run by `claude plugin eval`) and the test tier that runs them.
 The cases are paid runs of a real agent, so this reads them and runs none: each is a case the command can load, names a
 skill the plugin has and, when that skill is a flow step's, asks for the step's result in the words of
-agentresult.SCHEMA and grades it; and the `evals`
-tier of this repo's .factory.toml selects them for a change to a skill, a flow or a block, and spends nothing in CI.
+agentresult.SCHEMA and grades it. That this repo's `evals` group selects them is asked by
+tests/repo/test_own_settings.py, which reads this repository's own settings.
 Run: python3 -m unittest discover -s tests -p 'test_evals.py'"""
 
 import os
@@ -19,7 +19,7 @@ import isolation  # noqa: F401,E402 — the user's state is never touched (tests
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "plugins" / "factory"))
 
-from sfactory import agentresult, config  # noqa: E402
+from sfactory import agentresult  # noqa: E402
 
 PLUGIN = ROOT / "plugins" / "factory"
 EVALS = PLUGIN / "evals"
@@ -211,35 +211,6 @@ class TheCases(unittest.TestCase):
             with self.subTest(text):
                 for each in (flagged, clean, reported):
                     self.assertEqual(bool(re.search(each, text)), each in matches, each)
-
-
-class TheTier(unittest.TestCase):
-    def setUp(self):
-        self.cfg = config.load(ROOT)
-        self.tier = next((t for t in self.cfg.verify_tiers if t.name == "evals"), None)
-        self.assertIsNotNone(self.tier, "this repo declares an `evals` tier")
-
-    def names(self, *paths: str) -> list[str]:
-        return [t.name for t in config.tiers_for(self.cfg, list(paths))]
-
-    def test_a_change_to_what_its_cases_read_runs_the_evals(self):  # as the selection reads them (sfactory/evalselect.py)
-        for path in ("plugins/factory/skills/quick-change/SKILL.md", "plugins/factory/evals/x/prompt.md",
-                     "plugins/factory/evals/README.md", "plugins/factory/sfactory/agentresult.py"):
-            with self.subTest(path):
-                self.assertIn("evals", self.names(path))
-
-    def test_a_change_elsewhere_does_not(self):  # a flow or a block is read by no case
-        for path in ("engine/engine/ops.py", "plugins/factory/sfactory/flow.py", "docs/factory-toml.md",
-                     "plugins/factory/sdlc/flows/quick-change.json", "plugins/factory/sdlc/blocks/quick-change.toml"):
-            with self.subTest(path):
-                self.assertNotIn("evals", self.names(path))
-
-    def test_it_runs_the_plugins_suite_and_spends_nothing_in_ci(self):
-        [command] = self.tier.commands
-        self.assertRegex(command, r"^test -n \"\$CI\" \|\| PYTHONPATH=plugins/factory python3 -m sfactory evals run -- "
-                                  r"claude plugin eval plugins/factory ")
-        for flag in ("--max-cost-usd", "--no-publish", "--trust-plugin", "--scaffold"):
-            self.assertIn(flag, command)
 
 
 if __name__ == "__main__":

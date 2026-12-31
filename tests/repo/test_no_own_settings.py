@@ -2,12 +2,12 @@
 `shipped.shipped_project()` or a fixture project; whether the real settings are valid is asked only by the self-checks CI
 runs (`sfactory sdlc check`, `skillcheck`, `os check`), and by the few tests listed in SELF_CHECKS, each with its reason.
 
-The scan reads every `test_*.py` under tests/, engine/tests/ and runtime/tests/ and finds a call of a settings reader
+The scan reads every `test_*.py` under tests/, tests/repo/, engine/tests/ and runtime/tests/ and finds a call of a settings reader
 (`config.load`, `config.load_committed`, `sdlc.load`, `sdlc.check`) whose arguments name the repository's root. It holds
 the readers by the names a module imports them under (`from sfactory import config`, `from engine.factory import config
 as factory_config`), and the root by what the name is, not what it is called: a module-level or local name assigned the
 module's own path walked up to the repository's root (`Path(__file__).resolve().parents[1]` in tests/, `parents[2]` in
-engine/tests/, whatever the name: ROOT, REPO), and any name assigned from such a name, as it is or through `Path`, `str`
+tests/repo/ and engine/tests/, whatever the name: ROOT, REPO), and any name assigned from such a name, as it is or through `Path`, `str`
 or `.resolve()`. runtime/tests/ is scanned too; its modules name no repository root (they walk from `factory_runtime`'s
 own file) and import no settings reader, so they pass by having nothing to find.
 
@@ -29,15 +29,16 @@ from pathlib import Path
 import isolation  # noqa: F401 — the user's state is never touched (tests/isolation.py)
 from sfactory import config, sdlc
 
-ROOT = Path(__file__).resolve().parents[1]
-FOLDERS = ("tests", "engine/tests", "runtime/tests")
+ROOT = Path(__file__).resolve().parents[2]
+FOLDERS = ("tests", "tests/repo", "engine/tests", "runtime/tests")
+SELF = "tests/repo"  # where the self-checks live: the tests whose subject is the whole repository
 READS = {"config": {"load", "load_committed"}, "sdlc": {"load", "check"}}
 PACKAGES = ("sfactory", "engine.factory")
 SELF_CHECKS = {
     "test_oscheck.py": "asks whether this repository keeps every OS difference in hostos (the self-check `os check`)",
-    "test_evals.py": "asks whether this repository's `.factory.toml` declares the evals tier its cases select",
-    "test_ci_suites.py": "asks whether this repository's workflows are the ones generated from the suites it declares, and "
-                         "its callers grant what they ask for (beside the self-check `ci check`)",
+    "test_own_settings.py": "asks whether this repository's `.factory.toml` declares the evals tier its cases select, "
+                            "and whether its workflows are the ones generated from the suites it declares, and its "
+                            "callers grant what they ask for (beside the self-check `ci check`)",
     "test_engine_record.py": "asks whether this repository's deploy config gives its engine the health probe engine/health.py "
                              "answers and a soak, without which no rollout waits to see the new build healthy",
 }
@@ -144,7 +145,7 @@ def scanned(code: str, folder: str = "tests") -> list[int]:
 class NoOwnSettings(unittest.TestCase):
     def test_no_test_reads_the_repositorys_own_project_outside_the_self_checks(self):
         for path, depth in modules():
-            if path.name in SELF_CHECKS and path.parent == ROOT / "tests":
+            if path.name in SELF_CHECKS and path.parent == ROOT / SELF:
                 continue
             with self.subTest(module=str(path.relative_to(ROOT))):
                 self.assertEqual(reads_root(ast.parse(path.read_text()), depth), [],
@@ -154,7 +155,7 @@ class NoOwnSettings(unittest.TestCase):
     def test_a_listed_self_check_still_reads_the_repositorys_own_project(self):
         for name, reason in SELF_CHECKS.items():
             self.assertTrue(reason)
-            self.assertTrue(scanned((ROOT / "tests" / name).read_text()), f"{name} no longer reads it: delist it")
+            self.assertTrue(scanned((ROOT / SELF / name).read_text(), SELF), f"{name} no longer reads it: delist it")
 
 
 class TheScan(unittest.TestCase):

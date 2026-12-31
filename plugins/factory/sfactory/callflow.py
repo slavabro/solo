@@ -14,7 +14,8 @@ from . import targets
 KIND = "flow"
 BLOCK = "factory:flow"  # the one block of kind `flow` (sdlc.load_block refuses the kind on any other)
 SEP = "."  # between a call step's id and a called step's: an authored id cannot hold one
-CALL_KEYS = frozenset({"id", "block", "flow", "stage", "description", "when", "requires", "side", "on_fail", "exits"})
+CALL_KEYS = frozenset({"id", "block", "flow", "stage", "description", "when", "requires", "side", "on_fail", "exits",
+                       "inputs"})
 
 
 @dataclass(frozen=True)
@@ -208,6 +209,26 @@ def _call(project: Any, step: dict[str, Any], caller: Mapping[str, Any], stack: 
         if not script(inner[-1]) or "exits" in inner[-1]:
             return refuse(f"`exits` on the call: `{target}` must end in a script step with no `exits` of its own")
         inner[-1]["exits"] = {"ok": rename.get(routes["ok"], routes["ok"])}
+    if "inputs" in step:  # what the call gives the called flow: each input, on every step of it that states that input
+        given = step["inputs"]
+        if not isinstance(given, dict) or not all(isinstance(k, str) and sdlc.INPUT.fullmatch(k) for k in given):
+            return refuse("`inputs` on a call is {NAME: value}: the inputs it gives the called flow's steps")
+        for name, value in given.items():
+            takers = [s for s in every if isinstance(s.get("inputs"), dict) and name in s["inputs"]]
+            if not takers:
+                return refuse(f"`inputs.{name}`: no step of `{target}` states the input `{name}`; a call gives only "
+                              "an input its steps state, and theirs is the value when the flow runs by itself")
+            roles = {getattr(project.blocks.get(str(s.get("block", ""))), "role", "") for s in takers}
+            if len(roles) > 1:  # one name, steps of different kinds: the caller could not mean them all
+                return refuse(f"`inputs.{name}`: steps of different kinds state it in `{target}` "
+                              f"({', '.join(str(s.get('id')) for s in takers)}); a call gives an input to steps of one kind")
+            value = copy.deepcopy(value)
+            if isinstance(value, dict):  # a `from` or `decision` names a step of the caller
+                for key in ("from", "decision"):
+                    if isinstance(value.get(key), str):
+                        value[key] = rename.get(value[key], value[key])
+            for s in takers:
+                s["inputs"][name] = copy.deepcopy(value)
 
     if "side" in step and not isinstance(step["side"], bool):
         return refuse(sdlc.SIDE_SHAPE)

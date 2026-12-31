@@ -15,7 +15,7 @@ from pathlib import Path
 import isolation  # noqa: F401,E402 — the user's state is never touched (tests/isolation.py)
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
 
-from sfactory import causes, config, doctor, endingsources, flow, runlog, sdlc  # noqa: E402
+from sfactory import causes, config, doctor, endingsources, flow, runenv, runlog, sdlc  # noqa: E402
 
 TOOL = "#!/bin/sh\necho tool-ran\n"
 
@@ -65,7 +65,7 @@ class DoctorTest(unittest.TestCase):
         code, lines = self.diagnose(cfg)
         text = "\n".join(lines)
         self.assertEqual(code, 1, text)
-        self.assertIn("The project's own gate", text)
+        self.assertIn("The project's gate: its quick checks", text)
         self.assertIn("FAILS", text)
         self.assertIn("not found", text)  # the line that says why: the shell's own words
         self.assertIn("flow doctor, step gate: `repo-tool`", text)  # and the commands check names the step that calls it
@@ -78,7 +78,7 @@ class DoctorTest(unittest.TestCase):
         code, lines = self.diagnose(cfg)
         text = "\n".join(lines)
         self.assertEqual(code, 1, text)
-        for name in ("The project's own gate", "Every flow's commands are found", "The flows are valid", "The agent's safety box is what the config says",
+        for name in ("The project's gate: its quick checks", "Every flow's commands are found", "The flows are valid", "The agent's safety box is what the config says",
                      "A project with a UI can be looked at"):
             self.assertIn(name, text)  # one failure did not stop the rest
         self.assertRegex(text, r"(?s)A project with a UI can be looked at +FAILS .*\[look\] serve")  # with what says why
@@ -139,7 +139,7 @@ class DoctorTest(unittest.TestCase):
         self.assertIn("FAILS", text)
         self.assertIn("could not start: preparing its working copy failed", text)  # told as `step.unprepared`
         self.assertNotIn("code 7", text)  # never the exit code
-        self.assertNotIn("The project's own gate", text)  # nothing else ran on an unprepared tree
+        self.assertNotIn("The project's gate: its quick checks", text)  # nothing else ran on an unprepared tree
 
     def test_the_scratch_worktree_and_branch_are_removed_unless_kept(self):
         cfg = self.repo('[repo]\ndefault_branch = "main"\n')
@@ -172,13 +172,23 @@ class DoctorTest(unittest.TestCase):
         self.assertEqual(doctor.run(cfg, agent=False, out=lines.append), 0)  # main is fine
         self.assertEqual(doctor.run(cfg, agent=False, out=lines.append, ref="origin/fix"), 1)  # the branch is not
 
-    def test_the_doctor_runs_every_slow_tier_not_only_the_ones_a_change_touches(self):
+    def test_the_doctor_runs_the_gate_group_and_no_other(self):
         cfg = self.repo('[repo]\ndefault_branch = "main"\n[verify]\ncommands = ["true"]\n'
-                        '[[verify.tier]]\nname = "slow"\nwhen = ["nothing-here/**"]\ncommands = ["echo slow tier broke >&2; exit 5"]\n')
-        code, lines = self.diagnose(cfg)  # a scratch copy of main has no change at all
+                        '[[verify.tier]]\nname = "slow"\ncommands = ["echo slow tier broke >&2; exit 5"]\n')
+        code, lines = self.diagnose(cfg)
         text = "\n".join(lines)
-        self.assertEqual(code, 1, text)
-        self.assertIn("slow tier broke", text)
+        self.assertEqual(code, 0, text)  # its step asks `tiers: gate`: the slow group is the test-suite flow's
+        self.assertNotIn("slow tier broke", text)
+
+    def test_the_preflight_lists_a_groups_changed_and_whole_commands_and_finds_a_missing_one(self):
+        cfg = self.repo('[repo]\ndefault_branch = "main"\n[verify]\ncommands = ["true"]\n'
+                        '[[verify.tier]]\nname = "unit"\ncommands = ["whole-tool --all"]\nchanged = "changed-tool $FACTORY_BASE"\n')
+        found = runenv.flow_commands(cfg)
+        self.assertIn("changed-tool $FACTORY_BASE", found["flow feature-delivery, step tests"])  # scope changed: its own line
+        self.assertIn("whole-tool --all", found["flow test-suite, step run"])  # scope all: the whole command
+        self.assertNotIn("whole-tool --all", found["flow doctor, step gate"])  # the doctor asks the gate alone
+        missing = runenv.preflight(cfg, cfg.root, dict(os.environ), "test-suite")
+        self.assertTrue(any("`whole-tool`" in line for line in missing), missing)
 
     def test_a_project_adds_a_check_by_a_flow_of_its_own(self):
         own = json.dumps({"name": "Health", "description": "d", "triggers": [{"manual": True, "on": "project"}], "steps": [
@@ -217,7 +227,7 @@ class DoctorTest(unittest.TestCase):
         for step, result in (("gate", "failed"), ("commands", "ok"), ("sandbox", "skipped")):
             runlog.begin(run.id, step)
             failed = endingsources.CheckSource().ending(endingsources.CheckFact(
-                "The project's own gate", "", 1, causes.CHANGE, 5, "2 tests failed")) if result == "failed" else None
+                "The project's gate: its quick checks", "", 1, causes.CHANGE, 5, "2 tests failed")) if result == "failed" else None
             runlog.end(run.id, result, cause=runlog.CHANGE if result == "failed" else "", ending=failed)
         lines: list[str] = []
         self.assertEqual(doctor.report(cfg, run.id, lines.append), 1)

@@ -371,10 +371,14 @@ class FailedOrInterrupted(Session):
         self.agent(run_id, "build")
         self.assertFalse(flow.execute(self.p, run_id, "verify")["ok"])  # nothing built
         note = runlog.why(runlog.get(run_id), runlog.get(run_id).steps[-1].seq, when=str)
-        self.assertEqual((note.sentence, note.quote), ("At Verify, its check was not met.", ""))
+        self.assertEqual(note.sentence, "At Verify, its check was not met.")
+        self.assertIn("`test -f built`: did not pass (exit 1)", note.quote)  # the runner's record, ending on its verdict
+        self.assertTrue(note.quote.endswith("FAILS: gate"), note.quote)
         began = flow.begin(self.p, run_id, "build")
         log = outputs.folder(run_id, "verify", 1) / "log.txt"  # its kept output, where the step opens it
-        want = expected(f"- Verify failed: At Verify, its check was not met.\nOpen the whole output: {log}", merged=True)
+        want = expected(f"- Verify failed: At Verify, its check was not met.\nWhat the command said:\n{note.quote}\n"
+                        f"Open the whole output: {log}", merged=True)
+        self.maxDiff = None
         self.assertEqual(paragraph(began["context"]), want)
         self.assertEqual(files_of(run_id, "build", 2)["feedback.md"], want + "\n")
 

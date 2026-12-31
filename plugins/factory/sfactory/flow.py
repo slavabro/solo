@@ -36,7 +36,7 @@ import time
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any
 
 from . import config as config_mod
 from . import configbranch, confighome, gitfacts
@@ -125,6 +125,9 @@ def _entry(project: sdlc.Project, step: dict[str, Any], group: str) -> dict[str,
     entry["requires"] = {sdlc.ANY: ways} if sdlc.ANY in step.get("requires", {}) else (ways[0] if ways else {})
     entry["inputs"] = dict(value.get("inputs", {}))
     entry["takes"] = list(block.takes)
+    entry["declares"] = {name: {"says": spec.says, "many": spec.many,
+                                "choices": sdlc.input_values(project.cfg, spec)}
+                         for name, spec in block.inputs.items()}
     if block.kind == "agent":
         # a model the step or its block names runs it on its own context in a session; without one it runs in
         # the conversation. The engine runs every step on the resolved model (the catalog's when none is named).
@@ -138,11 +141,10 @@ def _entry(project: sdlc.Project, step: dict[str, Any], group: str) -> dict[str,
                      before=value.get("before", []), after=value.get("after", []),
                      exits=dict(value.get("exits") or {}), resume=str(value.get("resume") or ""))
     elif block.kind == "script":
-        commands = list(block.run) or list(getattr(project.cfg, block.run_from, None) or []) if block.run_from or block.run else []
-        entry.update(commands=commands, run_from=block.run_from, on_fail=value.get("on_fail", "stop"), announce=value.get("announce", ""),
+        entry.update(commands=list(block.run), on_fail=value.get("on_fail", "stop"), announce=value.get("announce", ""),
                      transient_exits=list(value.get("transient_exits", [])),
                      exits=dict(value.get("exits") or {}), outcomes=list(block.outcomes),
-                     hands_over=list(block.hands_over), waits=list(block.waits))
+                     hands_over=list(block.hands_over), waits=list(block.waits), role=block.role)
     elif block.kind == "human":
         entry.update(asks=value.get("asks", "always"), exits=value.get("exits", {}), shows=value.get("shows", ""),
                      outcomes=[o for o in project.catalog.human_outcomes
@@ -1779,21 +1781,18 @@ def run_action(root: Path, action: dict[str, Any], env: dict[str, str], log: Pat
 def _actions(run: runlog.Run, seq: int, attempt: int, step: str, phase: str,
              actions: list[dict[str, Any]], given: dict[str, str] | None = None,
              started: Callable[[int], None] | None = None, waits: bool = False,
-             whole: bool = False, *, lines: int) -> tuple[bool, list[dict[str, Any]]]:
+             *, lines: int) -> tuple[bool, list[dict[str, Any]]]:
     """Run the actions in order, each recorded; stop at the first blocking failure, and (`waits`: a step whose block
     may wait on an event) at a command that says the step waits (its result's `waits`: what comes after it runs once
     the event came). (all blocking ones passed, results). `started`: told each one's process group as it starts.
-    `whole`: each command's whole output is kept in the step's folder (`output-<n>.txt`), passed or failed; else only
-    a failed one's, in `log.txt`."""
+    A failed command's whole output is kept in the step's folder (`log.txt`)."""
     results = []
     out = outputs.folder(run.id, step, attempt)
     failed_log = out / ("log.txt" if phase == "run" else f"{phase}-log.txt")  # a failed command's whole output
     failed_log.unlink(missing_ok=True)  # each run of the phase says anew: one that now passes leaves no old failure's
     for n, action in enumerate(actions, 1):
-        log = out / f"output-{n}.txt" if whole and phase == "run" else failed_log
         result = run_action(Path(run.root), action, {**_env(run, step, phase, attempt, given), **action.get("env", {})},
-                            log, started,
-                            always=whole and phase == "run", lines=lines)
+                            failed_log, started, lines=lines)
         runlog.hook(run.id, seq, phase, str(result["name"]), result["kind"], result["code"], result["seconds"])
         results.append(result)
         if result["code"] != 0 and result["blocking"]:
@@ -2170,16 +2169,10 @@ def _execute(project: sdlc.Project, run_id: str, step: str, act: Act | None,
         ok, said = (False, f"Not done: {problem}") if problem else _act_once(entry, _reload(run_id), row, given, act)
         outputs.result_path(outputs.folder(run.id, step, row.attempt)).write_text(json.dumps({"summary": said}))
     else:
-        from . import gate
-
-        names = named_tiers(entry)
-        # each command of a named tier is told it (it may say it ran nothing), each of every tier asked whatever changed so
-        told = gate.told(project.cfg, names, every_tier(entry))
-        actions = [{"run": c, "name": c, **({"env": told[c]} if c in told else {})}
-                   for c in step_commands(project, run, entry)]
+        actions = [{"run": c, "name": c} for c in step_commands(project, run, entry)]
         outputs.result_path(outputs.folder(run.id, step, row.attempt)).unlink(missing_ok=True)  # each read says anew
         ok, results = (False, []) if problem else _actions(run, row.seq, row.attempt, step, "run", actions, given,
-                                                                   started, bool(entry.get("waits")), whole=bool(names),
+                                                                   started, bool(entry.get("waits")),
                                                                    lines=project.cfg.logs.excerpt_lines)
         waits = outputs.read_waits(outputs.folder(run.id, step, row.attempt)) if ok and entry.get("waits") else None
         if waits is not None:  # not yet: the step stays open, the run held for the event and holding no place
@@ -2191,16 +2184,6 @@ def _execute(project: sdlc.Project, run_id: str, step: str, act: Act | None,
                               **({"about": about} if about else {})}, "gave_place": gave,
                     "announce": "", "events": outputs.read_events(outputs.folder(run.id, step, row.attempt)),
                     "starts": [], "hands_over": entry.get("hands_over", [])}
-        if names and not problem:
-            got = lenses.diff(Path(run.root), project.cfg.default_branch)
-            out = outputs.folder(run.id, step, row.attempt)
-            (out / gate.KEPT).write_text(gate.record(project.cfg, got[0] if got else None, names, results, out,
-                                                     failure_lines))
-            if ok and (unwritten := gate.unwritten(project.cfg, got[0] if got else None, names, out)):
-                ok, problem = False, "did not write " + ", ".join(unwritten)  # as a file it `makes` that is missing
-                return _close_script(project, run, row, entry, ok, problem, results, slept,
-                                     failure=not_made(step_name(project, run, step), project.cfg.logs.excerpt_lines,
-                                                      to_make(run, entry, row.attempt, unwritten)))
     return _close_script(project, run, row, entry, ok, problem, results, slept)
 
 
@@ -2304,14 +2287,14 @@ def read_at_trigger(project: sdlc.Project, pid: str, *, target: str = targets.PR
 
 
 def changed_since_tests(project: sdlc.Project, run: runlog.Run, step: str, own: str) -> tuple[bool, str]:
-    """(whether `step` changed files since a test step last passed in the run, its name). `step` is named as the flow
-    of the asking step (`own`) names it. An attempt whose tree could not be read counts as a change; a step the flow
-    does not have is an error, never "nothing changed"."""
+    """(whether `step` changed files since a test step (role `verify`) last passed in the run, its name). `step` is
+    named as the flow of the asking step (`own`) names it. An attempt whose tree could not be read counts as a change;
+    a step the flow does not have is an error, never "nothing changed"."""
     entries = {e["id"]: e for e in plan(project, run.process)}
     target = callflow.sibling(own, step)
     if target not in entries:
         raise FlowError(f"no step `{target}` in this flow: the input `step` names an earlier step")
-    tests = {i for i, e in entries.items() if e.get("run_from") == "verify"}
+    tests = {i for i, e in entries.items() if e.get("role") == sdlc.VERIFY}
     proved = max((s.seq for s in run.steps if s.result == "ok" and s.step in tests), default=0)
     changed = any(o["seq"] > proved and o["step"] == target and (o["files"] or not o["after"])
                   for o in runlog.outputs(run.id))
@@ -2326,45 +2309,10 @@ def branch_changed(project: sdlc.Project, run: runlog.Run) -> bool:
     return bool(got[0])
 
 
-def asked_tiers(entry: dict[str, Any]) -> list[str] | Literal["all"]:
-    """What a step of the project's gate asks of the tiers by its input `tiers`: "all", every tier whatever changed (a
-    health check or the full test suite), or the tiers it names (`tiers: evals`), [] when it names none or is not a step
-    of the gate. The one reader of that input: `every_tier`, `named_tiers` and `step_commands` follow it."""
-    if entry.get("run_from") != "verify":
-        return []
-    asked = str(entry.get("inputs", {}).get("tiers") or "").strip()
-    return "all" if asked == "all" else asked.replace(",", " ").split()
-
-
-def every_tier(entry: dict[str, Any]) -> bool:
-    """Whether a step of the project's gate asks every tier whatever changed (`asked_tiers`), as `gate.commands` and
-    `gate.told` take it."""
-    return asked_tiers(entry) == "all"
-
-
-def named_tiers(entry: dict[str, Any]) -> list[str]:
-    """The tiers a step of the project's gate names (`asked_tiers`), [] when it names none (or asks every tier): such a
-    step runs only those (`gate.named`) and keeps a record of them (`gate.record`)."""
-    asked = asked_tiers(entry)
-    return [] if asked == "all" else asked
-
-
 def step_commands(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any]) -> list[str]:
-    """What a script step runs: its commands, and for the project's own gate (`run_from = "verify"`) the tiers the run's
-    change touches (`[[verify.tier]]`): the slow parts of the gate run when they matter, not for every change (the step's
-    input `tiers: all` runs them all). An input that names tiers (`tiers: evals`) runs only those, when the change touches
-    their own paths, and no gate: with none touched the step has nothing to run and passes."""
-    commands = list(entry["commands"])
-    if entry.get("run_from") == "verify" and (project.cfg.verify_tiers or named_tiers(entry)):
-        from . import gate
-
-        # the one owner of the gate's commands; a change git cannot tell about runs every tier
-        got = lenses.diff(Path(run.root), project.cfg.default_branch)
-        if names := named_tiers(entry):
-            return gate.named(project.cfg, got[0] if got else None, names)
-        # a step may ask for every tier, change or not (a health check)
-        return gate.commands(project.cfg, got[0] if got else None, every_tier(entry), base=commands)
-    return commands
+    """What a script step runs: its block's commands, as written (a test step's is `factory verify --step`, which
+    reads its inputs itself)."""
+    return list(entry["commands"])
 
 
 def _act_once(entry: dict[str, Any], run: runlog.Run, row: runlog.StepRow, given: dict[str, str],
@@ -3397,7 +3345,11 @@ def preview(project: sdlc.Project, pid: str, ops: Iterable[Op]) -> tuple[dict[st
             done.append(Done(op, None, what, before, after))
     if not done:
         raise FlowError("nothing changes")
-    if problems := sdlc.validate_process(project, pid, changed):
+    problems = sdlc.validate_process(project, pid, changed)
+    if any(sdlc.UNDECLARED in p for p in problems):  # a group a step already named before this change (a shipped
+        had = set(sdlc.validate_process(project, pid, proc))  # step the project lacks the group of) is not this change's
+        problems = [p for p in problems if sdlc.UNDECLARED not in p or p not in had]
+    if problems:
         raise FlowError("; ".join(problems))
     return changed, done
 

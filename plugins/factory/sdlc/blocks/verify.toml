@@ -1,7 +1,15 @@
 kind = "script"
 role = "verify"
-name = "Verify"
-does = "Runs the repo's [verify] commands; the process goes on only when they pass."
-run_from = "verify"
-needs = ["verify"]
+name = "Run the tests"
+does = "Runs the project's tests on this machine (`factory verify --step`): the groups its input `tiers` names, as much of each as its input `scope` says. Each group runs holding one of the machine's test slots. It keeps `tiers.md`, the record: per group whether it ran, at which scope, each command's end with its whole output beside it, the tool's count of tests and each failing test by name, and a group's typed result whole. Passes when every group that ran passed."
+run = ["factory verify --step"]
 reads = ["verify_tiers"]
+
+[inputs.tiers]
+says = "The groups it runs (not given: every group but the paid ones)"
+choices = "verify_tiers"  # the project's groups, `gate` first, and `all`
+many = true
+
+[inputs.scope]
+says = "How much of each group (not given: the tests of what the change touches)"
+choices = { changed = "The tests of what the change touches, as the project's tool picks them", all = "Every test of each group" }

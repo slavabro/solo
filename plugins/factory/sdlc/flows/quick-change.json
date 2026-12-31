@@ -46,12 +46,23 @@
         {
           "name": "skills check",
           "run": "factory skillcheck . --strict"
-        },
-        {
-          "name": "the project's gate passes",
-          "run": "factory verify --no-tiers"
         }
       ]
+    },
+    {
+      "id": "tests",
+      "block": "factory:verify",
+      "description": "Run the tests of what the build changed: the gate and every free group, each as its tool picks",
+      "inputs": {
+        "tiers": "all",
+        "scope": "changed"
+      },
+      "makes": [
+        "tiers.md"
+      ],
+      "on_fail": {
+        "back_to": "build"
+      }
     },
     {
       "id": "gate",
@@ -93,8 +104,8 @@
     },
     {
       "id": "evals",
-      "block": "factory:tiers",
-      "description": "Run the tests that run on this machine and never in CI (the project's `evals` tier: a real agent's evals), when the change touches their paths; else it passes at once",
+      "block": "factory:verify",
+      "description": "Run the paid tests the change touches (a real agent's evals): on this machine, never in CI; with none touched it passes at once",
       "inputs": {
         "tiers": "evals"
       },

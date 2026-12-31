@@ -174,9 +174,14 @@ class Run(unittest.TestCase):
                 self.assertEqual((code, self.measured), (3, ["work"]))
                 self.assertEqual(self.ran, [[*self.COMMAND, "--tag", "skill:alpha"]])
 
-    def test_a_step_that_asks_every_tier_runs_every_case(self):  # the gate decides `every`, and the command follows it
-        code, said = self.run_it(["docs/x.md"], env={"FACTORY_OUT": str(self.out), gate.EVERY: "1"})
+    def test_a_step_that_asks_for_scope_all_runs_every_case(self):  # the runner tells the scope; the command follows it
+        code, said = self.run_it(["docs/x.md"], env={"FACTORY_OUT": str(self.out), gate.SCOPE: gate.ALL})
         self.assertEqual((code, said, self.ran, self.measured), (3, [], [self.COMMAND], []))
+
+    def test_scope_changed_selects_by_the_change(self):
+        code, said = self.run_it(["docs/x.md"], env={"FACTORY_OUT": str(self.out), gate.SCOPE: gate.CHANGED})
+        self.assertEqual((code, self.ran), (0, []))
+        self.assertTrue(said[0].startswith(NONE_RUN), said)
 
     def test_outside_a_step_that_names_its_tier_no_case_run_writes_nothing(self):  # by hand, in CI, an agent step
         for env in ({}, {"FACTORY_OUT": str(self.out)}, {gate.TIER: "evals"}):

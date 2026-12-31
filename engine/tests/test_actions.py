@@ -59,7 +59,7 @@ FLOWS = {
                 "triggers": [{"manual": True, "on": "environment"}]},
     "probe": {"name": "Probe", "steps": [{"id": "look", "block": "repo:look"}],
               "triggers": [{"manual": True, "on": "environment"}]},
-    "proven": {"name": "Proven", "steps": [{"id": "gate", "block": "factory:verify"}],
+    "proven": {"name": "Proven", "steps": [{"id": "gate", "block": "repo:gated"}],  # a block that needs the gate stated
                "triggers": [{"manual": True}]},
     # a flow whose step reads the images its run was started with; and one like it that runs one at a time
     "pictures": {"name": "Pictures", "triggers": [{"manual": True}],
@@ -92,6 +92,8 @@ def make_repo(base: Path, record: str) -> Path:
     (repo / ".factory/blocks").mkdir()
     (repo / ".factory/blocks/look.toml").write_text('kind = "agent"\nname = "Look"\ndoes = "Looks."\n'
                                                     'skill = "look"\n')
+    (repo / ".factory/blocks/gated.toml").write_text('kind = "script"\nname = "Gated"\ndoes = "Runs the gate."\n'
+                                                     'run = ["true"]\nneeds = ["verify"]\n')
     (repo / ".claude/skills/look").mkdir(parents=True)
     (repo / ".claude/skills/look/SKILL.md").write_text("---\nname: look\ndescription: x\n---\n")
     (repo / ".factory/actions.toml").write_text('[env.restart]\nstaging = "careful"\n')
@@ -312,7 +314,7 @@ class ARunNeedsWhatItsBlocksNeed(Base):
     def test_a_flow_whose_block_needs_a_setting_the_project_has_not_stated_is_refused_by_step(self):
         settings = self.settings()
         plan = actions.plan(settings, PROJECT, "proj.prove")
-        self.assertIn("proven cannot start here: step `gate` (factory:verify) needs `verify` set in .factory.toml", plan.refused)
+        self.assertIn("proven cannot start here: step `gate` (repo:gated) needs `verify` set in .factory.toml", plan.refused)
 
     def test_a_schedules_or_an_events_start_is_refused_for_it_too_before_any_spend(self):
         settings = self.settings()
@@ -320,7 +322,7 @@ class ARunNeedsWhatItsBlocksNeed(Base):
         got = asyncio.run(ActivityEnvironment().run(flow_acts.FlowActivities(None, settings).flow_start,  # type: ignore[arg-type]
                                                     FlowInput(ref=ref, trigger="manual", who="factory")))
         self.assertFalse(got.ok)
-        self.assertIn("cannot start here: step `gate` (factory:verify) needs `verify`", got.reason)
+        self.assertIn("cannot start here: step `gate` (repo:gated) needs `verify`", got.reason)
         self.assertEqual(runlog.runs(PROJECT, "proven"), [])  # no run was made for it
 
     def test_the_same_flow_starts_once_the_project_states_it(self):

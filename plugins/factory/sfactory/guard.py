@@ -121,7 +121,7 @@ def full_suite(event: dict, command: str) -> str | None:
     cfg = config.governing(root, run=run)  # the run's rules, not the ones the agent may be editing
     if command.strip() in cfg.agent_sandbox.must_run:  # the sandbox probe's own commands
         return None
-    listed = [*gate.commands(cfg, None, every=True), *cfg.upgrade.deprecation_check]
+    listed = [*gate.whole(cfg), *cfg.upgrade.deprecation_check]
     if not suite.full_run(command, listed):
         return None
     return suite.REFUSED

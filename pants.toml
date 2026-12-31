@@ -1,0 +1,23 @@
+[GLOBAL]
+pants_version = "2.33.2"
+backend_packages = ["pants.backend.python"]
+
+[source]
+# the import roots: the repo (a sketch under docs/), tests (helpers by top-level name: `import isolation`), the
+# plugin (`sfactory`, `skillcheck`), the runtime (`factory_runtime`) and the engine (`engine`)
+root_patterns = ["/", "/tests", "/plugins/factory", "/runtime", "/engine"]
+
+[python]
+interpreter_constraints = ["==3.15.*"]  # .python-version: the one Python
+tailor_requirements_targets = false     # engine/BUILD names requirements.lock itself
+
+[python-bootstrap]
+search_path = ["<PATH>"]
+
+[python-infer]
+assets = true                            # a string that names a file in the repo is a dependency on it
+unowned_dependency_behavior = "warning"  # an import of a module no target owns is said, never silent
+ambiguity_resolution = "by_source_root"  # tests/ and engine/tests/ both hold a `tests` package: the nearest wins
+
+[test]
+report = true  # JUnit XML in dist/test/reports: the factory counts each test from it (sfactory/junit.py)

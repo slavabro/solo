@@ -79,7 +79,7 @@ def run_record(ended: bool = True, resumable: bool = False, executor: str = "eng
 
 
 def flow_view() -> ops.FlowView:
-    """Feature delivery in `acme/shop`: design, approve, build; one run on record."""
+    """Feature delivery in `acme/shop`: design, approve, build, its tests; one run on record."""
     plan: list[dict[str, Any]] = [
         {"id": "design", "kind": "agent", "face": "agent", "name": "Design", "skill": "design-task",
          "runs": "conversation", "block": "factory:design", "does": "Designs the task.", "model": "opus",
@@ -91,14 +91,25 @@ def flow_view() -> ops.FlowView:
          "runs": "subagent", "block": "factory:build", "does": "Builds the design.", "model": "sonnet",
          "settings": {"model": {"value": "sonnet", "from": "step"}}, "before": [],
          "after": [{"name": "skills check", "run": "make skills-check", "blocking": False}], "calls": (), "group": ""},
+        {"id": "tests", "kind": "script", "face": "script", "name": "Run the tests", "block": "factory:verify",
+         "role": "verify", "does": "Runs the project's tests (`factory verify`).", "commands": ["factory verify --step"],
+         "inputs": {"tiers": "all", "scope": "changed"}, "on_fail": {"back_to": "build"}, "announce": "",
+         "settings": {}, "before": [], "after": [], "calls": (), "group": "",
+         "declares": {"tiers": {"says": "The groups to run: none given runs every free one", "many": True,
+                                "choices": [("all", "Every group but the paid ones"),
+                                            ("gate", "gate: the quick checks every change passes"),
+                                            ("unit", "unit: the unit tests"), ("evals", "evals: the agent evals (paid)")]},
+                      "scope": {"says": "What of each group: the tests of the change, or the whole group", "many": False,
+                                "choices": [("changed", "The tests of what the change touched"),
+                                            ("all", "Every test of the group")]}}},
     ]
     spent = _bucket(tokens=871000, input=600000, output=271000, cost={"plan": 1.62, "billed": 0.0},
                     models={"claude-sonnet-5-5": 459000, "claude-opus-5-5": 412000}, sessions=3, runs=1)
     spend = {"steps": [{"id": "design", "spend": _bucket()}, {"id": "approve", "spend": _bucket()},
-                       {"id": "build", "spend": spent}],
+                       {"id": "build", "spend": spent}, {"id": "tests", "spend": _bucket()}],
              "outside": _bucket(), "total": spent, "runs": [run_record()], "lost": run_record()["lost"]}
     return ops.FlowView(PROJECT, "/srv/acme/shop", "feature-delivery", "Feature delivery", "origin/main", plan, spend,
-                        ("opus", "sonnet", "haiku"), stages=(("Design", ("design", "approve")), ("Build", ("build",))),
+                        ("opus", "sonnet", "haiku"), stages=(("Design", ("design", "approve")), ("Build", ("build", "tests"))),
                         triggers=({"manual": True},))
 
 

@@ -531,6 +531,33 @@ def asyncio_run(coro):  # type: ignore[no-untyped-def]
     return asyncio.run(coro)
 
 
+class InputChangeTest(unittest.TestCase):
+    """A declared input is set from the panel's ticks (several) or its pick (one), never typed, and only to a value
+    its block offers."""
+
+    def entry(self) -> dict:
+        return {"id": "tests", "kind": "script", "block": "factory:verify", "inputs": {"scope": "changed"},
+                "declares": {"tiers": {"says": "", "many": True,
+                                       "choices": [("all", "Every free group"), ("gate", "gate"), ("tests", "tests")]},
+                             "scope": {"says": "", "many": False, "choices": [("changed", "Of the change"), ("all", "All")]}}}
+
+    def test_ticks_set_the_values_in_their_order_and_a_pick_sets_one(self):
+        from tests.test_flow_desk import view
+        v = view()
+        got = ops.input_change(v, self.entry(), {"op": "set-input", "name": "tiers", "pick.tests": "on", "pick.gate": "on"})
+        self.assertEqual(got, {"scope": "changed", "tiers": "gate tests"})
+        got = ops.input_change(v, self.entry(), {"op": "set-input", "name": "scope", "pick": "all"})
+        self.assertEqual(got, {"scope": "all"})
+
+    def test_a_value_the_block_does_not_offer_is_refused_with_the_list(self):
+        from tests.test_flow_desk import view
+        v = view()
+        with self.assertRaisesRegex(ops.OpError, "pick one of: changed, all"):
+            ops.input_change(v, self.entry(), {"op": "set-input", "name": "scope", "pick": "some"})
+        with self.assertRaisesRegex(ops.OpError, "pick one or more of: all, gate, tests"):
+            ops.input_change(v, self.entry(), {"op": "set-input", "name": "tiers", "pick.evals": "on"})
+
+
 class ActionsLogTest(unittest.TestCase):
     """The actions log read newest first from its end: whole changes only, as read_actions reads them, and a reader
     with a window stops at its edge."""

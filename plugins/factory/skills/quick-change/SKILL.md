@@ -20,9 +20,10 @@ Follow it and the repo's CLAUDE.md files for every folder you touch.
    comments are what to build and its acceptance criteria. No key: stop.
 2. Read the design (none, in a run with no design step: the task's ask is the design). When building shows it is wrong (a file it missed, a stored thing it did not name), change the
    design file first, then build, and say what you changed in `build.md`.
-3. Build by the design, with its tests, in the repo's existing patterns. Run the tests you add or touch as you go;
-   after you, the step runs the project's gate (`[verify] commands`, no tier's tests), and a
-   failure comes back to you here. The full suite is CI's, never yours, here or in a subagent.
+3. Build by the design, with its tests, in the repo's existing patterns. Run the tests you add or touch as you go,
+   by file, with the project's own test tool (its CLAUDE.md says which); after you, the flow's test step runs the
+   project's tests of what you changed and proves the work, and a failure comes back to you here with its record.
+   The full suite is CI's, never yours, here or in a subagent.
 4. Fix the docs and CLAUDE.md lines the change made false, with minimal edits, and nothing else.
 5. List in `build.md` the acceptance criteria you proved and any you could not. When the review's bar sent you
    findings, beside it keep `answers.json`, your answer to each by its key (when it sent none, the factory keeps an

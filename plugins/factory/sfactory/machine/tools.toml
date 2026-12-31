@@ -41,6 +41,12 @@ brew = "brew install --cask docker && open -a Docker"
 default = "curl -fsSL https://get.docker.com | sudo sh && sudo usermod -aG docker \"$USER\""
 hint = "start Docker (macOS: open Docker Desktop and accept its prompts; Linux: log out and in again so you are in the docker group), then run setup again"
 
+[tools.pants]  # the Pants launcher (scie-pants): it fetches the version a repo's pants.toml pins, once per machine
+check = "pants --version"
+brew = "brew install pantsbuild/tap/pants"
+default = "curl --proto '=https' --tlsv1.2 -fsSL https://static.pantsbuild.org/setup/get-pants.sh | bash -s -- --bin-dir \"$HOME/.local/bin\""
+hint = "the launcher is in ~/.local/bin: add it to PATH"
+
 [tools.tailscale]
 brew = "brew install --cask tailscale"
 default = "curl -fsSL https://tailscale.com/install.sh | sh"

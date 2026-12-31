@@ -14,9 +14,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import isolation  # noqa: F401,E402 — the user's state is never touched (tests/isolation.py)
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "plugins" / "factory"))
 
 from sfactory import engine, enginedeploy, hostos, stores  # noqa: E402
 from sfactory.deploy import model, records  # noqa: E402
@@ -87,7 +87,7 @@ class EngineRecordTest(unittest.TestCase):
 
     def test_the_factory_declares_its_engines_health_and_a_soak_in_its_own_deploy_config(self):
         from sfactory import config
-        env = config.load(Path(__file__).resolve().parents[1]).deploy.environment("production")
+        env = config.load(Path(__file__).resolve().parents[2]).deploy.environment("production")
         assert env is not None and env.health is not None
         self.assertEqual((env.health.path, env.health.parts), ("/api/v1/health", "services"))  # engine/health.py's answer
         self.assertGreater(env.soak_minutes, 0)  # else nothing waits to see the new build healthy
