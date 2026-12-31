@@ -1710,3 +1710,7 @@ Found when the look step failed (31 Dec):
   `config.governing`, as `task step` already does. Then run the look step again. Other options: take or waive the look
   by hand for this run, or drop the new keys from this repo's `.factory.toml` until this lands. The last one leaves
   checklist item 25 undone.
+- [x] Resolved in build 5: the Tests job's step is written `- run: 'pants test tests::'`, quoted, not as the
+  Technical Design's `ci.yml` example writes it. Unquoted, the colon that ends `tests::` opens a YAML mapping, so
+  GitHub refused the whole file ("You have an error in your yaml syntax on line 39") and started no job: the
+  landing's "checks ended with no check". The command it runs is the same. Recommended answer, taken: quote it.

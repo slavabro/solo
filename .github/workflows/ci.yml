@@ -36,7 +36,7 @@ jobs:
           gha-cache-key: v0-${{ runner.os }}
           named-caches-hash: ${{ hashFiles('engine/requirements.lock', 'pants.toml') }}
       # every unit test of the repository through Pants, as on the machine; the whole-repository tests as the gate runs them
-      - run: pants test tests::
+      - run: 'pants test tests::'
       - run: python3 -m unittest discover -s tests/repo -t tests -v
       - run: PYTHONPATH=plugins/factory python3 -m skillcheck . --strict --format github
       - run: PYTHONPATH=plugins/factory python3 -m sfactory ci check
