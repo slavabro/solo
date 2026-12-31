@@ -25,6 +25,7 @@ from sfactory.merge import decide as d  # noqa: E402
 from sfactory.merge import checks, github, settings  # noqa: E402
 from sfactory.merge.forge import ForgeError  # noqa: E402
 from sfactory.ci import providers  # noqa: E402
+from sfactory.ci.model import Pipeline, State as RunState  # noqa: E402
 from sfactory.causes import TEMPFAIL  # noqa: E402
 from sfactory.merge.model import BaseCi, Check, PullRequest, Verdict  # noqa: E402
 
@@ -313,7 +314,8 @@ def run_checks(forge, reads=None, log=lambda head: "FAILED tests/test_x.py::test
                                        outcome=kw.get("outcome", lambda word: None),
                                        failed_on=kw.get("failed_on", lambda head: None),
                                        start=kw.get("start", lambda head: False),
-                                       forget=kw.get("forget", lambda: None))
+                                       forget=kw.get("forget", lambda: None),
+                                       ended=kw.get("ended", lambda head: ()))
         n += 1
     return code, "\n".join(said)
 
@@ -601,6 +603,23 @@ class ChecksStartTests(unittest.TestCase):
         self.assertIn("the full tests could not be started on aaaaaaa, because the CI system refused: lane/pr-7 is a "
                       "protected branch", said)
 
+    def test_a_head_whose_tests_all_ended_with_no_check_is_red_never_waited_for(self):
+        """The CI system could not run them on that commit (it could not read its own files there, say): no check ever
+        shows. Every run of them has ended, so no verdict is coming: red, as failed checks are, and nothing started."""
+        started, failed = [], []
+        code, said = run_checks(FakeForge(pr(checks=()), reran=RED_RERUN), reads=1, start=started.append,
+                                failed_on=failed.append, ended=lambda head: (ENDED_RUN,))
+        self.assertEqual((code, started, failed), (1, [], [HEAD]))
+        self.assertIn("CHECKS #7 at aaaaaaa: ended with no check: ci.yml failed (https://ci/9)", said)
+        self.assertIn("RED #7 at aaaaaaa", said)
+
+    def test_a_ci_system_whose_runs_cannot_be_read_is_the_worlds(self):
+        def unreachable(head):
+            raise providers.ProviderError("gh: could not resolve host")
+        code, said = run_checks(FakeForge(pr(checks=())), reads=1, ended=unreachable)
+        self.assertEqual(code, TEMPFAIL)
+        self.assertIn("the runs of the full tests on aaaaaaa could not be read (gh: could not resolve host)", said)
+
     def test_a_pull_request_merged_or_closed_has_what_its_start_left_dropped(self):
         for state, code in (("MERGED", 0), ("CLOSED", 1)):
             with self.subTest(state):
@@ -649,6 +668,9 @@ class ChecksCliTest(unittest.TestCase):
 
             def configured(self):
                 return True
+
+            def ended(self, commit):
+                return ()
 
         ci = Ci()
         with tempfile.TemporaryDirectory() as tmp:
@@ -816,6 +838,38 @@ class Runner:
                 code, out = self.answers[prefix]
                 return subprocess.CompletedProcess(argv, code, out if isinstance(out, str) else json.dumps(out), "")
         return subprocess.CompletedProcess(argv, 1, "", f"unexpected: {argv}")
+
+
+ENDED_RUN = Pipeline("9", "ci.yml", RunState.FAILED, "lane/7", "c1", "push", "t", None, None, url="https://ci/9")
+
+
+class SettleTests(unittest.TestCase):
+    """A wait for a commit's verdict ends: checks that give none, with none still going, are red once every run of
+    the full tests on the commit has ended. The CI system's runs are asked only then."""
+
+    POL = d.Policy(gate_check="CI OK")
+
+    def settled(self, runs, ended=(ENDED_RUN,)):
+        asked = []
+        found = tuple(github._check(r) for r in runs)
+        seen = checks.settle(checks.judge(found, self.POL, "c1"), found, self.POL, lambda: asked.append(1) or ended)
+        return seen.state, seen.words, len(asked)
+
+    def test_no_verdict_and_nothing_going_is_red_once_the_runs_have_ended(self):
+        self.assertEqual(self.settled([]), (checks.State.RED, "ended with no check: ci.yml failed (https://ci/9)", 1))
+        self.assertEqual(self.settled([check_run(1, "tests", "success")]),  # every job done, the gate's never ran
+                         (checks.State.RED, "ended with no green 'CI OK': ci.yml failed (https://ci/9)", 1))
+
+    def test_while_a_run_goes_or_none_shows_the_wait_stands(self):
+        self.assertEqual(self.settled([], ended=()), (checks.State.NONE, "no checks yet", 1))
+        self.assertEqual(self.settled([check_run(1, "tests", "success")], ended=())[0], checks.State.WAIT)
+
+    def test_a_verdict_or_a_check_still_going_never_asks_the_ci_system(self):
+        for runs, state in (([check_run(1, "tests", "success"), check_run(2, "CI OK", "success")], checks.State.PASSED),
+                            ([check_run(1, "tests", "failure"), check_run(2, "CI OK", "failure")], checks.State.RED),
+                            ([check_run(1, "tests")], checks.State.WAIT)):
+            with self.subTest(state):
+                self.assertEqual((self.settled(runs)[0], self.settled(runs)[2]), (state, 0))
 
 
 def check_run(id_, name, conclusion=None, started="2026-12-24T18:05:00Z"):

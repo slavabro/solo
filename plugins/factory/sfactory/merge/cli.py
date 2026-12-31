@@ -122,7 +122,8 @@ def main(argv: list[str], repo: Path | None = None) -> int:
         code, head, url = head_checks.check_once(forge, args.number, pol, print, ci_log(cfg), git_conflicts(cfg.root),
                                                  hold, lambda seen: head_checks.keep(out, seen, args.number), out,
                                                  ci_configured(cfg), failed_on, ended,
-                                                 start=lambda sha: ci.start(sha, name), forget=lambda: ci.forget(name))
+                                                 start=lambda sha: ci.start(sha, name), forget=lambda: ci.forget(name),
+                                                 ended=ci.ended)
         if code is not None:
             return code
         return waits(f"#{args.number} waits for the full tests on {head[:12]}", {"commit": commit_of(head)}, about=url)
@@ -192,7 +193,7 @@ def lane_command(args: argparse.Namespace, cfg: config_mod.Config, pol, forge: G
     lane = lane_mod.Lane(cfg.project, cfg.default_branch, forge, PlainGit(cfg.root), pol, cfg.landing, ci_log(cfg),
                          print, rollouts.reader(cfg), live=lambda rev: lane_mod.live_at(cfg.root, rev),
                          start=ci.start, configured=ci_configured(cfg), forget=ci.forget,
-                         names_left=ci.names_left)
+                         names_left=ci.names_left, ended=ci.ended)
     if args.action in ("queue", "land"):
         code = lane.enter(args.number, os.environ.get("FACTORY_RUN") or "cli", args.first)
         if code == 0 and (result := os.environ.get("FACTORY_RESULT")):  # the runner delivers it: landing starts now

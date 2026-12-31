@@ -249,6 +249,12 @@ Who calls it:
   main outside the lane) and reads as work by the rule below (not docs-only, and CI runs here), without holding the
   queue on it. A start the CI system refused for good is kept on the
   queue's entry and the lane holds, trying that start again first on each pass until it goes through.
+- **A wait for a commit's verdict ends on state.** Checks that give no verdict with none still going (no check at
+  all, or every check done and the gate's not among them) are red once every run of the full tests on the commit has
+  ended (`Provider.ended`, read by `checks.settle`, the one rule the lane and "Run the full tests" share): no verdict
+  is coming, whatever kept the run from giving one (the CI system could not read the commit's own CI files, the run
+  ended before any job, every job was skipped). The runs are asked only then; a verdict or a check still going never
+  asks. A commit no run ever shows on is not ended by this rule.
 - **"Run the full tests"** (`factory:ci-checks`, `factory pr checks`), under `pr-<number>` (`lane/pr-<number>`): the
   pull request's head when it has no checks, then it waits on that commit (`{"commit": <head>}`). A refusal for good
   ends it with the word `refused`, which the shipped flows route to the run's end, never to an agent step.
@@ -424,7 +430,7 @@ refused for good raised to the caller and never said dropped.
 
 - **A CI system:** a `Provider` subclass in `sfactory/ci/` (reads: pipelines, jobs, runners, health, the routing
   state; changes: route, set the order, re-run; the router files and their check; the full tests: `full_tests`,
-  `full_tests_rule`, `start`, `started_as`, `forget`, `names_left`, `attempts`, `attempts_calls`) and its name in `PROVIDERS`. Its `start` passes `StartContract` (`tests/ci_contract.py`). The
+  `full_tests_rule`, `start`, `started_as`, `forget`, `names_left`, `attempts`, `attempts_calls`; `tests_on` and `ended` are the base class's, over `pipelines_where`) and its name in `PROVIDERS`. Its `start` and `ended` pass `StartContract` (`tests/ci_contract.py`). The
   model, policy, graph, CLI, engine and Desk need no change.
 - **A test runner the flaky list reads:** one `[[runner]]` entry in `sfactory/ci/testnames.toml` (its pattern, a sample
   failure line and the test it names); `tests/test_ci_measure.py` holds every entry to its sample.

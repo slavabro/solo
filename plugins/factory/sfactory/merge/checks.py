@@ -28,6 +28,7 @@ from enum import StrEnum
 from pathlib import Path
 
 from ..causes import TEMPFAIL
+from ..ci.model import Pipeline
 from ..ci.providers import StartRefused
 from ..events import Conflicts
 from .decide import Policy, ci_words, gate_green, short, standing, world_failed
@@ -114,6 +115,23 @@ def judge(checks: tuple[Check, ...], policy: Policy, head: str = "") -> Reading:
     return Reading(State.PASSED, words, head)
 
 
+def settle(seen: Reading, checks: tuple[Check, ...], policy: Policy,
+           ended: Callable[[], tuple[Pipeline, ...]]) -> Reading:
+    """A reading with no verdict and no check still going (no checks at all, or every check done and the gate's not
+    among them) is settled by the CI system's own runs: once every run of the full tests on the commit has ended
+    (`ended`, the CI port's `Provider.ended`), no verdict is coming, so the commit is red, naming the runs. While one
+    goes or none shows, and for every reading that has a verdict or a check going, `seen` as it is: `ended` is asked
+    only where the checks alone leave the wait without an end."""
+    if seen.state not in (State.NONE, State.WAIT) or ci_words(checks, policy)[2]:
+        return seen
+    runs = ended()
+    if not runs:
+        return seen
+    missing = "no check" if seen.state is State.NONE else seen.words.removesuffix(" yet")
+    return Reading(State.RED, f"ended with {missing}: " + "; ".join(
+        f"{p.workflow} {p.state}" + (f" ({p.url})" if p.url else "") for p in runs), seen.head)
+
+
 def keep(out: Path | None, seen: Reading, number: int) -> None:
     """Keep the passed checks in a step's output folder, saying what they are (CI on the pull request) and naming the
     whole commit they ran on: whoever reads only this file (a report, the brief's written pass) knows CI passed."""
@@ -152,7 +170,8 @@ def check_once(forge: Forge, number: int, policy: Policy, say: Say, log: Callabl
                failed_on: Callable[[str], None] = lambda head: None,
                outcome: Callable[[str], None] = lambda word: None,
                start: Callable[[str], bool] = lambda head: False,
-               forget: Callable[[], None] = lambda: None) -> tuple[int | None, str, str]:
+               forget: Callable[[], None] = lambda: None,
+               ended: Callable[[str], tuple[Pipeline, ...]] = lambda head: ()) -> tuple[int | None, str, str]:
     """One read of the full tests on the pull request's head: (exit, the head, its url). The head is the commit its
     branch points at on the forge now (the pull request's own view can lag a push), and its checks are the commit's,
     whichever branch they ran on. 0 passed, or merged by the person (the goal: `outcome(MERGED_WORD)`, which the
@@ -165,7 +184,9 @@ def check_once(forge: Forge, number: int, policy: Policy, say: Say, log: Callabl
     it); None not known yet, the tests just started (`start(head)`, the CI port's: a head with no checks has them
     started here, and the port starts nothing on a commit that has a run of them), a re-run asked for, or the CI
     system re-running it itself (`hold(head)`, as the merge gate reads it): the step waits for CI to finish on that
-    commit. A head with no checks is read once more by `without_checks`, the rule the lane shares: docs-only passes,
+    commit. A head whose checks give no verdict with none still going is red once every run of the full tests on it
+    has ended (`ended(head)`, the CI port's, by `settle`): no verdict is coming. A head with no checks is read once
+    more by `without_checks`, the rule the lane shares: docs-only passes,
     and a repo with no CI configured passes unless a gate check is named that can never be green. Red checks run again
     once before they count, so one flaky test does not send the work back, and checks red on their own re-run count; a
     job the world ended has its own one re-run. Whether a head was re-run, and for which kind, is the CI system's
@@ -181,6 +202,18 @@ def check_once(forge: Forge, number: int, policy: Policy, say: Say, log: Callabl
         say(f"NOT KNOWN #{number}: the forge could not be read ({e}) (exit {TEMPFAIL}: run it again)")
         return TEMPFAIL, "", ""
     say(f"CHECKS #{number}" + (f" at {short(seen.head)}" if seen.head else "") + f": {seen.words}")
+
+    def settled() -> Reading | None:
+        """`seen`, red when no verdict is coming (`settle`); None, said, when the CI system's runs could not be read."""
+        try:
+            found = settle(seen, checks, policy, lambda: ended(seen.head))
+        except Exception as e:  # noqa: BLE001 — whatever the CI system's read raises: said, the world's
+            say(f"NOT KNOWN #{number}: the runs of the full tests on {short(seen.head)} could not be read ({e}) "
+                f"(exit {TEMPFAIL}: run it again)")
+            return None
+        if found is not seen:
+            say(f"CHECKS #{number} at {short(seen.head)}: {found.words}")
+        return found
     if seen.state is State.PASSED:
         passed(seen)
         return 0, seen.head, pr.url
@@ -214,6 +247,10 @@ def check_once(forge: Forge, number: int, policy: Policy, say: Say, log: Callabl
             say(f"CONFLICT #{number}: it {ENDS[CONFLICT_WORD]}: resolve it with {pr.base}")
             outcome(CONFLICT_WORD)
             return 1, seen.head, pr.url
+        if (found := settled()) is None:
+            return TEMPFAIL, seen.head, pr.url
+        seen = found
+    if seen.state is State.NONE:
         try:
             started = start(seen.head)
         except StartRefused as e:  # the CI system refused for good: a retry would refuse again, and no code change
@@ -234,6 +271,10 @@ def check_once(forge: Forge, number: int, policy: Policy, say: Say, log: Callabl
             return None, seen.head, pr.url  # a re-run was asked for, and what shows is still the run before it (a CI
             # system that gives no start time is taken at its word)
         _ask(out, asked, seen.head, since=None)  # it showed
+    if seen.state is State.WAIT:
+        if (found := settled()) is None:
+            return TEMPFAIL, seen.head, pr.url
+        seen = found
     if seen.state is State.WAIT:
         return None, seen.head, pr.url
     try:

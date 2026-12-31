@@ -952,6 +952,9 @@ def sh(cwd, *args):
 LANE_CI = "name: CI\non:\n  push:\n    branches: [main, 'lane/**']\njobs: {}\n"
 
 
+UNREAD = ".github/workflows/ci.yml"  # GitHub names a run by its workflow's file when it could not read that file
+
+
 class GitHubOverGit:
     """GitHub Actions over a bare origin and a clone (real git): a `post-receive` hook on the origin logs each push to
     a lane branch (its before, its after, the branch), and records a run of the full tests ("CI") for it unless its
@@ -985,8 +988,10 @@ class GitHubOverGit:
         sha = path.split("head_sha=", 1)[1].split("&", 1)[0] if "head_sha=" in path else ""
         rows = [line.split() for line in self.runs_file.read_text().splitlines() if line.strip()]
         return {"workflow_runs": [
-            {"id": n, "name": "CI", "status": "completed" if state == "done" else "in_progress",
-             "conclusion": "success" if state == "done" else None, "head_branch": branch, "head_sha": got,
+            {"id": n, "name": UNREAD if state == "unread" else "CI",
+             "status": "in_progress" if state == "going" else "completed",
+             "conclusion": {"done": "success", "unread": "failure"}.get(state), "head_branch": branch,
+             "head_sha": got,
              "event": "push", "display_title": "t", "created_at": "2027-01-15T08:00:00Z",
              "updated_at": "2027-01-15T08:01:00Z", "html_url": "u", "run_attempt": 1}
             for n, (got, branch, state) in enumerate(rows) if not sha or got == sha]}
@@ -1039,6 +1044,18 @@ class GitHubStartTest(GitHubOverGit, unittest.TestCase):
             self.provider().start(gone, "21")
         self.assertNotIsInstance(said.exception, StartRefused)
         self.assertIn(gone[:12], str(said.exception))
+
+    def test_a_run_github_named_by_its_workflows_file_is_a_run_of_the_full_tests_and_has_ended(self):
+        """GitHub could not read the commit's workflow file: the run ends failed with no job and no check, named by
+        the file's path, not by the workflow's name. It is a run of the full tests all the same: they have ended on
+        that commit (what ends the wait for its verdict), and nothing is started on it again."""
+        sha = self.commit()
+        with self.runs_file.open("a") as f:
+            f.write(f"{sha} lane/24 unread\n")
+        ci = self.provider()
+        self.assertEqual([(p.workflow, p.state) for p in ci.ended(sha)], [(UNREAD, State.FAILED)])
+        self.assertFalse(ci.start(sha, "24"))
+        self.assertEqual(self.pushes.read_text(), "")
 
     def test_a_runs_read_that_fails_is_the_worlds_naming_the_commit(self):
         sha = self.commit()

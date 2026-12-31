@@ -66,6 +66,21 @@ class Provider(ABC):
         """Every pipeline of `commit`, of `branch`, started at or after `since`, that failed: each one asked for,
         newest first, however many there are; with `enough`, read until what is read is enough."""
 
+    def tests_on(self, commit: str) -> list[Pipeline]:
+        """The runs of the full tests on `commit`, going or ended. A run is a workflow's by its name or by its file:
+        a CI system that could not read a workflow's file on that commit names the run by the file. With no full
+        tests declared here, every run of the commit."""
+        tests = self.full_tests(self.ci_files(None))
+        named = {name for name, _ in tests} | {path for _, path in tests}
+        return [p for p in self.pipelines_where(commit=commit) if not tests or p.workflow in named]
+
+    def ended(self, commit: str) -> tuple[Pipeline, ...]:
+        """The runs of the full tests on `commit`, once it has at least one and every one of them has ended; () while
+        one still goes or none shows yet. What ends a wait for that commit's verdict: checks that give none after
+        this never will (`merge/checks.py` `settle`). Raises ProviderError."""
+        runs = self.tests_on(commit)
+        return tuple(runs) if runs and all(p.state.finished for p in runs) else ()
+
     @abstractmethod
     def jobs(self, pipeline: Pipeline) -> tuple[Job, ...]:
         """A pipeline's jobs (its latest attempt)."""

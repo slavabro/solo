@@ -384,12 +384,11 @@ class GitHubActions(Provider):
         from ..events import LANE_HEADS
         from ..merge.gitrepo import GitError, PlainGit, refused as refused_for_good
 
-        mine = {n for n, _ in self.full_tests(self.ci_files(None))}
         try:
-            found = self.pipelines_where(commit=commit)
+            found = self.tests_on(commit)
         except ProviderError as e:
             raise ProviderError(f"the runs on {commit[:12]} could not be read to start its tests: {e}") from None
-        if any(p.workflow in mine or not mine for p in found):
+        if found:
             return False  # a run of them is on the commit, going or ended: tested once
         git, branch = PlainGit(self.root), f"{LANE_HEADS}{name}"
         try:

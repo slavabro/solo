@@ -124,6 +124,17 @@ class StartContract:
         tc.assertFalse(ci.start(sha, "pr-13"))
         tc.assertEqual(self.runs(sha), 1)
 
+    def test_a_commits_tests_have_ended_once_every_run_of_them_has(self) -> None:
+        """What ends a wait for a commit's verdict: with no run of the full tests yet, or one still going, they have
+        not ended; once every run of them has, the port says so, naming the runs."""
+        tc: unittest.TestCase = self  # type: ignore[assignment]
+        ci, going, done = self.provider(), self.commit(), self.commit()
+        tc.assertEqual(ci.ended(going), ())  # none shows yet
+        tc.assertTrue(ci.start(going, "15"))
+        tc.assertEqual(ci.ended(going), ())  # it goes
+        self.finish(done)
+        tc.assertEqual([p.commit for p in ci.ended(done)], [done])
+
     def test_refused_for_good_and_not_reachable_are_told_apart(self) -> None:
         tc: unittest.TestCase = self  # type: ignore[assignment]
         ci = self.provider()
