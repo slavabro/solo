@@ -1787,5 +1787,11 @@ Found when the landing put the change out (31 Dec, build 16; answered by the per
   cost and report keys"), taken as this branch has it. The order is the reader first, then the settings that use it.
   The running engine now has it. Its `live_at` reads this branch's head with `factory/config`'s head and finds no
   problem, as it does for main. Main merges into this branch without a conflict and leaves `config.py` as it is here.
-  Nothing on this branch changes. Whether the lane should read the pair with the candidate's code is not this task's
-  work.
+  Nothing on this branch changes. "The reader first" answers this instance only; it is not the rule for a new key.
+  The class goes to task 837 ("One reader says which copy of a project's definitions governs and when it changed;
+  every module asks it"), whose rule is that a tree is checked by its own code in the gate and CI, and whose done-when
+  is that a branch that adds a settings section passes every step of its own flow. The landing is one of those steps.
+  So the lane's live check is a fourth instance there: `live_at` reads the pair with the candidate's `sfactory` in a
+  child process, with a behaviour test for a candidate whose own reader knows a key the running code does not. The
+  note that folds it in, through `factory task note 837`, is in this run's build-17 folder (`note-837.md`). The build's
+  sandbox refused the task store, so the person posts it.
