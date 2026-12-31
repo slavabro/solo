@@ -45,10 +45,10 @@ hint = "start Docker (macOS: open Docker Desktop and accept its prompts; Linux: 
 brew = "brew install --cask tailscale"
 default = "curl -fsSL https://tailscale.com/install.sh | sh"
 
-[tools.bw]  # the Bitwarden CLI
+[tools.bw]  # the Bitwarden CLI: Bitwarden's own build on Linux x86_64 (no snap, which many distributions lack), npm elsewhere
 brew = "brew install bitwarden-cli"
-default = "sudo snap install bw"
-hint = "or install it with npm: npm install -g @bitwarden/cli"
+default = '''case "$(uname -sm)" in "Linux x86_64") t=$(mktemp -d) && curl -fsSL -o "$t/bw.zip" 'https://vault.bitwarden.com/download/?app=cli&platform=linux' && python3 -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' "$t/bw.zip" "$t" && sudo install -m 755 "$t/bw" /usr/local/bin/bw && rm -rf "$t" ;; *) npm install -g @bitwarden/cli ;; esac'''
+hint = "Bitwarden builds its CLI for Linux x86_64 only; elsewhere npm brings it: install Node, then run setup again"
 
 [tools.chrome]  # a Chrome-family browser a flow step drives (`factory:look`); the check asks the one owner of where browsers live
 check = "factory look --browser"
