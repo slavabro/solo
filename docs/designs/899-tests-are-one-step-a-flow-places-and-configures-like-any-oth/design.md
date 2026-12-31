@@ -1582,19 +1582,19 @@ schemes = ["light", "dark"]
 
 ## Acceptance Criteria
 
-- [ ] `pants.toml` and the five BUILD files exist; `pants tailor --check ::` passes; no BUILD file lists a single module or test by hand except in `tests/BUILD` `overrides`.
-- [ ] `pants test tests::` passes in the PR's CI Tests job, and `python3 -m unittest discover -s tests/repo -t tests` passes there and in the gate.
-- [ ] `factory verify --list` on a branch that changes only `plugins/factory/sfactory/ci/shards.py` lists the gate, `tests` with its `changed` command and `types`, and not `evals` (paid).
-- [ ] `config.Tier` has `changed`, `cost` and `report`; `when` defaults to every path; a group named `gate` or `all` is refused.
-- [ ] `gate.main` with `--step` writes `tiers.md` naming each failing test from the group's JUnit report, prints it last, and exits with the first failure's code.
-- [ ] `junit.read` sums every report under a folder and names a file it cannot read, never counting it as zero.
-- [ ] `atonce.AtOnce.tests` defaults to 1, is in `atonce.COUNTS`, and `gate.run_tier` holds `atonce.held("tests", n)` while a group runs.
-- [ ] The shipped delivery flows have a `tests` step (`factory:verify`, `scope: changed`) after each build that goes back to it on failure, and no build block runs `factory verify` after its agent.
-- [ ] `verify.toml` declares `tiers` (the project's groups, several) and `scope`; a step giving a value outside them is refused by `sdlc check` and by a draft.
-- [ ] `plugins/factory/sdlc/blocks/tiers.toml` is gone; a flow that names `factory:tiers` runs as `factory:verify`, and `sdlc check` warns.
-- [ ] A call's `inputs` reach every step of the called flow that states that input.
-- [ ] `guard.full_suite` refuses `pants test ::` to an agent and allows `pants test tests/test_flow.py`.
-- [ ] No page, page part or store is added for tests: the step's time, runs and record show where every step's do.
+- [x] `pants.toml` and the five BUILD files exist; `pants tailor --check ::` passes; no BUILD file lists a single module or test by hand except in `tests/BUILD` `overrides`.
+- [x] `pants test tests::` passes in the PR's CI Tests job, and `python3 -m unittest discover -s tests/repo -t tests` passes there and in the gate.
+- [x] `factory verify --list` on a branch that changes only `plugins/factory/sfactory/ci/shards.py` lists the gate, `tests` with its `changed` command and `types`, and not `evals` (paid).
+- [x] `config.Tier` has `changed`, `cost` and `report`; `when` defaults to every path; a group named `gate` or `all` is refused.
+- [x] `gate.main` with `--step` writes `tiers.md` naming each failing test from the group's JUnit report, prints it last, and exits with the first failure's code.
+- [x] `junit.read` sums every report under a folder and names a file it cannot read, never counting it as zero.
+- [x] `atonce.AtOnce.tests` defaults to 1, is in `atonce.COUNTS`, and `gate.run_tier` holds `atonce.held("tests", n)` while a group runs.
+- [x] The shipped delivery flows have a `tests` step (`factory:verify`, `scope: changed`) after each build that goes back to it on failure, and no build block runs `factory verify` after its agent.
+- [x] `verify.toml` declares `tiers` (the project's groups, several) and `scope`; a step giving a value outside them is refused by `sdlc check` and by a draft.
+- [x] `plugins/factory/sdlc/blocks/tiers.toml` is gone; a flow that names `factory:tiers` runs as `factory:verify`, and `sdlc check` warns.
+- [x] A call's `inputs` reach every step of the called flow that states that input.
+- [x] `guard.full_suite` refuses `pants test ::` to an agent and allows `pants test tests/test_flow.py`.
+- [x] No page, page part or store is added for tests: the step's time, runs and record show where every step's do.
 - [ ] The flow page's test step offers its groups as tick boxes and its scope as a choice, with its values ticked, at desk and phone width in both themes (look:flow-test-step).
 
 ## Open Questions
