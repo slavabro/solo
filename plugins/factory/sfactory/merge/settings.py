@@ -9,7 +9,8 @@ from typing import TypedDict
 from .. import config as config_mod
 from .. import runner
 from ..config import Config
-from .decide import Policy, Review, glob_regex
+from .decide import Policy, Review, SettingsOnly, glob_regex
+from .gitrepo import GitError, PlainGit
 
 
 def heading_review(heading: str) -> Review:
@@ -82,4 +83,19 @@ def policy(cfg: Config) -> Policy:
     return Policy(**ci_fields(cfg), hold_label=m.hold_label,
                   docs_only=tuple(glob_regex(g) for g in m.docs_only),
                   protected=tuple(glob_regex(g) for p in config_mod.protected_paths(cfg) for g in (p, f"{p}/**")),
-                  light_check=m.light_check, review=review, review_exempt=tuple(m.review_exempt))
+                  review=review, settings_only=settings_only(cfg), review_exempt=tuple(m.review_exempt))
+
+
+def settings_only(cfg: Config) -> SettingsOnly:
+    """Whether a pull request's change is of settings only, read as `factory sdlc diff --require settings` reads one
+    (sdlcdiff.py): what the head changes where it leaves the base (their merge base). A change git cannot be asked
+    about reads as not: when in doubt, it is reviewed as code."""
+    def judge(base: str, head: str) -> bool:
+        from .. import sdlcdiff
+
+        try:
+            since = PlainGit(cfg.root).merge_base(base, head)
+            return bool(since) and sdlcdiff.within(sdlcdiff.diff(cfg, since, head), "settings")
+        except (GitError, ValueError):
+            return False
+    return judge

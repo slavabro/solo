@@ -1,12 +1,15 @@
 """The lane's facts from plain git: each about one exact commit, read from the remote, never from the forge's stored view.
 
-    tip      the commit a branch points at on the remote now
-    fetch    bring commits here by id (a pull request's head, the base's tip)
-    contains whether one commit is in another's history
-    build    the candidate: the base and the change merged, as a commit no branch or worktree holds yet; a conflict is
-             what git says when it merges them, never the forge's `mergeable` flag, which can lag after a push
-    push     put a commit on a branch: a fast-forward only, unless the branch is the lane's own
-    beyond   what a merge commit's resolution changed outside the lines its two sides conflicted on
+    tip         the commit a branch points at on the remote now
+    fetch       bring commits here by id (a pull request's head, the base's tip)
+    contains    whether one commit is in another's history
+    merge_base  the newest commit two commits share
+    since       where the change a commit brings to a branch starts (their merge base, or its parent once on it)
+    same        a commit on top of another that changes nothing: where a push can stand a branch before the real one
+    build       the candidate: the base and the change merged, as a commit no branch or worktree holds yet; a conflict
+                is what git says when it merges them, never the forge's `mergeable` flag, which can lag after a push
+    push        put a commit on a branch: a fast-forward only, unless the branch is the lane's own
+    beyond      what a merge commit's resolution changed outside the lines its two sides conflicted on
 
 The lane (lane.py) calls the port; `PlainGit` is its one implementation, over `git` in a checkout of the project. It
 touches no working tree (`git merge-tree --write-tree`, `git commit-tree`), so it runs beside a person's or a run's
@@ -121,6 +124,37 @@ class PlainGit:
         if done.returncode or not lines:
             raise GitError(f"git merge-tree: {done.stderr.strip()[:300]}")
         return lines[0], ()
+
+    def since(self, sha: str, branch: str) -> str:
+        """Where the change `sha` brings to the remote's `branch` starts: the newest commit both have (their merge
+        base), or `sha`'s first parent once `sha` is on `branch` itself or there is no such branch; "" when there is
+        none (a root commit, no history in common). Either commit is fetched when it is not here yet."""
+        tip = self.tip(branch)
+        base = self.merge_base(sha, tip) if tip else sha
+        if base != sha:
+            return base
+        rows = self._asked("rev-list", "--parents", "-n", "1", sha, have=(sha,)).split()
+        return rows[1] if len(rows) > 1 else ""
+
+    def merge_base(self, a: str, b: str) -> str:
+        """The newest commit both `a` and `b` have in their history; "" when they share none. Either is fetched when
+        it is not here yet."""
+        return self._asked("merge-base", a, b, have=(a, b))
+
+    def same(self, base: str, message: str) -> str:
+        """A new commit on top of `base` with `base`'s very tree (it changes nothing), carrying `message`."""
+        return self._git("commit-tree", f"{base}^{{tree}}", "-p", base, "-m", message).stdout.strip()
+
+    def _asked(self, *args: str, have: tuple[str, ...]) -> str:
+        """What git says to `args` about the commits `have`; when one is not here yet, they are fetched and it is asked
+        once more. "" when git answers nothing (exit 1: no such commit in common)."""
+        done = self._git(*args, check=False)
+        if done.returncode not in (0, 1):
+            self.fetch(*have)
+            done = self._git(*args, check=False)
+        if done.returncode not in (0, 1):
+            raise GitError(f"git {args[0]}: {done.stderr.strip()[:300]}")
+        return done.stdout.strip()
 
     def conflicts(self, base: str, head: str) -> tuple[str, ...]:
         self.fetch(base, head)

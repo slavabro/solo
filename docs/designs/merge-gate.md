@@ -17,7 +17,7 @@ project has to re-write is a rule the next project gets wrong.
 | **code or world**: a check that ended `failure` is the code's; one `cancelled`, `timed_out` or never started is the world's: re-run once per head, then exit 75 (the flow runs the step again, never the build) | `ci_hold` (a command that says the CI system re-runs a red head itself) |
 | the landing: the commit the lane tested, the branch deleted | nothing |
 | the decision: a held pull request is `ASK`; a merge approval is of a head (`binds: head`) | `hold_label` |
-| the project's own bar | `review_block` or `review_check` (a code PR's body must pass it), `review_exempt`, `light_check`, `docs_only` globs (such a PR needs its own checks, not the gate) |
+| the project's own bar | `review_block` or `review_check` (a code PR's body must pass it), `review_exempt`, `docs_only` globs (such a PR needs its own checks, not the gate); a change of settings only (`factory sdlc diff --require settings`, read by the gate from the change) needs no review block |
 
 The whole project side is a few lines:
 

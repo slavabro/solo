@@ -183,7 +183,7 @@ reading it again.
 | `factory ci use pool,hosted` · `factory ci use default` | the live order; CI control routes by it at once |
 | `factory ci tick` | one pass of CI control now (what the engine does every `poll_seconds`) |
 | `factory ci init` | write the router workflow from `[ci]`, the suite workflow when `[ci.suites]` declares a suite, and the test workflows' triggers ("What starts them" below) |
-| `factory ci check` | `[ci]` is valid, every job follows the router, every pull request workflow cancels its superseded runs, and nothing but the factory starts the full tests; exit 1 with each problem |
+| `factory ci check` | `[ci]` is valid, every job follows the router, every pull request workflow cancels its superseded runs, nothing but the factory starts the full tests, and no part of them runs only on a pull request while they start on none; exit 1 with each problem |
 
 ## The full tests
 
@@ -215,8 +215,14 @@ lane act on and every face shows.
 One CI-port call starts them: `Provider.start(commit, name)`. It starts nothing on a commit that has a run of them,
 going or ended: a commit is tested once, and the CI system's own record of the commit is the rule, so a result from
 the lane, an earlier test step or a pull request's own trigger is kept. Running a red commit again is `rerun`'s,
-never `start`'s. GitHub Actions starts them by force-pushing the commit to `lane/<name>`, which the test workflows'
-`lane/**` push trigger runs on. A refusal for good (a branch rule, no permission: `merge/gitrepo.py` `refused`, the one
+never `start`'s. GitHub Actions starts them with a push of the commit to `lane/<name>`, which the test workflows'
+`lane/**` push trigger runs on, and the push carries the commit's change: the branch first stands where the change
+starts (the commit's merge base with the default branch, or its parent once it is on it), on a commit that changes
+nothing and says `[skip ci]` (GitHub's words for a push that starts no workflow), and the next push moves it to the
+commit. GitHub reads a push's `paths` and `paths-ignore` between its before and after, so a workflow with those filters
+starts exactly when the change touches what it tests. A branch made right at a commit GitHub already has (a pull
+request's head) would carry no change at all, and such a workflow would start nothing. A branch already at the commit
+is a start on its way, and nothing is pushed again. A refusal for good (a branch rule, no permission: `merge/gitrepo.py` `refused`, the one
 reading of git's words) is `StartRefused`; a CI system it could not reach is a `ProviderError`, and the step runs again.
 Its other half, `Provider.forget(name)`, drops what a start left under a name once nothing reads it (on GitHub Actions,
 the `lane/<name>` branch): the lane calls it for a change's names when it lands, is put out or is closed, and for the
@@ -237,8 +243,9 @@ how the measures tell where a run happened, never by a CI system's branches.
 
 Who calls it:
 
-- **the lane** (`factory pr lane`), under the pull request's number: each built candidate (published to `lane/<n>`, then
-  started), a head already current with main, and the default branch's newest commit when it has no tests (it reached
+- **the lane** (`factory pr lane`), under the pull request's number: each built candidate (the start is its one push
+  to `lane/<n>`, which publishes it; a push of the lane's own over an older candidate would carry what the base moved
+  by, not the change), a head already current with main, and the default branch's newest commit when it has no tests (it reached
   main outside the lane) and reads as work by the rule below (not docs-only, and CI runs here), without holding the
   queue on it. A start the CI system refused for good is kept on the
   queue's entry and the lane holds, trying that start again first on each pass until it goes through.
@@ -365,7 +372,9 @@ A workflow that is not the full tests (a CodeQL scan, a docs check on pull reque
   another branch or on every push to a pull request, one that does not start them on pull requests when
   `pull_requests` asks it, one the factory cannot rewrite, and a workflow on `workflow_run` of them whose `branches`
   match no lane branch (a deploy on `branches: [main]`): it would never start again, so have it listen for `lane/**`
-  or start it another way. The Tests sentence on every face makes its promise ("They start only where the factory
+  or start it another way. With `pull_requests` off it also names each job or step of the full tests whose `if:` holds
+  only on a pull request (it needs `github.event_name == 'pull_request'` in every way it can hold), which never runs
+  now (`Provider.never_run_problems`); a condition the reading cannot be sure of (a function, a negation) is left out. The Tests sentence on every face makes its promise ("They start only where the factory
   starts them") only when none of their own workflows breaks it, and otherwise names the first that does, by its
   sentence (a problem's first line, as the port's contract makes it: `providers.problem_sentence`; a block to copy
   after it is for `check` and the refusal); a workflow on `workflow_run` of them is left to `check`.

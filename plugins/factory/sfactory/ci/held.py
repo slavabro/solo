@@ -139,6 +139,9 @@ class Held(Provider):
     def trigger_problems(self, files: dict[str, str], default_branch: str) -> list[str]:
         return self.system.trigger_problems(files, default_branch)
 
+    def never_run_problems(self, files: dict[str, str]) -> list[str]:
+        return self.system.never_run_problems(files)
+
     def trigger_words(self, text: str) -> str:
         return self.system.trigger_words(text)
 

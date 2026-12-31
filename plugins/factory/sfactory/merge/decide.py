@@ -11,6 +11,7 @@ from fnmatch import fnmatchcase
 from .model import FAILED_CONCLUSIONS, WORLD_CONCLUSIONS, Check, PullRequest, Verdict
 
 Review = Callable[[str, str], tuple[bool, str]]  # (the PR's body, its author) -> (ok, what is missing)
+SettingsOnly = Callable[[str, str], bool]  # (the base's commit, the head) -> whether the change is of settings only
 
 
 def glob_regex(pattern: str) -> re.Pattern[str]:
@@ -35,8 +36,8 @@ class Policy:
     hold_label: str = "hold"
     docs_only: tuple[re.Pattern[str], ...] = ()
     protected: tuple[re.Pattern[str], ...] = ()  # the project's rules (skills, config, flows): a change to one is never docs-only
-    light_check: str = ""  # a check whose success says "no review block needed" (a change of settings only)
     review: Review | None = None  # None: a pull request needs no review block
+    settings_only: SettingsOnly | None = None  # a change of settings only needs none; None: no change reads as one
     review_exempt: tuple[str, ...] = ()  # authors whose pull requests need none (a dependency bot)
     non_gating: tuple[str, ...] = ()  # globs of the checks that never decide (CI's own plumbing)
 
@@ -104,14 +105,16 @@ def ci_words(checks: tuple[Check, ...] | list[Check], policy: Policy = Policy())
     return f"passed ({len(checks)}/{len(checks)})", failed, pending
 
 
-def _review(pr: PullRequest, docs_only: bool, policy: Policy) -> tuple[Check | None, bool, str | None]:
-    """(the settings-only check, whether it passed, what the review block lacks: None when nothing is missing)."""
-    light_seen = next((c for c in pr.checks if policy.light_check and c.name == policy.light_check), None)
-    light = bool(light_seen) and light_seen.conclusion == "success"
-    if policy.review is None or docs_only or light or pr.author in policy.review_exempt:
-        return light_seen, light, None
+def _review(pr: PullRequest, docs_only: bool, policy: Policy) -> str | None:
+    """What the review block lacks: None when nothing is missing, or when the pull request needs none (docs only, an
+    exempt author, a change of settings only, read from the change itself between its base and its head)."""
+    if policy.review is None or docs_only or pr.author in policy.review_exempt:
+        return None
     ok, message = policy.review(pr.body, pr.author)
-    return light_seen, light, None if ok else message
+    if ok or (policy.settings_only is not None and pr.base_sha and pr.head
+              and policy.settings_only(pr.base_sha, pr.head)):
+        return None
+    return message
 
 
 def permits(pr: PullRequest, files: tuple[str, ...], policy: Policy) -> tuple[Verdict, str] | None:
@@ -124,7 +127,7 @@ def permits(pr: PullRequest, files: tuple[str, ...], policy: Policy) -> tuple[Ve
         return Verdict.WAIT, "the pull request is a draft"
     if policy.hold_label in pr.labels:
         return Verdict.ASK, f"labelled '{policy.hold_label}': a person releases it"
-    missing = _review(pr, policy.is_docs_only(files), policy)[2]
+    missing = _review(pr, policy.is_docs_only(files), policy)
     if missing is not None:
         return Verdict.FIX, f"no review block in the PR body: {missing}"
     return None

@@ -110,7 +110,6 @@ class Merge:
     review_block: str = ""  # the heading a code PR's body must carry ("" for none), e.g. "## Review gate"
     review_check: str = ""  # a command that judges the body instead (stdin: the body; env MERGE_AUTHOR): exit 0 passes
     review_exempt: list[str] = field(default_factory=list)  # authors whose PRs need no review block (a dependency bot)
-    light_check: str = ""  # a check whose success says "a change of settings only": no review block needed
     docs_only: list[str] = field(default_factory=list)  # globs: a PR touching only these needs its own checks, not the gate
     ci_hold: str = ""  # a command asked about red CI (env MERGE_HEAD): exit 0 the CI system is re-running it, 2 it is not the code's
 
@@ -423,6 +422,8 @@ RETIRED_KEYS = {
     "verify.tier.affected": "a build runs [verify] commands before its PR (`factory verify --no-tiers`); a tier's tests "
                             "are the checks on the pull request",
     "verify.tier.top": "it named where `affected` counted a tier's test modules from, and nothing reads that any more",
+    "merge.light_check": "the merge gate reads a change of settings only from the change itself, as `factory sdlc diff "
+                         "--require settings` does, so no CI check is asked for it",
 }
 
 

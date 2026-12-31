@@ -2781,7 +2781,7 @@ def main(argv: list[str], cfg: Config) -> int:
             print(f"factory sdlc: {e}", file=sys.stderr)
             return 2
         print(json.dumps(result, indent=2, default=str) if args.json else sdlcdiff.text(result))
-        if args.require and sdlcdiff.ORDER[result["verdict"]] > sdlcdiff.ORDER[args.require]:
+        if args.require and not sdlcdiff.within(result, args.require):
             return 1
         return 0
     if args.action == "ruler":

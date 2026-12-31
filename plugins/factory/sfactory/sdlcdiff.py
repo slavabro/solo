@@ -95,6 +95,12 @@ def diff(cfg: Config, base: str, head: str = "HEAD") -> dict[str, Any]:
     return {"base": base, "head": head, "verdict": verdict, "changes": changes}
 
 
+def within(result: dict[str, Any], kind: str) -> bool:
+    """Whether a change (`diff`'s result) does no more than `kind` (`settings`: a change of settings only, which the
+    merge gate takes without a review block; `runs`): the one reading of `--require`."""
+    return ORDER[result["verdict"]] <= ORDER[kind]
+
+
 def text(result: dict[str, Any]) -> str:
     words = {"none": "no change", "settings": "settings only: the SDLC check is enough",
              "runs": "changes what runs: review it as code", "outside": "touches files outside the SDLC folder"}

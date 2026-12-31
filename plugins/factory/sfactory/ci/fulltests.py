@@ -36,8 +36,9 @@ class FullTests:
     the workflows it names as them, the checks those reported on their newest finished run, the gate, and the checks
     a CI with no port reports on the default branch (`outside`, read only when the port runs nothing here), what
     makes a workflow count as them in this CI system (`rule`, the port's words), whether they also start on pull
-    requests (`[ci] pull_requests`), and each workflow of them that still starts them elsewhere (`problems`, the
-    port's `trigger_problems`). Every start runs all of them today; naming groups of them later is an added argument
+    requests (`[ci] pull_requests`), each workflow of them that still starts them elsewhere (`problems`, the
+    port's `trigger_problems`), and each part of them that never runs where they start (`never_run`, the port's
+    `never_run_problems`). Every start runs all of them today; naming groups of them later is an added argument
     whose default is all, so no caller changes."""
     provider: str
     configured: bool | None
@@ -49,6 +50,7 @@ class FullTests:
     rule: str = ""  # Provider.full_tests_rule: what makes a workflow count as them, said when none is known
     pull_requests: bool = False  # [ci] pull_requests: they also start on every push to a pull request
     problems: tuple[str, ...] = ()  # Provider.trigger_problems of their own workflows: each that starts them elsewhere
+    never_run: tuple[str, ...] = ()  # Provider.never_run_problems: each part of them that runs only where none starts
 
     def sentence(self) -> str:
         if self.configured is None:
@@ -73,8 +75,11 @@ class FullTests:
                   f"The factory starts them {where}, but {fmt.plural(len(self.problems), 'workflow')} "
                   f"{'does' if len(self.problems) == 1 else 'do'} not follow that yet: {self.problems[0]}"
                   + (f" (and {len(self.problems) - 1} more)" if len(self.problems) > 1 else "") + ".")
+        never = ("" if not self.never_run else f" {fmt.plural(len(self.never_run), 'part')} of them never "
+                 f"{'runs' if len(self.never_run) == 1 else 'run'}: {self.never_run[0]}"
+                 + (f" (and {len(self.never_run) - 1} more)" if len(self.never_run) > 1 else "") + ".")
         return (f"The full tests are {fmt.plural(len(self.workflows), 'workflow')} ({names}), {checks}; {gate}. They "
-                f"always run whole: no step runs a part of them. {starts}")
+                f"always run whole: no step runs a part of them. {starts}{never}")
 
 
 def runs_here(provider: Provider, forge: Forge, branch: str) -> tuple[bool, tuple[str, ...]]:
@@ -111,7 +116,8 @@ def of(provider: Provider, files: dict[str, str], gate: str, since: float, forge
     own = {path: text for path, text in files.items() if path in {f for _, f in workflows}}
     return FullTests(provider.name, True, workflows, checks, gate, rule=provider.full_tests_rule(),
                      pull_requests=provider.settings.pull_requests,
-                     problems=tuple(map(problem_sentence, provider.trigger_problems(own, branch))))
+                     problems=tuple(map(problem_sentence, provider.trigger_problems(own, branch))),
+                     never_run=tuple(map(problem_sentence, provider.never_run_problems(own))))
 
 
 @dataclass(frozen=True)
@@ -324,7 +330,8 @@ def summary(t: Tests) -> dict[str, Any]:
             "unit": {"sentence": t.unit.sentence(), "provider": t.unit.provider, "configured": t.unit.configured,
                      "workflows": [{"name": n, "file": f} for n, f in t.unit.workflows], "checks": list(t.unit.checks),
                      "gate": t.unit.gate, "outside": list(t.unit.outside), "rule": t.unit.rule,
-                     "error": t.unit.error, "pull_requests": t.unit.pull_requests, "problems": list(t.unit.problems)},
+                     "error": t.unit.error, "pull_requests": t.unit.pull_requests, "problems": list(t.unit.problems),
+                     "never_run": list(t.unit.never_run)},
             "places": [vars(p) for p in t.places], "places_error": t.error,
             "week": measure.summary(t.week, t.default_branch),
             "settings": [{"name": s.setting.name, "label": label(s.setting), "value": s.value,

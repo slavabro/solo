@@ -230,6 +230,64 @@ class GitHubTriggerContract(TriggerContract, unittest.TestCase):
         return {f"{W}ci.yml": "name: CI\non:\n  push:\n    branches: [main, 'lane/**']\n" + JOBS,
                 f"{W}codeql.yml": "name: CodeQL\non:\n  pull_request:\njobs: {}\n"}
 
+    def pull_request_only(self):
+        return {f"{W}ci.yml": PR_ONLY}
+
+
+# a workflow of the full tests with parts that run only on a pull request, each `if:` spelled another way, beside parts
+# that run on the lane's push and ones this reading cannot be sure of
+PR_ONLY = ("name: CI\non:\n  push:\n    branches: ['lane/**']\n  workflow_dispatch:\njobs:\n"
+           "  review:\n    if: github.event_name == 'pull_request'\n    runs-on: x\n    steps:\n"
+           "      - if: github.event_name == 'pull_request'  # a step of a job named already\n        run: x\n"
+           "  test:\n    runs-on: x\n    steps:\n      - uses: actions/checkout@v4\n"
+           "      - name: Review gate\n        if: >-\n          github.event_name == 'pull_request' &&\n"
+           "          github.actor != 'bot'\n        run: check\n"
+           "      - if: \"(github.event_name == 'pull_request')\"\n        id: proof\n        run: x\n"
+           "      - run: |\n          echo settings\n        if: ${{ 'Pull_Request' == github.event_name }}\n"
+           "      - name: Either\n        if: github.event_name == 'pull_request' || github.event_name == 'push'\n"
+           "        run: x\n"
+           "      - name: Unsure\n        if: contains(github.event_name, 'pull_request')\n        run: x\n"
+           "      - name: Not on one\n        if: \"!(github.event_name == 'pull_request')\"\n        run: x\n")
+
+
+class PullRequestOnlyTest(unittest.TestCase):
+    def test_a_condition_that_holds_only_on_a_pull_request(self):
+        for condition, only in (("github.event_name == 'pull_request'", True),
+                                ("${{ github.event_name == 'pull_request' }}", True),
+                                ("'PULL_REQUEST' == github.event_name", True),
+                                ("always() && (github.event_name == 'pull_request' && x)", True),
+                                ("(github.event_name == 'pull_request') || (github.event_name == 'pull_request' && x)",
+                                 True),
+                                ("github.event_name == 'pull_request' || github.event_name == 'push'", False),
+                                ("!(github.event_name == 'pull_request')", False),
+                                ("github.event_name != 'pull_request'", False),
+                                ("(a) && (b)", False),
+                                ("contains(github.event_name, 'pull_request')", False),
+                                ("github.event_name == 'pull_request_target'", False),
+                                ("github.event_name == 'pull_request' && ${{ x }}", False)):
+            with self.subTest(condition):
+                self.assertEqual(github.needs_pull_request(condition), only)
+
+    def test_each_job_and_step_only_a_pull_request_runs_is_found_however_its_if_is_written(self):
+        self.assertEqual(github.pull_request_only(PR_ONLY), [
+            ("job review", "github.event_name == 'pull_request'"),
+            ("step 'Review gate' of job test", "github.event_name == 'pull_request' && github.actor != 'bot'"),
+            ("step 'proof' of job test", "(github.event_name == 'pull_request')"),
+            ("step 4 of job test", "${{ 'Pull_Request' == github.event_name }}")])
+        self.assertEqual(github.pull_request_only(JOBS), [])
+        self.assertEqual(github.pull_request_only("name: x\non: push\n"), [])
+
+    def test_the_check_names_them_in_the_full_tests_only_while_pull_requests_are_off(self):
+        files = {f"{W}ci.yml": PR_ONLY, f"{W}docs.yml": "name: Docs\non:\n  pull_request:\njobs:" + PR_ONLY.split("jobs:")[1]}
+        said = provider().never_run_problems(files)
+        self.assertEqual(len(said), 4, said)
+        self.assertTrue(all(s.startswith(f"{W}ci.yml: ") for s in said), said)  # docs.yml is not the full tests
+        self.assertIn(f"{W}ci.yml: step 'Review gate' of job test runs only on a pull request (if: github.event_name == "
+                      "'pull_request' && github.actor != 'bot'), and the full tests no longer start on one "
+                      "([ci] pull_requests is off), so it never runs", said[1])
+        self.assertNotIn("`", " ".join(said))
+        self.assertEqual(provider(True).never_run_problems(files), [])
+
 
 class RunLog:
     """A run log of the test's own (`FACTORY_RUNS_DB`)."""
@@ -333,6 +391,14 @@ class InitCheckTest(Repo, unittest.TestCase):
         code, said = cli_run(root, "init")
         self.assertEqual(code, 0, said)
         self.assertNotIn("wrote the triggers", said)  # once written, nothing to write
+
+    def test_check_names_a_part_that_runs_only_on_a_pull_request(self):
+        root = self.repo({f"{W}ci.yml": PR_ONLY.replace("  workflow_dispatch:\n", "")})
+        code, said = cli_run(root, "init")
+        self.assertEqual(code, 0, said)
+        code, said = cli_run(root, "check")
+        self.assertEqual(code, 1, said)
+        self.assertIn(f"{W}ci.yml: job review runs only on a pull request", said)
 
     def test_init_writes_no_trigger_it_cannot_or_while_a_run_waits_on_a_branch(self):
         root = self.repo({f"{W}ci.yml": USUAL}, TOML + SUITE)
