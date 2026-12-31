@@ -1,6 +1,7 @@
+# A file's address names its owning target, in the plugin's folder (`f.py:../code`): its own folder has no BUILD.
 # isolation.py puts this checkout's `factory` first on PATH (a flow step a test runs calls it): `python -m sfactory`.
 python_sources(name="helpers", sources=["*.py", "!test_*.py"],
-               overrides={"isolation.py": {"dependencies": ["plugins/factory/sfactory/__main__.py"]}})
+               overrides={"isolation.py": {"dependencies": ["plugins/factory/sfactory/__main__.py:../code"]}})
 
 # The unit tests of every area, each run in a sandbox with what its imports bring. A test that reads a file no import
 # brings names it here, so it is in the sandbox and a change to it runs that test; one that reads the whole
@@ -23,7 +24,7 @@ python_tests(
         "test_engine_install.py": {"dependencies": ["//:home"]},
         "test_agentresult.py": {"dependencies": [":fixtures"]},
         "test_ci.py": {"dependencies": [":fixtures", "//:github"]},
-        "test_ci_suites.py": {"dependencies": ["plugins/factory/sfactory/ci/unitrunner.py"]},  # run by its path
+        "test_ci_suites.py": {"dependencies": ["plugins/factory/sfactory/ci/unitrunner.py:../../code"]},  # by path
         "test_ci_triggers.py": {"dependencies": [":fixtures"]},
         "test_confighome.py": {"dependencies": ["//:docs"]},
         "test_cost.py": {"dependencies": ["//:home"]},

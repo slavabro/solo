@@ -112,10 +112,11 @@ def targets(every: list[str]) -> dict[tuple[str, str], Target]:
 
 
 def address(text: str, here: str) -> tuple[str, str] | None:
-    """(folder, name) of a target address; None for a file's (`a/b.py`), which brings that file alone."""
-    if ":" not in text:
+    """(folder, name) of a target address; None for a file's (`a/b.py`, or `a/b.py:../t` naming its owning target),
+    which brings that file alone."""
+    folder, _, name = text.partition(":")
+    if not name or PurePosixPath(folder).suffix:
         return None
-    folder, name = text.split(":", 1)
     return (here if folder == "" else folder.removeprefix("//"), name)
 
 
@@ -782,6 +783,13 @@ class EveryScanSeesItsFolder(unittest.TestCase):
                 "self.walk('run', ['a', 'b'])\n")
         self.assertEqual(self.scan_in({"runtime/tests/test_x.py": code}, "runtime/tests/test_x.py"), [
             (6, ("runtime",), False)])
+
+    def test_a_files_address_with_or_without_its_owning_target_is_no_target(self):
+        self.assertIsNone(address("a/b.py", "tests"))
+        self.assertIsNone(address("a/sub/b.py:../code", "tests"))
+        self.assertEqual(address("a:code", "tests"), ("a", "code"))
+        self.assertEqual(address(":fixtures", "tests"), ("tests", "fixtures"))
+        self.assertEqual(address("//:docs", "tests"), ("", "docs"))
 
     def test_a_scan_with_no_declaration_is_named_and_one_with_it_passes(self):
         build = ('python_tests(name="tests", sources=["test_*.py"], '
