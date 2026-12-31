@@ -161,6 +161,22 @@ class TriggerContract:
         not the full tests."""
         raise NotImplementedError
 
+    def pull_request_only(self) -> dict[str, str]:
+        """The CI files of a project whose workflow of the full tests has a part that runs only on a pull request."""
+        raise NotImplementedError
+
+    def test_a_part_only_a_pull_request_runs_is_named_while_none_starts_them(self) -> None:
+        """`never_run_problems`: with `pull_requests` off, each such part is named in a sentence that names its file;
+        with it on, or in a workflow with none, nothing is."""
+        tc: unittest.TestCase = self  # type: ignore[assignment]
+        files = self.pull_request_only()
+        said = self.provider(False).never_run_problems(files)
+        tc.assertTrue(said)
+        for p in said:
+            tc.assertTrue(any(path in problem_sentence(p) for path in files), p)
+        tc.assertEqual(self.provider(True).never_run_problems(files), [])
+        tc.assertEqual(self.provider(False).never_run_problems(self.files()), [])
+
     def test_what_starts_them_reads_differently_before_and_after_each_rewrite(self) -> None:
         """The confirm page's before and after (`trigger_words`) differ for each workflow `trigger_files` rewrites,
         and between its rewrites with `pull_requests` off and on (one names the pull-request start, one does not)."""

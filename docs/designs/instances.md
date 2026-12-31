@@ -151,7 +151,9 @@ default: none can corrupt another's data.
   - Teardown retires the instance; `--retire-only` retires one whose machine is gone.
 - **The product contract** (one file, like Kubernetes' downward API):
   - Setup writes `.factory-instance.json` in the checkout, with the environment, the instance, its record name, the
-    machine, its labels, its address and its generation, and keeps the file out of git.
+    machine, its labels, its address and its generation, and keeps the file out of git. The same contract, for a
+    container, is `.factory-instance.env` (`FACTORY_INSTANCE_URL`, `FACTORY_INSTANCE`, `FACTORY_ENVIRONMENT`,
+    `FACTORY_MACHINE`): the product's own address comes from here, so it has one owner, the record.
   - The product's deployer reads it for which record to act on and which generation it holds.
   - Teardown deletes it.
   - The product's commands also see it as `FACTORY_INSTANCE_FILE`.
@@ -217,7 +219,8 @@ FamilyOffice's rules and its deployer's hold check.
   `--take` replaces only a holder that doesn't answer healthy.
 - **A silent instance is skipped, never deleted by itself:** its deployer checks in every tick; one not seen within
   `silent_after_minutes` is skipped by rollouts and left out of the floor, and a person retires it from the Desk.
-- **The product contract is one file,** `.factory-instance.json`, written by setup and removed by teardown.
+- **The product contract is one,** `.factory-instance.json` and its env form `.factory-instance.env`, written by setup
+  from the record and removed by teardown.
 - **Secrets come from a store** (`[machine.secret_store]`) instead of by hand.
 - **Waves, addresses and health are rules** that hold for any number of instances.
 - **Each instance owns its data** unless the product declares a shared store.

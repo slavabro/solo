@@ -143,13 +143,15 @@ with = ""                     # command run with {file} = the run's digest (e.g.
 review_block = "## Review gate"   # the heading a code PR's body must carry ("" for none)
 # review_check = "python3 scripts/check_review.py"   # or a command that judges the body (stdin; exit 0 passes)
 review_exempt = ["dependabot[bot]"]   # authors whose PRs need no review block
-light_check = "Settings only"     # a check whose success means "settings only": no review block needed
+# A change of settings only (`factory sdlc diff --require settings`, read from the change between its base and its
+# head) needs no review block either: the gate reads it itself, so no CI check makes it.
 docs_only = ["docs/**", "*.md"]   # a mirror of the paths CI skips: a PR touching only these needs its own checks, not the gate
 ci_hold = "python3 scripts/ci_hold.py"     # asked about red CI (env MERGE_HEAD): exit 0 the CI system is re-running it, 2 it is not the code's
 # hold_label = "hold"
 # No longer read (config.RETIRED_KEYS; `factory sdlc check` names each one still set): watch_deploy and risky (the lane
 # waits for the rollout of every change it lands, through [deploy]), method (the lane lands the commit its checks passed
-# on), and [upgrade] max_prs (a run opens one pull request).
+# on), light_check (the gate reads a change of settings only from the change), and [upgrade] max_prs (a run opens one
+# pull request).
 
 [upgrade]                     # what an upgrade run works on; when it runs is a flow (factory sdlc new upgrade --from upgrade)
 ecosystems = ["pip", "npm", "docker"]
@@ -308,7 +310,7 @@ Every key has one home, owned by `confighome.py` (one registry; nothing else lis
 | `[agent]` | `allowed_tools`, `attribution`, `client`, `command`, `dir_args`, `disallowed_tools`, `extra_allowed_tools`, `extra_disallowed_tools`, `interactive_command`, `interactive_isolation_args`, `isolation`, `isolation_args`, `model_args`, `on_denied`, `plugin_args`, `result`, `result_args`, `resume_args`, `session_args`, `sandbox.domains`, `sandbox.excluded`, `sandbox.extra_domains`, `sandbox.format`, `sandbox.hide`, `sandbox.local_binding`, `sandbox.must_run`, `sandbox.tls_service`, `sandbox.write` | live: config branch |
 | `[report]` | `with` | live: config branch |
 | `[upgrade]` | `deprecation_check`, `ecosystems`, `ignore`, `install`, `manifests`, `risky` | live: config branch |
-| `[merge]` | `ci_hold`, `docs_only`, `hold_label`, `light_check`, `review_block`, `review_check`, `review_exempt` | live: config branch |
+| `[merge]` | `ci_hold`, `docs_only`, `hold_label`, `review_block`, `review_check`, `review_exempt` | live: config branch |
 | `[dispatch]` | `ask_kinds`, `auto_approve`, `flows`, `kinds`, `max_parallel` | live: config branch |
 | `[limits]` | `failed_percent`, `lead_hours`, `open_hours`, `repeated_percent`, `rollout_failed_percent`, `window` | live: config branch |
 | `[landing]` | `ask_after_failed_tests`, `ask_after_repair`, `candidates`, `unasked` | live: config branch |
@@ -446,7 +448,7 @@ its pieces. `factory machine setup | teardown` runs the factory's stages in orde
 checkout = "~/MyApp-prod"          # where its clone lives on a machine (~/… or absolute)
 secrets = [".env.prod"]            # required in the checkout; kept in the secret store, never in a backup
 requires = ["docker"]              # tools it needs (git and gh always): setup installs the missing ones
-pieces = ["stack", "db", "host", "own"]   # setup order; teardown runs the reverse (default: the tables' names, sorted)
+pieces = ["stack", "db", "host", "own", "door"]   # setup order; teardown runs the reverse (default: the tables' names, sorted)
 skip = []                          # stages turned off for this part: tools, pause, backup, stop, remove, check, start …
 
 [machine.secret_store]             # where the roles' secrets live: bitwarden, command (any store), folder
@@ -481,11 +483,22 @@ start = ["make smoke", "make deploy-install"]
 backup = ["make backup"]
 stop = ["make deploy-uninstall"]
 remove = []
+
+[machine.production.door]
+kind = "tailnet"                   # tailscale serve over https at the instance's address: one port, a path per service
+compose = "stack"
+serve = [{ service = "frontend", port = 3000 },                         # at the instance's address
+         { service = "temporal-ui", port = 8080, path = "/temporal" }]  # under it
 ```
 
 A production part joins an instance of its first environment (paused, on the release its other instances run) and
 resumes it at the end of setup; teardown pauses it first and retires it last. Setup refuses a place the environment
-doesn't admit and an instance another machine holds (`--take` takes one whose holder no longer answers).
+doesn't admit and an instance another machine holds (`--take` takes one whose holder no longer answers). An instance's address is its environment's `url` unless setup is given one (`--url
+https://minipc.<tailnet>.ts.net:8500`), and it keeps that one on the record: a `tailnet` piece serves it there and
+refuses a port that already serves another system, so one machine serves many. The product reads its address from
+the instance contract, never from a setting of its own: `.factory-instance.json`, and the same as variables in
+`.factory-instance.env` for its containers (`FACTORY_INSTANCE_URL`, `FACTORY_INSTANCE`, `FACTORY_ENVIRONMENT`,
+`FACTORY_MACHINE`; a compose `env_file` with `required: false`).
 
 A role's `requires` lists the tools it needs; setup installs the missing ones (git and `gh` always). `[machine.tools.<name>]`
 changes how one is checked or installed, and `[machine.secret_store]` says where the `secrets` live between machines

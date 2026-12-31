@@ -4,6 +4,7 @@ parts, the record's pause, this machine's record and the CLI, against a stand-in
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import io
 import json
 import shutil
@@ -250,6 +251,7 @@ class Running(MachineTest):
     def test_a_teardown_pauses_the_record_runs_its_steps_retires_and_forgets_the_part(self):
         self.adopt(f"{PROJECT}:production")
         self.hold()
+        (self.checkout / inventory.INSTANCE_ENV_FILE).write_text("FACTORY_INSTANCE=m1\n")
         planned = [self.plan(TEARDOWN, f"{PROJECT}:production")]
         self.host.loose = True
         with contextlib.redirect_stdout(io.StringIO()):
@@ -259,6 +261,7 @@ class Running(MachineTest):
         self.assertTrue(gone.retired)
         self.assertEqual((gone.holder, gone.generation), ("", 1))
         self.assertFalse((self.checkout / inventory.INSTANCE_FILE).exists())
+        self.assertFalse((self.checkout / inventory.INSTANCE_ENV_FILE).exists())
         self.assertIn(("sh", "make backup"), self.host.calls)
         self.assertIn(("sh", "make deploy-uninstall"), self.host.calls)
         self.assertIsNone(record.find(f"{PROJECT}:production"))
@@ -267,6 +270,7 @@ class Running(MachineTest):
     def test_a_failed_step_stops_the_run_and_nothing_after_it_runs(self):
         self.adopt(f"{PROJECT}:production")
         self.hold()
+        (self.checkout / inventory.INSTANCE_ENV_FILE).write_text("FACTORY_INSTANCE=m1\n")
         planned = [self.plan(TEARDOWN, f"{PROJECT}:production")]
         self.host.loose = True
         self.host.sh = lambda command, cwd=None, env=None: Done(2 if command == "make backup" else 0)
@@ -346,7 +350,22 @@ class Running(MachineTest):
         self.assertEqual(contract, {"environment": "production", "instance": "m1", "record_name": "production/m1",
                                     "machine": "m1", "labels": ["canary"], "url": "https://m1.example",
                                     "generation": 1})
+        self.assertEqual((self.checkout / inventory.INSTANCE_ENV_FILE).read_text(),  # the same, for its containers
+                         "FACTORY_ENVIRONMENT=production\nFACTORY_INSTANCE=m1\n"
+                         "FACTORY_INSTANCE_URL=https://m1.example\nFACTORY_MACHINE=m1\n")
         self.assertEqual(record.find(f"{PROJECT}:production").checkout, engine.home_form(self.checkout))
+
+    def test_the_part_carries_the_address_its_instance_will_have_and_teardown_the_one_it_has(self):
+        part, _ = self.plan(SETUP, f"{PROJECT}:production")
+        self.assertEqual(part.options["address"], "https://m1.example")  # its environment's template
+        part, _ = self.plan(SETUP, f"{PROJECT}:production", url="https://m1.example:8500")
+        self.assertEqual(part.options["address"], "https://m1.example:8500")  # the one given
+        self.record.put(None, dataclasses.replace(self.hold(), url="https://m1.example:8500"))
+        part, _ = self.plan(SETUP, f"{PROJECT}:production")
+        self.assertEqual(part.options["address"], "https://m1.example:8500")  # the one it holds here, kept
+        self.adopt(f"{PROJECT}:production")
+        part, _ = self.plan(TEARDOWN, f"{PROJECT}:production")
+        self.assertEqual(part.options["address"], "https://m1.example:8500")
 
     def test_running_setup_again_keeps_the_hold_and_taking_it_moves_the_generation_on(self):
         self.hold(machine="m1", name="m1", generation=3)

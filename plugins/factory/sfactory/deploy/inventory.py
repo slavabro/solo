@@ -23,6 +23,7 @@ from typing import Any
 from .settings import NAME, PLACE_KINDS, DeploySettings, Environment, Instance, Place, record_name
 
 INSTANCE_FILE = ".factory-instance.json"  # in the product's checkout: which instance this machine runs, and its hold
+INSTANCE_ENV_FILE = ".factory-instance.env"  # the same contract as variables, for a container (compose env_file)
 
 
 class InventoryError(ValueError):
@@ -157,7 +158,7 @@ def join(deploy: DeploySettings, root: Path, record: Any, environment: str, name
     same = held and current.holder == machine
     entry = Entry(environment, name, place,
                   tuple(labels) if labels is not None else (current.labels if current else ()),
-                  url or (current.url if same else ""), machine,
+                  kept_url(current, machine, url), machine,
                   current.generation if same else (current.generation if current else 0) + 1,
                   current.since if same else now())
     if same and entry == current:
@@ -168,6 +169,13 @@ def join(deploy: DeploySettings, root: Path, record: Any, environment: str, name
         raise InventoryError(f"{entry.key} changed hands while joining (now {back.holder if back else 'nobody'}): "
                              "another machine joined it at the same time")
     return entry
+
+
+def kept_url(current: Entry | None, machine: str, url: str = "") -> str:
+    """The address an instance joining from `machine` keeps on the record: the one given, else the one it had while
+    this machine held it, else none (its environment's template then fills it, as `resolve` does)."""
+    same = current is not None and not current.retired and current.holder == machine
+    return url or (current.url if same else "")
 
 
 def retire(root: Path, record: Any, environment: str, name: str, machine: str, anyway: bool = False) -> Entry | None:
@@ -189,3 +197,11 @@ def contract(instance: Instance, machine: str) -> dict[str, Any]:
     return {"environment": instance.environment, "instance": instance.name, "record_name": instance.record_name,
             "machine": machine, "labels": list(instance.labels), "url": instance.url,
             "generation": instance.generation}
+
+
+def contract_env(contract: dict[str, Any]) -> str:
+    """`.factory-instance.env`: what a product's containers read of the contract, as `KEY=value` lines (a compose
+    `env_file`): its address is the instance's, set once, on the record, never again by hand in the product."""
+    pairs = {"FACTORY_ENVIRONMENT": contract["environment"], "FACTORY_INSTANCE": contract["instance"],
+             "FACTORY_INSTANCE_URL": contract["url"], "FACTORY_MACHINE": contract["machine"]}
+    return "".join(f"{k}={v}\n" for k, v in pairs.items())

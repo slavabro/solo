@@ -190,7 +190,7 @@ def main(argv: list[str], repo: Path | None = None) -> int:
         if args.cmd == "pipeline":
             ci_settings, found = control.pipeline(root, args.id)
             if found is None:
-                print(f"factory ci: no pipeline {args.id} among the newest 100", file=sys.stderr)
+                print(f"factory ci: the CI system has no pipeline {args.id}", file=sys.stderr)
                 return 1
             print(json.dumps(control.view_summary(found, ci_settings.gate, now), indent=2) if args.json
                   else pipeline_text(found, ci_settings.gate, now))
@@ -232,7 +232,7 @@ def main(argv: list[str], repo: Path | None = None) -> int:
             files = provider.ci_files(None)
             problems = (provider.router_problems(files) + provider.suite_problems(files)
                         + provider.branch_problems(files, f"{lane.BRANCH}1") + provider.concurrency_problems(files)
-                        + provider.trigger_problems(files, cfg.default_branch))
+                        + provider.trigger_problems(files, cfg.default_branch) + provider.never_run_problems(files))
             for p in problems:
                 print(p)
             if problems:

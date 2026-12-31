@@ -143,6 +143,37 @@ access to the repo; reading runners needs admin, as GitHub requires).
 
 A project without `[ci]` is shown, not steered: its page says what to add.
 
+## The record of runs
+
+No face asks the CI system. The factory keeps a copy of each project's CI (`sfactory/ci/store.py`, `ci-runs.db` in the
+state folder): its runs for the record's window (engine.toml `retention_days`), each run's jobs, a re-run's earlier
+attempts, and what the CI system last said of where runs go (the routing, the runners, each target's health, the
+default branch's newest commit and its tests). A projection: the CI system is the record, and the copy is rebuilt by
+reading it again.
+
+- **One reader on a clock.** The `ci` feed (`engine/feedkinds.py`, one per project on a forge: a local checkout has
+  no CI system to read, and its faces ask as before; `sfactory/ci/feed.py` is its read) keeps the copy, as every feed keeps its source's (docs/designs/platform.md §5): pull at its interval, a full
+  read of the window at its reconcile interval, and a GitHub `workflow_run` event pushes a read where push is on. So
+  what the faces cost the CI system does not grow with the pages open, the people looking or the history's length.
+- **A read asks only what is behind.** Nothing going on is told by one call (no held run is unfinished, and the runs
+  started since the newest held one are as held); the whole picture (the runs going, their jobs, the routing, the
+  runners) is asked while something goes on, on a pushed event and on a full read. CI control's tick asks the CI
+  system itself, as it acts on what it reads, and keeps what it read (`control.keep`), so a project it steers is
+  listed once a tick and not again by its feed. The newest commit's tests are asked again when the branch moved or
+  that commit's runs changed. What the one call cannot see, a run of before the newest held one run again by hand
+  while nothing else goes on, shows at the next pushed event or full read.
+- **Every face reads the copy** through the same port (`sfactory/ci/held.py`): the CI pages, a run's page, the Tests
+  part, the API's `ci` and `tests` reads. A change to the copy tells the Desk, which pushes the pages that show it. A
+  run the copy does not hold (older than the window, or started since the last read) is asked of the CI system once.
+  `factory ci status` and `factory ci pipeline` read the copy while a feed keeps it on this machine (its last read is
+  younger than its reconcile interval), and the CI system itself otherwise. A copy its feed could not bring up to
+  date says so in the snapshot's `error`, with why.
+- **Flows ask the CI system itself.** What a step, the lane, CI control or support acts on is never the copy
+  (`providers.for_project`).
+- **A new copy fills by itself.** Each read of the feed asks one round of the finished runs whose jobs it does not
+  hold yet (`control.fill`, the newest first), so usual times and the week's figures fill in the background and no
+  view waits on them or asks for them.
+
 ## Commands
 
 | Command | Does |
@@ -152,7 +183,7 @@ A project without `[ci]` is shown, not steered: its page says what to add.
 | `factory ci use pool,hosted` · `factory ci use default` | the live order; CI control routes by it at once |
 | `factory ci tick` | one pass of CI control now (what the engine does every `poll_seconds`) |
 | `factory ci init` | write the router workflow from `[ci]`, the suite workflow when `[ci.suites]` declares a suite, and the test workflows' triggers ("What starts them" below) |
-| `factory ci check` | `[ci]` is valid, every job follows the router, every pull request workflow cancels its superseded runs, and nothing but the factory starts the full tests; exit 1 with each problem |
+| `factory ci check` | `[ci]` is valid, every job follows the router, every pull request workflow cancels its superseded runs, nothing but the factory starts the full tests, and no part of them runs only on a pull request while they start on none; exit 1 with each problem |
 
 ## The full tests
 
@@ -184,8 +215,14 @@ lane act on and every face shows.
 One CI-port call starts them: `Provider.start(commit, name)`. It starts nothing on a commit that has a run of them,
 going or ended: a commit is tested once, and the CI system's own record of the commit is the rule, so a result from
 the lane, an earlier test step or a pull request's own trigger is kept. Running a red commit again is `rerun`'s,
-never `start`'s. GitHub Actions starts them by force-pushing the commit to `lane/<name>`, which the test workflows'
-`lane/**` push trigger runs on. A refusal for good (a branch rule, no permission: `merge/gitrepo.py` `refused`, the one
+never `start`'s. GitHub Actions starts them with a push of the commit to `lane/<name>`, which the test workflows'
+`lane/**` push trigger runs on, and the push carries the commit's change: the branch first stands where the change
+starts (the commit's merge base with the default branch, or its parent once it is on it), on a commit that changes
+nothing and says `[skip ci]` (GitHub's words for a push that starts no workflow), and the next push moves it to the
+commit. GitHub reads a push's `paths` and `paths-ignore` between its before and after, so a workflow with those filters
+starts exactly when the change touches what it tests. A branch made right at a commit GitHub already has (a pull
+request's head) would carry no change at all, and such a workflow would start nothing. A branch already at the commit
+is a start on its way, and nothing is pushed again. A refusal for good (a branch rule, no permission: `merge/gitrepo.py` `refused`, the one
 reading of git's words) is `StartRefused`; a CI system it could not reach is a `ProviderError`, and the step runs again.
 Its other half, `Provider.forget(name)`, drops what a start left under a name once nothing reads it (on GitHub Actions,
 the `lane/<name>` branch): the lane calls it for a change's names when it lands, is put out or is closed, and for the
@@ -206,8 +243,9 @@ how the measures tell where a run happened, never by a CI system's branches.
 
 Who calls it:
 
-- **the lane** (`factory pr lane`), under the pull request's number: each built candidate (published to `lane/<n>`, then
-  started), a head already current with main, and the default branch's newest commit when it has no tests (it reached
+- **the lane** (`factory pr lane`), under the pull request's number: each built candidate (the start is its one push
+  to `lane/<n>`, which publishes it; a push of the lane's own over an older candidate would carry what the base moved
+  by, not the change), a head already current with main, and the default branch's newest commit when it has no tests (it reached
   main outside the lane) and reads as work by the rule below (not docs-only, and CI runs here), without holding the
   queue on it. A start the CI system refused for good is kept on the
   queue's entry and the lane holds, trying that start again first on each pass until it goes through.
@@ -255,14 +293,14 @@ fix the yes at the merge question stands (`factory pr unasked`), whatever files 
 
 ### This week's measures
 
-`sfactory/ci/measure.py` `week()` reads the last seven days from records the factory already holds; nothing is stored
-for them but a finished run's earlier attempts, held in the CI memory beside its jobs. A figure whose source could
-not be read says "not read" and why, never 0.
+`sfactory/ci/measure.py` `week()` reads the last seven days from records the factory already holds: the copy of the
+project's CI ("The record of runs"), the lane's queue and the run log. A figure whose source could not be read says
+"not read" and why, never 0.
 
-A finished run's jobs and earlier attempts are asked of the CI system once and held as each answer comes, keyed by
-the run and its attempt (an entry an earlier engine held by the run alone still serves a run on its first attempt), so
-a read cut short keeps what it read. One read asks at most one round of calls about the finished runs it does not
-hold, side by side: `[at_once] remote` calls, the most the forge takes at once (`ci/control.py` `Round`). A run's jobs
+A finished run's jobs and earlier attempts are asked of the CI system once and held in the copy as each answer comes,
+keyed by the run and its attempt, so a read cut short keeps what it read. The feed's read asks them; a face that reads
+the copy asks nothing, and one that reads the CI system itself (a machine with no feed) asks as the feed does. One
+read asks at most one round of calls about the finished runs it does not hold, side by side: `[at_once] remote` calls, the most the forge takes at once (`ci/control.py` `Round`). A run's jobs
 are one call; its earlier attempts are what the CI system says they cost (`Provider.attempts_calls`: on GitHub, three
 for each earlier attempt, the attempt, its jobs and its failed jobs' log), asked one after another; a run that alone
 costs more than a round is read by a round of its own. The runs still going change, and are asked at every read. The
@@ -274,11 +312,11 @@ page past that is asked; a list that came back with fewer runs than GitHub count
 one second, which GitHub gives no way past, fail the read in words: the figures then say "not read" and why, never
 the 1,000 as the week's. A read therefore costs
 the list and at most one round of calls, and waits about as long as the longest run's calls in turn, however many runs
-the week holds, so no face, API caller or Desk stop waits on a cold memory. (Measured on this project, 846 runs: reads
+the week holds, so no face, API caller or Desk stop waits on a cold copy. (Measured on this project, 846 runs: reads
 of jobs took 9 to 12 s each; the read that reached the re-runs' attempts and logs took 38.5 s, inside an agent's box
 that refuses the log's download host, before attempts were charged their calls.) The CI page's snapshot asks its runs' jobs side by side the same way. Until every run of the week is read, the CI
 system's figures say "N of M runs read so far" and the next read goes on from there; never a partial sum shown as the
-week's. A pipeline's usual times read the same way: the runs held, and one round more.
+week's. A pipeline's usual times read the same way: the runs whose jobs are held.
 
 | Figure | From |
 |---|---|
@@ -290,7 +328,7 @@ week's. A pipeline's usual times read the same way: the runs held, and one round
 | The lane now (waiting, the longest wait) and landings an hour it can do (`[landing] candidates` × an hour ÷ the median test at landing) | the lane's queue, the clock figure and the setting |
 
 The flaky list names a test by the failure lines of the runners in `sfactory/ci/testnames.toml` (unittest, pytest, go
-test, jest), read once when the attempt is first read: the CI memory holds the tests a log names, never the log. A
+test, jest), read once when the attempt is first read: the copy holds the tests a log names, never the log. A
 runner it does not hold gets the list by check only, until an entry is added there.
 
 ### The settings that steer them
@@ -334,7 +372,9 @@ A workflow that is not the full tests (a CodeQL scan, a docs check on pull reque
   another branch or on every push to a pull request, one that does not start them on pull requests when
   `pull_requests` asks it, one the factory cannot rewrite, and a workflow on `workflow_run` of them whose `branches`
   match no lane branch (a deploy on `branches: [main]`): it would never start again, so have it listen for `lane/**`
-  or start it another way. The Tests sentence on every face makes its promise ("They start only where the factory
+  or start it another way. With `pull_requests` off it also names each job or step of the full tests whose `if:` holds
+  only on a pull request (it needs `github.event_name == 'pull_request'` in every way it can hold), which never runs
+  now (`Provider.never_run_problems`); a condition the reading cannot be sure of (a function, a negation) is left out. The Tests sentence on every face makes its promise ("They start only where the factory
   starts them") only when none of their own workflows breaks it, and otherwise names the first that does, by its
   sentence (a problem's first line, as the port's contract makes it: `providers.problem_sentence`; a block to copy
   after it is for `check` and the refusal); a workflow on `workflow_run` of them is left to `check`.

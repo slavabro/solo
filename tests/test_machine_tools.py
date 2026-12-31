@@ -5,6 +5,7 @@ and checked again; what can't be installed is said in words."""
 from __future__ import annotations
 
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -58,6 +59,21 @@ class CatalogTest(unittest.TestCase):
         self.assertEqual(cat.check("docker"), "docker info")
         self.assertIn("get.docker.com", cat.install("docker", "apt"))  # the factory's default stays
         self.assertEqual(cat.install("jq", "dnf"), "sudo dnf install -y jq1")
+
+    def test_every_install_command_the_factory_ships_is_one_sh_reads(self):
+        cat = tools.catalog()
+        for name in cat.tools:
+            for manager in (*cat.managers, None):
+                command = cat.install(name, manager)
+                with self.subTest(tool=name, manager=manager):
+                    done = subprocess.run(["sh", "-n", "-c", command], capture_output=True, text=True, check=False)
+                    self.assertEqual(done.returncode, 0, done.stderr)
+
+    def test_the_bitwarden_cli_installs_without_snap_which_many_linux_machines_lack(self):
+        command = tools.catalog().install("bw", "apt")
+        self.assertNotIn("snap", command)
+        self.assertIn("vault.bitwarden.com/download/?app=cli&platform=linux", command)
+        self.assertIn("npm install -g @bitwarden/cli", command)  # where Bitwarden has no build of its own
 
     def test_the_package_manager_is_the_platforms_first_found_or_the_machines_choice(self):
         cat = tools.catalog()

@@ -1165,7 +1165,10 @@ class InboxRenderTest(unittest.TestCase):
                        {"id": "mockup", "name": "Mockup", "group_name": "The change", "applies": True, "text": "x",
                         "items": [{"name": "m.html", "from": "design", "seq": 1}]},
                        {"id": "documents", "name": "Documents", "group_name": "The change", "applies": True, "text": "x",
-                        "items": [{"path": "docs/x/design.md", "title": "The export design", "kind": "text"}]}],
+                        "items": [{"path": "docs/x/design.md", "title": "The export design", "kind": "text"}]},
+                       {"id": "scope", "name": "Scope", "group_name": "The change", "applies": True, "text": "2 files.",
+                        "items": [{"path": "engine/a.py", "rules": False, "in_flight": []},
+                                  {"path": "CLAUDE.md", "rules": True, "in_flight": []}]}],
              "files": [{"name": "notes.md", "from": "write", "text": "# Notes", "missing": False, "seq": 1}],
              "form": {"template": "pr-review", "sections": [{"title": "Verdict", "answer": "Approve."}],
                       "boxes": ["Tests cover the change"]}}
@@ -1175,6 +1178,9 @@ class InboxRenderTest(unittest.TestCase):
         self.assertNotIn("Doesn’t apply to this run.", page)
         self.assertIn('<a href="/changed?run=demo-1&amp;path=docs%2Fx%2Fdesign.md">The export design</a>', page)
         self.assertIn('href="/kept?run=demo-1&amp;seq=1&amp;name=m.html"', page)
+        # a view that lists files as data (what a design declares), not documents: its words, then the files
+        self.assertIn('2 files.', page)
+        self.assertIn('<ul class="plain"><li>engine/a.py</li><li>CLAUDE.md</li></ul>', page)
         self.assertIn('<input type="checkbox" name="box-0">Tests cover the change', page)
         self.assertIn('name="outcome" value="approved"', page)
         self.assertIn("no longer waiting", inbox_pages.decide_page(settings, b, "tok", waiting=False))

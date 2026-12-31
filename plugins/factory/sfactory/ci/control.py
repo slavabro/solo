@@ -10,9 +10,13 @@ What a tick does, in order:
 3. re-runs the pipelines a re-run would place again (policy.rescues): jobs left queued on a target CI moved away
    from, and runs the CI system refused while CI was somewhere that can't take them.
 
-Its memory between ticks (since when each target has been down), the jobs of the finished runs a usual is read from
-(`held_jobs`) and the moves it made live in the factory's state folder (`ci/`, sfactory/stores.py), so the history
-survives restarts and the Desk shows it.
+Its memory between ticks (since when each target has been down) and the moves it made live in the factory's state
+folder (`ci/`, sfactory/stores.py), so the history survives restarts and the Desk shows it.
+
+What a read of the CI system itself found is kept (`keep`) in the factory's copy of the project's CI (ci/store.py),
+which a feed keeps current (ci/feed.py) and every face reads (`reader`, ci/held.py): the runs, each run's jobs, and
+what the CI system said of where runs go. A finished run's jobs and a re-run's earlier attempts are held there as they
+are first asked (`held_jobs`, `held_attempts`).
 """
 
 from __future__ import annotations
@@ -32,10 +36,12 @@ from .. import engine as install
 from ..events import CI_BRANCH, LANE_HEADS
 from ..merge.checks import DOCS_ONLY, NO_CI
 from ..ui import fmt
+from . import held as held_mod
 from . import policy
+from . import store as store_mod
 from . import view as view_mod
 from . import write as write_mod
-from .model import Attempt, Health, Job, Pipeline, Snapshot, State
+from .model import Attempt, Health, Pipeline, Snapshot, State
 from .providers import Provider, ProviderError, TriggerError, for_project
 from .settings import CiSettings, CiSettingsError
 
@@ -83,10 +89,12 @@ def read_memory(name: str) -> dict:
 
 
 def write_memory(name: str, data: dict) -> None:
+    """Write the memory: the keys it holds (MEMORY) and nothing else, so what an earlier build kept there beside them
+    (the finished runs' jobs and attempts, now the copy's: ci/store.py) goes at the first write."""
     path = _memory_path(name)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(data, sort_keys=True))
+    tmp.write_text(json.dumps({k: v for k, v in data.items() if k in MEMORY}, sort_keys=True))
     os.replace(tmp, path)
 
 
@@ -127,6 +135,9 @@ def moves(name: str, limit: int | None = None) -> tuple[dict, ...]:
 
 
 REFUSED = "refused_drops"  # the memory's key for what the CI system refused for good to drop, by the name started under
+# what the memory holds: the tick's state between ticks (since when each target is down, when it last checked, where
+# runs go, the targets held as refused and the refusals counted) and the drops refused for good
+MEMORY = ("down_since", "checked_at", "target", "held", "seen", REFUSED)
 
 
 def refuse_drop(name: str, left: str, reason: str, now: float | None = None) -> None:
@@ -198,6 +209,7 @@ class Read:
     note: str = ""
     held: dict[str, float] = field(default_factory=dict)  # targets refused on billing, held since (policy.hold_refused)
     seen: dict[str, float] = field(default_factory=dict)  # the newest refusal counted per target (kept by tick)
+    said: dict[str, Health] = field(default_factory=dict)  # each target's health as the CI system said it, before the holds
 
 
 def read(proj: Project, provider: Provider, now: float) -> Read:
@@ -219,9 +231,35 @@ def read(proj: Project, provider: Provider, now: float) -> Read:
     memory = read_memory(proj.name)
     held, seen = (_times(memory.get(k)) for k in ("held", "seen"))
     refused, started = policy.refusals(pipelines, s.targets)
-    health, held, seen = policy.hold_refused({name: provider.health(t, runners, now) for name, t in s.targets.items()},
-                                             refused, started, held, seen, now, s.refused_retry_minutes * 60)
-    return Read(live, order, source, health, runners, pipelines, note, held, seen)
+    said = {name: provider.health(t, runners, now) for name, t in s.targets.items()}
+    health, held, seen = policy.hold_refused(said, refused, started, held, seen, now, s.refused_retry_minutes * 60)
+    return Read(live, order, source, health, runners, pipelines, note, held, seen, said)
+
+
+def keep(name: str, r: Read, now: float) -> int:
+    """Keep what a read of the CI system itself found (`read` through its own port: the feed's, the tick's) in the
+    factory's copy: the runs with their jobs, and where runs go; how many runs are new or changed. Never called with
+    what was read from the copy."""
+    store = store_mod.CiStore()
+    changed = store.keep_runs(name, r.pipelines)
+    store.keep_routing(name, store_mod.Routing(r.live, tuple(r.runners), r.said))
+    store.pictured(name, now)
+    return changed
+
+
+def reader(proj: Project, now: float, held: bool = False) -> Provider:
+    """The project's CI for a face: the copy the factory holds (ci/held.py) while a feed keeps it current on this
+    machine (`Feed.kept`), else the CI system itself. `held`: the copy whatever its age (the engine's faces, where the
+    feed runs: a copy its feed could not bring up to date says so, `Held.behind`, and no face asks in its place). A
+    project no feed keeps a copy of (`store.fed`) is always read from the CI system itself."""
+    system = for_project(proj.root, proj.settings)
+    if not store_mod.fed(proj.name):
+        return system
+    if held:
+        return held_mod.Held(system, proj.name)
+    feed = store_mod.CiStore().feed(proj.name)
+    return held_mod.Held(system, proj.name) if feed is not None and feed.source == system.name and feed.kept(now) \
+        else system
 
 
 def _times(kept: object) -> dict[str, float]:
@@ -232,14 +270,15 @@ def _with_jobs(provider: Provider, p: Pipeline) -> Pipeline:
     return replace(p, jobs=provider.jobs(p))
 
 
-def snapshot(root: Path, provider: Provider | None = None, now: float | None = None) -> Snapshot:
-    """One project's CI now. A part that can't be read leaves `error` saying why; the rest is what could be read."""
+def snapshot(root: Path, provider: Provider | None = None, now: float | None = None, held: bool = False) -> Snapshot:
+    """One project's CI now, as the factory holds it (`reader`, which `held` is for). A part that can't be read leaves
+    `error` saying why; the rest is what could be read."""
     now = time.time() if now is None else now
     try:
         proj = project(root)
     except (config_mod.ConfigError, CiSettingsError, OSError) as e:
         return Snapshot(Path(root).name, "", (), "file", "", False, error=str(e))
-    provider = provider or for_project(proj.root, proj.settings)
+    provider = provider or reader(proj, now, held)
     s = proj.settings
     try:
         files = provider.ci_files(config_mod.revision(proj.root, proj.default_branch).code)
@@ -252,10 +291,11 @@ def snapshot(root: Path, provider: Provider | None = None, now: float | None = N
     found = will_rescue(policy.stuck(r.pipelines, s.targets, r.health, r.live.get("target", ""), now,
                                      s.stall_minutes * 60), r.pipelines)
     plumbing = provider.plumbing()
-    tip, tip_ci, tip_error = tip_of(proj.root, proj.default_branch, provider)
+    copy = provider if isinstance(provider, held_mod.Held) else None
+    tip, tip_ci, tip_error = (copy.tip() if copy else None) or tip_of(proj.root, proj.default_branch, provider)
     return Snapshot(proj.name, s.provider, r.order, r.order_source, r.live.get("target", ""), ok, s.declared,
                     tuple(problems), dict(s.targets), r.health, tuple(r.runners), tuple(r.pipelines), tuple(found),
-                    s.gate, moves(proj.name), error=r.note,
+                    s.gate, moves(proj.name), error="; ".join(filter(None, (r.note, copy.behind() if copy else ""))),
                     views={p.id: view_mod.build(p, s, plumbing) for p in r.pipelines if p.jobs is not None},
                     fields=write_mod.to_fields(s), superseded=tuple(superseded), default_branch=proj.default_branch,
                     tip=tip, tip_ci=tip_ci, tip_error=tip_error)
@@ -320,21 +360,19 @@ def will_rescue(found: list, pipelines: list[Pipeline]) -> list:
     return [replace(x, rescue=x.pipeline.id in chosen) for x in found]
 
 
-HELD = "jobs"  # the memory's key for the finished runs' jobs a usual is read from (held_jobs)
-
-
-def pipeline(root: Path, pipeline_id: str, provider: Provider | None = None,
-             now: float | None = None) -> tuple[CiSettings, view_mod.View | None]:
+def pipeline(root: Path, pipeline_id: str, provider: Provider | None = None, now: float | None = None,
+             held: bool = False) -> tuple[CiSettings, view_mod.View | None]:
     """One pipeline's meaning (view.py), with its usual times from the earlier passing runs of the same workflow on any
     branch (the full tests run where a flow starts them, not on the default branch) the record's window holds
-    (engine.toml `retention_days`): those held, and one round more (`Round`), so a view never waits on a cold memory
-    and each one reads further; None when the CI system has no such pipeline."""
+    (engine.toml `retention_days`): those whose jobs are held, and one round more where no feed reads them (`Round`),
+    so a view never waits on a cold copy; None when the CI system has no such pipeline. `held` as `reader` takes it."""
+    now = time.time() if now is None else now
     proj = project(root)
-    provider = provider or for_project(proj.root, proj.settings)
+    provider = provider or reader(proj, now, held)
     found = provider.pipeline(pipeline_id)
     if found is None:
         return proj.settings, None
-    until = found.created if found.created is not None else (time.time() if now is None else now)
+    until = found.created if found.created is not None else now
     since = until - install.shared().retention_days * fmt.DAY
 
     def older(got: list[Pipeline]) -> bool:  # listed newest first: a page reaching past the window is the last
@@ -352,16 +390,22 @@ class Round:
     calls at once (`[at_once] remote`, the most calls the forge takes at once), asked side by side. A run's jobs cost
     one call; its earlier attempts cost what its provider says they ask (`Provider.attempts_calls`), each run's in
     turn, so a read waits about as long as the longest run's calls one after another, however many runs the window
-    holds, and a caller (a face, the Desk's stop) never waits on a cold memory. The runs past it are left for the next
-    read, which goes on from them, since what each read asks is held as it comes. `held_jobs` and `held_attempts` draw
-    on the same round, so one read asks at most one round of calls over both; a run that alone costs more than a whole
-    round is read by a round of its own (`take`), so it is never left out for good."""
+    holds, and a caller never waits on a cold copy. The runs past it are left for the next read, which goes on from
+    them, since what each read asks is held as it comes. `held_jobs` and `held_attempts` draw on the same round, so
+    one read asks at most one round of calls over both; a run that alone costs more than a whole round is read by a
+    round of its own (`take`), so it is never left out for good. A face that reads the copy a feed keeps asks nothing
+    (`of`): the feed's own read asks the round (ci/feed.py), so the copy fills whether or not anyone looks."""
     left: int
     fresh: bool = True  # nothing taken from it yet
 
     @classmethod
     def one(cls) -> Round:
         return cls(atonce.machine().remote)
+
+    @classmethod
+    def of(cls, provider: Provider) -> Round:
+        """The round a read through `provider` asks: none when it reads the copy, one of the CI system itself."""
+        return cls(0, fresh=False) if isinstance(provider, held_mod.Held) else cls.one()
 
     def take(self, costs: list[int]) -> int:
         """How many of the runs, in their order, this round asks, each `costs` calls: up to the first that does not
@@ -375,29 +419,19 @@ class Round:
         return got
 
 
-def _hold(name: str, section: str, runs: list[Pipeline], since: float, round_: Round | None,
-          load: Callable[[dict, Pipeline], Any], ask: Callable[[Pipeline], Any],
-          store: Callable[[Pipeline, Any], dict], cost: Callable[[Pipeline], int] = lambda p: 1) -> list[Any]:
-    """Each of `runs` (finished, newest first) with what the memory's `section` holds of it (`load`), else what `ask`
-    asks the CI system, for as many as `round_` leaves (a fresh round when None), each charged the calls `ask` makes
-    for it (`cost`), the newest first; None for a run past it. Each answer is held as it comes (`store`, keyed by the run and its attempt), so a read cut short keeps what it
-    read and the next one goes on from there; an entry older than `since` (the record's window) is dropped."""
-    held = read_memory(name).get(section, {})
-    held = held if isinstance(held, dict) else {}
-    found = [load(held, p) for p in runs]
+def _hold(runs: list[Pipeline], held: list[Any], round_: Round, ask: Callable[[Pipeline], Any],
+          hold: Callable[[Pipeline, Any], None], cost: Callable[[Pipeline], int] = lambda p: 1) -> list[Any]:
+    """Each of `runs` (finished, newest first) with what the copy holds of it (`held`, None where it holds nothing),
+    else what `ask` asks the CI system, for as many as `round_` leaves, each charged the calls `ask` makes for it
+    (`cost`), the newest first; None for a run past it. Each answer is held as it comes (`hold`), so a read cut short
+    keeps what it read and the next one goes on from there."""
+    found = list(held)
     missing = [i for i, got in enumerate(found) if got is None]
-    asked = missing[:(round_ or Round.one()).take([cost(runs[i]) for i in missing])]
+    asked = missing[:round_.take([cost(runs[i]) for i in missing])]
 
     def one(i: int) -> Any:
-        p = runs[i]
-        got = ask(p)
-        entry = {f"{p.id}/{p.attempt}": store(p, got)}
-
-        def keep(m: dict) -> dict:
-            was = m.get(section) if isinstance(m.get(section), dict) else {}
-            return {**m, section: {k: v for k, v in {**was, **entry}.items()
-                                   if isinstance(v, dict) and (v.get("at") or 0) >= since}}
-        update_memory(name, keep)
+        got = ask(runs[i])
+        hold(runs[i], got)
         return got
 
     for i, got in zip(asked, atonce.run(one, asked, atonce.machine().remote)):
@@ -405,39 +439,17 @@ def _hold(name: str, section: str, runs: list[Pipeline], since: float, round_: R
     return found
 
 
-def _held_entry(held: dict, p: Pipeline) -> object:
-    """What the memory holds for the run `p`: its entry by run and attempt; for a run on its first attempt, an entry an
-    earlier engine held by the run alone (its jobs are that attempt's, and a finished run's never change). A run on a
-    later attempt held by the run alone is asked again: which attempt was held cannot be known."""
-    kept = held.get(f"{p.id}/{p.attempt}")
-    return held.get(p.id) if kept is None and p.attempt <= 1 else kept
-
-
 def held_jobs(name: str, provider: Provider, runs: list[Pipeline], since: float,
               round_: Round | None = None) -> list[Pipeline]:
     """`runs` (finished, newest first), each with its jobs; `jobs` None for a run this read did not reach (`Round`).
-    A finished run's jobs never change, so each run's are asked of the CI system once and held in the memory, keyed by
-    the run and its attempt (a re-run keeps its run's id, and its jobs are its last attempt's), until the run is older
-    than `since` (the record's window): a view costs calls only for the runs it has not seen, at most one round of
-    them. What is held is what a usual reads of a job: its name, state and times."""
-    got = _hold(name, HELD, runs, since, round_, lambda held, p: _jobs_of(_held_entry(held, p)),
-                lambda p: tuple(provider.jobs(p)),
-                lambda p, jobs: {"at": p.created, "jobs": [[j.name, j.state.value, j.created, j.started, j.finished]
-                                                           for j in jobs]})
+    A finished run's jobs never change, so each run's are asked of the CI system once and held in the copy
+    (ci/store.py), keyed by the run and its attempt (a re-run keeps its run's id, and its jobs are its last
+    attempt's), until the run is older than `since` (the record's window): a read costs calls only for the runs not
+    held, at most one round of them."""
+    store = store_mod.CiStore()
+    got = _hold(runs, store.jobs(name, runs), round_ or Round.of(provider), lambda p: tuple(provider.jobs(p)),
+                lambda p, jobs: store.hold_jobs(name, p, jobs, since))
     return [replace(p, jobs=jobs) for p, jobs in zip(runs, got)]
-
-
-def _jobs_of(kept: object) -> tuple[Job, ...] | None:
-    """A held run's jobs; None when it isn't held, or what is held can't be read (it is asked again)."""
-    if not isinstance(kept, dict) or not isinstance(kept.get("jobs"), list):
-        return None
-    try:
-        return tuple(Job("", str(n), State(st), c, s, f) for n, st, c, s, f in kept["jobs"])
-    except (TypeError, ValueError):
-        return None
-
-
-ATTEMPTS = "attempts"  # the memory's key for the finished runs' earlier attempts the week's re-runs read
 
 
 def held_attempts(name: str, provider: Provider, runs: list[Pipeline], since: float,
@@ -445,33 +457,25 @@ def held_attempts(name: str, provider: Provider, runs: list[Pipeline], since: fl
                   round_: Round | None = None) -> list[tuple[Pipeline, tuple[Attempt, ...] | None]]:
     """`runs` (finished, each on its second attempt or more, newest first), each with its earlier attempts; None for a
     run this read did not reach (`Round`). Finished attempts never change, so each run's are asked of the CI system
-    once and held in the memory as they come, keyed by the run and its attempt, until the run is older than `since`
+    once and held in the copy as they come, keyed by the run and its attempt, until the run is older than `since`
     (the record's window), as held_jobs holds its jobs. A log is read once, as it comes: what is held is the (job,
-    test) pairs `named` finds in it, never the log itself, so the memory stays small."""
-    got = _hold(name, ATTEMPTS, runs, since, round_, lambda held, p: _attempts_of(held.get(f"{p.id}/{p.attempt}")),
+    test) pairs `named` finds in it, never the log itself, so the copy stays small."""
+    store = store_mod.CiStore()
+    got = _hold(runs, store.attempts(name, runs), round_ or Round.of(provider),
                 lambda p: tuple(replace(a, log="", tests=named(a.log)) for a in provider.attempts(p)),
-                lambda p, attempts: {"at": p.created, "attempts": [[a.number, a.conclusion, list(a.failed), a.minutes,
-                                                                    [list(t) for t in a.tests]] for a in attempts]},
-                provider.attempts_calls)
+                lambda p, attempts: store.hold_attempts(name, p, attempts, since), provider.attempts_calls)
     return list(zip(runs, got))
 
 
-def _attempts_of(kept: object) -> tuple[Attempt, ...] | None:
-    """A held run's earlier attempts; None when they aren't held, or what is held can't be read (asked again)."""
-    if not isinstance(kept, dict) or not isinstance(kept.get("attempts"), list):
-        return None
-    try:
-        return tuple(Attempt(int(n), str(c), tuple(str(x) for x in f), float(m),
-                             tests=tuple((str(j), str(t)) for j, t in _listed(tests)))
-                     for n, c, f, m, tests in kept["attempts"])
-    except (TypeError, ValueError):
-        return None  # held in another shape (an earlier one kept the log itself): asked again
-
-
-def _listed(value: object) -> list:
-    if not isinstance(value, list):
-        raise TypeError("not a list")
-    return value
+def fill(name: str, provider: Provider, since: float, named: Callable[[str], tuple[tuple[str, str], ...]]) -> int:
+    """One round (`Round.one`) of the finished runs the copy holds since `since` whose jobs or earlier attempts it
+    does not hold yet, asked of the CI system `provider` and held, the newest first; how many runs are still to
+    read. The feed's: each of its reads asks a round, so the copy fills in the background, however far it is behind."""
+    done = [p for p in store_mod.CiStore().runs(name, since) if p.state.finished]
+    round_ = Round.one()
+    jobs = held_jobs(name, provider, done, since, round_)
+    again = held_attempts(name, provider, [p for p in done if p.attempt > 1], since, named, round_)
+    return len({p.id for p in jobs if p.jobs is None} | {p.id for p, attempts in again if attempts is None})
 
 
 # What every refusal over branch waits says after the runs, a line each: the person's act that ends the block
@@ -534,6 +538,8 @@ def tick(root: Path, provider: Provider | None = None, now: float | None = None,
         record_move(proj.name, entry)
         report.append(f"CI now runs on {target.name} (was {current or 'not set'}): {decision.why}")
         current = target.name
+        r = replace(r, live=provider.live())  # what it just changed, as the CI system now says it
+    keep(proj.name, r, now)  # the tick asked the CI system itself: the copy every face reads follows it at once
     update_memory(proj.name, lambda m: {**m, "down_since": down, "checked_at": now, "target": current, "held": r.held,
                                         "seen": r.seen})
     ok, _ = routable(provider, config_mod.revision(proj.root, proj.default_branch).code)

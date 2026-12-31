@@ -22,6 +22,9 @@ from ci_contract import StartContract, TriggerContract  # noqa: E402
 from sfactory import atonce, config  # noqa: E402
 from sfactory import engine as install  # noqa: E402
 from sfactory.ci import cli, control, github, graph, measure, policy, providers, view, write  # noqa: E402
+from sfactory.ci import store as store_mod  # noqa: E402
+from sfactory.ci.store import CiStore  # noqa: E402
+from sfactory.merge.gitrepo import PlainGit  # noqa: E402
 from sfactory.ui import fmt  # noqa: E402
 from sfactory.ci.model import Attempt, Health, Job, Kind, Pipeline, Runner, Snapshot, State, queue  # noqa: E402
 from sfactory.ci.providers import Provider, ProviderError, StartRefused  # noqa: E402
@@ -889,6 +892,11 @@ class FakeProvider(Provider):
         return [f"{path} starts the full tests elsewhere" for _, path in self.full_tests(files)
                 if files.get(path) != self._triggered()]
 
+    def never_run_problems(self, files):
+        return [] if self.settings.pull_requests else [
+            f"{path}: a part runs only on a pull request" for _, path in self.full_tests(files)
+            if "only on a pull request" in files.get(path, "")]
+
     def trigger_words(self, text):
         return text.removeprefix("on: ").strip().replace("\n", ", ")
 
@@ -901,6 +909,9 @@ class FakeTriggerContract(TriggerContract, unittest.TestCase):
 
     def files(self):
         return {".github/workflows/ci.yml": "on: a push to main\n", ".github/workflows/docs.yml": "on: pull_request\n"}
+
+    def pull_request_only(self):
+        return {".github/workflows/ci.yml": "on: a push to main\na job that runs only on a pull request\n"}
 
 
 class FakeStartContract(StartContract, unittest.TestCase):
@@ -943,8 +954,9 @@ LANE_CI = "name: CI\non:\n  push:\n    branches: [main, 'lane/**']\njobs: {}\n"
 
 class GitHubOverGit:
     """GitHub Actions over a bare origin and a clone (real git): a `post-receive` hook on the origin logs each push to
-    a lane branch, and records a run of the full tests ("CI") for it unless told GitHub has not shown it yet (`quiet`);
-    the fake `gh` serves the recorded runs as `actions/runs?head_sha=`."""
+    a lane branch (its before, its after, the branch), and records a run of the full tests ("CI") for it unless its
+    head commit says `[skip ci]` (GitHub starts no workflow then) or GitHub has not shown it yet (`quiet`); the fake
+    `gh` serves the recorded runs as `actions/runs?head_sha=`."""
 
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
@@ -961,7 +973,8 @@ class GitHubOverGit:
         self.pushes.write_text("")
         hook = self.origin / "hooks" / "post-receive"
         hook.write_text("#!/bin/sh\nwhile read old new ref; do\n  case \"$ref\" in refs/heads/lane/*)\n"
-                        f"    echo \"$new ${{ref#refs/heads/}}\" >> '{self.pushes}'\n"
+                        f"    echo \"$old $new ${{ref#refs/heads/}}\" >> '{self.pushes}'\n"
+                        "    git log -1 --format=%B \"$new\" | grep -qF '[skip ci]' && continue\n"
                         f"    [ -f '{self.quiet}' ] || echo \"$new ${{ref#refs/heads/}} going\" >> '{self.runs_file}';;\n"
                         "  esac\ndone\n")
         hook.chmod(0o755)
@@ -1041,13 +1054,86 @@ class GitHubStartTest(GitHubOverGit, unittest.TestCase):
         sha = self.commit()
         ci = self.provider()
         self.assertTrue(ci.start(sha, "23"))
-        self.assertTrue(ci.start(sha, "23"))  # the branch is at the commit already: git pushes nothing
-        self.assertEqual(len(self.pushes.read_text().splitlines()), 1)
+        self.assertTrue(ci.start(sha, "23"))  # the branch is at the commit already: nothing is pushed
+        self.assertEqual(len([line for line in self.pushes.read_text().splitlines() if line.split()[1] == sha]), 1)
         self.quiet.unlink()
         with self.runs_file.open("a") as f:
             f.write(f"{sha} lane/23 going\n")  # the run shows
         self.assertEqual(self.runs(sha), 1)
         self.assertFalse(ci.start(sha, "23"))
+
+
+    def started(self, branch):
+        """The changed paths of the push to `branch` that started a run (as a `paths` filter reads it: between the
+        push's before and after), and how many pushes there were that started none."""
+        rows = [line.split() for line in self.pushes.read_text().splitlines() if line.split()[2] == branch]
+        ran = [(old, new) for old, new, _ in rows if self.runs(new)]
+        self.assertEqual(len(ran), 1, rows)
+        old, new = ran[0]
+        return sh(self.origin, "diff", "--name-only", old, new).split(), len(rows) - 1
+
+    def change(self, branch, path):
+        """A commit on `branch` of origin that adds `path`, pushed there (GitHub has it before any start)."""
+        sh(self.work, "checkout", "-q", "-B", branch, "origin/main")
+        (self.work / path).parent.mkdir(parents=True, exist_ok=True)
+        (self.work / path).write_text(path)
+        sh(self.work, "add", ".")
+        sh(self.work, "commit", "-q", "-m", path)
+        sh(self.work, "push", "-q", "origin", f"HEAD:refs/heads/{branch}")
+        return sh(self.work, "rev-parse", "HEAD")
+
+    def test_a_commit_github_has_already_starts_them_with_its_change_and_nothing_tests_the_base(self):
+        """A pull request's head is on GitHub before its tests start: the lane branch made at it would carry no change,
+        and a workflow with a `paths` filter would start nothing. The push that starts them carries exactly what the
+        commit changes where it leaves main; the push before it starts no workflow."""
+        sh(self.work, "commit", "-q", "--allow-empty", "-m", "main moves on")
+        sh(self.work, "push", "-q", "origin", "HEAD:refs/heads/main")
+        head = self.change("feature", "src/app.py")
+        sh(self.work, "checkout", "-q", "main")
+        (self.work / "elsewhere.txt").write_text("x")
+        sh(self.work, "add", ".")
+        sh(self.work, "commit", "-q", "-m", "main moves after the branch")
+        sh(self.work, "push", "-q", "origin", "HEAD:refs/heads/main")
+        self.assertTrue(self.provider().start(head, "pr-30"))
+        self.assertEqual(self.started("lane/pr-30"), (["src/app.py"], 1))
+        self.assertEqual(sh(self.origin, "rev-parse", "lane/pr-30"), head)
+
+    def test_a_machine_with_no_git_identity_starts_them_and_the_same_base_stands_the_same(self):
+        """A CI runner or a fresh machine has no git user: the commit the start stands the branch on is its base's, so
+        it needs none, and starting again from the same base makes the very same commit."""
+        sh(self.work, "commit", "-q", "--allow-empty", "-m", "main moves on")
+        sh(self.work, "push", "-q", "origin", "HEAD:refs/heads/main")
+        head = self.change("feature", "src/app.py")
+        subprocess.run(["git", "config", "user.useConfigOnly", "true"], cwd=self.work, check=True)
+        for key in ("user.name", "user.email"):
+            subprocess.run(["git", "config", "--unset-all", key], cwd=self.work, check=False)
+        with mock.patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}):
+            for gone in ("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL", "EMAIL"):
+                os.environ.pop(gone, None)
+            self.assertTrue(self.provider().start(head, "pr-34"))
+            stood = [line.split()[1] for line in self.pushes.read_text().splitlines() if line.split()[2] == "lane/pr-34"]
+            again = PlainGit(self.work).same(sh(self.work, "merge-base", head, "main"), github.STANDS)
+        self.assertEqual(self.started("lane/pr-34"), (["src/app.py"], 1))
+        self.assertEqual(stood[0], again)
+
+    def test_a_lane_branch_left_at_an_older_commit_still_carries_the_whole_change(self):
+        first = self.change("feature", "src/one.py")
+        self.assertTrue(self.provider().start(first, "pr-31"))
+        (self.work / "docs.md").write_text("d")
+        sh(self.work, "add", ".")
+        sh(self.work, "commit", "-q", "-m", "docs")
+        sh(self.work, "push", "-q", "origin", "HEAD:refs/heads/feature")
+        second = sh(self.work, "rev-parse", "HEAD")
+        self.assertTrue(self.provider().start(second, "pr-31"))
+        rows = [line.split() for line in self.pushes.read_text().splitlines()]
+        old, new, _ = rows[-1]
+        self.assertEqual(new, second)
+        self.assertEqual(sh(self.origin, "diff", "--name-only", old, new).split(), ["docs.md", "src/one.py"])
+
+    def test_a_commit_on_main_carries_what_it_changes_against_its_parent(self):
+        tip = self.change("main", "src/hotfix.py")
+        self.assertTrue(self.provider().start(tip, "main"))
+        self.assertEqual(self.started("lane/main"), (["src/hotfix.py"], 1))
 
 
 class FullTestsGitHubTest(unittest.TestCase):
@@ -1191,8 +1277,8 @@ class ControlTest(unittest.TestCase):
         history = [ran(f"h{i}", NOW - (i + 1) * day) for i in range(4)]
         p = Counted(settings(), {"pool": True, "hosted": True},
                     pipelines=[ran("old", NOW - (kept + 1) * day), *history, ran("now", NOW)])
-        control.update_memory("acme/App", lambda m: {**m, control.HELD: {"gone/1": {"at": NOW - (kept + 2) * day,
-                                                                                    "jobs": []}}})
+        gone = ran("gone", NOW - (kept + 2) * day)
+        CiStore().hold_jobs("acme/App", gone, gone.jobs or ())
         _, v = control.pipeline(Path("."), "now", p)
         assert v is not None and v.checks()[0].usual is not None
         self.assertEqual(sorted(p.asked), ["h0", "h1", "h2", "h3", "now"])  # the old run is past the window: unread
@@ -1201,8 +1287,8 @@ class ControlTest(unittest.TestCase):
         p.asked.clear()
         control.pipeline(Path("."), "now", p)
         self.assertEqual(p.asked, ["now"])  # every earlier run's jobs are held: only the run viewed is asked
-        self.assertEqual(sorted(control.read_memory("acme/App")[control.HELD]),
-                         ["h0/1", "h1/1", "h2/1", "h3/1"])  # gone: let go
+        self.assertEqual([jobs is not None for jobs in CiStore().jobs("acme/App", [*history, gone])],
+                         [True] * 4 + [False])  # gone: past the window, let go
 
     def test_the_first_tick_routes_to_the_first_healthy_target_and_says_why(self):
         p = FakeProvider(settings(), {"pool": True, "hosted": True})
@@ -1341,15 +1427,12 @@ class HeldAttemptsTest(OwnState, unittest.TestCase):
         self.assertEqual(first, again)
         named = (Attempt(1, "failure", ("engine",), 4.0, tests=(("engine", "tests.test_a.A.test_x"),)),)
         self.assertEqual(first[0], (new, named))  # the tests its log names, read once; the log itself is not held
-        self.assertNotIn("a line of the log", json.dumps(control.read_memory("acme/App")))
+        self.assertNotIn(b"a line of the log", store_mod.db_path().read_bytes())
         self.assertEqual(p.asked_attempts, ["n", "o"])  # each asked once, then held
-        control.update_memory("acme/App", lambda m: {**m, control.ATTEMPTS: {"n/2": {"at": NOW, "attempts": [
-            [1, "failure", ["engine"], 4.0, log]]}}})  # held as an earlier build kept it, with the log
-        control.held_attempts("acme/App", p, [new], NOW - 10_000, measure.failed_tests)
-        self.assertEqual(p.asked_attempts, ["n", "o", "n"])  # not served: asked again
         newer = replace(pipe("m", created=NOW - 50), attempt=3)
         control.held_attempts("acme/App", p, [newer], NOW - 1000)  # a new one written prunes what left the window
-        self.assertEqual(sorted(control.read_memory("acme/App")[control.ATTEMPTS]), ["m/3", "n/2"])
+        self.assertEqual([held is not None for held in CiStore().attempts("acme/App", [newer, new, old])],
+                         [True, True, False])
 
 
 class PipelineTest(OwnState, unittest.TestCase):
@@ -1395,22 +1478,9 @@ class HeldJobsTest(OwnState, unittest.TestCase):
         [got] = control.held_jobs("acme/App", p, [two], NOW - 10_000)  # re-run: the same id, its last attempt
         self.assertEqual((got.jobs[0].state, got.jobs[0].started), (State.PASSED, NOW - 300))
         self.assertEqual(p.asked_jobs, ["r/1", "r/2"])
-        control.update_memory("acme/App", lambda m: {**m, control.HELD: {"r": {"at": NOW, "jobs": [
-            ["Tests", "failed", None, None, None]]}}})  # a record kept under the run id alone
-        [got] = control.held_jobs("acme/App", p, [two], NOW - 10_000)
-        self.assertEqual(got.jobs[0].state, State.PASSED)  # not served: asked again
-        self.assertEqual(p.asked_jobs, ["r/1", "r/2", "r/2"])
-
-    def test_a_first_attempt_held_by_the_run_alone_is_served_after_the_deploy(self):
-        """What an earlier engine held under the run id alone is still true of a run on its first attempt: the first
-        read after the deploy asks none of them again."""
-        runs = [pipe(f"r{i}", jobs=[job("Tests", started=NOW - 300, finished=NOW - 200)]) for i in range(409)]
-        control.update_memory("acme/App", lambda m: {**m, control.HELD: {p.id: {"at": NOW, "jobs": [
-            ["Tests", "passed", None, NOW - 300, NOW - 200]]} for p in runs}})
-        p = Counting(settings(), {}, runs)
-        got = control.held_jobs("acme/App", p, runs, NOW - 10_000)
-        self.assertEqual(p.asked_jobs, [])
-        self.assertTrue(all(g.jobs and g.jobs[0].state is State.PASSED for g in got))
+        [got] = control.held_jobs("acme/App", p, [one], NOW - 10_000)
+        self.assertEqual(got.jobs[0].state, State.FAILED)  # each attempt's own, and neither asked again
+        self.assertEqual(p.asked_jobs, ["r/1", "r/2"])
 
     def test_a_read_asks_one_round_and_keeps_each_answer_as_it_comes(self):
         runs = [pipe(f"r{i}", jobs=[job("Tests", started=NOW - 300, finished=NOW - 200)]) for i in range(7)]
@@ -1429,7 +1499,8 @@ class HeldJobsTest(OwnState, unittest.TestCase):
             p = StopsAtThird(settings(), {}, runs)
             with self.assertRaises(Stopped):
                 control.held_jobs("acme/App", p, runs, NOW - 10_000, control.Round(5))
-            self.assertEqual(sorted(control.read_memory("acme/App")[control.HELD]), ["r0/1", "r1/1"])  # kept
+            self.assertEqual([jobs is not None for jobs in CiStore().jobs("acme/App", runs)],
+                             [True] * 2 + [False] * 5)  # kept
             p = Counting(settings(), {}, runs)
             got = control.held_jobs("acme/App", p, runs, NOW - 10_000, control.Round(3))
         self.assertEqual(p.asked_jobs, ["r2/1", "r3/1", "r4/1"])  # goes on where the last stopped, one round of them

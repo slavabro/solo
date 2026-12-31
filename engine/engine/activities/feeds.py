@@ -40,7 +40,8 @@ class FeedActivities:
         for name, subject in state.stale:  # what pushed events said changed: kept values are behind them
             self.readings.stale(name, subject)
             stores.announce(name, subject)  # and a Desk on this machine reads again the pages that show them
-        result, events = await kind.read(feeds.Context(self.client, settings, self.readings), state.ref,
+        pushed = tuple((name, subject) for name, subject in state.stale)
+        result, events = await kind.read(feeds.Context(self.client, settings, self.readings, pushed), state.ref,
                                          not state.reconciled_at)
         for event in events:
             await emit(self.client, settings, event)

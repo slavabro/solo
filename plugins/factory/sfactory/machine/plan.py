@@ -107,8 +107,11 @@ def _project(direction: str, part_id: str, host: Host, opts: Options, machine: s
         if settings.secrets:
             steps.append(secrets_mod.fetch(part, settings.secrets, store))
         if joins:
-            steps += _join_steps(cfg, project, checkout, machine, opts)
+            joining, part.options["address"] = _join_steps(cfg, project, checkout, machine, opts)
+            steps += joining
     held = _held(cfg, project, checkout, machine, opts) if joins and direction == TEARDOWN else None
+    if held is not None:
+        part.options["address"] = deploy_inventory.resolve(_env(cfg), held).url
     if held is not None and "pause" not in part.skip:
         steps.append(Step("pause", f"pause deploys of {held.key} on the record", _pause(cfg, project, checkout, held,
                                                                                        f"leaving {machine}")))
@@ -164,8 +167,10 @@ def _env(cfg: config_mod.Config) -> Any:
     return cfg.deploy.environments[0]
 
 
-def _join_steps(cfg: config_mod.Config, project: str, checkout: Path, machine: str, opts: Options) -> list[Step]:
-    """Read now, so a refusal comes before anything is cloned or started: the place, the floor and the hold."""
+def _join_steps(cfg: config_mod.Config, project: str, checkout: Path, machine: str,
+                opts: Options) -> tuple[list[Step], str]:
+    """Read now, so a refusal comes before anything is cloned or started: the place, the floor and the hold. With the
+    steps, the address the instance will have (the pieces that publish it read it from the part)."""
     env, rec = _env(cfg), _record(cfg)
     name = opts.instance or machine
     place = Place("machine", {"machine": machine})
@@ -185,10 +190,11 @@ def _join_steps(cfg: config_mod.Config, project: str, checkout: Path, machine: s
             f"take {env.name}/{name} from {current.holder} (only if it doesn't answer healthy)" if held else
             f"join {env.name} as instance {name}" + (" again" if current else ""))
     labels = tuple(opts.labels) if opts.labels else None
+    address = deploy_inventory.kept_url(current, machine, opts.url) or env.address(machine, name)
     return [Step("checkout", f"start on the release {env.name}'s other instances run (else the newest that passed "
                              "CI)", _start_release(cfg, project, checkout, env, name)),
             Step("join", says + (f", labels {', '.join(labels)}" if labels else "") + "; joins paused",
-                 _join(cfg, project, checkout, env, name, place, machine, labels, opts))]
+                 _join(cfg, project, checkout, env, name, place, machine, labels, opts))], address
 
 
 def _start_release(cfg: config_mod.Config, project: str, checkout: Path, env: Any, name: str):
@@ -231,13 +237,15 @@ def _join(cfg: config_mod.Config, project: str, checkout: Path, env: Any, name: 
         except gh.GhError as e:
             raise StepFailed(f"the record refused: {e}") from None
         inst = deploy_inventory.resolve(env, entry)
-        (checkout / deploy_inventory.INSTANCE_FILE).write_text(
-            json.dumps(deploy_inventory.contract(inst, machine), indent=2) + "\n")
+        contract = deploy_inventory.contract(inst, machine)
+        (checkout / deploy_inventory.INSTANCE_FILE).write_text(json.dumps(contract, indent=2) + "\n")
+        (checkout / deploy_inventory.INSTANCE_ENV_FILE).write_text(deploy_inventory.contract_env(contract))
         exclude = checkout / ".git" / "info" / "exclude"
         if exclude.parent.is_dir():
             lines = exclude.read_text().splitlines() if exclude.exists() else []
-            if deploy_inventory.INSTANCE_FILE not in lines:
-                exclude.write_text("\n".join(lines + [deploy_inventory.INSTANCE_FILE]) + "\n")
+            new = [f for f in (deploy_inventory.INSTANCE_FILE, deploy_inventory.INSTANCE_ENV_FILE) if f not in lines]
+            if new:
+                exclude.write_text("\n".join(lines + new) + "\n")
         print(f"    {entry.key}: generation {entry.generation}" + (f", address {inst.url}" if inst.url else ""))
     return run
 
@@ -285,9 +293,9 @@ def _retire(cfg: config_mod.Config, project: str, checkout: Path, held: Any, mac
                 deploy_inventory.retire(Path.home(), _record(cfg), held.environment, held.instance, machine, anyway)
             except (deploy_inventory.InventoryError, gh.GhError) as e:
                 raise StepFailed(str(e)) from None
-        contract = checkout / deploy_inventory.INSTANCE_FILE
-        if contract.exists() and not anyway:
-            contract.unlink()
+        if not anyway:
+            for name in (deploy_inventory.INSTANCE_FILE, deploy_inventory.INSTANCE_ENV_FILE):
+                (checkout / name).unlink(missing_ok=True)
     return run
 
 

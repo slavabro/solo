@@ -1,5 +1,9 @@
 """Where a discussion opens (engine.toml `discuss_in`): one function per place, `(folder, argv, title) -> opened`.
-Each returns False when it cannot, and the face then shows the command. Standard library only."""
+Each returns False when it cannot, and the face then shows the command. Standard library only.
+
+The command runs in a window of the person's own app, whose environment is that app's, not the factory's: whatever
+started the app may have left it a pin to factory code (pin.py) that is gone by now. So the line names its own: no
+pin, the person's installed `factory`, as in any session of theirs."""
 
 from __future__ import annotations
 
@@ -7,11 +11,13 @@ import shlex
 from collections.abc import Callable
 from pathlib import Path
 
-from . import hostos
+from . import hostos, pin
+
+UNPINNED = ["env", f"{pin.VAR}="]  # before a command: it runs with no pin, in any shell (`launch` reads empty as none)
 
 
 def _line(folder: Path, argv: list[str]) -> str:
-    return f"cd {shlex.quote(str(folder))} && {shlex.join(argv)}"
+    return f"cd {shlex.quote(str(folder))} && {shlex.join(UNPINNED + argv)}"
 
 
 def _terminal(folder: Path, argv: list[str], title: str, run: hostos.Runner | None) -> bool:

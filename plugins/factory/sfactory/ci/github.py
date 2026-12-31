@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-from .. import atonce, confighome, runner
+from .. import atonce, confighome, gitfacts, runner
 from .. import gh as gh_mod
 from .model import Attempt, Health, Job, Kind, Pipeline, Runner, State, Target
 from .providers import ForgetRefused, Provider, ProviderError, StartRefused, TriggerError
@@ -58,6 +58,12 @@ _finished_lock = threading.Lock()
 
 NAME_LINE = re.compile(r"^name:\s*['\"]?(?P<name>[^'\"#\n]+?)['\"]?\s*(#.*)?$", re.MULTILINE)
 LANE_PROBE = "lane/0"  # a lane branch, as Provider.start pushes one: a workflow whose push filters take it is the full tests'
+# What `start` pushes first: where the change starts, on a commit that changes nothing and whose message carries GitHub's
+# own words for a push that starts no workflow ("Skipping workflow runs"), so no workflow tests the default branch's
+# commit again. The push after it moves the branch to the commit, and GitHub reads that push's change (its `paths`
+# filters) between the two: exactly what the commit changes. A branch made at a commit already on GitHub (a pull
+# request's head) would carry no change, and a workflow with a `paths` filter would start nothing.
+STANDS = "[skip ci] where the change starts: the push after this one starts the full tests"
 
 
 def workflow_name(path: str, text: str) -> str:
@@ -374,6 +380,7 @@ class GitHubActions(Provider):
                      and any(glob_regex(f).match(LANE_PROBE) for f in filters if not f.startswith("!")))
 
     def start(self, commit: str, name: str) -> bool:
+        from .. import config as config_mod
         from ..events import LANE_HEADS
         from ..merge.gitrepo import GitError, PlainGit, refused as refused_for_good
 
@@ -385,17 +392,19 @@ class GitHubActions(Provider):
         if any(p.workflow in mine or not mine for p in found):
             return False  # a run of them is on the commit, going or ended: tested once
         git, branch = PlainGit(self.root), f"{LANE_HEADS}{name}"
-        refused = git.push(commit, branch, force=True)  # a branch already at the commit: git pushes nothing, no new run
-        if refused and not refused_for_good(refused):  # a commit this checkout has not got yet (a pull request
-            try:                                        # pushed from elsewhere): brought, pushed
-                git.fetch(commit)
-            except GitError as e:
-                raise ProviderError(f"{commit[:12]} could not be fetched to start its tests: {e}") from None
-            refused = git.push(commit, branch, force=True)
-        if refused:
-            kind = StartRefused if refused_for_good(refused) else ProviderError
-            raise kind(f"the full tests on {commit[:12]} could not be started (a push to {branch}): {refused}")
-        return True  # pushed, or the branch was already at the commit and its run has not shown yet: nothing new
+        try:
+            if git.tip(branch) == commit:
+                return True  # started already, and its run has not shown yet: nothing new
+            since = git.since(commit, config_mod.default_branch(self.root))
+            pushes = ((git.same(since, STANDS),) if since else ()) + (commit,)
+        except GitError as e:
+            raise ProviderError(f"{commit[:12]} could not be read to start its tests: {e}") from None
+        for sha in pushes:  # the branch stands where the change starts, then moves to the commit: the push that starts
+            refused = git.push(sha, branch, force=True)  # them carries exactly the change, as `paths` filters read it
+            if refused:
+                kind = StartRefused if refused_for_good(refused) else ProviderError
+                raise kind(f"the full tests on {commit[:12]} could not be started (a push to {branch}): {refused}")
+        return True
 
     def started_as(self, pipeline: Pipeline) -> str | None:
         from ..events import LANE_HEADS
@@ -493,6 +502,13 @@ class GitHubActions(Provider):
                                 f"have it listen for the lane's branches ({LANE_HEADS}**), or start it another way")
         return problems
 
+    def never_run_problems(self, files: dict[str, str]) -> list[str]:
+        if self.settings.pull_requests:
+            return []
+        return [f"{path}: {part} runs only on a pull request (if: {condition}), and the full tests no longer start on "
+                f"one ([ci] pull_requests is off), so it never runs: drop it, or have it run on the lane's push"
+                for _, path in self.full_tests(files) for part, condition in pull_request_only(files[path])]
+
     def trigger_words(self, text: str) -> str:
         push, ignored = push_branches(text), push_ignored(text)
         pushes = (f"a push to {' and '.join(push)}" if push else "a push to any branch") + (
@@ -537,15 +553,14 @@ class GitHubActions(Provider):
             folder = self.root / WORKFLOWS
             return ({f"{WORKFLOWS}{p.name}": p.read_text() for p in sorted(folder.iterdir())
                      if p.suffix in (".yml", ".yaml")} if folder.is_dir() else {})
-        listed = subprocess.run(["git", "ls-tree", "--name-only", f"{ref}:{WORKFLOWS}"], cwd=self.root,
-                                capture_output=True, text=True)
+        commit = gitfacts.commit(self.root, ref)  # one commit for the listing and every file, whatever moves `ref`
+        if commit is None:
+            return {}
+        listed = gitfacts.of_commit(self.root, commit, "ls-tree", "--name-only", f"{{commit}}:{WORKFLOWS}")
         out = {}
-        for name in listed.stdout.split() if listed.returncode == 0 else ():
-            if name.endswith((".yml", ".yaml")):
-                shown = subprocess.run(["git", "show", f"{ref}:{WORKFLOWS}{name}"], cwd=self.root,
-                                       capture_output=True, text=True)
-                if shown.returncode == 0:
-                    out[WORKFLOWS + name] = shown.stdout
+        for name in (listed or "").split():
+            if name.endswith((".yml", ".yaml")) and (text := gitfacts.text(self.root, commit, WORKFLOWS + name)) is not None:
+                out[WORKFLOWS + name] = text
         return out
 
 
@@ -979,6 +994,119 @@ def triggers(text: str, pull_requests: bool, default_branch: str) -> str:
             raise TriggerError(f"a line the factory drops defines the anchor &{anchor}, which a kept line uses: "
                                "define it on a line the factory keeps first")
     return kept
+
+
+def _scalar(lines: list[str], at: int, column: int) -> str:
+    """The value of the key on `lines[at]` whose name starts at `column`, as YAML reads it: on its line, and on the
+    lines deeper than the key that follow (a block scalar's, or a plain one's that goes on), unquoted."""
+    first = _code(lines[at])[column:].split(":", 1)[1].strip()
+    rest, end = [], at + 1
+    while end < len(lines) and (not _code(lines[end]) or _depth(lines[end]) > column):
+        rest.append(_code(lines[end]).strip())
+        end += 1
+    words = " ".join(x for x in ([] if first[:1] in ("|", ">") else [first]) + rest if x)
+    if len(words) > 1 and words[0] == words[-1] == "'":
+        return words[1:-1].replace("''", "'")
+    if len(words) > 1 and words[0] == words[-1] == '"':
+        return words[1:-1].replace('\\"', '"').replace("\\\\", "\\")
+    return words
+
+
+def _keyed(lines: list[str], start: int, end: int, column: int) -> dict[str, int]:
+    """The keys whose names start at `column` on the lines from `start` to `end` (a list item's first key after its
+    dash included), each with its line's index."""
+    out: dict[str, int] = {}
+    for i in range(start, end):
+        code = _code(lines[i])
+        key = re.match(r"(['\"]?)([\w.-]+)\1\s*:(\s|$)", code[column:])
+        if key and code[:column].strip() in ("", "-"):
+            out.setdefault(key.group(2), i)
+    return out
+
+
+# A condition GitHub holds only on a pull request's run: its event, compared as GitHub compares strings (any case)
+PULL_REQUEST_EVENT = re.compile(r"github\.event_name\s*==\s*'pull_request'|'pull_request'\s*==\s*github\.event_name",
+                                re.IGNORECASE)
+
+
+def _top(expression: str, operator: str) -> list[str]:
+    """`expression` split at each `operator` outside parentheses and strings."""
+    parts, depth, quoted, last, i = [], 0, False, 0, 0
+    while i < len(expression):
+        c = expression[i]
+        if c == "'":
+            quoted = not quoted
+        elif not quoted and c in "()":
+            depth += 1 if c == "(" else -1
+        elif not quoted and depth == 0 and expression.startswith(operator, i):
+            parts.append(expression[last:i])
+            last = i = i + len(operator)
+            continue
+        i += 1
+    return parts + [expression[last:]]
+
+
+def _outer(expression: str) -> str:
+    """`expression` less the parentheses that wrap all of it."""
+    e = expression.strip()
+    while e.startswith("(") and e.endswith(")"):
+        depth, quoted = 0, False
+        for i, c in enumerate(e):
+            quoted = quoted != (c == "'")
+            depth += 0 if quoted else (c == "(") - (c == ")")
+            if depth == 0 and i < len(e) - 1:
+                return e  # the first parenthesis closes before the end: two groups, not one
+        e = e[1:-1].strip()
+    return e
+
+
+def needs_pull_request(condition: str) -> bool:
+    """Whether an `if:` holds only on a pull request's run: it needs `github.event_name == 'pull_request'` in every
+    way it can hold (each side of an `||`, one side of an `&&`). False for whatever this reading cannot be sure of
+    (a function, a negation, an expression mixed with text)."""
+    e = condition.strip()
+    if e.startswith("${{") and e.endswith("}}"):
+        e = e[3:-2]
+    if "${{" in e or "}}" in e:
+        return False
+    e = _outer(e)
+    if len(either := _top(e, "||")) > 1:
+        return all(needs_pull_request(x) for x in either)
+    if len(both := _top(e, "&&")) > 1:
+        return any(needs_pull_request(x) for x in both)
+    return PULL_REQUEST_EVENT.fullmatch(e) is not None
+
+
+def pull_request_only(text: str) -> list[tuple[str, str]]:
+    """The jobs and steps of the workflow `text` whose `if:` holds only on a pull request (`needs_pull_request`), each
+    as (the part in words: "job test", "step 'Review gate' of job test"; its condition). A step of a job named is not
+    named again."""
+    lines = text.split("\n")
+    jobs = next((i for i, x in enumerate(lines) if re.match(r"^(jobs|\"jobs\"|'jobs'):\s*$", _code(x))), None)
+    if jobs is None:
+        return []
+    out = []
+    for job, at in _keys(lines, jobs, _span(lines, jobs)).items():
+        end, column = _span(lines, at), _depth(lines[at])
+        inner = [i for i in range(at + 1, end) if _code(lines[i])]
+        keys = _keyed(lines, at + 1, end, min((_depth(lines[i]) for i in inner), default=column + 1))
+        if "if" in keys and needs_pull_request(condition := _scalar(lines, keys["if"], _depth(lines[keys["if"]]))):
+            out.append((f"job {job}", condition))
+            continue
+        if "steps" not in keys:
+            continue
+        stop = _span(lines, keys["steps"])
+        dashes = [i for i in range(keys["steps"] + 1, stop) if _code(lines[i]).lstrip().startswith("- ")]
+        top = min((_depth(lines[i]) for i in dashes), default=0)
+        items = [i for i in dashes if _depth(lines[i]) == top]
+        for n, (first, last) in enumerate(zip(items, items[1:] + [stop]), 1):
+            column = len(re.match(r"^\s*-\s+", lines[first]).group())  # type: ignore[union-attr]
+            step = _keyed(lines, first, last, column)
+            if "if" not in step or not needs_pull_request(condition := _scalar(lines, step["if"], column)):
+                continue
+            named = next((_scalar(lines, step[k], column) for k in ("name", "id") if k in step), "")
+            out.append((f"step '{named}' of job {job}" if named else f"step {n} of job {job}", condition))
+    return out
 
 
 def concurrency_problems(files: dict[str, str]) -> list[str]:

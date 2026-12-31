@@ -68,8 +68,9 @@ script step, never an agent's (engineering rules §7). The Desk's **New flow…*
 `description` or `stage`, a flow's `name` or `description`, a block's `name` or `does`; the flow runs the same commands
 in the same order behind the same people. **runs**: anything else in the SDLC folder (commands, scripts,
 `before`/`after`, steps or their order, triggers, `asks`, limits, a block's commands), reviewed as
-code. **outside**: a file outside the folder. A product's CI runs `factory sdlc check` and gates a light path on
-`factory sdlc diff origin/<default> --require settings`.
+code. **outside**: a file outside the folder. The merge gate reads the same verdict of a pull request's change (between
+its base and its head) itself, and a change of settings only needs no review block (`[merge] review_block`); a product's
+CI runs `factory sdlc check`, and needs no step of its own for the verdict.
 
 **Where a run executes: the engine.** A flow is defined once and the engine carries every run of it (below), however it
 started: the Desk, `factory task run`, `factory engine flow run`, a schedule, an event, or a session through
@@ -729,7 +730,9 @@ run goes on, through the draft (`set-revise`), so nobody edits `exits` by hand.
 
 **Discuss** is Revise done by the person with that agent, in a terminal: the Desk's Discuss (or `factory engine flow
 discuss RUN`, run by the person, never by a flow step) opens the resumed session in the run's worktree, in a window of
-this machine (`engine.toml` `discuss_in`; from another machine the Desk shows the command). The session has the same box
+this machine (`engine.toml` `discuss_in`; from another machine the Desk shows the command). The window is the person's
+own: its command runs their installed `factory` with no pin to an engine build, and nothing the factory starts on
+the desktop (a window, a link, a notification) carries one (`hostos.own_env`). The session has the same box
 and deny list as an unattended step, the person answers its prompts, and it cannot answer the decision. When it ends,
 the engine records what it changed as the answer `revise`, and the revise step commits it, with no agent session of its
 own, and asks again; a session that changed nothing leaves the decision waiting. While a discussion is open, or has left

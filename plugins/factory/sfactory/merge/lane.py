@@ -295,7 +295,7 @@ class Lane:
                                     + ", ".join(built.conflicts[:8]) + (" …" if len(built.conflicts) > 8 else ""),
                                     against=tip)
             candidate = built.sha
-        try:  # published when built (as today), then started; the port starts nothing on a commit with a run of them
+        try:  # started, which publishes it; the port starts nothing on a commit with a run of them
             self.publish_and_start(entry, candidate)
         except StartRefused as e:
             return self.refused(queue.put(entry, base=tip), candidate, e)
@@ -376,16 +376,18 @@ class Lane:
         return Turn.HELD
 
     def publish_and_start(self, entry: queue.Entry, candidate: str) -> None:
-        """Publish a built candidate (the lane's git duty: a run that goes on in another checkout fetches it) and start
-        its full tests (the CI port's). A push the forge refused for good (`gitrepo.refused`) is a StartRefused, as the
-        port's own refusal is: one class for one cause."""
-        if candidate != entry.head:
+        """Start a candidate's full tests (the CI port's), which publishes it too (a run that goes on in another
+        checkout fetches it); with no CI port, publish a built candidate (the lane's git duty). The port's start is the
+        one push of it: a push of the lane's own over an older candidate would carry what the base moved by, never the
+        change, and a CI system that filters by path would start nothing. A push the forge refused for good
+        (`gitrepo.refused`) is a StartRefused, as the port's own refusal is: one class for one cause."""
+        if self.start is not None:
+            self.start(candidate, str(entry.pr))
+        elif candidate != entry.head:
             pushed = self.git.push(candidate, f"{BRANCH}{entry.pr}", force=True)
             if pushed:
                 kind = StartRefused if gitrepo.refused(pushed) else GitError
                 raise kind(f"the candidate {short(candidate)} could not be pushed to {BRANCH}{entry.pr}: {pushed}")
-        if self.start is not None:  # on GitHub Actions the push above was the start: the port finds its run, or the
-            self.start(candidate, str(entry.pr))  # branch at the commit, and starts nothing new
 
     def breaks_config(self, candidate: str, base: str) -> list[str]:
         """What the candidate's code breaks in the live config: the problems of the config branch's head now (the
