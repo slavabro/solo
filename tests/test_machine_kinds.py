@@ -255,7 +255,7 @@ class TailnetBehaviour(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.piece = Piece("door", "tailnet", KINDS["tailnet"].parse(SAMPLES["tailnet"], "here", BEFORE))
         self.published = {"web": 3100, "ui": 8180}
-        self.ours = {"/": "http://127.0.0.1:3100", "/ui": "http://127.0.0.1:8180"}
+        self.ours = {"/": "http://127.0.0.1:3100", "/ui": "http://127.0.0.1:8180/ui"}
 
     def part(self, address="https://m1.tn.ts.net:8500"):
         return Part("o/r:production", self.tmp / "checkout", self.tmp / "backups", "m1", [STACK],
@@ -278,7 +278,7 @@ class TailnetBehaviour(unittest.TestCase):
         self.run_steps(SETUP, host, self.part())
         self.assertEqual(host.tailscale(), [("serve", "--bg", "--https=8500", "--set-path=/", "http://127.0.0.1:3100"),
                                             ("serve", "--bg", "--https=8500", "--set-path=/ui",
-                                             "http://127.0.0.1:8180")])
+                                             "http://127.0.0.1:8180/ui")])  # it sees its whole path
 
     def test_an_address_without_a_port_is_served_on_https_443(self):
         host = OnATailnet(self.tmp, published=self.published)

@@ -1,7 +1,7 @@
 """`tailnet`: services of a `compose` piece published at the part's address on this machine's tailnet name over HTTPS
 (`tailscale serve`), one service per path. A system has one address, so one port of the machine: its other services
-are paths under it (`/` the app, `/temporal` its workflow UI), and one machine serves many systems, each on its own
-port. The address is a production instance's (`factory machine setup … --url https://<machine>.<tailnet>.ts.net:8500`,
+are paths under it (`/` the app, `/temporal` its workflow UI, which sees the whole path and so is told its base
+path), and one machine serves many systems, each on its own port. The address is a production instance's (`factory machine setup … --url https://<machine>.<tailnet>.ts.net:8500`,
 else its environment's `url`). Setup's check refuses an address that names another machine and a port that already
 serves anything that is not this part's; teardown takes off only this part's paths."""
 
@@ -108,14 +108,16 @@ def served(host: Host) -> dict[int, dict[str, str]]:
 
 
 def _published(piece: Piece, part: Part, host: Host, entry: dict[str, Any]) -> str:
-    """Where this machine reaches the entry's service, as the compose project published it: `http://127.0.0.1:N`,
-    or "" while it publishes none (not started yet, or no checkout)."""
+    """Where this machine reaches the entry's service, as the compose project published it: `http://127.0.0.1:N`
+    and its path (tailscale serve takes the path off a request and puts the target's on: the service sees the whole
+    path, so it is told its base path), or "" while it publishes none (not started yet, or no checkout)."""
     if part.checkout is None or not host.exists(part.checkout):
         return ""
     stack = part.piece(piece.settings["compose"])
     done = host.run(compose.argv(stack, part, "port", entry["service"], str(entry["port"])), cwd=part.checkout)
     port = done.out.strip().rsplit(":", 1)[-1] if not done.code else ""
-    return f"http://127.0.0.1:{port}" if port.isdigit() and port != "0" else ""
+    path = entry["path"] if entry["path"] != ROOT else ""
+    return f"http://127.0.0.1:{port}{path}" if port.isdigit() and port != "0" else ""
 
 
 def _mine(piece: Piece, part: Part, host: Host) -> dict[str, str]:
