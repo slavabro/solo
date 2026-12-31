@@ -1745,6 +1745,16 @@ Found when the landing's tests failed (31 Dec, build 11; each built with the rec
   `tests/test_skillcheck.py`, and six engine tests (the gate's tier runs `pants test ::`). Each now declares its area.
   `engine/BUILD` gains an `overrides` for its tests. `tests/repo/test_isolation.py` also reads `tests/repo/`.
   Recommended: keep.
+- [ ] The guard now fails closed on a folder it cannot read at all (build 13, the review's bar). Before, it dropped a
+  listing whose folder it could not read, such as `Path(<imported module>.__file__)`, so two runtime tests passed it
+  while scanning nothing in the sandbox. It now finds an imported module's file under pants.toml's source roots. It
+  reads each name in its own function, and follows names imported from other repository modules and what local helpers
+  return. It reads `glob.glob` by its pattern, plus `os.path.dirname`, `os.path.join` and `Path.cwd()`. A folder it
+  still cannot read counts as the repository's root. Only a folder it knows lies outside is no scan: `tempfile`, the
+  home folder or the environment's folders, a fixture's attribute, or what the code under test makes from one of
+  these. `runtime/BUILD` gains an `overrides`: `:text` for `test_module_is_generic`, and `:code` for `test_binaries`,
+  `test_module_contract` and `test_endings_module`. The last two list the package through `contract.check`, a listing
+  in another module that the guard does not follow, so they are named by hand. Recommended: keep.
 - [ ] Two tests were wrong against this design, so they now follow it (build.md, "Tests changed"). In
   `tests/test_reentry.py` (`TheGateIsForCode`), the fixture flow places a build block with no `factory:verify` after it,
   which `needs_after` now refuses. In `engine/tests/test_scenarios.py`, the shipped quick-change runs `tests` after
