@@ -11,9 +11,9 @@ says blocked when it should, instead of guessing or leaving a file unwritten. Th
 polls where an event exists, and flags no magic value in the one that waits on the event.
 
 Every case is a paid run of `claude plugin eval` (docs: code.claude.com/docs/en/plugin-evals), so none runs in CI.
-They are the `evals` test tier in `.factory.toml`: a change to what its cases read (a skill, a case, `agentresult.py`)
-reaches it on the engine's machine. The full test suite and the health check ask every tier whatever changed
-(`tiers: all`): the step tells the tier's command so (`gate.EVERY`) and it runs every case. Elsewhere, by hand or in a
+They are the `evals` test group in `.factory.toml` (`cost = "paid"`): a change to what its cases read (a skill, a case,
+`agentresult.py`) reaches it on the engine's machine, in the steps that name `evals`. A step at scope `all` tells the
+group's command so (`gate.SCOPE`) and it runs every case. Elsewhere, by hand or in a
 flow's agent step, run that tier's command from the repo root (it is the one owner of the flags): it runs the cases
 the work in hand reads, committed or not, and `--case '<glob>'` (or `--tag`) added to it runs the ones you name instead.
 
