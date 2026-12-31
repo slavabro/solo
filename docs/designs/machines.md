@@ -84,7 +84,7 @@ what it checks, starts, backs up, stops and removes.
 | `compose` | `file`, `project`, `env_file`, `build`, `wait_seconds` | `start`: `up -d --wait`, failing after `wait_seconds` (600); `stop`: `down` (never `--volumes`); `check`: Docker Compose v2 |
 | `postgres` | `compose` (the piece it runs in), `service`, `user`, `database` | `backup`: `pg_dump -Fc` (or `pg_dumpall` without a database) into the part's backup folder |
 | `host-service` | `labels` (exact, or ending in `*`) | `backup`: a copy of each plist or unit; `remove`: each job stopped and its file deleted (launchd or systemd) |
-| `tailnet` | `compose` (the piece it publishes), `serve` (`{ service, port, https }`; the entry without `https` is served at the part's address, a production instance's, at its port) | `check`: on the tailnet, the address names this machine, each port is free or already this part's; `start`: `tailscale serve --bg --https=<port>` to the port compose published; `stop`: off, only where it serves this part. One machine serves many systems, each on its own port |
+| `tailnet` | `compose` (the piece it publishes), `serve` (`{ service, port, path }`, each service at a path under the part's address, `/` by default) | One system is one address, so one port of the machine; its services are paths under it. `check`: on the tailnet, the address names this machine, and its port serves nothing that is not this part's; `start`: `tailscale serve --bg --https=<port> --set-path=<path>` to the port compose published; `stop`: off, only this part's paths. One machine serves many systems, each on its own port |
 | `commands` | a list per stage: `install`, `start`, `backup`, `stop`, `remove` | the project's own commands, in its checkout, with `sh -c` |
 | `factory` | the machine's role (`control-plane` or `member`) | `install`: `factory engine install` or `factory fleet join`; `backup` and `remove`: `factory engine uninstall` (backs up first) or leaving the fleet |
 
@@ -170,8 +170,8 @@ stop = ["make deploy-uninstall"]
 [machine.production.door]           # its address on the tailnet: setup --url https://<machine>.<tailnet>.ts.net:8500
 kind = "tailnet"                    # picks another port than the environment's url, so a machine serves many systems
 compose = "stack"
-serve = [{ service = "frontend", port = 3000 },                 # at the instance's address
-         { service = "temporal-ui", port = 8080, https = 8443 }]
+serve = [{ service = "frontend", port = 3000 },                         # at the instance's address
+         { service = "temporal-ui", port = 8080, path = "/temporal" }]  # under it (the UI told its base path)
 
 [machine.dev]
 checkout = "~/Dev/MyApp"

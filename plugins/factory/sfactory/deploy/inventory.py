@@ -23,6 +23,7 @@ from typing import Any
 from .settings import NAME, PLACE_KINDS, DeploySettings, Environment, Instance, Place, record_name
 
 INSTANCE_FILE = ".factory-instance.json"  # in the product's checkout: which instance this machine runs, and its hold
+INSTANCE_ENV_FILE = ".factory-instance.env"  # the same contract as variables, for a container (compose env_file)
 
 
 class InventoryError(ValueError):
@@ -196,3 +197,11 @@ def contract(instance: Instance, machine: str) -> dict[str, Any]:
     return {"environment": instance.environment, "instance": instance.name, "record_name": instance.record_name,
             "machine": machine, "labels": list(instance.labels), "url": instance.url,
             "generation": instance.generation}
+
+
+def contract_env(contract: dict[str, Any]) -> str:
+    """`.factory-instance.env`: what a product's containers read of the contract, as `KEY=value` lines (a compose
+    `env_file`): its address is the instance's, set once, on the record, never again by hand in the product."""
+    pairs = {"FACTORY_ENVIRONMENT": contract["environment"], "FACTORY_INSTANCE": contract["instance"],
+             "FACTORY_INSTANCE_URL": contract["url"], "FACTORY_MACHINE": contract["machine"]}
+    return "".join(f"{k}={v}\n" for k, v in pairs.items())

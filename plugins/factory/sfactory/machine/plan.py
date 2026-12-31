@@ -237,13 +237,15 @@ def _join(cfg: config_mod.Config, project: str, checkout: Path, env: Any, name: 
         except gh.GhError as e:
             raise StepFailed(f"the record refused: {e}") from None
         inst = deploy_inventory.resolve(env, entry)
-        (checkout / deploy_inventory.INSTANCE_FILE).write_text(
-            json.dumps(deploy_inventory.contract(inst, machine), indent=2) + "\n")
+        contract = deploy_inventory.contract(inst, machine)
+        (checkout / deploy_inventory.INSTANCE_FILE).write_text(json.dumps(contract, indent=2) + "\n")
+        (checkout / deploy_inventory.INSTANCE_ENV_FILE).write_text(deploy_inventory.contract_env(contract))
         exclude = checkout / ".git" / "info" / "exclude"
         if exclude.parent.is_dir():
             lines = exclude.read_text().splitlines() if exclude.exists() else []
-            if deploy_inventory.INSTANCE_FILE not in lines:
-                exclude.write_text("\n".join(lines + [deploy_inventory.INSTANCE_FILE]) + "\n")
+            new = [f for f in (deploy_inventory.INSTANCE_FILE, deploy_inventory.INSTANCE_ENV_FILE) if f not in lines]
+            if new:
+                exclude.write_text("\n".join(lines + new) + "\n")
         print(f"    {entry.key}: generation {entry.generation}" + (f", address {inst.url}" if inst.url else ""))
     return run
 
@@ -291,9 +293,9 @@ def _retire(cfg: config_mod.Config, project: str, checkout: Path, held: Any, mac
                 deploy_inventory.retire(Path.home(), _record(cfg), held.environment, held.instance, machine, anyway)
             except (deploy_inventory.InventoryError, gh.GhError) as e:
                 raise StepFailed(str(e)) from None
-        contract = checkout / deploy_inventory.INSTANCE_FILE
-        if contract.exists() and not anyway:
-            contract.unlink()
+        if not anyway:
+            for name in (deploy_inventory.INSTANCE_FILE, deploy_inventory.INSTANCE_ENV_FILE):
+                (checkout / name).unlink(missing_ok=True)
     return run
 
 

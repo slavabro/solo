@@ -28,7 +28,7 @@ SAMPLES = {  # one valid configuration per kind; a new kind adds its own here
     "host-service": {"kind": "host-service", "labels": ["com.example.app.*"]},
     "factory": {"kind": "factory", "role": "control-plane"},
     "tailnet": {"kind": "tailnet", "compose": "stack", "serve": [{"service": "web", "port": 3000},
-                                                                 {"service": "ui", "port": 8080, "https": 8443}]},
+                                                                 {"service": "ui", "port": 8080, "path": "/ui"}]},
 }
 BEFORE = {"stack": STACK}
 
@@ -220,8 +220,8 @@ class KindBehaviour(unittest.TestCase):
 
 
 class OnATailnet(StandIn):
-    """A machine on a tailnet as `me`: `serving` is what `tailscale serve status --json` reports (https port → its
-    root's proxy), `published` the host port compose published for each service."""
+    """A machine on a tailnet as `me`: `serving` is what `tailscale serve status --json` reports ({port: {path:
+    target}}), `published` the host port compose published for each service."""
 
     def __init__(self, home, me="m1.tn.ts.net", serving=None, published=None):
         super().__init__(home, platform="linux")
@@ -237,7 +237,8 @@ class OnATailnet(StandIn):
         if args == ["status", "--json"]:
             return Done(0, json.dumps({"Self": {"DNSName": self.me + "."}}))
         if args == ["serve", "status", "--json"]:
-            web = {f"{self.me}:{p}": {"Handlers": {"/": {"Proxy": t}}} for p, t in self.serving.items()}
+            web = {f"{self.me}:{port}": {"Handlers": {p: {"Proxy": t} for p, t in paths.items()}}
+                   for port, paths in self.serving.items()}
             return Done(0, json.dumps({"TCP": {str(p): {"HTTPS": True} for p in self.serving}, "Web": web}))
         if "port" in args and "compose" in argv:
             service = args[args.index("port") + 1]
@@ -253,6 +254,8 @@ class TailnetBehaviour(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.piece = Piece("door", "tailnet", KINDS["tailnet"].parse(SAMPLES["tailnet"], "here", BEFORE))
+        self.published = {"web": 3100, "ui": 8180}
+        self.ours = {"/": "http://127.0.0.1:3100", "/ui": "http://127.0.0.1:8180"}
 
     def part(self, address="https://m1.tn.ts.net:8500"):
         return Part("o/r:production", self.tmp / "checkout", self.tmp / "backups", "m1", [STACK],
@@ -263,55 +266,59 @@ class TailnetBehaviour(unittest.TestCase):
             for step in KINDS["tailnet"].steps(self.piece, direction, part, host):
                 step.run(host)
 
-    def test_it_serves_the_address_at_its_port_and_the_others_at_theirs(self):
-        host = OnATailnet(self.tmp, published={"web": 3100, "ui": 8180})
-        self.run_steps(SETUP, host, self.part())
-        self.assertEqual(host.tailscale(), [("serve", "--bg", "--https=8500", "http://127.0.0.1:3100"),
-                                            ("serve", "--bg", "--https=8443", "http://127.0.0.1:8180")])
-
-    def test_an_address_without_a_port_is_served_on_https_443(self):
-        host = OnATailnet(self.tmp, published={"web": 3000, "ui": 8080})
-        self.run_steps(SETUP, host, self.part("https://m1.tn.ts.net"))
-        self.assertIn(("serve", "--bg", "--https=443", "http://127.0.0.1:3000"), host.tailscale())
-
-    def test_a_port_that_serves_another_system_is_refused_before_anything_is_served(self):
-        host = OnATailnet(self.tmp, serving={8500: "http://127.0.0.1:4173"}, published={"web": 3100, "ui": 8180})
-        check = KINDS["tailnet"].steps(self.piece, SETUP, self.part(), host)[0]
+    def refused(self, host, part):
+        check = KINDS["tailnet"].steps(self.piece, SETUP, part, host)[0]
         with self.assertRaises(StepFailed) as said:
             check.run(host)
-        self.assertIn("https 8500", str(said.exception))
-        self.assertIn("http://127.0.0.1:4173", str(said.exception))
-        self.assertEqual(host.tailscale(), [])
+        self.assertEqual(host.tailscale(), [])  # nothing was served
+        return str(said.exception)
+
+    def test_a_system_is_one_port_its_services_paths_under_its_address(self):
+        host = OnATailnet(self.tmp, published=self.published)
+        self.run_steps(SETUP, host, self.part())
+        self.assertEqual(host.tailscale(), [("serve", "--bg", "--https=8500", "--set-path=/", "http://127.0.0.1:3100"),
+                                            ("serve", "--bg", "--https=8500", "--set-path=/ui",
+                                             "http://127.0.0.1:8180")])
+
+    def test_an_address_without_a_port_is_served_on_https_443(self):
+        host = OnATailnet(self.tmp, published=self.published)
+        self.run_steps(SETUP, host, self.part("https://m1.tn.ts.net"))
+        self.assertIn(("serve", "--bg", "--https=443", "--set-path=/", "http://127.0.0.1:3100"), host.tailscale())
+
+    def test_a_port_that_serves_another_system_is_refused_before_anything_is_served(self):
+        for other in ({"/": "http://127.0.0.1:4173"}, {"/grafana": "http://127.0.0.1:3001"}):
+            with self.subTest(other=other):
+                host = OnATailnet(self.tmp, serving={8500: other}, published=self.published)
+                said = self.refused(host, self.part())
+                self.assertIn("https 8500", said)
+                self.assertIn(next(iter(other.values())), said)
 
     def test_a_port_that_already_serves_this_part_passes_again(self):
-        host = OnATailnet(self.tmp, serving={8500: "http://127.0.0.1:3100", 8443: "http://127.0.0.1:8180"},
-                          published={"web": 3100, "ui": 8180})
+        host = OnATailnet(self.tmp, serving={8500: self.ours}, published=self.published)
         self.run_steps(SETUP, host, self.part())
 
     def test_an_address_naming_another_machine_is_refused(self):
-        host = OnATailnet(self.tmp, me="m2.tn.ts.net", published={"web": 3100, "ui": 8180})
-        check = KINDS["tailnet"].steps(self.piece, SETUP, self.part(), host)[0]
-        with self.assertRaises(StepFailed) as said:
-            check.run(host)
-        self.assertIn("m2.tn.ts.net", str(said.exception))
+        host = OnATailnet(self.tmp, me="m2.tn.ts.net", published=self.published)
+        self.assertIn("m2.tn.ts.net", self.refused(host, self.part()))
 
-    def test_with_no_address_the_entry_that_needs_one_is_refused_in_words(self):
-        host = OnATailnet(self.tmp, published={"web": 3100, "ui": 8180})
-        check = KINDS["tailnet"].steps(self.piece, SETUP, self.part(address=""), host)[0]
-        with self.assertRaises(StepFailed) as said:
-            check.run(host)
-        self.assertIn("no address", str(said.exception))
+    def test_without_an_address_or_with_one_that_is_not_one_https_port_it_is_refused_in_words(self):
+        for address, words in (("", "no address"), ("http://m1.tn.ts.net:8500", "https"),
+                               ("https://m1.tn.ts.net:8500/office", "one port per system")):
+            with self.subTest(address=address):
+                self.assertIn(words, self.refused(OnATailnet(self.tmp, published=self.published), self.part(address)))
 
-    def test_teardown_takes_off_only_the_ports_that_serve_this_part(self):
-        host = OnATailnet(self.tmp, serving={8500: "http://127.0.0.1:3100", 8443: "http://127.0.0.1:9999"},
-                          published={"web": 3100, "ui": 8180})
+    def test_teardown_takes_off_only_this_parts_paths(self):
+        serving = {8500: {**self.ours, "/ui": "http://127.0.0.1:9999", "/other": "http://127.0.0.1:7000"}}
+        host = OnATailnet(self.tmp, serving=serving, published=self.published)
         self.run_steps(TEARDOWN, host, self.part())
-        self.assertEqual(host.tailscale(), [("serve", "--https=8500", "off")])
+        self.assertEqual(host.tailscale(), [("serve", "--https=8500", "--set-path=/", "off")])
 
     def test_its_settings_are_checked(self):
-        bad = [{"serve": [{"service": "a", "port": 1}, {"service": "b", "port": 2}]},  # two at the address
-               {"serve": [{"service": "a", "port": 1, "https": 8443}, {"service": "b", "port": 2, "https": 8443}]},
-               {"serve": [{"service": "a", "port": 70000}]}, {"serve": []}, {"compose": "nope"}]
+        bad = [{"serve": [{"service": "a", "port": 1}, {"service": "b", "port": 2}]},  # two at /
+               {"serve": [{"service": "a", "port": 1, "path": "ui"}]}, {"serve": [{"service": "a", "port": 1,
+                                                                                  "path": "/ui/"}]},
+               {"serve": [{"service": "a", "port": 70000}]}, {"serve": []}, {"compose": "nope"},
+               {"serve": [{"service": "a", "port": 1, "https": 8443}]}]
         for change in bad:
             with self.subTest(change=change), self.assertRaises(MachineError):
                 KINDS["tailnet"].parse({**SAMPLES["tailnet"], **change}, "here", BEFORE)
