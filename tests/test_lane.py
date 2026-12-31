@@ -749,10 +749,11 @@ class RecordingGit(PlainGit):
 class Starts:
     """The CI port's start as the lane calls it: each (commit, name) recorded; `fail` the CI system out of reach,
     `refuse` the names it refuses for good, `only` the names `fail` is about (none: every one); a commit started once
-    has a run, so it is not started again (False)."""
+    has a run, so it is not started again (False). A start pushes the commit to lane/<name> through `git`, as GitHub
+    Actions' does, which publishes it."""
 
-    def __init__(self):
-        self.calls, self.refuse, self.fail, self.only, self.ran = [], set(), "", set(), set()
+    def __init__(self, git=None):
+        self.calls, self.refuse, self.fail, self.only, self.ran, self.git = [], set(), "", set(), set(), git
 
     def __call__(self, commit, name):
         self.calls.append((commit, name))
@@ -762,6 +763,8 @@ class Starts:
             raise StartRefused(f"lane/{name} is protected")
         if commit in self.ran:
             return False
+        if self.git is not None and (pushed := self.git.push(commit, f"{lane.BRANCH}{name}", force=True)):
+            raise (StartRefused if gitrepo.refused(pushed) else ProviderError)(pushed)
         self.ran.add(commit)
         return True
 
@@ -769,7 +772,8 @@ class Starts:
 class StartingCase(LaneCase):
     def setUp(self):
         super().setUp()
-        self.git, self.starts, self.moves = RecordingGit(self.here), Starts(), 0
+        self.git, self.moves = RecordingGit(self.here), 0
+        self.starts = Starts(self.git)
 
     def starting(self, policy=POLICY, configured=True, log=None, git=None):
         self.forgot = getattr(self, "forgot", [])
@@ -873,9 +877,27 @@ class LaneStartsTests(StartingCase):
         self.queued(7, "seven", "b.txt", "b\n")
         self.move()
         refusing = RecordingGit(self.here, "! [remote rejected] lane/7 -> lane/7 (protected branch hook declined)")
-        self.assertEqual(self.starting(git=refusing).run(), (0, None))
+        no_ci = lane.Lane(self.project, "main", self.forge, refusing, POLICY, config.Landing(),
+                          lambda sha: "", self.said.append)  # no CI port: the lane publishes the candidate itself
+        self.assertEqual(no_ci.run(), (0, None))
         self.assertEqual(self.entry(7).outcome, lane.REFUSED)
-        self.assertEqual(self.starts.calls, [])  # nothing pushed: nothing started
+        self.assertEqual(refusing.pushes[0][1], "lane/7")
+
+    def test_with_a_ci_port_its_start_is_the_one_push_of_a_candidate_built_again(self):
+        """The base moves under a candidate in its tests: the candidate built again reaches lane/<n> only through the
+        port's start, which carries the change; the lane's own push over the older candidate would carry what the base
+        moved by."""
+        self.queued(7, "seven", "b.txt", "b\n")
+        self.move()
+        self.forge.scripts[7] = [RUNNING, RUNNING]
+        self.starting().run()
+        first = self.entry(7).candidate
+        self.move()
+        self.starting().run()
+        second = self.entry(7).candidate
+        self.assertNotEqual(first, second)
+        self.assertEqual(self.starts.calls, [(first, "7"), (second, "7")])
+        self.assertEqual(self.git.pushes, [(first, "lane/7", True), (second, "lane/7", True)])  # each the start's
 
     def test_a_testing_candidate_with_no_checks_is_started_and_waits(self):
         self.queued(7, "seven", "b.txt", "b\n")

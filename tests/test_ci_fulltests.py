@@ -136,6 +136,21 @@ class UnitTest(unittest.TestCase):
             unit = fulltests.summary(tests)["unit"]
         self.assertEqual((unit["pull_requests"], unit["problems"]), (False, list(two.problems)))
 
+    def test_a_part_that_never_runs_is_said_after_where_they_start(self):
+        ci = ".github/workflows/ci.yml"
+        files = {ci: "on: the factory's starts\na job that runs only on a pull request\n"}
+        with mock.patch.object(Stub, "trigger_problems", lambda provider, files, branch: []):  # its starts are the factory's
+            dead = self.of(files=files)
+        self.assertEqual(dead.never_run, (f"{ci}: a part runs only on a pull request",))
+        self.assertTrue(dead.sentence().endswith("They start only where the factory starts them: at landing and where "
+                                                 f"a flow places them. 1 part of them never runs: {ci}: a part runs "
+                                                 "only on a pull request."), dead.sentence())
+        self.assertEqual(self.of(files=files, pull_requests=True).never_run, ())
+        tests = fulltests.Tests("p", "trunk", dead, (), None, ())  # type: ignore[arg-type]
+        with mock.patch.object(fulltests.measure, "lede", lambda week: ""), \
+                mock.patch.object(fulltests.measure, "summary", lambda week, branch: {}):
+            self.assertEqual(fulltests.summary(tests)["unit"]["never_run"], list(dead.never_run))
+
     def test_a_workflow_that_waits_on_their_runs_does_not_withhold_their_promise(self):
         # the promise is about the full tests' own workflows: a deploy on their runs is factory ci check's to name
         ci, deploy = ".github/workflows/ci.yml", ".github/workflows/deploy.yml"

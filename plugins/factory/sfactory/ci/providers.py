@@ -146,7 +146,10 @@ class Provider(ABC):
         False, and nothing started, when the commit has a run of the full tests already, going or ended: a commit is
         tested once, and running it again is `rerun`'s. True when it started them, or when a start of the same commit
         under the same name is on its way and its run does not show yet (nothing new is started then either). The same
-        commit under the same name twice starts nothing new. StartRefused when the CI system refused for good;
+        commit under the same name twice starts nothing new. The start carries the commit's change (what it changes
+        where it leaves the default branch, or against its parent once it is on it), whether or not the commit is on
+        the CI system already, so a workflow that filters by path starts exactly when that change touches what it
+        tests; it puts the commit where every checkout can fetch it. StartRefused when the CI system refused for good;
         ProviderError when it could not be reached. Every start runs all of the full tests: naming groups later is an
         added argument whose default is all, so no caller changes."""
 
@@ -202,6 +205,13 @@ class Provider(ABC):
         among them; none of those once its output is written. A problem's first line is its whole sentence (it names
         the file, and does not lead into what follows: `problem_sentence`); any lines after it are a block to copy,
         which the check and the refusal print and a one-sentence summary leaves out."""
+
+    @abstractmethod
+    def never_run_problems(self, files: dict[str, str]) -> list[str]:
+        """Each part of a workflow of the full tests among `files` that never runs where the factory starts them, in
+        one sentence that names the file and the part and says why: a job or step that runs only on a pull request,
+        while the settings' `pull_requests` is off. Only what the reading is sure of is named; nothing when
+        `pull_requests` is on."""
 
     @abstractmethod
     def trigger_words(self, text: str) -> str:

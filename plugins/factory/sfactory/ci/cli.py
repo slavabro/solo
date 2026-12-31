@@ -232,7 +232,7 @@ def main(argv: list[str], repo: Path | None = None) -> int:
             files = provider.ci_files(None)
             problems = (provider.router_problems(files) + provider.suite_problems(files)
                         + provider.branch_problems(files, f"{lane.BRANCH}1") + provider.concurrency_problems(files)
-                        + provider.trigger_problems(files, cfg.default_branch))
+                        + provider.trigger_problems(files, cfg.default_branch) + provider.never_run_problems(files))
             for p in problems:
                 print(p)
             if problems:

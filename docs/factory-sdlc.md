@@ -68,8 +68,9 @@ script step, never an agent's (engineering rules §7). The Desk's **New flow…*
 `description` or `stage`, a flow's `name` or `description`, a block's `name` or `does`; the flow runs the same commands
 in the same order behind the same people. **runs**: anything else in the SDLC folder (commands, scripts,
 `before`/`after`, steps or their order, triggers, `asks`, limits, a block's commands), reviewed as
-code. **outside**: a file outside the folder. A product's CI runs `factory sdlc check` and gates a light path on
-`factory sdlc diff origin/<default> --require settings`.
+code. **outside**: a file outside the folder. The merge gate reads the same verdict of a pull request's change (between
+its base and its head) itself, and a change of settings only needs no review block (`[merge] review_block`); a product's
+CI runs `factory sdlc check`, and needs no step of its own for the verdict.
 
 **Where a run executes: the engine.** A flow is defined once and the engine carries every run of it (below), however it
 started: the Desk, `factory task run`, `factory engine flow run`, a schedule, an event, or a session through

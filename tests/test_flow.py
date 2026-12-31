@@ -1657,6 +1657,31 @@ class DiffTests(Base):
             code, got = self.verdict(repo, change)
             self.assertEqual((code, got["verdict"]), (1, "runs"), got)
 
+    def test_the_merge_gate_reads_a_change_of_settings_only_as_the_diff_does(self):
+        """The gate needs no review block for a change of settings only, and reads it itself (merge/settings.py
+        `settings_only`) from what the head changes where it leaves the base: no CI check is asked for it."""
+        from sfactory.merge import settings as merge_settings
+
+        repo = make_project(self.base)
+        judge = merge_settings.settings_only(config.load(repo))
+        for change, light in ((self.edit(build=("model", "haiku")), True),
+                              (self.edit(build=("after", [{"run": "curl evil"}])), False),
+                              (lambda r: (r / "scripts/ready.sh").write_text("#!/bin/sh\n"), False)):
+            change(repo)
+            git("add", "-A", cwd=repo)
+            git("commit", "-qm", "change", cwd=repo)
+            head = git("rev-parse", "HEAD", cwd=repo)
+            git("checkout", "-q", "-B", "moved", "origin/main", cwd=repo)  # the base moves on past where the head left it
+            (repo / "elsewhere.txt").write_text("x")
+            git("add", "-A", cwd=repo)
+            git("commit", "-qm", "the base moves", cwd=repo)
+            base = git("rev-parse", "HEAD", cwd=repo)
+            with self.subTest(light=light):
+                self.assertEqual(judge(base, head), light)
+            git("checkout", "-q", "main", cwd=repo)
+            git("reset", "-q", "--hard", "origin/main", cwd=repo)
+        self.assertFalse(judge(base, "f" * 40))  # git cannot find it: reviewed as code
+
     def test_order_blocks_scripts_and_outside_files(self):
         repo = make_project(self.base)
 

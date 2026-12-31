@@ -35,7 +35,7 @@ NOW = 2_000_000_000.0
 BODY = "## Review gate\n\nReviewed it.\n\n**Blocking:** none\n"
 CODE, DOCS = ("src/x.py", "docs/notes.md"), ("docs/notes.md", "README.md")
 POLICY = d.Policy(gate_check="CI OK", docs_only=(d.glob_regex("docs/**"), d.glob_regex("*.md")),
-                  light_check="Settings only", review=settings.heading_review("## Review gate"),
+                  review=settings.heading_review("## Review gate"),
                   non_gating=("CI retry",))
 
 
@@ -74,9 +74,16 @@ class PermitsTests(unittest.TestCase):
     def test_no_review_policy_asks_for_none(self):
         self.assertIsNone(permitted(policy=replace(POLICY, review=None), body=""))
 
-    def test_a_settings_only_change_needs_no_review_block_once_ci_says_so(self):
-        self.assertIsNone(permitted(body="", checks=(*GREEN, ok("Settings only"))))
-        self.assertEqual(permitted(body="", checks=(*GREEN, Check("Settings only", True, "skipped"))), Verdict.FIX)
+    def test_a_change_of_settings_only_needs_no_review_block_read_from_the_change(self):
+        asked = []
+        light = replace(POLICY, settings_only=lambda base, head: asked.append((base, head)) or True)
+        self.assertIsNone(permitted(policy=light, body=""))
+        self.assertEqual(asked, [(BASE, HEAD)])  # what the head changes against its base, never a CI check
+        self.assertIsNone(permitted(policy=light, body=BODY))
+        self.assertEqual(len(asked), 1)  # a body that passes needs no reading of the change
+        self.assertEqual(permitted(policy=replace(POLICY, settings_only=lambda base, head: False), body=""), Verdict.FIX)
+        self.assertEqual(permitted(policy=light, body="", base_sha=""), Verdict.FIX)  # no base known: reviewed as code
+        self.assertEqual(permitted(body="", checks=(*GREEN, ok("Settings only"))), Verdict.FIX)  # a check says nothing
 
     def test_an_author_the_project_exempts_needs_no_review_block(self):
         bot = replace(POLICY, review_exempt=("dependabot[bot]",))
@@ -521,7 +528,10 @@ class ChecksTests(unittest.TestCase):
         def never(base, head):
             raise AssertionError("git was asked about a head CI never judges")
 
-        self.assertEqual(run_checks(FakeForge(pr(checks=()), files=DOCS), conflicts=never)[0], 0)
+        def unstarted(head):  # a workflow that skips the docs (`paths-ignore`) would start no run: none is waited for
+            raise AssertionError("the full tests were started on a docs-only head")
+
+        self.assertEqual(run_checks(FakeForge(pr(checks=()), files=DOCS), conflicts=never, start=unstarted)[0], 0)
         self.assertEqual(run_checks(FakeForge(pr(checks=())), conflicts=never, configured=lambda: False,
                                     policy=replace(POLICY, gate_check=""))[0], 0)
 
@@ -768,9 +778,9 @@ class TrustedConfigTests(unittest.TestCase):
 class SettingsTests(unittest.TestCase):
     def test_a_projects_merge_section_becomes_the_policy(self):
         text = ('[ci]\ngate = "CI OK"\nplumbing = ["CI retry"]\n[merge]\nreview_block = "## Review gate"\n'
-                'docs_only = ["docs/**"]\nlight_check = "Settings only"\n')
+                'docs_only = ["docs/**"]\n')
         pol = settings.policy(config.parse(Path("."), text, Path("x"), "p"))
-        self.assertEqual((pol.gate_check, pol.light_check, pol.hold_label), ("CI OK", "Settings only", "hold"))
+        self.assertEqual((pol.gate_check, pol.hold_label, pol.settings_only is not None), ("CI OK", "hold", True))
         self.assertTrue(pol.is_docs_only(["docs/a.md"]) and not pol.gating("CI retry") and pol.gating("Tests"))
         self.assertEqual(pol.review("## Review gate\nfine", "a"), (True, ""))
 
