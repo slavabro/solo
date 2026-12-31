@@ -171,6 +171,32 @@ class TierRules(Project):
                                          {"id": "open-pr", "block": "factory:open-pr"}]))
         self.assertNotIn(why, starts.check(sdlc.load(config.load(self.root)), "lone", "project", ""))
 
+    def test_a_test_step_by_its_old_id_or_by_the_block_that_replaces_it_counts_after_a_build(self):
+        project = sdlc.load(config.load(self.root))
+        text = sdlc.shipped("quick-change")
+        steps = [{**s, "block": "factory:tiers"} if s.get("block") == "factory:verify" else s for s in text["steps"]]
+        sdlc.write_process(project, "copied", {**text, "steps": steps, "copied_from": "quick-change@x"})
+        project = sdlc.load(config.load(self.root))
+        self.assertEqual(sdlc.landing_problems(project, "copied"), [])
+        self.assertEqual([p for p in sdlc.live_problems(project) if "copied" in p], [])
+        self.assertTrue(any("block `factory:tiers` was renamed `factory:verify`: write that" in w
+                            for w in sdlc.check(config.load(self.root)).warnings))
+        self.write(".factory.toml", "[verify]\ncommands = ['true']\n[sdlc]\nreplace = { \"factory:verify\" = "
+                                    "\"repo:our-tests\" }\n")
+        self.write(".factory/blocks/our-tests.toml", 'kind = "script"\nname = "Our tests"\ndoes = "x"\nrun = ["true"]\n')
+        self.proc("lone", process(steps=[{"id": "build", "block": "factory:quick-change"},
+                                         {"id": "tests", "block": "repo:our-tests"},
+                                         {"id": "open-pr", "block": "factory:open-pr"}]))
+        self.assertEqual(sdlc.landing_problems(sdlc.load(config.load(self.root)), "lone"), [])
+
+    def test_a_report_folder_git_tracks_is_refused_by_check_on_the_changes_own_tree(self):
+        self.write(".factory.toml", self.GROUPS + '\n[[verify.tier]]\nname = "rep"\ncommands = ["true"]\n'
+                                                  'report = "out/reports"\n')
+        self.assertFalse(any("report folder" in e for e in self.errors()))
+        self.write("out/reports/notes.txt", "kept\n")
+        subprocess.run(["git", "add", "out/reports/notes.txt"], cwd=self.root, check=True)
+        self.assertProblem("tier `rep`: its report folder `out/reports` holds files git tracks")
+
     def test_a_group_no_flow_runs_is_warned_of_and_one_a_step_names_is_not(self):
         self.write(".factory.toml", self.GROUPS + '\n[[verify.tier]]\nname = "paid"\ncost = "paid"\ncommands = ["x"]\n')
         project = sdlc.load(config.load(self.root))

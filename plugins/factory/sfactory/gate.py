@@ -278,16 +278,17 @@ def _reports(folder: Path | None) -> list[Path]:
     return sorted(folder.rglob("*.xml")) if folder is not None and folder.is_dir() else []
 
 
-def tracked_reports(cfg: config_mod.Config, planned: list[Planned]) -> list[str]:
+def tracked_reports(cfg: config_mod.Config, tiers: list[config_mod.Tier]) -> list[str]:
     """Why a tier's report folder may not be used: git tracks files in it, which a run would read as a report or
-    remove; [] when none does."""
+    remove; [] when none does. The one owner of the rule: `sdlc check` asks it of every tier on the change's own tree,
+    and the runner of the tiers it runs, as a guard."""
     found = []
-    for p in planned:
-        if not p.tier.report or not p.commands:
+    for tier in tiers:
+        if not tier.report:
             continue
-        got = subprocess.run(["git", "ls-files", "--", p.tier.report], cwd=cfg.root, capture_output=True, text=True)
+        got = subprocess.run(["git", "ls-files", "--", tier.report], cwd=cfg.root, capture_output=True, text=True)
         if got.returncode == 0 and got.stdout.strip():
-            found.append(f"tier `{p.tier.name}`: its report folder `{p.tier.report}` holds files git tracks: give it "
+            found.append(f"tier `{tier.name}`: its report folder `{tier.report}` holds files git tracks: give it "
                          "a folder of its own, which only its tool writes")
     return found
 
@@ -404,7 +405,7 @@ def main(argv: list[str], cfg: config_mod.Config, out: Callable[[str], None] = p
     if changed is None:
         out(f"cannot tell what changed against {against}: each tier asked for runs whole")
     planned = plan(cfg, named, changed) if named.names or not absent else []
-    if tracked := tracked_reports(cfg, planned):
+    if tracked := tracked_reports(cfg, [p.tier for p in planned if p.commands]):
         out("factory verify: " + "; ".join(tracked))
         return 2
     if args.list:

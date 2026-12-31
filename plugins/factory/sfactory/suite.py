@@ -139,9 +139,11 @@ def _js(args: list[str]) -> bool:
 
 def _pants(targets: list[str], args: list[str]) -> bool:
     """Pants names its tests when every target is a file (`tests/test_x.py`, `tests/test_x.py:tests`), never a
-    recursive spec (`::`) or a folder's target, which hold a whole area; `--changed-since` runs what a change touches."""
+    recursive spec (`::`) or a folder's target, which hold a whole area; `--changed-since` runs what a change touches.
+    The words after `--` go to the test tool, never name a target."""
     if any(a.startswith("--changed-since") for a in args):
         return True
+    targets = targets[:targets.index("--")] if "--" in targets else targets
     found = [t for t in targets if not t.startswith("-")]
     return bool(found) and all(_literal(t) and "::" not in t and "." in t.split(":")[0].rsplit("/", 1)[-1]
                                for t in found)

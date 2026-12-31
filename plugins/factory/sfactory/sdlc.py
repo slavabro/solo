@@ -2100,6 +2100,14 @@ def _gist(role: str, project: Project) -> str:
         (f", as the shipped `{shipped}` is" if shipped else "")
 
 
+def _stands_for(ref: str, needed: str, project: Project) -> bool:
+    """Whether a step that names the block `ref` runs the block `needed`: it names it, names it by an old id
+    (`BLOCK_ALIASES`), or names the repo's block that runs in its place (`[sdlc] replace`)."""
+    named = {ref, BLOCK_ALIASES.get(ref, ref)}
+    named |= {BLOCK_ALIASES.get(old, old) for old, new in project.replaced.items() if new == ref}
+    return needed in named
+
+
 def landing_problems(project: Project, pid: str) -> list[tuple[str, str]]:
     """A block whose work other blocks take up (`needs_after`: the PR that lands its change, the step that files the
     tasks it kept) has a later step of each; one that takes up an earlier block's work (`needs_before`: the pull
@@ -2110,7 +2118,7 @@ def landing_problems(project: Project, pid: str) -> list[tuple[str, str]]:
         block = project.blocks.get(step.get("block", ""))
         sid = str(step.get("id"))
         for needed in block.needs_after if block else []:
-            if any(s.get("block") == needed for s in steps[n + 1:]):
+            if any(_stands_for(str(s.get("block", "")), needed, project) for s in steps[n + 1:]):
                 continue
             name = project.blocks[needed].name if needed in project.blocks else needed
             copy = f"copy the steps of `plugins/factory/sdlc/processes/{pid}.json` into it" if pid in starters() else \
@@ -2553,6 +2561,7 @@ def check(cfg: Config) -> Report:
                         for note in back_notes(process_steps(project, pid, proc)["steps"], project)]
     own = {k: v for k, v in vars(cfg.review).items() if v}
     report.errors += [f"{cfg.root / CONFIG_NAME}: {p}" for p in review_shape_problems(own, project.catalog, "[review]")]
+    report.errors += [f"{cfg.root / CONFIG_NAME}: {p}" for p in gate.tracked_reports(cfg, cfg.verify_tiers)]
     from . import endings, endingsources
 
     try:  # the project's own sentences (`<sdlc dir>/endings.toml`), checked by the loader every reader uses

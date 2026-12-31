@@ -30,7 +30,7 @@ REFUSED = [
     "coverage run -m pytest", "pytest -k 'not slow'", "pytest tests/test_a.py tests/", "uv run pytest",
     "git status && pytest", "if true; then pytest; fi", "env A=1 pytest", "pytest > log.txt",
     "pants test ::", "pants test tests::", "pants test engine:: tests::", "pants test tests/::", "pants test tests:tests",
-    "pants --keep-sandboxes=on_failure test tests::",
+    "pants --keep-sandboxes=on_failure test tests::", "pants test tests:: -- -k test_y",
 ]
 ALLOWED = [
     "python3 -m unittest tests.test_name", "python3 -m unittest discover -s tests -p test_x.py",
@@ -43,7 +43,7 @@ ALLOWED = [
     "factory sdlc run exec R verify", "pytest --version", "npm test --help", "command -v pytest", "grep -rn pytest docs",
     "npm run build", "make lint", "echo pytest", "",
     "pants test tests/test_x.py", "pants test tests/test_x.py tests/test_y.py:tests", "pants tailor --check ::",
-    "pants --changed-since=main --changed-dependents=direct test",
+    "pants --changed-since=main --changed-dependents=direct test", "pants test tests/test_x.py -- -k test_y",
 ]
 NOT_SEEN = ["./run-everything.sh", "make -C . ci", "echo `pytest`", "for f in tests/test_*.py; do python3 $f; done"]
 
