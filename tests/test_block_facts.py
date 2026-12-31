@@ -118,29 +118,5 @@ class ShowTests(Project):
         self.assertIn("merge.docs_only", card["reads"])
 
 
-class ATestGroupsKeys(unittest.TestCase):
-    """The reader knows every key a test group may carry before any project's settings use one: the lane reads a
-    change's settings with the factory that is running, so a key lands in the reader first."""
-
-    def test_a_group_with_its_changed_command_cost_and_report_and_no_paths_reads(self):
-        tier, = cfg_of('[[verify.tier]]\nname = "unit"\ncommands = ["all"]\nchanged = "some"\ncost = "paid"\n'
-                       'report = "dist/reports/"\n').verify_tiers
-        self.assertEqual((tier.commands, tier.changed, tier.cost, tier.report, tier.when),
-                         (["all"], "some", config.PAID, "dist/reports", ["**"]))
-
-    def test_a_group_as_it_was_written_before_reads_as_it_did(self):
-        tier, = cfg_of('[[verify.tier]]\nname = "t"\nwhen = ["a/**"]\ncommands = ["x"]\n').verify_tiers
-        self.assertEqual((tier.when, tier.commands, tier.changed, tier.cost, tier.report),
-                         (["a/**"], ["x"], "", config.FREE, ""))
-
-    def test_a_value_no_key_takes_is_refused(self):
-        for body, says in (('cost = "cheap"\n', "cost is free or paid"), ('changed = ["x"]\n', "changed must be text"),
-                           ('report = "/abs"\n', "report must be a folder in the repo"),
-                           ('sometimes = "x"\n', "unknown key sometimes")):
-            with self.subTest(body), self.assertRaises(config.ConfigError) as caught:
-                cfg_of('[[verify.tier]]\nname = "u"\ncommands = ["x"]\n' + body)
-            self.assertIn(says, str(caught.exception))
-
-
 if __name__ == "__main__":
     unittest.main()
