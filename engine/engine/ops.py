@@ -1885,6 +1885,8 @@ def input_change(view: FlowView, entry: dict[str, Any], form: dict[str, str]) ->
         picked = [v for v in offered if form.get(f"pick.{v}")] if declared["many"] else [form.get("pick", "")]
         if not picked or not set(picked) <= set(offered):
             raise OpError(f"pick {'one or more' if declared['many'] else 'one'} of: {', '.join(offered)}")
+        if clash := factory_sdlc.together_problems(declared.get("fact", ""), picked):
+            raise OpError("; ".join(clash))
         inputs[name] = " ".join(picked)
         return inputs
     pick, value = form.get("pick", ""), form.get("value", "").strip()

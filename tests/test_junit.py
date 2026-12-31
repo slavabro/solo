@@ -59,7 +59,7 @@ class Read(unittest.TestCase):
     def test_a_pants_report_counts_failures_and_errors_as_failed_and_names_each_with_its_first_line(self):
         self.write("tests.test_flow.xml", PANTS)
         got = junit.read(self.folder)
-        self.assertEqual((got.tests, got.failed, got.skipped, got.seconds), (4, 2, 1, 1.5))
+        self.assertEqual((got.tests, got.failed, got.skipped), (4, 2, 1))
         self.assertEqual(got.failures, (junit.Failed("tests.test_flow.Plan.test_two", "AssertionError: 1 != 2"),
                                         junit.Failed("tests.test_flow.Plan.test_three", "KeyError: 'x'")))
         self.assertEqual(got.unread, ())
@@ -69,7 +69,6 @@ class Read(unittest.TestCase):
         self.write("go/report.xml", GO)
         got = junit.read(self.folder)
         self.assertEqual((got.tests, got.failed, got.skipped), (5, 1, 0))
-        self.assertAlmostEqual(got.seconds, 0.5 + 0.5 + 1 + 0.01)  # an unreadable time counts as none
         self.assertEqual(got.failures, (junit.Failed("sum subtracts.sum subtracts", "Error: expected 1 to be 2"),))
 
     def test_no_folder_or_no_report_is_none_never_zero_tests(self):

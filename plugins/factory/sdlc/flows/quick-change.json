@@ -174,6 +174,25 @@
       "resume": "build",
       "instructions": "Change only what the person asked for: leave everything else as it is, and say in your summary what you changed.",
       "exits": {
+        "ok": "revise-tests"
+      }
+    },
+    {
+      "id": "revise-tests",
+      "block": "factory:verify",
+      "side": true,
+      "description": "Run the tests of what the revision changed",
+      "inputs": {
+        "tiers": "all",
+        "scope": "changed"
+      },
+      "makes": [
+        "tiers.md"
+      ],
+      "on_fail": {
+        "back_to": "revise-merge"
+      },
+      "exits": {
         "ok": "gate"
       }
     },

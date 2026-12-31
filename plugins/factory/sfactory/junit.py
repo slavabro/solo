@@ -23,7 +23,6 @@ class Report:
     tests: int
     failed: int  # failures and errors alike: a test that did not pass
     skipped: int
-    seconds: float  # the cases' own times, summed: not the clock of the run, which runs them side by side
     failures: tuple[Failed, ...]
     unread: tuple[str, ...]  # files under the folder that are not a report this reads: named, never counted as none
 
@@ -34,7 +33,6 @@ def read(folder: Path) -> Report | None:
     if not files:
         return None
     tests = failed = skipped = 0
-    seconds = 0.0
     failures: list[Failed] = []
     unread: list[str] = []
     for path in files:
@@ -48,7 +46,6 @@ def read(folder: Path) -> Report | None:
             continue
         for case in root.iter("testcase"):
             tests += 1
-            seconds += _seconds(case.get("time"))
             bad = case.find("failure")
             if bad is None:
                 bad = case.find("error")
@@ -57,7 +54,7 @@ def read(folder: Path) -> Report | None:
                 failures.append(Failed(_name(case), _first(bad.get("message") or bad.text or "")))
             elif case.find("skipped") is not None:
                 skipped += 1
-    return Report(tests, failed, skipped, seconds, tuple(failures), tuple(unread))
+    return Report(tests, failed, skipped, tuple(failures), tuple(unread))
 
 
 def _name(case: ET.Element) -> str:
@@ -67,9 +64,3 @@ def _name(case: ET.Element) -> str:
 def _first(text: str) -> str:
     return next((line.strip() for line in text.splitlines() if line.strip()), "")
 
-
-def _seconds(raw: str | None) -> float:
-    try:
-        return max(float(raw or 0), 0.0)
-    except ValueError:
-        return 0.0

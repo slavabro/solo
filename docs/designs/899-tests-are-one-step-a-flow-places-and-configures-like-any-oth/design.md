@@ -1659,3 +1659,30 @@ Found while building (each built with the recommended answer; nothing waits on t
   Built (Files rows 72 to 74): seven modules at the old paths re-export the moved tests from `tests/repo/`, and
   `test_suite_rule.py` is empty. Each one's docstring says why it is there. `tests/BUILD` keeps them out of Pants' run.
   They go when no open run is pinned to a commit before this change.
+
+Found while answering the review's bar (31 Dec; each built with the recommended answer, nothing waits on them):
+
+- [ ] The retired `factory:tiers` is an entry of `BLOCK_ALIASES`, not a `RETIRED_BLOCKS` registry of its own: the two did
+  the same at load. `check` now says, per step that names an old id, what to write (every rename gets it). Recommended:
+  keep.
+- [ ] `--no-tiers` stays for a release as a hidden alias of `--tiers gate` (`gate.RETIRED_FLAGS`), and `check` warns of
+  it. An action line that names `factory verify` is the runner's whole line with flags it knows, else `check` refuses
+  it (`gate.line_problems`), so `check` and the runner agree on which lines work. Recommended: keep.
+- [ ] Which undeclared group a step may name is decided in one place, `sdlc.factory_inputs`: a value stands where the
+  factory's own text of that step names it (the shipped flow of that id, each flow its patches extend, a copy's
+  `copied_from`). It replaces `on_factory_text` and the four callers' filters; a draft that names a missing group
+  elsewhere is refused. Recommended: keep.
+- [ ] `all` beside a group is refused where it is given (`declared_problems`, the Desk's draft) from its owner
+  (`gate.together`, through `sdlc.INPUT_FACTS`, whose entries now come from `gate.choices`). Recommended: keep.
+- [ ] The build blocks say `needs_after = ["factory:verify"]`, and the shipped quick-change gains a `revise-tests` step
+  after `revise-merge`, as feature-delivery has; the support-sync step "The project's gate on the merged tree" gives
+  `tiers: gate`. Recommended: keep.
+- [ ] `tests/test_suite_rule.py` is the module it was (with Pants cases), not empty: the guard it tests is live.
+  `suite._named` reads `pants test`: a recursive spec or a folder's target runs a whole area. Recommended: keep.
+- [ ] A tier's report folder: `.` is refused, only its `*.xml` are removed and kept, and a folder git tracks files in
+  is refused when the step runs. A wait for a test slot says whom it waits behind, and `tiers.md` keeps it apart from
+  the run; a waiter takes whichever slot frees first. Recommended: keep. Showing the slots' holders on the counts' read
+  is not built (a face change beyond this design).
+- [ ] Without a draft, a step's declared inputs are read only, each value in words; the folded Inputs line names each
+  declared input and its value (`tiers: not given, scope: changed`). Recommended: keep.
+

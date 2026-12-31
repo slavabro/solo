@@ -695,8 +695,26 @@ class FlowRenderTest(unittest.TestCase):
         self.assertIn("<strong>note</strong>", html_)  # an input the block does not declare: listed, with Remove
         self.assertNotIn("<strong>tiers</strong>", html_)
         read = pages.inputs_html(v, entry, "")
-        self.assertIn('name="pick.gate" checked', read)  # without a draft: the same parts, read only
-        self.assertNotIn("<form", read)
+        # without a draft: each value in words, no control that looks as if it saved
+        self.assertIn("<strong>tiers</strong> <span>gate; unit</span>", read)
+        self.assertIn("<strong>scope</strong> <span>changed: Of the change</span>", read)
+        for control in ("<form", "<input", 'type="radio"'):
+            self.assertNotIn(control, read)
+        entry["inputs"] = {"scope": "all"}
+        self.assertIn("<strong>tiers</strong> <span>The groups to run</span>", pages.inputs_html(v, entry, ""))
+
+    def test_the_folded_inputs_say_each_declared_value(self):
+        v = view()
+        v.plan.append({"id": "tests", "kind": "script", "face": "script", "name": "Run the tests", "block": "factory:verify",
+                       "role": "verify", "commands": ["factory verify --step"], "settings": {}, "before": [], "after": [],
+                       "inputs": {"scope": "changed"}, "takes": [],
+                       "declares": {"tiers": {"says": "The groups to run", "many": True, "choices": [("all", "All")]},
+                                    "scope": {"says": "What of each group", "many": False,
+                                              "choices": [("changed", "Of the change")]}}})
+        spends, _ = pages.step_spends(v)
+        panel = pages._panel(v, v.plan[-1], spends["build"], None, [], {}, "",  # a step's spend: `build`'s shape
+                             settings_mod.EngineSettings(time_zone="UTC"))
+        self.assertIn("tiers: not given, scope: changed", panel)
 
     def test_inputs_are_picked_from_lists_and_come_back_as_one_change(self):
         v = view()

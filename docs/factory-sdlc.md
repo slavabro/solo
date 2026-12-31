@@ -1309,8 +1309,8 @@ run (same worktree, branch, budget and run log). The project's flow of that id r
 ### Tests are one step a flow places
 
 One block runs the project's tests: `factory:verify` ("Run the tests", role `verify`), whose command is
-`factory verify --step`. It declares two inputs: `tiers`, the project's groups to run (several; `all` is every group
-but the paid ones; the gate always runs), and `scope`, `changed` (the tests of what the change touches, as the
+`factory verify --step`. It declares two inputs: `tiers`, the groups to run (`all`, the default, is the gate and every
+group but the paid ones, and stands alone; named groups run only those, so name `gate` to include it), and `scope`, `changed` (the tests of what the change touches, as the
 project's tool picks them) or `all` (`docs/factory-toml.md`, `[verify]`). What a step runs, where and when come from
 its inputs and its flow, never from code: the delivery flows place a `tests` step right after the build
 (`scope: changed`, back to the build on failure) and a `revise-tests` step after a revision; their `evals` step names
@@ -1322,11 +1322,18 @@ tests passed since a step changed files finds the test steps by role (`factory s
 **A block declares its inputs.** `[inputs.<name>]` in a block file: `says` (what it means, and what none given means),
 `choices` (a table of value = words, or a project fact by name: `verify_tiers`, the project's groups) and `many` (it
 takes several, space-separated). A step that gives a value outside them is refused by `check` and by a draft; the
-Desk offers a declared input as tick boxes (several) or a choice grid (one), with the step's values ticked. A flow
-built on the factory's text (shipped, a patch of one, or a copy) may name a group a project lacks: that is not refused.
+Desk offers a declared input as tick boxes (several) or a choice grid (one), with the step's values ticked, and shows
+each value in words where the page cannot be changed. Values a project fact refuses together (`all` beside a group) are
+refused where they are given. A step may name a group the project lacks only where the factory's own text of that step
+names it (a shipped flow, a patch of one, or a copy: `sdlc.factory_inputs`); there it runs nothing.
 
-**A retired block runs as its replacement.** `factory:tiers` runs as `factory:verify` with the same inputs, and
-`check` warns with what to write instead.
+**A build needs its tests after it.** The build blocks (`factory:implement-feature`, `factory:quick-change`) say
+`needs_after = ["factory:verify"]`: a flow with no test step after its build is warned of by `check` and does not start.
+
+**A renamed or retired block runs as its replacement.** `factory:tiers` runs as `factory:verify` with the same inputs
+(`BLOCK_ALIASES`), and `check` warns, per step that names it, what to write. A before or after action that runs the
+tests is the line `factory verify` and its flags alone, so code reads which groups it runs; `check` refuses any other
+line that names it, and warns of the retired `--no-tiers` (it runs as `--tiers gate`).
 
 `test-suite` (Quality) is one step, the test step with `{"tiers": "all", "scope": "all"}`, and `deprecation-check` is
 one step, `[upgrade] deprecation_check`. They are flows of their own, run by hand or called by a flow: a call shows as a

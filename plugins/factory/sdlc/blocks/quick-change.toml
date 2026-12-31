@@ -3,6 +3,7 @@ name = "Build the change"
 does = "Builds, tests and documents a task by its short design in one pass; its tests are the flow's step after it (\"Run the tests\"). A round the tests sent back (that step, or the full tests at landing) follows its skill's \"When the tests failed\"."
 skill = "quick-change"
 changes_code = true
+needs_after = ["factory:verify"]  # its tests: a flow with no test step after it does not start
 
 [defaults]
 model = "sonnet"

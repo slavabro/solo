@@ -771,7 +771,7 @@ def _tiers(raw: object, path: Path) -> list[Tier]:
         if cost not in (FREE, PAID):
             raise ConfigError(f"{where} ({name}).cost is {FREE} or {PAID} (a model's calls)")
         report = body.get("report", "")
-        if not isinstance(report, str) or (report and (Path(report).is_absolute() or ".." in Path(report).parts)):
+        if not isinstance(report, str) or ("report" in body and not _inside(report.strip().rstrip("/"))):
             raise ConfigError(f"{where} ({name}).report must be a folder in the repo: where its commands write JUnit XML")
         result = body.get("result", "")
         if not isinstance(result, str) or (result and (Path(result).name != result or result in (".", ".."))):

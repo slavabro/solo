@@ -10,7 +10,7 @@
      "exits": {"conflict": "resolve", "ok": "verify"}},
     {"id": "resolve", "block": "factory:resolve-merge", "description": "Resolve the conflicts", "after": []},
     {"id": "verify", "block": "factory:verify", "description": "The project's gate on the merged tree",
-     "on_fail": {"back_to": "resolve"}},
+     "inputs": {"tiers": "gate"}, "on_fail": {"back_to": "resolve"}},
     {"id": "push", "block": "factory:support-push", "stage": "Push"}
   ]
 }

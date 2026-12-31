@@ -47,6 +47,10 @@ TIER = "FACTORY_TIER"  # told to each tier's commands in a step: the tier they r
 TOLD = (SCOPE, BASE, TIER)  # every name a run tells its commands: a test run clears each (tests/isolation.py)
 NOTHING = "ran-nothing"  # `<tier>.ran-nothing` in the step's folder: its command found nothing of its own to run
 SLOT = "tests"  # the machine's test slots: `[at_once] tests`
+# A flag of the runner that was retired: for a release a line that gives it runs as the words beside it, and `sdlc check`
+# warns with what to write.
+RETIRED_FLAGS = {"--no-tiers": "--tiers gate"}
+ALONE = f"`{ALL}` asks for every group but the paid ones: give it alone, or name the groups"
 
 
 @dataclass(frozen=True)
@@ -70,12 +74,29 @@ def declared(cfg: config_mod.Config) -> list[config_mod.Tier]:
     return [config_mod.Tier(GATE, list(cfg.verify)), *cfg.verify_tiers]
 
 
+def choices(cfg: config_mod.Config) -> list[tuple[str, str]]:
+    """The tiers a step may name, as a test step offers them (sdlc.INPUT_FACTS): `all`, the gate, then each tier with
+    what it holds."""
+    out = [(ALL, "Every group but the paid ones")]
+    for t in declared(cfg):
+        what = ("the quick checks every change passes" if t.name == GATE else
+                "the tests of what a change touches, as its tool picks them" if t.changed else
+                f"runs when a change touches {', '.join(t.when)}")
+        out.append((t.name, f"{t.name}: {what}" + (" (paid: a model's calls)" if t.cost == PAID else "")))
+    return out
+
+
+def together(names: list[str]) -> list[str]:
+    """What is wrong with the tiers a step names together, each of them known: `all` stands alone."""
+    return [ALONE] if ALL in names and len(names) > 1 else []
+
+
 def problems(cfg: config_mod.Config, ask: Ask) -> list[str]:
     """What is wrong with an ask, in words; [] when nothing is."""
     known = [t.name for t in declared(cfg)]
     found = [f"no tier `{n}`: the project's tiers are {', '.join(known)}" for n in ask.names if n not in known + [ALL]]
     if ALL in ask.names:
-        found.append("`all` asks every tier: it is not named beside others")
+        found.append(ALONE)
     if ask.scope not in SCOPES:
         found.append(f"scope is one of {', '.join(SCOPES)}, not `{ask.scope}`")
     return found
@@ -121,7 +142,9 @@ def may_run(cfg: config_mod.Config, ask: Ask) -> list[str]:
 
 def _parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="factory verify", description=__doc__.split("\n\n")[0])
-    ap.add_argument("--tiers", default="", help="`all` (the default: the gate and every tier) or tier names, `gate` too")
+    ap.add_argument("--tiers", default="",
+                    help="`all` (the default: the gate and every tier but the paid ones) or tier names, `gate` too")
+    ap.add_argument("--no-tiers", action="store_true", help=argparse.SUPPRESS)  # RETIRED_FLAGS
     ap.add_argument("--scope", default="", help="`changed` (the default: what the change touches) or `all`")
     ap.add_argument("--base", default="", help="the branch the change is measured against (default: the default branch)")
     ap.add_argument("--list", action="store_true", help="say what would run and run nothing")
@@ -129,20 +152,45 @@ def _parser() -> argparse.ArgumentParser:
     return ap
 
 
-def line_asks(line: str, inputs: dict[str, Any]) -> Ask | None:
-    """What a before or after action's shell line asks the runner for: `factory verify` and its flags (`--step`: the
-    step's own `inputs`); None when the line does not run it."""
+def _words(line: str) -> list[str] | None:
     try:
-        words = shlex.split(line)
+        return shlex.split(line)
     except ValueError:
         return None
-    if words[:2] != ["factory", "verify"]:
+
+
+def _flags(args: argparse.Namespace) -> tuple[str, str]:
+    """The two words a command line gives, a retired flag read as the words it stands for."""
+    return (args.tiers or (GATE if args.no_tiers else "")), args.scope
+
+
+def line_asks(line: str, inputs: dict[str, Any]) -> Ask | None:
+    """What a before or after action's shell line asks the runner for: `factory verify` and its flags (`--step`: the
+    step's own `inputs`); None when the line does not run it, or runs it in a form code cannot read (`line_problems`)."""
+    words = _words(line)
+    if words is None or words[:2] != ["factory", "verify"]:
         return None
-    args = _parser().parse_known_args(words[2:])[0]
+    args, unknown = _parser().parse_known_args(words[2:])
+    if unknown:
+        return None
     if args.step:
         said = {k: v for k, v in inputs.items() if isinstance(v, str)}
         return asked(said.get("tiers", ""), said.get("scope", ""))
-    return asked(args.tiers, args.scope)
+    return asked(*_flags(args))
+
+
+def line_problems(line: str) -> tuple[list[str], list[str]]:
+    """(refused, retired) for an action's shell line that names the runner: the runner is the line's whole command, so
+    code reads which tiers it runs, and every flag is one the runner knows; a retired flag still runs, with what to
+    write. ([], []) for a line that does not name it."""
+    words = _words(line)
+    if "factory verify" not in " ".join(words if words is not None else line.split()):
+        return [], []
+    if words is None or words[:2] != ["factory", "verify"]:
+        return ["`factory verify` is the action's whole line (its flags only), so code reads which tiers it runs"], []
+    unknown = _parser().parse_known_args(words[2:])[1]
+    retired = [f"`{flag}` is retired: write `{RETIRED_FLAGS[flag]}`" for flag in RETIRED_FLAGS if flag in words]
+    return ([f"`factory verify` has no {' '.join(f'`{w}`' for w in unknown)}"] if unknown else []), retired
 
 
 def ran_nothing(why: str, env: dict[str, str] | None = None) -> None:
@@ -176,7 +224,9 @@ class TierEnd:
     scope: str
     ran: tuple[Ran, ...]  # stops at the first command that failed
     report: junit.Report | None  # None: the tier keeps no report, or its tool wrote none
-    seconds: float
+    seconds: float  # its commands' time, the wait for a slot apart
+    waited: float = 0.0  # seconds it waited for one of the machine's test slots
+    behind: tuple[str, ...] = ()  # who held the slots when it began to wait
 
     @property
     def passed(self) -> bool:
@@ -189,12 +239,19 @@ def run_tier(cfg: config_mod.Config, p: Planned, scope: str, env: dict[str, str]
     report folder emptied before and read after (kept whole in the step's folder). `out` None (by hand): each
     command's output goes to the terminal."""
     report = cfg.root / p.tier.report if p.tier.report else None
-    if report is not None:
-        shutil.rmtree(report, ignore_errors=True)
+    for stale in _reports(report):
+        stale.unlink(missing_ok=True)
     env = {**env, TIER: p.tier.name} if out is not None else env
     ran: list[Ran] = []
-    began = time.monotonic()
-    with atonce.held(SLOT, atonce.machine().tests):
+    n_slots = atonce.machine().tests
+
+    def waiting(behind: tuple[str, ...]) -> None:
+        say(f"{p.tier.name}: waits for a test slot ([at_once] tests = {n_slots:,}), held by "
+            f"{', '.join(b or 'someone' for b in behind)}")
+
+    who = f"run {os.environ['FACTORY_FLOW_RUN']}" if os.environ.get("FACTORY_FLOW_RUN") else ""
+    with atonce.held(SLOT, n_slots, who, waiting) as took:
+        began = time.monotonic()
         for n, line in enumerate(p.commands, 1):
             say(f"$ {line}")
             start = time.monotonic()
@@ -205,10 +262,34 @@ def run_tier(cfg: config_mod.Config, p: Planned, scope: str, env: dict[str, str]
             ran.append(Ran(line, code, time.monotonic() - start, log))
             if code:
                 break
+        seconds = time.monotonic() - began
     got = junit.read(report) if report is not None else None
-    if got is not None and out is not None:
-        shutil.copytree(report, out / f"{p.tier.name}.report", dirs_exist_ok=True)
-    return TierEnd(p, scope, tuple(ran), got, time.monotonic() - began)
+    if got is not None and out is not None and report is not None:
+        for each in _reports(report):
+            kept = out / f"{p.tier.name}.report" / each.relative_to(report)
+            kept.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(each, kept)
+    return TierEnd(p, scope, tuple(ran), got, seconds, took.waited, took.behind)
+
+
+def _reports(folder: Path | None) -> list[Path]:
+    """The JUnit files under a tier's report folder: all the runner ever removes or keeps there, so a folder that
+    holds anything else keeps it."""
+    return sorted(folder.rglob("*.xml")) if folder is not None and folder.is_dir() else []
+
+
+def tracked_reports(cfg: config_mod.Config, planned: list[Planned]) -> list[str]:
+    """Why a tier's report folder may not be used: git tracks files in it, which a run would read as a report or
+    remove; [] when none does."""
+    found = []
+    for p in planned:
+        if not p.tier.report or not p.commands:
+            continue
+        got = subprocess.run(["git", "ls-files", "--", p.tier.report], cwd=cfg.root, capture_output=True, text=True)
+        if got.returncode == 0 and got.stdout.strip():
+            found.append(f"tier `{p.tier.name}`: its report folder `{p.tier.report}` holds files git tracks: give it "
+                         "a folder of its own, which only its tool writes")
+    return found
 
 
 def record(ask: Ask, against: str, changed: list[str] | None, planned: list[Planned], ends: list[TierEnd],
@@ -221,7 +302,7 @@ def record(ask: Ask, against: str, changed: list[str] | None, planned: list[Plan
     from . import evalresult
 
     lines = [f"Asked: {ask.words()}."]
-    lines.append(f"Git could not tell what changed against {against}: every tier ran whole." if changed is None else
+    lines.append(f"Git could not tell what changed against {against}: each tier asked for ran whole." if changed is None else
                  f"The change: {len(changed):,} file{'s' if len(changed) != 1 else ''} against {against}.")
     lines += [f"- {name}: not run: the project declares no tier of that name" for name in absent]
     ended = {e.planned.tier.name: e for e in ends}
@@ -236,6 +317,9 @@ def record(ask: Ask, against: str, changed: list[str] | None, planned: list[Plan
                    "; its tool wrote no report" if p.tier.report else "")
         lines.append(f"- {name}, at scope {e.scope}: {'passed' if e.passed else 'did not pass'} in "
                      f"{fmt.duration(e.seconds)}{counted}")
+        if e.behind:
+            lines.append(f"  - it waited {fmt.duration(e.waited)} for a test slot first, held by "
+                         f"{', '.join(b or 'someone' for b in e.behind)}")
         for command in p.commands:
             got = next((r for r in e.ran if r.command == command), None)
             if got is None:
@@ -301,7 +385,7 @@ def main(argv: list[str], cfg: config_mod.Config, out: Callable[[str], None] = p
         return 2
     env_in = os.environ.get
     ask = (asked(env_in("FACTORY_IN_TIERS", ""), env_in("FACTORY_IN_SCOPE", ""))
-           if args.step else asked(args.tiers, args.scope))
+           if args.step else asked(*_flags(args)))
     # a step of a flow the factory ships may name a tier this project does not declare (`evals`): it runs nothing for
     # it, as `sdlc check` lets such a flow through (sdlc.declared_problems); by hand an unknown name is refused
     known = [t.name for t in declared(cfg)]
@@ -318,8 +402,11 @@ def main(argv: list[str], cfg: config_mod.Config, out: Callable[[str], None] = p
     changed = got[0] if got else None
     base = (lenses.base(cfg.root, against) or "") if got else ""
     if changed is None:
-        out(f"cannot tell what changed against {against}: every tier runs whole")
+        out(f"cannot tell what changed against {against}: each tier asked for runs whole")
     planned = plan(cfg, named, changed) if named.names or not absent else []
+    if tracked := tracked_reports(cfg, planned):
+        out("factory verify: " + "; ".join(tracked))
+        return 2
     if args.list:
         for p in planned:
             out(f"{p.tier.name}: " + ("; ".join(p.commands) if p.commands else f"not run: {p.why}"))

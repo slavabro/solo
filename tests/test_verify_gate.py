@@ -114,7 +114,9 @@ class Problems(Repo):
 
     def test_all_beside_a_name_is_refused_and_a_sound_ask_has_none(self):
         cfg = self.cfg(GROUPS)
-        self.assertTrue(any("`all` asks every tier" in p for p in gate.problems(cfg, gate.Ask(("all", "unit"), "all"))))
+        self.assertIn(gate.ALONE, gate.problems(cfg, gate.Ask(("all", "unit"), "all")))
+        self.assertEqual(gate.together(["all", "gate"]), [gate.ALONE])
+        self.assertEqual(gate.together(["all"]) + gate.together(["gate", "unit"]), [])
         self.assertEqual(gate.problems(cfg, gate.asked("gate evals", "all")), [])
 
     def test_an_unknown_word_on_the_command_line_exits_2(self):
@@ -168,9 +170,27 @@ class LineAsks(unittest.TestCase):
         self.assertEqual(gate.line_asks("factory verify", {"tiers": "evals"}), gate.Ask((), gate.CHANGED))
 
     def test_a_line_that_does_not_run_the_runner_asks_nothing(self):
-        for line in ("echo factory verify", "factory lenses --answers x", "factory verify 'unclosed"):
+        for line in ("echo factory verify", "factory lenses --answers x", "factory verify 'unclosed",
+                     "factory verify --fast", "cd sub && factory verify --tiers gate"):
             with self.subTest(line=line):
                 self.assertIsNone(gate.line_asks(line, {}))
+
+    def test_the_retired_flag_runs_as_the_gate_and_is_said_with_what_to_write(self):
+        self.assertEqual(gate.line_asks("factory verify --no-tiers", {}), gate.Ask(("gate",), gate.CHANGED))
+        self.assertEqual(gate.line_problems("factory verify --no-tiers"),
+                         ([], ["`--no-tiers` is retired: write `--tiers gate`"]))
+
+    def test_a_line_code_cannot_read_is_refused_and_one_it_can_has_no_problem(self):
+        for line, says in (("factory verify --fast", "`factory verify` has no `--fast`"),
+                           ("factory verify && echo done", "has no `&&` `echo` `done`"),
+                           ("cd sub && factory verify --tiers gate", "is the action's whole line")):
+            with self.subTest(line=line):
+                refused, _ = gate.line_problems(line)
+                self.assertEqual(len(refused), 1, refused)
+                self.assertIn(says, refused[0])
+        for line in ("factory verify --tiers gate --scope all", "factory verify --step", "make lint"):
+            with self.subTest(line=line):
+                self.assertEqual(gate.line_problems(line), ([], []))
 
 
 class Run(Repo):
@@ -205,6 +225,44 @@ class Run(Repo):
         self.assertTrue((out / "unit.report" / "t.xml").exists())
         self.assertEqual(said[-2], record)  # the record printed last, before the verdict
         self.assertEqual(said[-1], "FAILS: unit: t.Case.test_bad: AssertionError: 1 != 2")  # it ends on the first failure
+
+    def test_only_the_reports_are_removed_and_kept_and_a_folder_git_tracks_is_refused(self):
+        cfg = self.cfg(f'[verify]\ncommands = []\n\n[[verify.tier]]\nname = "unit"\n'
+                       f'commands = [{json.dumps(WRITE_REPORT)}]\nreport = "out/reports"\n')
+        (self.root / "write_report.py").write_text(REPORTER)
+        (self.root / "out/reports").mkdir(parents=True)
+        (self.root / "out/reports/notes.txt").write_text("the person's own\n")
+        out, env = self.step(tiers="unit", scope="all")
+        with env:
+            self.assertEqual(self.run_it(cfg, "--step")[0], 1)
+        self.assertEqual((self.root / "out/reports/notes.txt").read_text(), "the person's own\n")
+        self.assertEqual(sorted(p.name for p in (out / "unit.report").iterdir()), ["t.xml"])
+        git(self.root, "add", "out/reports/notes.txt")
+        with env:
+            code, said = self.run_it(cfg, "--step")
+        self.assertEqual(code, 2)
+        self.assertIn("its report folder `out/reports` holds files git tracks", said[-1])
+
+    def test_a_wait_for_the_machines_test_slot_says_whom_it_waits_behind_and_is_kept_apart(self):
+        from sfactory import atonce
+
+        cfg = self.cfg('[verify]\ncommands = []\n\n[[verify.tier]]\nname = "unit"\ncommands = ["true"]\n')
+        out, env = self.step(tiers="unit")
+        said: list[str] = []
+        holding = atonce.held(gate.SLOT, 1, "run other")
+        holding.__enter__()
+
+        def tell(line: str) -> None:  # the slot comes back once the runner says it waits: the wait is ordered, not timed
+            said.append(line)
+            if "waits for a test slot" in line:
+                holding.__exit__(None, None, None)
+
+        with env, mock.patch.dict(os.environ, {"FACTORY_FLOW_RUN": "this"}):
+            self.assertEqual(gate.main(["--step"], cfg, tell), 0)
+        self.assertIn("unit: waits for a test slot ([at_once] tests = 1), held by run other", said)
+        record = (out / gate.KEPT).read_text()
+        self.assertIn("  - it waited ", record)
+        self.assertIn(" for a test slot first, held by run other", record)
 
     def test_a_group_whose_tool_wrote_no_report_says_so_and_counts_nothing(self):
         cfg = self.cfg('[verify]\ncommands = []\n\n[[verify.tier]]\nname = "unit"\ncommands = ["true"]\n'
@@ -290,6 +348,9 @@ class GroupKeys(Repo):
                            ('name = "all"\n', "`all` is a word of the runner"),
                            ('name = "u"\nreport = "/abs"\n', "report must be a folder in the repo"),
                            ('name = "u"\nreport = "../up"\n', "report must be a folder in the repo"),
+                           ('name = "u"\nreport = "."\n', "report must be a folder in the repo"),
+                           ('name = "u"\nreport = "./"\n', "report must be a folder in the repo"),
+                           ('name = "u"\nreport = ""\n', "report must be a folder in the repo"),
                            ('name = "u"\ncost = "cheap"\n', "cost is free or paid"),
                            ('name = "u"\nchanged = ["x"]\n', "changed must be text"),
                            ('name = "u"\nsometimes = "x"\n', "unknown key sometimes")):

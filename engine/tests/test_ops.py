@@ -537,7 +537,7 @@ class InputChangeTest(unittest.TestCase):
 
     def entry(self) -> dict:
         return {"id": "tests", "kind": "script", "block": "factory:verify", "inputs": {"scope": "changed"},
-                "declares": {"tiers": {"says": "", "many": True,
+                "declares": {"tiers": {"says": "", "many": True, "fact": "verify_tiers",
                                        "choices": [("all", "Every free group"), ("gate", "gate"), ("tests", "tests")]},
                              "scope": {"says": "", "many": False, "choices": [("changed", "Of the change"), ("all", "All")]}}}
 
@@ -556,6 +556,11 @@ class InputChangeTest(unittest.TestCase):
             ops.input_change(v, self.entry(), {"op": "set-input", "name": "scope", "pick": "some"})
         with self.assertRaisesRegex(ops.OpError, "pick one or more of: all, gate, tests"):
             ops.input_change(v, self.entry(), {"op": "set-input", "name": "tiers", "pick.evals": "on"})
+
+    def test_values_their_fact_refuses_together_are_refused_with_its_words(self):
+        from tests.test_flow_desk import view
+        with self.assertRaisesRegex(ops.OpError, "`all` asks for every group but the paid ones: give it alone"):
+            ops.input_change(view(), self.entry(), {"op": "set-input", "name": "tiers", "pick.all": "on", "pick.gate": "on"})
 
 
 class ActionsLogTest(unittest.TestCase):

@@ -18,10 +18,11 @@ sys.path.insert(0, str(PLUGIN))
 
 from sfactory import atonce, locks, stores  # noqa: E402
 
-# a holder: says it asks, takes one of 2 slots, says it holds, and gives it back when told (a line on its stdin)
+# a holder: says it asks, takes one of 2 slots (saying so when it must wait, and behind whom), says it holds, and gives
+# it back when told (a line on its stdin)
 HOLDER = ("import sys; from sfactory import atonce\n"
           "print('asking', flush=True)\n"
-          "with atonce.held('t', 2):\n"
+          "with atonce.held('t', 2, sys.argv[1], lambda behind: print('waits', *sorted(behind), flush=True)):\n"
           "    print('held', flush=True)\n"
           "    sys.stdin.readline()\n")
 
@@ -31,8 +32,8 @@ class Held(unittest.TestCase):
         self.state = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.env = {**os.environ, stores.STATE_VAR: str(self.state), "PYTHONPATH": str(PLUGIN)}
 
-    def holder(self) -> subprocess.Popen:
-        child = subprocess.Popen([sys.executable, "-c", HOLDER], env=self.env, stdin=subprocess.PIPE,
+    def holder(self, who: str) -> subprocess.Popen:
+        child = subprocess.Popen([sys.executable, "-c", HOLDER, who], env=self.env, stdin=subprocess.PIPE,
                                  stdout=subprocess.PIPE, text=True)
         self.addCleanup(lambda: (child.kill(), child.wait(), child.stdin.close(), child.stdout.close()))
         self.assertEqual(child.stdout.readline().strip(), "asking")
@@ -47,22 +48,33 @@ class Held(unittest.TestCase):
         except BlockingIOError:
             return False
 
-    def test_two_hold_a_third_waits_and_takes_the_slot_its_holder_gives_back(self):
-        first, second = self.holder(), self.holder()
-        self.assertEqual((first.stdout.readline().strip(), second.stdout.readline().strip()), ("held", "held"))
+    def both_held(self) -> tuple[subprocess.Popen, subprocess.Popen]:
+        """Two holders, the first holding slot 0 before the second asks, so the second holds slot 1."""
+        first = self.holder("one")
+        self.assertEqual(first.stdout.readline().strip(), "held")
+        second = self.holder("two")
+        self.assertEqual(second.stdout.readline().strip(), "held")
         self.assertEqual((self.free(0), self.free(1)), (False, False))  # both slots held: a third has none
+        return first, second
 
-        third = self.holder()
-        waited_on = third.pid % 2  # the slot it waits on, every slot being held (atonce.held)
-        ending = first if waited_on == 0 else second  # the first took slot 0, the second slot 1
-        ending.stdin.write("\n")
-        ending.stdin.flush()
-        self.assertEqual(ending.wait(), 0)
+    def a_third_takes_the_slot_of(self, ending: int) -> None:
+        holders = self.both_held()
+        third = self.holder("three")
+        self.assertEqual(third.stdout.readline().strip(), "waits one two")  # it says whom it waits behind
+        holders[ending].stdin.write("\n")
+        holders[ending].stdin.flush()
+        self.assertEqual(holders[ending].wait(), 0)
         self.assertEqual(third.stdout.readline().strip(), "held")  # it got the slot as its holder ended
-        self.assertFalse(self.free(waited_on))
+        self.assertFalse(self.free(ending))
+
+    def test_two_hold_a_third_waits_and_takes_the_first_slot_given_back(self):
+        self.a_third_takes_the_slot_of(0)
+
+    def test_a_waiter_takes_whichever_slot_frees_never_one_slot_alone(self):
+        self.a_third_takes_the_slot_of(1)
 
     def test_a_slot_comes_back_when_its_holder_is_killed(self):
-        one = self.holder()
+        one = self.holder("one")
         self.assertEqual(one.stdout.readline().strip(), "held")
         self.assertFalse(self.free(0))
         one.kill()

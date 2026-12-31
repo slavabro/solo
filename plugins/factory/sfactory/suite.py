@@ -137,6 +137,16 @@ def _js(args: list[str]) -> bool:
     return bool(_option(args, "-t")) or any(_literal(p) and JS_FILE.search(p) for p in args if not p.startswith("-"))
 
 
+def _pants(targets: list[str], args: list[str]) -> bool:
+    """Pants names its tests when every target is a file (`tests/test_x.py`, `tests/test_x.py:tests`), never a
+    recursive spec (`::`) or a folder's target, which hold a whole area; `--changed-since` runs what a change touches."""
+    if any(a.startswith("--changed-since") for a in args):
+        return True
+    found = [t for t in targets if not t.startswith("-")]
+    return bool(found) and all(_literal(t) and "::" not in t and "." in t.split(":")[0].rsplit("/", 1)[-1]
+                               for t in found)
+
+
 def _named(command: list[str]) -> bool | None:
     """For a known test runner: whether it names the tests it runs. None: not a test runner."""
     name, args = command[0], command[1:]
@@ -155,6 +165,8 @@ def _named(command: list[str]) -> bool | None:
     if name == "go" and args[:1] == ["test"]:
         found = _positionals(args[1:], frozenset({"-run", "-count", "-timeout", "-tags"}))
         return bool(_option(args, "-run")) or (bool(found) and all("..." not in p for p in found))
+    if name == "pants" and "test" in args:
+        return _pants(args[args.index("test") + 1:], args)
     if name == "cargo" and args[:1] == ["test"]:
         return bool(_positionals(args[1:], frozenset({"-p", "--package", "--features"})))
     return None

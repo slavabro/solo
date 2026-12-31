@@ -115,6 +115,22 @@ class DeclaredInputs(Project):
         self.proc("sample", process())
         self.assertEqual([e for e in self.errors() if "feature-delivery" in e], [])
 
+    def test_a_copy_of_a_shipped_flow_may_name_it_and_a_flow_of_the_projects_own_may_not(self):
+        project = sdlc.load(config.load(self.root))
+        text = sdlc.shipped("feature-delivery")
+        sdlc.write_process(project, "copied", {**text, "copied_from": "feature-delivery@x"})
+        with self.assertRaisesRegex(sdlc.SdlcError, "step `evals`: input `tiers`: evals is not one of all, gate, "
+                                                    "which the project does not declare"):
+            sdlc.write_process(project, "own", text)
+        self.assertFalse((self.root / ".factory/processes/own.json").exists())
+
+    def test_all_beside_a_group_is_refused_where_the_step_is_checked(self):
+        self.write(".factory.toml", self.GROUPS)
+        self.proc("sample", process(steps=[{"id": "t", "block": "factory:verify", "inputs": {"tiers": "all gate"}}]))
+        self.assertProblem("step `t`: input `tiers`: `all` asks for every group but the paid ones: give it alone")
+        live = sdlc.live_problems(sdlc.load(config.load(self.root)))
+        self.assertTrue(any("give it alone" in p for p in live), live)
+
 
 class TierRules(Project):
     """Who runs which groups (`sdlc.tier_asks`): a test step by its inputs, a before or after action by its
@@ -129,6 +145,31 @@ class TierRules(Project):
                                             "after": [{"name": "more", "run": "factory verify --tiers nope --scope x"}]}]))
         self.assertProblem("step `v`, its after action: no tier `nope`")
         self.assertProblem("step `v`, its after action: scope is one of changed, all, not `x`")
+
+    def test_an_action_line_code_cannot_read_is_refused_and_the_retired_flag_is_said_with_what_to_write(self):
+        self.write(".factory.toml", self.GROUPS)
+        self.proc("sample", process(steps=[{"id": "v", "block": "factory:verify", "after": [
+            {"name": "wrapped", "run": "cd sub && factory verify --tiers gate"},
+            {"name": "odd", "run": "factory verify --fast"},
+            {"name": "old", "run": "factory verify --no-tiers"}]}]))
+        report = sdlc.check(config.load(self.root))
+        for says in ("step `v`, its after action: `factory verify` is the action's whole line",
+                     "step `v`, its after action: `factory verify` has no `--fast`"):
+            self.assertTrue(any(says in e for e in report.errors), (says, report.errors))
+        self.assertFalse(any("--no-tiers" in e for e in report.errors), report.errors)  # it still runs, as the gate
+        self.assertTrue(any("step `v`, its after action: `--no-tiers` is retired: write `--tiers gate`" in w
+                            for w in report.warnings), report.warnings)
+
+    def test_a_build_with_no_test_step_after_it_is_warned_of_and_does_not_start(self):
+        self.proc("lone", process(steps=[{"id": "build", "block": "factory:quick-change"},
+                                         {"id": "open-pr", "block": "factory:open-pr"}]))
+        why = "step `build` leaves work for a later step (\"Run the tests\")"
+        self.assertTrue(any(why in w for w in sdlc.check(config.load(self.root)).warnings))
+        self.assertIn(why, starts.check(sdlc.load(config.load(self.root)), "lone", "project", ""))
+        self.proc("lone", process(steps=[{"id": "build", "block": "factory:quick-change"},
+                                         {"id": "tests", "block": "factory:verify"},
+                                         {"id": "open-pr", "block": "factory:open-pr"}]))
+        self.assertNotIn(why, starts.check(sdlc.load(config.load(self.root)), "lone", "project", ""))
 
     def test_a_group_no_flow_runs_is_warned_of_and_one_a_step_names_is_not(self):
         self.write(".factory.toml", self.GROUPS + '\n[[verify.tier]]\nname = "paid"\ncost = "paid"\ncommands = ["x"]\n')
@@ -147,8 +188,8 @@ class TierRules(Project):
         self.assertIs(project.blocks["factory:tiers"], project.blocks["factory:verify"])
         report = sdlc.check(config.load(self.root))
         self.assertEqual(report.errors, [])
-        self.assertTrue(any("step `old`: block `factory:tiers` is retired: write `factory:verify` with the input "
-                            "`tiers` naming the groups" in w for w in report.warnings), report.warnings)
+        self.assertTrue(any("step `old`: block `factory:tiers` was renamed `factory:verify`: write that" in w
+                            for w in report.warnings), report.warnings)
         self.assertEqual(sdlc.tier_asks(project, {"id": "old", "block": "factory:tiers", "inputs": {"tiers": "slow"}}),
                          [(gate.asked("slow"), "step")])
 
@@ -317,10 +358,10 @@ class FactoryLayer(unittest.TestCase):
             events = set(project.catalog.events)
             for tid in sdlc.starters():
                 data = sdlc.shipped(tid)  # a variant of the main flow is a patch: judged whole
-                found = sdlc.process_problems(data, project, events | sdlc.emitted(data, project.blocks))
+                found = sdlc.process_problems(data, project, events | sdlc.emitted(data, project.blocks), tid)
                 # what a starter needs of a project (its `[verify]`) is asked when a run starts, not of a plain repo;
-                # a group it names that the project lacks (its `evals`) runs nothing there
-                self.assertEqual([x for x in found if sdlc.NEEDS_UNSET not in x and sdlc.UNDECLARED not in x], [], tid)
+                # a group it names that the project lacks (its `evals`) stands, as the factory's text names it
+                self.assertEqual([x for x in found if sdlc.NEEDS_UNSET not in x], [], tid)
 
     def test_every_shipped_flow_looks_once_after_the_review_gate(self):
         """The look step runs outside the agent's box (a script block), once, after the review gate, so it sees the head
@@ -891,7 +932,7 @@ class Revisions(Project):
         designed = {
             ("feature-delivery", "approve"): ("design", "report"),
             ("feature-delivery", "approve-merge"): ("build", "revise-tests"),  # tested, then reviewed, pushed, and CI runs on it
-            ("quick-change", "approve-merge"): ("build", "gate"),
+            ("quick-change", "approve-merge"): ("build", "revise-tests"),  # tested, then reviewed, as feature-delivery
             ("incident", "approve"): ("write", "check"),  # a revision is checked against the template like the first
             ("architecture-doc", "approve"): ("write", "check"),
             ("release-notes", "approve"): ("write", "check"),

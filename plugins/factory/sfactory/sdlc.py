@@ -36,7 +36,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 from collections.abc import Callable, Container, Iterator, Mapping, Sequence
 
-from . import causes
+from . import causes, gate
 from . import config as config_mod
 from . import configbranch, confighome
 from . import supportsettings
@@ -125,21 +125,19 @@ PRODUCTION = "production"  # the resource a production block touches: no other b
 PROCESS_KEYS = frozenset({"name", "description", "department", "triggers", "limits", "steps", "copied_from", "parallel",
                           "starts_at", "coalesce", "simple"})
 PATCH_FLOW_KEYS = frozenset({"extends", "patch", "name", "description", "department", "triggers", "limits"})
-# A factory block or flow that was renamed keeps its old id here for a release, so a project's flow that names it still runs and
-# `check` says what to change: {"factory:old-id": "factory:new-id"}. Step ids and block ids of the shipped flows are a contract.
-BLOCK_ALIASES: dict[str, str] = {}
-VERIFY = "verify"  # the role of the step that runs the project's tests (catalog [roles]): code finds it by this
-# A factory block that was retired: for a release, a step that names it runs as the block that replaces it with these
-# inputs under its own (what the old block did by itself), and `check` warns with what to write.
-RETIRED_BLOCKS: dict[str, tuple[str, dict[str, str], str]] = {
-    "factory:tiers": ("factory:verify", {}, "`factory:verify` with the input `tiers` naming the groups"),
+# A factory block or flow that was renamed or retired keeps its old id here for a release, so a project's flow that names it
+# still runs as the new one and `check` says, per step that names it, what to write: {"factory:old-id": "factory:new-id"}.
+# Step ids and block ids of the shipped flows are a contract.
+BLOCK_ALIASES: dict[str, str] = {
+    "factory:tiers": "factory:verify",  # the test step: name the groups in its input `tiers`
 }
+VERIFY = "verify"  # the role of the step that runs the project's tests (catalog [roles]): code finds it by this
 SIDE_SHAPE = "side: true or false (true: a side step, entered only by a route: `exits`, `on_fail.back_to`)"
 SIDE_GROUP = "side: a parallel group is never a side step: a side path is a run of single steps (set `side` on those)"
 NEEDS_UNSET = "set in .factory.toml"  # how a block's unmet need reads: a flow the factory ships is not refused for it by `check`
-# how a step's value of an input whose values are a project fact reads when the project lacks it (`declared_problems`):
-# a flow built on the factory's text (`on_factory_text`) names it for the projects that declare it (the `evals` group),
-# and runs nothing for it where none is declared (gate.main), so it is not refused for it; a project's own flow is
+# how a step's value of an input whose values are a project fact reads when the project lacks it (`declared_problems`).
+# Where the factory's own text of the step gives that value (`factory_inputs`: the `evals` group of a shipped flow, its
+# patch or its copy) it stands, and runs nothing where none is declared (gate.main); anywhere else it is refused.
 UNDECLARED = "which the project does not declare"
 PATCH_KEYS = frozenset({"set", "skip", "insert"})  # a patch flow: change a step, drop a step, add a step to a shipped flow
 ACTION_KEYS = frozenset({"name", "does", "on", "flow", "needs", "inputs", "by_department"})
@@ -248,20 +246,15 @@ class InputSpec:
     many: bool = False
 
 
-def _tier_choices(cfg: config_mod.Config) -> list[tuple[str, str]]:
-    """The project's groups as a test step offers them: `all`, the gate, then each group with what it holds."""
-    from . import gate
-
-    out = [(gate.ALL, "Every group but the paid ones")]
-    for t in gate.declared(cfg):
-        what = ("the quick checks every change passes" if t.name == gate.GATE else
-                "the tests of what a change touches, as its tool picks them" if t.changed else
-                f"runs when a change touches {', '.join(t.when)}")
-        out.append((t.name, f"{t.name}: {what}" + (" (paid: a model's calls)" if t.cost == config_mod.PAID else "")))
-    return out
+@dataclass(frozen=True)
+class InputFact:
+    """A project fact an input's values come from, as its owner gives it."""
+    choices: Callable[[config_mod.Config], list[tuple[str, str]]]  # the (value, words) it offers now
+    together: Callable[[list[str]], list[str]]  # what is wrong with values given together, each of them offered
 
 
-INPUT_FACTS: dict[str, Callable[[config_mod.Config], list[tuple[str, str]]]] = {"verify_tiers": _tier_choices}
+# the facts an input's values may come from (a block's `choices = "<fact>"`), each from the module that owns it
+INPUT_FACTS: dict[str, InputFact] = {"verify_tiers": InputFact(gate.choices, gate.together)}
 INPUT_SPEC_KEYS = ("says", "choices", "many")
 
 
@@ -295,11 +288,20 @@ def _input_specs(raw: object) -> tuple[dict[str, InputSpec], list[str]]:
 
 def input_values(cfg: config_mod.Config, spec: InputSpec) -> list[tuple[str, str]]:
     """The (value, words) an input takes: its block's list, or the project fact's now."""
-    return list(spec.choices) if not spec.fact else INPUT_FACTS[spec.fact](cfg)
+    return list(spec.choices) if not spec.fact else INPUT_FACTS[spec.fact].choices(cfg)
 
 
-def declared_problems(cfg: config_mod.Config, block: Block, inputs: dict[str, Any]) -> list[str]:
-    """Each input a step gives that its block declares, with a value outside what the block offers."""
+def together_problems(fact: str, values: list[str]) -> list[str]:
+    """What is wrong with the values an input of a project fact is given together (`InputFact.together`): [] for a
+    block's own list, whose values never clash."""
+    return INPUT_FACTS[fact].together(values) if fact in INPUT_FACTS else []
+
+
+def declared_problems(cfg: config_mod.Config, block: Block, inputs: dict[str, Any],
+                      factory: Mapping[str, Any] | None = None) -> list[str]:
+    """Each input a step gives that its block declares, with a value outside what the block offers, or values its fact
+    refuses together. `factory`: the inputs the factory's own text gives this step (`factory_inputs`): a project
+    fact's value given there stands though the project lacks it (UNDECLARED), as the runner runs nothing for it."""
     found = []
     for name, spec in block.inputs.items():
         if name not in inputs:
@@ -310,11 +312,33 @@ def declared_problems(cfg: config_mod.Config, block: Block, inputs: dict[str, An
             continue
         offered = [v for v, _ in input_values(cfg, spec)]
         values = given.split() if spec.many else [given.strip()]
-        if wrong := [v for v in values if v not in offered]:  # a project fact's: UNDECLARED
+        stands = set(str((factory or {}).get(name, "")).split()) if spec.fact else set()
+        if wrong := [v for v in values if v not in offered and v not in stands]:
             found.append(f"input `{name}`: {', '.join(wrong)} is not one of {', '.join(offered)}"
                          + (f", {UNDECLARED}" if spec.fact else ""))
         elif not spec.many and len(given.split()) > 1:
             found.append(f"input `{name}` takes one value")
+        found += [f"input `{name}`: {p}" for p in together_problems(spec.fact, values)]
+    return found
+
+
+def factory_inputs(project: "Project", pid: str, process: Any) -> dict[str, dict[str, Any]]:
+    """{step id: its inputs} as the factory's own text of a flow gives them: the flow it ships of that id, each one
+    a patch extends on the way to its root (through the project's patches: a variant may run its main flow whole), or
+    the one a copy was made from (`copied_from`); {} for a flow of the project's own. The nearest text names a step
+    first. What `declared_problems` lets stand."""
+    bases, ref, seen = [], pid, set()
+    while ref and ref not in seen:
+        seen.add(ref)
+        bases.append(ref)
+        ref = project.patched.get(ref, "").removeprefix("factory:")
+    if isinstance(process, dict) and process.get("copied_from"):
+        bases.append(str(process["copied_from"]).partition("@")[0])
+    found: dict[str, dict[str, Any]] = {}
+    for base in dict.fromkeys(b for b in bases if b in starters()):
+        for step in _all_steps(shipped(base) or {}):
+            if isinstance(step.get("id"), str) and isinstance(step.get("inputs"), dict):
+                found.setdefault(step["id"], step["inputs"])
     return found
 
 
@@ -1153,15 +1177,9 @@ def load(cfg: Config) -> Project:
     report.errors += problems
     blocks.update(skill_blocks(cfg))
     blocks.update(own)
-    for old, new in BLOCK_ALIASES.items():
+    for old, new in BLOCK_ALIASES.items():  # `check` says so per step that names it (aliased_steps)
         if old not in blocks and new in blocks:
             blocks[old] = blocks[new]
-            report.warnings.append(f"block `{old}` was renamed `{new}`: change the flows that name it")
-    for old, (new, inputs, _) in RETIRED_BLOCKS.items():  # `check` warns per step that names it (retired_steps)
-        if old not in blocks and new in blocks:
-            stands = blocks[new]
-            blocks[old] = dataclasses.replace(stands, defaults={**stands.defaults, "inputs": {
-                **stands.defaults.get("inputs", {}), **inputs}}) if inputs else stands
     replaced: dict[str, str] = {}
     for old, new in cfg.sdlc.replace.items():  # explicit and checked: a same-named skill of the repo replaces nothing
         if old not in blocks or new not in blocks:
@@ -1477,12 +1495,14 @@ def effective_review(project: "Project", entry: dict[str, Any]) -> dict[str, Any
             "files": list(own.get("files") or []), "form": own.get("form") or base.form}
 
 
-def input_problems(process: dict[str, Any], project: "Project") -> list[str]:
+def input_problems(process: dict[str, Any], project: "Project", pid: str = "") -> list[str]:
     """What the shape check can't see: a `from` names an earlier step that makes that file, a template resolves, a
-    source exists, and every input a block takes is given; a decision's files and form likewise."""
+    source exists, every input a block takes is given, and a declared input's values are offered (or given by the
+    factory's own text of the flow `pid`, `factory_inputs`); a decision's files and form likewise."""
     from . import sources, templates
 
     found: list[str] = []
+    factory = factory_inputs(project, pid, process) if pid else {}
     made: dict[str, list[str]] = {}  # earlier steps' files, in run order
     decidable: set[str] = set()  # earlier human steps: where a person's decision can be read
     reports: dict[str, list[str]] = {}  # earlier steps a `requires` can read: a person's decisions, a script's words
@@ -1533,7 +1553,8 @@ def input_problems(process: dict[str, Any], project: "Project") -> list[str]:
             missing = [t for t in block.takes if t not in given]
             if missing:
                 found.append(f"{label}: block `{block.ref}` takes inputs " + ", ".join(f"`{m}`" for m in missing))
-            found += [f"{label}: {p}" for p in declared_problems(project.cfg, block, given)]
+            found += [f"{label}: {p}" for p in declared_problems(project.cfg, block, given,
+                                                                   factory.get(str(step.get("id"))))]
         review = values.get("review", (None, ""))[0]
         if isinstance(review, dict):
             for f in review.get("files", []) if isinstance(review.get("files"), list) else []:
@@ -1775,7 +1796,7 @@ def process_problems(process: Any, project: Project, known_events: set[str], pid
         problems += _step_problems(step, project, earlier, top_ids, inside=False)
         if isinstance(step, dict) and isinstance(step.get("id"), str):
             earlier.append(step["id"])
-    problems += input_problems(process, project)
+    problems += input_problems(process, project, pid)
     problems += production_problems(process, project)
     problems += gate_problems(process, project)
     left = [s.get("id") for s in made.left_out]
@@ -2132,27 +2153,38 @@ def tier_asks(project: Project, step: dict[str, Any]) -> list[tuple[Any, str]]:
     inputs = step.get("inputs") if isinstance(step.get("inputs"), dict) else {}
     said = {k: v for k, v in inputs.items() if isinstance(v, str)}
     found = [(gate.asked(said.get("tiers", ""), said.get("scope", "")), "step")] if block.role == VERIFY else []
-    for phase in ("before", "after"):
-        actions = step.get(phase, block.defaults.get(phase, []))
+    for phase, run in action_lines(project, step):
+        if (got := gate.line_asks(run, inputs)) is not None:
+            found.append((got, phase))
+    return found
+
+
+def action_lines(project: Project, step: Mapping[str, Any]) -> list[tuple[str, str]]:
+    """(phase, shell line) for each before or after action of a step that runs a line, its block's when it gives none."""
+    block = project.blocks.get(str(step.get("block", "")))
+    found = []
+    for phase in HOOK_PHASES:
+        actions = step.get(phase, block.defaults.get(phase, []) if block else [])
         for action in actions if isinstance(actions, list) else []:
             run = action.get("run") if isinstance(action, dict) else None
-            if isinstance(run, str) and (got := gate.line_asks(run, inputs)) is not None:
-                found.append((got, phase))
+            if isinstance(run, str):
+                found.append((phase, run))
     return found
 
 
 def tier_problems(project: Project) -> list[tuple[str, str]]:
-    """(flow, problem) for each before or after action whose `factory verify` line asks for a group or a scope the
-    runner refuses. A test step's own inputs are its block's declared inputs, which `declared_problems` holds."""
-    from . import gate
-
+    """(flow, problem) for each before or after action that runs `factory verify` in a form code cannot read
+    (`gate.line_problems`), or asks for a group or a scope the runner refuses. A test step's own inputs are its
+    block's declared inputs, which `declared_problems` holds."""
     found = []
     for pid in project.processes:
         for step in flow_steps(project, pid):
+            where = f"step `{step.get('id')}`"
+            for phase, run in action_lines(project, step):
+                found += [(pid, f"{where}, its {phase} action: {p}") for p in gate.line_problems(run)[0]]
             for ask, how in tier_asks(project, step):
                 if how != "step":
-                    found += [(pid, f"step `{step.get('id')}`, its {how} action: {p}")
-                              for p in gate.problems(project.cfg, ask)]
+                    found += [(pid, f"{where}, its {how} action: {p}") for p in gate.problems(project.cfg, ask)]
     return found
 
 
@@ -2169,10 +2201,19 @@ def unrun_tiers(project: Project) -> list[str]:
 
 
 def retired_steps(project: Project) -> list[tuple[str, str]]:
-    """(flow, warning) for each step that names a retired block (`RETIRED_BLOCKS`): it runs as its replacement."""
-    return [(pid, f"step `{step.get('id')}`: block `{step['block']}` is retired: write {RETIRED_BLOCKS[step['block']][2]}")
-            for pid in project.processes for step in flow_steps(project, pid)
-            if step.get("block") in RETIRED_BLOCKS and step["block"] not in project.replaced]
+    """(flow, warning) for each step that names a block by an old id (`BLOCK_ALIASES`), which runs as the new one, and
+    each action line that gives a retired flag of the runner (`gate.RETIRED_FLAGS`), which runs as its words: with
+    what to write."""
+    found = []
+    for pid in project.processes:
+        for step in flow_steps(project, pid):
+            where = f"step `{step.get('id')}`"
+            old = step.get("block")
+            if old in BLOCK_ALIASES and old not in project.replaced and BLOCK_ALIASES[old] in project.blocks:
+                found.append((pid, f"{where}: block `{old}` was renamed `{BLOCK_ALIASES[old]}`: write that"))
+            for phase, run in action_lines(project, step):
+                found += [(pid, f"{where}, its {phase} action: {p}") for p in gate.line_problems(run)[1]]
+    return found
 
 
 def production_problems(process: dict[str, Any], project: Project) -> list[str]:
@@ -2496,8 +2537,6 @@ def check(cfg: Config) -> Report:
         if pid in project.factory_flows:  # a flow the factory ships to every project: what it needs is asked when it starts
             found = [p for p in found if NEEDS_UNSET not in p]
             left = [n for n in left if NEEDS_UNSET not in n]
-        if on_factory_text(project, pid, proc):
-            found = [p for p in found if UNDECLARED not in p]
         report.errors += [f"{project.paths[pid]}: {p}" for p in found]
         for note in left:
             said.setdefault(note, []).append(pid)
@@ -2617,8 +2656,6 @@ def live_problems(project: Project) -> list[str]:
         found = process_problems(proc, project, events, pid)
         if pid in project.factory_flows:  # a flow the factory ships: what it needs is asked when it starts
             found = [p for p in found if NEEDS_UNSET not in p]
-        if on_factory_text(project, pid, proc):
-            found = [p for p in found if UNDECLARED not in p]
         errors += [f"{project.paths[pid]}: {p}" for p in found]
         if isinstance(proc, dict):
             errors += [f"{project.paths[pid]}: {p}" for p in head_problems(project, process_steps(project, pid, proc))]
@@ -2838,19 +2875,9 @@ def validate_process(project: Project, pid: str, process: dict[str, Any]) -> lis
     return process_problems(process, project, events, pid)
 
 
-def on_factory_text(project: Project, pid: str, process: Any) -> bool:
-    """Whether the flow is built on the factory's text: a flow it ships, a project's patch of one, or a copy of one
-    (`copied_from`). Its steps name groups for the projects that declare them, so one this project lacks (UNDECLARED)
-    is the runner's "not run", never a problem; a draft that names a new one is still refused (flow.preview)."""
-    return (pid in project.factory_flows or pid in project.patched
-            or (isinstance(process, dict) and bool(process.get("copied_from"))))
-
-
 def write_process(project: Project, pid: str, process: dict[str, Any]) -> Path:
     """The one writer of a process file: validated first, then written whole (temp file, then rename)."""
     problems = validate_process(project, pid, process)
-    if on_factory_text(project, pid, process):
-        problems = [p for p in problems if UNDECLARED not in p]
     if problems:
         raise SdlcError(f"{pid}: " + "; ".join(problems))
     folder = project.dir / "processes"

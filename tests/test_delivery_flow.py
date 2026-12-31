@@ -415,7 +415,8 @@ class QuickChange(unittest.TestCase):
 
     def test_it_keeps_every_gate_to_the_merge(self):
         self.assertEqual(self.ids, ["start", "design", "build", "tests", "gate", "bar", "open-pr", "evals", "name-in-pr",
-                                    "sync", "unasked", "approve-merge", "revise-merge", "queue", "landed"])
+                                    "sync", "unasked", "approve-merge", "revise-merge", "revise-tests", "queue",
+                                    "landed"])
         main = next(s for s in self.project.processes["feature-delivery"]["steps"] if s["id"] == "approve-merge")
         mine = next(s for s in self.flow["steps"] if s["id"] == "approve-merge")
         self.assertEqual((mine["asks"], mine["binds"]), (main["asks"], main["binds"]))

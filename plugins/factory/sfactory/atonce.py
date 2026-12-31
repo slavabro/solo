@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import os
 import threading
+import time
 from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext
@@ -176,21 +177,82 @@ def slots(n: int | None) -> AbstractContextManager[Any]:
     return nullcontext() if n is None else threading.Semaphore(n)
 
 
+@dataclass(frozen=True)
+class Took:
+    """How a slot of `held` was taken: at once, or after a wait, and behind whom."""
+    waited: float = 0.0  # seconds waited for a slot: 0 when one was free
+    behind: tuple[str, ...] = ()  # who held each slot when the wait began (each holder's `who`); () when none was waited for
+
+
 @contextmanager
-def held(name: str, n: int) -> Iterator[None]:
+def held(name: str, n: int, who: str = "",
+         waiting: Callable[[tuple[str, ...]], None] | None = None) -> Iterator[Took]:
     """One of `n` slots named `name`, shared by every process on this machine: a lock file each, in the factory's state
-    folder. `with` it takes a free slot, else waits for one; the slot comes back when the block or its process ends,
-    a crash too (an flock goes with its process)."""
+    folder, holding its holder's `who` (a run, else a process) so a waiter can say whom it waits behind. `with` it takes
+    a free slot, else says it waits (`waiting`, given who holds each slot) and waits on every slot at once, taking the
+    first that frees. The slot comes back when the block or its process ends, a crash too (an flock goes with its
+    process). It yields how the slot was taken (`Took`)."""
     from . import locks, stores
 
     folder = stores.place(stores.state_dir(), "at-once")
+    paths = [folder / f"{name}.{i}.lock" for i in range(max(n, 1))]
     with ExitStack() as stack:
-        for i in range(n):
+        took = Took()
+        for path in paths:
             try:
-                stack.enter_context(locks.held(folder / f"{name}.{i}.lock", blocking=False))
+                fd = stack.enter_context(locks.held(path, blocking=False))
                 break
             except BlockingIOError:
                 continue
-        else:  # every slot is held: wait on one, which the OS hands over as its holder ends
-            stack.enter_context(locks.held(folder / f"{name}.{os.getpid() % n}.lock"))
-        yield
+        else:
+            behind = tuple(_holder(path) for path in paths)
+            if waiting is not None:
+                waiting(behind)
+            began = time.monotonic()
+            fd = stack.enter_context(_first_free(paths))
+            took = Took(time.monotonic() - began, behind)
+        os.ftruncate(fd, 0)
+        os.pwrite(fd, (who or f"process {os.getpid()}").encode(), 0)
+        yield took
+
+
+def _holder(path: "os.PathLike[str]") -> str:
+    """Who holds a slot, as its lock file says ("" when it says nothing)."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+@contextmanager
+def _first_free(paths: list[Any]) -> Iterator[int]:
+    """Waits on every slot at once, a thread on each, and holds the first that frees: a thread that gets its slot after
+    that lets it go at once, so a free slot is never kept from another waiter. The OS hands a slot over as its holder
+    ends; nothing polls."""
+    from . import locks
+
+    lock = threading.Lock()
+    got: list[tuple[int, threading.Thread]] = []
+    won, done = threading.Event(), threading.Event()
+
+    def wait(path: Any) -> None:
+        with locks.held(path) as fd:
+            with lock:
+                mine = not got
+                if mine:
+                    got.append((fd, threading.current_thread()))
+                    won.set()
+            if mine:
+                done.wait()
+
+    threads = [threading.Thread(target=wait, args=(path,), daemon=True) for path in paths]
+    for thread in threads:
+        thread.start()
+    won.wait()
+    fd, winner = got[0]
+    try:
+        yield fd
+    finally:
+        done.set()
+        winner.join()  # the slot is free again when the block ends

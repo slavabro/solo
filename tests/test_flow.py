@@ -10,6 +10,7 @@ import datetime as dt
 import io
 import json
 import os
+import re
 import stat
 import subprocess
 import sys
@@ -1380,6 +1381,25 @@ class ScheduleNumberTests(unittest.TestCase):
         self.assertEqual(changed["triggers"], process["triggers"][:2])  # that one goes, the others stay
         with self.assertRaisesRegex(flow.FlowError, "this flow has no schedule 1"):
             flow._set(copy.deepcopy(process), flow.Change("", "schedule.1", "0 7 * * *"), None)  # type: ignore[arg-type]
+
+
+class AGroupTheProjectLacks(Base):
+    """A shipped flow's step may name a group most projects lack (its `evals` step): it stands where the factory's own
+    text of that step names it (sdlc.factory_inputs), so a draft of the flow is not refused for it; a draft that names
+    one anywhere else is."""
+
+    def test_a_draft_of_a_patched_shipped_flow_keeps_its_evals_step_and_names_no_new_missing_group(self):
+        repo = make_project(self.base, {"feature-delivery": {"extends": "factory:feature-delivery"}})
+        project = sdlc.load(config.load(repo))
+        C = flow.Change
+        changed, _ = flow.preview(project, "feature-delivery", [C("build", "instructions", "Keep it short")])
+        self.assertIn({"tiers": "evals"},
+                      [s.get("inputs") for s in changed["steps"] if s["id"] == "evals"])
+        for given, says in (({"tiers": "nope"}, "nope is not one of all, gate, which the project does not declare"),
+                            ({"tiers": "evals"}, "evals is not one of all, gate"),  # not where the factory names it
+                            ({"tiers": "all gate"}, "`all` asks for every group but the paid ones: give it alone")):
+            with self.subTest(given=given), self.assertRaisesRegex(flow.FlowError, re.escape(says)):
+                flow.preview(project, "feature-delivery", [C("tests", "inputs", given)])
 
 
 class EveryKeyChanges(Base):

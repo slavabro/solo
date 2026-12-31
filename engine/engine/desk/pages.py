@@ -1906,10 +1906,19 @@ def revise_html(view: ops.FlowView, entry: dict[str, Any], form: str) -> str:
 
 def declared_html(view: ops.FlowView, entry: dict[str, Any], form: str) -> str:
     """The inputs the step's block declares, each offered with the Desk's own parts: tick boxes for one that takes
-    several, the choice grid for one; what the step gives now is ticked, and `says` tells what none means."""
+    several, the choice grid for one; what the step gives now is ticked, and `says` tells what none means. Without a
+    draft (`form` empty) each is read only: its values in words, or `says` when the step gives none."""
     where = {"project": view.project_id, "process": view.process, "step": entry["id"]}
     given = entry.get("inputs") or {}
     out = []
+    if not form:
+        rows = []
+        for name, d in (entry.get("declares") or {}).items():
+            words = dict(d["choices"])
+            now = str(given.get(name, "")).split()
+            said = "; ".join(w if (w := words.get(v, v)) == v or w.startswith(f"{v}:") else f"{v}: {w}" for v in now)
+            rows.append(f"<strong>{e(name)}</strong> <span>{e(said or d['says'] or 'not given')}</span>")
+        return ui_detail.plain_list(rows) if rows else ""
     for name, d in (entry.get("declares") or {}).items():
         now = str(given.get(name, "")).split()
         if d["many"]:
@@ -1918,8 +1927,7 @@ def declared_html(view: ops.FlowView, entry: dict[str, Any], form: str) -> str:
         else:
             control = ui_form.choice_grid("pick", d["says"] or name,
                                           [ui_form.Choice(v, v, w) for v, w in d["choices"]], picked=now[0] if now else "")
-        out.append(draft_form({**where, "op": "set-input", "name": name}, control, "Add to the draft", form)
-                   if form else control)
+        out.append(draft_form({**where, "op": "set-input", "name": name}, control, "Add to the draft", form))
     return "".join(out)
 
 
@@ -2035,7 +2043,10 @@ def _panel(view: ops.FlowView, entry: dict[str, Any], spend: dict[str, Any], est
     if entry["kind"] != "human":
         given = entry.get("inputs") or {}
         missing = [t for t in entry.get("takes") or [] if t not in given]
-        fact = (f"needs {', '.join(missing)}" if missing else ", ".join(given) if given else "none")
+        declares = entry.get("declares") or {}
+        shown = [f"{n}: {given[n]}" if n in given and isinstance(given[n], str) else f"{n}: not given"
+                 for n in declares] + [n for n in given if n not in declares]
+        fact = f"needs {', '.join(missing)}" if missing else ", ".join(shown) if shown else "none"
         parts.append(section("Inputs", e(fact), inputs_html(view, entry, form), opened=bool(missing)))
         parts.append(output_part(view, entry, settings))
     parts.append(_depends_section(view, entry) if view.base else _runs_section(view, entry, settings))

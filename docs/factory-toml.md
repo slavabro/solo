@@ -12,11 +12,13 @@ schedules, costs and Desk pages (docs/designs/fleet.md). There is no key for it.
 default_branch = "main"
 
 [verify]
-commands = ["make lint"]      # the gate (the group `gate`): the quick checks every change passes, run first in every test
-                              # step. Keep here what is worth that wait after every build; put the tests in groups below.
+commands = ["make lint"]      # the gate (the group `gate`): the quick checks every change passes, run first by a step
+                              # that asks for `all` or names `gate`. Keep here what is worth that wait after every build;
+                              # put the tests in groups below.
 
 # The project's groups of tests (a tier each). The test step (`factory:verify`, "Run the tests") runs the groups its input
-# `tiers` names (the project's group names, several, or `all`: every group but the paid ones; the gate always runs), as
+# `tiers` names (`all`, the default: the gate and every group but the paid ones; or group names, `gate` among them, and
+# then only those), as
 # much of each as its input `scope` says: `changed`, the tests of what the change touches, or `all`, every test of each.
 # Where it runs and with which groups is the flow's: the delivery flows place it after the build (`scope: changed`), the
 # `test-suite` flow runs every free group whole, the doctor runs the gate alone, and a flow that calls `test-suite`
@@ -28,7 +30,9 @@ changed = "pants --changed-since=\"$FACTORY_BASE\" --changed-dependents=direct -
                               # the commit the change starts from ($FACTORY_BASE: the merge base with the default branch)
 commands = ["pants test ::"]  # scope `all`, and `changed` with no `changed` command when the change touches `when`
 report = "dist/test/reports"  # repo-relative folder of the JUnit XML the tool writes: its count and each failing test by
-                              # name go into the record; a file it cannot read is named, never counted as zero
+                              # name go into the record; a file it cannot read is named, never counted as zero. A folder
+                              # of its own: the runner removes its `*.xml` before each run, and refuses one git tracks
+                              # files in
 # when = ["src/**"]           # without `changed`: run at scope `changed` only when the change touches these globs
                               # (`**` crosses folders); left out, every path
 # cost = "paid"               # "free" (default) or "paid": a paid group (model calls) runs only where a step names it,
@@ -39,7 +43,8 @@ report = "dist/test/reports"  # repo-relative folder of the JUnit XML the tool w
 # narrow what it runs from the change at scope `changed` (this repo's `evals` group runs only the cases that read a skill
 # it touched, plugins/factory/evals/README.md) and runs all it has at `all`. A group with nothing of its own to run says
 # so with `gate.ran_nothing(why)` (`<tier>.ran-nothing` in $FACTORY_OUT). Each group runs holding one of the machine's
-# test slots (`[at_once] tests` in engine.toml, default 1), so parallel runs never fight over the tool's daemon or ports.
+# test slots (`[at_once] tests` in engine.toml, default 1), so parallel runs never fight over the tool's daemon or ports;
+# a group that waits for one says whom it waits behind, and the record keeps the wait apart from its run.
 # The step keeps `tiers.md`, the record the merge report reads: per group whether it ran and at which scope, each
 # command's end with its whole output beside it (`<tier>.<n>.log`), the tool's count of tests and each failing test by
 # name, a group's typed result whole (every case of `claude plugin eval --output-dir`'s `aggregate-result.json`), or

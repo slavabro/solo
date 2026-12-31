@@ -125,7 +125,7 @@ def _entry(project: sdlc.Project, step: dict[str, Any], group: str) -> dict[str,
     entry["requires"] = {sdlc.ANY: ways} if sdlc.ANY in step.get("requires", {}) else (ways[0] if ways else {})
     entry["inputs"] = dict(value.get("inputs", {}))
     entry["takes"] = list(block.takes)
-    entry["declares"] = {name: {"says": spec.says, "many": spec.many,
+    entry["declares"] = {name: {"says": spec.says, "many": spec.many, "fact": spec.fact,
                                 "choices": sdlc.input_values(project.cfg, spec)}
                          for name, spec in block.inputs.items()}
     if block.kind == "agent":
@@ -3346,9 +3346,6 @@ def preview(project: sdlc.Project, pid: str, ops: Iterable[Op]) -> tuple[dict[st
     if not done:
         raise FlowError("nothing changes")
     problems = sdlc.validate_process(project, pid, changed)
-    if any(sdlc.UNDECLARED in p for p in problems):  # a group a step already named before this change (a shipped
-        had = set(sdlc.validate_process(project, pid, proc))  # step the project lacks the group of) is not this change's
-        problems = [p for p in problems if sdlc.UNDECLARED not in p or p not in had]
     if problems:
         raise FlowError("; ".join(problems))
     return changed, done

@@ -1,6 +1,7 @@
 kind = "agent"
 skill = "implement-feature"
 changes_code = true
+needs_after = ["factory:verify"]  # its tests: a flow with no test step after it does not start
 
 [defaults]
 # it writes the design (its checklist, and the Files table when the build needs more): the design's rules after it,
