@@ -1573,12 +1573,16 @@ class OneRunAtATime(EngineCase):
     async def test_the_same_event_owed_and_sent_twice_starts_one_run(self):
         """What the poll could say twice under one id (a pull request's stand GitHub had not worked out, a CI run
         whose list shows it again changed after it finished) goes the one way news goes: owed, sent from the outbox,
-        and started by its id. Sent a second time, it starts nothing."""
+        and started by its id. Sent a second time, it starts nothing. The two sends are the only passes over the
+        outbox until both have answered: the upkeep pass is off, and each run's step waits for `go`, so no news of a
+        run's end sends what the second send is to answer for."""
         self.commit({".factory/processes/repair.json": json.dumps({
             "name": "Repair", "triggers": [{"event": "pr.conflicted"}],
-            "steps": [{"id": "note", "block": "repo:note"}]}), ".factory/processes/retry.json": json.dumps({
+            "steps": [{"id": "look", "block": "repo:look"}]}), ".factory/processes/retry.json": json.dumps({
                 "name": "Retry", "triggers": [{"event": "ci.branch_failed"}],
-                "steps": [{"id": "note", "block": "repo:note"}]})})
+                "steps": [{"id": "look", "block": "repo:look"}]})})
+        await self.client.get_schedule_handle(schedules.SWEEP_SCHEDULE).pause(note="off")
+        self.go.unlink()
         twice = [EmitInput(event="pr.conflicted", repo=str(self.repo), id="pr.conflicted:#4:h1:b1",
                            data={"pr": "4", "branch": "factory/fix", "head": "h1", "url": "u"}),
                  EmitInput(event="ci.branch_failed", repo=str(self.repo), id="ci.branch_failed:19",
@@ -1591,6 +1595,7 @@ class OneRunAtATime(EngineCase):
                 for ev in twice:
                     flow_acts.owe(self.settings, ev)
                 said.append(await flow_acts.send_owed(self.client, self.settings))
+            self.go.touch()
             for process in ("repair", "retry"):
                 await self.until(lambda: len(self.runs(process)) == 1 and self.runs(process)[0].ended,
                                  f"the {process} run ends")

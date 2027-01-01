@@ -577,7 +577,12 @@ class CasesTest(unittest.TestCase):
 
 class Isolated:
     """The desk's token, engine.toml and builds in a temp dir, never this machine's own install; and its Desk never
-    reaches this machine's own engine: a test that needs Temporal names its test server's address."""
+    reaches this machine's own engine: a test that needs Temporal names its test server's address. The installed
+    source is a fixture checkout with an origin of its own: with none recorded, the deploy source falls back to the
+    checkout this code runs from (sfactory/engine.py `deploy_source`) and reads its git origin, which a test's sandbox
+    does not have and a CI checkout has as the real repository."""
+
+    ORIGIN = "https://forge.invalid/o/factory.git"
 
     def isolate(self, case: unittest.TestCase) -> Path:
         tmp = leftovers.Folder()
@@ -600,7 +605,30 @@ class Isolated:
             patch = mock.patch.object(install, name, value)
             patch.start()
             case.addCleanup(patch.stop)
+        checkout = base / "checkout"
+        subprocess.run(["git", "init", "-q", str(checkout)], check=True)
+        subprocess.run(["git", "-C", str(checkout), "remote", "add", "origin", self.ORIGIN], check=True)
+        install.SOURCE.write_text(f"{checkout}\n")
         return base
+
+
+class AnIsolatedDeskReadsNoCheckoutOfItsOwn(unittest.TestCase, Isolated):
+    def test_its_deploy_plan_comes_from_the_fixtures_source_whatever_checkout_runs_the_tests(self):
+        base = self.isolate(self)
+        elsewhere = leftovers.Folder()
+        self.addCleanup(elsewhere.cleanup)
+        made, real = [], install.deploy_source
+
+        def seen(*args, **kwargs):  # the source the plan is built from, as it returns it
+            made.append(real(*args, **kwargs))
+            return made[-1]
+
+        with (mock.patch.object(install, "FACTORY", Path(elsewhere.name)),  # no git, as a test's sandbox is
+              mock.patch.object(install, "deploy_source", seen)):
+            got = enginedeploy.plan(base)
+        self.assertEqual([source.url for source in made], [self.ORIGIN])
+        self.assertIsNotNone(got)
+        self.assertEqual(got.source, install.home_form(made[0].root))
 
 
 class Served:
