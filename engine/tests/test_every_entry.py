@@ -19,6 +19,7 @@ import os
 import re
 import threading
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -339,9 +340,13 @@ class World:
         deploys.mkdir(parents=True, exist_ok=True)
         (deploys / f"{s.deploy}.log").write_text(f"factory engine: current build: b-new\n{enginedeploy.EXIT_MARK}0\n")
         (deploys / f"{s.deploy}.json").write_text(json.dumps({"source": "~/Dev/solo", "head": "2222222bbbbb"}))
-        for build, commit in (("b-old", "1111111aaaaa"), ("b-new", "2222222bbbbb")):  # the engine's releases
+        # the engine's releases, each made when its facts say, never at the clock's time: b-new by the deploy (its id's
+        # time), b-old before it, so b-old is what a rollback goes back to at any hour the test runs
+        deployed = datetime.strptime(s.deploy, "%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc).timestamp()
+        for build, commit, made in (("b-old", "1111111aaaaa", deployed - 1), ("b-new", "2222222bbbbb", deployed)):
             (install.BUILDS / build).mkdir(parents=True)
             (install.BUILDS / build / install.COMMIT).write_text(commit + "\n")
+            os.utime(install.BUILDS / build, (made, made))
         install.CURRENT.write_text("b-new")
         for n, why in ((20, "fewer tasks at once"), (25, "a little more")):  # the config branch's changes
             made = configbranch.commit(self.repo, ".factory", "origin/main", window(n), lambda tree: [],

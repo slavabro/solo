@@ -989,3 +989,25 @@ The existing tests that call reads through `perform`, and must keep passing with
 - [ ] The build: `factory doc show api` when the engine isn't installed. `sfactory.engine.get` raises `SystemExit` with
   the message, so `doc_show` as the design writes it exits 1 with that message rather than returning 1 itself. Test 12
   holds that (the message and exit 1). Recommended: keep it. It is what the person sees either way.
+- [ ] The build, sent back by the tests step (1 Jan, build 2): the engine's tests fail under Pants, and this change
+  did not cause it. The tests tier's `changed` command is `pants --changed-since … --changed-dependents=direct`, so
+  it runs the engine's tests when any engine module changes. This is the first change since #899 that touches
+  `engine/engine/`. 280 of 3,348 tests failed, all in `engine/tests/`, and every failure is a file the Pants sandbox
+  doesn't hold. No target in `engine/BUILD` brings `engine/infra/docker-compose.yml`, which `tests/devserver.py`
+  reads for the pinned Temporal server, so every test against Temporal fails. Nor does one bring
+  `engine/tests/histories/*.json` (the replay tests) or `docs/designs/design-system.md` (`test_desk_design`), or the
+  plugin manifest (`test_desk.GitHubReadTest`: `''` for `solo`). A subprocess a test starts (`test_flow_desk`
+  `test_figures_imports_no_page`, the desk in `DeskRestartTest`) can't import `factory_runtime`. `/costs` answers 500,
+  which breaks `test_live_reads` (`overview.plan` on `/`), and a reading comes back `None` in
+  `test_live_desk.ClockTest`. Run by unittest in the worktree's venv (the engine's own way, CLAUDE.md), each of these
+  passes, apart from two the build's box refuses (binding a socket). CI runs the engine's suite by unittest in its own
+  job, never by Pants. Pants itself is refused in the build's box, so no fix can be tried there. Answered since:
+  #935 (the engine's tests pass under Pants) landed on main after this branch's last merge. It fixes each of these
+  causes where it arises (`engine/BUILD` resources `infra` and `histories`, `//:docs`, the `.claude-plugin/` folder
+  let back in `pants.toml`, absolute import roots for a child in `tests/isolation.py`, and a fixture source with
+  its own origin in `test_desk.py`). So this build is done as built, and the tests step passes once the factory
+  merges main into the branch again. Nothing of #935 is copied here. Under Pants, the missing compose file hid one real
+  fault of this build, now fixed. The world made its two engine builds at the clock's time, against a deploy fixed at
+  `20270101T090000Z`. After 09:00 UTC on 1 Jan the old build sorted newer than the deploy, and `production-rollback`
+  had nothing to go back to. The world now dates each build from the deploy's id (`test_every_entry.py`), so the
+  test passes at any hour.
