@@ -109,6 +109,15 @@ class Isolation(unittest.TestCase):
         out = subprocess.run([sys.executable, "-c", code], cwd=ROOT, env=env, capture_output=True, text=True)
         self.assertEqual(out.stdout.strip(), "True False", out.stderr)
 
+    def test_no_test_reads_this_machines_agent_transcripts(self):
+        """The cost pages scan the agent's transcripts (sfactory/usage.py `PROJECTS`): a test that draws one, or a
+        process it starts, reads the tests' own folder, never every session this machine ran."""
+        env = {k: v for k, v in os.environ.items() if k != "CLAUDE_CONFIG_DIR"}  # as a person's shell has it
+        code = ("import sys; sys.path[:0] = ['tests', 'plugins/factory']; import isolation; from pathlib import Path; "
+                "from sfactory import usage; print(usage.PROJECTS.resolve().is_relative_to(Path(isolation.STATE).resolve()))")
+        out = subprocess.run([sys.executable, "-c", code], cwd=ROOT, env=env, capture_output=True, text=True)
+        self.assertEqual(out.stdout.strip(), "True", out.stderr)
+
     def test_the_engines_settings_builds_and_the_users_config_are_the_tests_own(self):
         users = [Path(p).expanduser().resolve() for p in ("~/.config/solo", "~/.local/share/solo")]
         for path in (engine.SETTINGS, engine.CONFIG_DIR, engine.SHARE, costconfig.USER_CONFIG):

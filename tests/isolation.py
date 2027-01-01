@@ -35,7 +35,7 @@ for name in [*RUN_VARS, *(n for n in os.environ if n.startswith(("FACTORY_IN_", 
     os.environ.pop(name, None)
 
 STATE = tempfile.mkdtemp(prefix="factory-test-state-")
-TESTS_OWN = {"cache", "config", "share"}  # FACTORY_HOME and the engine's config and share folders, set below
+TESTS_OWN = {"cache", "config", "share", "claude"}  # FACTORY_HOME, the engine's config and share, the agent's: below
 
 # No test reads or writes this machine's git config: the person's global and system settings (core.hooksPath, commit
 # signing, init.defaultBranch, autocrlf) would decide what a test's git does. Every test process and its children get
@@ -93,6 +93,11 @@ os.environ["FACTORY_ENGINE_CONFIG_DIR"] = os.path.join(STATE, "config")
 os.environ["FACTORY_ENGINE_CONFIG"] = os.path.join(STATE, "config", "engine.toml")
 os.environ["FACTORY_ENGINE_HOME"] = os.path.join(STATE, "share")
 os.environ["FACTORY_USER_CONFIG"] = os.path.join(STATE, "config", "factory.toml")
+# No test reads this machine's agent transcripts (~/.claude/projects, which sfactory/usage.py scans for the cost
+# pages): a Desk page a test draws would read every session the machine ever ran into a store of its own, and resolve
+# each one's folder with git, again in every test process, for longer the more the machine has run. The agent's config
+# folder is the tests' own; a test that wants transcripts names its own (usage.PROJECTS).
+os.environ["CLAUDE_CONFIG_DIR"] = os.path.join(STATE, "claude")
 
 
 # No test starts a hold on this machine: caffeinate lights a Mac's display and keeps it awake, systemd-inhibit holds a

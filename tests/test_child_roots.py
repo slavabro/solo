@@ -37,7 +37,9 @@ class AChildFindsTheRoots(unittest.TestCase):
         with tempfile.TemporaryDirectory() as elsewhere:
             done = subprocess.run([sys.executable, "-c", child, elsewhere], cwd=root, env=env, capture_output=True,
                                   text=True)
-        self.assertEqual(json.loads(done.stdout.splitlines()[0] if done.stdout else "[]"), given, done.stderr)
+        seen = json.loads(done.stdout.splitlines()[0] if done.stdout else "[]")
+        # its given roots lead what it has; an interpreter the test tool made adds relative roots of its own after them
+        self.assertEqual(seen[:len(given)], given, done.stderr)
         self.assertEqual(done.returncode, 0, done.stderr)
 
 
