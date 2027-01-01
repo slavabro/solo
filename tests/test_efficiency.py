@@ -486,6 +486,20 @@ class DirectReadTests(Base):
             self.assertEqual(runner.run_of(state, path), "", path)
         self.assertEqual(efficiency.system_data().own_run(str(place.worktree / "src")), run)
 
+    def test_a_runs_folder_is_its_run_where_its_writer_put_it_even_beside_a_moved_runs_store(self):
+        run, state = "quality-fix-20270101-0001", stores.state_dir()
+        elsewhere = self.dir / "elsewhere" / "runs.db"
+        for env in ({}, {"FACTORY_RUNS_DB": str(elsewhere)}):
+            with mock.patch.dict(os.environ, env):
+                written = (outputs.folder(run, "build", 3) / "build.md", outputs.given_images(run) / "a.png",
+                           outputs.result_path(outputs.folder(run, "bar", 2)), agentsession.folder(run) / "build.json")
+                for path in written:
+                    self.assertEqual(path.is_relative_to(elsewhere.parent), bool(env), path)
+                    self.assertEqual(outputs.run_of(path) or agentsession.run_of(path), run, path)
+                    self.assertEqual(runner.run_of(state, path), run, path)
+                self.assertEqual((outputs.run_of(outputs.root()), agentsession.run_of(agentsession.folder(run).parent)),
+                                 ("", ""))
+
     def test_the_variable_home_file_url_ui_port_and_named_store_forms_are_read(self):
         state = stores.state_dir()
         runs = stores.path(state, "runs").name

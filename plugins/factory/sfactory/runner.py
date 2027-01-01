@@ -467,8 +467,8 @@ def run_of(state: Path, path: Path) -> str:
     anything in it, its log, its report), and, asked of their owners, the folder its steps keep (`outputs.run_of`) and
     its agent sessions (`agentsession.run_of`). "" for a path of no run. Each candidate is checked by building its place
     again with `run_place`, so this never reads the layout another way than `run_place` writes it."""
-    for owner in (outputs.run_of, agentsession.run_of):
-        if run := owner(state, path):
+    for owner in (outputs.run_of, agentsession.run_of):  # each under the root its own writer uses
+        if run := owner(path):
             return run
     for root in (stores.place(state, "worktrees"), stores.place(state, "logs")):
         parts = path.relative_to(root).parts if path.is_relative_to(root) else ()
