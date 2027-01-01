@@ -1,0 +1,96 @@
+"""The CLI's help and search over the engine's real table (#928): every read and action is listed under its topic at
+level 2, the `/` read's `words` finds an entry in an agent's own words, a guess at an engine command answers with the
+nearest, and `get PATH --help` / `do NAME --help` say one entry. Nothing here names the order over the real table: it
+grows (tests/test_clihelp.py proves the order on sample items)."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import io
+import unittest
+
+from engine import api, cli
+from sfactory import clihelp, cliparse, topics
+
+
+def commands_of(page: str) -> set[str]:
+    """The commands a page lists: each row's text before its first two-space gap, exactly (commands nest across
+    topics, as /projects and /projects/{project}/ci, so a substring would match wrongly)."""
+    return {line[2:].split("  ", 1)[0] for line in page.splitlines() if line.startswith("  ") and "  " in line[2:]}
+
+
+def refused(argv: list[str]) -> tuple[int | str | None, str]:
+    """(the exit status, what it said on stderr) of the engine CLI's parser refusing a command line."""
+    err = io.StringIO()
+    with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+        try:
+            cli.parser().parse_args(argv)
+        except SystemExit as done:
+            return done.code, err.getvalue()
+    raise AssertionError(f"{argv} was parsed, not refused")
+
+
+class TheHelpIsTheTable(unittest.TestCase):
+    def test_every_read_and_action_is_listed_under_its_topic(self):
+        table = api.describe()
+        pages = {t: commands_of(clihelp.topic_page(topic, (), table, "")) for t, topic in topics.TOPICS.items()}
+        for item in clihelp.entries(table):
+            with self.subTest(entry=item.name, kind=item.kind):
+                self.assertIn(item.command, pages[item.topic], "listed under its own topic")
+                others = [t for t, rows in pages.items() if t != item.topic and item.command in rows]
+                self.assertEqual(others, [], "and under no other")
+
+    def test_the_table_is_searched_in_an_agents_own_words(self):
+        for words, name in (("cost", "costs"), ("time lost", "ruler"), ("a run's output file", "kept")):
+            with self.subTest(words=words):
+                answer = api.describe(words=words)
+                self.assertIn({"kind": "read", "name": name}, answer["found"])
+                read = next(r for r in answer["reads"] if r["name"] == name)
+                self.assertEqual(read["path"], "/api/v1" + api.READS[name].path)
+                self.assertEqual(answer["missing"], [])
+        answer = api.describe(words="cost zqxjv")
+        self.assertEqual(answer["missing"], ["zqxjv"])
+
+    def test_a_guess_at_an_engine_command_answers_the_nearest(self):
+        items = clihelp.entries(api.describe())
+        for guess in ("log", "schedules"):
+            with self.subTest(guess=guess):
+                code, err = refused([guess])
+                self.assertEqual(code, cliparse.EXIT_USAGE)
+                self.assertIn(f"no command `{guess}`", err)
+                saying = [i.command for i in items if cliparse.words(guess)[0] in cliparse.words(i.says)]
+                self.assertTrue(saying, f"an entry's sentence has {guess}")
+                self.assertTrue(any(f"  {c}  " in err for c in saying), err)
+                self.assertIn(f"factory find engine {guess}", err)
+                self.assertNotIn("usage:", err)
+
+    def test_one_entry_says_its_options_answer_and_example(self):
+        kept = cli.entry_help("get", "/runs/{id}/kept/{seq}")
+        self.assertIn("Options:", kept)
+        self.assertIn("Answer", kept)
+        self.assertIn(api.shown(api.READS["kept"])["cli"], kept)
+        self.assertEqual(cli.entry_help("get", "/runs/r-1/kept/3"), kept, "a path with its values is the same read")
+        stop = cli.entry_help("do", "flow-stop")
+        self.assertIn("Fields:", stop)
+        self.assertIn(api.shown(api.ACTIONS["flow-stop"])["cli"], stop)
+        for verb, target in (("get", "/no/such/read"), ("do", "no-such-action")):
+            with self.subTest(verb=verb), self.assertRaises(SystemExit) as caught:
+                cli.entry_help(verb, target)
+            self.assertIn("factory find", str(caught.exception.code))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = asyncio.run(cli.run(["get", "--help"]))
+        said = " ".join(out.getvalue().split())
+        self.assertEqual(code, 0)
+        self.assertIn("`get /` lists every read", said)
+        self.assertIn("factory find WORDS", said)
+        for verb in ("get", "do"):
+            with self.subTest(alone=verb), self.assertRaises(SystemExit) as caught:
+                asyncio.run(cli.run([verb]))
+            self.assertIsInstance(caught.exception.code, str, "a refusal: exit 1 with why")
+            self.assertIn("--help", str(caught.exception.code))
+
+
+if __name__ == "__main__":
+    unittest.main()

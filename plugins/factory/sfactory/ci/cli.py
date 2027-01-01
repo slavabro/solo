@@ -24,6 +24,7 @@ import sys
 import time
 from pathlib import Path
 
+from .. import cliparse
 from .. import config as config_mod
 from .. import status as words
 from ..merge import lane
@@ -134,7 +135,7 @@ def pipeline_text(v: view_mod.View, gate: str, now: float) -> str:
 
 
 def main(argv: list[str], repo: Path | None = None) -> int:
-    ap = argparse.ArgumentParser(prog="factory ci", description=__doc__.split("\n\n")[0])
+    ap = cliparse.Parser(prog="factory ci", description=__doc__.split("\n\n")[0])
     ap.add_argument("--repo", type=Path, default=repo)
     sub = ap.add_subparsers(dest="cmd", required=True)
     st = sub.add_parser("status")

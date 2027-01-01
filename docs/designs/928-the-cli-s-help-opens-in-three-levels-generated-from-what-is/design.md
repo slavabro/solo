@@ -1,6 +1,6 @@
 # #928: The CLI's help opens in three levels generated from what is declared, finds a command by words, and answers a wrong command with the nearest ones: today it hides commands and a guess gets the whole usage
 
-**Design:** drafting
+**Design:** approved
 
 ## Description
 
@@ -1649,56 +1649,56 @@ page = "/design"
 
 ## Implementation Checklist
 
-1. Create `plugins/factory/sfactory/topics.py` as shown.
-2. Create `plugins/factory/sfactory/cliparse.py` as shown (`Parser`, `Item`, `words`, `rank`, `spelled`, `nearest`,
+1. [x] Create `plugins/factory/sfactory/topics.py` as shown.
+2. [x] Create `plugins/factory/sfactory/cliparse.py` as shown (`Parser`, `Item`, `words`, `rank`, `spelled`, `nearest`,
    `rows`, `unknown`).
-3. Create `plugins/factory/sfactory/clihelp.py` as shown (`Command`, `entries`, `searched`, `overview`, `topic_page`,
+3. [x] Create `plugins/factory/sfactory/clihelp.py` as shown (`Command`, `entries`, `searched`, `overview`, `topic_page`,
    `found`).
-4. Modify `engine/engine/factory.py`: add `apidoc`, `clihelp`, `cliparse`, `topics` to its `from sfactory import …`
+4. [x] Modify `engine/engine/factory.py`: add `apidoc`, `clihelp`, `cliparse`, `topics` to its `from sfactory import …`
    line.
-5. Modify `engine/engine/api.py`: delete `Topic`, the topic constants and `TOPICS`; import `clihelp as
+5. [x] Modify `engine/engine/api.py`: delete `Topic`, the topic constants and `TOPICS`; import `clihelp as
    factory_clihelp` and `topics as factory_topics` from `engine.factory`; name every entry's topic as
    `factory_topics.X`; give the routes read the `words` option and the `found` and `missing` answer keys; replace
    `describe` as shown.
-6. Modify `plugins/factory/sfactory/apidoc.py` as shown (`entry`, `KINDS`, `render` over every topic, one with no
+6. [x] Modify `plugins/factory/sfactory/apidoc.py` as shown (`entry`, `KINDS`, `render` over every topic, one with no
    entry saying so).
-7. Modify `plugins/factory/sfactory/engine.py`: the new docstring; `table_of(*values)`, `Host`, `HOST_COMMANDS`,
+7. [x] Modify `plugins/factory/sfactory/engine.py`: the new docstring; `table_of(*values)`, `Host`, `HOST_COMMANDS`,
    `usage`, `own_help`; `_options` reading `HOST_COMMANDS`; the opening of `main` as shown.
-8. Modify `plugins/factory/sfactory/cli.py`: the docstring and imports; `_repo_after` and `task`; the runners (their
+8. [x] Modify `plugins/factory/sfactory/cli.py`: the docstring and imports; `_repo_after` and `task`; the runners (their
    descriptions from `BY_NAME[name].says`), `_here`, `COMMANDS`, `BY_NAME`, `main` (the example only after a help
    that ended 0) and `local` as shown. Move today's parser and branch lines into `local` and delete the placeholder
    subparsers and the hand-written usage.
-9. Modify `engine/engine/cli.py`: the imports, `GET_SAYS`, `DO_SAYS`, `_nearby`, `entry_help`; `parser()` on
+9. [x] Modify `engine/engine/cli.py`: the imports, `GET_SAYS`, `DO_SAYS`, `_nearby`, `entry_help`; `parser()` on
    `cliparse.Parser` with `nearby=_nearby` and the new `get`/`do`; the opening of `run` as shown.
-10. Modify `plugins/factory/sfactory/tasks/cli.py`, `plugins/factory/sfactory/taskfiles.py`,
+10. [x] Modify `plugins/factory/sfactory/tasks/cli.py`, `plugins/factory/sfactory/taskfiles.py`,
     `plugins/factory/sfactory/merge/cli.py`, `plugins/factory/sfactory/ci/cli.py`,
     `plugins/factory/sfactory/practices.py`, `plugins/factory/sfactory/sdlc.py`, `plugins/factory/sfactory/gate.py`,
     `plugins/factory/sfactory/agent.py`, `plugins/factory/sfactory/lenses.py`, `plugins/factory/sfactory/keptpage.py`,
     `plugins/factory/sfactory/branches/tidy.py`, `plugins/factory/sfactory/look/cli.py`,
     `plugins/factory/sfactory/reports/cli.py`, `engine/engine/worker.py` and `engine/engine/desk/preview.py`: build
     `cliparse.Parser` in place of `argparse.ArgumentParser`, per the swap table.
-11. Modify `plugins/factory/sfactory/machine/cli.py` (the parser with help lines, bare `factory machine` printing it)
+11. [x] Modify `plugins/factory/sfactory/machine/cli.py` (the parser with help lines, bare `factory machine` printing it)
     and `plugins/factory/sfactory/machine/__init__.py` (the usage block deleted) as shown.
-12. Modify `plugins/factory/sfactory/cost.py`: the docstring, `ACTIONS`, and the opening of `main` as shown.
-13. Modify `plugins/factory/sfactory/evalselect.py` (`main` on `cliparse.Parser`) and
+12. [x] Modify `plugins/factory/sfactory/cost.py`: the docstring, `ACTIONS`, and the opening of `main` as shown.
+13. [x] Modify `plugins/factory/sfactory/evalselect.py` (`main` on `cliparse.Parser`) and
     `plugins/factory/sfactory/dispatch_steps.py` (`main` answering through `cliparse.unknown`) as shown.
-14. Modify `plugins/factory/sfactory/reports/layout.py`: its "did you mean" calls `cliparse.spelled`, as shown.
-15. Create `plugins/factory/skills/find/SKILL.md` as shown.
-16. Modify the `description:` lines of `plugins/factory/skills/efficiency/SKILL.md` and
+14. [x] Modify `plugins/factory/sfactory/reports/layout.py`: its "did you mean" calls `cliparse.spelled`, as shown.
+15. [x] Create `plugins/factory/skills/find/SKILL.md` as shown.
+16. [x] Modify the `description:` lines of `plugins/factory/skills/efficiency/SKILL.md` and
     `plugins/factory/skills/upgrade/SKILL.md` as shown.
-17. Modify `CLAUDE.md`: add the pointer paragraph after the opening one, and point the "Adding" sentence on how an
+17. [x] Modify `CLAUDE.md`: add the pointer paragraph after the opening one, and point the "Adding" sentence on how an
     agent learns the API at it, as shown.
-18. Modify `docs/designs/platform.md` lines 36 and 53: the topics are `TOPICS` in `plugins/factory/sfactory/topics.py`;
+18. [x] Modify `docs/designs/platform.md` lines 36 and 53: the topics are `TOPICS` in `plugins/factory/sfactory/topics.py`;
     the `/` read also searches by `words`.
-19. Modify `tests/BUILD`: add the two overrides its Files table row names (the one-parser test and the help test).
-20. Modify `engine/tests/test_every_entry.py`: topics from `sfactory.topics`, `NO_ENTRY_YET`; tests 10 and 11 as the
+19. [x] Modify `tests/BUILD`: add the two overrides its Files table row names (the one-parser test and the help test).
+20. [x] Modify `engine/tests/test_every_entry.py`: topics from `sfactory.topics`, `NO_ENTRY_YET`; tests 10 and 11 as the
     Testing Approach says.
-21. Create `engine/tests/test_help.py` with tests 12 to 15.
-22. Create `tests/test_clihelp.py` with tests 1 to 7 and 16 to 19.
-23. Create `tests/test_one_parser.py` with test 8.
-24. Modify `tests/test_sfactory.py`: test 9.
-25. Create `tests/repo/test_pointer.py` with test 20.
-26. Run the tests named in the Testing Approach and fix what they report. Also run the existing tests the Testing
+21. [x] Create `engine/tests/test_help.py` with tests 12 to 15.
+22. [x] Create `tests/test_clihelp.py` with tests 1 to 7 and 16 to 19.
+23. [x] Create `tests/test_one_parser.py` with test 8.
+24. [x] Modify `tests/test_sfactory.py`: test 9.
+25. [x] Create `tests/repo/test_pointer.py` with test 20.
+26. [x] Run the tests named in the Testing Approach and fix what they report. Also run the existing tests the Testing
     Approach says pass unchanged, then `skillcheck . --strict` and mypy over `engine`.
 
 ## Acceptance Criteria
@@ -1770,3 +1770,16 @@ page = "/design"
       changes it.
 - [x] A topic that is also a command's name (`engine`, `fleet`, `ci`, `flows`). Decided: the word alone is the topic.
       Each of these four does nothing alone today, and `topics.py` says a new one must need a subcommand.
+- [ ] Two tests outside the Files table change with the design's code (found by the build). `engine/tests/test_api.py`
+      names `api.TABLE`, which item 5 deletes: it now names `factory_topics.TABLE` (one import, one name).
+      `tests/test_evalselect.py`'s `test_its_command_line_needs_run_and_the_command` expected `main` to return 2; on the
+      design's `cliparse.Parser` it exits 2 (argparse's status), so it now asserts the exit status 2 of each command
+      line, as strictly. Recommended: keep both as done, rows of the Files table in spirit (Action Modify).
+- [ ] Test 18's word `nope` has no nearest among `cost`'s actions, `evals run` or the dispatch steps (no name is
+      spelled like it, no sentence has it), so the design's code answers it with "Its commands: … --help" and no row.
+      Built: test 18 holds both, a misspelled word (`bugdets`, `rn`, `lok`) answering with its nearest row, and
+      `nope` answering with the `--help` line; each with the `factory find` line and no usage. Recommended: keep.
+- [ ] Two lines the checks ask of the design's code. `repo/test_values_guard.py` takes a cited number only as
+      `# source: …`: `EXIT_USAGE` and `SPELLED_LIKE` keep the design's reasons and cite argparse's and difflib's
+      documentation in that form. mypy asks two annotations in `engine/engine/cli.py` (`read` in `entry_help`, `p` in
+      `parser`). Recommended: keep; neither changes behaviour.

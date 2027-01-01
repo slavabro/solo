@@ -15,12 +15,13 @@ why in place of the tier's result.
 
 from __future__ import annotations
 
+import argparse
 import os
 import subprocess
 import sys
 from pathlib import Path
 
-from . import agentresult, frontmatter, gate, lenses
+from . import agentresult, cliparse, frontmatter, gate, lenses
 from . import config as config_mod
 
 PREFIX = "skill:"
@@ -116,7 +117,13 @@ def run(command: list[str], cfg: config_mod.Config, out=print, env: dict[str, st
 
 
 def main(argv: list[str], cfg: config_mod.Config) -> int:
-    if len(argv) < 3 or argv[0] != "run" or argv[1] != "--":
-        print("usage: factory evals run -- COMMAND...", file=sys.stderr)
-        return 2
-    return run(argv[2:], cfg)
+    ap = cliparse.Parser(prog="factory evals", description="the evals tier's command over the eval cases the change "
+                                                           "reads (plugins/factory/evals/README.md)")
+    rn = ap.add_subparsers(dest="action", required=True).add_parser(
+        "run", help="run COMMAND (after --) with a --tag for each skill the change touched, or say why no case runs")
+    rn.add_argument("command", nargs=argparse.REMAINDER, help="-- then the tier's command")
+    a = ap.parse_args(argv)
+    command = a.command[1:] if a.command[:1] == ["--"] else a.command
+    if not command:
+        rn.error("give the tier's command after --: factory evals run -- COMMAND...")
+    return run(command, cfg)

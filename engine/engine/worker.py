@@ -4,7 +4,6 @@ so a docs-only merge deploys nothing (the hash: sfactory/engine.py build_id)."""
 
 from __future__ import annotations
 
-import argparse
 import asyncio
 import logging
 import signal
@@ -26,7 +25,7 @@ from engine.activities import all_activities
 from engine import live, sleeps
 from factory_runtime.temporal.liveness import Liveness
 from engine.awake import Awake, still_open
-from engine.factory import install
+from engine.factory import cliparse, install
 from engine.settings import DEPLOYMENT, TASK_QUEUE, EngineSettings
 from engine.workflows import WORKFLOWS
 from engine.workflows.flow import STEP_ACTIVITIES
@@ -108,7 +107,7 @@ def make_worker(
 
 
 async def main() -> None:
-    parser = argparse.ArgumentParser(prog="engine.worker", description=__doc__.splitlines()[0])
+    parser = cliparse.Parser(prog="engine.worker", description=__doc__.splitlines()[0])
     parser.add_argument("--build-id", help="override the computed Build ID")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")

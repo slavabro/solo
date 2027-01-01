@@ -33,8 +33,9 @@ data … follow best practices and we'll have API and CLI for everything". This 
   once: its path, its service function, its CLI command, its scope, and whether it previews first. A test fails when
   a service action has no route, a route has no CLI command, or a Desk form posts to an action that isn't in the
   table.
-- **Each entry says itself, as data.** Every entry names its topic (one of `TOPICS`, declared once with a sentence
-  each) and one example call. A read declares its options (its path's values first, each required, then its query's)
+- **Each entry says itself, as data.** Every entry names its topic (one of `TOPICS` in
+  `plugins/factory/sfactory/topics.py`, declared once with a sentence each, which the CLI's commands name too) and one
+  example call. A read declares its options (its path's values first, each required, then its query's)
   and its answer's top-level keys, each with a sentence; an action declares its fields. A read's handler is handed
   only the options it declares, so an option exists only where the table says it does, and a caller's unknown option
   is refused by name. An answer key's sentence lives where its type is built (a dataclass field's `metadata["says"]`
@@ -50,9 +51,10 @@ data … follow best practices and we'll have API and CLI for everything". This 
 - **Ids:** one canonical id per thing, used in paths, JSON and the CLI: `owner/repo` for projects,
   `owner/repo/environment/instance` for instances, a machine's id, a run's id. Paths spell them out
   (`/api/v1/projects/slavabro/FamilyOffice/environments/production/instances/default`).
-- **Resources:** the areas are the topics, `TOPICS` in `engine/api.py`; `GET /api/v1/?topic=<id>` answers one
-  topic's entries and `?entry=<name>` one entry's (`factory engine get / topic=runs`), and `GET /api/v1/` the whole
-  table, for programs.
+- **Resources:** the areas are the topics, `TOPICS` in `plugins/factory/sfactory/topics.py`, which the table names;
+  `GET /api/v1/?topic=<id>` answers one topic's entries, `?entry=<name>` one entry's (`factory engine get / topic=runs`)
+  and `?words=<words>` the entries that have the most of them, best first (what `factory find` searches), and
+  `GET /api/v1/` the whole table, for programs.
 - **The document:** `factory doc show api`, rendered from the table on the current build (`sfactory/apidoc.py`), never
   written by hand: each topic, then each read's options, answer and example, and each action's fields and example.
 - **Reads:** `GET` returns `{"api": 1, "data": …}`. A live value in it is a reading: `{"value": …, "reading":

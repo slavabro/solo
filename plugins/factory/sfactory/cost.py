@@ -1,14 +1,6 @@
 """Agent spend by department (a function: Product, Design, Engineering, Quality, Release, Upkeep, Chief of Staff,
 Direct) and project (a repo, the second dimension), with budgets and the checks that hold runs to them.
-
-    factory cost [--since 7d|30d|month|today|DATE] [--by department|project|agent|process|task|session|model] [--json]
-    factory cost budgets [--json]          each budget's state; exit 1 when any is over
-    factory cost page [--since …] [--out PATH] [--open] [--no-landed]
-                                           the costs page: one self-contained HTML file
-    factory cost org [--json]              the org as resolved: departments and what each owns
-    factory cost check --capability C      exit 1 with the reason when a hard budget stops this repo's C runs
-    factory cost hook                      SessionStart: one line per budget at its danger line or over, else silent
-    factory cost refresh                   bring the usage store and the saved budget state up to date
+`factory cost --help` says the report's options and every action (ACTIONS).
 
 Spend is priced at API list rates (sfactory/usage.py); on a subscription it is the value of the work, not a bill.
 The org: sfactory/org.py. Config: [cost], [org], [[budgets]] in the user file and each repo's .factory.toml
@@ -17,7 +9,6 @@ The org: sfactory/org.py. Config: [cost], [org], [[budgets]] in the user file an
 
 from __future__ import annotations
 
-import argparse
 import calendar
 import datetime as dt
 import json
@@ -33,7 +24,7 @@ from typing import Callable, Iterable
 
 from .ui import fmt as ui_fmt
 from . import config as config_mod
-from . import costconfig, hostos, usage
+from . import cliparse, costconfig, hostos, usage
 from . import gh as gh_mod
 from . import org as org_mod
 from .costconfig import Budget, CostConfig
@@ -693,10 +684,24 @@ def refresh() -> int:
     return 0
 
 
+ACTIONS: dict[str, str] = {  # `factory cost ACTION`; none: the report, by --by over --since
+    "budgets": "each budget's state; exit 1 when any is over",
+    "page": "the costs page: one self-contained HTML file",
+    "org": "the org as resolved: departments and what each owns",
+    "check": "exit 1 with the reason when a hard budget stops this repo's --capability runs",
+    "hook": "SessionStart: one line per budget at its danger line or over, else silent",
+    "refresh": "bring the usage store and the saved budget state up to date",
+}
+
+
 def main(argv: list[str]) -> int:
-    actions = ("budgets", "page", "check", "hook", "refresh", "org")
-    action = argv[0] if argv[:1] and argv[0] in actions else "report"
-    rest = argv[1:] if action != "report" else argv
+    first = argv[0] if argv[:1] and not argv[0].startswith("-") else ""
+    if first and first not in ACTIONS:
+        items = [cliparse.Item("command", name, says, f"factory cost {name}", "") for name, says in ACTIONS.items()]
+        print(cliparse.unknown("factory cost", first, items), end="", file=sys.stderr)
+        return cliparse.EXIT_USAGE
+    action = first or "report"
+    rest = argv[1:] if first else argv
     if action == "hook":
         out = hook()
         if out:
@@ -704,8 +709,10 @@ def main(argv: list[str]) -> int:
         return 0
     if action == "refresh":
         return refresh()
-    ap = argparse.ArgumentParser(prog=f"factory cost{'' if action == 'report' else ' ' + action}",
-                                 description=__doc__.split("\n\n")[0])
+    ap = cliparse.Parser(prog=f"factory cost{'' if action == 'report' else ' ' + action}",
+                         description=__doc__.split("\n\n")[0],
+                         epilog="Actions: " + "; ".join(f"factory cost {n}: {s}" for n, s in ACTIONS.items())
+                         if action == "report" else None)
     ap.add_argument("--repo", type=Path, help="the repo whose .factory.toml must load (default: the current repo)")
     if action in ("report", "page"):
         ap.add_argument("--since", default="30d", help="7d, 30d, 24h, month, today or YYYY-MM-DD (default 30d)")

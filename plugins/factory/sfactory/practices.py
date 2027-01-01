@@ -27,6 +27,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable
 
+from . import cliparse
 from . import config as config_mod
 from . import gitfacts, manifests
 from .config import glob_match
@@ -687,11 +688,9 @@ def lens_tables(cfg: config_mod.Config) -> tuple[set[str], list[dict[str, Any]]]
 
 
 def main(argv: list[str], cfg: config_mod.Config, out: Callable[[str], None] = print) -> int:
-    import argparse
-
     from . import lenses
 
-    ap = argparse.ArgumentParser(prog="factory practices", description=__doc__.split("\n\n")[0].strip().splitlines()[0])
+    ap = cliparse.Parser(prog="factory practices", description=__doc__.split("\n\n")[0].strip().splitlines()[0])
     ap.add_argument("action", nargs="*", help="`show NAME` prints a practice; nothing lists them all")
     ap.add_argument("--applicable", action="store_true", help="the practices the work calls for (with --design or --changed), else those that apply here")
     ap.add_argument("--design", type=Path, help="a design file: the paths and words it holds")

@@ -31,6 +31,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from . import cliparse
 from . import atonce, causes, junit, lenses, runenv
 from . import config as config_mod
 from .excerpt import failure_lines
@@ -141,7 +142,7 @@ def may_run(cfg: config_mod.Config, ask: Ask) -> list[str]:
 
 
 def _parser() -> argparse.ArgumentParser:
-    ap = argparse.ArgumentParser(prog="factory verify", description=__doc__.split("\n\n")[0])
+    ap = cliparse.Parser(prog="factory verify", description=__doc__.split("\n\n")[0])
     ap.add_argument("--tiers", default="",
                     help="`all` (the default: the gate and every tier but the paid ones) or tier names, `gate` too")
     ap.add_argument("--no-tiers", action="store_true", help=argparse.SUPPRESS)  # RETIRED_FLAGS

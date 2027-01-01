@@ -36,6 +36,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 from collections.abc import Callable, Container, Iterator, Mapping, Sequence
 
+from . import cliparse
 from . import causes, gate
 from . import config as config_mod
 from . import configbranch, confighome
@@ -2931,7 +2932,7 @@ def run_data(pairs: list[str]) -> dict[str, str]:
 
 
 def main(argv: list[str], cfg: Config) -> int:
-    ap = argparse.ArgumentParser(prog="factory sdlc", description="the project's SDLC: blocks and processes")
+    ap = cliparse.Parser(prog="factory sdlc", description="the project's SDLC: blocks and processes")
     sub = ap.add_subparsers(dest="action", required=True)
     sub.add_parser("check", help="validate the project's blocks and processes")
     sub.add_parser("commands", help="every command every flow runs directly can be found here (a run checks its own flow's)")

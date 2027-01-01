@@ -34,6 +34,7 @@ from engine.factory import board as factory_board
 from engine.factory import brief as factory_brief
 from engine.factory import causes as factory_causes
 from engine.factory import ci as factory_ci
+from engine.factory import clihelp as factory_clihelp
 from engine.factory import ci_fulltests as factory_ci_fulltests
 from engine.factory import ci_model as factory_ci_model
 from engine.factory import ci_write as factory_ci_write
@@ -51,6 +52,7 @@ from engine.factory import install
 from engine.factory import limits as factory_limits
 from engine.factory import practices as factory_practices
 from engine.factory import targets as factory_targets
+from engine.factory import topics as factory_topics
 from engine.factory import terminals as factory_terminals
 from engine.factory import runlog as factory_runlog
 from engine.factory import sdlc as factory_sdlc
@@ -140,34 +142,6 @@ class Field:
 
 
 @dataclass(frozen=True)
-class Topic:
-    """An area of the system every entry of the table belongs to: `GET /api/v1/?topic=<id>` answers its entries."""
-
-    id: str
-    says: str
-
-
-# each sentence says the area in general words: which entries it has is each entry's `topic`
-ENGINE = Topic("engine", "the engine on this machine and how it runs: the code it runs, what it reads from outside, "
-                         "and its own settings")
-FLEET = Topic("fleet", "the machines that make up the fleet and each one's part in it")
-PROJECTS = Topic("projects", "the projects the engine serves and how each one is set up")
-FLOWS = Topic("flows", "the flows a project runs, what they are made of, and what starts them")
-RUNS = Topic("runs", "flow runs: what they did, where they stand, and steering them")
-DECISIONS = Topic("decisions", "what runs wait for from a person, and answering it")
-TASKS = Topic("tasks", "each project's work: its tasks and what is done to them")
-CI = Topic("ci", "continuous integration and landing on the default branch")
-PRODUCTION = Topic("production", "what runs in production and how it gets there")
-MEASURES = Topic("measures", "how the line does, in numbers, and the record of what changed")
-SUPPORT = Topic("support", "support cases and what support may do")
-TABLE = Topic("api", "this table itself, and following its reads live")
-
-# The topics, declared once: every entry names one, and `GET /api/v1/` lists them in this order.
-TOPICS: dict[str, Topic] = {t.id: t for t in (ENGINE, FLEET, PROJECTS, FLOWS, RUNS, DECISIONS, TASKS, CI, PRODUCTION,
-                                              MEASURES, SUPPORT, TABLE)}
-
-
-@dataclass(frozen=True)
 class Sample:
     """The things the table's examples name, one of each, so an example reads as a real call; the table's test builds
     a world that holds exactly these (engine/tests/test_every_entry.py)."""
@@ -217,7 +191,7 @@ class Action:
     scope: Scope = "act"
     keeps_answer: bool = True  # False: its answer is a secret shown once (a join code), never kept for a retry
     settings: tuple[str, ...] = ()  # the settings it changes, by name (above P: CLAUDE.md rule 12)
-    topic: Topic = field(kw_only=True)
+    topic: factory_topics.Topic = field(kw_only=True)
     example: Example = field(kw_only=True)  # one call: its fields, as `factory engine do` takes them
 
 
@@ -233,7 +207,7 @@ class Read:
     # None for every other read, which answers 504 then
     still: dict[str, Any] | None = None
     desk: bool = False  # answered only by the Desk's process (its live hub): every face outside it asks the Desk's API
-    topic: Topic = field(kw_only=True)
+    topic: factory_topics.Topic = field(kw_only=True)
     # every value it takes: its path's first (required), then its query's
     options: tuple[Field, ...] = field(kw_only=True)
     answer: tuple[Field, ...] = field(kw_only=True)  # its answer's top-level keys (an item's, when `many`)
@@ -251,7 +225,7 @@ class Stream:
     says: str
     scope: Scope
     open: Callable[[Ctx, list[str], dict[str, str], bool], Iterator[bytes]]
-    topic: Topic = field(kw_only=True)
+    topic: factory_topics.Topic = field(kw_only=True)
 
 
 class Undeclared(Exception):
@@ -327,7 +301,7 @@ def _live(ctx: Ctx, p: Mapping[str, str]) -> Any:
 
 STREAMS = (Stream("live", "/api/v1/live", "the live stream of the reads named (read=kind or kind:scope, repeated; "
                   "seen=key@version for what is held; resume=1 on a stream opened again): a beat while nothing changes, a read's new version as it "
-                  "changes (Server-Sent Events)", "read", _stream, topic=TABLE),)
+                  "changes (Server-Sent Events)", "read", _stream, topic=factory_topics.TABLE),)
 
 
 def _work_report(ctx: Ctx, p: Mapping[str, str]) -> Any:
@@ -934,47 +908,47 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
            "turn unattended agent runs on: flows may start agent sessions; runs held for it go on",
            _spend(True), preview=lambda ctx, f: {"unattended": {"now": ctx.settings.unattended, "after": True}},
            settings=("engine.toml:unattended",),
-           topic=ENGINE, example=Example.of()),
+           topic=factory_topics.ENGINE, example=Example.of()),
     Action("spend-off", "/engine/spend/off",
            "turn unattended agent runs off: runs wait at their next agent step until it is on",
            _spend(False), settings=("engine.toml:unattended",),
-           topic=ENGINE, example=Example.of()),
+           topic=factory_topics.ENGINE, example=Example.of()),
     Action("feed-set", "/engine/feeds/set", "set a feed's intervals: how often it pulls, and how often it reads everything",
            lambda ctx, f: ops.set_feed(ctx.settings, _need(f, "feed")[0], _feed_values(f), who=ctx.who),
            (Field("feed", "its name: <subject>/<kind>, e.g. machine/delivery or owner/repo/tasks"),
             Field("pull_seconds", "seconds between reads (at least 1)", False),
             Field("reconcile_seconds", "seconds between full reads (at least 1)", False)), preview=_feed_set_preview,
            settings=("engine.toml:feeds",),
-           topic=ENGINE, example=Example.of({"feed": f"{SAMPLE.project}/tasks", "pull_seconds": "60"})),
+           topic=factory_topics.ENGINE, example=Example.of({"feed": f"{SAMPLE.project}/tasks", "pull_seconds": "60"})),
     Action("reading-set", "/engine/readings/set",
            "set how fresh a reading is kept: read again behind the pages after this many seconds",
            lambda ctx, f: ops.set_reading(ctx.settings, _need(f, "kind")[0], _fresh_seconds(f), who=ctx.who),
            (Field("kind", "the reading, e.g. github.ci (the readings read lists them)"),
             Field("fresh_seconds", "seconds it is kept before it is read again")), preview=_reading_set_preview,
            settings=("engine.toml:readings",),
-           topic=ENGINE, example=Example.of({"kind": "github.ci", "fresh_seconds": "60"})),
+           topic=factory_topics.ENGINE, example=Example.of({"kind": "github.ci", "fresh_seconds": "60"})),
     Action("reading-again", "/engine/readings/again",
            "try the readings whose last read failed again now: each is read before it is next shown", _reading_again,
            (Field("kind", "only this reading, e.g. engine.state (all when empty)", False),),
-           topic=ENGINE, example=Example.of({"kind": "github.ci"})),
+           topic=factory_topics.ENGINE, example=Example.of({"kind": "github.ci"})),
     Action("feed-read", "/engine/feeds/read", "read a feed now (everything with full)", _feed_read,
            (Field("feed", "its name: <subject>/<kind>"),
             Field("full", "read everything, not only what changed", False)),
-           topic=ENGINE, example=Example.of({"feed": f"{SAMPLE.project}/tasks"})),
+           topic=factory_topics.ENGINE, example=Example.of({"feed": f"{SAMPLE.project}/tasks"})),
     Action("deploy-source-set", "/engine/deploy-source",
            "set where the engine's code comes from and what ships by itself (deploy-source.toml; a key left empty goes "
            "back to its default)",
            lambda ctx, f: ops.set_deploy_source(ctx.settings, _deploy_source_keys(f), who=ctx.who),
            tuple(Field(k, DEPLOY_SOURCE_KEYS[k], False) for k in DEPLOY_SOURCE_KEYS), preview=_deploy_source_preview,
            settings=("deploy-source.toml:*",),
-           topic=ENGINE, example=Example.of({"from": "origin"})),
+           topic=factory_topics.ENGINE, example=Example.of({"from": "origin"})),
     Action("at-once-set", "/engine/at-once",
            "set how many of a kind of work run at once on this machine (engine.toml max_parallel and [at_once]; a key "
            "left empty goes back to its derived default)",
            lambda ctx, f: ops.set_at_once(ctx.settings, _at_once_keys(f), who=ctx.who),
            tuple(Field(k, AT_ONCE_KEYS[k], False) for k in AT_ONCE_KEYS), preview=_at_once_preview,
            settings=("engine.toml:max_parallel", "engine.toml:at_once"),
-           topic=ENGINE, example=Example.of({"tests": "2"})),
+           topic=factory_topics.ENGINE, example=Example.of({"tests": "2"})),
     Action("engine-set", "/engine/settings",
            "set this machine's engine settings in engine.toml (a key left empty goes back to its default; the "
            "Desk's address and the Temporal server's take hold once the engine restarts)",
@@ -983,14 +957,14 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
            preview=lambda ctx, f: {"changes": _rows(ops.engine_settings_preview(ctx.settings, _engine_values(f),
                                                                                 ENGINE_SET))},
            settings=tuple(f"engine.toml:{k}" for k in ENGINE_SET),
-           topic=ENGINE, example=Example.of({"poll_seconds": "30"})),
+           topic=factory_topics.ENGINE, example=Example.of({"poll_seconds": "30"})),
     Action("pause", "/schedules/pause", "pause a flow's schedule", _schedule(True),
            (Field("schedule", "the schedule's id"), Field("note", "why, for whoever resumes it", False)),
-           topic=FLOWS, example=Example.of({"schedule": f"schedule/{SAMPLE.project}/flow-{SAMPLE.process}-0",
+           topic=factory_topics.FLOWS, example=Example.of({"schedule": f"schedule/{SAMPLE.project}/flow-{SAMPLE.process}-0",
                                             "note": "while the tracker is moved"})),
     Action("resume", "/schedules/resume", "resume a flow's schedule", _schedule(False),
            (Field("schedule", "the schedule's id"), Field("note", "a note", False)),
-           topic=FLOWS, example=Example.of({"schedule": f"schedule/{SAMPLE.project}/flow-{SAMPLE.process}-0"})),
+           topic=factory_topics.FLOWS, example=Example.of({"schedule": f"schedule/{SAMPLE.project}/flow-{SAMPLE.process}-0"})),
     Action("flow-run", "/projects/{project}/flows/run", "start a flow's run now", _flow_run,
            (P, FLOW, *(Field(t.data, f"{t.names}: run it on {t.label}", False) for t in factory_targets.TARGETS
                        if t.data),
@@ -998,95 +972,95 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
             Field("data.<name>", "what the run is given, e.g. data.tag=v1.4.0", False)),
            preview=lambda ctx, f: {"starts": f"a run of {f.get('process', '')}",
                                    "spend_switch_on": ctx.settings.unattended},
-           topic=RUNS, example=Example.of({"project": SAMPLE.project, "process": SAMPLE.process, "task": SAMPLE.task})),
+           topic=factory_topics.RUNS, example=Example.of({"project": SAMPLE.project, "process": SAMPLE.process, "task": SAMPLE.task})),
     Action("flow-stop", "/runs/stop", "end an open run where it is: its session stops, it ends stopped",
            lambda ctx, f: ctx.on_engine(lambda c: ops.stop_run(c, ctx.settings, _need(f, "run")[0], who=ctx.who)),
            (Field("run", "the run's id"),), preview=lambda ctx, f: ops.stop_preview(ctx.settings, _need(f, "run")[0]),
-           topic=RUNS, example=Example.of({"run": SAMPLE.open_run})),
+           topic=factory_topics.RUNS, example=Example.of({"run": SAMPLE.open_run})),
     Action("flow-resume", "/runs/resume", "go on with a run the engine failed between steps, from where it is",
            lambda ctx, f: ctx.on_engine(lambda c: ops.resume_run(c, ctx.settings, _need(f, "run")[0], who=ctx.who)),
            (Field("run", "the run's id"),),
            preview=lambda ctx, f: ops.resume_preview(ctx.settings, _need(f, "run")[0]),
-           topic=RUNS, example=Example.of({"run": SAMPLE.failed_run})),
+           topic=factory_topics.RUNS, example=Example.of({"run": SAMPLE.failed_run})),
     Action("flow-pause", "/runs/pause", "pause a run's running step: its session stops and its work is kept until you "
            "unpause it", lambda ctx, f: ctx.on_engine(lambda c: ops.pause_run(c, ctx.settings, _need(f, "run")[0],
                                                                                 who=ctx.who, note=f.get("note", ""))),
            (Field("run", "the run's id"), Field("note", "why, for whoever unpauses it", False)),
            preview=lambda ctx, f: ops.pause_preview(ctx.settings, _need(f, "run")[0]),
-           topic=RUNS, example=Example.of({"run": SAMPLE.open_run, "note": "the design is being rewritten"})),
+           topic=factory_topics.RUNS, example=Example.of({"run": SAMPLE.open_run, "note": "the design is being rewritten"})),
     Action("flow-unpause", "/runs/unpause", "go on with a paused step, in its own session",
            lambda ctx, f: ctx.on_engine(lambda c: ops.unpause_run(c, ctx.settings, _need(f, "run")[0], who=ctx.who)),
            (Field("run", "the run's id"),),
            preview=lambda ctx, f: ops.unpause_preview(ctx.settings, _need(f, "run")[0]),
-           topic=RUNS, example=Example.of({"run": SAMPLE.open_run})),
+           topic=factory_topics.RUNS, example=Example.of({"run": SAMPLE.open_run})),
     Action("answer", "/decisions/answer", "answer a decision a run waits for", _answer,
            (Field("run", "the run's id"), STEP, Field("outcome", "the answer, as the decision lists it"),
             Field("note", "what to change, for the step that runs again", required=False)),
-           topic=DECISIONS, example=Example.of({"run": SAMPLE.waiting_run, "step": SAMPLE.step,
+           topic=factory_topics.DECISIONS, example=Example.of({"run": SAMPLE.waiting_run, "step": SAMPLE.step,
                                                 "outcome": "approved"})),
     Action("discuss", "/decisions/discuss", "open a discussion with the agent that wrote the work", _discuss,
            (Field("run", "the run's id"),),
-           topic=DECISIONS, example=Example.of({"run": SAMPLE.waiting_run})),
+           topic=factory_topics.DECISIONS, example=Example.of({"run": SAMPLE.waiting_run})),
     Action("trust-stop", "/projects/{project}/flows/trust-stop", "a trusted human step asks again, at once",
            lambda ctx, f: ops.stop_trusting(ctx.settings, _project(ctx, f), _need(f, "process")[0],
                                             _need(f, "step")[0], who=ctx.who),
            (P, FLOW, STEP),
-           topic=FLOWS, example=Example.of({"project": SAMPLE.project, "process": SAMPLE.process,
+           topic=factory_topics.FLOWS, example=Example.of({"project": SAMPLE.project, "process": SAMPLE.process,
                                             "step": SAMPLE.step})),
     Action("add-repo", "/projects/add", "add a checkout on this machine to the engine's projects", _add_repo,
            (Field("path", "the checkout's path on the control plane"),), settings=("engine.toml:repos",),
-           topic=PROJECTS, example=Example.of({"path": SAMPLE.checkout})),
+           topic=factory_topics.PROJECTS, example=Example.of({"path": SAMPLE.checkout})),
     Action("remove-repo", "/projects/remove", "remove a checkout from the engine's projects (history stays)",
            _remove_repo, (Field("entry", "the checkout as engine.toml lists it"),), preview=_remove_preview,
            settings=("engine.toml:repos",),
-           topic=PROJECTS, example=Example.of({"entry": SAMPLE.checkout})),
+           topic=factory_topics.PROJECTS, example=Example.of({"entry": SAMPLE.checkout})),
     Action("ci-use", "/projects/{project}/ci/use", "set where CI runs, now (a live order), or back to the file's",
            _ci_use, (P, Field("order", "targets in order, comma-separated, or default")),
            preview=lambda ctx, f: {"order": {"now": list(ops.ci_snapshot(ctx.settings, _project(ctx, f)).order),
                                              "after": f.get("order", "")}},
-           topic=CI, example=Example.of({"project": SAMPLE.project, "order": "default"})),
+           topic=factory_topics.CI, example=Example.of({"project": SAMPLE.project, "order": "default"})),
     Action("ci-tick", "/projects/{project}/ci/tick", "one pass of CI control: route, record, re-run what is stuck",
            lambda ctx, f: ops.ci_tick(ctx.settings, _project(ctx, f), who=ctx.who), (P,),
-           topic=CI, example=Example.of({"project": SAMPLE.project})),
+           topic=factory_topics.CI, example=Example.of({"project": SAMPLE.project})),
     Action("ci-settings", "/projects/{project}/ci/settings", "change [ci] in .factory.toml: opens a PR",
            _saved(lambda ctx, f, c: ops.ci_settings_save(c, ctx.settings, _project(ctx, f), _all_but_project(f),
                                                          who=ctx.who, person=ctx.person)),
            (P,), preview=_ci_settings_preview, settings=CI_FORM,
-           topic=CI, example=Example.of({"project": SAMPLE.project})),
+           topic=factory_topics.CI, example=Example.of({"project": SAMPLE.project})),
     Action("flow-change", "/projects/{project}/flows/change",
            "change one step's settings: starts flow.change, one commit on the config branch read by every run that "
            "starts after it (a PR for a project that has not moved)",
            _saved(lambda ctx, f, c: ops.change_flow(c, ctx.settings, _project(ctx, f), _need(f, "process")[0],
                                                     _need(f, "step")[0], f, who=ctx.who, person=ctx.person)),
            (P, FLOW, STEP, STEP_SETTING), preview=_flow_change_preview,
-           topic=FLOWS, example=Example.of({"project": SAMPLE.project, "process": SAMPLE.process, "step": SAMPLE.step,
+           topic=factory_topics.FLOWS, example=Example.of({"project": SAMPLE.project, "process": SAMPLE.process, "step": SAMPLE.step,
                                             "f.model": "haiku"})),
     Action("draft-add", "/projects/{project}/flows/draft/add", "add a change to the flow's draft",
            lambda ctx, f: ops.add_to_draft(ctx.settings, _project(ctx, f), _need(f, "process")[0],
                                            f.get("step", ""), f, who=ctx.who), (P, FLOW),
-           topic=FLOWS, example=Example.of({"project": SAMPLE.project, "process": SAMPLE.process})),
+           topic=factory_topics.FLOWS, example=Example.of({"project": SAMPLE.project, "process": SAMPLE.process})),
     Action("draft-undo", "/projects/{project}/flows/draft/undo", "take one change out of the draft",
            lambda ctx, f: ops.undo_draft(ctx.settings, _project(ctx, f), _need(f, "process")[0],
                                          _index(f), who=ctx.who), (P, FLOW, Field("index", "the change's place")),
-           topic=FLOWS, example=Example.of({"project": SAMPLE.project, "process": SAMPLE.process, "index": "0"})),
+           topic=factory_topics.FLOWS, example=Example.of({"project": SAMPLE.project, "process": SAMPLE.process, "index": "0"})),
     Action("draft-discard", "/projects/{project}/flows/draft/discard", "drop the whole draft",
            lambda ctx, f: ops.discard_draft(ctx.settings, _project(ctx, f), _need(f, "process")[0], who=ctx.who),
            (P, FLOW),
-           topic=FLOWS, example=Example.of({"project": SAMPLE.project, "process": SAMPLE.process})),
+           topic=factory_topics.FLOWS, example=Example.of({"project": SAMPLE.project, "process": SAMPLE.process})),
     Action("draft-publish", "/projects/{project}/flows/draft/publish",
            "publish the draft: starts flow.change, one commit on the config branch read by every run that starts "
            "after it (a PR for a project that has not moved)",
            _saved(lambda ctx, f, c: ops.publish_draft(c, ctx.settings, _project(ctx, f), _need(f, "process")[0],
                                                       who=ctx.who, person=ctx.person)),
            (P, FLOW), preview=_draft_preview,
-           topic=FLOWS, example=Example.of({"project": SAMPLE.project, "process": SAMPLE.process})),
+           topic=factory_topics.FLOWS, example=Example.of({"project": SAMPLE.project, "process": SAMPLE.process})),
     Action("sdlc-init", "/projects/{project}/flows/add",
            "add a flow from the project's skills: starts flow.add, one commit on the config branch read by every run "
            "that starts after it (a PR for a project that has not moved)",
            _add_flow,
            (P, FLOW, Field("name", "the flow's name"), Field("steps", "its steps, comma-separated")),
            preview=_sdlc_preview,
-           topic=FLOWS, example=Example.of({"project": SAMPLE.project, "process": "quick", "name": "Quick check",
+           topic=factory_topics.FLOWS, example=Example.of({"project": SAMPLE.project, "process": "quick", "name": "Quick check",
                                             "steps": "verify,approve"})),
     Action("config-revert", "/projects/{project}/config-revert",
            "undo one change of the config branch: starts settings.change kind revert, one commit read by every run "
@@ -1096,7 +1070,7 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
            (P, Field("commit", "the change's commit (GET config-history lists them)"),
             Field("why", "why it is undone, kept on the commit", False)),
            preview=lambda ctx, f: ops.config_revert_preview(ctx.settings, _project(ctx, f), _need(f, "commit")[0]),
-           topic=PROJECTS, example=Example.of({"project": SAMPLE.project, "commit": SAMPLE.commit,
+           topic=factory_topics.PROJECTS, example=Example.of({"project": SAMPLE.project, "commit": SAMPLE.commit,
                                                "why": "the gate was too strict"})),
     Action("template-override", "/projects/{project}/templates/override",
            "copy a factory template into the project to change it: opens a PR",
@@ -1104,10 +1078,10 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
                                                           who=ctx.who, person=ctx.person)),
            (P, Field("name", "the template's name")),
            preview=lambda ctx, f: {"copies": f.get("name", ""), "into": _project(ctx, f)},
-           topic=PROJECTS, example=Example.of({"project": SAMPLE.project, "name": "release-notes"})),
+           topic=factory_topics.PROJECTS, example=Example.of({"project": SAMPLE.project, "name": "release-notes"})),
     Action("deploy", "/engine/deploy", "deploy the source checkout's HEAD to the engine",
            lambda ctx, f: ops.start_deploy(ctx.settings, who=ctx.who), preview=_deploy_preview,
-           topic=ENGINE, example=Example.of()),
+           topic=factory_topics.ENGINE, example=Example.of()),
     Action("production-deploy", "/projects/{project}/production/deploy",
            "roll a release out through an environment, wave by wave (its deployer acts on requests)",
            _person(_prod(lambda ctx, f: ctx.on_engine(lambda c: production.deploy(
@@ -1115,7 +1089,7 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
            (P, Field("environment", "e.g. production"), Field("version", "the commit or tag to deploy")),
            preview=_prod(lambda ctx, f: production.deploy_preview(ctx.settings, ctx.readings, _project(ctx, f),
                                                                   _need(f, "environment")[0], _need(f, "version")[0])),
-           topic=PRODUCTION, example=Example.of({"project": SAMPLE.project, "environment": "production",
+           topic=factory_topics.PRODUCTION, example=Example.of({"project": SAMPLE.project, "environment": "production",
                                                  "version": "main"})),
     Action("production-approve", "/projects/{project}/production/approve",
            "say yes to the wave a rollout waits at (an instance whose gate asks)",
@@ -1123,14 +1097,14 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
                c, ctx.settings, _project(ctx, f), _need(f, "environment")[0], int(_need(f, "wave")[0]), ctx.who)))),
            (P, Field("environment", "e.g. production"), Field("wave", "the wave it waits at, from 1")),
            preview=_prod(lambda ctx, f: _approve_preview(ctx, f)),
-           topic=PRODUCTION, example=Example.of({"project": SAMPLE.project, "environment": "production", "wave": "1"})),
+           topic=factory_topics.PRODUCTION, example=Example.of({"project": SAMPLE.project, "environment": "production", "wave": "1"})),
     Action("production-rollback", "/projects/{project}/production/rollback",
            "ask an instance's deployer to go back to the release it ran before",
            _person(_prod(lambda ctx, f: production.rollback(ctx.settings, ctx.readings, _project(ctx, f),
                                                             _need(f, "instance")[0], ctx.who))), (P, INSTANCE),
            preview=_prod(lambda ctx, f: production.rollback_preview(ctx.settings, ctx.readings, _project(ctx, f),
                                                                     _need(f, "instance")[0])),
-           topic=PRODUCTION, example=Example.of({"project": SAMPLE.project, "instance": "production/engine"})),
+           topic=factory_topics.PRODUCTION, example=Example.of({"project": SAMPLE.project, "instance": "production/engine"})),
     Action("production-retire", "/projects/{project}/production/retire",
            "retire an instance whose machine is gone: nothing ships to it again, its history stays",
            _person(_prod(lambda ctx, f: production.retire(ctx.settings, _project(ctx, f), _need(f, "instance")[0],
@@ -1138,7 +1112,7 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
            preview=lambda ctx, f: {"instance": f.get("instance", ""),
                                    "then": "it is paused and retired: nothing ships to it again, its history stays, "
                                            "and a machine may join under its name again"},
-           topic=PRODUCTION, example=Example.of({"project": SAMPLE.project, "instance": "production/engine"})),
+           topic=factory_topics.PRODUCTION, example=Example.of({"project": SAMPLE.project, "instance": "production/engine"})),
     Action("production-pause", "/projects/{project}/production/pause",
            "pause an instance: its deployer starts no rollout until it is resumed",
            _person(_prod(lambda ctx, f: production.pause(ctx.settings, _project(ctx, f), _need(f, "instance")[0],
@@ -1146,7 +1120,7 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
            (P, INSTANCE, Field("reason", "why, for whoever resumes it")),
            preview=lambda ctx, f: {"instance": f.get("instance", ""),
                                    "then": "its deployer ships nothing there until someone resumes it"},
-           topic=PRODUCTION, example=Example.of({"project": SAMPLE.project, "instance": "production/engine",
+           topic=factory_topics.PRODUCTION, example=Example.of({"project": SAMPLE.project, "instance": "production/engine",
                                                  "reason": "a bad release"})),
     Action("production-resume", "/projects/{project}/production/resume",
            "resume a paused instance, or every paused instance of an environment",
@@ -1161,7 +1135,7 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
                                                                                 f["environment"])),
                                          "resumes": "their deployer may roll out again"} if f.get("environment")
                          else {"instance": f.get("instance", ""), "resumes": "its deployer may roll out again"}),
-           topic=PRODUCTION, example=Example.of({"project": SAMPLE.project, "instance": "production/engine"})),
+           topic=factory_topics.PRODUCTION, example=Example.of({"project": SAMPLE.project, "instance": "production/engine"})),
     Action("production-settings", "/projects/{project}/production/settings",
            "change how releases reach the product's environments (its delivery policy): "
            + LIVE,
@@ -1173,12 +1147,12 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
                                                                      _all_but_project(f)),
                                          "live": ops.moved(ctx.settings, _project(ctx, f))}),
            settings=tuple(setting(f"deploy.{s.key}") for s in deploy_policy.at(deploy_policy.PROJECT)),
-           topic=PRODUCTION, example=Example.of({"project": SAMPLE.project, "production.gate": "ask"})),
+           topic=factory_topics.PRODUCTION, example=Example.of({"project": SAMPLE.project, "production.gate": "ask"})),
     Action("reconcile", "/engine/reconcile", "make the schedules match every project's flows, as merged, move the runs "
            "that can move onto the current build, and open a workflow for each run that waits with none",
            lambda ctx, f: {"report": ctx.on_engine(lambda c: ops.reconcile(c, ctx.settings, who=ctx.who))},
            preview=lambda ctx, f: ctx.on_engine(lambda c: ops.reconcile_preview(c, ctx.settings)),
-           topic=ENGINE, example=Example.of()),
+           topic=factory_topics.ENGINE, example=Example.of()),
     Action("release-waits", "/engine/release-waits", "before going back to a build older than open waits: each "
            "workflow that waits for an answer lets its wait go and ends, its run log keeping the wait, so the older build "
            "answers it; this build's reconcile opens none of them again, and a released run waits with no answer until "
@@ -1186,22 +1160,22 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
            lambda ctx, f: {"report": ctx.on_engine(lambda c: ops.release_waits(c, ctx.settings, who=ctx.who))},
            preview=lambda ctx, f: {"releases": ctx.on_engine(lambda c: ops.release_waits(c, ctx.settings,
                                                                                          preview=True))},
-           topic=ENGINE, example=Example.of()),
+           topic=factory_topics.ENGINE, example=Example.of()),
     Action("take-back-release", "/engine/take-back-release", "when going back was dropped or the older build's deploy "
            "failed: open a workflow on this build again for each run whose wait release-waits let go, so this build "
            "answers it",
            lambda ctx, f: {"report": ctx.on_engine(lambda c: ops.take_back_release(c, ctx.settings, who=ctx.who))},
            preview=lambda ctx, f: {"opens": ctx.on_engine(lambda c: ops.take_back_release(c, ctx.settings,
                                                                                          preview=True))},
-           topic=ENGINE, example=Example.of()),
+           topic=factory_topics.ENGINE, example=Example.of()),
     Action("emit", "/events/emit", "send an event: every flow listening for it starts", _emit,
            (Field("event", "the event's name, e.g. pr.merged"), Field("project", "only this project's flows", False),
             Field("data", "a JSON object of strings", False)),
-           topic=FLOWS, example=Example.of({"event": "pr.merged", "project": SAMPLE.project})),
+           topic=factory_topics.FLOWS, example=Example.of({"event": "pr.merged", "project": SAMPLE.project})),
     Action("fleet-set", "/machines/set", "a machine's label or roles", _fleet_set,
            (Field("machine", "the machine's fleet id"), Field("label", "its label", False),
             Field("roles", "roles, comma-separated", False)),
-           topic=FLEET, example=Example.of({"machine": SAMPLE.machine, "label": "the laptop"})),
+           topic=factory_topics.FLEET, example=Example.of({"machine": SAMPLE.machine, "label": "the laptop"})),
     Action("act", "/projects/{project}/act",
            "a catalog action on the project, a task or an environment (task.create, task.start, …): starts the flow "
            "bound to it", _act,
@@ -1211,13 +1185,13 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
             Field("flow", "run this flow instead of the bound one (Run ▸)", False),
             Field("in.<input>", "each of the action's inputs, e.g. in.title", False)),
            preview=_act_plan,
-           topic=TASKS, example=Example.of({"project": SAMPLE.project, "act": "task.start", "task": SAMPLE.task})),
+           topic=factory_topics.TASKS, example=Example.of({"project": SAMPLE.project, "act": "task.start", "task": SAMPLE.task})),
     Action("support-close", "/projects/{project}/support/close",
            "close a support case by hand: starts the flow bound to it",
            lambda ctx, f: _act(ctx, _support_close(f)),
            (P, Field("case", "the case's number"), Field("reason", "why it is closed")),
            preview=lambda ctx, f: _act_plan(ctx, _support_close(f)),
-           topic=SUPPORT, example=Example.of({"project": SAMPLE.project, "case": "7", "reason": "answered by mail"})),
+           topic=factory_topics.SUPPORT, example=Example.of({"project": SAMPLE.project, "case": "7", "reason": "answered by mail"})),
     Action("flow-projects", "/flows/projects",
            "attach or detach a library flow across projects, and set what each needs: each change is its own "
            "flow-apply run, one commit on the config branch read by every run that starts after it (a PR for a "
@@ -1228,12 +1202,12 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
             Field("was.<project>", "a project ticked when the page was read", False),
             Field("set.<project>.<setting>", "a setting typed for a project (one of flow_settings)", False)),
            preview=_flow_projects_preview,
-           topic=FLOWS, example=Example.of({"flow_id": SAMPLE.library_flow, f"was.{SAMPLE.project}": "on"})),
+           topic=factory_topics.FLOWS, example=Example.of({"flow_id": SAMPLE.library_flow, f"was.{SAMPLE.project}": "on"})),
     Action("task-sync", "/projects/{project}/tasks/sync", "the project's feed reads its tracker now",
            lambda ctx, f: ctx.on_engine(lambda c: backlog.poke(c, ctx.settings, _project(ctx, f), bool(f.get("full")),
                                                                who=ctx.who)),
            (P, Field("full", "read everything, not only what changed", False)),
-           topic=TASKS, example=Example.of({"project": SAMPLE.project})),
+           topic=factory_topics.TASKS, example=Example.of({"project": SAMPLE.project})),
     Action("settings-set", "/projects/{project}/settings",
            "change the project's settings, each <section>.<key>: a live one (GET settings: its home) is "
            + LIVE + "; one the code needs, a PR to .factory.toml; a form mixing the two is refused",
@@ -1245,7 +1219,7 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
                                                                                   _all_but_project(f))),
                                    "live": ops.settings_live(ctx.settings, _project(ctx, f), _all_but_project(f))},
            settings=tuple(setting(n) for n in factory_config.declared() if factory_settingskinds.writable(n)),
-           topic=PROJECTS, example=Example.of({"project": SAMPLE.project, "dispatch.max_parallel": "3"})),
+           topic=factory_topics.PROJECTS, example=Example.of({"project": SAMPLE.project, "dispatch.max_parallel": "3"})),
     Action("practice-set", "/projects/{project}/practices/addendum",
            "change the project's addendum to a factory practice, its waivers among it: "
            + LIVE,
@@ -1258,7 +1232,7 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
                                                                           _need(f, "name")[0],
                                                                           f.get("addendum", ""))),
                                    "live": ops.moved(ctx.settings, _project(ctx, f))},
-           topic=PROJECTS, example=Example.of({"project": SAMPLE.project, "name": "testing",
+           topic=factory_topics.PROJECTS, example=Example.of({"project": SAMPLE.project, "name": "testing",
                                                "addendum": "waive: testing.one-tier — one tier here"})),
     Action("endings-set", "/projects/{project}/endings",
            "change how one kind of ending is told, or add a kind, in the project's endings.toml: opens a PR",
@@ -1270,7 +1244,7 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
            preview=lambda ctx, f: {"changes": _rows(ops.endings_preview(ctx.settings, _project(ctx, f),
                                                                          _need(f, "kind")[0], _endings_fields(f)))},
            settings=ENDINGS_FORM,
-           topic=PROJECTS, example=Example.of({"project": SAMPLE.project, "kind": "agent.exited",
+           topic=factory_topics.PROJECTS, example=Example.of({"project": SAMPLE.project, "kind": "agent.exited",
                                                "says": "the agent stopped before its step was done"})),
     Action("user-set", "/user/settings",
            "change your own settings in ~/.config/solo/factory.toml (spend, budgets, the org, this machine's "
@@ -1281,24 +1255,24 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
                   False),),
            preview=lambda ctx, f: {"changes": _rows(ops.user_settings_preview(dict(f)))},
            settings=("factory.toml:*",),
-           topic=ENGINE, example=Example.of({"cost.plan_monthly_usd": "100"})),
+           topic=factory_topics.ENGINE, example=Example.of({"cost.plan_monthly_usd": "100"})),
     Action("tasks-settings", "/projects/{project}/settings/tasks",
            "change where the project's tasks live and how they map (.factory/tasks.toml): "
            + LIVE,
            _saved(lambda ctx, f, c: backlog.settings_save(c, ctx.settings, _project(ctx, f), _settings_form(f),
                                                           who=ctx.who, person=ctx.person)),
            (P,), preview=_tasks_settings_preview, settings=("tasks.toml:*",),
-           topic=TASKS, example=Example.of({"project": SAMPLE.project})),
+           topic=factory_topics.TASKS, example=Example.of({"project": SAMPLE.project})),
     Action("fleet-code", "/machines/code", "a one-time code a new machine joins with (engine.toml join_minutes)",
            _fleet_code, keeps_answer=False,
-           topic=FLEET, example=Example.of()),
+           topic=factory_topics.FLEET, example=Example.of()),
     Action("fleet-remove", "/machines/remove", "a machine leaves the fleet; its token stops working", _fleet_remove,
            (Field("machine", "the machine's fleet id"),),
            preview=lambda ctx, f: {"removes": f.get("machine", ""), "revokes": f"machine-{f.get('machine', '')}"},
-           topic=FLEET, example=Example.of({"machine": SAMPLE.machine})),
+           topic=factory_topics.FLEET, example=Example.of({"machine": SAMPLE.machine})),
     Action("machine-report", "/machines/{machine}/report", "a machine's report about itself (its own token only)",
            _report, (Field("machine", "the machine's fleet id"),), scope="machine",
-           topic=FLEET, example=Example.of({"machine": SAMPLE.machine})),
+           topic=factory_topics.FLEET, example=Example.of({"machine": SAMPLE.machine})),
 )}
 
 
@@ -1513,41 +1487,41 @@ READS: dict[str, Read] = {r.name: r for r in (
     Read("engine", "/engine", "the engine: its settings, the projects it serves, its schedules and the builds its "
          "workers run", lambda ctx, p: ctx.on_engine(lambda c: ops.snapshot(c, ctx.settings)),
          settings=("engine.toml:*",),
-         topic=ENGINE, options=(),
+         topic=factory_topics.ENGINE, options=(),
          answer=keys_of(ops.EngineSnapshot),
          example=Example.of()),
     Read("stuck-runs", "/engine/stuck-runs", "the open runs that cannot move: a workflow task that keeps failing, or a "
          "run pinned to a build no worker polls", lambda ctx, p: ctx.on_engine(lambda c: _stuck_runs(c, ctx.settings)),
-         topic=ENGINE, options=(),
+         topic=factory_topics.ENGINE, options=(),
          answer=said(health.STUCK_KEYS),
          example=Example.of()),
     Read("deploy-source", "/engine/deploy-source", "where the engine's code comes from (deploy-source.toml)",
-         lambda ctx, p: _deploy_source(), settings=("deploy-source.toml:*",), topic=ENGINE, options=(),
+         lambda ctx, p: _deploy_source(), settings=("deploy-source.toml:*",), topic=factory_topics.ENGINE, options=(),
          answer=(*(Field(k, DEPLOY_SOURCE_KEYS[k]) for k in DEPLOY_SOURCE_KEYS),
                  Field("says", "the whole source, in words")),
          example=Example.of()),
     Read("machines", "/machines", "the fleet: every machine and its roles", lambda ctx, p: ops.fleet(ctx.settings),
-         topic=FLEET, options=(),
+         topic=factory_topics.FLEET, options=(),
          answer=keys_of(registry.Machine),
          many=True, example=Example.of()),
     Read("feeds", "/engine/feeds", "every feed: what it keeps current, how it learns of change, its intervals and what "
          "it last read", lambda ctx, p: ctx.on_engine(lambda c: ops.feed_views(c, ctx.settings)),
-         settings=("engine.toml:feeds",), topic=ENGINE, options=(),
+         settings=("engine.toml:feeds",), topic=factory_topics.ENGINE, options=(),
          answer=keys_of(feeds.FeedView),
          many=True, example=Example.of()),
     Read("readings", "/engine/readings", "every reading the Desk keeps: its source, how fresh it is kept, past what "
          "age it is stale, and its keys kept and failed", lambda ctx, p: ctx.readings.overview(),
-         settings=("engine.toml:readings",), topic=ENGINE, options=(),
+         settings=("engine.toml:readings",), topic=factory_topics.ENGINE, options=(),
          answer=said(readings_mod.OVERVIEW_KEYS),
          many=True, example=Example.of()),
-    Read("projects", "/projects", "every project, its flows and schedules", _projects, topic=PROJECTS, options=(),
+    Read("projects", "/projects", "every project, its flows and schedules", _projects, topic=factory_topics.PROJECTS, options=(),
          answer=(Field("id", "the project's id, e.g. owner/repo"), Field("name", "its name"),
                  Field("checkout", "its checkout, as engine.toml lists it"),
                  Field("problem", "why its settings can't be read (null: they can)"),
                  Field("flows", "the flows it has"), Field("schedules", "each flow's schedules")),
          many=True, example=Example.of()),
     Read("flows", "/flows", "every flow, by department, with the projects that have it and each one's figures: runs, "
-         "tokens, plan and billed cost, and times", _flows, topic=FLOWS, options=(DAYS,),
+         "tokens, plan and billed cost, and times", _flows, topic=factory_topics.FLOWS, options=(DAYS,),
          answer=(*keys_of(ops.FlowsView),
                  Field("figures_as_of", "when the figures were read (null: never yet; each entry's figures are null "
                                         "until they are)"),
@@ -1556,21 +1530,21 @@ READS: dict[str, Read] = {r.name: r for r in (
                  Field("figures_unread", "each project whose spend could not be counted, as \"project: why\"")),
          example=Example.of({"days": "30"})),
     Read("flow-base", "/flows/{id}",
-         "one flow as every project starts from it: its steps and the projects that have it", _base_flow, topic=FLOWS,
+         "one flow as every project starts from it: its steps and the projects that have it", _base_flow, topic=factory_topics.FLOWS,
          options=(Field("id", "the library flow's id, e.g. feature-delivery (GET /flows lists them)"),
                   Field("home", "the one project whose own flow it is; none: the library's", False)),
          answer=keys_of(ops.FlowView), example=Example.of({"id": SAMPLE.library_flow})),
     Read("report", "/projects/{project}/reports/{subject}", "the engine's facts about one piece of work: its state, "
-         "stage, step times against their usual and proof counts", lambda ctx, p: _work_report(ctx, p), topic=TASKS,
+         "stage, step times against their usual and proof counts", lambda ctx, p: _work_report(ctx, p), topic=factory_topics.TASKS,
          options=(P, Field("subject", "the piece of work, <kind>-<key>, e.g. task-42")),
          answer=(Field("report", "the facts: state, stage, each step's time against its usual, the proof counts"),),
          example=Example.of({"project": SAMPLE.project, "subject": SAMPLE.report})),
     Read("flow", "/projects/{project}/flows/{process}", "one flow of a project: its steps, spend and runs", _flow,
-         topic=FLOWS, options=(P, FLOW, DAYS), answer=keys_of(ops.FlowView),
+         topic=factory_topics.FLOWS, options=(P, FLOW, DAYS), answer=keys_of(ops.FlowView),
          example=Example.of({"project": SAMPLE.project, "process": SAMPLE.process, "days": "30"})),
     Read("ruler", "/projects/{project}/ruler", "the ruler over a window: per flow, each task's time split into "
          "machine, waiting for a person and in a queue, what failed and the machine time lost; and the settings "
-         "changes that landed in the window", _ruler, topic=MEASURES,
+         "changes that landed in the window", _ruler, topic=factory_topics.MEASURES,
          options=(P, Field("since", "where the window starts: 30m, 24h, 7d, 2w, a date, or all; none: every run",
                            False),
                   Field("until", "where it ends, in the same forms; none: now", False),
@@ -1579,21 +1553,21 @@ READS: dict[str, Read] = {r.name: r for r in (
          example=Example.of({"project": SAMPLE.project, "since": "7d"})),
     Read("limits", "/projects/{project}/limits", "which limit the line is over: each of the ruler's numbers over the "
          "last [limits] window tasks of the delivery flows, against its limit, with what it rests on",
-         _limits, settings=(setting("limits.*"),), topic=MEASURES, options=(P,),
+         _limits, settings=(setting("limits.*"),), topic=factory_topics.MEASURES, options=(P,),
          answer=said(factory_limits.READING_KEYS),
          example=Example.of({"project": SAMPLE.project})),
     Read("blocks", "/projects/{project}/blocks", "every block a step can be made of",
-         lambda ctx, p: ops.blocks(ctx.settings, _project(ctx, p)), topic=FLOWS, options=(P,),
+         lambda ctx, p: ops.blocks(ctx.settings, _project(ctx, p)), topic=factory_topics.FLOWS, options=(P,),
          answer=tuple(f for f in keys_of(factory_sdlc.Block) if f.name != "path"),  # ops.blocks leaves the path out
          many=True, example=Example.of({"project": SAMPLE.project})),
     Read("landing", "/projects/{project}/landing", "the lane onto the default branch: whether it holds and why, the "
-         "changes in it in their order and every one that left it, newest first", _landing, topic=CI,
+         "changes in it in their order and every one that left it, newest first", _landing, topic=factory_topics.CI,
          options=(P, *PAGED),
          answer=said(ops.LANDING_KEYS),
          example=Example.of({"project": SAMPLE.project, "per": "20"})),
     Read("ci", "/projects/{project}/ci", "a project's CI: where it runs, its targets, runs, what is stuck, and the "
          "default branch's newest commit with its tests",
-         lambda ctx, p: _ci_read(ops.ci_snapshot(ctx.settings, _project(ctx, p))), settings=CI_FORM, topic=CI,
+         lambda ctx, p: _ci_read(ops.ci_snapshot(ctx.settings, _project(ctx, p))), settings=CI_FORM, topic=factory_topics.CI,
          options=(P,),
          answer=(*keys_of(factory_ci_model.Snapshot),
                  Field("tip_words", "the default branch's newest commit and its tests, in one sentence")),
@@ -1601,28 +1575,28 @@ READS: dict[str, Read] = {r.name: r for r in (
     Read("tests", "/projects/{project}/tests", "a project's full tests, one unit: what they are, where they run, this "
          "week's measures and the settings that steer them",
          lambda ctx, p: factory_ci_fulltests.summary(ops.tests_read(ctx.settings, _project(ctx, p))),
-         settings=TESTS_FORM, topic=CI, options=(P,),
+         settings=TESTS_FORM, topic=factory_topics.CI, options=(P,),
          answer=said(factory_ci_fulltests.SUMMARY_KEYS),
          example=Example.of({"project": SAMPLE.project})),
-    Read("pipeline", "/projects/{project}/ci/pipelines/{id}", "one CI run, as its stages", _pipeline, topic=CI,
+    Read("pipeline", "/projects/{project}/ci/pipelines/{id}", "one CI run, as its stages", _pipeline, topic=factory_topics.CI,
          options=(P, Field("id", "the CI run's id (GET ci lists the recent ones)")),
          answer=(Field("settings", "the project's CI settings the run is read with"),
                  Field("pipeline", "the run: its stages and each one's jobs")),
          example=Example.of({"project": SAMPLE.project, "id": SAMPLE.pipeline})),
     Read("endings", "/projects/{project}/endings", "every sentence a run of the project can end with: each kind of the "
          "factory's catalogue and the project's own endings.toml beside it",
-         lambda ctx, p: ops.endings_view(ctx.settings, _project(ctx, p)), settings=ENDINGS_FORM, topic=PROJECTS,
+         lambda ctx, p: ops.endings_view(ctx.settings, _project(ctx, p)), settings=ENDINGS_FORM, topic=factory_topics.PROJECTS,
          options=(P,),
          answer=said(ops.ENDINGS_KEYS),
          example=Example.of({"project": SAMPLE.project})),
     Read("ending-measure", "/ending-measure", "how completely the steps that ended badly over the window were recorded",
-         _ending_measure, topic=MEASURES,
+         _ending_measure, topic=factory_topics.MEASURES,
          options=(Field("project", "only this project's steps, e.g. owner/repo; none: every project's", False),
                   Field("days", f"a whole number of days back, or {ui_list.ALL}; none: the history the engine keeps",
                         False)),
          answer=said(ops.ENDING_MEASURE_KEYS),
          example=Example.of({"project": SAMPLE.project, "days": "14"})),
-    Read("runs", "/runs", "every flow run, newest first, a page at a time", _runs_read, topic=RUNS,
+    Read("runs", "/runs", "every flow run, newest first, a page at a time", _runs_read, topic=factory_topics.RUNS,
          options=(Field("project", "only this project's runs, e.g. owner/repo", False),
                   Field("flow", "only this flow's runs, e.g. feature-delivery", False),
                   Field("kind", "only runs of this kind: " + ", ".join(factory_runlog.KIND) + " (GET /runs/kinds "
@@ -1630,7 +1604,7 @@ READS: dict[str, Read] = {r.name: r for r in (
          answer=tuple(f for f in keys_of(factory_runlog.Run) if f.name not in factory_runlog.LEFT_OUT), many=True,
          example=Example.of({"project": SAMPLE.project, "kind": "waiting", "per": "20"})),
     Read("run-kinds", "/runs/kinds", "how many runs of each kind, the one way every face tells runs apart", _run_kinds,
-         topic=RUNS,
+         topic=factory_topics.RUNS,
          options=(Field("project", "only this project's runs, e.g. owner/repo", False),
                   Field("flow", "only this flow's runs, e.g. feature-delivery", False)),
          answer=(Field("kinds", "each kind: its key, words, count and whether the Runs page offers it in one tap "
@@ -1638,7 +1612,7 @@ READS: dict[str, Read] = {r.name: r for r in (
                  Field("all", "every run counted")),
          example=Example.of({"project": SAMPLE.project})),
     Read("run", "/runs/{id}", "one run: its steps and what each did, the files each step attempt kept, and where its "
-         "machine time was lost", _run, topic=RUNS, options=(RUN_ID,),
+         "machine time was lost", _run, topic=factory_topics.RUNS, options=(RUN_ID,),
          answer=(Field("run", "the run as the run log keeps it, its steps among it"),
                  Field("why", "why it ended, or where it stands, in words"),
                  Field("actions", "each command a step ran and its exit; a `woke` row is the event a waiting step's "
@@ -1649,7 +1623,7 @@ READS: dict[str, Read] = {r.name: r for r in (
                                "sender and cause, each lost attempt (null when its flow can't be read)")),
          example=Example.of({"id": SAMPLE.run})),
     Read("kept", "/runs/{id}/kept/{seq}", "a file a step attempt kept, as text, a page of lines at a time", _kept,
-         topic=RUNS,
+         topic=factory_topics.RUNS,
          options=(RUN_ID, Field("seq", "the step attempt's number, from 1"),
                   Field("name", "a file its outputs list, e.g. tiers.md (GET /runs/{id} lists them)"),
                   Field("offset", "the first line, from 1; none: the first", False),
@@ -1657,23 +1631,23 @@ READS: dict[str, Read] = {r.name: r for r in (
          answer=said(ops.KEPT_KEYS),
          example=Example.of({"id": SAMPLE.run, "seq": SAMPLE.seq, "name": SAMPLE.kept})),
     Read("deploys", "/engine/deploys", "every engine deploy, newest first, a page at a time",
-         lambda ctx, p: _paged(ops.deploys_newest(ctx.settings), p), topic=ENGINE, options=PAGED,
+         lambda ctx, p: _paged(ops.deploys_newest(ctx.settings), p), topic=factory_topics.ENGINE, options=PAGED,
          answer=keys_of(factory_enginedeploy.Run), many=True, example=Example.of({"per": "10"})),
-    Read("deploy", "/engine/deploys/{id}", "an engine deploy: its log and whether it has ended", _deploy, topic=ENGINE,
+    Read("deploy", "/engine/deploys/{id}", "an engine deploy: its log and whether it has ended", _deploy, topic=factory_topics.ENGINE,
          options=(Field("id", "the deploy's id (GET /engine/deploys lists them)"),),
          answer=keys_of(factory_enginedeploy.Run),
          example=Example.of({"id": SAMPLE.deploy})),
     Read("templates", "/projects/{project}/templates", "every document template the project's flows can use",
-         lambda ctx, p: ops.templates_view(ctx.settings, _project(ctx, p)), topic=PROJECTS, options=(P,),
+         lambda ctx, p: ops.templates_view(ctx.settings, _project(ctx, p)), topic=factory_topics.PROJECTS, options=(P,),
          answer=keys_of(factory_templates.Template),
          many=True, example=Example.of({"project": SAMPLE.project})),
     Read("production", "/production", "every product's production: instances, releases, health, rollouts, and each "
          "environment's next release", lambda ctx, p: production.read(ctx.settings, ctx.readings, _runs(ctx)),
-         topic=PRODUCTION, options=(),
+         topic=factory_topics.PRODUCTION, options=(),
          answer=keys_of(production.Production),
          example=Example.of()),
     Read("production-policy", "/production/policy", "every delivery setting: where it may be set, its options and what "
-         "each means", lambda ctx, p: _policy(), topic=PRODUCTION, options=(),
+         "each means", lambda ctx, p: _policy(), topic=factory_topics.PRODUCTION, options=(),
          answer=(Field("key", "the setting's key"), Field("label", "its name"),
                  Field("question", "what it decides, as a question"),
                  Field("levels", "where it may be set: the project, an environment, an instance"),
@@ -1683,113 +1657,118 @@ READS: dict[str, Read] = {r.name: r for r in (
          many=True, example=Example.of()),
     Read("product-production", "/projects/{project}/production", "one product's production",
          lambda ctx, p: production.product(ctx.settings, ctx.readings, _project(ctx, p), _runs(ctx)),
-         topic=PRODUCTION, options=(P,),
+         topic=factory_topics.PRODUCTION, options=(P,),
          answer=keys_of(production.ProductView),
          example=Example.of({"project": SAMPLE.project})),
     Read("causes", "/causes", "the classes a failed step records its cause in, and what each means",
          lambda ctx, p: [{"class": c, "means": factory_causes.MEANS[c]} for c in factory_causes.CLASSES],
-         topic=RUNS, options=(),
+         topic=factory_topics.RUNS, options=(),
          answer=(Field("class", "the class"), Field("means", "what it means")), many=True, example=Example.of()),
     Read("places", "/places", "the run places: each project's limit, the runs that hold its places and those waiting "
-         "for one in their turn, and the machine's limit", lambda ctx, p: ops.places(ctx.settings), topic=RUNS,
+         "for one in their turn, and the machine's limit", lambda ctx, p: ops.places(ctx.settings), topic=factory_topics.RUNS,
          options=(),
          answer=keys_of(ops.RunPlaces),
          example=Example.of()),
     Read("at-once", "/engine/at-once", "how many of each kind of work run at once on this machine",
          lambda ctx, p: ops.at_once(ctx.settings), settings=("engine.toml:max_parallel", "engine.toml:at_once"),
-         topic=ENGINE, options=(),
+         topic=factory_topics.ENGINE, options=(),
          answer=keys_of(factory_atonce.Shown),
          many=True, example=Example.of()),
     Read("decisions", "/decisions", "every decision a run waits for", lambda ctx, p: ops.inbox(ctx.settings),
-         topic=DECISIONS, options=(),
+         topic=factory_topics.DECISIONS, options=(),
          answer=(*said(factory_brief.WAIT_KEYS), *said(ops.INBOX_KEYS, False),
                  *said(factory_brief.WAIT_KIND_KEYS, False)),
          many=True, example=Example.of()),
     Read("flow-watch", "/runs/{id}/watch", "wait until a run needs a person, ends or fails, then say which, what it "
          "asks and the command that answers it",
          lambda ctx, p: ctx.on_engine(lambda c: ops.watch_run(c, ctx.settings, _need(p, "id")[0])),
-         still={"state": "still"}, topic=RUNS, options=(RUN_ID,),
+         still={"state": "still"}, topic=factory_topics.RUNS, options=(RUN_ID,),
          answer=(*said(ops.WATCH_KEYS), *said(ops.WATCH_STATE_KEYS, False)),
          example=Example.of({"id": SAMPLE.run})),
     Read("waits", "/projects/{project}/waits", "how long runs wait for a person and whether reminders help, by flow "
          "and step, over the run log's window", lambda ctx, p: ops.wait_report(ctx.settings, _project(ctx, p)),
-         settings=(setting("waits.*"),), topic=MEASURES, options=(P,),
+         settings=(setting("waits.*"),), topic=factory_topics.MEASURES, options=(P,),
          answer=said(ops.WAITS_KEYS),
          example=Example.of({"project": SAMPLE.project})),
     Read("costs", "/costs", "agent spend, every day since the first or over the last days asked for",
-         lambda ctx, p: ops.costs_view(ctx.settings, days=_window(p)), topic=MEASURES, options=(DAYS,),
+         lambda ctx, p: ops.costs_view(ctx.settings, days=_window(p)), topic=factory_topics.MEASURES, options=(DAYS,),
          answer=keys_of(ops.CostsView), example=Example.of({"days": "30"})),
     Read("actions", "/actions", "every change made, by whom, newest first, a page at a time",
-         lambda ctx, p: _paged(ops.actions_newest(ctx.settings), p), topic=MEASURES, options=PAGED,
+         lambda ctx, p: _paged(ops.actions_newest(ctx.settings), p), topic=factory_topics.MEASURES, options=PAGED,
          answer=keys_of(ops.Change),
          many=True, example=Example.of({"per": "20"})),
     Read("support", "/projects/{project}/support", "a project's open support cases, what support may do there and how "
-         "each is set, and why it is not working", _support, topic=SUPPORT, options=(P,),
+         "each is set, and why it is not working", _support, topic=factory_topics.SUPPORT, options=(P,),
          answer=said(support_service.AS_DATA_KEYS),
          example=Example.of({"project": SAMPLE.project})),
     Read("backlog", "/projects/{project}/backlog", "a project's backlog: every task where it sits",
          lambda ctx, p: factory_board.board_json(backlog.board(ctx.settings, _project(ctx, p),
                                                                factory_board.Filters.parse(p)).board),
-         topic=TASKS, options=(P, *BACKLOG_OPTIONS), answer=said(factory_board.BOARD_KEYS),
+         topic=factory_topics.TASKS, options=(P, *BACKLOG_OPTIONS), answer=said(factory_board.BOARD_KEYS),
          example=Example.of({"project": SAMPLE.project, "view": "list", "lanes": "priority"})),
     Read("task", "/projects/{project}/tasks/{key}", "one task: every field the tracker gave, its links and runs", _task,
-         topic=TASKS, options=(P, Field("key", "the task's key, e.g. 42")),
+         topic=factory_topics.TASKS, options=(P, Field("key", "the task's key, e.g. 42")),
          answer=said(factory_board.CARD_KEYS),
          example=Example.of({"project": SAMPLE.project, "key": SAMPLE.task})),
     Read("settings", "/projects/{project}/settings", "every setting of the project as its default branch and its "
          "config branch have it", lambda ctx, p: ops.project_settings(ctx.settings, _project(ctx, p)),
-         settings=(f"{factory_confighome.CODE_FILE}:*", f"{factory_confighome.SETTINGS_FILE}:*"), topic=PROJECTS,
+         settings=(f"{factory_confighome.CODE_FILE}:*", f"{factory_confighome.SETTINGS_FILE}:*"), topic=factory_topics.PROJECTS,
          options=(P,),
          answer=said(ops.SETTINGS_KEYS),
          example=Example.of({"project": SAMPLE.project})),
     Read("config-history", "/projects/{project}/config-history", "every change on the project's config branch, newest "
-         "first", lambda ctx, p: ops.config_history(ctx.settings, _project(ctx, p), _page(p)), topic=PROJECTS,
+         "first", lambda ctx, p: ops.config_history(ctx.settings, _project(ctx, p), _page(p)), topic=factory_topics.PROJECTS,
          options=(P, *PAGED),
          answer=(*said(ops.CONFIG_HISTORY_KEYS), *said(ops.CONFIG_HISTORY_MAY_KEYS, False)),
          example=Example.of({"project": SAMPLE.project, "per": "20"})),
     Read("config-check", "/projects/{project}/config-check", "whether this engine's build reads a change of the config "
-         "branch, laid over a code commit and read and checked as a run reads them", _config_check, topic=PROJECTS,
+         "branch, laid over a code commit and read and checked as a run reads them", _config_check, topic=factory_topics.PROJECTS,
          options=(P, Field("code", "the code commit the files are laid over"),
                   Field("files", "a JSON object of the config branch's files as text, by path; none: {}", False)),
          answer=said(ops.CONFIG_CHECK_KEYS),
          example=Example.of({"project": SAMPLE.project, "code": "main"})),
     Read("tasks-settings", "/projects/{project}/settings/tasks", "where the project's tasks live, how they map, the "
          "check and the feed", lambda ctx, p: backlog.settings_view(ctx.settings, _project(ctx, p)),
-         settings=("tasks.toml:*",), topic=TASKS, options=(P,), answer=keys_of(backlog.SettingsView),
+         settings=("tasks.toml:*",), topic=factory_topics.TASKS, options=(P,), answer=keys_of(backlog.SettingsView),
          example=Example.of({"project": SAMPLE.project})),
     Read("practices", "/projects/{project}/practices", "every practice of the project as its default branch has it: "
          "whether it applies and why, its rules, the project's addendum and what is wrong in its files",
-         lambda ctx, p: ops.practices_view(ctx.settings, _project(ctx, p)), topic=PROJECTS, options=(P,),
+         lambda ctx, p: ops.practices_view(ctx.settings, _project(ctx, p)), topic=factory_topics.PROJECTS, options=(P,),
          answer=(*said(ops.PRACTICES_KEYS), *said(factory_practices.SHOWN_KEYS)),
          example=Example.of({"project": SAMPLE.project})),
     Read("lenses", "/projects/{project}/lenses", "each reviewer that applies to the project",
-         lambda ctx, p: ops.lenses_view(ctx.settings, _project(ctx, p)), topic=PROJECTS, options=(P,),
+         lambda ctx, p: ops.lenses_view(ctx.settings, _project(ctx, p)), topic=factory_topics.PROJECTS, options=(P,),
          answer=said(ops.LENSES_KEYS),
          example=Example.of({"project": SAMPLE.project})),
     Read("rules", "/rules", "the factory's rules every project follows, each by its number: shown only, they change "
-         "by a PR to the factory", lambda ctx, p: ops.rules_view(), topic=PROJECTS, options=(),
+         "by a PR to the factory", lambda ctx, p: ops.rules_view(), topic=factory_topics.PROJECTS, options=(),
          answer=said(factory_practices.RULES_KEYS),
          example=Example.of()),
     Read("user-settings", "/user/settings", "your own settings in ~/.config/solo/factory.toml: spend, budgets, the org "
          "and this machine's [machine]", lambda ctx, p: ops.user_settings(), settings=("factory.toml:*",),
-         topic=ENGINE, options=(),
+         topic=factory_topics.ENGINE, options=(),
          answer=said(factory_usersettings.SHOWN_KEYS),
          example=Example.of()),
     Read("live", "/engine/live", "the live hub's measures (factory_runtime.live Measures)", _live, desk=True,
-         topic=TABLE, options=(),
+         topic=factory_topics.TABLE, options=(),
          answer=keys_of(Measures),
          example=Example.of()),
     Read("routes", "/", "this table: every read, action and stream, each with its topic, what it takes, what a read "
-         "answers and one example", lambda ctx, p: describe(p.get("topic", ""), p.get("entry", "")), topic=TABLE,
-         options=(Field("topic", "only this topic's entries: one of " + ", ".join(TOPICS), False),
-                  Field("entry", "only the entries of this name (a read and an action may share one)", False)),
+         "answers and one example", lambda ctx, p: describe(p.get("topic", ""), p.get("entry", ""), p.get("words", "")), topic=factory_topics.TABLE,
+         options=(Field("topic", "only this topic's entries: one of " + ", ".join(factory_topics.TOPICS), False),
+                  Field("entry", "only the entries of this name (a read and an action may share one)", False),
+                  Field("words", "only the entries that have the most of these words, best first (what "
+                                 "`factory find` searches)", False)),
          answer=(Field("api", "the API's version"),
                  Field("topics", "each topic asked for: its id and what it covers"),
                  Field("reads", "each read asked for: name, topic, path, says, scope, desk, options, answer (many, "
                                 "keys) and example (cli, path, values)"),
                  Field("actions", "each action asked for: name, topic, path, says, scope, preview, fields and example"),
-                 Field("streams", "each stream asked for: name, topic, path, says and scope")),
-         example=Example.of({"topic": RUNS.id})),
+                 Field("streams", "each stream asked for: name, topic, path, says and scope"),
+                 Field("found", "with words: each entry found, best first: its kind (read, action or stream) and name",
+                       False),
+                 Field("missing", "with words: the words no entry has", False)),
+         example=Example.of({"topic": factory_topics.RUNS.id})),
 )}
 
 
@@ -1812,11 +1791,20 @@ def shown(entry: Read | Action) -> dict[str, Any]:
     return {"cli": shlex.join(cli), "path": "/api/v1" + path, "values": sent}
 
 
-def describe(topic: str = "", entry: str = "") -> dict[str, Any]:
+def describe(topic: str = "", entry: str = "", words: str = "") -> dict[str, Any]:
     """The API as data: what `factory engine get /` and GET /api/v1/ answer. `topic` narrows it to one topic's
-    entries, `entry` to the entries of that name; none: every one."""
-    if topic and topic not in TOPICS:
-        raise Refused(f"no topic {topic}: one of {', '.join(TOPICS)}", 400, "unknown-topic")
+    entries, `entry` to the entries of that name; none: every one. `words` narrows it to the entries that have the
+    most of them, ranked by the one search (clihelp.searched), and adds `found` in that order and `missing`. Its topics
+    are the one list (sfactory/topics.py)."""
+    if words:
+        whole = describe(topic, entry)
+        hits = factory_clihelp.searched(whole, words.split())
+        kept = {(f["kind"], f["name"]) for f in hits["found"]}
+        for kind, rows in (("read", "reads"), ("action", "actions"), ("stream", "streams")):
+            whole[rows] = [x for x in whole[rows] if (kind, x["name"]) in kept]
+        return {**whole, **hits}
+    if topic and topic not in factory_topics.TOPICS:
+        raise Refused(f"no topic {topic}: one of {', '.join(factory_topics.TOPICS)}", 400, "unknown-topic")
 
     def asked(x: Read | Action | Stream) -> bool:
         return (not topic or x.topic.id == topic) and (not entry or x.name == entry)
@@ -1828,7 +1816,7 @@ def describe(topic: str = "", entry: str = "") -> dict[str, Any]:
         raise Refused(f"no read, action or stream named {entry}" + (f" in {topic}" if topic else "")
                       + " (GET / lists them)", 404, "not-found")
     return {"api": VERSION,
-            "topics": [{"id": t.id, "says": t.says} for t in TOPICS.values() if not topic or t.id == topic],
+            "topics": [{"id": t.id, "says": t.says} for t in factory_topics.TOPICS.values() if not topic or t.id == topic],
             "reads": [{"name": r.name, "topic": r.topic.id, "method": "GET", "path": "/api/v1" + r.path,
                        "says": r.says, "scope": r.scope, "desk": r.desk, "options": _fields(r.options),
                        "answer": {"many": r.many, "keys": _fields(r.answer)}, "example": shown(r)} for r in reads],

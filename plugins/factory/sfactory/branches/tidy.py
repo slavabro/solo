@@ -13,13 +13,13 @@ This module knows git and the settings, not which system hosts the remote."""
 
 from __future__ import annotations
 
-import argparse
 import fnmatch
 import subprocess
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .. import cliparse
 from .. import config as config_mod
 from . import hosts
 from .settings import BranchSettings
@@ -120,7 +120,7 @@ def tidy(root: Path, settings: BranchSettings, local_only: bool = False, dry_run
 
 
 def main(argv: list[str]) -> int:
-    ap = argparse.ArgumentParser(prog="factory branches", description=__doc__.split("\n\n")[0])
+    ap = cliparse.Parser(prog="factory branches", description=__doc__.split("\n\n")[0])
     sub = ap.add_subparsers(dest="action", required=True)
     t = sub.add_parser("tidy", help="delete merged branches here and on the remote; settings: [branches]")
     t.add_argument("--local", action="store_true", help="this clone only: no network, silent when nothing is left")

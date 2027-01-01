@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
-import argparse
 import os
 import sys
 from pathlib import Path
 
-from .. import engine
+from .. import cliparse, engine
 from . import __doc__ as USAGE
 from . import record
 from .core import FACTORY, ROLES, SETUP, TEARDOWN, Host, MachineError, Part, Step, StepFailed, parse_part
@@ -55,13 +54,12 @@ def execute(plans_: list[tuple[Part, list[Step]]], direction: str, host: Host) -
 
 
 def main(argv: list[str]) -> int:
-    if not argv or argv[0] in ("-h", "--help"):
-        print(USAGE)
-        return 0
-    p = argparse.ArgumentParser(prog="factory machine", description=USAGE.split("\n\n")[0])
+    p = cliparse.Parser(prog="factory machine", description=USAGE.split("\n\n")[0])
     sub = p.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("show")
-    su = sub.add_parser("setup")
+    sub.add_parser("show", help="what this machine hosts, and each part's steps both ways")
+    su = sub.add_parser("setup", help="set up the parts named (factory, <owner>/<repo>:production or "
+                                      "<owner>/<repo>:dev): the factory first, then production, then dev; as a "
+                                      "member with --role member --join URL --as ID --code CODE, else the control plane")
     su.add_argument("parts", nargs="+")
     su.add_argument("--role", choices=("control-plane", "member"), default="")
     su.add_argument("--join", default="", help="member: the control plane's address")
@@ -74,20 +72,25 @@ def main(argv: list[str]) -> int:
     su.add_argument("--url", default="", help="production: its address, when the environment's template doesn't fit")
     su.add_argument("--take", action="store_true", help="production: take the instance from a holder that is gone")
     su.add_argument("--dry-run", action="store_true")
-    td = sub.add_parser("teardown")
+    td = sub.add_parser("teardown", help="leave the parts named, or every part it hosts when none is named: the "
+                                         "reverse order of setup; a part set up by hand is found where its config "
+                                         "puts it (or --checkout)")
     td.add_argument("parts", nargs="*")
     td.add_argument("--checkout", default="", help="one project part's checkout, when not where its config puts it")
     td.add_argument("--instance", default="", help="production: the instance to leave (default: this checkout's)")
     td.add_argument("--retire-only", action="store_true",
                     help="production: only retire --instance on the record, from anywhere (its machine is gone)")
     td.add_argument("--dry-run", action="store_true")
-    rs = sub.add_parser("resume")
+    rs = sub.add_parser("resume", help="lift production's pause (after a restore, with --no-resume)")
     rs.add_argument("part")
     se = sub.add_parser("secrets", help="keep this machine's secret files in the project's store")
     se.add_argument("action", choices=("save",))
     se.add_argument("part")
     se.add_argument("--checkout", default="")
     sub.add_parser("step", help="a flow's step: the direction and parts from its inputs ($FACTORY_IN_…)")
+    if not argv:  # alone: what it can do, exit 0 as it always answered
+        p.print_help()
+        return 0
     a = p.parse_args(argv)
     host = Host()
     try:

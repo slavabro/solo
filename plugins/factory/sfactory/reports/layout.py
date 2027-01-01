@@ -10,12 +10,11 @@ The lint is for the author: it names, early and readably, what the page's box wo
 
 from __future__ import annotations
 
-import difflib
 import re
 from pathlib import Path
 from typing import Any
 
-from .. import overlay, status
+from .. import cliparse, overlay, status
 
 FACTORY_REPORTS = Path(__file__).resolve().parents[2] / "reports"
 KIND = overlay.register(overlay.Kind("report template", FACTORY_REPORTS, "reports", (".html",), "<!-- factory report template: {name} sha256:{hash} -->"))
@@ -127,7 +126,7 @@ def name_problems(project_dir: Path | None, stages: set[str] | None = None) -> l
         if name in set(status.STATUSES) and name in stages:
             problems.append(f"{found.path.name}: `{name}` is both a state and a stage")
         if name not in known and found.source != "factory":
-            near = difflib.get_close_matches(name, sorted(known), n=1, cutoff=0.6)
+            near = cliparse.spelled(name, sorted(known))
             problems.append(f"{found.path.name}: no state or stage is called `{name}`, so it is never chosen"
-                            + (f"; did you mean `{near[0]}`?" if near else ""))
+                            + (f"; did you mean {' or '.join(f'`{n}`' for n in near)}?" if near else ""))
     return problems

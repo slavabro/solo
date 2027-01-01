@@ -20,7 +20,7 @@ from unittest import mock
 from engine import actions, api, backlog, cli, ops, tokens
 from engine import settings as settings_mod
 from engine.desk import pages
-from engine.factory import causes as factory_causes, install
+from engine.factory import causes as factory_causes, install, topics as factory_topics
 from engine.readings import READERS, Reader, Reading, Readings
 from tests import STATE
 from tests.test_desk import Isolated, Served
@@ -262,7 +262,7 @@ class ServedApiTest(unittest.TestCase, Isolated, Served):
         self.assertIn("nonsense", out["error"]["message"])
         # a read whose handler asks for an option it does not declare is the table's bug: 500, never a refusal
         hidden = api.Read("hidden", "/hidden-for-the-test", "asks for what it does not declare",
-                          lambda ctx, p: p.get("hidden"), topic=api.TABLE, options=(), answer=(),
+                          lambda ctx, p: p.get("hidden"), topic=factory_topics.TABLE, options=(), answer=(),
                           example=api.Example.of())
         with mock.patch.dict(api.READS, {hidden.name: hidden}), \
                 mock.patch.object(api, "_READ_PATTERNS", [(hidden, api._pattern(hidden.path)), *api._READ_PATTERNS]):

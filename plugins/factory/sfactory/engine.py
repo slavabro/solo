@@ -1,26 +1,12 @@
 """`factory engine …`: install, upgrade and run the factory engine (docs/designs/engine.md, sections 1 and 6).
+`factory engine --help` lists the commands: those that act on this machine (HOST_COMMANDS, parsed here), then the
+engine's own (engine/engine/cli.py, on engine/ops.py), as its parser says them.
 
 The engine is its own program: a Docker Compose project (Temporal server, Postgres, UI) and a worker on the host.
 Each Build ID gets a frozen snapshot of the code and its own virtualenv under
 ~/.local/share/solo/engine/builds/<build>, and its own worker service, so a worker can be restarted at
 any time without ever running another build's code (Worker Versioning pins each run to the build it started on).
 The Solo Desk (docs/designs/desk.md) is one more service, DESK_LABEL, always on the current build.
-
-    factory engine install [--repo PATH …]   server up, deploy this checkout's build, schedules from config
-    factory engine upgrade                    deploy this checkout's build if it is new; move the engine's upkeep
-                                              onto it; retire drained builds and the server's records of them;
-                                              delete old stores' files
-    factory engine deploy-source [set K=V …]  where the engine's code comes from and when it ships by itself
-                                              (enginesource.py): by default a clone of origin, never your checkout
-    factory engine start | stop               the containers, the workers and the desk
-    factory engine backup [--to DIR]          one archive: Temporal's databases, the state, engine.toml
-    factory engine uninstall [--dry-run] [--to DIR] [--no-backup]
-                                              leave this machine clean: a backup, then every service, container,
-                                              volume, build, state and config file of the engine is removed (the
-                                              machine record and your factory.toml stay)
-    factory engine flow run|answer|untrust | inbox | emit | pause | resume | reconcile | status
-                   | spend on|off | repo add|remove PATH | set-current | drained | build-id | desk [--open]
-                                              the engine's own commands (engine/engine/cli.py, on engine/ops.py)
 
 engine.toml has one writer, the functions under "settings" below (install, the engine's CLI and the desk call
 them); its keys are documented in engine/engine/settings.py. One deploy, start or stop runs at a time (`deploy_lock`).
@@ -734,6 +720,91 @@ def get(path: str, values: dict[str, str] | None = None) -> dict:
     return answer
 
 
+def table_of(*values: str) -> tuple[dict | None, str]:
+    """The engine's table (its `/` read, with `values` as its options: none for the whole table, `words=…` for the
+    search) on the current build, for the CLI's help and search: (its data, "") or (None, why it is not there: no
+    build installed, or what the build said). They still answer with the CLI's own commands; this never stops the
+    command."""
+    if current_build() is None:
+        return None, "the engine is not installed here (`factory engine install --repo PATH`)"
+    answer, said = _asked("get", "/", *values)
+    if answer is None:
+        return None, said
+    if "data" not in answer:
+        return None, answer["error"]["message"]
+    return answer["data"], ""
+
+
+@dataclass(frozen=True)
+class Host:
+    """A command of `factory engine` that acts on this machine itself, so it is parsed here, before the engine's own
+    CLI: what it does, and the options it takes."""
+
+    says: str
+    valued: tuple[tuple[str, str], ...] = ()  # an option that takes a value, with its value's name: ("--to", "DIR")
+    flags: tuple[str, ...] = ()
+
+
+HOST_COMMANDS: dict[str, Host] = {
+    "install": Host("server up, deploy this checkout's build, schedules from config (--repo again for each repo)",
+                    (("--repo", "PATH"),)),
+    "upgrade": Host("deploy this checkout's build if it is new; move the engine's upkeep onto it; retire drained "
+                    "builds and the server's records of them; delete old stores' files"),
+    "start": Host("the containers, the workers and the desk"),
+    "stop": Host("the desk, the workers and the containers (history kept)"),
+    "backup": Host("one archive: Temporal's databases, the state, engine.toml", (("--to", "DIR"),)),
+    "uninstall": Host("leave this machine clean: a backup, then every service, container, volume, build, state and "
+                      "config file of the engine is removed (the machine record and your factory.toml stay)",
+                      (("--to", "DIR"),), ("--dry-run", "--no-backup")),
+    "build-id": Host("this checkout's Build ID"),
+}
+
+
+def usage() -> str:
+    """`factory engine --help`'s first part, and every host command's --help: each with its options and what it does."""
+    lines = ["usage: factory engine COMMAND …", "", "Commands that act on this machine:"]
+    for name, host in HOST_COMMANDS.items():
+        options = " ".join([*(f"[{o} {v}]" for o, v in host.valued), *(f"[{f}]" for f in host.flags)])
+        lines += [f"  factory engine {name}" + (f" {options}" if options else ""), f"      {host.says}"]
+    return "\n".join(lines) + "\n"
+
+
+def own_help() -> int:
+    """The engine's own commands (engine/engine/cli.py) as its parser says them, from the build that runs them."""
+    own = os.environ.get(RUN_PYTHON)
+    build = current_build()
+    python = Path(own) if own else (BUILDS / build / ".venv" / "bin" / "python" if build else None)
+    if python is None:
+        print("The engine's own commands come with its build: `factory engine install --repo PATH`")
+        return 0
+    print("\nThe engine's own commands:")
+    return engine_cli(python, "--help").returncode
+
+
+def _options(cmd: str, rest: list[str]) -> dict[str, list[str]]:
+    """A host command's options as HOST_COMMANDS declares them: `--name value` for the valued ones, `--flag` for the
+    others; anything else refused."""
+    host = HOST_COMMANDS[cmd]
+    valued, flags = {o for o, _ in host.valued}, set(host.flags)
+    got: dict[str, list[str]] = {}
+    i = 0
+    while i < len(rest):
+        a = rest[i]
+        if a in valued and i + 1 < len(rest):
+            got.setdefault(a, []).append(rest[i + 1])
+            i += 2
+        elif a in flags:
+            got.setdefault(a, [])
+            i += 1
+        else:
+            raise SystemExit(f"factory engine {cmd} doesn't take {' '.join(rest[i:])} (factory engine --help)")
+    return got
+
+
+RUN_PYTHON = "FACTORY_ENGINE_PYTHON"  # set in an engine run's environment: the interpreter of its own build
+
+
+
 def act_args(project: str, action: str, inputs: dict[str, str], task: str = "", flow: str = "", preview: bool = False,
              as_json: bool = False, wait: bool = False) -> list[str]:
     """The engine CLI's `task act|plan …` arguments that start (or preview) a catalog action's flow on the project: the
@@ -1312,37 +1383,14 @@ def uninstall(dry_run: bool, to: Path | None, no_backup: bool) -> int:
     return 0
 
 
-def _options(cmd: str, rest: list[str]) -> dict[str, list[str]]:
-    """A host command's options: `--name value` for the valued ones, `--flag` for the others; anything else refused."""
-    valued = {"install": {"--repo"}, "backup": {"--to"}, "uninstall": {"--to"}}.get(cmd, set())
-    flags = {"uninstall": {"--dry-run", "--no-backup"}}.get(cmd, set())
-    got: dict[str, list[str]] = {}
-    i = 0
-    while i < len(rest):
-        a = rest[i]
-        if a in valued and i + 1 < len(rest):
-            got.setdefault(a, []).append(rest[i + 1])
-            i += 2
-        elif a in flags:
-            got.setdefault(a, [])
-            i += 1
-        else:
-            raise SystemExit(f"factory engine {cmd} doesn't take {' '.join(rest[i:])} (factory engine --help)")
-    return got
-
-
-RUN_PYTHON = "FACTORY_ENGINE_PYTHON"  # set in an engine run's environment: the interpreter of its own build
-HOST_COMMANDS = ("install", "upgrade", "start", "stop", "backup", "uninstall", "build-id")
-
-
 def main(argv: list[str]) -> int:
     if not argv or argv[0] in {"-h", "--help"}:
-        print(__doc__)
-        return 0
+        print(usage(), end="")
+        return own_help()
     cmd, rest = argv[0], argv[1:]
     if cmd in HOST_COMMANDS:  # the engine's own CLI parses the rest; these act on the host, so they check first
         if {"-h", "--help"} & set(rest):
-            print(__doc__)
+            print(usage(), end="")
             return 0
         opts = _options(cmd, rest)
     if cmd == "install":

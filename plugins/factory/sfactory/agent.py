@@ -16,7 +16,6 @@ how the URL is reached (a LAN, Tailscale, a VPN, a Cloudflare private network) i
 
 from __future__ import annotations
 
-import argparse
 import json
 import os
 import subprocess
@@ -29,6 +28,7 @@ from http import HTTPStatus
 from pathlib import Path
 from typing import Any
 
+from . import cliparse
 from . import engine as install
 from . import hostos
 from . import tls
@@ -176,7 +176,7 @@ def remote(command: str, target: str, values: list[str], preview: bool = False) 
 
 
 def main(argv: list[str]) -> int:
-    p = argparse.ArgumentParser(prog="factory fleet", description="this machine in the factory's fleet")
+    p = cliparse.Parser(prog="factory fleet", description="this machine in the factory's fleet")
     sub = p.add_subparsers(dest="cmd", required=True)
     j = sub.add_parser("join", help="join the fleet with a one-time code from the control plane")
     j.add_argument("url", help="the control plane's address (its public_url)")

@@ -1,6 +1,6 @@
 ---
 name: upgrade
-description: Upgrades a repo's dependencies end to end — scans what can move, reads every release note in between, changes the code for breaking changes and deprecations, and leaves one tested change per run on the run's branch for the flow to prove and open as a PR; risky moves and new capabilities become tasks. Use when asked to upgrade or update dependencies, check for new versions, or when a scheduled factory upgrade run starts.
+description: Upgrades a repo's dependencies end to end — reads every release note in between, changes the code for breaking changes and deprecations, and leaves one tested change per run; risky moves become tasks. Use when asked to upgrade or update dependencies, check for new versions, or when a scheduled factory upgrade run starts.
 argument-hint: "[package ...] [--report-only]"
 metadata:
   department: upkeep

@@ -24,7 +24,6 @@ Standard library only (front matter: sfactory.frontmatter).
 
 from __future__ import annotations
 
-import argparse
 import datetime as dt
 import json
 import re
@@ -34,6 +33,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
 
+from . import cliparse
 from . import frontmatter, gh
 
 # ---- repo invariants (not tunables) ------------------------------------------
@@ -770,7 +770,7 @@ def lost_tasks(base_ref: str, root: Path) -> list[str]:
 
 
 def main(argv: list[str] | None, root: Path) -> int:
-    parser = argparse.ArgumentParser(prog="factory task", description=__doc__.split("\n\n")[0])
+    parser = cliparse.Parser(prog="factory task", description=__doc__.split("\n\n")[0])
     sub = parser.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("show")
     p.add_argument("section", nargs="?")

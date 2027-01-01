@@ -35,6 +35,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from . import cliparse
 from . import config as config_mod
 from . import practices as practices_mod
 from .config import Lens, glob_match
@@ -1206,9 +1207,7 @@ def build_report(cfg: config_mod.Config, out: Path, save: bool = True) -> dict[s
 
 
 def main(argv: list[str], cfg: config_mod.Config, out: Callable[[str], None] = print) -> int:
-    import argparse
-
-    ap = argparse.ArgumentParser(prog="factory lenses", description=__doc__.split("\n\n")[0])
+    ap = cliparse.Parser(prog="factory lenses", description=__doc__.split("\n\n")[0])
     what = ap.add_mutually_exclusive_group()
     what.add_argument("--changed", action="store_true", help="the branch's diff against --base")
     ap.add_argument("--design", type=Path, help="a design file: the lenses it calls for; with --plan, the review of it")

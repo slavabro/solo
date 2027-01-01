@@ -4,7 +4,6 @@ loopback, with no engine, settings or token, for `[look] serve`. It shows sample
 
 from __future__ import annotations
 
-import argparse
 from typing import Any
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qsl, urlsplit
@@ -12,7 +11,7 @@ from urllib.parse import parse_qsl, urlsplit
 from factory_runtime.support.core import model
 
 from engine import ops
-from engine.factory import report_page
+from engine.factory import cliparse, report_page
 from engine.desk import assets, design_page, inbox_pages, pages, samples, server as desk_server
 from engine.desk.pages import mark
 from engine.settings import EngineSettings
@@ -103,7 +102,7 @@ def server(port: int) -> ThreadingHTTPServer:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = cliparse.Parser(description=__doc__)
     ap.add_argument("--port", type=int, required=True)
     server(ap.parse_args().port).serve_forever()
     return 0

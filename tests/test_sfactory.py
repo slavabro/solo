@@ -774,9 +774,11 @@ class RunnerAndScheduleTests(Repo):
         """The legacy runner ran a capability outside any flow; each is a flow now (efficiency, upgrade), run by the
         engine or a session like any other."""
         err = io.StringIO()
-        with contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as said:
-            cli.main(["run", "efficiency"])
-        self.assertEqual(said.exception.code, 2)
+        with contextlib.redirect_stderr(err):
+            code = cli.main(["run", "efficiency"])
+        self.assertEqual(code, 2)  # it answers with the nearest (the `runs` topic) and the search, never the usage
+        self.assertIn("factory find run", err.getvalue())
+        self.assertNotIn("usage:", err.getvalue())
         self.assertFalse(hasattr(runner, "PROMPTS") or hasattr(runner, "run"))
 
     def test_the_report_file_in_the_worktree_is_collected_else_what_the_agent_said(self):

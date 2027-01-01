@@ -16,6 +16,7 @@ import json
 import sys
 from pathlib import Path
 
+from .. import cliparse
 from .. import overlay
 from ..config import Config
 from . import layout, model, page, text
@@ -35,7 +36,7 @@ def _load(cfg: Config, subject: str) -> tuple[Path, dict]:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="factory report", description=__doc__.split("\n\n")[0])
+    p = cliparse.Parser(prog="factory report", description=__doc__.split("\n\n")[0])
     sub = p.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("show")
     s.add_argument("subject")

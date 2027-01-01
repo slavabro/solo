@@ -1,9 +1,11 @@
 """The engine's API as a document: rendered from the table's own answer (`GET /api/v1/`, engine/api.py), never
-written by hand. `factory doc show api` prints it."""
+written by hand. `factory doc show api` prints it, and `factory engine get PATH --help` one entry of it."""
 
 from __future__ import annotations
 
 from typing import Any
+
+KINDS = ("reads", "actions", "streams")  # the table's answer's lists, in the order the document says them
 
 
 def _table(rows: list[dict[str, Any]], first: str, second: str) -> list[str]:
@@ -16,30 +18,40 @@ def _table(rows: list[dict[str, Any]], first: str, second: str) -> list[str]:
     return out + [""]
 
 
+def entry(item: dict[str, Any], kind: str) -> list[str]:
+    """One read, action or stream of the table's answer (`kind`: one of KINDS) as the document says it: its sentence,
+    its options or fields, its answer and one example."""
+    if kind == "reads":
+        answer = item["answer"]
+        out = [f"### `{item['name']}`: GET {item['path']}", "", item["says"], "", "Options:", ""]
+        out += _table(item["options"], "Option", "Required")
+        out += ["Answer" + (", a list of items with these keys:" if answer["many"] else ":"), ""]
+        out += _table(answer["keys"], "Key", "Always there")
+        return out + ["Example:", "", f"    {item['example']['cli']}", ""]
+    if kind == "actions":
+        out = [f"### `{item['name']}`: POST {item['path']}", "",
+               item["says"] + (" It previews first (POST …/preview)." if item["preview"] else ""), "", "Fields:", ""]
+        out += _table(item["fields"], "Field", "Required")
+        return out + ["Example:", "", f"    {item['example']['cli']}", ""]
+    return [f"### stream `{item['name']}`: GET {item['path']}", "", item["says"], ""]
+
+
 def render(table: dict[str, Any]) -> str:
-    """The table as Markdown: its topics, then each topic's reads (options, answer, example) and actions (fields,
-    example), in the table's order."""
+    """The table as Markdown: every topic, then each topic's reads, actions and streams, in the table's order; a topic
+    that holds no entry yet says so and where its commands are, never hidden."""
     out = ["# The engine's API", "",
            "Generated from the engine's one table (engine/api.py). `factory engine get / topic=<id>` or "
-           "`entry=<name>` answers the same as data; every read is `factory engine get PATH key=value`, every action "
-           "`factory engine do ACTION key=value [--preview]`, or the API at `/api/v1` with a token.", "",
+           "`entry=<name>` answers the same as data, and `words=<words>` searches it; every read is "
+           "`factory engine get PATH key=value`, every action `factory engine do ACTION key=value [--preview]`, or the "
+           "API at `/api/v1` with a token.", "",
            "| Topic | What it covers |", "|---|---|"]
     out += [f"| [{t['id']}](#{t['id']}) | {t['says']} |" for t in table["topics"]]
     out.append("")
     for t in table["topics"]:
         out += [f"## {t['id']}", "", t["says"], ""]
-        for r in (r for r in table["reads"] if r["topic"] == t["id"]):
-            answer = r["answer"]
-            out += [f"### `{r['name']}`: GET {r['path']}", "", r["says"], "", "Options:", ""]
-            out += _table(r["options"], "Option", "Required")
-            out += ["Answer" + (", a list of items with these keys:" if answer["many"] else ":"), ""]
-            out += _table(answer["keys"], "Key", "Always there")
-            out += ["Example:", "", f"    {r['example']['cli']}", ""]
-        for a in (a for a in table["actions"] if a["topic"] == t["id"]):
-            out += [f"### `{a['name']}`: POST {a['path']}", "",
-                    a["says"] + (" It previews first (POST …/preview)." if a["preview"] else ""), "", "Fields:", ""]
-            out += _table(a["fields"], "Field", "Required")
-            out += ["Example:", "", f"    {a['example']['cli']}", ""]
-        for x in (x for x in table["streams"] if x["topic"] == t["id"]):
-            out += [f"### stream `{x['name']}`: GET {x['path']}", "", x["says"], ""]
+        held = [(x, kind) for kind in KINDS for x in table[kind] if x["topic"] == t["id"]]
+        if not held:
+            out += [f"No read or action yet: its commands are the CLI's (`factory {t['id']}`).", ""]
+        for x, kind in held:
+            out += entry(x, kind)
     return "\n".join(out)

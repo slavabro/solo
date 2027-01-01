@@ -1,69 +1,6 @@
-"""factory — Solo's command line.
-
-    factory config                         the repo's resolved settings, each with its home (with the code in
-                                           .factory.toml, or live on factory/config)
-    factory config history [--json]        the config branch's changes: who, why, the run, whether it can be undone
-    factory config revert COMMIT [--why W] undo one change of the config branch (settings.change kind revert)
-    factory config move [--why W]          carry the factory's settings and flows to factory/config (kind move)
-    factory upgrade scan [--json|--md]     what can be upgraded, how far, with release-notes links
-    factory upgrade plan [--json]          the run's plan: what one PR takes, what waits, what becomes a task
-    factory upgrade deprecations [FILE]    deprecation warnings from our own code in test/build output (stdin if no FILE)
-    factory efficiency scan [--since 7d] [--all] [--json] [--top N]
-                                           wasted tokens and repeated work in agent sessions, factory runs and the
-                                           app's own model calls ([efficiency] in .factory.toml)
-    factory efficiency show SESSION [--json]  one session's tool calls: names, paths, sizes, costs (no content)
-    factory task ...                       the project's tasks (`factory task --help`): in its tracker when it has
-                                           .factory/tasks.toml (board, show, new, run, change, note, drop, sync,
-                                           check, setup, migrate, step); else its task files, or with [tasks] system =
-                                           "commands" only `new --title T --body-file F [--priority P]` and
-                                           `exists QUERY`, which run the repo's [tasks] new / exists
-    factory gh ARGS…                       a gh write to the project's GitHub tracker as a recorded flow run (gh.run)
-    factory sdlc ...                       the repo's SDLC: blocks, processes, gates (`factory sdlc --help`)
-    factory flows step                     the factory:flow-apply block: a run's flow edit (change, add, attach,
-                                           detach, a setting a flow needs) as one commit on factory/config once the
-                                           project has moved, else as one PR
-    factory spec check                     every capability spec ([specs] dir) is well formed and each cited test exists
-    factory os check                       OS-specific code only in the repo's owners of it ([os] in .factory.toml)
-    factory evals run -- CMD...            the evals tier's command over the cases the change reads (sfactory/evalselect.py)
-    factory notify TITLE MESSAGE           a desktop notification on this machine (printed where it can show none)
-    factory page check PATH                a page made for a person draws as written where it is shown (keptpage.py)
-    factory page style                     the Desk's look as CSS, to paste into such a page
-    factory step open-pr [--branch B] [--title T] [--body-file F] [--draft] [--hold]
-                                           push the branch and open its PR (or update the open one); the body is the
-                                           run's record unless given. A flow's Open the PR step
-    factory step publish-release [--tag T] [--notes F]
-                                           once the run's PR merged, create or update the release with the notes
-    factory step add-to-file [--file F] [--to PATH] [--at top|bottom]
-                                           put a kept file at the top (below the title) or bottom of a repo file
-    factory step add-to-file [--file F] --into FOLDER
-                                           the same into a folder, as <date>-<the run's subject>.md
-    factory step production-facts [--environment E]
-                                           keep the run's environment's production facts as facts.md (read only)
-    factory step changed                   did a step (input `step`), or the run's branch, change files
-    factory step deprecations              run [upgrade] deprecation_check; fails on a deprecation from our code
-    factory step settings-change           the run's settings change (kind, name, values): one commit on
-                                           factory/config for how the factory works here, one PR for the code's
-                                           (sfactory/settingskinds.py; the `settings.change` action's step)
-                                           (each `step` option defaults to the step's input of that name)
-    factory brief RUN [--step S] [--json] [--facts-only]
-                                           what a waiting decision shows: its views, kept files, form (D-31)
-    factory inbox [--json]                 every decision that waits, from sessions and the engine, with its answer
-    factory doc check [DOC] [--template T] every section of a document's template answered (default: the step's
-                                           inputs `document` and `template`, $FACTORY_IN_DOCUMENT / _TEMPLATE)
-    factory run CAPABILITY [--dry-run]     run a capability once, here and now, in a fresh worktree (e.g. `efficiency`);
-                                           scheduled and event-driven runs belong to the engine
-    factory engine ...                     the factory engine: install, upgrade, status, flow run … (`factory engine --help`)
-    factory machine ...                    set up and leave this machine: setup, teardown, show (`factory machine --help`)
-    factory cost ...                       agent spend by department, agent, task, repo, session or model; budgets;
-                                           the costs page (`factory cost --help`, sfactory/cost.py)
-    factory rules [NAME]                   the engineering rules every system the factory builds follows
-                                           (plugins/factory/rules/; NAME picks one file, e.g. `engineering`)
-    factory practices [show NAME | --applicable ...]
-                                           best practice per technology (workflows, data layer, LLM, frontend, tests), read by
-                                           builders and reviewers; which apply here (sfactory/practices.py)
-
-Every command takes --repo PATH (default: the git root of the current directory).
-"""
+"""factory — Solo's command line. Its commands are declared once, in COMMANDS: `factory` alone lists the topics,
+`factory TOPIC` a topic's commands and the engine's reads and actions in it, `factory COMMAND --help` one command, and
+`factory find WORDS` searches them all (clihelp.py draws each from what is declared, never from text kept here)."""
 
 from __future__ import annotations
 
@@ -78,7 +15,8 @@ from pathlib import Path
 from typing import Any
 
 from . import config as config_mod
-from . import deprecations, efficiency, engine, sdlc, specs, taskfiles, upgrade
+from . import clihelp, cliparse, deprecations, efficiency, engine, sdlc, specs, taskfiles, topics, upgrade
+from .clihelp import Command
 
 
 def _root(path: Path | None) -> Path:
@@ -87,11 +25,17 @@ def _root(path: Path | None) -> Path:
     return Path(out.stdout.strip()) if out.returncode == 0 else base.resolve()
 
 
+def _repo_after(argv: list[str], repo: Path | None) -> tuple[list[str], Path | None]:
+    """`--repo PATH` given after the command's name, for the commands that take it there too."""
+    if "--repo" in argv and argv.index("--repo") + 1 < len(argv):
+        i = argv.index("--repo")
+        return argv[:i] + argv[i + 2:], Path(argv[i + 1])
+    return argv, repo
+
+
 def task(argv: list[str], repo: Path | None) -> int:
     """`factory task …`: the factory's task system, or the repo's own commands when [tasks] system = "commands"."""
-    if "--repo" in argv:  # also accepted after the subcommand
-        i = argv.index("--repo")
-        repo, argv = Path(argv[i + 1]), argv[:i] + argv[i + 2:]
+    argv, repo = _repo_after(argv, repo)  # also accepted after the subcommand
     # in a flow step, the run's own settings (a step's command names any of these, as the look names design-path);
     # `check` judges the files as they are
     cfg = (config_mod.load if argv[:1] == ["check"] else config_mod.governing)(_root(repo))
@@ -101,13 +45,13 @@ def task(argv: list[str], repo: Path | None) -> int:
         return tasks_cli.main(argv, cfg)
     if cfg.tasks_system == "factory":  # the task files, until the project moves to a tracker (F-77)
         return taskfiles.main(argv, cfg.root)
-    ap = argparse.ArgumentParser(prog="factory task", description="file or find a task with the repo's [tasks] commands")
+    ap = cliparse.Parser(prog="factory task", description="file or find a task with the repo's [tasks] commands")
     sub = ap.add_subparsers(dest="action", required=True)
-    tn = sub.add_parser("new")
+    tn = sub.add_parser("new", help="file a task: the repo's [tasks] new command")
     tn.add_argument("--title", required=True)
     tn.add_argument("--body-file", required=True, type=Path)
     tn.add_argument("--priority", default="2")
-    sub.add_parser("exists").add_argument("query")
+    sub.add_parser("exists", help="whether a task matches: the repo's [tasks] exists command").add_argument("query")
     args = ap.parse_args(argv)
     if args.action == "new":
         values = {"title": args.title, "body_file": str(args.body_file.resolve()), "priority": args.priority}
@@ -512,127 +456,279 @@ def doc_check(cfg: config_mod.Config, document: Path | None, template: str) -> i
     return 1 if problems else 0
 
 
+def run_gh(argv: list[str], repo: Path | None) -> int:  # its own arguments: they are gh's
+    from .tasks import gh as tasks_gh
+
+    return tasks_gh.main(argv, config_mod.load(_root(repo)))
+
+
+def run_dispatch(argv: list[str], repo: Path | None) -> int:
+    from . import dispatch_steps
+
+    return dispatch_steps.main(argv)
+
+
+def run_flows(argv: list[str], repo: Path | None) -> int:
+    import os
+
+    from . import causes, configbranch, flow, flowsteps
+
+    ap = cliparse.Parser(prog="factory flows", description=BY_NAME["flows"].says)
+    ap.add_subparsers(dest="action", required=True).add_parser(
+        "step", help="a run's flow edit (change, add, attach, detach, a setting a flow needs) as one commit on "
+                     "factory/config once the project has moved, else as one PR")
+    ap.parse_args(argv)
+    try:
+        print(flowsteps.apply_step(os.environ, Path.cwd()))
+    except configbranch.Transient as e:  # the remote could not be asked: the step's one rerun is safe
+        if result := os.environ.get("FACTORY_RESULT"):
+            Path(result).write_text(json.dumps({"summary": f"Not done: {e}"}))
+        print(f"factory flows step: {e}", file=sys.stderr)
+        return causes.TEMPFAIL
+    except (flow.FlowError, sdlc.SdlcError, config_mod.ConfigError, LookupError, ValueError) as e:
+        if result := os.environ.get("FACTORY_RESULT"):
+            Path(result).write_text(json.dumps({"summary": f"Not done: {e}"}))
+        print(f"factory flows step: {e}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def run_report(argv: list[str], repo: Path | None) -> int:
+    from .reports import cli as report_cli
+
+    argv, repo = _repo_after(argv, repo)
+    return report_cli.main(argv, config_mod.load(_root(repo)))
+
+
+def run_sdlc(argv: list[str], repo: Path | None) -> int:
+    argv, repo = _repo_after(argv, repo)
+    try:
+        return sdlc.main(argv, config_mod.load(_root(repo)))
+    except sdlc.SdlcError as e:  # a factory file is broken: say which, never a traceback
+        print(f"factory sdlc: {e}", file=sys.stderr)
+        return 1
+
+
+def run_ci(argv: list[str], repo: Path | None) -> int:
+    from .ci import cli as ci_cli
+
+    return ci_cli.main(argv, repo)
+
+
+def run_skillcheck(argv: list[str], repo: Path | None) -> int:  # the one lint, through the command every flow has
+    from skillcheck import cli as skillcheck_cli
+
+    return skillcheck_cli.main(argv)
+
+
+def run_verify(argv: list[str], repo: Path | None) -> int:  # the project's own gate: what the verify step runs
+    from . import gate
+
+    return gate.main(argv, config_mod.trusted(_root(repo)))
+
+
+def run_evals(argv: list[str], repo: Path | None) -> int:  # which eval cases a change runs
+    from . import evalselect
+
+    return evalselect.main(argv, config_mod.trusted(_root(repo)))
+
+
+def run_look(argv: list[str], repo: Path | None) -> int:  # the pages a design declares: what the look step runs
+    from .look import cli as look_cli
+
+    return look_cli.main(argv, config_mod.trusted(_root(repo)))
+
+
+def run_page(argv: list[str], repo: Path | None) -> int:  # a page a step made for a person
+    from . import keptpage
+
+    return keptpage.main(argv)
+
+
+def run_practices(argv: list[str], repo: Path | None) -> int:
+    from . import practices
+
+    return practices.main(argv, config_mod.trusted(_root(repo)))
+
+
+def run_lenses(argv: list[str], repo: Path | None) -> int:
+    from . import lenses
+
+    return lenses.main(argv, config_mod.trusted(_root(repo)))
+
+
+def run_pr(argv: list[str], repo: Path | None) -> int:  # the merge gate
+    from .merge import cli as merge_cli
+
+    return merge_cli.main(argv, repo)
+
+
+def run_rules(argv: list[str], repo: Path | None) -> int:  # the factory's own files: no repo needed
+    ap = cliparse.Parser(prog="factory rules", description=BY_NAME["rules"].says)
+    ap.add_argument("name", nargs="?", default="", help="one rules file, e.g. engineering; none: every one")
+    return show_rules(ap.parse_args(argv).name)
+
+
+def run_engine(argv: list[str], repo: Path | None) -> int:  # machine-wide: it takes its own --repo options
+    return engine.main(argv)
+
+
+def run_fleet(argv: list[str], repo: Path | None) -> int:
+    from . import agent
+
+    return agent.main(argv)
+
+
+def run_machine(argv: list[str], repo: Path | None) -> int:
+    from .machine import cli as machine_cli
+
+    return machine_cli.main(argv)
+
+
+def run_notify(argv: list[str], repo: Path | None) -> int:
+    from . import hostos
+
+    ap = cliparse.Parser(prog="factory notify", description=BY_NAME["notify"].says)
+    ap.add_argument("title")
+    ap.add_argument("message")
+    a = ap.parse_args(argv)
+    hostos.notify(a.title, a.message)
+    return 0
+
+
+def run_branches(argv: list[str], repo: Path | None) -> int:
+    from .branches import tidy as branches_tidy
+
+    return branches_tidy.main(argv)
+
+
+def run_cost(argv: list[str], repo: Path | None) -> int:  # machine-wide too: every repo's spend
+    from . import cost
+
+    return cost.main(argv)
+
+
+def run_find(argv: list[str], repo: Path | None) -> int:
+    ap = cliparse.Parser(prog="factory find", description=BY_NAME["find"].says)
+    ap.add_argument("words", nargs="+", help="what you look for, in your own words: e.g. time lost")
+    a = ap.parse_args(argv)
+    answer, why = engine.table_of("words=" + " ".join(a.words))  # the table is searched by its own read
+    text, code = clihelp.found(a.words, COMMANDS, answer, why)
+    print(text, end="")
+    return code
+
+
+def _here(name: str) -> Callable[[list[str], Path | None], int]:
+    """The runner of a command this module parses itself (`local`, defined below: looked up when the command runs)."""
+    return lambda argv, repo: local(name, argv, repo)
+
+
+COMMANDS: tuple[Command, ...] = (
+    Command("engine", topics.ENGINE.id, "the factory engine on this machine: setting it up and running it, and its "
+            "own commands", "factory engine status", run_engine),
+    Command("doctor", topics.ENGINE.id, "does a run work here? prepare a scratch worktree like a run and check it",
+            "factory doctor --no-agent", _here("doctor")),
+    Command("agent", topics.ENGINE.id, "the agent's isolation: probe a real run's sandbox, or check what the settings "
+            "make of it", "factory agent check", _here("agent")),
+    Command("fleet", topics.FLEET.id, "this machine in the factory's fleet, and the control plane's reads and "
+            "actions", "factory fleet get /", run_fleet),
+    Command("machine", topics.FLEET.id, "the parts this machine hosts: setting each up and leaving it",
+            "factory machine show", run_machine),
+    Command("notify", topics.FLEET.id, "a desktop notification on this machine (printed where it can show none)",
+            "factory notify 'Build done' 'run 12 passed'", run_notify),
+    Command("config", topics.PROJECTS.id, "the repo's resolved settings, each with its home, and their history",
+            "factory config history", _here("config")),
+    Command("branches", topics.PROJECTS.id, "merged branches leave no trace: tidy this clone and its remote",
+            "factory branches tidy --local", run_branches),
+    Command("upgrade", topics.PROJECTS.id, "what the repo's dependencies can move to, and what our own code uses "
+            "that is going away", "factory upgrade scan", _here("upgrade")),
+    Command("sdlc", topics.FLOWS.id, "the repo's SDLC: what its flows are made of, shown and checked",
+            "factory sdlc check", run_sdlc),
+    Command("flows", topics.FLOWS.id, "the factory:flow-apply block's step: a run's flow edit as one commit or one PR",
+            "factory flows step", run_flows),
+    Command("step", topics.FLOWS.id, "the delivery scripts a flow's steps run", "factory step changed",
+            _here("step")),
+    Command("dispatch", topics.FLOWS.id, "the dispatch blocks' steps", "factory dispatch look",
+            run_dispatch, hidden="only the dispatch flow's own script steps run it, inside a run"),
+    Command("inbox", topics.DECISIONS.id, "every decision that waits, from sessions and the engine, with its answer",
+            "factory inbox", _here("inbox")),
+    Command("brief", topics.DECISIONS.id, "what a waiting decision shows: its views, kept files and form",
+            "factory brief RUN --facts-only", _here("brief")),
+    Command("task", topics.TASKS.id, "the project's tasks and what is done to them",
+            "factory task board --view list", task),
+    Command("gh", topics.TASKS.id, "a gh write to the project's GitHub tracker, as a recorded flow run",
+            "factory gh issue comment 12 --body 'seen'", run_gh),
+    Command("ci", topics.CI.id, "the repo's CI and where it runs", "factory ci status", run_ci),
+    Command("verify", topics.CI.id, "run the project's tests for this branch's change: the gate and the tiers",
+            "factory verify --list", run_verify),
+    Command("evals", topics.CI.id, "run the evals tier's command over the eval cases the change reads",
+            "factory evals run -- CMD", run_evals),
+    Command("pr", topics.CI.id, "the merge gate and the lane: may a pull request land, and landing it",
+            "factory pr lane", run_pr),
+    Command("cost", topics.MEASURES.id, "agent spend, by who spent it, on what and when, and the budgets that hold it",
+            "factory cost --by model --since 7d", run_cost),
+    Command("efficiency", topics.MEASURES.id, "wasted tokens and repeated work in agent sessions, runs and the app's own "
+            "model calls", "factory efficiency scan --since 7d", _here("efficiency")),
+    Command("rules", topics.CHECKS.id, "the engineering rules every system the factory builds follows",
+            "factory rules engineering", run_rules),
+    Command("practices", topics.CHECKS.id, "best practice per technology, read by builders and reviewers, and which "
+            "apply here", "factory practices --applicable --digest", run_practices),
+    Command("lenses", topics.CHECKS.id, "which of the project's reviewers a change or a design calls for",
+            "factory lenses --design DESIGN", run_lenses),
+    Command("skillcheck", topics.CHECKS.id, "lint the repo's skills, commands, subagents and CLAUDE.md files",
+            "factory skillcheck . --strict", run_skillcheck),
+    Command("spec", topics.CHECKS.id, "every capability spec is well formed and each cited test exists",
+            "factory spec check", _here("spec")),
+    Command("os", topics.CHECKS.id, "OS-specific code only in the repo's owners of it", "factory os check", _here("os")),
+    Command("doc", topics.DOCS.id, "the factory's own documents (`api`: the engine's table), and a document checked "
+            "against its template", "factory doc show api", _here("doc")),
+    Command("page", topics.DOCS.id, "a page made for a person draws as written where it is shown; the Desk's look as "
+            "CSS", "factory page style", run_page),
+    Command("report", topics.DOCS.id, "the report page for a piece of work", "factory report template list",
+            run_report),
+    Command("look", topics.DOCS.id, "look at the pages a design declares, at its widths and colour schemes",
+            "factory look DESIGN --plan", run_look),
+    Command("find", topics.TABLE.id, "search every topic, command, read and action by words; each match with the "
+            "command that runs it", "factory find time lost", run_find),
+)
+BY_NAME: dict[str, Command] = {c.name: c for c in COMMANDS}
+
+
 def main(argv: list[str] | None = None) -> int:
+    """The one dispatch: a topic alone is level 2, a command runs (with its example after its --help), anything else
+    answers with the nearest (cliparse.unknown), never the whole usage; nothing alone is level 1."""
     argv = sys.argv[1:] if argv is None else argv
-    lead = 2 if argv[:1] == ["--repo"] else 0
-    if argv[lead:lead + 1] == ["task"]:  # its own parser: options after `task` belong to it
-        return task(argv[lead + 1:], Path(argv[1]) if lead else None)
-    if argv[lead:lead + 1] == ["gh"]:  # its own arguments: they are gh's
-        from .tasks import gh as tasks_gh
-
-        return tasks_gh.main(argv[lead + 1:], config_mod.load(_root(Path(argv[1]) if lead else None)))
-    if argv[lead:lead + 1] == ["dispatch"]:
-        from . import dispatch_steps
-
-        return dispatch_steps.main(argv[lead + 1:])
-    if argv[lead:lead + 1] == ["flows"]:
-        import os
-
-        from . import flow, flowsteps
-
-        if argv[lead + 1:] != ["step"]:
-            print("factory flows: only `step` (the factory:flow-apply block); read every flow with "
-                  "`factory engine get /flows`", file=sys.stderr)
-            return 2
-        from . import causes, configbranch
-
-        try:
-            print(flowsteps.apply_step(os.environ, Path.cwd()))
-        except configbranch.Transient as e:  # the remote could not be asked: the step's one rerun is safe
-            if result := os.environ.get("FACTORY_RESULT"):
-                Path(result).write_text(json.dumps({"summary": f"Not done: {e}"}))
-            print(f"factory flows step: {e}", file=sys.stderr)
-            return causes.TEMPFAIL
-        except (flow.FlowError, sdlc.SdlcError, config_mod.ConfigError, LookupError, ValueError) as e:
-            if result := os.environ.get("FACTORY_RESULT"):
-                Path(result).write_text(json.dumps({"summary": f"Not done: {e}"}))
-            print(f"factory flows step: {e}", file=sys.stderr)
-            return 1
+    repo, argv = (Path(argv[1]), argv[2:]) if argv[:1] == ["--repo"] and len(argv) > 1 else (None, argv)
+    if not argv or argv[0] in ("-h", "--help"):
+        print(clihelp.overview(COMMANDS), end="")
         return 0
-    if argv[lead:lead + 1] == ["report"]:  # its own parser, like task and sdlc
-        from .reports import cli as report_cli
-
-        rest, repo = argv[lead + 1:], Path(argv[1]) if lead else None
-        if "--repo" in rest:
-            i = rest.index("--repo")
-            repo, rest = Path(rest[i + 1]), rest[:i] + rest[i + 2:]
-        return report_cli.main(rest, config_mod.load(_root(repo)))
-    if argv[lead:lead + 1] == ["sdlc"]:  # its own parser, like task
-        rest, repo = argv[lead + 1:], Path(argv[1]) if lead else None
-        if "--repo" in rest:
-            i = rest.index("--repo")
-            repo, rest = Path(rest[i + 1]), rest[:i] + rest[i + 2:]
-        try:
-            return sdlc.main(rest, config_mod.load(_root(repo)))
-        except sdlc.SdlcError as e:  # a factory file is broken: say which, never a traceback
-            print(f"factory sdlc: {e}", file=sys.stderr)
-            return 1
-    if argv[lead:lead + 1] == ["ci"]:  # its own parser, like task
-        from .ci import cli as ci_cli
-
-        return ci_cli.main(argv[lead + 1:], Path(argv[1]) if lead else None)
-    if argv[lead:lead + 1] == ["skillcheck"]:  # the one lint of skills and CLAUDE.md files, through the command every flow already has
-        from skillcheck import cli as skillcheck_cli
-
-        return skillcheck_cli.main(argv[lead + 1:])
-    if argv[lead:lead + 1] == ["verify"]:  # the project's own gate, for this branch's change: what the flow's verify step runs
-        from . import gate
-
-        return gate.main(argv[lead + 1:], config_mod.trusted(_root(Path(argv[1]) if lead else None)))
-    if argv[lead:lead + 1] == ["evals"]:  # which eval cases a change runs: what the evals tier's command runs through
-        from . import evalselect
-
-        return evalselect.main(argv[lead + 1:], config_mod.trusted(_root(Path(argv[1]) if lead else None)))
-    if argv[lead:lead + 1] == ["look"]:  # looking at the pages a design declares: what the flow's look step runs
-        from .look import cli as look_cli
-
-        return look_cli.main(argv[lead + 1:], config_mod.trusted(_root(Path(argv[1]) if lead else None)))
-    if argv[lead:lead + 1] == ["page"]:  # a page a step made for a person: will it draw where it is shown
-        from . import keptpage
-
-        return keptpage.main(argv[lead + 1:])
-    if argv[lead:lead + 1] == ["practices"]:  # the project's practices (best practice read by builders and reviewers)
-        from . import practices
-
-        return practices.main(argv[lead + 1:], config_mod.trusted(_root(Path(argv[1]) if lead else None)))
-    if argv[lead:lead + 1] == ["lenses"]:  # the project's reviewers for a change: its own parser, like pr
-        from . import lenses
-
-        return lenses.main(argv[lead + 1:], config_mod.trusted(_root(Path(argv[1]) if lead else None)))
-    if argv[lead:lead + 1] == ["pr"]:  # the merge gate: its own parser, like ci
-        from .merge import cli as merge_cli
-
-        return merge_cli.main(argv[lead + 1:], Path(argv[1]) if lead else None)
-    if argv[:1] == ["rules"]:  # the factory's own files: no repo needed
-        return show_rules(argv[1] if len(argv) > 1 else "")
-    if argv[:1] == ["engine"]:  # machine-wide, not per repo: it takes its own --repo options
-        return engine.main(argv[1:])
-    if argv[:1] == ["fleet"]:  # this machine in the fleet: join, report (sfactory/agent.py)
-        from . import agent
-
-        return agent.main(argv[1:])
-    if argv[:1] == ["machine"]:  # this machine: set up and leave it (sfactory/machine/)
-        from .machine import cli as machine_cli
-
-        return machine_cli.main(argv[1:])
-    if argv[:1] == ["notify"]:  # this machine's desktop: a notification where it can show one, else printed
-        from . import hostos
-
-        if len(argv) != 3:
-            print("usage: factory notify TITLE MESSAGE", file=sys.stderr)
-            return 2
-        hostos.notify(argv[1], argv[2])
+    name, rest = argv[0], argv[1:]
+    if name in topics.TOPICS and not rest:
+        table, why = engine.table_of()
+        print(clihelp.topic_page(topics.TOPICS[name], COMMANDS, table, why), end="")
         return 0
-    if argv[:1] == ["branches"]:  # this clone and its remote: merged branches leave no trace (sfactory/branches/)
-        from .branches import tidy as branches_tidy
+    command = BY_NAME.get(name)
+    if command is None:
+        items = [*clihelp.topic_items(), *(clihelp.command_item(c) for c in COMMANDS)]
+        print(cliparse.unknown("factory", name, items), end="", file=sys.stderr)
+        return cliparse.EXIT_USAGE
+    if rest[:1] not in (["-h"], ["--help"]):
+        return command.run(rest, repo)
+    try:
+        code = command.run(rest, repo)
+    except SystemExit as done:  # argparse's help ends by exiting 0: the example follows it
+        if done.code not in (0, None):
+            raise
+        code = 0
+    if code == 0:  # a runner that refused --help (returned non-zero) keeps its status, and no example follows
+        print(f"\nExample: {command.example}")
+    return code
 
-        return branches_tidy.main(argv[1:])
-    if argv[:1] == ["cost"]:  # machine-wide too: every repo's spend
-        from . import cost
 
-        return cost.main(argv[1:])
-    ap = argparse.ArgumentParser(prog="factory", description=__doc__.split("\n\n")[0])
-    ap.add_argument("--repo", type=Path)
+def local(name: str, argv: list[str], repo: Path | None) -> int:
+    """The commands this module parses itself (config, upgrade, spec, os, agent, doctor, doc, brief, inbox, step,
+    efficiency), each under `factory NAME` with its own subcommands and options."""
+    ap = cliparse.Parser(prog="factory")
     sub = ap.add_subparsers(dest="cmd", required=True)
     cf = sub.add_parser("config").add_subparsers(dest="action")  # alone: the settings in force, with each one's home
     ch = cf.add_parser("history", help="the config branch's changes, newest first, each with whether it can be undone")
@@ -662,12 +758,6 @@ def main(argv: list[str] | None = None) -> int:
     agp.add_argument("--if-changed", action="store_true",
                      help="no session when the last one proved this same client, version, settings and rules")
     ag.add_parser("check", help="the probes evaluated from the config, no model: what the settings and rules make of each")
-    sub.add_parser("skillcheck", help="lint the repo's skills, commands, subagents and CLAUDE.md files: factory skillcheck --help")  # parsed by skillcheck.cli above
-    sub.add_parser("verify", help="run the project's tests for this branch's change: the gate and the tiers, at the scope asked: factory verify --help")  # parsed by gate.main above
-    sub.add_parser("evals", help="run the evals tier's command over the cases the change reads: factory evals run -- CMD...")  # parsed by evalselect.main above
-    sub.add_parser("look", help="look at the pages a design declares, at its widths and colour schemes: factory look --help")  # parsed by look.cli.main above
-    sub.add_parser("practices", help="the practices (best practice for builders and reviewers) and which apply here: factory practices --help")  # parsed by practices.main
-    sub.add_parser("lenses", help="which of the project's reviewers a change or a design calls for: factory lenses --help")  # parsed by lenses.main
     dr = sub.add_parser("doctor", help="does a run work here? prepare a scratch worktree like a run and check it")
     dr.add_argument("--no-agent", action="store_true", help="skip the sandbox probe (it runs one short agent session)")
     dr.add_argument("--model", default="", help="the model tier the probe uses (default: the catalog's cheap_model)")
@@ -724,19 +814,10 @@ def main(argv: list[str] | None = None) -> int:
     eh = ef.add_parser("show")
     eh.add_argument("session", help="a session id or its first characters")
     eh.add_argument("--json", action="store_true")
-    sub.add_parser("task", help="the task system: factory task --help")  # parsed by task() above
-    sub.add_parser("report", help="the report page for a piece of work: factory report --help")  # parsed by reports.cli above
-    sub.add_parser("sdlc", help="the repo's SDLC: factory sdlc --help")  # parsed by sdlc.main above
-    sub.add_parser("fleet", help="this machine in the factory's fleet: join, report: factory fleet --help")
-    sub.add_parser("branches", help="merged branches leave no trace: factory branches tidy")  # parsed by branches above
-    sub.add_parser("machine", help="set up and leave this machine: factory machine --help")
-    sub.add_parser("ci", help="the repo's CI, and where it runs: factory ci --help")  # parsed by ci.cli above
-    sub.add_parser("pr", help="the merge gate and the lane: may a pull request land, and landing it: factory pr --help")  # parsed by merge.cli above
     for p in (sc, dp, spc, osc, es, eh, dc, so, sr, sa, bf, ib):
         p.add_argument("--repo", type=Path, default=argparse.SUPPRESS)
-    args = ap.parse_args(argv)
-
-    cfg = (config_mod.governing if args.cmd == "step" else config_mod.load)(_root(args.repo))
+    args = ap.parse_args([name, *argv])
+    cfg = (config_mod.governing if args.cmd == "step" else config_mod.load)(_root(getattr(args, "repo", None) or repo))
     if args.cmd == "config" and args.action:
         return config_change(cfg, args)
     if args.cmd == "config":

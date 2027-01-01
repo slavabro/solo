@@ -23,6 +23,7 @@ from factory_runtime.temporal import get_client
 from engine import actions, api, attachments, discuss, ops, recorded, registry, settings as settings_mod, tokens
 from engine.desk import server as desk
 from engine.factory import flow as factory_flow, hostos as install_hostos, install, runlog, status, targets, ui_fmt
+from engine.factory import apidoc as factory_apidoc, clihelp as factory_clihelp, cliparse, topics as factory_topics
 from engine.readings import Readings
 from engine.settings import DEPLOYMENT, EngineSettings
 from engine.support import cli as support_cli
@@ -758,8 +759,45 @@ def cmd_fleet(settings: EngineSettings, a: argparse.Namespace) -> int:
     return 0
 
 
+GET_SAYS = ("any read of the one table, as JSON: `get /` lists every read and action (`get / topic=runs` one topic's, "
+            "`get / entry=ruler` one entry, `get / words=time lost` those with the words); `get PATH --help` says one "
+            "read's options, answer and example; `factory find WORDS` searches them and the CLI's commands")
+DO_SAYS = ("any action of the one table, as JSON (--preview: what it would change); `do NAME --help` says its fields "
+           "and one example; `factory find WORDS` searches them all")
+
+
+def _nearby() -> list[cliparse.Item]:
+    """Beside its own commands, what a word that names none of them is matched with: the host commands `factory engine`
+    parses itself (sfactory/engine.py) and every read, action and stream of the table."""
+    host = [cliparse.Item("command", name, h.says, f"factory engine {name}", factory_topics.ENGINE.id)
+            for name, h in install.HOST_COMMANDS.items()]
+    return [*host, *factory_clihelp.entries(api.describe())]
+
+
+def entry_help(verb: str, target: str) -> str:
+    """`get PATH --help` and `do NAME --help`: one entry as the API's document says it (apidoc.entry): its sentence,
+    its options or fields, its answer and one example. PATH is a read's own (`/runs/{id}`, as `factory TOPIC` lists
+    it) or one with its values (`/runs/r-1`)."""
+    if verb == "get":
+        path = target if target.startswith("/") else "/" + target
+        read: api.Read | api.Action | None = next((r for r in api.READS.values() if r.path == path), None)
+        if read is None and (found := api.match("GET", path)) is not None:
+            read = found[0]
+        if not isinstance(read, api.Read):
+            raise SystemExit(f"factory engine: no read at {target} (`factory engine get /` lists them, "
+                             "`factory find WORDS` searches them)")
+        name, kind = read.name, "reads"
+    else:
+        if target not in api.ACTIONS:
+            raise SystemExit(f"factory engine: no action {target} (`factory engine get /` lists them, "
+                             "`factory find WORDS` searches them)")
+        name, kind = target, "actions"
+    return "\n".join(factory_apidoc.entry(api.describe(entry=name)[kind][0], kind)) + "\n"
+
+
 def parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="factory engine", description="The factory engine's commands")
+    p: argparse.ArgumentParser = cliparse.Parser(prog="factory engine", description="The factory engine's commands",
+                                                 nearby=_nearby)
     sub = p.add_subparsers(dest="command", required=True)
     for name in ("pause", "resume"):
         q = sub.add_parser(name, help=f"{name} a flow's schedules")
@@ -861,15 +899,20 @@ def parser() -> argparse.ArgumentParser:
     wt = sub.add_parser("watch", help="follow reads as they change: the table's live stream, one JSON line a frame")
     wt.add_argument("reads", nargs="+", metavar="READ", help="kind or kind:scope (`get /engine/readings` lists them)")
     wt.add_argument("--frames", type=int, default=0, help="stop after this many frames (0: until stopped)")
-    gt = sub.add_parser("get", help="any read of the one table, as JSON (`get /` lists every read and action; "
-                                    "`get / topic=runs` one topic's, `get / entry=ruler` one entry; "
-                                    "`factory doc show api` the document)")
-    gt.add_argument("path")
-    gt.add_argument("values", nargs="*", help="key=value: the read's options (`get / entry=<read>` names them)")
-    do = sub.add_parser("do", help="any action of the one table, as JSON (--preview: what it would change)")
-    do.add_argument("action")
-    do.add_argument("values", nargs="*", help="key=value: the action's fields (`get / entry=<action>` names them)")
+    gt = sub.add_parser("get", add_help=False, help=GET_SAYS, description=GET_SAYS)
+    gt.add_argument("-h", "--help", action="store_true",
+                    help="with PATH: that read's options, answer and one example; alone: this help")
+    gt.add_argument("path", nargs="?", help="a read's path, as `factory TOPIC` lists it (/runs/{id}) or with its "
+                                            "values (/runs/r-1)")
+    gt.add_argument("values", nargs="*", help="key=value: the read's options (`get PATH --help` names them)")
+    gt.set_defaults(usage=gt.format_help)
+    do = sub.add_parser("do", add_help=False, help=DO_SAYS, description=DO_SAYS)
+    do.add_argument("-h", "--help", action="store_true",
+                    help="with NAME: that action's fields and one example; alone: this help")
+    do.add_argument("action", nargs="?")
+    do.add_argument("values", nargs="*", help="key=value: the action's fields (`do NAME --help` names them)")
     do.add_argument("--preview", action="store_true")
+    do.set_defaults(usage=do.format_help)
     tk = sub.add_parser("token", help="API tokens: new NAME --scope read|act|machine, list, revoke NAME")
     tks = tk.add_subparsers(dest="token_action")
     tn = tks.add_parser("new")
@@ -901,6 +944,14 @@ COMMANDS: dict[str, Command] = {
 
 async def run(argv: list[str]) -> int:
     a = parser().parse_args(argv)
+    if a.command in ("get", "do"):  # one entry's help, or get's and do's own: no settings, no engine
+        target = a.path if a.command == "get" else a.action
+        if a.help:
+            print(entry_help(a.command, target) if target else a.usage(), end="")
+            return 0
+        if not target:
+            raise SystemExit(f"factory engine {a.command}: say which "
+                             f"{'read (its path)' if a.command == 'get' else 'action'}: `factory engine {a.command} --help`")
     if a.command == "build-id":
         print(build_id())
         return 0

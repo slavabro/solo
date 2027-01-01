@@ -12,7 +12,7 @@ from itertools import takewhile
 from pathlib import Path
 from typing import Any
 
-from . import atonce, board, brief, config as config_mod, delivery, dispatch, engine, flow, runlog
+from . import atonce, board, cliparse, brief, config as config_mod, delivery, dispatch, engine, flow, runlog
 
 @dataclasses.dataclass(frozen=True)
 class For:
@@ -116,8 +116,10 @@ COMMANDS = {"look": look, "start": start}
 
 def main(argv: list[str]) -> int:
     if len(argv) != 1 or argv[0] not in COMMANDS:
-        print(f"factory dispatch: one of {', '.join(COMMANDS)}", file=sys.stderr)
-        return 2
+        items = [cliparse.Item("command", name, (fn.__doc__ or "").split("\n")[0], f"factory dispatch {name}", "")
+                 for name, fn in COMMANDS.items()]
+        print(cliparse.unknown("factory dispatch", argv[0] if argv else "", items), end="", file=sys.stderr)
+        return cliparse.EXIT_USAGE
     try:
         print(COMMANDS[argv[0]](os.environ, Path.cwd()))
     except (dispatch.DispatchError, board.BoardError, config_mod.ConfigError, flow.FlowError, LookupError) as e:

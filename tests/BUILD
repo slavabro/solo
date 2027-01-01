@@ -26,6 +26,7 @@ python_tests(
         "test_ci.py": {"dependencies": [":fixtures", "//:github"]},
         "test_ci_suites.py": {"dependencies": ["plugins/factory/sfactory/ci/unitrunner.py:../../code"]},  # by path
         "test_ci_triggers.py": {"dependencies": [":fixtures"]},
+        "test_clihelp.py": {"dependencies": [PLUGIN, ENGINE]},
         "test_confighome.py": {"dependencies": ["//:docs"]},
         "test_cost.py": {"dependencies": ["//:home"]},
         "test_delivery.py": {"dependencies": ["//:home", PLUGIN]},
@@ -44,6 +45,7 @@ python_tests(
         "test_look_browser.py": {"dependencies": [":fixtures"]},
         "test_look_port.py": {"dependencies": [":fixtures"]},
         "test_one_end.py": {"dependencies": [PLUGIN, ENGINE]},
+        "test_one_parser.py": {"dependencies": [PLUGIN, ENGINE]},
         "test_one_reader.py": {"dependencies": [PLUGIN, ENGINE, RUNTIME]},
         "test_one_store_open.py": {"dependencies": [PLUGIN, ENGINE, RUNTIME]},
         "test_page_scripts.py": {"dependencies": [ENGINE, "//:settings"]},

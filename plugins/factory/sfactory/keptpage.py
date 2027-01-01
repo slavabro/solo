@@ -11,12 +11,12 @@ what it made. Standard library only.
 
 from __future__ import annotations
 
-import argparse
 import base64
 import re
 from html.parser import HTMLParser
 from pathlib import Path
 
+from . import cliparse
 from .ui import tokens
 
 PAGES = frozenset({".html", ".htm"})
@@ -128,7 +128,7 @@ def problems(path: Path) -> list[str]:
 
 
 def main(argv: list[str]) -> int:
-    ap = argparse.ArgumentParser(prog="factory page", description="A page made for a person: will it draw where it is "
+    ap = cliparse.Parser(prog="factory page", description="A page made for a person: will it draw where it is "
                                  "shown, and the Desk's look for it.")
     ap.add_argument("action", choices=["check", "style"])
     ap.add_argument("path", type=Path, nargs="?", help="for check: a page, or a folder: every page in it")

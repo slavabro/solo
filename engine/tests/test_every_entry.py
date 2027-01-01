@@ -1,7 +1,7 @@
 """Every entry of the one table says itself, as data, and is held to it (#926; engine/api.py, beside
 test_every_face.py).
 
-An entry names its topic (one of `api.TOPICS`) and one example call. A read declares its options (its path's values
+An entry names its topic (one of `topics.TOPICS`, sfactory/topics.py) and one example call. A read declares its options (its path's values
 first, each required) and its answer's top-level keys; it is handed only the options it declares (`api.Options`), so an
 undeclared option can't be read, and a caller's unknown one is refused by name. Every example runs on a fixture world
 that holds exactly what the examples name (`api.SAMPLE`): a read's answers with only the keys it describes, an action's
@@ -35,7 +35,7 @@ from engine.models import RolloutProgress
 from engine.workflows.rollout import rollout_id
 from engine.readings import Readings
 from engine.settings import NAMESPACE
-from sfactory import apidoc, costconfig, usage
+from sfactory import apidoc, costconfig, topics, usage
 from tests import leftovers
 from tests.devserver import local_env
 from tests.test_desk import Isolated
@@ -45,6 +45,12 @@ from test_configbranch import window  # noqa: E402 — a change of the config br
 from test_flow_pin import Remote  # noqa: E402 — a project with a config branch
 
 PLACEHOLDER = re.compile(r"\{(\w+)\}")
+# The topics that hold no entry of the table yet, each with why: their commands are the CLI's alone, a gap every face
+# should close (CLAUDE.md rule 12). A closed list that may only shrink: a topic here that now holds an entry fails.
+NO_ENTRY_YET = {
+    "checks": "rules, practices and reviewers (lenses) are the CLI's alone until they are reads of the table",
+    "docs": "the factory's documents and the pages a step writes are the CLI's alone until they are reads of the table",
+}
 
 
 def entries() -> list[api.Read | api.Action | api.Stream]:
@@ -61,14 +67,20 @@ def takes(field: str, name: str) -> bool:
 
 
 class EveryEntrySaysItself(unittest.TestCase):
-    def test_every_entry_names_a_declared_topic_and_every_topic_has_entries(self):
+    def test_every_entry_names_a_declared_topic_and_every_topic_holds_one(self):
         for e in entries():
             with self.subTest(entry=e.name):
-                self.assertIs(api.TOPICS.get(e.topic.id), e.topic, "a topic of TOPICS, the one list")
-        for topic in api.TOPICS.values():
+                self.assertIs(topics.TOPICS.get(e.topic.id), e.topic, "a topic of TOPICS, the one list")
+        self.assertEqual(set(NO_ENTRY_YET) - set(topics.TOPICS), set(), "NO_ENTRY_YET names a topic that is not one")
+        for topic in topics.TOPICS.values():
             with self.subTest(topic=topic.id):
                 self.assertTrue(topic.says.strip())
-                self.assertTrue(any(e.topic is topic for e in entries()), "a topic with no entry")
+                held = any(e.topic is topic for e in entries())
+                if topic.id in NO_ENTRY_YET:
+                    self.assertTrue(NO_ENTRY_YET[topic.id].strip(), "a topic with no entry yet says why")
+                    self.assertFalse(held, "it holds an entry now: delist it from NO_ENTRY_YET")
+                else:
+                    self.assertTrue(held, "a topic with no entry")
 
     def test_every_read_declares_its_path_values_as_required_options(self):
         for r in api.READS.values():
@@ -121,7 +133,7 @@ class EveryEntrySaysItself(unittest.TestCase):
     def test_a_handler_that_asks_for_an_undeclared_option_fails(self):
         ctx = api.Ctx(api.settings_mod.EngineSettings(), "test", lambda op: None)
         hidden = api.Read("hidden", "/hidden", "asks for what it does not declare", lambda c, p: p.get("hidden"),
-                          topic=api.TABLE, options=(), answer=(), example=api.Example.of())
+                          topic=topics.TABLE, options=(), answer=(), example=api.Example.of())
         with self.assertRaises(api.Undeclared):
             api.perform(hidden, ctx, {})
         told = api.Options("told", (api.Field("a", "one"), api.Field("b", "two", False)), {"a": "1"})
@@ -142,7 +154,7 @@ class EveryEntrySaysItself(unittest.TestCase):
         def named(table: dict[str, Any]) -> set[tuple[str, str]]:
             return {(kind, e["name"]) for kind in ("reads", "actions", "streams") for e in table[kind]}
 
-        for topic in api.TOPICS:
+        for topic in topics.TOPICS:
             with self.subTest(topic=topic):
                 got = asked(topic=topic)
                 self.assertEqual(named(got), {(k, e.name) for k, es in (("reads", api.READS.values()),
@@ -160,7 +172,7 @@ class EveryEntrySaysItself(unittest.TestCase):
                 self.assertEqual(named(asked(entry=shared)), {("reads", shared), ("actions", shared)})
         whole = asked()
         self.assertEqual(len(named(whole)), len(api.READS) + len(api.ACTIONS) + len(api.STREAMS))
-        self.assertEqual([t["id"] for t in whole["topics"]], list(api.TOPICS))
+        self.assertEqual([t["id"] for t in whole["topics"]], list(topics.TOPICS))
         for read in whole["reads"]:
             self.assertTrue({"topic", "options", "answer", "example"} <= set(read))
         for action in whole["actions"]:
@@ -176,10 +188,14 @@ class EveryEntrySaysItself(unittest.TestCase):
     def test_the_api_document_is_the_table(self):
         text = apidoc.render(api.describe())
         heads = [m.group(1) for m in re.finditer(r"^## (\S+)$", text, re.M)]
-        self.assertEqual(heads, list(api.TOPICS))
-        for topic in api.TOPICS:
+        self.assertEqual(heads, list(topics.TOPICS))
+        for topic in topics.TOPICS:
             start = text.index(f"\n## {topic}\n")
-            part = text[start:text.find("\n## ", start + 1) if topic != list(api.TOPICS)[-1] else len(text)]
+            part = text[start:text.find("\n## ", start + 1) if topic != list(topics.TOPICS)[-1] else len(text)]
+            if topic in NO_ENTRY_YET:
+                with self.subTest(topic=topic):
+                    self.assertIn("No read or action yet", part)
+                    self.assertIn(f"`factory {topic}`", part)
             for e in entries():
                 if e.topic.id != topic:
                     continue

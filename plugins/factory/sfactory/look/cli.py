@@ -7,7 +7,6 @@ draw (how it looks is evidence for the person, never a failure) or the design's 
 
 from __future__ import annotations
 
-import argparse
 import json
 import os
 import sys
@@ -15,6 +14,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from .. import cliparse
 from .. import causes
 from .. import config as config_mod
 from .. import hostos
@@ -27,7 +27,7 @@ NOT_LOOKED = causes.TEMPFAIL  # the catalog's default `transient_exits`: the wor
 def main(argv: list[str], cfg: config_mod.Config,
          open_driver: Callable[[config_mod.Config], Driver] | None = None) -> int:
     """`open_driver` is the seam a test gives a `MemoryDriver` through; the route passes none (Chrome)."""
-    ap = argparse.ArgumentParser(prog="factory look", description=__doc__.split("\n\n")[0])
+    ap = cliparse.Parser(prog="factory look", description=__doc__.split("\n\n")[0])
     ap.add_argument("design", nargs="?", help="the design file (`factory task design-path KEY`)")
     ap.add_argument("--check", action="store_true", help="say whether the `## Looks` block and the `look:ID` citations are "
                                                          "well formed; nothing about this project or machine")

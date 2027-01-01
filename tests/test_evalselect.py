@@ -199,9 +199,10 @@ class Run(unittest.TestCase):
                 self.assertIn("must name a plugin folder of this project", said[0])
 
     def test_its_command_line_needs_run_and_the_command(self):
-        for argv in ([], ["run"], ["run", "--"], ["list", "--", "true"]):
-            with self.subTest(argv), mock.patch("sys.stderr"):
-                self.assertEqual(evalselect.main(argv, self.cfg), 2)
+        for argv in ([], ["run"], ["run", "--"], ["list", "--", "true"]):  # its parser refuses: argparse's status 2
+            with self.subTest(argv), mock.patch("sys.stderr"), self.assertRaises(SystemExit) as refused:
+                evalselect.main(argv, self.cfg)
+            self.assertEqual(refused.exception.code, 2)
 
 
 def git(root: Path, *args: str) -> None:

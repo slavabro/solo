@@ -34,6 +34,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
+from .. import cliparse
 from .. import board as board_mod
 from .. import sdlc
 from ..config import Config, factory_folder
@@ -199,7 +200,7 @@ def render_task(c: board_mod.Card, b: board_mod.Board, flows: list[tuple[board_m
 
 
 def parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="factory task", description="the project's tasks, in its tracker")
+    p = cliparse.Parser(prog="factory task", description="the project's tasks, in its tracker")
     sub = p.add_subparsers(dest="cmd", required=True)
     bd = sub.add_parser("board", help="the backlog: board, list or plan")
     bd.add_argument("--view", choices=board_mod.VIEWS, default="board")

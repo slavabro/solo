@@ -4,6 +4,9 @@ Solo: the system that turns the principal's ideas into shipped code, in every re
 laptop. Direction and the big picture (the company, the houses, who runs what): docs/VISION.md; work: docs/BACKLOG.md. Projects consume it: code, skills, hooks and checks
 never name a project's domain, paths or people (docs may cite a consumer as an example).
 
+For any fact about the system (a run, its outputs, its cost, time, a failure, a log), start at `factory find WORDS`,
+before reading its files or stores.
+
 ## Rules
 
 1. **Foundation first, no technical debt.** Build the right base before what stands on it, the way it is meant
@@ -72,7 +75,7 @@ claude plugin validate --strict . && claude plugin validate --strict plugins/fac
   bindings with their conformance suite); the factory supplies it, the product runs it (D-15).
 - **A read or an action:** an entry in `engine/engine/api.py` with its topic, its options (a read) or fields (an
   action), a read's answer keys and one example; `engine/tests/test_every_entry.py` runs it. An agent learns the API
-  from `factory engine get / topic=…` (or `entry=…`) and `factory doc show api`, never from the stores.
+  as the opening paragraph says (`factory find WORDS`), never from the stores.
 - **A setting a face saves:** a kind in `plugins/factory/sfactory/settingskinds.py`, saved by the `settings.change` action (`docs/factory-sdlc.md`, "A settings change is a flow run"),
   and named on the read that shows it and the action that changes it (`settings=` in `engine/api.py`; rule 12).
 - **A setting key:** its home, code (`.factory.toml`, by PR) or factory (`factory/config`, live), is set once in

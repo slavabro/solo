@@ -13,6 +13,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 from ..causes import TEMPFAIL
+from .. import cliparse
 from .. import config as config_mod
 from .. import engine as install
 from ..events import commit_of, git_conflicts
@@ -53,7 +54,7 @@ def ci_log(cfg: config_mod.Config) -> Callable[[str], str]:
 
 def parser(repo: Path | None = None) -> argparse.ArgumentParser:
     """`factory pr`'s commands: the flow's script steps run them, never an agent (guard.py refuses the whole family)."""
-    ap = argparse.ArgumentParser(prog="factory pr", description=__doc__)
+    ap = cliparse.Parser(prog="factory pr", description=__doc__)
     sub = ap.add_subparsers(dest="action", required=True)
     checks = sub.add_parser("checks", help="run the full tests on the pull request's head, read once: started on a "
                             "head with none; 0 passed, 1 red (the failed jobs' log is printed last), closed or refused, "

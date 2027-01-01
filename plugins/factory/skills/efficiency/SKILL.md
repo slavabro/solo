@@ -1,6 +1,6 @@
 ---
 name: efficiency
-description: Finds where agent sessions, factory runs and an app's own model calls waste tokens or repeat work — scans the transcripts and runtime usage, samples the worst sessions, and turns each pattern into a concrete fix (skill line, hook, CLAUDE.md change, script, model switch, cache) filed as a task or a small factory PR. Use when asked to review token spend, session efficiency or agent waste, or when a scheduled factory efficiency run starts.
+description: Finds where agent sessions, factory runs and an app's own model calls waste tokens or repeat work, and turns each pattern into a concrete fix filed as a task or a small factory PR. Use when asked to review token spend, session efficiency or agent waste, or when a scheduled factory efficiency run starts.
 argument-hint: "[--since 7d] [--all] [--report-only]"
 metadata:
   department: upkeep
