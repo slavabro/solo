@@ -1029,3 +1029,10 @@ The existing tests that call reads through `perform`, and must keep passing with
   same condition (`desk/server.py`), not as an `ops.OpError`, which would be a plain 400 `refused`. Its sentence is
   `cli.engine_off(settings)`, the one `run` also gives when it connects for every other command. Test 14 holds both:
   the code and the one sentence.
+- [ ] The build, sent back by the review's bar (build 8): `feeds.py`, the kind-agnostic registry, imported `rescue`
+  to word `FeedView.reason`. Recommended, and built: a kind owns its reasons (`Kind.reasons`, which delivery's
+  `register` fills from `rescue.Reason`), `verdict` and `reason` say themselves in no one kind's words, and the
+  `feeds` read gains one key, `reasons`: the words the feed's kind gives a verdict's reason, from its `Kind`. That
+  key is one more than the `feeds` row of the answer table above lists (it now ends `verdict, reason, reasons`).
+  It is how each kind's reasons are shown where the kinds are read, so no face or document names delivery's
+  values in the registry.

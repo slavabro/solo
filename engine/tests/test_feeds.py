@@ -485,10 +485,12 @@ class FeedVerdictToViewTest(unittest.IsolatedAsyncioTestCase):
         return Client()
 
     async def test_the_workflows_verdict_and_reason_reach_the_view(self):
+        from engine import rescue
         status = self.workflow().status()
         (view,) = await feeds.views(self.client(status), EngineSettings(), (False, "off"))
         self.assertEqual((view.kind, view.subject, view.verdict, view.reason),
                          ("delivery", MACHINE, "engine rescue unpassed: none passed", "unpassed"))
+        self.assertEqual(view.reasons, tuple(rescue.Reason))  # the words its kind declares, not the feed registry's
         self.assertIn("x/y: started #3", view.message)  # the news stays in the message, apart
 
     async def test_the_snapshot_asks_the_delivery_feed_alone_and_nothing_when_it_cannot(self):

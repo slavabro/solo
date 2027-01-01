@@ -25,7 +25,6 @@ from temporalio.client import Client, WorkflowExecutionStatus
 from temporalio.common import WorkflowIDConflictPolicy, WorkflowIDReusePolicy
 from temporalio.service import RPCError, RPCStatusCode
 
-from engine import rescue
 from engine.models import MACHINE, EmitInput, FeedRef, FeedResult, FeedState
 from engine.readings import Readings
 from engine.settings import TASK_QUEUE, EngineSettings
@@ -63,6 +62,7 @@ class Kind:
     # webhook provider → the readings an event changed, (reading kind, subject): the read it pushes reads them again
     stale: Mapping[str, Callable[[EngineSettings, str, dict[str, Any]], list[tuple[str, str]]]] = \
         field(default_factory=dict)
+    reasons: tuple[str, ...] = ()  # the words its reads' verdict has as its reason (empty: its reads hold no verdict)
 
 
 KINDS: dict[str, Kind] = {}
@@ -169,10 +169,11 @@ class FeedView:
     push: bool = field(metadata={"says": "whether a webhook tells it of change, besides the pull"})
     why_not_push: str = field(metadata={"says": "why it pulls only (\"\": it is pushed to)"})
     verdict: str = field(default="", metadata={"says": "a state its last read holds of its subject, kept apart from "
-                                                       "its news: for delivery, what the engine's rescue does or why "
-                                                       "not, when a repo is ahead of the engine (\"\": none is)"})
-    reason: str = field(default="", metadata={"says": "that verdict's kind, as a word: for delivery, one of "
-                                                      f"{', '.join(rescue.Reason)} (\"\": a feed that holds none)"})
+                                                       "its news, in words (\"\": none is)"})
+    reason: str = field(default="", metadata={"says": "that verdict's kind, as a word: one of its kind's reasons "
+                                                      "(\"\": none)"})
+    reasons: tuple[str, ...] = field(default=(), metadata={"says": "the words its kind gives a verdict's reason "
+                                                                   "(empty: its kind holds no verdict)"})
 
 
 async def status(client: Client, kind: str, subject: str) -> dict[str, Any]:
@@ -195,7 +196,7 @@ def view_of(kind_name: str, subject: str, got: Mapping[str, Any], push: tuple[bo
         reconcile_seconds=int(got.get("reconcile_seconds", 0)), ok=got.get("ok"), message=str(got.get("message", "")),
         changed=int(got.get("changed", 0) or 0), read_at=got.get("read_at"),
         push=on and has_hook, why_not_push=("" if on and has_hook else why if not on else "no webhook concerns it"),
-        verdict=str(got.get("verdict", "")), reason=str(got.get("reason", "")))
+        verdict=str(got.get("verdict", "")), reason=str(got.get("reason", "")), reasons=kind.reasons if kind else ())
 
 
 async def views(client: Client, settings: EngineSettings, push: tuple[bool, str]) -> list[FeedView]:

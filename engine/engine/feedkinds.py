@@ -149,7 +149,8 @@ def _delivery_stale(settings: EngineSettings, event: str, payload: dict[str, Any
 
 register(Kind("delivery", "what ships next into each product's environments, and production's changes",
               subjects=_delivery_subjects, read=_delivery_read,
-              hooks={"github": _delivery_hook}, stale={"github": _delivery_stale}))
+              hooks={"github": _delivery_hook}, stale={"github": _delivery_stale},
+              reasons=tuple(r.value for r in rescue.Reason)))
 
 
 # ---- config --------------------------------------------------------------------------------------------------------
