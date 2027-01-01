@@ -30,6 +30,10 @@ again. CI keeps running the engine's tests as it does today.
   New resources: `infra` (the compose file and Temporal's config), `lock` (the lock file as a file) and `histories` (the recorded histories). Adds the `overrides` entries that name them, plus `//:docs`, `//:home` and `tests/test_runlog.py`, on each module that reads them
 - `plugins/factory/BUILD`
   `overrides` on the two plugin modules the engine's tests run that name another file of the checkout: `sfactory/engine.py` gets `engine:infra` and `//:home`; `sfactory/org.py` gets `//:home`. Each entry keeps `:data`, because Pants replaces the target's `dependencies` with the entry's
+- `engine/tests/test_flow_engine.py`
+  Departure from the plan: one test turns the engine's upkeep schedule off and its runs wait for `go`, so no pass over the outbox sends what the test's second send is to answer for. Its assertions are unchanged
+- `runtime/BUILD`
+  Departure from the plan: the same declarations for the runtime's tests (the golden runs' fixtures, and the modules a test loads by name or runs with `-m`)
 - `tests/isolation.py`
   Each import root the test tool gives as a relative path goes onto `PYTHONPATH` as an absolute folder. A child process a test starts (a Desk, `python -c`) then imports from any folder. Under `unittest` nothing changes
 - `engine/tests/test_desk.py`

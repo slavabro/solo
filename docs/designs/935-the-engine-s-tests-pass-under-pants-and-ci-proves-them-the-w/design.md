@@ -30,6 +30,8 @@ the engine's tests as it does today.
 | 4 | `tests/isolation.py` | Modify | Each import root the test tool gives as a relative path goes onto `PYTHONPATH` as an absolute folder. A child process a test starts (a Desk, `python -c`) then imports from any folder. Under `unittest` nothing changes |
 | 5 | `tests/test_child_roots.py` | Create | A child started in another folder finds the tests' helpers and the factory's code, and every relative root of the process is on the children's path |
 | 6 | `engine/tests/test_desk.py` | Modify | `Isolated` records a fixture checkout, with its own origin, as the installed source, so a Desk test never reads the origin of the checkout that runs it. Adds a red-first test |
+| 7 | `engine/tests/test_flow_engine.py` | Modify | Departure from the plan, found in the tests step's second run: `OneRunAtATime.test_the_same_event_owed_and_sent_twice_starts_one_run` turns the upkeep schedule off and its runs' step waits for `go` (see Open Questions); its assertions are unchanged |
+| 8 | `runtime/BUILD` | Modify | Departure from the plan, the same classes in the runtime's tests: `fixtures` (the golden runs' files) on `tests/process_golden.py`, and the modules a test loads by name or runs with `-m` (`bad_sandbox_workflows.py`, the bindings' `__main__.py`) on their tests |
 
 ## Technical Design
 
