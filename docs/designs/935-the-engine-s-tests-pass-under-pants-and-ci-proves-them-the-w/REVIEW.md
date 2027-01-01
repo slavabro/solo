@@ -9,7 +9,7 @@ again. CI keeps running the engine's tests as it does today.
 
 - The failures come from a handful of causes, and none of them is in the engine's logic:
   - Some files are not declared to Pants: the compose file, the lock file, the recorded histories, one design doc,
-    `home/bin/factory`, and one plain-tests helper.
+    `home/bin/factory`, one plain-tests helper, and the modules a test runs with `python -m`.
   - Pants hides the plugin's `.claude-plugin/` folder by default.
   - A child process a test starts cannot find the sandbox's code.
   - Two Desk tests read the git origin of the checkout that runs them.
@@ -20,14 +20,14 @@ again. CI keeps running the engine's tests as it does today.
 ## New Files
 
 - `tests/test_child_roots.py`
-  A child started in another folder finds the tests' helpers and the factory's code, and every relative root of the process is on the children's path
+  A child started in another folder finds the tests' helpers and the factory's code, and a grandchild started in another folder finds the roots its parent was given relative to its folder
 
 ## Modified Files
 
 - `pants.toml`
   `[GLOBAL] pants_ignore.add` lets `.claude-plugin/` and `.github/` back in, the two dot-folders a test reads. Pants drops every other dot-folder, so `plugins/factory/.claude-plugin/plugin.json` (the manifest) was in no sandbox
 - `engine/BUILD`
-  New resources: `infra` (the compose file and Temporal's config), `lock` (the lock file as a file) and `histories` (the recorded histories). Adds the `overrides` entries that name them, plus `//:docs`, `//:home` and `tests/test_runlog.py`, on each module that reads them
+  New resources: `infra` (the compose file and Temporal's config), `lock` (the lock file as a file) and `histories` (the recorded histories). Adds the `overrides` entries that name them, plus `//:docs`, `//:home` and `tests/test_runlog.py`, on each module that reads them. Departure from the plan: `tests/test_desk.py` declares the Desk's `engine/desk/__main__.py`, which `DeskRestartTest` runs with `python -m engine.desk` and no import names
 - `plugins/factory/BUILD`
   `overrides` on the two plugin modules the engine's tests run that name another file of the checkout: `sfactory/engine.py` gets `engine:infra` and `//:home`; `sfactory/org.py` gets `//:home`. Each entry keeps `:data`, because Pants replaces the target's `dependencies` with the entry's
 - `engine/tests/test_flow_engine.py`
@@ -39,7 +39,7 @@ again. CI keeps running the engine's tests as it does today.
 - `engine/tests/test_desk.py`
   `Isolated` records a fixture checkout, with its own origin, as the installed source, so a Desk test never reads the origin of the checkout that runs it. Adds a red-first test
 
-Totals: 1 new, 5 modified, 0 deleted
+Totals: 1 new, 7 modified, 0 deleted
 
 ## Key Decisions
 

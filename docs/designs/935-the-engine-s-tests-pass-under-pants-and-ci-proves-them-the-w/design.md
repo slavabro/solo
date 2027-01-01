@@ -9,10 +9,10 @@ Since task 899, a machine's `tests` group runs every Python test through Pants. 
 - 280 failed in run `feature-delivery-20270101-072252-macbook-pro-m4-0000` (tests-1).
 - On main on 1 Jan, 25 of the engine's 60 test files failed.
 
-So every change that touches `engine/` stops at its tests step. The failures come from five causes, none of them in the
+So every change that touches `engine/` stops at its tests step. The failures come from four causes, none of them in the
 engine's logic:
 
-- Undeclared files.
+- Undeclared files, among them modules a test runs with `-m`.
 - A dot-folder that Pants hides.
 - Relative import roots in child processes.
 - Desk tests that read the git origin of the checkout that runs them.
@@ -25,13 +25,13 @@ the engine's tests as it does today.
 | # | File | Action | Description |
 |---|------|--------|-------------|
 | 1 | `pants.toml` | Modify | `[GLOBAL] pants_ignore.add` lets `.claude-plugin/` and `.github/` back in, the two dot-folders a test reads. Pants drops every other dot-folder, so `plugins/factory/.claude-plugin/plugin.json` (the manifest) was in no sandbox |
-| 2 | `engine/BUILD` | Modify | New resources: `infra` (the compose file and Temporal's config), `lock` (the lock file as a file) and `histories` (the recorded histories). Adds the `overrides` entries that name them, plus `//:docs`, `//:home` and `tests/test_runlog.py`, on each module that reads them |
+| 2 | `engine/BUILD` | Modify | New resources: `infra` (the compose file and Temporal's config), `lock` (the lock file as a file) and `histories` (the recorded histories). Adds the `overrides` entries that name them, plus `//:docs`, `//:home` and `tests/test_runlog.py`, on each module that reads them. Departure from the plan, found in the tests step's second run: `tests/test_desk.py` declares `engine/engine/desk/__main__.py`, the module `DeskRestartTest` runs with `python -m engine.desk` and no import names (cause 10) |
 | 3 | `plugins/factory/BUILD` | Modify | `overrides` on the two plugin modules the engine's tests run that name another file of the checkout: `sfactory/engine.py` gets `engine:infra` and `//:home`; `sfactory/org.py` gets `//:home`. Each entry keeps `:data`, because Pants replaces the target's `dependencies` with the entry's |
 | 4 | `tests/isolation.py` | Modify | Each import root the test tool gives as a relative path goes onto `PYTHONPATH` as an absolute folder. A child process a test starts (a Desk, `python -c`) then imports from any folder. Under `unittest` nothing changes |
-| 5 | `tests/test_child_roots.py` | Create | A child started in another folder finds the tests' helpers and the factory's code, and every relative root of the process is on the children's path |
+| 5 | `tests/test_child_roots.py` | Create | A child started in another folder finds the tests' helpers and the factory's code, and a grandchild started in another folder finds the roots its parent was given relative to its folder |
 | 6 | `engine/tests/test_desk.py` | Modify | `Isolated` records a fixture checkout, with its own origin, as the installed source, so a Desk test never reads the origin of the checkout that runs it. Adds a red-first test |
 | 7 | `engine/tests/test_flow_engine.py` | Modify | Departure from the plan, found in the tests step's second run: `OneRunAtATime.test_the_same_event_owed_and_sent_twice_starts_one_run` turns the upkeep schedule off and its runs' step waits for `go` (see Open Questions); its assertions are unchanged |
-| 8 | `runtime/BUILD` | Modify | Departure from the plan, the same classes in the runtime's tests: `fixtures` (the golden runs' files) on `tests/process_golden.py`, and the modules a test loads by name or runs with `-m` (`bad_sandbox_workflows.py`, the bindings' `__main__.py`) on their tests |
+| 8 | `runtime/BUILD` | Modify | Departure from the plan, the same classes in the runtime's tests: `fixtures` (the golden runs' files) on `tests/process_golden.py`, and the modules a test loads by name or runs with `-m` (`bad_sandbox_workflows.py`, the bindings' `__main__.py`) on their tests, the class of cause 10 |
 
 ## Technical Design
 
@@ -45,9 +45,10 @@ the engine's tests as it does today.
 | 4 | 1 `<sandbox>/docs/designs/design-system.md` | `test_desk_design` reads `ROOT / "docs/designs/design-system.md"` | `//:docs` on `test_desk_design` |
 | 5 | `home/bin/factory` not found (`test_pin` and the tests whose flows run it) | eight engine tests run or symlink `ROOT / "home" / "bin" / "factory"` (`test_actions`, `test_backlog_engine`, `test_config_live`, `test_flow_engine`, `test_flows_desk`, `test_pin`, `test_scenarios`, `test_support`). `sfactory/engine.py` and `sfactory/org.py` name `home/` too | `//:home` on each of them |
 | 6 | `GitHubReadTest…manifests_names` (`'' != 'solo'`) | Pants's default `pants_ignore` drops every `.*/` folder before a glob runs, so `plugins/factory:data` never holds `.claude-plugin/plugin.json` | `pants.toml`: `pants_ignore.add = ["!.claude-plugin/", "!.github/"]` |
-| 7 | `No module named 'factory_runtime'` (2: `test_figures_imports_no_page`, and `DeskRestartTest`, "the desk never answered"), and `engine/tests/test_isolation.py` | Pants gives pytest its source roots as relative paths (`.:engine:plugins/factory:runtime:tests`), and the pex passes them on to children as they are. A child started in `engine/` looks for `engine/runtime` | `tests/isolation.py`, which every test process imports first, puts each relative root on `PYTHONPATH` as an absolute folder |
+| 7 | `No module named 'factory_runtime'` (2: `test_figures_imports_no_page`, and `DeskRestartTest`, "the desk never answered", which had cause 10 too), and `engine/tests/test_isolation.py` | Pants gives pytest its source roots as relative paths (`.:engine:plugins/factory:runtime:tests`), and the pex passes them on to children as they are. A child started in `engine/` looks for `engine/runtime` | `tests/isolation.py`, which every test process imports first, puts each relative root on `PYTHONPATH` as an absolute folder |
 | 8 | `No module named 'test_runlog'` (1) | `test_isolation`'s child imports `tests/test_runlog.py` by a path it builds, which Pants cannot infer | `tests/test_runlog.py` declared on `test_isolation` |
 | 9 | `ClockTest` (`unexpectedly None`) and `test_live_reads` ("no page tries overview.plan on /") | `Isolated` leaves no installed source recorded, so `install.deploy_source()` falls back to `install.FACTORY`, the checkout the code runs from, and asks for its git origin. The sandbox has no `.git`, so `enginedeploy.plan` is `None` | `Isolated` records a fixture checkout with its own origin |
+| 10 | `DeskRestartTest` still "the desk never answered" (found in the tests step's second run), and the runtime's `test_live_client.FolderTest` (`No module named factory_runtime.live.bindings.web.__main__`) | a test runs a module with `python -m` (`engine.desk`, a binding's `__main__.py`) that no import names, so Pants leaves it out of the sandbox | the module declared on the test that runs it: `engine/engine/desk/__main__.py` on `tests/test_desk.py` in `engine/BUILD`; the runtime's in `runtime/BUILD` (Files row 8) |
 
 ### Where a declaration goes
 
@@ -109,6 +110,8 @@ python_tests(
         "tests/test_pins.py": {"dependencies": [":lock", ":infra"]},
         # its child imports the plain tests' helper by a path it builds (sys.path.insert), which no import names
         "tests/test_isolation.py": {"dependencies": ["tests/test_runlog.py"]},
+        # DeskRestartTest runs the desk as its service does (`python -m engine.desk`), a module no import names
+        "tests/test_desk.py": {"dependencies": ["engine/engine/desk/__main__.py:../../code"]},
     },
 )
 # The engine's Python as text, for a test of another area that scans it: it brings none of its imports (no Temporal)
@@ -149,6 +152,7 @@ if _ROOTS:
 folder: the import roots the test tool gives a test as paths relative to its sandbox reach the child as absolute ones
 (tests/isolation.py)."""
 
+import json
 import os
 import subprocess
 import sys
@@ -158,19 +162,33 @@ import unittest
 import isolation  # noqa: F401 — the user's state is never touched, and the children get the roots
 
 
+# a child that exits 0 when it finds the tests' helpers and the factory's code
+FIND = ("import importlib.util, sys; "
+        "sys.exit(0 if all(importlib.util.find_spec(m) for m in ('isolation', 'sfactory')) else 1)")
+
+
 class AChildFindsTheRoots(unittest.TestCase):
     def test_a_child_started_in_another_folder_finds_the_tests_helpers_and_the_factorys_code(self):
-        code = ("import importlib.util, sys; "
-                "sys.exit(0 if all(importlib.util.find_spec(m) for m in ('isolation', 'sfactory')) else 1)")
         with tempfile.TemporaryDirectory() as elsewhere:
-            done = subprocess.run([sys.executable, "-c", code], cwd=elsewhere, capture_output=True, text=True)
+            done = subprocess.run([sys.executable, "-c", FIND], cwd=elsewhere, capture_output=True, text=True)
         self.assertEqual(done.returncode, 0, done.stderr)
 
-    def test_every_relative_root_of_this_process_is_on_the_childrens_path_as_an_absolute_folder(self):
-        given = os.environ.get("PYTHONPATH", "").split(os.pathsep)
-        for root in (p for p in sys.path if p and not os.path.isabs(p)):
-            with self.subTest(root):
-                self.assertIn(os.path.abspath(root), given)
+    def test_a_grandchild_finds_the_roots_its_parent_was_given_relative_to_its_folder(self):
+        root = os.path.dirname(os.path.dirname(os.path.abspath(isolation.__file__)))
+        given = ["tests", os.path.join("plugins", "factory")]
+        # the child is given its roots as the test tool gives them (relative, on sys.path: Python makes a relative
+        # PYTHONPATH absolute itself), imports isolation first as every test does, and starts a grandchild elsewhere
+        child = ("import json, os, subprocess, sys; "
+                 f"sys.path[:0] = {given!r}; "
+                 "import isolation; "
+                 "print(json.dumps([p for p in sys.path if p and not os.path.isabs(p)]), flush=True); "
+                 f"sys.exit(subprocess.run([sys.executable, '-c', {FIND!r}], cwd=sys.argv[1]).returncode)")
+        env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+        with tempfile.TemporaryDirectory() as elsewhere:
+            done = subprocess.run([sys.executable, "-c", child, elsewhere], cwd=root, env=env, capture_output=True,
+                                  text=True)
+        self.assertEqual(json.loads(done.stdout.splitlines()[0] if done.stdout else "[]"), given, done.stderr)
+        self.assertEqual(done.returncode, 0, done.stderr)
 
 
 if __name__ == "__main__":
@@ -218,16 +236,21 @@ class Isolated:
 
 class AnIsolatedDeskReadsNoCheckoutOfItsOwn(unittest.TestCase, Isolated):
     def test_its_deploy_plan_comes_from_the_fixtures_source_whatever_checkout_runs_the_tests(self):
-        from sfactory import enginedeploy, gitfacts
-
         base = self.isolate(self)
         elsewhere = leftovers.Folder()
         self.addCleanup(elsewhere.cleanup)
-        with mock.patch.object(install, "FACTORY", Path(elsewhere.name)):  # no git, as a test's sandbox is
+        made, real = [], install.deploy_source
+
+        def seen(*args, **kwargs):  # the source the plan is built from, as it returns it
+            made.append(real(*args, **kwargs))
+            return made[-1]
+
+        with (mock.patch.object(install, "FACTORY", Path(elsewhere.name)),  # no git, as a test's sandbox is
+              mock.patch.object(install, "deploy_source", seen)):
             got = enginedeploy.plan(base)
-            origin = gitfacts.origin_url(Path(install.recorded_source() or ""))
+        self.assertEqual([source.url for source in made], [self.ORIGIN])
         self.assertIsNotNone(got)
-        self.assertEqual(origin, self.ORIGIN)
+        self.assertEqual(got.source, install.home_form(made[0].root))
 ```
 
 ## Principles
@@ -297,8 +320,8 @@ class AnIsolatedDeskReadsNoCheckoutOfItsOwn(unittest.TestCase, Isolated):
 | # | Test | File | Kind or tier | Description |
 |---|------|------|--------------|-------------|
 | 1 | `test_a_child_started_in_another_folder_finds_the_tests_helpers_and_the_factorys_code` | `tests/test_child_roots.py` | tests (Pants) | A child with `cwd` in a temporary folder finds `isolation` and `sfactory`. It fails under Pants before the `isolation.py` change |
-| 2 | `test_every_relative_root_of_this_process_is_on_the_childrens_path_as_an_absolute_folder` | `tests/test_child_roots.py` | tests (Pants) | Each relative `sys.path` entry is on `PYTHONPATH`, absolute |
-| 3 | `test_its_deploy_plan_comes_from_the_fixtures_source_whatever_checkout_runs_the_tests` | `engine/tests/test_desk.py` | tests (Pants), and it runs under unittest | With `install.FACTORY` at a folder with no git, `enginedeploy.plan` is not `None` and the origin is the fixture's. It fails before the `Isolated` change, under unittest too |
+| 2 | `test_a_grandchild_finds_the_roots_its_parent_was_given_relative_to_its_folder` | `tests/test_child_roots.py` | tests (Pants), and it runs under unittest | A child given `tests` and `plugins/factory` as relative `sys.path` entries (as the test tool gives them) imports `isolation`, and a grandchild it starts in a temporary folder finds `isolation` and `sfactory`. It asserts the child saw both relative roots, and fails before the `isolation.py` change, under unittest too |
+| 3 | `test_its_deploy_plan_comes_from_the_fixtures_source_whatever_checkout_runs_the_tests` | `engine/tests/test_desk.py` | tests (Pants), and it runs under unittest | With `install.FACTORY` at a folder with no git, the one source `enginedeploy.plan` is built from has the fixture's origin, and the plan's `source` is that source's folder. It fails before the `Isolated` change, under unittest too |
 | 4 | the engine's failing tests, unchanged (the 280 in the 926 run; the 25 files on main, among them `test_isolation`, `test_pin` and `test_pins`) | `engine/tests/` | tests (Pants), this run's tests step | `pants test engine/tests::` passes |
 
 Fixtures reused: `leftovers.Folder` and `Isolated` in `engine/tests/test_desk.py`, and `tests/isolation.py`'s state.
@@ -314,6 +337,7 @@ Fixtures reused: `leftovers.Folder` and `Isolated` in `engine/tests/test_desk.py
 7. [x] Run the tests named in Testing Approach and fix what they report:
    - `(cd engine && python -m unittest tests.test_desk.AnIsolatedDeskReadsNoCheckoutOfItsOwn tests.test_desk.GitHubReadTest tests.test_isolation tests.test_pin tests.test_pins)`
      under unittest;
+   - `(cd tests && python3 -m unittest test_child_roots.AChildFindsTheRoots.test_a_grandchild_finds_the_roots_its_parent_was_given_relative_to_its_folder)` under unittest;
    - tests 1, 2 and 4 under Pants, in this run's tests step.
 
 ## Acceptance Criteria

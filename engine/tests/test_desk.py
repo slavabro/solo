@@ -614,16 +614,21 @@ class Isolated:
 
 class AnIsolatedDeskReadsNoCheckoutOfItsOwn(unittest.TestCase, Isolated):
     def test_its_deploy_plan_comes_from_the_fixtures_source_whatever_checkout_runs_the_tests(self):
-        from sfactory import enginedeploy, gitfacts
-
         base = self.isolate(self)
         elsewhere = leftovers.Folder()
         self.addCleanup(elsewhere.cleanup)
-        with mock.patch.object(install, "FACTORY", Path(elsewhere.name)):  # no git, as a test's sandbox is
+        made, real = [], install.deploy_source
+
+        def seen(*args, **kwargs):  # the source the plan is built from, as it returns it
+            made.append(real(*args, **kwargs))
+            return made[-1]
+
+        with (mock.patch.object(install, "FACTORY", Path(elsewhere.name)),  # no git, as a test's sandbox is
+              mock.patch.object(install, "deploy_source", seen)):
             got = enginedeploy.plan(base)
-            origin = gitfacts.origin_url(Path(install.recorded_source() or ""))
+        self.assertEqual([source.url for source in made], [self.ORIGIN])
         self.assertIsNotNone(got)
-        self.assertEqual(origin, self.ORIGIN)
+        self.assertEqual(got.source, install.home_form(made[0].root))
 
 
 class Served:
