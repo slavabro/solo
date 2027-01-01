@@ -373,7 +373,7 @@ Fixtures reused: `leftovers.Folder` and `Isolated` in `engine/tests/test_desk.py
 - [ ] Re-including `.claude-plugin/` gives `//:manifest` its file for the first time, so `tests/test_skillcheck.py` now
   reads it under Pants, in CI's `pants test tests::` too. Recommended: keep it. It is the file that test declares, and
   this is the reading it had under unittest.
-- [x] Split into sub-tasks? No. Six files, one cohesive change.
+- [x] Split into sub-tasks? No. One cohesive change.
 - [ ] The tests step's second run found `OneRunAtATime.test_the_same_event_owed_and_sent_twice_starts_one_run`
   failing with no sandbox cause. The engine's own passes over the outbox (the upkeep pass every 180 s, and the news of
   a run's end) sent the owed event before the test's second send could answer for it. Recommended: the test turns
