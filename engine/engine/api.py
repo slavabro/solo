@@ -127,6 +127,11 @@ class Refused(Exception):
         self.status, self.code = status, code
 
 
+def engine_down(message: str) -> Refused:
+    """The one refusal every face gives when the engine does not answer: 503 `engine-down`, in the caller's words."""
+    return Refused(message, 503, "engine-down")
+
+
 @dataclass(frozen=True)
 class Field:
     name: str

@@ -1594,7 +1594,7 @@ class Desk:
                                                   + (f"#step-{step}" if step else "")})
             return Response(409, pages.error_page(shown, "Not done", str(e), back))
         except EngineDown as e:
-            return Response(503, pages.error_page(shown, "Not done", str(e), back))
+            return Response(api.engine_down(str(e)).status, pages.error_page(shown, "Not done", str(e), back))
         except TimeoutError as e:
             return Response(504, pages.error_page(shown, "Not done", f"{_short(e)}; it may still finish — reload "
                                                                         "the page to see", back))
@@ -1778,7 +1778,7 @@ class Desk:
                 got = self.on_engine(settings, lambda client: hooks.receive(
                     client, settings, parts.path.removeprefix(f"{API_ROOT}/hooks/").strip("/"), req.headers, req.body))
             except (EngineDown, TimeoutError) as e:  # not an answer a provider should take as delivered: it retries
-                return refused_json(api.Refused(str(e) or "the engine took too long to answer", 503, "engine-down"))
+                return refused_json(api.engine_down(str(e) or "the engine took too long to answer"))
             if "data" in got.body:
                 return answer(got.status, api.body_json(got.body["data"]))
             return refused_json(api.Refused(got.body["error"]["message"], got.status, got.body["error"]["code"]))
@@ -1859,7 +1859,8 @@ class Desk:
         except api.Refused as e:
             status, text = e.status, api.error_json(e)
         except EngineDown as e:
-            status, text = 503, api.error_json(api.Refused(str(e), 503, "engine-down"))
+            refusal = api.engine_down(str(e))
+            status, text = refusal.status, api.error_json(refusal)
         except TimeoutError:
             still = getattr(entry, "still", None) if isinstance(entry, api.Read) else None
             if still is not None:  # a long poll (`flow-watch`): at the liveness bound it says so; its caller asks again

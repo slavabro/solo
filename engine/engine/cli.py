@@ -651,7 +651,7 @@ def engine_off(settings: EngineSettings) -> str:
 
 class Connect:
     """The engine's client, reached on first use: an entry that asks no engine (the table's own `routes`) answers
-    while it is off; one that asks is refused 503 `engine-down`, as the API refuses it, in `engine_off`'s words."""
+    while it is off; one that asks is refused by `api.engine_down`, as the API refuses it, in `engine_off`'s words."""
 
     def __init__(self, settings: EngineSettings) -> None:
         self._settings = settings
@@ -662,7 +662,7 @@ class Connect:
             try:
                 self._client = await get_client(self._settings.temporal)
             except Exception:  # noqa: BLE001 — refused, unreachable or not up yet: one sentence, never a traceback
-                raise api.Refused(engine_off(self._settings), 503, "engine-down") from None
+                raise api.engine_down(engine_off(self._settings)) from None
         return self._client
 
 
