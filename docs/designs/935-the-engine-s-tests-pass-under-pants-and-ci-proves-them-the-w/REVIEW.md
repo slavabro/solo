@@ -13,6 +13,8 @@ again. CI keeps running the engine's tests as it does today.
   - Pants hides the plugin's `.claude-plugin/` folder by default.
   - A child process a test starts cannot find the sandbox's code.
   - Two Desk tests read the git origin of the checkout that runs them.
+  - Three Desk tests scan this machine's agent transcripts for the cost pages, and time out on a machine that has run
+    a lot.
 - Each cause is fixed where it arises. No test is skipped or retried.
 - The proof is this run's own tests step. It runs every engine test under Pants, because the engine's BUILD file
   changed, and it must pass.
@@ -35,11 +37,13 @@ again. CI keeps running the engine's tests as it does today.
 - `runtime/BUILD`
   Departure from the plan: the same declarations for the runtime's tests (the golden runs' fixtures, and the modules a test loads by name or runs with `-m`)
 - `tests/isolation.py`
-  Each import root the test tool gives as a relative path goes onto `PYTHONPATH` as an absolute folder. A child process a test starts (a Desk, `python -c`) then imports from any folder. Under `unittest` nothing changes
+  Each import root the test tool gives as a relative path goes onto `PYTHONPATH` as an absolute folder. A child process a test starts (a Desk, `python -c`) then imports from any folder. Under `unittest` nothing changes. Departure from the plan: the tests get their own `CLAUDE_CONFIG_DIR`, so no test reads this machine's agent transcripts
+- `tests/repo/test_isolation.py`
+  Departure from the plan: a guard (`test_no_test_reads_this_machines_agent_transcripts`) that no test reads this machine's agent transcripts
 - `engine/tests/test_desk.py`
   `Isolated` records a fixture checkout, with its own origin, as the installed source, so a Desk test never reads the origin of the checkout that runs it. Adds a red-first test
 
-Totals: 1 new, 7 modified, 0 deleted
+Totals: 1 new, 8 modified, 0 deleted
 
 ## Key Decisions
 
