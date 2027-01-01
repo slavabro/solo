@@ -19,7 +19,9 @@ the engine's table of reads and actions names its topics from the same list. The
 3. `factory COMMAND --help` shows a command's options and its example. `factory engine get PATH --help` and
    `factory engine do NAME --help` show one entry's options, answer and example.
 
-`factory find WORDS` searches topics, commands and the engine's entries. Every parser is one shared class, so a
+`factory find WORDS` searches the topics and the CLI's commands, and the engine's entries through the `/` read's new
+`words` option: the search of the table is a read of the table, so the API and the Desk answer it too (CLAUDE.md rule
+12). Every parser is one shared class, so a
 subcommand that does not exist answers with the nearest ones and the `find` line. A skill in the factory plugin
 carries a one-line pointer to `factory find` into every session of every project, and Solo's `CLAUDE.md` carries the
 same pointer.
@@ -29,12 +31,12 @@ same pointer.
 | # | File | Action | Description |
 |---|------|--------|-------------|
 | 1 | `plugins/factory/sfactory/topics.py` | Create | The areas of the system, declared once: `Topic` and `TOPICS`. It holds the twelve topics moved from `engine/engine/api.py` and two new ones for what only the CLI has: `checks` (rules, practices, reviewers, lints) and `docs` (documents and pages). Both the engine's table and the CLI's commands name a topic from it. |
-| 2 | `plugins/factory/sfactory/cliparse.py` | Create | The one parser class every `factory` command builds (`Parser`). It also matches asked words to what exists: `Item`, `words`, `rank`, `nearest`, `unknown` and `rows`. A subcommand that does not exist answers with its nearest siblings and the `factory find` line on stderr, exit 2, and never with the whole usage. |
-| 3 | `plugins/factory/sfactory/clihelp.py` | Create | The help and the search, drawn from the declarations. `Command` is the shape of one entry of the table. `overview` is level 1, `topic_page` level 2, `entries` turns the engine's table into items, and `found` is `factory find`. |
+| 2 | `plugins/factory/sfactory/cliparse.py` | Create | The one parser class every `factory` command builds (`Parser`). It also matches asked words to what exists: `Item`, `words`, `rank`, `spelled`, `nearest`, `unknown` and `rows`. A subcommand that does not exist answers with its nearest siblings and the `factory find` line on stderr, exit 2, and never with the whole usage. `spelled` is the factory's one "a name spelled like this one" matcher. |
+| 3 | `plugins/factory/sfactory/clihelp.py` | Create | The help and the search, drawn from the declarations. `Command` is the shape of one entry of the table. `overview` is level 1, `topic_page` level 2, `entries` turns the engine's table into items, `searched` is the `/` read's `words` answer (the engine calls it), and `found` is `factory find`: the CLI's topics and commands ranked here, then the entries the read found. |
 | 4 | `plugins/factory/sfactory/cli.py` | Modify | The dispatch becomes one table, `COMMANDS`, plus `BY_NAME`, in place of the `if` chain, the hand-written usage docstring and the placeholder subparsers. `main` answers `factory` alone (level 1) and `factory TOPIC` (level 2). It adds the example after `--help`, and answers an unknown command with the nearest ones. Three further changes: the new `find` command; `rules`, `notify` and `flows` parsed by `cliparse.Parser`; and the commands this module parses itself move into `local`. |
-| 5 | `plugins/factory/sfactory/apidoc.py` | Modify | `entry(item, kind)`: one read, action or stream as the document says it. `render` builds the whole document from it, and `factory engine get PATH --help` prints it. A topic with no entry of the table (a CLI-only topic) is left out of the document. |
-| 6 | `plugins/factory/sfactory/engine.py` | Modify | `HOST_COMMANDS` now declares each host command's sentence and options (`Host`), and `_options` reads them from there. `usage()` and `own_help()` generate `factory engine --help`: the host commands, then the engine CLI's own parser help. The hand-written usage block leaves the docstring. New `table_of()` returns the engine's whole table for help and search, or why it is not there, without stopping the command. |
-| 7 | `engine/engine/api.py` | Modify | `Topic`, the topic constants and `TOPICS` leave this file. Every entry names `factory_topics.<TOPIC>` from `sfactory/topics.py`, the one list. `describe` and the routes read list its topics. |
+| 5 | `plugins/factory/sfactory/apidoc.py` | Modify | `entry(item, kind)`: one read, action or stream as the document says it. `render` builds the whole document from it, and `factory engine get PATH --help` prints it. Every topic is in the document; one with no entry of the table yet (`checks`, `docs`) says so and names `factory TOPIC` for its commands. |
+| 6 | `plugins/factory/sfactory/engine.py` | Modify | `HOST_COMMANDS` now declares each host command's sentence and options (`Host`), and `_options` reads them from there. `usage()` and `own_help()` generate `factory engine --help`: the host commands, then the engine CLI's own parser help. The hand-written usage block leaves the docstring. New `table_of(*values)` asks the `/` read (whole, or with `words=…` for `find`) and returns its answer, or why it is not there, without stopping the command. |
+| 7 | `engine/engine/api.py` | Modify | `Topic`, the topic constants and `TOPICS` leave this file. Every entry names `factory_topics.<TOPIC>` from `sfactory/topics.py`, the one list. `describe` and the routes read list its topics. The routes read (`/`) gains the option `words`: the entries that have the most of the words, best first (`clihelp.searched`), with the answer keys `found` and `missing`. So `GET /api/v1/?words=…`, the Desk and `factory find` search the table by one code. |
 | 8 | `engine/engine/factory.py` | Modify | Loads `apidoc`, `clihelp`, `cliparse` and `topics` from `sfactory` for the engine's modules. |
 | 9 | `engine/engine/cli.py` | Modify | The engine CLI's parser becomes `cliparse.Parser` with `nearby`: the host commands and every entry of the table. So `factory engine log` answers with the reads whose sentence has the word. `get` and `do` say in their own help that `get /` lists everything and that `factory find` searches it. `get PATH --help` and `do NAME --help` print that one entry (`entry_help`). |
 | 10 | `engine/engine/worker.py` | Modify | Its parser is `cliparse.Parser` (the one parser class). |
@@ -59,12 +61,17 @@ same pointer.
 | 29 | `plugins/factory/skills/find/SKILL.md` | Create | The pointer every session loads: a model-invocable skill whose description says to start at `factory find WORDS` for any fact about the system. Its description sits in every session's skill listing, in every project that loads the plugin. |
 | 30 | `plugins/factory/skills/efficiency/SKILL.md` | Modify | The description loses its method clause (what it scans and samples) and keeps what it does and when. This frees listing budget for the pointer, because skillcheck SC019 holds all model-invocable descriptions to 8000 characters. |
 | 31 | `plugins/factory/skills/upgrade/SKILL.md` | Modify | The description loses its method clause, for the same listing budget. |
-| 32 | `CLAUDE.md` | Modify | Solo's pointer: one line after the opening paragraph saying that any fact about the system starts at `factory find WORDS`, before its files or stores. |
-| 33 | `engine/tests/test_every_entry.py` | Modify | Topics come from `sfactory/topics.py`. Every topic has an entry of the table or a command of the CLI. The API document's headings are the topics that have an entry. |
-| 34 | `engine/tests/test_help.py` | Create | Tests against the real table: every read and action is listed under its topic at level 2; `find` answers "cost", "time lost" and "a run's output file"; `factory engine log` and `factory engine schedules` answer with the nearest; `get PATH --help` and `do NAME --help` say one entry. |
-| 35 | `tests/test_clihelp.py` | Create | The table, the levels, the search and the nearest answer, on the real commands and a sample table. Also: the pointer is among what a session of a fixture project loads, and it names a command that exists. |
-| 36 | `tests/test_one_parser.py` | Create | No module of `sfactory` or `engine/engine` builds an `argparse.ArgumentParser` but `cliparse.py`. The one exception is the Desk's sample server (`engine/engine/desk/preview.py`), started by hand with `python -m` and never a command of the CLI, and it is named there with that reason. A second parser class fails here, by file and line. |
+| 32 | `CLAUDE.md` | Modify | Solo's pointer: one line after the opening paragraph saying that any fact about the system starts at `factory find WORDS`, before its files or stores. The "Adding" sentence on how an agent learns the API points at that line instead of naming its own entry points, so the file says it once. |
+| 33 | `engine/tests/test_every_entry.py` | Modify | Topics come from `sfactory/topics.py`. Every topic holds an entry of the table, but those of the closed list `NO_ENTRY_YET` (`checks`, `docs`), each with its reason; the list may only shrink. The API document lists every topic, and says of each in that list that it has no entry yet. |
+| 34 | `engine/tests/test_help.py` | Create | Tests against the real table: every read and action is listed under its topic at level 2; the `/` read's `words` finds "cost", "time lost" and "a run's output file" (membership, not order); `factory engine log` and `factory engine schedules` answer with the nearest; `get PATH --help` and `do NAME --help` say one entry, and `get --help`, `do --help` and a `get`/`do` with no target say theirs. |
+| 35 | `tests/test_clihelp.py` | Create | The table, the levels, the search and the nearest answer, on the real commands and a sample table; every command's `--help`; a topic-named command needs a subcommand; every refusal's nearest answer; `engine.table_of`'s whys. Also: the pointer is among what a session of a fixture project loads, and it names a command that exists. |
+| 36 | `tests/test_one_parser.py` | Create | No module of `sfactory` or `engine/engine` builds an `ArgumentParser`, by any imported name, or defines a class on it, but `cliparse.py`. There is no exception. A second parser class fails here, by file and line. |
 | 37 | `tests/test_sfactory.py` | Modify | `factory run` is gone: it now answers with the nearest (the `runs` topic) and the `find` line, exit 2, where it used to exit through argparse's usage. |
+| 38 | `engine/engine/desk/preview.py` | Modify | Its parser is `cliparse.Parser` (it already imports from `engine.factory`), so the one-parser check has no exception. |
+| 39 | `plugins/factory/sfactory/reports/layout.py` | Modify | Its "did you mean" over state and stage names calls `cliparse.spelled`, the one spelling matcher, in place of its own `difflib.get_close_matches(…, n=1, cutoff=0.6)`. |
+| 40 | `docs/designs/platform.md` | Modify | Lines 36 and 53: the topics are `TOPICS` in `plugins/factory/sfactory/topics.py`, which the table names; the `/` read also searches by `words`. |
+| 41 | `tests/BUILD` | Modify | Overrides: `"test_one_parser.py": {"dependencies": [PLUGIN, ENGINE]}` (it scans both folders, as `test_one_reader.py` does), and `"test_clihelp.py": {"dependencies": [PLUGIN, ENGINE]}` (it reads the plugin's skills, as `test_skillcheck.py` does). |
+| 42 | `tests/repo/test_pointer.py` | Create | Reads this repository's own `CLAUDE.md`, so it lives in `tests/repo/` with the tests whose subject is the repository: its pointer names `factory find`, a key of `cli.BY_NAME`. It reads no settings, so it is not one of `SELF_CHECKS` (whose own test requires each listed module to read them). |
 
 ## Scope
 
@@ -100,7 +107,7 @@ factory TOPIC                    level 2  clihelp.topic_page(topic, COMMANDS, ta
 factory COMMAND --help           level 3  the command's own parser help, then "Example: …" from COMMANDS
 factory engine get PATH --help   level 3  engine/cli.py entry_help → apidoc.entry(describe(entry=…))
 factory engine do NAME --help    level 3  the same, for an action
-factory find WORDS               search   clihelp.found(words, COMMANDS, table, why)
+factory find WORDS               search   clihelp.found(words, COMMANDS, answer, why)    answer = engine.table_of("words=…")
 factory <nothing that exists>    refusal  cliparse.unknown(…): nearest, then "Search everything: factory find …"
 ```
 
@@ -111,13 +118,17 @@ Level 2 and `find` also read the engine's table. It comes from the `/` read thro
 (`engine.table_of()`, the same subprocess path `factory engine get` and `factory doc show api` use). The `/` read
 answers while the engine is stopped. It needs only a build, because `engine/api.py` imports Temporal and pydantic, so
 the plugin cannot import it. When no build is installed, or the build refuses, both answer with the CLI's commands and
-say why the entries are missing. The table is always asked whole and filtered by topic on this side, so a build older
-than this CLI, whose list lacks `checks` or `docs`, still answers.
+say why the entries are missing. For level 2 the table is asked whole and filtered by topic on this side, so a build
+older than this CLI, whose list lacks `checks` or `docs`, still answers. `find` asks the `/` read with `words=…`
+(below); a build older than this CLI refuses the option, and `find` answers with the CLI's topics and commands and that
+refusal as its why.
 
 A topic whose id is also a command's name (`engine`, `fleet`, `ci`, `flows`) is that topic when the word is given
 alone: `factory engine` is the engine topic, and `factory engine --help` is the command's level 3. Each of these four
 commands does nothing alone today (it prints usage or refuses), so nothing that worked stops working. The docstring of
-`topics.py` states the rule: a topic may share its id only with a command that needs a subcommand.
+`topics.py` states the rule: a topic may share its id only with a command that needs a subcommand. Test 17 holds it:
+the commands named like a topic are exactly these four, and each given nothing refuses for a missing subcommand or
+prints its help, so a new collision fails the test and has to be decided.
 
 ### The topics and where each command sits
 
@@ -156,7 +167,17 @@ What shows is the best tier: every item that has the most of the asked words. Wi
 
 All of these are derived from the items themselves. There are no weights to tune.
 
-This was checked against the installed build's real table (`factory engine get /`, 109 entries):
+**The search of the table is a read of the table.** The routes read (`/`, `api.describe`) gains the option `words`:
+with it, the read answers the entries that have the most of the words, best first, as `found` (each entry's kind and
+name, in rank order, its full row still under `reads`, `actions` or `streams`), and the words no entry has as
+`missing`. The engine answers it with `clihelp.searched`, which is `cliparse.rank` over `clihelp.entries` of the
+table's own answer, so `GET /api/v1/?words=time+lost`, the Desk (which shows any read of the table) and the CLI search
+the table by one code, and no face has a search of its own (CLAUDE.md rule 12, engineering rules §3). `factory find`
+adds only what the CLI alone declares: it ranks the topics and `cli.COMMANDS` with the same `rank`, prints them as
+"Topics and commands", then the read's `found` as "The engine's reads and actions", in the read's order.
+
+This was checked against the installed build's real table (`factory engine get /`, 109 entries); the tests assert
+that each named entry is among the hits, never its place, because the table grows:
 
 - "cost" puts the `costs` read first.
 - "time lost" puts the `ruler` read first.
@@ -165,9 +186,18 @@ This was checked against the installed build's real table (`factory engine get /
 - "schedules" returns `pause`, `resume`, `engine` and `projects`.
 - "task list" returns the `backlog` read.
 
+`spelled(word, names)` is the factory's one "a name spelled like this one" matcher: every name that ties for the best
+`difflib.SequenceMatcher` ratio with the word, when that ratio reaches `SPELLED_LIKE`. How many show is the names' own
+to say: there is no count. Whether a name is spelled like a word at all is a judgment on the measure, not something
+the names or any state hold, so no derivation answers it: measured on the real names, with no floor `xyz` answers
+`inbox` and `quarterly` answers `verify`. `SPELLED_LIKE` is therefore difflib's own documented "close" (0.6, the
+cutoff `get_close_matches` documents), cited and declared once, in `cliparse`. `reports/layout.py`'s "did you mean" over
+state and stage names calls `spelled` in place of its own `get_close_matches(…, n=1, cutoff=0.6)`, so the factory has
+one such matcher and that value once.
+
 `nearest(word, items)` lists two kinds of item, each once:
 
-- the items whose name is spelled like the word, with `difflib.get_close_matches` at its own defaults;
+- the items whose name `spelled` returns;
 - then the best tier of `rank([word], items)`.
 
 The parser's items are a subcommand's siblings, each with its help, plus what `nearby` adds. The engine CLI adds its
@@ -190,10 +220,12 @@ failing. Today the repository root uses 7954 characters. The pointer's descripti
 from `efficiency` (440 to 304) and `upgrade` (423 to 322) brings the root to 7932, and the plugin alone from 7174 to
 7152.
 
-Solo's `CLAUDE.md` carries the same pointer in its own words, for sessions in this repository. It points at the CLI
-and restates none of it. `tests/test_clihelp.py` checks that the pointer is among the skills a session of a fixture
-project loads (the project's own, plus the plugin `agentclients` passes with `--plugin-dir`), and that the command it
-names exists.
+Solo's `CLAUDE.md` carries the same pointer in its own words, because the ask names both places: the plugin reaches
+every session of every project, and CLAUDE.md is the text a session in this repository loads whole, not a budgeted
+listing. It points at the CLI and restates none of it, and the "Adding" sentence on how an agent learns the API points
+at it instead of naming entry points of its own. `tests/test_clihelp.py` checks that the pointer is among the skills a
+session of a fixture project loads (the project's own, plus the plugin `agentclients` passes with `--plugin-dir`),
+and that the command it names exists. `tests/repo/test_pointer.py` checks the same of CLAUDE.md's line.
 
 ### Decisions
 
@@ -201,7 +233,8 @@ names exists.
 |---|---|---|
 | Where the commands are declared | One tuple `COMMANDS` of `clihelp.Command` in `cli.py`; the dispatch is a lookup in it | The declaration and the dispatch become one thing, so no command can exist without its help. A separate registry module would be a second place beside the dispatch. |
 | Where the topics live | `sfactory/topics.py`, imported by `engine/api.py` | The engine already imports sfactory, and the plugin cannot import the engine (Temporal, pydantic). This way the topic list has one owner that both the CLI and the table can read. |
-| CLI-only areas | Two new topics, `checks` and `docs` | Ten commands (rules, practices, lenses, skillcheck, spec, os, doc, page, report, look) have no engine topic. Putting them under unrelated topics would hide them. |
+| CLI-only areas | Two new topics, `checks` and `docs`, named in `NO_ENTRY_YET` of `engine/tests/test_every_entry.py` with their reason | Ten commands (rules, practices, lenses, skillcheck, spec, os, doc, page, report, look) have no engine topic. Putting them under unrelated topics would hide them. A topic with no entry of the table is a face gap (rules, practices, reviewers and documents are what rule 12 says every face shows), so the test keeps task 926's rule that every topic holds an entry and names these two as a closed list that may only shrink; the reads that empty it are an Open Question. The API document lists them and says they have no entry yet, rather than hiding them. |
+| Where search runs | The `/` read's `words` option (`clihelp.searched`, in the engine), which `find` asks; `find` ranks only the CLI's own topics and commands itself | A search of the table on the CLI side alone would be a capability only one face has (rule 12). |
 | Subcommands in `find` | `find` searches topics, top-level commands and the engine's entries, not each command's subcommands | A subcommand is one `--help` away from the command `find` returns. A wrong subcommand already answers with its nearest siblings. Making every one of twenty parsers buildable without running its command is a wider refactor that no stated case needs (Open Questions). |
 | The nearest hook | `Parser._check_value`, with the sibling helps read from the subparsers action's `_choices_actions` | argparse has no public hook for a choice that does not exist, and Python 3.14's `suggest_on_error` still prints the usage, names only one spelling match and never matches by meaning. The factory runs one Python version (`.python-version`), and `tests/test_clihelp.py` holds the answer, so a change in argparse fails a test. |
 | Level 3 of a command | Its own parser's help, then `Example:` from the table, added by `cli.main` | The options stay with their one owner, the parser. The example is the table's single fact per command. |
@@ -266,6 +299,7 @@ the search from the same items.
     Parser                                  argparse's, answering a subcommand that is not there `unknown`'s way
     Item                                    a topic, command, read, action or stream, as help and search show it
     rank(asked, items) -> (best, missing)   the items with the most of the asked words, best first
+    spelled(word, names) -> [str]           the names spelled most like the word (the factory's one such matcher)
     nearest(word, items) -> [Item]          spelled like the word, then having it
     unknown(prog, word, items) -> str       the answer to a command line that names nothing
     rows(items, labelled) -> [str]          one line an item, the commands lined up
@@ -281,6 +315,10 @@ from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 
 EXIT_USAGE = 2  # argparse's exit status for a command line it refuses: a command that is not there exits the same
+# How alike (difflib.SequenceMatcher's ratio) a name must be to a word to be "spelled like" it. No state or fact holds
+# that judgment and the names cannot derive it (with no floor `xyz` answers `inbox`), so it is the measure's own
+# documented "close": the cutoff difflib.get_close_matches documents. Declared once: reports/layout.py reads it via spelled.
+SPELLED_LIKE = 0.6
 
 
 @dataclass(frozen=True)
@@ -328,12 +366,20 @@ def rank(asked: Iterable[str], items: Sequence[Item]) -> tuple[list[Item], list[
     return [item for _, item in ranked], [w for w in wanted if not have[w]]
 
 
+def spelled(word: str, names: Iterable[str]) -> list[str]:
+    """The names spelled most like a word that names nothing: every one that ties for the best SequenceMatcher ratio
+    with it, in their own order, when that ratio reaches SPELLED_LIKE. How many show is the names' to say: no count."""
+    scored = [(difflib.SequenceMatcher(None, word, name).ratio(), name) for name in dict.fromkeys(names)]
+    best = max((ratio for ratio, _ in scored), default=0.0)
+    return [name for ratio, name in scored if best >= SPELLED_LIKE and ratio == best]
+
+
 def nearest(word: str, items: Sequence[Item]) -> list[Item]:
-    """The items nearest a word that names nothing: those whose name is spelled like it (difflib's measure, at its
-    own defaults), then those that have it (`rank`), each once."""
-    close = difflib.get_close_matches(word, list(dict.fromkeys(i.name for i in items)))
-    spelled = [i for name in close for i in items if i.name == name]
-    return list(dict.fromkeys([*spelled, *rank([word], items)[0]]))
+    """The items nearest a word that names nothing: those whose name is spelled like it (`spelled`), then those that
+    have it (`rank`), each once."""
+    close = spelled(word, (i.name for i in items))
+    by_spelling = [i for name in close for i in items if i.name == name]
+    return list(dict.fromkeys([*by_spelling, *rank([word], items)[0]]))
 
 
 def rows(items: Sequence[Item], labelled: bool = False) -> list[str]:
@@ -382,8 +428,8 @@ command, read or topic.
     overview(commands) -> str                          `factory`: the topics, one line each, and how to search
     topic_page(topic, commands, table, why) -> str     `factory TOPIC`: its commands, and the engine's entries in it
     entries(table) -> [Item]                           the table's reads, actions and streams as search finds them
-    everything(commands, table) -> [Item]              the topics, the commands and the table's entries
-    found(asked, commands, table, why) -> (str, int)   `factory find WORDS`: what has the words, best first
+    searched(table, asked) -> dict                     the `/` read's `words` answer: found (best first), missing
+    found(asked, commands, answer, why) -> (str, int)  `factory find WORDS`: what has the words, best first
 """
 
 from __future__ import annotations
@@ -440,8 +486,12 @@ def entries(table: Mapping[str, Any]) -> list[Item]:
     return out
 
 
-def everything(commands: Sequence[Command], table: Mapping[str, Any] | None) -> list[Item]:
-    return [*topic_items(), *(command_item(c) for c in commands), *(entries(table) if table is not None else [])]
+def searched(table: Mapping[str, Any], asked: Sequence[str]) -> dict[str, list[Any]]:
+    """The `/` read's answer to `words` (engine/api.py `describe` calls it on its own table's answer, so every face
+    searches the table by this code): the entries with the most of the words, best first, as `found` (each one's kind
+    and name), and the words no entry has as `missing`."""
+    hits, missing = rank(asked, entries(table))
+    return {"found": [{"kind": i.kind, "name": i.name} for i in hits], "missing": missing}
 
 
 def overview(commands: Sequence[Command]) -> str:
@@ -479,22 +529,30 @@ def topic_page(topic: topics.Topic, commands: Sequence[Command], table: Mapping[
     return "\n".join(lines) + "\n"
 
 
-def found(asked: Sequence[str], commands: Sequence[Command], table: Mapping[str, Any] | None,
+def found(asked: Sequence[str], commands: Sequence[Command], answer: Mapping[str, Any] | None,
           why: str) -> tuple[str, int]:
-    """`factory find WORDS`: every topic, command, read and action with the most of the words, best first, each with
-    the command that runs it (cliparse.rank); exit 1 when nothing has any of them."""
-    hits, missing = rank(asked, everything(commands, table))
+    """`factory find WORDS`: the topics and commands with the most of the words (ranked here, cliparse.rank: they are
+    the CLI's own), then the reads, actions and streams the `/` read found for them (`answer`: its `words` answer,
+    in its order; None: `why` it is not there), each with the command that runs it; exit 1 when nothing has any."""
+    mine, missing = rank(asked, [*topic_items(), *(command_item(c) for c in commands)])
+    theirs: list[Item] = []
+    if answer is not None:
+        row = {(i.kind, i.name): i for i in entries(answer)}
+        theirs = [row[(f["kind"], f["name"])] for f in answer["found"]]
+        missing = [w for w in missing if w in answer["missing"]]
     asked_line = " ".join(asked)
-    if hits:
-        lines = [f"factory find {asked_line}: {len(hits)} found", *rows(hits, labelled=True)]
-        if missing:
-            lines.append("No entry has: " + ", ".join(missing))
-    else:
-        lines = [f"Nothing has the words `{asked_line}`. The topics: factory"]
-    lines.append(f"The engine's reads and actions were not searched: {why}." if table is None else
+    lines = [f"factory find {asked_line}: {len(mine) + len(theirs)} found"] if mine or theirs else \
+        [f"Nothing has the words `{asked_line}`. The topics: factory"]
+    if mine:
+        lines += ["Topics and commands:", *rows(mine, labelled=True)]
+    if theirs:
+        lines += ["The engine's reads and actions:", *rows(theirs, labelled=True)]
+    if (mine or theirs) and missing:
+        lines.append("Nothing has: " + ", ".join(missing))
+    lines.append(f"The engine's reads and actions were not searched: {why}." if answer is None else
                  "One read's options, answer and example: factory engine get PATH --help; one action's: "
                  "factory engine do NAME --help")
-    return "\n".join(lines) + "\n", 0 if hits else 1
+    return "\n".join(lines) + "\n", 0 if mine or theirs else 1
 ```
 
 The new head of `plugins/factory/sfactory/cli.py` replaces the module docstring and the imports. The functions
@@ -587,8 +645,7 @@ def run_flows(argv: list[str], repo: Path | None) -> int:
 
     from . import causes, configbranch, flow, flowsteps
 
-    ap = cliparse.Parser(prog="factory flows", description="the factory:flow-apply block's step (every flow is read "
-                                                           "with `factory engine get /flows`)")
+    ap = cliparse.Parser(prog="factory flows", description=BY_NAME["flows"].says)
     ap.add_subparsers(dest="action", required=True).add_parser(
         "step", help="a run's flow edit (change, add, attach, detach, a setting a flow needs) as one commit on "
                      "factory/config once the project has moved, else as one PR")
@@ -679,8 +736,7 @@ def run_pr(argv: list[str], repo: Path | None) -> int:  # the merge gate
 
 
 def run_rules(argv: list[str], repo: Path | None) -> int:  # the factory's own files: no repo needed
-    ap = cliparse.Parser(prog="factory rules",
-                         description="the engineering rules every system the factory builds follows (plugins/factory/rules/)")
+    ap = cliparse.Parser(prog="factory rules", description=BY_NAME["rules"].says)
     ap.add_argument("name", nargs="?", default="", help="one rules file, e.g. engineering; none: every one")
     return show_rules(ap.parse_args(argv).name)
 
@@ -704,8 +760,7 @@ def run_machine(argv: list[str], repo: Path | None) -> int:
 def run_notify(argv: list[str], repo: Path | None) -> int:
     from . import hostos
 
-    ap = cliparse.Parser(prog="factory notify",
-                         description="a desktop notification on this machine (printed where it can show none)")
+    ap = cliparse.Parser(prog="factory notify", description=BY_NAME["notify"].says)
     ap.add_argument("title")
     ap.add_argument("message")
     a = ap.parse_args(argv)
@@ -726,12 +781,11 @@ def run_cost(argv: list[str], repo: Path | None) -> int:  # machine-wide too: ev
 
 
 def run_find(argv: list[str], repo: Path | None) -> int:
-    ap = cliparse.Parser(prog="factory find", description="every topic, command, read and action that has the words, "
-                                                          "best first, each with the command that runs it")
+    ap = cliparse.Parser(prog="factory find", description=BY_NAME["find"].says)
     ap.add_argument("words", nargs="+", help="what you look for, in your own words: e.g. time lost")
     a = ap.parse_args(argv)
-    table, why = engine.table_of()
-    text, code = clihelp.found(a.words, COMMANDS, table, why)
+    answer, why = engine.table_of("words=" + " ".join(a.words))  # the table is searched by its own read
+    text, code = clihelp.found(a.words, COMMANDS, answer, why)
     print(text, end="")
     return code
 ```
@@ -746,49 +800,49 @@ def _here(name: str) -> Callable[[list[str], Path | None], int]:
 
 
 COMMANDS: tuple[Command, ...] = (
-    Command("engine", topics.ENGINE.id, "the factory engine: install, upgrade, start, stop, and its own commands "
-            "(status, flow run, get, do …)", "factory engine status", run_engine),
+    Command("engine", topics.ENGINE.id, "the factory engine on this machine: setting it up and running it, and its "
+            "own commands", "factory engine status", run_engine),
     Command("doctor", topics.ENGINE.id, "does a run work here? prepare a scratch worktree like a run and check it",
             "factory doctor --no-agent", _here("doctor")),
     Command("agent", topics.ENGINE.id, "the agent's isolation: probe a real run's sandbox, or check what the settings "
             "make of it", "factory agent check", _here("agent")),
-    Command("fleet", topics.FLEET.id, "this machine in the factory's fleet: join, report, leave, and the control "
-            "plane's reads and actions", "factory fleet get /", run_fleet),
-    Command("machine", topics.FLEET.id, "set up and leave this machine: show, setup, teardown, resume, secrets",
+    Command("fleet", topics.FLEET.id, "this machine in the factory's fleet, and the control plane's reads and "
+            "actions", "factory fleet get /", run_fleet),
+    Command("machine", topics.FLEET.id, "the parts this machine hosts: setting each up and leaving it",
             "factory machine show", run_machine),
     Command("notify", topics.FLEET.id, "a desktop notification on this machine (printed where it can show none)",
             "factory notify 'Build done' 'run 12 passed'", run_notify),
-    Command("config", topics.PROJECTS.id, "the repo's resolved settings, each with its home; their history, a revert, "
-            "the move to the config branch", "factory config history", _here("config")),
+    Command("config", topics.PROJECTS.id, "the repo's resolved settings, each with its home, and their history",
+            "factory config history", _here("config")),
     Command("branches", topics.PROJECTS.id, "merged branches leave no trace: tidy this clone and its remote",
             "factory branches tidy --local", run_branches),
-    Command("upgrade", topics.PROJECTS.id, "what the repo's dependencies can move to, the run's plan, and deprecations "
-            "from our own code", "factory upgrade scan", _here("upgrade")),
-    Command("sdlc", topics.FLOWS.id, "the repo's SDLC: blocks, processes, gates, templates and the ruler",
+    Command("upgrade", topics.PROJECTS.id, "what the repo's dependencies can move to, and what our own code uses "
+            "that is going away", "factory upgrade scan", _here("upgrade")),
+    Command("sdlc", topics.FLOWS.id, "the repo's SDLC: what its flows are made of, shown and checked",
             "factory sdlc check", run_sdlc),
     Command("flows", topics.FLOWS.id, "the factory:flow-apply block's step: a run's flow edit as one commit or one PR",
             "factory flows step", run_flows),
-    Command("step", topics.FLOWS.id, "the delivery scripts a flow's steps run: open-pr, publish-release, add-to-file, "
-            "settings-change, changed, bar …", "factory step changed", _here("step")),
-    Command("dispatch", topics.FLOWS.id, "the dispatch blocks' steps: look, start", "factory dispatch look",
+    Command("step", topics.FLOWS.id, "the delivery scripts a flow's steps run", "factory step changed",
+            _here("step")),
+    Command("dispatch", topics.FLOWS.id, "the dispatch blocks' steps", "factory dispatch look",
             run_dispatch, hidden="only the dispatch flow's own script steps run it, inside a run"),
     Command("inbox", topics.DECISIONS.id, "every decision that waits, from sessions and the engine, with its answer",
             "factory inbox", _here("inbox")),
     Command("brief", topics.DECISIONS.id, "what a waiting decision shows: its views, kept files and form",
             "factory brief RUN --facts-only", _here("brief")),
-    Command("task", topics.TASKS.id, "the project's tasks: board, show, new, run, change, note, drop …",
+    Command("task", topics.TASKS.id, "the project's tasks and what is done to them",
             "factory task board --view list", task),
     Command("gh", topics.TASKS.id, "a gh write to the project's GitHub tracker, as a recorded flow run",
             "factory gh issue comment 12 --body 'seen'", run_gh),
-    Command("ci", topics.CI.id, "the repo's CI and where it runs: status, pipeline, shards", "factory ci status", run_ci),
+    Command("ci", topics.CI.id, "the repo's CI and where it runs", "factory ci status", run_ci),
     Command("verify", topics.CI.id, "run the project's tests for this branch's change: the gate and the tiers",
             "factory verify --list", run_verify),
     Command("evals", topics.CI.id, "run the evals tier's command over the eval cases the change reads",
             "factory evals run -- CMD", run_evals),
     Command("pr", topics.CI.id, "the merge gate and the lane: may a pull request land, and landing it",
             "factory pr lane", run_pr),
-    Command("cost", topics.MEASURES.id, "agent spend by department, agent, task, repo, session or model; budgets; the "
-            "costs page", "factory cost --by model --since 7d", run_cost),
+    Command("cost", topics.MEASURES.id, "agent spend, by who spent it, on what and when, and the budgets that hold it",
+            "factory cost --by model --since 7d", run_cost),
     Command("efficiency", topics.MEASURES.id, "wasted tokens and repeated work in agent sessions, runs and the app's own "
             "model calls", "factory efficiency scan --since 7d", _here("efficiency")),
     Command("rules", topics.CHECKS.id, "the engineering rules every system the factory builds follows",
@@ -806,8 +860,8 @@ COMMANDS: tuple[Command, ...] = (
             "against its template", "factory doc show api", _here("doc")),
     Command("page", topics.DOCS.id, "a page made for a person draws as written where it is shown; the Desk's look as "
             "CSS", "factory page style", run_page),
-    Command("report", topics.DOCS.id, "the report page for a piece of work: show, render, check, templates",
-            "factory report template list", run_report),
+    Command("report", topics.DOCS.id, "the report page for a piece of work", "factory report template list",
+            run_report),
     Command("look", topics.DOCS.id, "look at the pages a design declares, at its widths and colour schemes",
             "factory look DESIGN --plan", run_look),
     Command("find", topics.TABLE.id, "search every topic, command, read and action by words; each match with the "
@@ -842,7 +896,8 @@ def main(argv: list[str] | None = None) -> int:
         if done.code not in (0, None):
             raise
         code = 0
-    print(f"\nExample: {command.example}")
+    if code == 0:  # a runner that refused --help (returned non-zero) keeps its status, and no example follows
+        print(f"\nExample: {command.example}")
     return code
 
 
@@ -906,21 +961,23 @@ def entry(item: dict[str, Any], kind: str) -> list[str]:
 
 
 def render(table: dict[str, Any]) -> str:
-    """The table as Markdown: its topics that hold an entry (a topic of the CLI's commands alone has none here), then
-    each topic's reads, actions and streams, in the table's order."""
-    held = [t for t in table["topics"] if any(x["topic"] == t["id"] for kind in KINDS for x in table[kind])]
+    """The table as Markdown: every topic, then each topic's reads, actions and streams, in the table's order; a topic
+    that holds no entry yet says so and where its commands are, never hidden."""
     out = ["# The engine's API", "",
            "Generated from the engine's one table (engine/api.py). `factory engine get / topic=<id>` or "
-           "`entry=<name>` answers the same as data; every read is `factory engine get PATH key=value`, every action "
-           "`factory engine do ACTION key=value [--preview]`, or the API at `/api/v1` with a token.", "",
+           "`entry=<name>` answers the same as data, and `words=<words>` searches it; every read is "
+           "`factory engine get PATH key=value`, every action `factory engine do ACTION key=value [--preview]`, or the "
+           "API at `/api/v1` with a token.", "",
            "| Topic | What it covers |", "|---|---|"]
-    out += [f"| [{t['id']}](#{t['id']}) | {t['says']} |" for t in held]
+    out += [f"| [{t['id']}](#{t['id']}) | {t['says']} |" for t in table["topics"]]
     out.append("")
-    for t in held:
+    for t in table["topics"]:
         out += [f"## {t['id']}", "", t["says"], ""]
-        for kind in KINDS:
-            for x in (x for x in table[kind] if x["topic"] == t["id"]):
-                out += entry(x, kind)
+        held = [(x, kind) for kind in KINDS for x in table[kind] if x["topic"] == t["id"]]
+        if not held:
+            out += [f"No read or action yet: its commands are the CLI's (`factory {t['id']}`).", ""]
+        for x, kind in held:
+            out += entry(x, kind)
     return "\n".join(out)
 ```
 
@@ -945,13 +1002,14 @@ Standard library only: everything Temporal is in the engine's virtualenv.
 
 ```python
 # plugins/factory/sfactory/engine.py (replacing `_options`, `HOST_COMMANDS` and `main`'s opening; after `get`)
-def table_of() -> tuple[dict | None, str]:
-    """The engine's whole table (its `/` read) on the current build, for the CLI's help and search: (its data, "") or
-    (None, why it is not there: no build installed, or what the build said). They still answer with the CLI's own
-    commands; this never stops the command."""
+def table_of(*values: str) -> tuple[dict | None, str]:
+    """The engine's table (its `/` read, with `values` as its options: none for the whole table, `words=…` for the
+    search) on the current build, for the CLI's help and search: (its data, "") or (None, why it is not there: no
+    build installed, or what the build said). They still answer with the CLI's own commands; this never stops the
+    command."""
     if current_build() is None:
         return None, "the engine is not installed here (`factory engine install --repo PATH`)"
-    answer, said = _asked("get", "/")
+    answer, said = _asked("get", "/", *values)
     if answer is None:
         return None, said
     if "data" not in answer:
@@ -1045,17 +1103,35 @@ The `main` body after the marked line is today's `plugins/factory/sfactory/engin
 
 ```python
 # engine/engine/api.py (the imports, the entries and `describe`)
+from engine.factory import clihelp as factory_clihelp
 from engine.factory import topics as factory_topics
 # `Topic`, the twelve topic constants and `TOPICS` (today lines 142–166) are deleted. Each entry's `topic=X` becomes
 # `topic=factory_topics.X` (ENGINE, FLEET, PROJECTS, FLOWS, RUNS, DECISIONS, TASKS, CI, PRODUCTION, MEASURES, SUPPORT,
 # TABLE), `RUNS.id` in the routes read's example becomes `factory_topics.RUNS.id`, and the `topic: Topic` field of
 # `Action`, `Read` and `Stream` becomes `topic: factory_topics.Topic`.
+# The routes read gains one option and two answer keys, and passes the option on:
+#     lambda ctx, p: describe(p.get("topic", ""), p.get("entry", ""), p.get("words", "")),
+#     options=(…topic…, …entry…,
+#              Field("words", "only the entries that have the most of these words, best first (what "
+#                             "`factory find` searches)", False)),
+#     answer=(…api, topics, reads, actions, streams…,
+#             Field("found", "with words: each entry found, best first: its kind (read, action or stream) and name",
+#                   False),
+#             Field("missing", "with words: the words no entry has", False)),
 
 
-def describe(topic: str = "", entry: str = "") -> dict[str, Any]:
+def describe(topic: str = "", entry: str = "", words: str = "") -> dict[str, Any]:
     """The API as data: what `factory engine get /` and GET /api/v1/ answer. `topic` narrows it to one topic's
-    entries, `entry` to the entries of that name; none: every one. Its topics are the one list (sfactory/topics.py),
-    some of which hold only the CLI's commands."""
+    entries, `entry` to the entries of that name; none: every one. `words` narrows it to the entries that have the
+    most of them, ranked by the one search (clihelp.searched), and adds `found` in that order and `missing`. Its topics
+    are the one list (sfactory/topics.py)."""
+    if words:
+        whole = describe(topic, entry)
+        hits = factory_clihelp.searched(whole, words.split())
+        kept = {(f["kind"], f["name"]) for f in hits["found"]}
+        for kind, rows in (("read", "reads"), ("action", "actions"), ("stream", "streams")):
+            whole[rows] = [x for x in whole[rows] if (kind, x["name"]) in kept]
+        return {**whole, **hits}
     if topic and topic not in factory_topics.TOPICS:
         raise Refused(f"no topic {topic}: one of {', '.join(factory_topics.TOPICS)}", 400, "unknown-topic")
 
@@ -1088,8 +1164,8 @@ In `engine/engine/factory.py`, the line `from sfactory import bindings, board, c
 from engine.factory import apidoc as factory_apidoc, clihelp as factory_clihelp, cliparse, topics as factory_topics
 
 GET_SAYS = ("any read of the one table, as JSON: `get /` lists every read and action (`get / topic=runs` one topic's, "
-            "`get / entry=ruler` one entry); `get PATH --help` says one read's options, answer and example; "
-            "`factory find WORDS` searches them all")
+            "`get / entry=ruler` one entry, `get / words=time lost` those with the words); `get PATH --help` says one "
+            "read's options, answer and example; `factory find WORDS` searches them and the CLI's commands")
 DO_SAYS = ("any action of the one table, as JSON (--preview: what it would change); `do NAME --help` says its fields "
            "and one example; `factory find WORDS` searches them all")
 
@@ -1181,9 +1257,19 @@ The class swap in every other module that builds a parser is two edits, nothing 
 | `plugins/factory/sfactory/look/cli.py` | `from .. import cliparse` | `main`: `argparse.ArgumentParser(prog="factory look", …)` → `cliparse.Parser(…)` |
 | `plugins/factory/sfactory/reports/cli.py` | `from .. import cliparse` | `build_parser`: `argparse.ArgumentParser(prog="factory report", …)` → `cliparse.Parser(…)` |
 | `engine/engine/worker.py` | `from engine.factory import cliparse` | `main`: `argparse.ArgumentParser(prog="engine.worker", …)` → `cliparse.Parser(…)` |
+| `engine/engine/desk/preview.py` | `cliparse` joins its `from engine.factory import report_page` line | `argparse.ArgumentParser(description=__doc__)` → `cliparse.Parser(description=__doc__)` |
 
 A module whose only use of `argparse` was that constructor drops `import argparse`. One that still names
 `argparse.SUPPRESS`, `argparse.REMAINDER` or `argparse.Namespace` keeps it.
+
+In `plugins/factory/sfactory/reports/layout.py`, the "did you mean" takes the one spelling matcher (`from .. import
+cliparse` joins its `from .. import overlay, status` line; `import difflib` goes):
+
+```python
+            near = cliparse.spelled(name, sorted(known))
+            problems.append(f"{found.path.name}: no state or stage is called `{name}`, so it is never chosen"
+                            + (f"; did you mean {' or '.join(f'`{n}`' for n in near)}?" if near else ""))
+```
 
 ```python
 # plugins/factory/sfactory/machine/cli.py (main, from its first line to `a = p.parse_args(argv)`; the rest unchanged)
@@ -1346,6 +1432,14 @@ For any fact about the system (a run, its outputs, its cost, time, a failure, a 
 before reading its files or stores.
 ```
 
+The "Adding" item "A read or an action" keeps its first sentence and points its second at that line, so CLAUDE.md
+says where to start once:
+
+```markdown
+<!-- CLAUDE.md, "Adding", "A read or an action": its last sentence, replacing "An agent learns the API from …" -->
+An agent learns the API as the opening paragraph says (`factory find WORDS`), never from the stores.
+```
+
 ## Principles
 
 - principles.reuse: The help reuses what already declares each fact:
@@ -1353,8 +1447,13 @@ before reading its files or stores.
   - the engine's `/` read (`api.describe`, task 926), for entries;
   - `apidoc`'s renderer, for one entry's text;
   - `engine._asked`, the subprocess path `factory engine get` and `doc show api` use;
-  - `difflib`, for spelling;
+  - the `/` read itself, given a `words` option, for the search of the table;
+  - `difflib.SequenceMatcher`, for spelling;
   - the skill listing every session already loads, for the pointer.
+
+  Mechanisms weighed:
+  - `reports/layout.py`'s "did you mean" (`difflib.get_close_matches(…, n=1, cutoff=0.6)`) is the one nearest-name
+    matcher the repository had: it now calls `cliparse.spelled`, so there is one.
 
   Mechanisms weighed and left:
   - argparse's `suggest_on_error` names one spelling match and still prints the usage;
@@ -1366,6 +1465,12 @@ before reading its files or stores.
   parser existed.
 - principles.a-flow: Nothing here changes state. Help and search are reads of declarations and of the `/` read, so
   they need no flow. `find` starts nothing, and the commands it prints run through their own flows as before.
+
+  Every face (CLAUDE.md rule 12, engineering rules §3): the search of the engine's table is the `/` read's
+  `words` option, answered in the engine by `clihelp.searched`, so the API and the Desk have it as the CLI does; no
+  face searches the table by code of its own. What only the CLI ranks itself is its own declaration: its topics and
+  its top-level commands. Level 2 is the `/` read narrowed by topic, which every face already has. The two topics with
+  no entry yet (`checks`, `docs`) are a named, closed gap (`NO_ENTRY_YET`), shown in the API document, not hidden.
 - principles.generic: The table and topics name no project. The pointer ships in the plugin, which every project's
   session loads (`agentclients` passes `--plugin-dir`, and `install.sh` links it for a person's session). Nothing
   depends on the OS or on the tracker.
@@ -1387,7 +1492,8 @@ before reading its files or stores.
   - gh, docker: group commands under areas, and a bare group prints its commands (taken).
   - git (`help.autocorrect`, "The most similar commands are"), cargo ("a command with a similar name exists"):
     answer a mistyped command with the nearest ones and stop (taken). Running the guess (git's autocorrect) and their
-    chosen edit-distance thresholds (left).
+    chosen edit-distance thresholds (left: `spelled` shows every name that ties for the best ratio, with no count, and
+    its floor is difflib's documented one, cited).
   - `man -k` / `apropos`: search names and one-line sentences (taken, with the words of options and answers weighed
     below). npm `help-search`, weighting a match by how rare the word is (taken, as `log(N/df)`).
   - kubectl `explain RESOURCE` and `api-resources`: one entry's fields as level 3, and the list of resources (taken,
@@ -1396,30 +1502,37 @@ before reading its files or stores.
   `topics.py`. Each appears at its level and in `find` with no text to edit. Level 1 stays one line per topic at a
   hundred commands. A topic that outgrows one screen is split as data (a new `Topic`), never by code.
 - principles.a-setting: No value here is one a person would tune, so there is no new setting:
-  - nearest uses difflib's own defaults;
+  - nearest shows every name that ties for the best spelling ratio, with no count, at difflib's documented floor;
   - `find` shows the best tier the words make;
   - the weights are `log(N/df)`, from the items;
   - widths are the longest command shown;
   - the exit status is argparse's.
 - principles.one-owner: Each fact has one owner:
   - topics: `sfactory/topics.py`, which the engine's table reads;
-  - top-level commands: `cli.COMMANDS`;
+  - top-level commands, and each one's sentence: `cli.COMMANDS` (`Command.says` names what the command is for and
+    none of its subcommands; a parser `cli.py` builds takes its description from `BY_NAME[name].says`);
   - options and subcommands: each command's parser;
   - entries: `engine/api.py`;
+  - the search of the table: the `/` read's `words` (`clihelp.searched`);
+  - a name spelled like another: `cliparse.spelled`, which `reports/layout.py` also calls;
   - one entry's text: `apidoc.entry`;
   - host commands' options: `engine.HOST_COMMANDS`, which `_options` and `usage` both read;
   - cost's actions: `cost.ACTIONS`.
 
-  The pointer sentence has two copies, one in the plugin skill and one in Solo's CLAUDE.md. The ask wants both,
-  because each reaches sessions the other does not. `tests/test_clihelp.py` checks that the skill names a command
-  that exists. The hand-written usage blocks in `cli.py`, `engine.py`, `cost.py` and `machine/__init__.py` are
-  deleted.
+  The pointer sentence has two copies, one in the plugin skill and one in Solo's CLAUDE.md, because the ask names
+  both places: the skill's description reaches every project's session through the listing, and CLAUDE.md is loaded
+  whole in this repository's sessions, not as a budgeted listing. Each is checked to name a command that exists (tests
+  7 and 20), and CLAUDE.md's "Adding" sentence points at its line instead of naming other entry points. The
+  hand-written usage blocks in `cli.py`, `engine.py`, `cost.py` and `machine/__init__.py` are deleted.
 - principles.one-pattern: There is no page. The terminal text reuses one renderer for a list of items
   (`cliparse.rows`) and one for an entry (`apidoc.entry`).
 - principles.decision-first: No decision is read from this. Level 1 opens with how to search, the one thing a lost
   agent needs first, and level 2 with the topic's sentence.
 - principles.no-magic-values: Every value is derived or cited:
-  - the nearest: difflib's defaults (the library's, not ours);
+  - the nearest by spelling: every name that ties for the best `SequenceMatcher` ratio, no count; its floor,
+    `cliparse.SPELLED_LIKE`, is the one chosen value, with its written reason (no state or derivation says when a name
+    is spelled like a word: with no floor `xyz` answers `inbox`), cited to difflib's documented cutoff and declared
+    once (`reports/layout.py` reads it through `spelled`);
   - how many results show: the words decide (every item in the best tier);
   - the weights: `log(items / items with the word)`;
   - column widths: the longest command shown;
@@ -1437,7 +1550,10 @@ before reading its files or stores.
   - Runners are named `run_<name>`, and the commands parsed in `cli.py` itself run through `_here(name)`, i.e.
     `local(name, …)`.
   - The engine side: `engine.table_of`, `engine.Host`, `engine.usage`, `engine.own_help`, `engine/cli.py`'s
-    `entry_help` and `_nearby`, and `apidoc.entry`.
+    `entry_help` and `_nearby`, `apidoc.entry`, and the routes read's `words` option with its `found` and `missing`
+    keys, answered by `clihelp.searched`.
+  - The one spelling matcher: `cliparse.spelled` and its floor `cliparse.SPELLED_LIKE`. The closed list of topics with
+    no entry yet: `NO_ENTRY_YET` in `engine/tests/test_every_entry.py`.
 - **Imports.**
   - Within `sfactory`, the new modules import only each other and the standard library. `clihelp` imports
     `cliparse` and `topics`; `cliparse` imports nothing of the factory.
@@ -1445,12 +1561,14 @@ before reading its files or stores.
     a direct `sfactory` import in engine code. Engine tests may import `sfactory`, as `test_every_entry.py` already
     does.
 - **A topic that is also a command** (`engine`, `fleet`, `ci`, `flows`) is the topic when the word is given alone. A
-  new command whose name is a topic id must need a subcommand. This is stated in `topics.py`'s docstring.
+  new command whose name is a topic id must need a subcommand. This is stated in `topics.py`'s docstring and held by
+  test 17.
 - **Errors, each with what happens:**
   - A top-level word that is neither a topic nor a command: `cliparse.unknown` on stderr, exit 2.
   - A subcommand that is not there, at any depth of any `cliparse.Parser`: the same, from its siblings and `nearby`.
-  - No build installed or the build refuses: level 2 and `find` answer with the commands, plus one line saying why the
-    entries are missing. Level 2 exits 0; `find` exits 0 with hits and 1 with none.
+  - No build installed or the build refuses (an older build refuses `words`): level 2 and `find` answer with the
+    commands, plus one line saying why the entries are missing. Level 2 exits 0; `find` exits 0 with hits and 1 with
+    none.
   - `get PATH --help` for no read: the engine's "no read at PATH" with the `find` line, exit 1. `do NAME --help` for
     no action: "no action NAME", exit 1.
   - `get` or `do` with neither a target nor `--help`: a one-line refusal naming `--help`, exit 1.
@@ -1458,8 +1576,10 @@ before reading its files or stores.
 - **Do not:**
   - Keep any usage block in a docstring that restates a parser.
   - Keep a placeholder `sub.add_parser` for a command another module parses.
-  - Build an `argparse.ArgumentParser` outside `cliparse.py` in `sfactory` or `engine/engine`. The Desk's sample
-    server, which no command line reaches, is the one module the check names as outside the CLI.
+  - Build an `ArgumentParser` (by any imported name) or subclass it outside `cliparse.py` in `sfactory` or
+    `engine/engine`. There is no exception: the Desk's sample server takes `cliparse.Parser` too.
+  - Search the engine's table on the CLI side: `find` asks the `/` read's `words`.
+  - Give a `Command.says` a list of its subcommands, or write a parser's description in `cli.py` beside its `says`.
   - Let level 1 ask the engine.
   - Truncate a sentence to fit a width.
   - Run a guessed command.
@@ -1468,27 +1588,32 @@ before reading its files or stores.
   `factory find WORDS`. The CLAUDE.md line and the skill description are worded differently, so SC020 (a long line
   repeated in a skill and CLAUDE.md) does not fire.
 - **`--help` of a top-level command** keeps the parser's text and then prints one `Example:` line. A command whose own
-  help exits with a status other than 0 keeps that status, and no example follows.
+  help exits or returns a status other than 0 keeps that status, and no example follows (test 16).
 
 ## Testing Approach
 
 | # | Test | File | Kind or tier | Description |
 |---|------|------|--------------|-------------|
-| 1 | `test_every_command_is_reachable_from_level_one` | `tests/test_clihelp.py` | tests (unit) | For every `COMMANDS` entry: its topic is in `topics.TOPICS`, and the overview lists its topic. A command not hidden is a row of `topic_page(its topic, COMMANDS, None, why)`. A hidden one has a reason, is in no topic page, and `found` returns it with the reason. Names are unique. |
-| 2 | `test_every_example_runs_its_own_command` | `tests/test_clihelp.py` | tests (unit) | Each `Command.example` starts with `factory <name>`. `cli.main(["rules", "--help"])` prints `usage: factory rules` and then `Example: factory rules engineering`. |
-| 3 | `test_a_topic_page_lists_the_tables_entries_under_their_topic` | `tests/test_clihelp.py` | tests (unit) | With a sample table (the `/` read's shape): each entry is a row of its own topic's page, with its command (`factory engine get /runs`, `factory engine do flow-stop`) and sentence, and is in no other topic's page. With `table=None`, the page lists the commands and says why the rest is missing. `cli.main(["runs"])`, with `engine.table_of` faked at the module boundary, prints the runs page. |
+| 1 | `test_every_command_is_reachable_from_level_one` | `tests/test_clihelp.py` | tests (unit) | For every `COMMANDS` entry: its topic is in `topics.TOPICS`, and the overview lists its topic. A command not hidden is a row of `topic_page(its topic, COMMANDS, None, why)`. A hidden one has a reason, is in no topic page, and `found` returns it with the reason. Names are unique. `cli.main([])` and `cli.main(["--help"])`, with `engine.table_of` patched to raise, exit 0 and print every topic's line: level 1 never asks the engine. |
+| 2 | `test_every_example_names_its_own_command` | `tests/test_clihelp.py` | tests (unit) | Each `Command.example` starts with `factory <name>`. For the commands `cli.py` parses itself (`local`, `rules`, `notify`, `flows`, `find`), `cli.main([*the example's words after factory, "--help"])` exits 0 in a fixture repo (`make_project`): argparse parses the example's subcommands, so one that does not exist fails, and stops at `--help` before the command acts. `cli.main(["rules", "--help"])` prints `usage: factory rules` and then `Example: factory rules engineering`. |
+| 3 | `test_a_topic_page_lists_the_tables_entries_under_their_topic` | `tests/test_clihelp.py` | tests (unit) | With a sample table (the `/` read's shape): each entry is a row of its own topic's page, with its command (`factory engine get /runs`, `factory engine do flow-stop`) and sentence, and is in no other topic's page. A row's command is the text before its first two-space gap, compared exactly with `Item.command`, never by substring. With `table=None`, the page lists the commands and says why the rest is missing. `cli.main(["runs"])`, with `engine.table_of` faked at the module boundary, prints the runs page. |
 | 4 | `test_a_command_that_is_not_there_answers_the_nearest_never_the_usage` | `tests/test_clihelp.py` | tests (unit) | `cli.main(["run"])` returns 2. Its stderr has `no command \`run\``, a row for `factory runs`, and `Search everything: factory find run`, and no `usage:`. `cli.main(["tsak"])` answers with `factory task` (by spelling). |
 | 5 | `test_a_subcommand_that_is_not_there_answers_its_nearest_sibling` | `tests/test_clihelp.py` | tests (unit) | `tasks.cli.parser().parse_args(["list"])` exits 2. Its stderr has the `factory task board` row (its help has "list") and `factory find task list`, and no `usage:`. A sample `cliparse.Parser` nested two deep answers the same at the inner level, with the inner prog. |
-| 6 | `test_find_ranks_by_the_words_and_reports_the_missing` | `tests/test_clihelp.py` | tests (unit) | Over sample items, worked by hand: a word in an item's name ranks it above one that has the word only in its sentence. One with the word in its sentence ranks above one with it only in `more`. The result is only the best tier. A word no item has is listed as missing. Nothing found gives exit 1 and names `factory`. `words("run's runs class")` is `["run", "run", "class"]`. |
-| 7 | `test_the_pointer_is_among_what_a_session_loads` | `tests/test_clihelp.py` | tests (unit) | For a fixture project (`make_project`), the skills a session loads are the project's own plus the factory plugin's (the folder `agentclients.CLIENTS["claude"].plugin_args` passes), read with skillcheck's `discover`. Among them, one model-invocable skill's description names `` `factory find `` with the words that follow. The word after `factory` is a key of `cli.BY_NAME`. skillcheck reports no SC019 over the plugin. |
-| 8 | `test_no_module_builds_another_parser` | `tests/test_one_parser.py` | tests (unit) | By syntax tree over `plugins/factory/sfactory` and `engine/engine` (tests excluded, and the Desk's sample server `engine/engine/desk/preview.py`, with its reason): no call of `argparse.ArgumentParser` outside `plugins/factory/sfactory/cliparse.py`. A failure names the file and line. |
+| 6 | `test_find_ranks_by_the_words_and_reports_the_missing` | `tests/test_clihelp.py` | tests (unit) | Over sample items, with the expected order worked out by hand in a comment: a word in an item's name ranks it above one that has the word only in its sentence. One with the word in its sentence ranks above one with it only in `more`. Among equals the rarer word wins. The result is only the best tier. A word no item has is listed as missing. `spelled` returns every name tied for the best ratio, and none when the best is below `SPELLED_LIKE`. `clihelp.searched` over a sample table answers `found` in rank order and `missing`. `found(…, answer, "")` prints the topics and commands, then the answer's entries in its order; `found(…, None, why)` prints the commands and `The engine's reads and actions were not searched: <why>.`, exit 0 with hits. Nothing found gives exit 1 and names `factory`. `words("run's runs class")` is `["run", "run", "class"]`. |
+| 7 | `test_the_pointer_is_among_what_a_session_loads` | `tests/test_clihelp.py` | tests (unit) | For a fixture project (`make_project`), the skills a session loads are the project's own plus the factory plugin's (the folder `agentclients.CLIENTS["claude"].plugin_args` passes), read with skillcheck's `discover`. Among them, one model-invocable skill's description names `` `factory find `` with the words that follow. The word after `factory` is a key of `cli.BY_NAME`. (The listing budget is `skillcheck . --strict`'s to hold, in CI; this test does not repeat it.) |
+| 8 | `test_no_module_builds_another_parser` | `tests/test_one_parser.py` | tests (unit) | By syntax tree over `plugins/factory/sfactory` and `engine/engine` (tests excluded, no other exception): outside `plugins/factory/sfactory/cliparse.py`, no call of `ArgumentParser` by any name it is imported under (`argparse.ArgumentParser`, a bare `from argparse import ArgumentParser`, or an alias), and no class whose bases name `ArgumentParser` either way. Samples of each shape in the test are found. A failure names the file and line. |
 | 9 | `test_factory_run_is_gone_its_capabilities_are_flows` | `tests/test_sfactory.py` | tests (unit) | `cli.main(["run", "efficiency"])` returns 2, and its stderr names `factory find run`. The runner still has no `PROMPTS` or `run`. |
-| 10 | `test_every_entry_names_a_declared_topic_and_every_topic_holds_something` | `engine/tests/test_every_entry.py` | tests (unit) | Every entry's topic is the one object in `topics.TOPICS`. Every topic has a sentence and either an entry of the table or a command of `cli.COMMANDS`. |
-| 11 | `test_the_api_document_is_the_table` | `engine/tests/test_every_entry.py` | tests (unit) | The document's headings are the topics that have an entry, in `topics.TOPICS` order. Each entry and its example CLI line is under its topic. |
-| 12 | `test_every_read_and_action_is_listed_under_its_topic` | `engine/tests/test_help.py` | tests (unit) | On `api.describe()`: every item of `clihelp.entries` is a row of its own topic's `topic_page` and of no other topic's. |
-| 13 | `test_find_answers_in_an_agents_own_words` | `engine/tests/test_help.py` | tests (unit) | `cliparse.rank` over `clihelp.everything(cli.COMMANDS, api.describe())`: "cost" returns the `costs` read as the first read (its name has the word); "time lost" returns `ruler`; "a run's output file" returns `kept`. |
+| 10 | `test_every_entry_names_a_declared_topic_and_every_topic_holds_one` | `engine/tests/test_every_entry.py` | tests (unit) | Every entry's topic is the one object in `topics.TOPICS`. Every topic has a sentence and holds an entry of the table, but those in `NO_ENTRY_YET` (`{"checks": reason, "docs": reason}`, each reason naming the reads that would empty it). A topic in `NO_ENTRY_YET` that now holds an entry fails too ("delist it"), so the list only shrinks. |
+| 11 | `test_the_api_document_is_the_table` | `engine/tests/test_every_entry.py` | tests (unit) | The document's headings are every topic, in `topics.TOPICS` order. Each entry and its example CLI line is under its topic. A topic of `NO_ENTRY_YET` says it has no read or action yet and names `factory <id>`. |
+| 12 | `test_every_read_and_action_is_listed_under_its_topic` | `engine/tests/test_help.py` | tests (unit) | On `api.describe()`: every item of `clihelp.entries` is a row of its own topic's `topic_page` and of no other topic's. A row's command is the text before its first two-space gap, compared exactly with `Item.command` (commands nest across topics, as `/projects` and `/projects/{project}/ci`, so a substring would match wrongly). |
+| 13 | `test_the_table_is_searched_in_an_agents_own_words` | `engine/tests/test_help.py` | tests (unit) | `api.describe(words=…)`: "cost" has the `costs` read among `found`, "time lost" has `ruler`, "a run's output file" has `kept`; each is also in the answer's `reads` with its path. Membership only: the order over the real table is test 6's to prove on sample items. A word no entry has is in `missing`. |
 | 14 | `test_a_guess_at_an_engine_command_answers_the_nearest` | `engine/tests/test_help.py` | tests (unit) | For `log` and `schedules`, `engine.cli.parser().parse_args([guess])` exits 2. Its stderr says `no command \`<guess>\``, has the command of at least one entry whose sentence has the word (derived from `api.describe()`, not named), has `factory find engine <guess>`, and has no `usage:`. |
-| 15 | `test_one_entry_says_its_options_answer_and_example` | `engine/tests/test_help.py` | tests (unit) | `entry_help("get", "/runs/{id}/kept/{seq}")` has `Options:`, `Answer` and `kept`'s example CLI line. The same read asked by a path with its values gives the same text. `entry_help("do", "flow-stop")` has `Fields:` and its example. An unknown path refuses with `factory find`. |
+| 15 | `test_one_entry_says_its_options_answer_and_example` | `engine/tests/test_help.py` | tests (unit) | `entry_help("get", "/runs/{id}/kept/{seq}")` has `Options:`, `Answer` and `kept`'s example CLI line. The same read asked by a path with its values gives the same text. `entry_help("do", "flow-stop")` has `Fields:` and its example. An unknown path and an unknown action each refuse with `factory find`. `run(["get", "--help"])` alone prints a help naming `get /` and `factory find WORDS`, exit 0; `run(["get"])` and `run(["do"])` with no target refuse naming `--help`, exit 1. |
+| 16 | `test_every_commands_help_ends_with_its_example_or_keeps_its_refusal` | `tests/test_clihelp.py` | tests (unit) | For every `COMMANDS` entry, in a fixture repo (`make_project`), with `engine.table_of`, `engine.engine_cli` and `subprocess.run` faked at the module boundary: `cli.main([name, "--help"])` either exits 0 with `Example: <its example>` as its last line, or exits non-zero with no `Example:` line (as `factory dispatch --help` does). |
+| 17 | `test_a_command_named_like_a_topic_needs_a_subcommand` | `tests/test_clihelp.py` | tests (unit) | The `COMMANDS` names that are topic ids are exactly `engine`, `fleet`, `ci` and `flows`, so a new collision fails here and has to be decided. Each of them run with no arguments (`command.run([], None)`, the subprocess faked) refuses for a missing subcommand or prints its help, and does nothing else. |
+| 18 | `test_every_refusal_answers_its_nearest` | `tests/test_clihelp.py` | tests (unit) | `cost.main(["nope"])` exits 2 with a `factory cost` action row on stderr. `evalselect.main(["--help"], cfg)` exits 0; `evalselect.main(["nope"], cfg)` exits 2 with `factory evals run`. `dispatch_steps.main(["nope"])` exits 2 with the nearest `factory dispatch` row. `machine.cli.main([])` prints its help, exit 0. Each refusal has the `factory find` line and no `usage:`. |
+| 19 | `test_table_of_says_why_the_table_is_missing` | `tests/test_clihelp.py` | tests (unit) | With `engine.current_build` and `engine._asked` faked at the subprocess boundary (as `tests/test_apidoc.py` does for `doc show api`): no build gives `(None, "the engine is not installed here …")`; no answer gives `(None, the build's last line)`; `{"error": {"message": m}}` gives `(None, m)`; `{"data": d}` gives `(d, "")`; the values given (`words=…`) reach `_asked`. |
+| 20 | `test_claude_md_points_at_a_command_that_exists` | `tests/repo/test_pointer.py` | `[verify] commands` (`unittest discover -s tests/repo`) | This repository's `CLAUDE.md` has a line naming `` `factory find ``, and the word after `factory` is a key of `cli.BY_NAME`. |
 
 Fixtures to reuse:
 
@@ -1497,34 +1622,52 @@ Fixtures to reuse:
   `tests/test_clihelp.py`, with unique names per test.
 - `tests/isolation.py`, imported first.
 - `engine.table_of`, faked with `mock.patch.object` at the module boundary (the subprocess to the build).
+- `engine.current_build`, `engine._asked`, `engine.engine_cli` and `subprocess.run`, faked the same way for tests 16,
+  17 and 19, so no command's `--help` or bare run starts a process.
 - The engine tests use the real `api.describe()`, which needs no engine running.
 
-`tests/test_apidoc.py`, `tests/test_engine_install.py`, `tests/repo/test_launcher.py`, `tests/test_inputs.py` and
-`tests/test_flowlib.py` pass unchanged:
+`tests/test_apidoc.py`, `tests/test_engine_install.py`, `tests/repo/test_launcher.py`, `tests/test_inputs.py`,
+`tests/test_flowlib.py` and `tests/test_reports.py` pass unchanged:
 
 - the sample table has an entry in both its topics;
+- `faild` still answers "did you mean `failed`?" (its one best name, above `SPELLED_LIKE`);
 - the host commands' `--help` still names `factory engine upgrade`;
 - `factory --help` still starts with `usage: factory`;
 - `factory rules nope` still exits 1;
 - `factory flows step` still exits 1 on its refusal.
 
+## Looks
+
+The one page code this changes is the Desk's sample server (`engine/engine/desk/preview.py`, which `[look] serve`
+runs): only its parser class changes. One look of its design page proves it still starts and serves after the swap.
+
+```toml
+[[look]]
+id = "preview-serves"
+page = "/design"
+```
+
 ## Implementation Checklist
 
 1. Create `plugins/factory/sfactory/topics.py` as shown.
-2. Modify `engine/engine/factory.py`: add `apidoc`, `clihelp`, `cliparse`, `topics` to its `from sfactory import …`
+2. Create `plugins/factory/sfactory/cliparse.py` as shown (`Parser`, `Item`, `words`, `rank`, `spelled`, `nearest`,
+   `rows`, `unknown`).
+3. Create `plugins/factory/sfactory/clihelp.py` as shown (`Command`, `entries`, `searched`, `overview`, `topic_page`,
+   `found`).
+4. Modify `engine/engine/factory.py`: add `apidoc`, `clihelp`, `cliparse`, `topics` to its `from sfactory import …`
    line.
-3. Modify `engine/engine/api.py`: delete `Topic`, the topic constants and `TOPICS`; import
-   `topics as factory_topics` from `engine.factory`; name every entry's topic as `factory_topics.X`; replace
+5. Modify `engine/engine/api.py`: delete `Topic`, the topic constants and `TOPICS`; import `clihelp as
+   factory_clihelp` and `topics as factory_topics` from `engine.factory`; name every entry's topic as
+   `factory_topics.X`; give the routes read the `words` option and the `found` and `missing` answer keys; replace
    `describe` as shown.
-4. Create `plugins/factory/sfactory/cliparse.py` as shown.
-5. Create `plugins/factory/sfactory/clihelp.py` as shown.
-6. Modify `plugins/factory/sfactory/apidoc.py` as shown (`entry`, `KINDS`, `render` over the topics that have an
-   entry).
-7. Modify `plugins/factory/sfactory/engine.py`: the new docstring; `table_of`, `Host`, `HOST_COMMANDS`, `usage`,
-   `own_help`; `_options` reading `HOST_COMMANDS`; the opening of `main` as shown.
-8. Modify `plugins/factory/sfactory/cli.py`: the docstring and imports; `_repo_after` and `task`; the runners,
-   `_here`, `COMMANDS`, `BY_NAME`, `main` and `local` as shown. Move today's parser and branch lines into `local` and
-   delete the placeholder subparsers and the hand-written usage.
+6. Modify `plugins/factory/sfactory/apidoc.py` as shown (`entry`, `KINDS`, `render` over every topic, one with no
+   entry saying so).
+7. Modify `plugins/factory/sfactory/engine.py`: the new docstring; `table_of(*values)`, `Host`, `HOST_COMMANDS`,
+   `usage`, `own_help`; `_options` reading `HOST_COMMANDS`; the opening of `main` as shown.
+8. Modify `plugins/factory/sfactory/cli.py`: the docstring and imports; `_repo_after` and `task`; the runners (their
+   descriptions from `BY_NAME[name].says`), `_here`, `COMMANDS`, `BY_NAME`, `main` (the example only after a help
+   that ended 0) and `local` as shown. Move today's parser and branch lines into `local` and delete the placeholder
+   subparsers and the hand-written usage.
 9. Modify `engine/engine/cli.py`: the imports, `GET_SAYS`, `DO_SAYS`, `_nearby`, `entry_help`; `parser()` on
    `cliparse.Parser` with `nearby=_nearby` and the new `get`/`do`; the opening of `run` as shown.
 10. Modify `plugins/factory/sfactory/tasks/cli.py`, `plugins/factory/sfactory/taskfiles.py`,
@@ -1532,24 +1675,30 @@ Fixtures to reuse:
     `plugins/factory/sfactory/practices.py`, `plugins/factory/sfactory/sdlc.py`, `plugins/factory/sfactory/gate.py`,
     `plugins/factory/sfactory/agent.py`, `plugins/factory/sfactory/lenses.py`, `plugins/factory/sfactory/keptpage.py`,
     `plugins/factory/sfactory/branches/tidy.py`, `plugins/factory/sfactory/look/cli.py`,
-    `plugins/factory/sfactory/reports/cli.py` and `engine/engine/worker.py`: build
+    `plugins/factory/sfactory/reports/cli.py`, `engine/engine/worker.py` and `engine/engine/desk/preview.py`: build
     `cliparse.Parser` in place of `argparse.ArgumentParser`, per the swap table.
 11. Modify `plugins/factory/sfactory/machine/cli.py` (the parser with help lines, bare `factory machine` printing it)
     and `plugins/factory/sfactory/machine/__init__.py` (the usage block deleted) as shown.
 12. Modify `plugins/factory/sfactory/cost.py`: the docstring, `ACTIONS`, and the opening of `main` as shown.
 13. Modify `plugins/factory/sfactory/evalselect.py` (`main` on `cliparse.Parser`) and
     `plugins/factory/sfactory/dispatch_steps.py` (`main` answering through `cliparse.unknown`) as shown.
-14. Create `plugins/factory/skills/find/SKILL.md` as shown.
-15. Modify the `description:` lines of `plugins/factory/skills/efficiency/SKILL.md` and
+14. Modify `plugins/factory/sfactory/reports/layout.py`: its "did you mean" calls `cliparse.spelled`, as shown.
+15. Create `plugins/factory/skills/find/SKILL.md` as shown.
+16. Modify the `description:` lines of `plugins/factory/skills/efficiency/SKILL.md` and
     `plugins/factory/skills/upgrade/SKILL.md` as shown.
-16. Modify `CLAUDE.md`: add the pointer paragraph after the opening one.
-17. Modify `engine/tests/test_every_entry.py`: topics from `sfactory.topics`; tests 10 and 11 as the Testing Approach
-    says.
-18. Create `engine/tests/test_help.py` with tests 12 to 15.
-19. Create `tests/test_clihelp.py` with tests 1 to 7.
-20. Create `tests/test_one_parser.py` with test 8.
-21. Modify `tests/test_sfactory.py`: test 9.
-22. Run the tests named in the Testing Approach and fix what they report. Also run the existing tests the Testing
+17. Modify `CLAUDE.md`: add the pointer paragraph after the opening one, and point the "Adding" sentence on how an
+    agent learns the API at it, as shown.
+18. Modify `docs/designs/platform.md` lines 36 and 53: the topics are `TOPICS` in `plugins/factory/sfactory/topics.py`;
+    the `/` read also searches by `words`.
+19. Modify `tests/BUILD`: add the two overrides its Files table row names (the one-parser test and the help test).
+20. Modify `engine/tests/test_every_entry.py`: topics from `sfactory.topics`, `NO_ENTRY_YET`; tests 10 and 11 as the
+    Testing Approach says.
+21. Create `engine/tests/test_help.py` with tests 12 to 15.
+22. Create `tests/test_clihelp.py` with tests 1 to 7 and 16 to 19.
+23. Create `tests/test_one_parser.py` with test 8.
+24. Modify `tests/test_sfactory.py`: test 9.
+25. Create `tests/repo/test_pointer.py` with test 20.
+26. Run the tests named in the Testing Approach and fix what they report. Also run the existing tests the Testing
     Approach says pass unchanged, then `skillcheck . --strict` and mypy over `engine`.
 
 ## Acceptance Criteria
@@ -1563,22 +1712,32 @@ Fixtures to reuse:
 - [ ] `factory TOPIC` prints that topic's commands and each of the engine's reads, actions and streams in it, one line
       each, with the command that runs it. Without a build, it prints the commands and why the rest is missing
       (tests 3 and 12).
-- [ ] `factory COMMAND --help` ends with `Example:` and the command's example (test 2).
-      `factory engine get PATH --help` and `factory engine do NAME --help` print that entry's options or fields, its
-      answer and one example (test 15). `factory engine get --help` says that `get /` lists every read and action.
-- [ ] `factory find WORDS` returns the `costs` read for "cost", the `ruler` read for "time lost" and the `kept` read for
-      "a run's output file", each with the command that runs it (test 13).
+- [ ] `factory COMMAND --help` ends with `Example:` and the command's example, or keeps a non-zero status with no
+      example (tests 2 and 16). `factory engine get PATH --help` and `factory engine do NAME --help` print that
+      entry's options or fields, its answer and one example. `factory engine get --help` says that `get /` lists every
+      read and action (test 15).
+- [ ] The `/` read's `words` option (`GET /api/v1/?words=…`, `factory engine get / words=…`) finds the `costs` read for
+      "cost", the `ruler` read for "time lost" and the `kept` read for "a run's output file" (test 13), and
+      `factory find WORDS` prints what it found after the CLI's own topics and commands, each with the command that
+      runs it (test 6).
 - [ ] `factory run`, `factory task list`, `factory engine log` and `factory engine schedules` each answer with nearest
-      existing ones and the `factory find` line, exit 2, and never with the usage (tests 4, 5, 9 and 14).
+      existing ones and the `factory find` line, exit 2, and never with the usage (tests 4, 5, 9 and 14); so do a wrong
+      word to `factory cost`, `factory evals` and `factory dispatch` (test 18).
 - [ ] The one hidden command, `dispatch`, says why in its `Command.hidden`. `find` still returns it with that reason
       (test 1).
-- [ ] No module of `plugins/factory/sfactory` or `engine/engine` builds an `argparse.ArgumentParser` outside
-      `cliparse.py` (test 8).
+- [ ] No module of `plugins/factory/sfactory` or `engine/engine` builds or subclasses an `ArgumentParser` outside
+      `cliparse.py`, with no exception (test 8).
+- [ ] The commands named like a topic are exactly `engine`, `fleet`, `ci` and `flows`, and each needs a subcommand
+      (test 17).
+- [ ] The Desk's sample server, on `cliparse.Parser`, still starts and serves its design page as before
+      (look:preview-serves).
 - [ ] `engine/engine/api.py` declares no topic. Its entries name topics from `plugins/factory/sfactory/topics.py`, and
-      every topic there has an entry or a command (test 10).
+      every topic there holds an entry but those of the closed list `NO_ENTRY_YET`, which the API document still
+      lists (tests 10 and 11).
 - [ ] `plugins/factory/skills/find/SKILL.md` is model-invocable. Its description names `factory find WORDS`, and it is
       among what a session of a fixture project loads (test 7). `skillcheck . --strict` passes with it (no SC019).
-- [ ] `CLAUDE.md` has the pointer line naming `factory find WORDS`, after its opening paragraph (read the file).
+- [ ] `CLAUDE.md` has the pointer line naming `factory find WORDS`, after its opening paragraph, and the command it
+      names exists (test 20).
 
 ## Open Questions
 
@@ -1587,6 +1746,10 @@ Fixtures to reuse:
       the engine CLI's nearest. Decided: one task, because the acceptance tests for `factory engine log` and
       `factory task list` need both slices, and (b) without (a)'s `find` would point at a command that does not yet
       exist.
+- [ ] The reads that empty `NO_ENTRY_YET`: rules, practices, reviewers (lenses) and documents as reads of the table, so
+      `checks` and `docs` hold entries and every face shows them (CLAUDE.md rule 12). Recommended: one follow-up task
+      for the four reads, filed once this lands (or folded into an open task that adds reads, if one exists), because
+      they are data the CLI alone shows today and this task only names the gap; `NO_ENTRY_YET`'s reasons then name it.
 - [x] Where the CLI-only commands sit. Decided: two new topics, `checks` (rules, practices, lenses, skillcheck, spec,
       os) and `docs` (doc, page, report, look); `upgrade` goes under `projects` ("how each one is set up"); `find` goes
       under `api`, whose sentence now covers finding your way. The new `checks` id avoids the `rules` command: that
