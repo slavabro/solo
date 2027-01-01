@@ -374,6 +374,17 @@ Fixtures reused: `leftovers.Folder` and `Isolated` in `engine/tests/test_desk.py
   a run's end) sent the owed event before the test's second send could answer for it. Recommended: the test turns
   the upkeep schedule off, and its runs' step waits for the class's `go` file until both sends have answered. Its
   assertions are unchanged, and nothing sleeps or retries (build record, "Tests changed").
+- [ ] The tests step's fourth run found three Desk tests timing out on `GET /`
+  (`test_backlog_engine…dispatch…`, `test_live_desk.DeclaredTest…`, `test_live_reads.ARefreshReadsOnlyWhatIsKept…`),
+  with no sandbox cause. The overview reads the costs, and `sfactory/usage.py` `PROJECTS` scans this machine's
+  `~/.claude/projects` (4.5 GB here). Its time grows with what the machine has run. Recommended: `tests/isolation.py`
+  (Files row 4) gives the tests their own `CLAUDE_CONFIG_DIR`, the way it gives them their own config and share folders.
+  A guard in `tests/repo/test_isolation.py`, a file the Files table does not list, holds that in place. The three tests
+  pass under unittest in 6 s.
+- [ ] The same run found `test_a_grandchild_finds_the_roots_its_parent_was_given_relative_to_its_folder` failing under
+  Pants: the pex's interpreter adds relative roots of its own after the ones the child was given. Recommended: the test
+  asserts that the given roots lead the child's relative roots. That is what Testing Approach row 2 asks ("the child saw
+  both relative roots"). It still fails before the `isolation.py` change.
 
 ## Left for later
 
