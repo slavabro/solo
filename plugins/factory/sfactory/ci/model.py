@@ -157,29 +157,42 @@ class Snapshot:
     """One project's CI at one moment: where new runs go and why, each target's health, runners, recent pipelines and
     what is stuck. `error` says why something could not be read; the rest is what could."""
 
-    project: str
-    provider: str
-    order: tuple[str, ...]  # the preference in force (live override, else the project's file)
-    order_source: str  # "live" (set from the Desk or `factory ci use`) or "file"
-    current: str  # the target new runs go to now ("" before CI control first set it)
-    routable: bool  # its workflows take their runner from the router, so the factory can move them
-    steered: bool = False  # it declares [ci]: CI control keeps it on its order (others are only shown)
-    problems: tuple[str, ...] = ()  # why its jobs would not follow the router
-    targets: dict[str, Target] = field(default_factory=dict)
-    health: dict[str, Health] = field(default_factory=dict)
-    runners: tuple[Runner, ...] = ()
-    pipelines: tuple[Pipeline, ...] = ()
-    stuck: tuple[Stuck, ...] = ()
-    gate: str = ""
-    moves: tuple[dict, ...] = ()  # the controller's last decisions, newest first
-    error: str = ""
-    views: dict = field(default_factory=dict)  # pipeline id → its meaning (sfactory/ci/view.py View), for those read
-    fields: dict = field(default_factory=dict)  # the project's [ci] as a settings form shows it (sfactory/ci/write.py)
-    superseded: tuple[str, ...] = ()  # workflows a pull request starts whose older runs a new push leaves going
-    default_branch: str = ""  # the project's default branch: its runs say how the project's code stands
-    tip: str = ""  # the default branch's newest commit ("" when it could not be read)
-    tip_ci: str = ""  # its tests: passed, failed, running, none, docs-only, no-ci; "" not read (control.tip_words)
-    tip_error: str = ""  # why the tip or its tests could not be read, when tip_ci is ""
+    project: str = field(metadata={"says": "the project's id"})
+    provider: str = field(metadata={"says": "the CI system, e.g. github"})
+    order: tuple[str, ...] = field(metadata={
+        "says": "the preference in force (live override, else the project's file)"})
+    order_source: str = field(metadata={"says": "live (set from the Desk or `factory ci use`) or file"})
+    current: str = field(metadata={"says": "the target new runs go to now (\"\" before CI control first set it)"})
+    routable: bool = field(metadata={
+        "says": "its workflows take their runner from the router, so the factory can move them"})
+    steered: bool = field(default=False, metadata={
+        "says": "it declares [ci]: CI control keeps it on its order (others are only shown)"})
+    problems: tuple[str, ...] = field(default=(), metadata={"says": "why its jobs would not follow the router"})
+    targets: dict[str, Target] = field(default_factory=dict, metadata={
+        "says": "each target by name: its kind, the labels its jobs ask for"})
+    health: dict[str, Health] = field(default_factory=dict, metadata={
+        "says": "each target by name: whether it can take jobs now, and why in words"})
+    runners: tuple[Runner, ...] = field(default=(), metadata={
+        "says": "the runners: each one's name, whether it is online and busy, its labels"})
+    pipelines: tuple[Pipeline, ...] = field(default=(), metadata={
+        "says": "the recent pipelines: each run's id, workflow, state, branch, commit and jobs"})
+    stuck: tuple[Stuck, ...] = field(default=(), metadata={
+        "says": "each job that will not finish on its own: its pipeline, the job, why and the fix"})
+    gate: str = field(default="", metadata={
+        "says": "the project's [ci] gate, the check a change must pass to land (\"\": none)"})
+    moves: tuple[dict, ...] = field(default=(), metadata={"says": "the controller's last decisions, newest first"})
+    error: str = field(default="", metadata={"says": "why something could not be read (\"\": all of it was)"})
+    views: dict = field(default_factory=dict, metadata={"says": "each pipeline read: its meaning, by pipeline id"})
+    fields: dict = field(default_factory=dict, metadata={"says": "the project's [ci] as a settings form shows it"})
+    superseded: tuple[str, ...] = field(default=(), metadata={
+        "says": "workflows a pull request starts whose older runs a new push leaves going"})
+    default_branch: str = field(default="", metadata={
+        "says": "the project's default branch: its runs say how the project's code stands"})
+    tip: str = field(default="", metadata={"says": "the default branch's newest commit (\"\" when it could not be read)"})
+    tip_ci: str = field(default="", metadata={
+        "says": "its tests: passed, failed, running, none, docs-only, no-ci (\"\": not read)"})
+    tip_error: str = field(default="", metadata={
+        "says": "why the tip or its tests could not be read, when tip_ci is \"\""})
 
 
 @dataclass(frozen=True)

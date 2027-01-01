@@ -163,7 +163,7 @@ def remote(command: str, target: str, values: list[str], preview: bool = False) 
         query = urllib.parse.urlencode(pairs)
         return _call(str(url), (target if target.startswith("/") else "/" + target) + (f"?{query}" if query else ""),
                      None, token)
-    table = _call(str(url), "/", None, token)
+    table = _call(str(url), "/?" + urllib.parse.urlencode({"entry": target}), None, token)
     action = next((a for a in table["actions"] if a["name"] == target), None)
     if action is None:
         raise AgentError(f"no action {target} (factory fleet get / lists them)")

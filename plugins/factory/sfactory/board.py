@@ -42,21 +42,27 @@ APPROVED = "approved"  # the column of the tasks approved and waiting to be take
 
 @dataclass(frozen=True)
 class Filters:
-    view: str = "board"
-    q: str = ""
-    kind: str = ""
-    department: str = ""
-    bucket: str = ""
-    priority: str = ""
-    size: str = ""
-    column: str = ""
-    blocked: bool = False
-    in_flow: bool = False
-    has_pr: bool = False
-    days: int | str | None = CURRENT  # Done and Dropped: the open work's (CURRENT), the last N days, or None: every one
-    lanes: str = "bucket"
-    sort: str = "key"
-    fold: tuple[str, ...] = ()  # lanes folded to their header
+    """A backlog view's filters; each field's `says` is what the backlog read takes it as (engine/api.py), its meaning
+    only: the read adds the field's default itself, so no sentence restates one."""
+
+    view: str = field(default="board", metadata={"says": f"one of {', '.join(VIEWS)}"})
+    q: str = field(default="", metadata={"says": "words a task's key, title or text holds"})
+    kind: str = field(default="", metadata={"says": "only tasks of this kind"})
+    department: str = field(default="", metadata={"says": "only tasks of this department"})
+    bucket: str = field(default="", metadata={"says": "only tasks in this bucket"})
+    priority: str = field(default="", metadata={"says": "only tasks of this priority, e.g. P1"})
+    size: str = field(default="", metadata={"says": "only tasks of this size, e.g. M"})
+    column: str = field(default="", metadata={"says": "only tasks in this column"})
+    blocked: bool = field(default=False, metadata={"says": "1: only blocked tasks"})
+    in_flow: bool = field(default=False, metadata={"says": "1: only tasks a run works on"})
+    has_pr: bool = field(default=False, metadata={"says": "1: only tasks with a pull request"})
+    # Done and Dropped: the open work's (CURRENT), the last N days, or None: every one
+    days: int | str | None = field(default=CURRENT, metadata={
+        "says": f"how far back Done and Dropped reach: a whole number of days, {ALL} for every one, or {CURRENT} for "
+                "the open work's"})
+    lanes: str = field(default="bucket", metadata={"says": f"the lanes, one of {', '.join(LANES)}"})
+    sort: str = field(default="key", metadata={"says": f"one of {', '.join(SORTS)}, a leading - for the other way"})
+    fold: tuple[str, ...] = field(default=(), metadata={"says": "lanes folded to their header, comma-separated"})
 
     @classmethod
     def parse(cls, query: Mapping[str, str]) -> "Filters":
@@ -571,11 +577,62 @@ def run_json(m: RunMark | None) -> dict[str, Any] | None:
                                    "started": m.started, "ended": m.ended}
 
 
+# What card_json builds, in its order: the task's own fields (Task.to_dict), then where the card sits and its runs.
+CARD_KEYS: tuple[tuple[str, str], ...] = (
+    ("key", "the task's key"),
+    ("title", "the task's title"),
+    ("status", "its status in the tracker, e.g. open"),
+    ("body", "the ask, as the tracker holds it"),
+    ("kind", "its kind, e.g. feature"),
+    ("bucket", "the bucket it is in (\"\": none)"),
+    ("rank", "its place in its bucket (null: not ranked)"),
+    ("priority", "its priority, e.g. P1 (\"\": none)"),
+    ("size", "its size, e.g. M (\"\": none)"),
+    ("parent", "the task it belongs to (\"\": none)"),
+    ("blocked_by", "the keys of the tasks it waits for"),
+    ("design", "the repo path of its design (\"\": none yet)"),
+    ("url", "where the tracker shows it"),
+    ("created", "when it was made, ISO 8601"),
+    ("updated", "when it last changed, ISO 8601"),
+    ("closed", "when it was closed, ISO 8601 (\"\": open)"),
+    ("marker", "what a move job left on it (\"\": none)"),
+    ("prs", "the pull requests that name it: number, url, state, title"),
+    ("comments", "what people added to the ask, oldest first: author, at, body"),
+    ("extra", "the tracker's other fields, by name"),
+    ("column", "the column it sits in on the board"),
+    ("department", "the department of the flow it is in or would start"),
+    ("kind_name", "its kind, in words"),
+    ("blocked", "each task it waits for: key, title and where that one sits"),
+    ("run", "the run on it in flight (null: none): run, flow, step, stage, whether it waits for you, what it asks"),
+    ("stopped", "the last run on it that stopped short (null: none), as run"),
+    ("waits_for_you", "whether a run on it waits for a person"),
+    ("unmapped", "what the project's settings can't place about it"),
+    ("runs", "every run on it, as run"),
+)
+
+
 def card_json(c: Card) -> dict[str, Any]:
     return {**c.task.to_dict(), "column": c.column, "department": c.department, "kind_name": c.kind_name,
             "blocked": [{"key": k, "title": t, "where": w} for k, t, w in c.blocked], "run": run_json(c.run),
             "stopped": run_json(c.stopped), "waits_for_you": c.waits, "unmapped": list(c.unmapped),
             "design": c.design or c.task.design, "runs": [run_json(m) for m in c.runs]}
+
+
+# What board_json builds, in its order.
+BOARD_KEYS: tuple[tuple[str, str], ...] = (
+    ("project", "the project's id"),
+    ("source", "where its tasks live, e.g. github"),
+    ("link", "where the tracker shows them"),
+    ("total", "how many tasks the projection holds"),
+    ("counts", "how many are open, approved, in a flow, by hand, blocked and waiting for you"),
+    ("read_at", "when the feed last read the tracker (\"\": never)"),
+    ("read_error", "why the feed's last read failed (\"\": it did not)"),
+    ("filters", "the filters that differ from the defaults, as the options that give them"),
+    ("problems", "what is wrong with the project's task settings"),
+    ("columns", "each column in order: id, name, stage, count (kept by the filters) and total"),
+    ("lanes", "each lane in order: id, name, note, count and its cards' keys by column"),
+    ("tasks", "every task the filters keep, in key order, as the task read answers one"),
+)
 
 
 def board_json(b: Board) -> dict[str, Any]:

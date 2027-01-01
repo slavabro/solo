@@ -13,7 +13,7 @@ poked when a change should show at once (`poke`).
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -135,23 +135,27 @@ def has_tracker(settings: EngineSettings, project_id: str) -> bool:
 
 @dataclass(frozen=True)
 class SettingsView:
-    project: str
-    path: str  # the file, repo-relative
-    exists: bool
-    kinds_known: tuple[str, ...]  # every adapter's kind
-    settings: tasks_settings.TaskSettings | None
-    where: str  # the tracker in words
-    link: str
-    can: frozenset[str]
-    problems: tuple[str, ...]  # `factory task check`
-    feed: Any  # tasks_store.Feed | None
-    pull_seconds: int
-    reconcile_seconds: int
-    tasks: tuple[Any, ...] = ()  # the projection's tasks: what the settings are read against
-    buckets: tuple[Any, ...] = ()  # the tracker's buckets (milestones), as the feed last read them
-    departments: tuple[tuple[str, str], ...] = ()  # (id, name), the org's
-    bindings: factory_bindings.Bindings | None = None
-    start_flow: str = ""  # the flow task.start runs when no kind binds one
+    project: str = field(metadata={"says": "the project's id"})
+    path: str = field(metadata={"says": "the settings file, repo-relative"})
+    exists: bool = field(metadata={"says": "whether the file exists"})
+    kinds_known: tuple[str, ...] = field(metadata={"says": "every kind of tracker the factory can read"})
+    settings: tasks_settings.TaskSettings | None = field(metadata={
+        "says": "the settings as read (null: the file can't be read)"})
+    where: str = field(metadata={"says": "the tracker, in words"})
+    link: str = field(metadata={"says": "where the tracker shows the tasks"})
+    can: frozenset[str] = field(metadata={"says": "what the tracker can do, e.g. create, close, comment"})
+    problems: tuple[str, ...] = field(metadata={"says": "what `factory task check` finds wrong"})
+    feed: Any = field(metadata={"says": "the feed's last read: when, and its error (null: never read)"})
+    pull_seconds: int = field(metadata={"says": "seconds between the feed's reads"})
+    reconcile_seconds: int = field(metadata={"says": "seconds between its full reads"})
+    tasks: tuple[Any, ...] = field(default=(), metadata={
+        "says": "the projection's tasks: what the settings are read against"})
+    buckets: tuple[Any, ...] = field(default=(), metadata={
+        "says": "the tracker's buckets (milestones), as the feed last read them"})
+    departments: tuple[tuple[str, str], ...] = field(default=(), metadata={"says": "the org's departments: id and name"})
+    bindings: factory_bindings.Bindings | None = field(default=None, metadata={
+        "says": "the flow each kind of task starts in (null: none read)"})
+    start_flow: str = field(default="", metadata={"says": "the flow task.start runs when no kind binds one"})
 
 
 def settings_view(settings: EngineSettings, project_id: str) -> SettingsView:

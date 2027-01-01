@@ -1,6 +1,6 @@
 # #926: Every read and action in the engine's list says its topic, its options, what it answers and one example, and a test holds each entry to it
 
-**Design:** drafting
+**Design:** approved
 
 ## Description
 
@@ -894,36 +894,36 @@ The existing tests that call reads through `perform`, and must keep passing with
 
 ## Implementation Checklist
 
-1. Add `metadata["says"]` to each field of `Filters` in `plugins/factory/sfactory/board.py`, as shown (its meaning
+1. [x] Add `metadata["says"]` to each field of `Filters` in `plugins/factory/sfactory/board.py`, as shown (its meaning
    only, no default), and declare `CARD_KEYS` and `BOARD_KEYS` beside `card_json` and `board_json`.
-2. Add `metadata["says"]` to each field of `Run` in `plugins/factory/sfactory/runlog.py`, of `FlowsView`, `FlowView`
+2. [x] Add `metadata["says"]` to each field of `Run` in `plugins/factory/sfactory/runlog.py`, of `FlowsView`, `FlowView`
    and `CostsView` in `engine/engine/ops.py`, of `SettingsView` in `engine/engine/backlog.py`, of `Block` in
    `plugins/factory/sfactory/sdlc.py` and of `Snapshot` in `plugins/factory/sfactory/ci/model.py`.
-3. Add `Topic`, `TOPICS`, `Sample`, `SAMPLE`, `Example`, `Undeclared`, `Options`, `options()` and `keys_of` to
+3. [x] Add `Topic`, `TOPICS`, `Sample`, `SAMPLE`, `Example`, `Undeclared`, `Options`, `options()` and `keys_of` to
    `engine/engine/api.py`. Give `Read`, `Action` and `Stream` their new keyword-only fields. Add `DAYS`, `PER`,
    `PAGE`, `PAGED`, `RUN_ID` and `BACKLOG_OPTIONS` (with `_filter_option`).
-4. Type every read handler and the helpers it calls in `engine/engine/api.py` as taking `Mapping[str, str]`, and make
+4. [x] Type every read handler and the helpers it calls in `engine/engine/api.py` as taking `Mapping[str, str]`, and make
    `perform` hand a read `options(entry, values)`.
-5. Fill in every entry of `READS`, `ACTIONS` and `STREAMS` in `engine/engine/api.py`: its topic per the topic table,
+5. [x] Fill in every entry of `READS`, `ACTIONS` and `STREAMS` in `engine/engine/api.py`: its topic per the topic table,
    its options per the options table, its answer and `many` per the answer table (`keys_of` for a dataclass answer,
    `CARD_KEYS`/`BOARD_KEYS` for the board's, a list beside the handler only for what the handler builds itself), and
    its example from `SAMPLE`. Cut each read's `says` to what it answers, with no default written as a literal.
-6. Replace `describe` with `describe(topic, entry)` and `shown` in `engine/engine/api.py`, and make the `routes` read
+6. [x] Replace `describe` with `describe(topic, entry)` and `shown` in `engine/engine/api.py`, and make the `routes` read
    pass its options.
-7. Update the `get` and `do` help texts and the two "no read / no action" messages in `engine/engine/cli.py`, add
+7. [x] Update the `get` and `do` help texts and the two "no read / no action" messages in `engine/engine/cli.py`, add
    `Connect`, and make `run` hand `cmd_table` a `Connect` before it connects for any other command.
-8. Make `remote` in `plugins/factory/sfactory/agent.py` ask for `/?entry=<action>`.
-9. Create `plugins/factory/sfactory/apidoc.py` with `render`.
-10. Replace `doc_show` in `plugins/factory/sfactory/cli.py` so it serves the generated `api` document.
-11. Update `docs/designs/platform.md` §2 and §3 (the entry's facts as data, narrowing, the generated document; the
+8. [x] Make `remote` in `plugins/factory/sfactory/agent.py` ask for `/?entry=<action>`.
+9. [x] Create `plugins/factory/sfactory/apidoc.py` with `render`.
+10. [x] Replace `doc_show` in `plugins/factory/sfactory/cli.py` so it serves the generated `api` document.
+11. [x] Update `docs/designs/platform.md` §2 and §3 (the entry's facts as data, narrowing, the generated document; the
     "**Resources:**" list becomes a pointer to `TOPICS` and `GET /api/v1/?topic=`; OpenAPI still deferred).
-12. Add the "A read or an action" line to the "Adding" list in `CLAUDE.md`.
-13. Create `engine/tests/test_every_entry.py` with the world (its waiting runs, change, fleet machine and what the
+12. [x] Add the "A read or an action" line to the "Adding" list in `CLAUDE.md`.
+13. [x] Create `engine/tests/test_every_entry.py` with the world (its waiting runs, change, fleet machine and what the
     previews read) and tests 1–9 and 14.
-14. Extend `test_a_preview_changes_nothing_and_the_table_describes_itself` in `engine/tests/test_api.py` (test 10).
-15. Add test 13 to `engine/tests/test_fleet.py`.
-16. Create `tests/test_apidoc.py` (tests 11–12).
-17. Run the tests named in Testing Approach (the new files, the extended tests, and the existing perform-calling
+14. [x] Extend `test_a_preview_changes_nothing_and_the_table_describes_itself` in `engine/tests/test_api.py` (test 10).
+15. [x] Add test 13 to `engine/tests/test_fleet.py`.
+16. [x] Create `tests/test_apidoc.py` (tests 11–12).
+17. [x] Run the tests named in Testing Approach (the new files, the extended tests, and the existing perform-calling
     tests listed there) and fix what they report. Then run `(cd engine && python -m mypy engine)`.
 
 ## Acceptance Criteria
@@ -967,3 +967,25 @@ The existing tests that call reads through `perform`, and must keep passing with
 - [ ] Should this be split (reads' data; narrowing and document)? Recommended: no. It is one cohesive change of about
   seventeen files, the entries' data and the test that holds them land together, and a table half declared would fail
   its own test.
+- [ ] The build: what the world's ids can't be. Recommended, and built: `SAMPLE` also holds an open, a waiting and a
+  failed run, a machine, a checkout and a commit, and `deploy` takes the deploy id's own form (`%Y%m%dT%H%M%SZ`). The
+  world swaps into each example what it can't choose (the run log's ids, the checkout, the config branch's commit), as
+  it does the project's id.
+- [ ] The build: `flow-change` had no field its preview example could change. Recommended, and built: the field
+  `f.<setting>` (a step's setting), the one the flow editor's form already sends, is declared on the action. This is
+  the one change to an action's fields. The handler is still not held to them (the first question).
+- [ ] The build: dataclass answers outside the Files table. `EngineSnapshot`, `registry.Machine`, `feeds.FeedView`,
+  the run places, `atonce.Shown`, the deploy run, `ops.Change` and the templates list their keys in `api.py`, as the
+  design's answer table gives them, not as `metadata["says"]` in their modules. Recommended: move each into its module
+  (`keys_of`) in the task that next changes it. This build keeps to the Files table.
+- [ ] The build: what `Run.as_dict` leaves out. Recommended, and built: `runlog.LEFT_OUT` (`root`, `says`) is the one
+  list. `as_dict` drops those fields, and the `runs` read's answer is `keys_of(Run)` without them.
+- [ ] The build: the world. Recommended, and built: a moved project (`test_flow_pin.Remote`) with its config branch in
+  place of `repo_fixture.make_repo`, because the config branch's changes, the tracker and `config-revert` read that
+  branch. Also: the CI provider's answers (`test_ci.FakeProvider`) and a rollout workflow that holds only its memo,
+  waiting at its first wave. Then the world's own usage store and transcripts, so the spend reads never scan the
+  laptop's, and feeds that answer as before their first read, since no worker answers a query. Last, a `gh` on the
+  world's PATH that answers as GitHub does when it can't be reached.
+- [ ] The build: `factory doc show api` when the engine isn't installed. `sfactory.engine.get` raises `SystemExit` with
+  the message, so `doc_show` as the design writes it exits 1 with that message rather than returning 1 itself. Test 12
+  holds that (the message and exit 1). Recommended: keep it. It is what the person sees either way.

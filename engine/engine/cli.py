@@ -642,20 +642,43 @@ def _pairs(items: list[str]) -> dict[str, str]:
     return out
 
 
-async def cmd_table(client: Client, settings: EngineSettings, a: argparse.Namespace) -> int:
+class Connect:
+    """The engine's client, reached on first use: an entry that asks no engine (the table's own `routes`) answers
+    while it is off; one that asks is refused in the same words `run` gives when nothing answers."""
+
+    def __init__(self, settings: EngineSettings) -> None:
+        self._settings = settings
+        self._client: Client | None = None
+
+    async def __call__(self) -> Client:
+        if self._client is None:
+            try:
+                self._client = await get_client(self._settings.temporal)
+            except Exception:  # noqa: BLE001 — refused, unreachable or not up yet: one sentence, never a traceback
+                raise ops.OpError(f"the engine is off (nothing answers at {self._settings.temporal.server_url}); "
+                                  "start it with `factory engine start`") from None
+        return self._client
+
+
+async def cmd_table(connect: Connect, settings: EngineSettings, a: argparse.Namespace) -> int:
     """`get PATH` and `do ACTION`: every read and action of the one table (engine/api.py), as the API answers them,
-    JSON on stdout. On the control plane they run here, as you; logged as the CLI's."""
+    JSON on stdout. On the control plane they run here, as you; logged as the CLI's. The engine is reached only when
+    an entry asks it (`connect`)."""
     loop = asyncio.get_running_loop()
 
+    async def _on(op: Any) -> Any:
+        return await op(await connect())
+
     def on_engine(op: Any) -> Any:
-        return asyncio.run_coroutine_threadsafe(op(client), loop).result()
+        return asyncio.run_coroutine_threadsafe(_on(op), loop).result()
 
     ctx = api.Ctx(settings, "cli", on_engine, person=not factory_flow.inside_step(),
                   readings=Readings(background=False), local=True)  # this process ends with its answer: it waits for each read
     if a.command == "get":
         found = api.match("GET", a.path if a.path.startswith("/") else "/" + a.path)
         if found is None:
-            raise SystemExit(f"factory engine: no read at {a.path} (`factory engine get /` lists them)")
+            raise SystemExit(f"factory engine: no read at {a.path} (`factory engine get /` lists them, "
+                             "`factory doc show api` says each)")
         entry, values, preview = found
         if isinstance(entry, api.Read) and entry.desk:  # held by the Desk's process: asked of its API, as every face
             path = a.path if a.path.startswith("/") else "/" + a.path
@@ -664,7 +687,8 @@ async def cmd_table(client: Client, settings: EngineSettings, a: argparse.Namesp
             return 0 if status == HTTPStatus.OK else 1
     else:
         if a.action not in api.ACTIONS:
-            raise SystemExit(f"factory engine: no action {a.action} (`factory engine get /` lists them)")
+            raise SystemExit(f"factory engine: no action {a.action} (`factory engine get /` lists them, "
+                             "`factory doc show api` says each)")
         entry, values, preview = api.ACTIONS[a.action], {}, a.preview
         if preview and entry.preview is None:
             raise SystemExit(f"factory engine: {a.action} has no preview: it says what it does")
@@ -831,12 +855,14 @@ def parser() -> argparse.ArgumentParser:
     wt = sub.add_parser("watch", help="follow reads as they change: the table's live stream, one JSON line a frame")
     wt.add_argument("reads", nargs="+", metavar="READ", help="kind or kind:scope (`get /engine/readings` lists them)")
     wt.add_argument("--frames", type=int, default=0, help="stop after this many frames (0: until stopped)")
-    gt = sub.add_parser("get", help="any read of the one table, as JSON (`get /` lists every read and action)")
+    gt = sub.add_parser("get", help="any read of the one table, as JSON (`get /` lists every read and action; "
+                                    "`get / topic=runs` one topic's, `get / entry=ruler` one entry; "
+                                    "`factory doc show api` the document)")
     gt.add_argument("path")
-    gt.add_argument("values", nargs="*", help="key=value")
+    gt.add_argument("values", nargs="*", help="key=value: the read's options (`get / entry=<read>` names them)")
     do = sub.add_parser("do", help="any action of the one table, as JSON (--preview: what it would change)")
     do.add_argument("action")
-    do.add_argument("values", nargs="*", help="key=value")
+    do.add_argument("values", nargs="*", help="key=value: the action's fields (`get / entry=<action>` names them)")
     do.add_argument("--preview", action="store_true")
     tk = sub.add_parser("token", help="API tokens: new NAME --scope read|act|machine, list, revoke NAME")
     tks = tk.add_subparsers(dest="token_action")
@@ -862,7 +888,7 @@ COMMANDS: dict[str, Command] = {
     "pause": cmd_pause, "resume": cmd_pause, "reconcile": cmd_reconcile,
     "feeds": cmd_feeds, "status": cmd_status, "set-current": cmd_set_current, "drained": cmd_drained,
     "forget-versions": cmd_forget_versions, "repo": cmd_repo,
-    "flow": cmd_flow, "inbox": cmd_inbox, "emit": cmd_emit, "task": cmd_task, "act": cmd_task, "get": cmd_table, "do": cmd_table,
+    "flow": cmd_flow, "inbox": cmd_inbox, "emit": cmd_emit, "task": cmd_task, "act": cmd_task,
     "support": support_cli.cmd_support,
 }
 
@@ -910,6 +936,8 @@ async def run(argv: list[str]) -> int:
             return cmd_fleet(settings, a)
         if a.command == "token":
             return cmd_token(settings, a)
+        if a.command in ("get", "do"):  # the table: the engine is reached only by an entry that asks it
+            return await cmd_table(Connect(settings), settings, a)
         try:
             client = await get_client(settings.temporal)
         except Exception:  # noqa: BLE001 — refused, unreachable or not up yet: one sentence, never a traceback

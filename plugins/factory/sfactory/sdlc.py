@@ -202,38 +202,58 @@ class Catalog:
 
 @dataclass
 class Block:
-    ref: str  # factory:<id>, repo:<id> or skill:<name>
-    kind: str
-    name: str
-    does: str
-    path: Path
-    skill: str = ""  # agent: the skill it runs
-    run: list[str] = field(default_factory=list)  # script: the commands
-    needs: list[str] = field(default_factory=list)  # project settings that must be set (config.fact names: `ci.gate`)
-    reads: list[str] = field(default_factory=list)  # project settings it uses when they are set; shown, never required
-    touches: str = ""  # a resource its steps touch, shown with them (e.g. deploy)
-    takes: list[str] = field(default_factory=list)  # inputs every step of it must be given (e.g. template)
-    defaults: dict[str, Any] = field(default_factory=dict)
-    checkout: bool = True  # its step needs the repo's code checked out (False: a light step, e.g. a task block)
-    production: str = ""  # a factory production block: what it does through the deploy record (PRODUCTION_ACTS)
-    edits_rules: bool = False  # an agent block that may edit the repo's own rules (skills folders); every other agent may not
-    read_only: bool = False  # an agent block that only looks and reports: its session gets runner.READ_ONLY_TOOLS
-    merges_main: bool = False  # an agent block whose step first has the default branch merged in, conflicts left open for it
-    changes_code: bool = False  # an agent block whose work the project's tests judge: its step, run again, is told to run those it names
-    outcomes: list[str] = field(default_factory=list)  # script: the words its command may report, passed or failed
-    # (its step's `exits` route them; the row's cause records the one it reported)
-    hands_over: list[str] = field(default_factory=list)  # script: the actions its step may start
-    needs_after: list[str] = field(default_factory=list)  # the blocks that take up this one's work (land its change, file
-    # the tasks it kept): a flow without a later step of each does not start
-    needs_before: list[str] = field(default_factory=list)  # the roles whose work this one takes up (`opens_pr`: the
-    # pull request a test step tests): a flow without an earlier step of each does not start
-    needs_elsewhere: list[str] = field(default_factory=list)  # the roles a step of some flow of the project has to
-    # take up this one's work (`lands`: the lane that lands a queued change): with none in any flow, none starts
-    step_inputs: list[str] = field(default_factory=list)  # its inputs that name an earlier step of the flow
-    waits: list[str] = field(default_factory=list)  # script: the events its step may wait on (its command says which
-    # data, flow.execute): the step stays open, the run holding no place, until one of them comes
-    role: str = ""  # its step's part in a flow (catalog [roles]): what code finds the step by, never the block's name
-    inputs: dict[str, "InputSpec"] = field(default_factory=dict)  # the inputs it declares, with the values each takes
+    ref: str = field(metadata={"says": "the block's reference: factory:<id>, repo:<id> or skill:<name>"})
+    kind: str = field(metadata={"says": "what it is: agent, script, human or flow"})
+    name: str = field(metadata={"says": "its name"})
+    does: str = field(metadata={"says": "what it does, in words"})
+    path: Path = field(metadata={"says": "the file it is declared in"})
+    skill: str = field(default="", metadata={"says": "agent: the skill it runs"})
+    run: list[str] = field(default_factory=list, metadata={"says": "script: the commands"})
+    needs: list[str] = field(default_factory=list, metadata={
+        "says": "the project settings that must be set, e.g. ci.gate"})  # config.fact names
+    reads: list[str] = field(default_factory=list, metadata={
+        "says": "the project settings it uses when they are set; shown, never required"})
+    touches: str = field(default="", metadata={"says": "a resource its steps touch, shown with them (e.g. deploy)"})
+    takes: list[str] = field(default_factory=list, metadata={
+        "says": "the inputs every step of it must be given (e.g. template)"})
+    defaults: dict[str, Any] = field(default_factory=dict, metadata={
+        "says": "the settings a step of it has unless the step says otherwise"})
+    checkout: bool = field(default=True, metadata={
+        "says": "its step needs the repo's code checked out (false: a light step, e.g. a task block)"})
+    production: str = field(default="", metadata={
+        "says": "a factory production block: what it does through the deploy record"})  # PRODUCTION_ACTS
+    edits_rules: bool = field(default=False, metadata={
+        "says": "an agent block that may edit the repo's own rules (skills folders); every other agent may not"})
+    read_only: bool = field(default=False, metadata={  # its session gets runner.READ_ONLY_TOOLS
+        "says": "an agent block that only looks and reports"})
+    merges_main: bool = field(default=False, metadata={
+        "says": "an agent block whose step first has the default branch merged in, conflicts left open for it"})
+    changes_code: bool = field(default=False, metadata={
+        "says": "an agent block whose work the project's tests judge: its step, run again, is told to run those it "
+                "names"})
+    outcomes: list[str] = field(default_factory=list, metadata={
+        "says": "script: the words its command may report, passed or failed (its step's `exits` route them)"})
+    # the row's cause records the one it reported
+    hands_over: list[str] = field(default_factory=list, metadata={"says": "script: the actions its step may start"})
+    needs_after: list[str] = field(default_factory=list, metadata={
+        "says": "the blocks that take up this one's work (land its change, file the tasks it kept): a flow without a "
+                "later step of each does not start"})
+    needs_before: list[str] = field(default_factory=list, metadata={
+        "says": "the roles whose work this one takes up (`opens_pr`: the pull request a test step tests): a flow "
+                "without an earlier step of each does not start"})
+    needs_elsewhere: list[str] = field(default_factory=list, metadata={
+        "says": "the roles a step of some flow of the project has to take up this one's work (`lands`: the lane "
+                "that lands a queued change): with none in any flow, none starts"})
+    step_inputs: list[str] = field(default_factory=list, metadata={
+        "says": "its inputs that name an earlier step of the flow"})
+    waits: list[str] = field(default_factory=list, metadata={
+        "says": "script: the events its step may wait on: the step stays open, the run holding no place, until one "
+                "comes"})
+    # its command says which (data, flow.execute)
+    role: str = field(default="", metadata={
+        "says": "its step's part in a flow (catalog [roles]): what code finds the step by"})
+    inputs: dict[str, "InputSpec"] = field(default_factory=dict, metadata={
+        "says": "the inputs it declares, each with what it is and the values it takes"})
 
 
 @dataclass(frozen=True)

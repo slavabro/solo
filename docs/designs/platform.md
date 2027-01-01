@@ -33,6 +33,12 @@ data … follow best practices and we'll have API and CLI for everything". This 
   once: its path, its service function, its CLI command, its scope, and whether it previews first. A test fails when
   a service action has no route, a route has no CLI command, or a Desk form posts to an action that isn't in the
   table.
+- **Each entry says itself, as data.** Every entry names its topic (one of `TOPICS`, declared once with a sentence
+  each) and one example call. A read declares its options (its path's values first, each required, then its query's)
+  and its answer's top-level keys, each with a sentence; an action declares its fields. A read's handler is handed
+  only the options it declares, so an option exists only where the table says it does, and a caller's unknown option
+  is refused by name. `engine/tests/test_every_entry.py` holds every entry to this and runs every example on a fixture
+  project.
 
 ## 3. The API (`/api/v1`)
 
@@ -42,8 +48,11 @@ data … follow best practices and we'll have API and CLI for everything". This 
 - **Ids:** one canonical id per thing, used in paths, JSON and the CLI: `owner/repo` for projects,
   `owner/repo/environment/instance` for instances, a machine's id, a run's id. Paths spell them out
   (`/api/v1/projects/slavabro/FamilyOffice/environments/production/instances/default`).
-- **Resources:** `projects`, `machines`, `environments` and `instances` under a project, `releases`, `rollouts`,
-  `ci`, `flows`, `runs`, `decisions`, `costs`, `actions`, `readings`, `engine`.
+- **Resources:** the areas are the topics, `TOPICS` in `engine/api.py`; `GET /api/v1/?topic=<id>` answers one
+  topic's entries and `?entry=<name>` one entry's (`factory engine get / topic=runs`), and `GET /api/v1/` the whole
+  table, for programs.
+- **The document:** `factory doc show api`, rendered from the table on the current build (`sfactory/apidoc.py`), never
+  written by hand: each topic, then each read's options, answer and example, and each action's fields and example.
 - **Reads:** `GET` returns `{"api": 1, "data": …}`. A live value in it is a reading: `{"value": …, "reading":
   {"source", "read_at", "age_seconds", "stale", "error"}}`, so every fact comes with where it came from and its age.
 - **Actions:**
@@ -61,8 +70,9 @@ data … follow best practices and we'll have API and CLI for everything". This 
   - They are listed and revoked from the CLI and the Desk.
   - `Who` becomes a principal id: `desk`, `token:<name>`, `machine:<id>`, `engine`. Every action logs it.
   - The Desk keeps its cookie (`Secure` when `public_url` is `https`), its Host, Origin and form-token checks.
-- **Deferred, with no debt:** a generated OpenAPI document. The route table already holds everything it needs, and it
-  is added when a client outside this repository first needs it.
+- **Deferred, with no debt:** a generated OpenAPI document (full schemas of every answer). The route table already
+  holds the topics, options, answer keys and examples it builds on, and it is added when a client outside this
+  repository first needs it.
 
 ## 4. The CLI
 

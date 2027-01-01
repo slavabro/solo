@@ -91,6 +91,27 @@ class FleetTest(unittest.TestCase, Isolated, Served):
         self.assertEqual(registry.get(self.settings, "minipc").roles, ("ci",))
         self.assertEqual(ops.read_actions(self.settings)[-1].who, "token:me-on-minipc")
 
+    def test_remote_asks_the_table_for_the_one_action(self):
+        """#926 test 13: the remote CLI asks the table for the entry it calls, never the whole list, and an unknown
+        name reaches the person in the table's own words."""
+        asked: list[str] = []
+        call = agent._call
+
+        def recorded(url: str, path: str, *rest: object) -> object:
+            asked.append(path)
+            return call(url, path, *rest)
+
+        with self.as_joiner():
+            agent.join(self.url, "minipc", self.code())
+            agent._keep(agent.API_TOKEN, tokens.make(self.settings, "me-on-minipc", "act", "person"))
+            with mock.patch.object(agent, "_call", recorded):
+                agent.remote("do", "fleet-set", ["machine=minipc", "label=Home mini PC"])
+                self.assertEqual(asked[0], "/?entry=fleet-set")
+                self.assertNotIn("/", asked)
+                with self.assertRaises(agent.AgentError) as caught:
+                    agent.remote("do", "nonsense", [])
+        self.assertIn("no read, action or stream named nonsense", str(caught.exception))
+
     def test_a_report_is_checked_before_it_is_kept_and_a_bad_id_costs_no_code(self):
         with self.as_joiner():
             code = self.code()

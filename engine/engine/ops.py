@@ -543,11 +543,13 @@ def _departments() -> tuple[tuple[str, str], ...]:
 @dataclass(frozen=True)
 class FlowsView:
     """Every flow, and the projects that have each (flowlib.catalogue), from each repo as merged."""
-    entries: tuple[factory_flowlib.Entry, ...]
-    projects: tuple[str, ...]  # readable project ids
-    roots: dict[str, str]  # project id → checkout, for its open PRs
-    departments: tuple[tuple[str, str], ...]  # (id, name), the org's order
-    unreadable: tuple[str, ...]  # "name: why", for a repo whose flows are not in the list
+    entries: tuple[factory_flowlib.Entry, ...] = field(metadata={
+        "says": "every flow of the catalogue: its id, name, home, department, the projects that use it and how each "
+                "has it"})
+    projects: tuple[str, ...] = field(metadata={"says": "the readable projects' ids"})
+    roots: dict[str, str] = field(metadata={"says": "each project's checkout, by its id"})
+    departments: tuple[tuple[str, str], ...] = field(metadata={"says": "the org's departments in its order: id and name"})
+    unreadable: tuple[str, ...] = field(metadata={"says": "each repo whose flows are not in the list, as \"name: why\""})
 
 
 def flows_view(settings: EngineSettings) -> FlowsView:
@@ -1262,41 +1264,61 @@ async def trigger_reads_figure(client: Client, project_id: str, process: str, da
 
 @dataclass(frozen=True)
 class FlowView:
-    project_id: str
-    root: str
-    process: str
-    name: str
-    ref: str  # where the steps were read: origin/<default>
-    plan: list[dict[str, Any]]
-    spend: dict[str, Any]
-    models: tuple[str, ...]
-    stages: tuple[tuple[str, tuple[str, ...]], ...] = ()  # (stage name, its step ids), in order
-    triggers: tuple[dict[str, Any], ...] = ()  # what starts it: {"manual": …}, {"schedule": cron}, {"event": name}
-    limits: dict[str, Any] = field(default_factory=dict)  # the flow's own: budget_usd
-    tools: tuple[tuple[str, ...], tuple[str, ...]] = ((), ())  # what its agents may and may not use ([agent])
-    time_zone: str = "UTC"  # what its schedules mean
-    draft: tuple[Any, ...] = ()  # flow.Done: the unpublished changes, shown applied
-    draft_error: str = ""  # why the draft no longer applies to what is merged (it is shown as merged)
-    marks: dict[str, str] = field(default_factory=dict)  # step id -> new, moved or changed (by the draft)
-    templates: tuple[tuple[str, str, str], ...] = ()  # (name, whose file: factory · overridden · project, purpose)
-    sources: tuple[tuple[str, str], ...] = ()  # (name, what it gives)
-    views: tuple[tuple[str, str, str, str], ...] = ()  # what a decision can show: (id, name, group, does)
-    review_sets: tuple[tuple[str, str, tuple[str, ...], str], ...] = ()  # (id, name, views, detail)
-    review: dict[str, Any] = field(default_factory=dict)  # .factory.toml [review]: what a decision shows by default
-    calls: dict[str, str] = field(default_factory=dict)  # called flow id → its name
-    department: str = ""  # flowlib.department's, by its name ("" none): shown, not set here
-    home: str = ""  # the base scope: the project whose own flow this is ("" a library flow); never a scope
-    used_by: tuple[tuple[str, str], ...] = ()  # the base scope: (project, how it has the flow), readable projects only
-    call_homes: dict[str, str] = field(default_factory=dict)  # the base scope: each called flow's home ("" library)
-    editable: bool = True  # the service's answer: may this scope be changed here (false for the base, for now)
-    days: int | None = None  # the window its spend and figures count, as the person picked it; None: every run
-    trigger_read: str = ""  # the step a flow that decides at its trigger reads first (sdlc.trigger_read), "" none
-    trigger_reads: TriggerReads | None = None  # what those reads found over the window (`with_reads`); None: not read
-    raw: dict[str, Any] = field(default_factory=dict)  # the flow as its file writes it, its draft applied
-    findings: dict[str, list[str]] = field(default_factory=dict)  # what `factory sdlc check` says of the flow as merged
-    # (sdlc.flow_findings): errors, warnings
-    live: bool = False  # the project has moved: a change of its flows is one commit on the config branch, not a PR
-    full_tests: str = ""  # where this flow's changes have their full tests run (fulltests.flow_sentence); "" none
+    project_id: str = field(metadata={"says": "the project whose flow it is (\"\": the base flow, every project's)"})
+    root: str = field(metadata={"says": "the project's checkout"})
+    process: str = field(metadata={"says": "the flow's id"})
+    name: str = field(metadata={"says": "the flow's name"})
+    ref: str = field(metadata={"says": "where the steps were read: origin/<default>"})
+    plan: list[dict[str, Any]] = field(metadata={
+        "says": "each step in order: what it is, its settings, its spend and times, its latest reasons"})
+    spend: dict[str, Any] = field(metadata={
+        "says": "the flow's spend over the window: runs, tokens, cost, times (each figure's value and backing), lost"})
+    models: tuple[str, ...] = field(metadata={"says": "the models its steps use"})
+    stages: tuple[tuple[str, tuple[str, ...]], ...] = field(default=(), metadata={
+        "says": "each stage in order: its name and its step ids"})
+    triggers: tuple[dict[str, Any], ...] = field(default=(), metadata={
+        "says": "what starts it: manual, a schedule's cron, an event's name"})
+    limits: dict[str, Any] = field(default_factory=dict, metadata={"says": "the flow's own limits, e.g. budget_usd"})
+    tools: tuple[tuple[str, ...], tuple[str, ...]] = field(default=((), ()), metadata={
+        "says": "what its agents may use and may not use"})
+    time_zone: str = field(default="UTC", metadata={"says": "what its schedules mean"})
+    draft: tuple[Any, ...] = field(default=(), metadata={"says": "its unpublished changes, shown applied"})
+    draft_error: str = field(default="", metadata={
+        "says": "why the draft no longer applies to what is merged (\"\": it does)"})
+    marks: dict[str, str] = field(default_factory=dict, metadata={
+        "says": "each step the draft makes new, moves or changes, by step id"})
+    templates: tuple[tuple[str, str, str], ...] = field(default=(), metadata={
+        "says": "each template it can use: name, whose file (factory, overridden, project), purpose"})
+    sources: tuple[tuple[str, str], ...] = field(default=(), metadata={
+        "says": "each source a step can read: name and what it gives"})
+    views: tuple[tuple[str, str, str, str], ...] = field(default=(), metadata={
+        "says": "what a decision can show: id, name, group, what it does"})
+    review_sets: tuple[tuple[str, str, tuple[str, ...], str], ...] = field(default=(), metadata={
+        "says": "each set of views a decision can show: id, name, views, detail"})
+    review: dict[str, Any] = field(default_factory=dict, metadata={
+        "says": "what a decision shows by default (.factory.toml [review])"})
+    calls: dict[str, str] = field(default_factory=dict, metadata={"says": "each flow it calls: id and name"})
+    department: str = field(default="", metadata={"says": "its department, by name (\"\": none)"})
+    home: str = field(default="", metadata={"says": "the project whose own flow this is (\"\": a library flow)"})
+    used_by: tuple[tuple[str, str], ...] = field(default=(), metadata={
+        "says": "the base flow: each readable project and how it has the flow"})
+    call_homes: dict[str, str] = field(default_factory=dict, metadata={
+        "says": "the base flow: each called flow's home (\"\": the library)"})
+    editable: bool = field(default=True, metadata={"says": "whether it may be changed here"})
+    days: int | None = field(default=None, metadata={
+        "says": "the window its spend and figures count, in days (null: every run)"})
+    trigger_read: str = field(default="", metadata={
+        "says": "the step a flow that decides at its trigger reads first (\"\": none)"})
+    trigger_reads: TriggerReads | None = field(default=None, metadata={
+        "says": "what those reads found over the window: looked, started, idle, last_at, last_said (null: not read)"})
+    raw: dict[str, Any] = field(default_factory=dict, metadata={
+        "says": "the flow as its file writes it, its draft applied"})
+    findings: dict[str, list[str]] = field(default_factory=dict, metadata={
+        "says": "what `factory sdlc check` says of the flow as merged: errors, warnings"})  # sdlc.flow_findings
+    live: bool = field(default=False, metadata={
+        "says": "the project has moved: a change of its flows is one commit on the config branch, not a PR"})
+    full_tests: str = field(default="", metadata={
+        "says": "where this flow's changes have their full tests run (\"\": none)"})
 
     def title_of(self, flow_id: str) -> str:
         return self.calls.get(flow_id, flow_id)
@@ -3779,17 +3801,23 @@ async def emit_event(client: Client, settings: EngineSettings, event: str, repo:
 
 @dataclass(frozen=True)
 class CostsView:
-    days: int | None  # the window counted back from today; None: every day since the first spend
-    total: dict[str, Any]
-    today: float
-    by_day: list[tuple[str, float]]  # (YYYY-MM-DD, cost), oldest first, every day of the window
-    by_department: list[tuple[str, dict[str, Any]]]
-    by_project: list[tuple[str, dict[str, Any]]]
-    by_model: list[tuple[str, dict[str, Any]]]
-    by_task: list[tuple[str, dict[str, Any]]]  # "project · task"
-    meters: list[dict[str, Any]]
-    project_names: dict[str, str] = field(default_factory=dict)  # each project as a page names it (identity.labels)
-    weeks: dict[str, tuple[float, float]] = field(default_factory=dict)  # project → (last 7×24 h, the 7×24 h before)
+    days: int | None = field(metadata={
+        "says": "the window counted back from today, in days (null: every day since the first spend)"})
+    total: dict[str, Any] = field(metadata={"says": "the window's spend: cost, tokens and sessions"})
+    today: float = field(metadata={"says": "today's cost"})
+    by_day: list[tuple[str, float]] = field(metadata={
+        "says": "each day of the window, oldest first: the date and its cost"})
+    by_department: list[tuple[str, dict[str, Any]]] = field(metadata={"says": "each department: its name and its spend"})
+    by_project: list[tuple[str, dict[str, Any]]] = field(metadata={"says": "each project: its id and its spend"})
+    by_model: list[tuple[str, dict[str, Any]]] = field(metadata={"says": "each model: its name and its spend"})
+    by_task: list[tuple[str, dict[str, Any]]] = field(metadata={
+        "says": "each task, as \"project · task\", and its spend"})
+    meters: list[dict[str, Any]] = field(metadata={
+        "says": "this month's budget meters: each budget, what it counts and how much is spent"})
+    project_names: dict[str, str] = field(default_factory=dict, metadata={
+        "says": "each project as a page names it, by its id"})
+    weeks: dict[str, tuple[float, float]] = field(default_factory=dict, metadata={
+        "says": "each project's cost over the last 7×24 h and the 7×24 h before"})
 
 
 def costs_view(settings: EngineSettings, days: int | None = None, kept: Any = None) -> CostsView:

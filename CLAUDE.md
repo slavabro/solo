@@ -70,6 +70,9 @@ claude plugin validate --strict . && claude plugin validate --strict plugins/fac
 
 - **A runtime module or a framework binding:** the shape in `docs/designs/modules.md` (framework-free core, ports,
   bindings with their conformance suite); the factory supplies it, the product runs it (D-15).
+- **A read or an action:** an entry in `engine/engine/api.py` with its topic, its options (a read) or fields (an
+  action), a read's answer keys and one example; `engine/tests/test_every_entry.py` runs it. An agent learns the API
+  from `factory engine get / topic=…` (or `entry=…`) and `factory doc show api`, never from the stores.
 - **A setting a face saves:** a kind in `plugins/factory/sfactory/settingskinds.py`, saved by the `settings.change` action (`docs/factory-sdlc.md`, "A settings change is a flow run"),
   and named on the read that shows it and the action that changes it (`settings=` in `engine/api.py`; rule 12).
 - **A setting key:** its home, code (`.factory.toml`, by PR) or factory (`factory/config`, live), is set once in

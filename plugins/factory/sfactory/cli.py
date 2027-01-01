@@ -456,13 +456,22 @@ def config_change(cfg: config_mod.Config, args: argparse.Namespace) -> int:
 
 
 def doc_show(name: str) -> int:
-    """Print the factory's own document `name` (its docs folder, without .md); 1 with the names there are."""
-    from . import org
+    """Print the factory's own document `name`: a generated one (`api`, the engine's table on the current build), or
+    its docs folder's, without .md; 1 with the names there are."""
+    from . import apidoc, org
+    from . import engine as factory_engine
 
+    if name == "api":
+        answer = factory_engine.get("/")
+        if "data" not in answer:
+            print(f"factory doc show: {answer['error']['message']}", file=sys.stderr)
+            return 1
+        print(apidoc.render(answer["data"]))
+        return 0
     folder = (org.FACTORY_ROOT / "docs").resolve()
     path = (folder / f"{name}.md").resolve()
     if not path.is_relative_to(folder) or not path.is_file():
-        names = sorted(str(p.relative_to(folder).with_suffix("")) for p in folder.glob("*.md"))
+        names = sorted(["api", *(str(p.relative_to(folder).with_suffix("")) for p in folder.glob("*.md"))])
         print(f"factory doc show: no document `{name}` (there are {', '.join(names)}; and tasks/<id> under tasks)",
               file=sys.stderr)
         return 1

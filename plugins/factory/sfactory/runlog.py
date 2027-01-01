@@ -134,31 +134,43 @@ HOLDS = {"spend": "waits for the spend switch", PLACE: "waits for a run place",
 WAITS = "waits"  # the run data of a run held EVENT: what it waits for (`Wait`, as JSON)
 
 
+LEFT_OUT = ("root", "says")  # what a run as plain data (Run.as_dict) leaves out: its root and its stored record
+
+
 @dataclass
 class Run:
-    id: str
-    project: str
-    root: str
-    process: str
-    target: str  # what it acts on (sfactory/targets.py): project, task, environment
-    subject: str  # which one: a task's id, an environment's name; "" for the project
-    who: str  # who started it: desk, cli, token:<name> (the API), factory (a schedule, an event no person sent)
-    session: str
-    executor: str
-    billing: str
-    started: str
-    ended: str | None = None
-    result: str | None = None
-    event: str = ""
-    data: dict[str, str] = field(default_factory=dict)
-    depth: int = 0
-    workflow: str = ""  # the engine's workflow running it ("" for a session's run)
-    held: str = ""  # what it waits for besides a step (a HOLDS key); "" when nothing
-    trigger: str = "manual"  # what started it: manual, schedule, event
-    person: bool = False  # a person started it (the Desk, the CLI, a person's API token), not a script or a trigger
-    says: str = ""  # its own record of why it ended when no step says (endings.encode; read by `why` alone)
-    execution: str = ""  # the engine's workflow execution that started it (Temporal's run id): a retry finds it
-    steps: list[StepRow] = field(default_factory=list)
+    """A flow run as the run log keeps it; each field's `says` is what the runs read answers it as (engine/api.py)."""
+
+    id: str = field(metadata={"says": "the run's id"})
+    project: str = field(metadata={"says": "the project it runs in, e.g. owner/repo"})
+    root: str = field(metadata={"says": "the checkout it runs from"})
+    process: str = field(metadata={"says": "the flow it runs"})
+    target: str = field(metadata={"says": "what it acts on (sfactory/targets.py): project, task or environment"})
+    subject: str = field(metadata={"says": "which one: a task's key, an environment's name (\"\": the project)"})
+    who: str = field(metadata={"says": "who started it: desk, cli, token:<name> (the API), factory (a schedule, an "
+                                       "event no person sent)"})
+    session: str = field(metadata={"says": "the agent session it runs in (\"\": none)"})
+    executor: str = field(metadata={"says": "what runs its agent steps"})
+    billing: str = field(metadata={"says": "how its spend is billed: plan or billed"})
+    started: str = field(metadata={"says": "when it started, ISO 8601"})
+    ended: str | None = field(default=None, metadata={"says": "when it ended (null: it is open)"})
+    result: str | None = field(default=None, metadata={"says": "how it ended (null: it is open)"})
+    event: str = field(default="", metadata={"says": "the event that started it (\"\": none)"})
+    data: dict[str, str] = field(default_factory=dict, metadata={"says": "what it was given, by name"})
+    depth: int = field(default=0, metadata={"says": "how deep it sits among the runs that started it (0: none did)"})
+    workflow: str = field(default="", metadata={"says": "the engine's workflow running it (\"\" for a session's run)"})
+    held: str = field(default="", metadata={"says": "what it waits for besides a step (a HOLDS key); \"\" when "
+                                                   "nothing"})
+    trigger: str = field(default="manual", metadata={"says": "what started it: manual, schedule, event"})
+    person: bool = field(default=False, metadata={"says": "a person started it (the Desk, the CLI, a person's API "
+                                                         "token), not a script or a trigger"})
+    # endings.encode; read by `why` alone
+    says: str = field(default="", metadata={"says": "its own record of why it ended when no step says (the run "
+                                                   "read's `why` tells it)"})
+    execution: str = field(default="", metadata={"says": "the engine's workflow execution that started it (Temporal's "
+                                                        "run id): a retry finds it"})
+    steps: list[StepRow] = field(default_factory=list, metadata={
+        "says": "each step attempt: seq, step, attempt, begun, ended, result, model, auto, who, person, cause, basis"})
 
     @property
     def about(self) -> str:
@@ -200,8 +212,8 @@ class Run:
         return sum(s.step == step and s.result == "ok" and s.cause == word for s in self.steps)
 
     def as_dict(self) -> dict:
-        """The run as plain data, without its root and its stored record (`why` tells that)."""
-        return {k: getattr(self, k) for k in RUN_FIELDS if k not in ("root", "says")} | {
+        """The run as plain data, without its root and its stored record (`why` tells that): LEFT_OUT."""
+        return {k: getattr(self, k) for k in RUN_FIELDS if k not in LEFT_OUT} | {
             "steps": [s.__dict__ for s in self.steps]}
 
 

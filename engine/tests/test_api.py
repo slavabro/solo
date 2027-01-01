@@ -246,6 +246,28 @@ class ServedApiTest(unittest.TestCase, Isolated, Served):
         status, _, out = self.call("POST", "/api/v1/machines/set", self.act, {"machine": "nowhere", "label": "x"})
         self.assertEqual(status, 400)
         self.assertIn("no machine", out["error"]["message"])
+        # #926: one topic's entries, or one entry, over HTTP
+        status, _, out = self.call("GET", "/api/v1/?topic=runs", self.read)
+        self.assertEqual(status, 200)
+        every = [*out["data"]["reads"], *out["data"]["actions"], *out["data"]["streams"]]
+        self.assertTrue(every)
+        self.assertEqual({e["topic"] for e in every}, {"runs"})
+        self.assertEqual([t["id"] for t in out["data"]["topics"]], ["runs"])
+        status, _, out = self.call("GET", "/api/v1/?entry=spend-on", self.read)
+        self.assertEqual((status, [a["name"] for a in out["data"]["actions"]], out["data"]["reads"]),
+                         (200, ["spend-on"], []))
+        # a read given an option it does not take is refused by name
+        status, _, out = self.call("GET", "/api/v1/runs?nonsense=1", self.read)
+        self.assertEqual((status, out["error"]["code"]), (400, "unknown-option"))
+        self.assertIn("nonsense", out["error"]["message"])
+        # a read whose handler asks for an option it does not declare is the table's bug: 500, never a refusal
+        hidden = api.Read("hidden", "/hidden-for-the-test", "asks for what it does not declare",
+                          lambda ctx, p: p.get("hidden"), topic=api.TABLE, options=(), answer=(),
+                          example=api.Example.of())
+        with mock.patch.dict(api.READS, {hidden.name: hidden}), \
+                mock.patch.object(api, "_READ_PATTERNS", [(hidden, api._pattern(hidden.path)), *api._READ_PATTERNS]):
+            status, _, out = self.call("GET", "/api/v1/hidden-for-the-test", self.read)
+        self.assertEqual((status, out["error"]["code"]), (500, "failed"))
 
     def test_the_deploy_source_is_set_through_the_one_action_and_a_bad_value_changes_nothing(self):
         path = "/api/v1/engine/deploy-source"
