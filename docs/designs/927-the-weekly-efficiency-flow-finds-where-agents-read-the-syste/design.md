@@ -24,6 +24,8 @@ existing agent and file-tasks steps file the missing command.
 | 6 | `tests/repo/test_stores.py` | Modify | Adds a unit test of `entry_name` over stores (any version, SQLite companions), places and an undeclared name. |
 | 7 | `docs/tasks/F-32-efficiency-scout.md` | Modify | Adds the `direct-read` row to the detector table and one paragraph on what counts as the system's data. |
 
+The review also added `run_of` to `runner.py` (the inverse of `run_place`), `outputs.py` and `agentsession.py` (see Open Questions).
+
 No rules file changes. Turning the flow on for one project is a live configuration action, not a repository change
 (see Open Questions).
 
@@ -71,9 +73,9 @@ transcript line ──read_session──▶ Call(target="sqlite3", reaches="runs
 Two kinds of path are the session's own work, not the system's data:
 
 - **A run's checkout.** The `worktrees` place holds code, read through git.
-- **Anything of the session's own run.** The run id is the worktree's folder name in `runner.run_place`'s layout
-  `worktrees/<project>/<flow>/<run>`. A path counts as the run's own when any part under the entry starts with that id:
-  its `outputs/<run>` inputs and kept files, its `logs/…/<run>.log`.
+- **Anything of the session's own run.** Asked of `runner.run_of`, the inverse of `runner.run_place` (its worktree,
+  its log and report; its `outputs/<run>` and `sessions/<run>` folders through `outputs.run_of` and
+  `agentsession.run_of`). A path counts as the run's own when `run_of` gives the session's run id for it.
 
 ### Decisions
 
@@ -171,7 +173,6 @@ ENGINE_LOGS = "engine logs"
 TEMPORAL = "temporal"
 CONTAINERS = "engine containers"
 STATE_FOLDER = "state folder"  # the folder itself, or an entry of it nothing in stores.py declares
-CHECKOUTS = "worktrees"  # the place of the runs' checkouts: code, read through git, not the system's data
 HOST_PORT = re.compile(r"(?:[a-z][a-z0-9+.-]*://)?[\w.-]+:(\d+)(?:/\S*)?")
 COMMAND_SPLIT = re.compile(r"[=|;&<>()]")
 
@@ -188,24 +189,22 @@ class SystemData:
 
     state: str  # stores.state_dir()
     logs: str  # engine.log_dir()
+    checkouts: str  # the runs' checkouts (the state folder's `worktrees` place): code, read through git, not data
     home: str = ""  # the user's home folder, for a word that spells it $HOME
     named: tuple[tuple[str, str], ...] = ()  # (file, store name): each store file an environment variable names
     ports: tuple[int, ...] = ()  # the engine's Temporal server and UI host ports
     compose: str = ""  # the engine's Docker Compose project
 
     def own_run(self, cwd: str) -> str:
-        """The run a session works for: its worktree's folder name (runner.run_place:
-        worktrees/<project>/<flow>/<run>); "" for a session outside a run's worktree."""
+        """The run a session works for, as the run's layout says its working folder is one of its own
+        (`runner.run_of`); "" for a session outside a run."""
         path = os.path.normpath(cwd) if cwd else ""
-        if not _within(path, self.state):
-            return ""
-        parts = Path(path).relative_to(self.state).parts
-        return parts[3] if len(parts) > 3 and parts[0] == CHECKOUTS else ""
+        return runner.run_of(Path(self.state), Path(path)) if _within(path, self.state) else ""
 
     def reached(self, word: str, own: str = "") -> str:
         """The name of the system's own data a path or a command word reaches; "" for none. It is one of: a store or
         a place of the state folder by its declared name, the engine's logs, its Temporal server, its containers. A
-        path in a checkout, or of the session's own run (`own`, any part under the entry starting with it), is the
+        path in a checkout, or one the run's layout says is of the session's own run (`own`, `runner.run_of`), is the
         session's own work."""
         if self.compose and re.fullmatch(rf"{re.escape(self.compose)}-[\w.-]+-\d+", word):
             return CONTAINERS
@@ -229,7 +228,7 @@ class SystemData:
         parts = Path(full).relative_to(self.state).parts
         if not parts:
             return STATE_FOLDER
-        if parts[0] == CHECKOUTS or (own and any(p.startswith(own) for p in parts[1:])):
+        if _within(full, self.checkouts) or (own and runner.run_of(Path(self.state), Path(full)) == own):
             return ""
         return stores.entry_name(parts[0]) or STATE_FOLDER
 
@@ -640,7 +639,7 @@ The docs row (`docs/tasks/F-32-efficiency-scout.md`, the detector table, after `
 - principles.prior-art: Kubernetes makes etcd reachable only through its API server, and its audit log records reads by resource, never payload; taken: name the resource reached, drop the body; left: blocking access. PostgreSQL's `pg_stat_statements` normalises queries by dropping their constants; taken: keep the shape (the command head and the source), drop the arguments.
 - principles.scales: a new store or place is one entry in `stores.py` and is found with no change here. Items list every source a session reached (a small set), and the markdown section is capped at `top` rows.
 - principles.a-setting: no new setting. What counts is derived, and `[efficiency] disabled` and `ignore` already turn the detector off or leave paths out.
-- principles.one-owner: the state folder and its entry names belong to `stores.py` (`state_dir`, `entry_name`, `path`); the engine's log folder, ports and Compose project belong to `engine.py` (`log_dir`, `shared()`, `PROJECT`); the run layout belongs to `runner.run_place`, and its copy in `own_run` is checked by a test built on `run_place`.
+- principles.one-owner: the state folder and its entry names belong to `stores.py` (`state_dir`, `entry_name`, `path`); the engine's log folder, ports and Compose project belong to `engine.py` (`log_dir`, `shared()`, `PROJECT`); the run layout belongs to `runner.run_place`, and `own_run` and `reached` ask `runner.run_of`, its inverse (which asks `outputs.run_of` and `agentsession.run_of` for their folders and checks the rest by building the place with `run_place`); the checkouts folder is `stores.place(state, "worktrees")`, kept on `SystemData`.
 - principles.one-pattern: no page. The Desk shows the flow's state through its existing flow and schedule parts.
 - principles.decision-first: the patterns file the agent reads leads each pattern with the time at stake, the typical fix and its projects, and the scan's section leads with the count of reads per project.
 - principles.no-magic-values: there is no threshold. Each direct read is itself the signal, so `direct-read` is counted and never dropped by `min_usd`. The ports and names are read from the engine's settings and constants.
@@ -734,5 +733,4 @@ a turn after the direct read, so it has a measured time. `test_every_detector_ha
   does not list: `runner.py` gains `run_of(state, path)`, the inverse of `run_place`, checked by building the place
   again; `outputs.py` and `agentsession.py` each gain the `run_of` of their own folder. `SystemData` keeps the checkouts
   folder as a path from `stores.place(state, "worktrees")`, and `~` is read with the scan's `home`, as `$HOME` is.
-  Recommended: accept. The Technical Design's words on "the session's own run" and principles.one-owner then read
-  "asked of `runner.run_of`" where they say a copy checked by a test; the docs step brings them in line.
+  Recommended: accept. The Technical Design and principles.one-owner now say "asked of `runner.run_of`".
