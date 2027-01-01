@@ -37,7 +37,9 @@ data … follow best practices and we'll have API and CLI for everything". This 
   each) and one example call. A read declares its options (its path's values first, each required, then its query's)
   and its answer's top-level keys, each with a sentence; an action declares its fields. A read's handler is handed
   only the options it declares, so an option exists only where the table says it does, and a caller's unknown option
-  is refused by name. `engine/tests/test_every_entry.py` holds every entry to this and runs every example on a fixture
+  is refused by name. An answer key's sentence lives where its type is built (a dataclass field's `metadata["says"]`
+  read by `keys_of`, or a `(key, says)` tuple beside the function that builds it), so `api.py` lists only the keys its
+  own handlers add. `engine/tests/test_every_entry.py` holds every entry to this and runs every example on a fixture
   project.
 
 ## 3. The API (`/api/v1`)
