@@ -243,7 +243,8 @@ class World:
         for name, value in (("DESK_TOKEN", base / "desk.token"), ("CLI_TOKEN", base / "cli.token"),
                             ("SETTINGS", base / "engine.toml"), ("BUILDS", base / "builds"),
                             ("CURRENT", base / "current"), ("SOURCE", base / "source"),
-                            ("DEPLOY_SOURCE", base / "deploy-source.toml"), ("DEPLOY_LOCK", base / "deploy.lock")):
+                            ("DEPLOY_SOURCE", base / "deploy-source.toml"), ("DEPLOY_CLONE", base / "deploy-clone"),
+                            ("DEPLOY_LOCK", base / "deploy.lock"), ("DEPLOY_GATE", base / "deploy.gate")):
             self.patch(mock.patch.object(install, name, value))
         offline = base / "bin" / "gh"  # GitHub, as it answers when it can't be reached: no read here asks it
         offline.parent.mkdir()
@@ -348,6 +349,7 @@ class World:
             (install.BUILDS / build / install.COMMIT).write_text(commit + "\n")
             os.utime(install.BUILDS / build, (made, made))
         install.CURRENT.write_text("b-new")
+        install.SOURCE.write_text(str(self.repo))  # where b-new was deployed from: the deploy source is its origin's
         for n, why in ((20, "fewer tasks at once"), (25, "a little more")):  # the config branch's changes
             made = configbranch.commit(self.repo, ".factory", "origin/main", window(n), lambda tree: [],
                                        key=f"run-{n}/apply", run=f"run-{n}", kind="limits", who="pat", why=why,
