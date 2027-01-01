@@ -698,14 +698,14 @@ a turn after the direct read, so it has a measured time. `test_every_detector_ha
 
 ## Acceptance Criteria
 
-- [ ] `efficiency.DETECTORS` holds `direct-read`, and a session whose Bash or Read call reaches a file of a store declared in `stores.STORES` yields a `direct-read` finding whose items name that store with its count (test 1).
-- [ ] The same command on a file outside the system's data yields no `direct-read` (test 2).
-- [ ] No `direct-read` output (report JSON, markdown, `show_text`, the `Session` in memory) carries a command's argument text or the path reached (test 3).
-- [ ] What counts is derived from `stores.py` and `engine.py` (`state_dir`, `entry_name`, `path`, `log_dir`, `shared()`, `PROJECT`); `efficiency.py` holds no list of command names for it (reading `SystemData`).
-- [ ] The session's own run and the runs' checkouts are not counted; another run's outputs, the logs place, the engine's logs, its Temporal ports and its containers are (tests 4, 5).
-- [ ] With a `direct-read` found, `efficiency.patterns` ends `found` with the engine-table fix and the projects behind it, so the flow goes on to the agent and `file-tasks`; with none, it ends `nothing` (test 7, existing `TheFlow` and `nothing` tests).
-- [ ] `factory efficiency scan` shows the "Direct reads of the system's data" section per project (test 6).
-- [ ] `stores.entry_name` names every store version, companion and place, and `undeclared` is built on it (test 8).
+- [x] `efficiency.DETECTORS` holds `direct-read`, and a session whose Bash or Read call reaches a file of a store declared in `stores.STORES` yields a `direct-read` finding whose items name that store with its count (test 1).
+- [x] The same command on a file outside the system's data yields no `direct-read` (test 2).
+- [x] No `direct-read` output (report JSON, markdown, `show_text`, the `Session` in memory) carries a command's argument text or the path reached (test 3).
+- [x] What counts is derived from `stores.py` and `engine.py` (`state_dir`, `entry_name`, `path`, `log_dir`, `shared()`, `PROJECT`); `efficiency.py` holds no list of command names for it (reading `SystemData`).
+- [x] The session's own run and the runs' checkouts are not counted; another run's outputs, the logs place, the engine's logs, its Temporal ports and its containers are (tests 4, 5).
+- [x] With a `direct-read` found, `efficiency.patterns` ends `found` with the engine-table fix and the projects behind it, so the flow goes on to the agent and `file-tasks`; with none, it ends `nothing` (test 7, existing `TheFlow` and `nothing` tests).
+- [x] `factory efficiency scan` shows the "Direct reads of the system's data" section per project (test 6).
+- [x] `stores.entry_name` names every store version, companion and place, and `undeclared` is built on it (test 8).
 
 ## Open Questions
 
