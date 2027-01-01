@@ -19,17 +19,23 @@ from the table. A test holds every entry to all of this, and runs every example 
 
 | # | File | Action | Description |
 |---|------|--------|-------------|
-| 1 | `engine/engine/api.py` | Modify | The table's facts as data. New: `Topic` with the one `TOPICS` list; `Example` with `SAMPLE` (the ids examples name); the `Options` mapping and `Undeclared`; the shared option fields (`DAYS`, `PER`, `PAGE`, `BACKLOG_OPTIONS`). `Read` gains `topic`, `options`, `answer`, `many` and `example`; `Action` and `Stream` gain `topic` and `example`. `perform` refuses an option a read does not declare, and hands the handler `Options`. `describe(topic, entry)` carries the new facts and narrows to one topic or one entry. Every entry is filled in, and each read's `says` is cut to what it answers. |
-| 2 | `plugins/factory/sfactory/board.py` | Modify | Each `Filters` field says what it is (dataclass `metadata["says"]`, with its choices taken from `VIEWS`, `LANES` and `SORTS`). The backlog read's options come from this, the one owner. |
-| 3 | `plugins/factory/sfactory/apidoc.py` | Create | `render(table)`: the API's document as Markdown, built from the table's own answer (`GET /`): the topics, then per topic each read's options, answer and example, and each action's fields and example. |
-| 4 | `plugins/factory/sfactory/cli.py` | Modify | `doc_show` adds generated documents: `api` is rendered from the engine's table on the current build (`factory_engine.get("/")`), never from a file. Its "no document" message names `api` too. |
-| 5 | `plugins/factory/sfactory/agent.py` | Modify | `remote` finds an action's path by asking the table for that one entry (`/?entry=<name>`), not by fetching the whole list. |
-| 6 | `engine/engine/cli.py` | Modify | The `get` and `do` help texts and the "no read at …" and "no action …" messages point to `get / topic=…`, `get / entry=…` and `factory doc show api`. |
-| 7 | `engine/tests/test_every_entry.py` | Create | The table's contract, beside `test_every_face.py`. Every entry has a declared topic and an example that calls it. A read declares its path values and refuses an undeclared option. A handler that reads an undeclared option fails. Every example runs on a fixture world and answers, a read's with only described keys. One topic or one entry gives exactly those entries. The generated document covers every entry. |
-| 8 | `engine/tests/test_api.py` | Modify | Over HTTP: `GET /api/v1/?topic=runs` and `?entry=spend-on` give exactly those entries, and a read given an unknown query option answers 400 `unknown-option`. |
-| 9 | `tests/test_apidoc.py` | Create | `apidoc.render` on a small table built in the test: one section per topic in the table's order, each entry's options, answer and example in it, and no colour. `doc_show("api")` prints the rendering of what the engine answers. |
-| 10 | `docs/designs/platform.md` | Modify | §2 and §3: each entry's topic, options, answer and example are data in the table. The document is `factory doc show api`, generated from it. `GET /api/v1/` takes `topic=` and `entry=`. The OpenAPI document stays deferred. |
-| 11 | `CLAUDE.md` | Modify | A rules file. One "Adding" line: a read or an action is an entry in `engine/engine/api.py` with its topic, options or fields, answer and example, and `factory engine get / topic=…` and `factory doc show api` are where an agent learns the API. It grants nothing to an agent tier. |
+| 1 | `engine/engine/api.py` | Modify | The table's facts as data. New: `Topic` with the one `TOPICS` list; `Example` with `SAMPLE` (the ids examples name); the `Options` mapping and `Undeclared`; the shared option fields (`DAYS`, `PER`, `PAGE`, `BACKLOG_OPTIONS`); `keys_of(type)`, an answer's keys derived from a dataclass's fields and their sentences. `Read` gains `topic`, `options`, `answer`, `many` and `example`; `Action` and `Stream` gain `topic` and `example`. `perform` refuses an option a read does not declare, and hands the handler `Options`. `describe(topic, entry)` carries the new facts and narrows to one topic or one entry. Every entry is filled in, and each read's `says` is cut to what it answers. |
+| 2 | `plugins/factory/sfactory/board.py` | Modify | Each `Filters` field says what it means (dataclass `metadata["says"]`, with its choices taken from `VIEWS`, `LANES`, `SORTS`, `ALL` and `CURRENT`; its default is read from the field, never written in the sentence). The backlog read's options come from this, the one owner. `CARD_KEYS` and `BOARD_KEYS`, beside `card_json` and `board_json`: each key those functions build, with its sentence. |
+| 3 | `plugins/factory/sfactory/runlog.py` | Modify | Each `Run` field says what it is (`metadata["says"]`): the `runs` read's answer keys are derived from it. |
+| 4 | `engine/engine/ops.py` | Modify | Each field of `FlowsView`, `FlowView` and `CostsView` says what it is (`metadata["says"]`): the `flows`, `flow-base`, `flow` and `costs` answers are derived from them. |
+| 5 | `engine/engine/backlog.py` | Modify | Each `SettingsView` field says what it is (`metadata["says"]`), for the `tasks-settings` answer. |
+| 6 | `plugins/factory/sfactory/sdlc.py` | Modify | Each `Block` field the `blocks` read encodes says what it is (`metadata["says"]`). |
+| 7 | `plugins/factory/sfactory/ci/model.py` | Modify | Each `Snapshot` field says what it is (`metadata["says"]`), for the `ci` answer. |
+| 8 | `plugins/factory/sfactory/apidoc.py` | Create | `render(table)`: the API's document as Markdown, built from the table's own answer (`GET /`): the topics, then per topic each read's options, answer and example, and each action's fields and example. |
+| 9 | `plugins/factory/sfactory/cli.py` | Modify | `doc_show` adds generated documents: `api` is rendered from the engine's table on the current build (`factory_engine.get("/")`), never from a file. Its "no document" message names `api` too. |
+| 10 | `plugins/factory/sfactory/agent.py` | Modify | `remote` finds an action's path by asking the table for that one entry (`/?entry=<name>`), not by fetching the whole list. |
+| 11 | `engine/engine/cli.py` | Modify | The `get` and `do` help texts and the "no read at …" and "no action …" messages point to `get / topic=…`, `get / entry=…` and `factory doc show api`. `run` hands `cmd_table` a connector, not a client: the engine is reached on an entry's first call to `on_engine`, so a read that asks no engine (the table's own `routes`) answers while the engine is off. |
+| 12 | `engine/tests/test_every_entry.py` | Create | The table's contract, beside `test_every_face.py`. Every entry has a declared topic and an example that calls it. A read declares its path values and refuses an undeclared option. A handler that reads an undeclared option fails. Every example runs on a fixture world and answers, a read's with only described keys and an action's preview with a value. One topic or one entry gives exactly those entries. The generated document covers every entry. The table answers while the engine is off. |
+| 13 | `engine/tests/test_api.py` | Modify | Over HTTP: `GET /api/v1/?topic=runs` and `?entry=spend-on` give exactly those entries, a read given an unknown query option answers 400 `unknown-option`, and a read whose handler asks for an undeclared option answers 500. |
+| 14 | `engine/tests/test_fleet.py` | Modify | `agent.remote` asks the table for the one entry it calls (`/?entry=<action>`), and an unknown name reaches the person as the table's 404 words. |
+| 15 | `tests/test_apidoc.py` | Create | `apidoc.render` on a small table built in the test: one section per topic in the table's order, each entry's options, answer and example in it, and no colour. `doc_show("api")` prints the rendering of what the engine answers, or the engine's refusal or "not installed" with exit 1. |
+| 16 | `docs/designs/platform.md` | Modify | §2 and §3: each entry's topic, options, answer and example are data in the table. The document is `factory doc show api`, generated from it. `GET /api/v1/` takes `topic=` and `entry=`. The hand-written "**Resources:**" list of §3 becomes a pointer: the areas are `TOPICS` in `engine/engine/api.py`, asked with `GET /api/v1/?topic=`. The OpenAPI document stays deferred. |
+| 17 | `CLAUDE.md` | Modify | A rules file. One "Adding" line: a read or an action is an entry in `engine/engine/api.py` with its topic, options or fields, answer and example, and `factory engine get / topic=…` and `factory doc show api` are where an agent learns the API. It grants nothing to an agent tier. |
 
 ## Technical Design
 
@@ -53,7 +59,8 @@ from the table. A test holds every entry to all of this, and runs every example 
 The faces change little. The HTTP server and the CLI already hand the query values and the `key=value` pairs to
 `api.run`. The refusal and `Options` live in `perform`, so the Desk's own `api.perform(api.READS[…])` calls are held
 to the same rule. The Desk builds no form from `Action.fields` (`desk/pages.py` keeps its own lists), so nothing on the
-Desk changes.
+Desk changes. The engine CLI's one change of shape is that `get` and `do` reach the engine only when an entry asks it
+(see "The engine off").
 
 ### Decisions
 
@@ -61,8 +68,8 @@ Desk changes.
 |---|---|---|
 | Where a read's options live | `Read.options: tuple[Field, ...]`, reusing `Field` (name, says, required). The path's `{placeholders}` come first, each required; query options follow. | The ask says to reuse `Field`. Path values are options the handler reads too, and saying what `{id}` means is exactly what an agent lacks. One list means one rule: the handler gets only what it lists. |
 | What an answer declares | `Read.answer: tuple[Field, ...]`: each top-level key with a sentence, `required=True` when it is always there. `Read.many=True` when the answer is a list of such items. | Top-level keys are what the ask names. A full JSON schema is the deferred OpenAPI's job (platform.md §3). `many` tells an object from a list, which 17 reads return. |
-| An option the read does not declare, sent by a caller | Refused: 400 `unknown-option`, naming the options it does take and `factory engine get / entry=<read>`. | A typo (`lane=` for `lanes=`) or a guess now says so instead of being ignored. Stripe refuses unknown parameters the same way. |
-| A handler asking for an option it did not declare | `Options` raises `Undeclared`, a bug. The server answers 500 "failed" and logs it, the CLI shows the traceback, and the test catches it. | "An undeclared option cannot be read" holds by construction, not by review. This is the check between the handler (which reads the names) and the table (which declares them). |
+| An option the read does not declare, sent by a caller | Refused: 400 `unknown-option`, naming the options it does take and the routes read (`GET / entry=<read>`), in words that name no face. | A typo (`lane=` for `lanes=`) or a guess now says so instead of being ignored. Stripe refuses unknown parameters the same way. The table's words reach every face (the CLI, HTTP, the fleet's `factory fleet get`), so they name the table's own read, not one face's command. |
+| A handler asking for an option it did not declare | `Options` raises `Undeclared`, a bug. The server answers 500 "failed" and logs it, the CLI shows the traceback, and the test catches it. | An undeclared option cannot be read on any path that asks for it: `Options` checks the name on every `get`, `[]` and `in`, whether or not a value was sent. The test proves the paths the examples take on the world. A branch no example takes fails at its first real call, loudly, never by reading a value silently. This is the check between the handler (which reads the names) and the table (which declares them). |
 | Actions' fields | They stay as they are: no refusal and no `Options`. An action gets `topic` and `example` only. | The ask says so. The forms actions take carry the Desk's own keys (`back`, `then`, `keep`). Several services also read a form whose vocabulary they own (`ops.form_ops`, `tasks_form`). See Open Questions. |
 | Topics | A `Topic(id, says)` per area, all in `TOPICS` in `api.py`. Each entry references a `Topic` object, not a string, so a typo fails at import. | The ask: declared once, in one place, with a sentence each. Twelve topics, one per area of the system, listed below. |
 | An example | `Example.of({...})`: every value the call gives, its path's among them. `describe` renders it as the CLI line and as the API's path with its query or body. | One value renders both faces, so the CLI and the API can't disagree. The test parses nothing: it runs the values. |
@@ -70,25 +77,30 @@ Desk changes.
 | Required fields | `topic`, `options`, `answer` and `example` are keyword-only dataclass fields with no default. | An entry without one fails at import. The test then holds what import can't: that the example really calls the entry, and that the answer matches. |
 | Asking for part of the list | The `routes` read (`/`) takes `topic=` and `entry=`. Both given means both must match. No option gives the whole list. An unknown topic is refused 400 with the topic ids. An unknown name is refused 404. | The ask. The answer always carries `topics`, so a caller learns the ids from the first answer. `entry=` matches every kind of entry, because a read and an action may share a name (`tasks-settings`). |
 | The document | `factory doc show api` renders Markdown in `sfactory/apidoc.py` from `factory_engine.get("/")`, the current build's table. | A face renders (engineering rules §3), so the engine keeps no Markdown. `sfactory` is standard library only and reads the engine through `sfactory/engine.py`, as `factory config history` does. No file is written, so there is no copy to drift. |
-| `says` after this | A read's `says` keeps one sentence of what it answers. Option lists, defaults and key lists move into `options` and `answer`. | One owner per fact. The research found `says` wrong against the code in places: ruler's "default 7d" (the code's default is every run), backlog's "lane" (the option is `lanes`), and flow reading `days` without naming it. The data is now the truth, and the test holds the data. |
+| `says` after this | A read's `says` keeps one sentence of what it answers. Option lists and key lists move into `options` and `answer`. An option's default that is a value is read from where the code keeps it (`f.default` for a `Filters` field, `ui_list.Spec.per` for `PER`), never written as a literal in a sentence. An option whose absence means "no bound" (every run, now, every record) says so in words: that is what the option means, not a value to drift. | One owner per fact. The research found `says` wrong against the code in places: ruler's "default 7d" (the code's default is every run), backlog's "lane" (the option is `lanes`), and flow reading `days` without naming it. A default written as a literal is how the ruler's drifted, so no sentence holds one. The data is now the truth, and the test holds the data. |
+| An answer key's sentence | Where the answer is a dataclass, each field says itself in its own module (`metadata["says"]`, as `Filters` does) and `keys_of(type)` in `api.py` derives the keys. Where a function builds the answer (`card_json`, `board_json`), a declared `(key, says)` tuple sits beside it in its module. Where a setting's module already words each key (`enginesource.SETTINGS`' labels and questions), that sentence is lent. Only an answer the handler builds itself in `api.py` lists its keys there. | One owner per fact: adding a field to a type changes that type's module only. A field with no sentence fails at import (`metadata["says"]` is read when the table is built). |
+| The engine off | `run` hands `cmd_table` a connector: the engine is reached on an entry's first call to `on_engine`, and when nothing answers, that call raises the same "the engine is off (nothing answers at …); start it with `factory engine start`" sentence as an `ops.OpError`, which the face prints as a refusal. | The table and the document need nothing from Temporal. An agent asking how to call the API while the engine is down should get the API, not "the engine is off". The CLI already answers `desk`, `live` and `fleet` without the server; this makes the rule the entry's own (does it ask the engine?), not a list of commands. |
 | Streams | `Stream` gains `topic`, not `example`. | Only so `topic=` returns exactly that topic's entries. The ask asks for examples of reads and actions only. The stream's path and `says` already say how it is called. |
 
 ### Topics (`TOPICS`, in this order)
 
+Each sentence says the area in general words and names none of its entries: which entries a topic has is each
+entry's `topic`, its one owner.
+
 | id | says |
 |---|---|
-| `engine` | the engine on this machine: its builds and deploys, workers and schedules, feeds and readings, how many run at once, its settings and your own |
-| `fleet` | the machines of the fleet: who they are, their roles, joining, leaving and their reports |
-| `projects` | the projects the engine runs and each one's settings, config branch, practices, reviewers, templates, endings and the factory's rules |
-| `flows` | the flows: their steps and the blocks they are made of, a flow's draft and changes, its schedules and the events that start it |
-| `runs` | flow runs: what each did and kept, what is stuck, their places, the causes a step fails with, and starting, stopping, pausing and resuming them |
-| `decisions` | what runs wait for from a person, and answering or discussing it |
-| `tasks` | each project's tasks: the backlog, one task and its report, where tasks live, and the catalog's actions on a task, an environment or the project |
-| `ci` | continuous integration and the lane onto the default branch: where CI runs, its pipelines, the full tests and what landed |
-| `production` | production: environments, instances, releases, rollouts and the delivery policy |
-| `measures` | how the line does: the ruler, its limits, spend, how long runs wait for a person, how endings are recorded, and the log of every change |
+| `engine` | the engine on this machine and how it runs: the code it runs, what it reads from outside, and its own settings |
+| `fleet` | the machines that make up the fleet and each one's part in it |
+| `projects` | the projects the engine serves and how each one is set up |
+| `flows` | the flows a project runs, what they are made of, and what starts them |
+| `runs` | flow runs: what they did, where they stand, and steering them |
+| `decisions` | what runs wait for from a person, and answering it |
+| `tasks` | each project's work: its tasks and what is done to them |
+| `ci` | continuous integration and landing on the default branch |
+| `production` | what runs in production and how it gets there |
+| `measures` | how the line does, in numbers, and the record of what changed |
 | `support` | support cases and what support may do |
-| `api` | this table itself, and the live stream and hub of reads |
+| `api` | this table itself, and following its reads live |
 
 ### Each entry's topic
 
@@ -157,8 +169,10 @@ today.
 
 ### Each read's answer (the top-level keys after `encode`; an item's keys when `many`)
 
-The build writes one sentence per key from the type it reads. The test checks every key against the real answer on
-the world, so a key missed here fails there.
+The build writes one sentence per key where its type is declared (see "An answer key's sentence" above). The test
+checks every key against the real answer on the world, so a key missed here fails there on the paths the world
+takes. The world takes the failure branches it can hold cheaply (an unreadable decision); a key that appears only
+when a store fails (a read's `error` or `problem` key) is declared not required, and held by review.
 
 | Read | many | Keys |
 |---|---|---|
@@ -169,19 +183,19 @@ the world, so a key missed here fails there.
 | `feeds` | yes | kind, subject, says, pull_seconds, reconcile_seconds, ok, message, changed, read_at, push, why_not_push, verdict, reason |
 | `readings` | yes | kind, source, fresh_seconds, declared_fresh_seconds, stale_seconds, local, kept, failed |
 | `projects` | yes | id, name, checkout, problem, flows, schedules |
-| `flows` | | entries, projects, roots, departments, unreadable, figures_as_of, figures_since, figures_error, figures_unread |
-| `flow-base`, `flow` | | the `FlowView` fields (derived from `dataclasses.fields(ops.FlowView)`, each with its sentence) |
+| `flows` | | `keys_of(ops.FlowsView)` (entries, projects, roots, departments, unreadable, figures_as_of, figures_since, figures_error, figures_unread) |
+| `flow-base`, `flow` | | `keys_of(ops.FlowView)` |
 | `report` | | report |
 | `ruler` | | project, since, until, flows, settings_changes |
 | `limits` | | window, tasks, until, figures, over, stops, says, machine, lost, lost_parts, ended |
-| `blocks` | yes | the `sdlc.Block` fields it encodes (ref, kind, name, does, …) |
+| `blocks` | yes | `keys_of(sdlc.Block)`, the fields it encodes (ref, kind, name, does, …) |
 | `landing` | | held, since, queue, recent, refused_drops |
-| `ci` | | the CI `Snapshot` fields, and tip_words |
+| `ci` | | `keys_of(ci.model.Snapshot)`, and tip_words (the handler adds it, so its sentence is in `api.py`) |
 | `tests` | | project, default_branch, lede, unit, places, places_error, week, settings, refused |
 | `pipeline` | | settings, pipeline |
 | `endings` | | kinds, tones, sources, classes, file |
 | `ending-measure` | | ended, complete, legacy, fallback, says, since, days |
-| `runs` | yes | the `runlog.Run` fields |
+| `runs` | yes | `keys_of(runlog.Run)` |
 | `run-kinds` | | kinds, all |
 | `run` | | run, why, actions, outputs, heard, lost |
 | `kept` | | name, bytes, lines, offset, text, next_offset |
@@ -193,18 +207,18 @@ the world, so a key missed here fails there.
 | `causes` | yes | class, means |
 | `places` | | machine, used, projects |
 | `at-once` | yes | count, value, chosen, default |
-| `decisions` | yes | run, project, process, name, target, subject, step, step_name, executor, since, kind, says, word, gap, reminded, waits_for, command, offers (required); the keys a kind adds (boxes, case, title, discussion, asks, shows, finding, set, views, files, form, outcomes, answer): not required |
+| `decisions` | yes | run, project, process, name, target, subject, step, step_name, executor, since, kind, says, word, gap, reminded, waits_for, command, offers (required); the keys a kind adds (boxes, case, title, discussion, asks, shows, finding, set, views, files, form, outcomes, answer) and `unread` (why a run's wait can't be read, `brief.unread_item`): not required |
 | `flow-watch` | | run, state (required); kind, waits_for, step, says, asks, since, late, command, result (not required: they depend on the state) |
 | `waits` | | rows, since, says, settings |
-| `costs` | | the `CostsView` fields |
+| `costs` | | `keys_of(ops.CostsView)` |
 | `actions` | yes | time, who, action, target, before, after |
 | `support` | | project, enabled, problems, cases, operations |
-| `backlog` | | project, source, link, total, counts, read_at, read_error, filters, problems, columns, lanes, tasks |
-| `task` | | the `card_json` keys |
+| `backlog` | | `board.BOARD_KEYS` (project, source, link, total, counts, read_at, read_error, filters, problems, columns, lanes, tasks) |
+| `task` | | `board.CARD_KEYS`, the keys `card_json` builds |
 | `settings` | | project, ref, config_ref, moved, settings |
 | `config-history` | | project, moved, changes, total, empty, problem, saves_refused |
 | `config-check` | | problems |
-| `tasks-settings` | | the `SettingsView` fields |
+| `tasks-settings` | | `keys_of(backlog.SettingsView)` |
 | `practices` | | project, ref, live, practices, problems, addendum_lines |
 | `lenses` | | project, ref, lenses |
 | `rules` | | files, changes |
@@ -212,9 +226,11 @@ the world, so a key missed here fails there.
 | `live` | | viewers, keys, changes, pushes, polls, lag_last, lag_max, reconnects, since |
 | `routes` | | api, topics, reads, actions, streams |
 
-"Derived" keys come from the owner's own list (`dataclasses.fields(...)`, `enginesource.SETTINGS`), with a sentence
-per key in a dict beside the derivation. Where the type's module already carries a sentence per field, that sentence
-is used instead. A derived key with no sentence fails the test, the same as a key missing from the list.
+A derived answer is `keys_of(type)`: each field of the dataclass, with the sentence its own module gives it
+(`metadata["says"]`). `task`'s keys are `board.CARD_KEYS`, declared beside `card_json`, and `backlog`'s are `board.BOARD_KEYS`,
+declared beside `board_json`: each tuple holds the keys its function builds, and a key the handler adds in `api.py`
+is declared beside the handler there. `deploy-source` lends each `enginesource.SETTINGS` entry's own
+words. A field with no sentence fails at import; a key the world answers that is not declared fails test 6.
 
 ### Code Examples
 
@@ -244,25 +260,20 @@ class Topic:
     says: str
 
 
-ENGINE = Topic("engine", "the engine on this machine: its builds and deploys, workers and schedules, feeds and "
-                         "readings, how many run at once, its settings and your own")
-FLEET = Topic("fleet", "the machines of the fleet: who they are, their roles, joining, leaving and their reports")
-PROJECTS = Topic("projects", "the projects the engine runs and each one's settings, config branch, practices, "
-                             "reviewers, templates, endings and the factory's rules")
-FLOWS = Topic("flows", "the flows: their steps and the blocks they are made of, a flow's draft and changes, its "
-                       "schedules and the events that start it")
-RUNS = Topic("runs", "flow runs: what each did and kept, what is stuck, their places, the causes a step fails with, "
-                     "and starting, stopping, pausing and resuming them")
-DECISIONS = Topic("decisions", "what runs wait for from a person, and answering or discussing it")
-TASKS = Topic("tasks", "each project's tasks: the backlog, one task and its report, where tasks live, and the "
-                       "catalog's actions on a task, an environment or the project")
-CI = Topic("ci", "continuous integration and the lane onto the default branch: where CI runs, its pipelines, the "
-                 "full tests and what landed")
-PRODUCTION = Topic("production", "production: environments, instances, releases, rollouts and the delivery policy")
-MEASURES = Topic("measures", "how the line does: the ruler, its limits, spend, how long runs wait for a person, how "
-                             "endings are recorded, and the log of every change")
+# each sentence says the area in general words: which entries it has is each entry's `topic`
+ENGINE = Topic("engine", "the engine on this machine and how it runs: the code it runs, what it reads from outside, "
+                         "and its own settings")
+FLEET = Topic("fleet", "the machines that make up the fleet and each one's part in it")
+PROJECTS = Topic("projects", "the projects the engine serves and how each one is set up")
+FLOWS = Topic("flows", "the flows a project runs, what they are made of, and what starts them")
+RUNS = Topic("runs", "flow runs: what they did, where they stand, and steering them")
+DECISIONS = Topic("decisions", "what runs wait for from a person, and answering it")
+TASKS = Topic("tasks", "each project's work: its tasks and what is done to them")
+CI = Topic("ci", "continuous integration and landing on the default branch")
+PRODUCTION = Topic("production", "what runs in production and how it gets there")
+MEASURES = Topic("measures", "how the line does, in numbers, and the record of what changed")
 SUPPORT = Topic("support", "support cases and what support may do")
-TABLE = Topic("api", "this table itself, and the live stream and hub of reads")
+TABLE = Topic("api", "this table itself, and following its reads live")
 
 # The topics, declared once: every entry names one, and `GET /api/v1/` lists them in this order.
 TOPICS: dict[str, Topic] = {t.id: t for t in (ENGINE, FLEET, PROJECTS, FLOWS, RUNS, DECISIONS, TASKS, CI, PRODUCTION,
@@ -389,8 +400,14 @@ def options(read: Read, sent: Mapping[str, str]) -> Options:
     names = [f.name for f in read.options]
     if unknown := sorted(set(sent) - set(names)):
         raise Refused(f"{read.name} has no option {unknown[0]}: it takes {', '.join(names) or 'none'} "
-                      f"(factory engine get / entry={read.name})", 400, "unknown-option")
+                      f"(GET / with entry={read.name} says each)", 400, "unknown-option")
     return Options(read.name, read.options, sent)
+
+
+def keys_of(cls: type) -> tuple[Field, ...]:
+    """An answer's keys when the answer is the dataclass `cls`, encoded: each field with the sentence its own module
+    gives it (`metadata["says"]`). A field with no sentence fails here, when the table is built."""
+    return tuple(Field(f.name, f.metadata["says"]) for f in dataclasses.fields(cls))
 ```
 
 The shared options, defined once beside the helpers that parse them (`_window` reads `DAYS`, `_page` reads
@@ -403,8 +420,16 @@ PER = Field("per", f"how many a page holds, a whole number (none: {ui_list.Spec.
 PAGE = Field("page", "which page, from 1 (none: the first)", False)
 PAGED = (PER, PAGE)
 RUN_ID = Field("id", "the run's id (GET /runs lists them)")
-# the backlog's filters, each as the board reads it (board.Filters, their one owner)
-BACKLOG_OPTIONS = tuple(Field(f.name, f.metadata["says"], False) for f in dataclasses.fields(factory_board.Filters))
+
+
+def _filter_option(f: dataclasses.Field[Any]) -> Field:
+    """A backlog filter as an option: what it means (board.Filters, its one owner) and, when its default is a value,
+    that value as the field holds it: a blank default ("", False, ()) filters nothing and says no more."""
+    default = "" if f.default in ("", False, ()) else f" (none: {f.default})"
+    return Field(f.name, f.metadata["says"] + default, False)
+
+
+BACKLOG_OPTIONS = tuple(_filter_option(f) for f in dataclasses.fields(factory_board.Filters))
 ```
 
 The helpers that take a read's values now type them as `Mapping[str, str]`, so `Options` passes: `_need`,
@@ -452,7 +477,7 @@ own read, and an action:
                   Field("flow", "only this flow's runs, e.g. feature-delivery", False),
                   Field("kind", "only runs of this kind: " + ", ".join(factory_runlog.KIND) + " (GET /runs/kinds "
                                 "counts them)", False), *PAGED),
-         answer=tuple(Field(f.name, RUN_KEYS[f.name]) for f in dataclasses.fields(factory_runlog.Run)), many=True,
+         answer=keys_of(factory_runlog.Run), many=True,
          example=Example.of({"project": SAMPLE.project, "kind": "waiting", "per": "20"})),
 ```
 
@@ -480,10 +505,23 @@ own read, and an action:
            topic=CI, example=Example.of({"project": SAMPLE.project, "order": "default"})),
 ```
 
-`RUN_KEYS` is the sentence per `runlog.Run` field, a dict beside the derivation (`RUN_KEYS: dict[str, str] = {"id":
-"the run's id", …}`), one entry per field. `FlowView`, `CostsView`, the CI `Snapshot`, `SettingsView`, `sdlc.Block`,
-`card_json` and `enginesource.SETTINGS` get the same. A type whose module already says each field in words lends
-that sentence instead of a second one.
+Each `runlog.Run` field says itself where it is declared, as every dataclass an answer derives from does
+(`FlowsView`, `FlowView`, `CostsView`, the CI `Snapshot`, `SettingsView`, `sdlc.Block`):
+
+```python
+# plugins/factory/sfactory/runlog.py — in Run, each field gains its sentence (its type and default stay as they are)
+    id: str = field(metadata={"says": "the run's id"})
+```
+
+A function-built answer declares its keys beside the function:
+
+```python
+# plugins/factory/sfactory/board.py — beside card_json and board_json
+CARD_KEYS: tuple[tuple[str, str], ...] = (("key", "the task's key"), …)  # what card_json builds, in its order
+BOARD_KEYS: tuple[tuple[str, str], ...] = (("project", "the project's id"), …)  # what board_json builds
+```
+
+`api.py` turns each into `Field`s (`tuple(Field(k, s) for k, s in factory_board.CARD_KEYS)`).
 
 The table's own answer and the example as each face calls it:
 
@@ -522,7 +560,7 @@ def describe(topic: str = "", entry: str = "") -> dict[str, Any]:
     streams = [x for x in STREAMS if asked(x)]
     if entry and not (reads or actions or streams):
         raise Refused(f"no read, action or stream named {entry}" + (f" in {topic}" if topic else "")
-                      + " (factory engine get / lists them)", 404, "not-found")
+                      + " (GET / lists them)", 404, "not-found")
     return {"api": VERSION,
             "topics": [{"id": t.id, "says": t.says} for t in TOPICS.values() if not topic or t.id == topic],
             "reads": [{"name": r.name, "topic": r.topic.id, "method": "GET", "path": "/api/v1" + r.path,
@@ -548,9 +586,10 @@ The backlog's filters say themselves where they are declared:
 # plugins/factory/sfactory/board.py — replaces the Filters fields (its methods stay as they are)
 @dataclass(frozen=True)
 class Filters:
-    """A backlog view's filters; each field's `says` is what the backlog read takes it as (engine/api.py)."""
+    """A backlog view's filters; each field's `says` is what the backlog read takes it as (engine/api.py), its meaning
+    only: the read adds the field's default itself, so no sentence restates one."""
 
-    view: str = field(default="board", metadata={"says": f"one of {', '.join(VIEWS)} (none: board)"})
+    view: str = field(default="board", metadata={"says": f"one of {', '.join(VIEWS)}"})
     q: str = field(default="", metadata={"says": "words a task's key, title or text holds"})
     kind: str = field(default="", metadata={"says": "only tasks of this kind"})
     department: str = field(default="", metadata={"says": "only tasks of this department"})
@@ -563,10 +602,10 @@ class Filters:
     has_pr: bool = field(default=False, metadata={"says": "1: only tasks with a pull request"})
     # Done and Dropped: the open work's (CURRENT), the last N days, or None: every one
     days: int | str | None = field(default=CURRENT, metadata={
-        "says": f"how far back Done and Dropped reach: a whole number of days or {ALL} (none: the open work's)"})
-    lanes: str = field(default="bucket", metadata={"says": f"the lanes, one of {', '.join(LANES)} (none: bucket)"})
-    sort: str = field(default="key", metadata={
-        "says": f"one of {', '.join(SORTS)}, a leading - for the other way (none: key)"})
+        "says": f"how far back Done and Dropped reach: a whole number of days, {ALL} for every one, or {CURRENT} for "
+                "the open work's"})  # ALL: already imported from .ui.listview
+    lanes: str = field(default="bucket", metadata={"says": f"the lanes, one of {', '.join(LANES)}"})
+    sort: str = field(default="key", metadata={"says": f"one of {', '.join(SORTS)}, a leading - for the other way"})
     fold: tuple[str, ...] = field(default=(), metadata={"says": "lanes folded to their header, comma-separated"})
 ```
 
@@ -654,8 +693,9 @@ The remote CLI asks for the one entry it needs:
 ```
 
 The first of those two lines replaces `table = _call(str(url), "/", None, token)`. A name the table doesn't have is
-refused 404 by the table. `_call` raises `AgentError` with the table's message, which already says `factory engine
-get /` lists them, so the `action is None` branch stays for a name that is only a read's.
+refused 404 by the table. `_call` raises `AgentError` with the table's message, which names the table's own read
+(`GET / lists them`), never a face's command, so it holds for the fleet's `factory fleet get` too. The
+`action is None` branch stays for a name that is only a read's, and keeps its own words.
 
 The engine CLI's words:
 
@@ -676,6 +716,39 @@ In `cmd_table`, the two messages become `f"factory engine: no read at {a.path} (
 `factory doc show api` says each)"` and `f"factory engine: no action {a.action} (`factory engine get /` lists them,
 `factory doc show api` says each)"`.
 
+The table answers while the engine is off: `run` no longer connects before `get` and `do`, and `cmd_table` reaches
+the engine on an entry's first call to `on_engine`:
+
+```python
+# engine/engine/cli.py — in run(), before the connect every other command still makes
+        if a.command in ("get", "do"):  # the table: the engine is reached only by an entry that asks it
+            return await cmd_table(Connect(settings), settings, a)
+```
+
+```python
+# engine/engine/cli.py — beside cmd_table
+class Connect:
+    """The engine's client, reached on first use: an entry that asks no engine (the table's own `routes`) answers
+    while it is off; one that asks is refused in the same words `run` gives when nothing answers."""
+
+    def __init__(self, settings: EngineSettings) -> None:
+        self._settings, self._client = settings, None
+
+    async def __call__(self) -> Client:
+        if self._client is None:
+            try:
+                self._client = await get_client(self._settings.temporal)
+            except Exception:  # noqa: BLE001 — refused, unreachable or not up yet: one sentence, never a traceback
+                raise ops.OpError(f"the engine is off (nothing answers at {self._settings.temporal.server_url}); "
+                                  "start it with `factory engine start`") from None
+        return self._client
+```
+
+`cmd_table` takes `connect: Connect` in place of `client`, and its `on_engine` becomes
+`asyncio.run_coroutine_threadsafe(_on(op), loop).result()` with `async def _on(op): return await op(await connect())`.
+The `OpError` reaches `api.perform`, which turns it into `Refused`, so the CLI prints the refusal as JSON and exits 1,
+as it does for every refusal.
+
 ### What the test's world holds
 
 `engine/tests/test_every_entry.py` builds one world per test class (in `setUpClass`, torn down in
@@ -689,9 +762,34 @@ In `cmd_table`, the two messages become `f"factory engine: no read at {a.path} (
   rest read a real server. No worker is needed: no example starts a run.
 - **The run.** An ended run `SAMPLE.run` in the run log, with step attempt `SAMPLE.seq` keeping `SAMPLE.kept`. Because
   the run has ended, `flow-watch` answers `ended` at once.
+- **The waiting runs.** Two more runs of `SAMPLE.process` in the run log, written through `runlog`'s own writer as
+  `brief.waiting` reads them: one waiting at a person step with a readable wait (a decision `decisions` lists), and
+  one whose wait can't be read, so `decisions` answers an item with `unread` too.
 - **The other records.** An engine deploy `SAMPLE.deploy`, a task `SAMPLE.task` in the project's tracker, a report
-  `SAMPLE.report`, and a CI pipeline `SAMPLE.pipeline` in the copy the CI feed keeps. Each goes through the module
-  that writes that record, as the existing tests do.
+  `SAMPLE.report`, a CI pipeline `SAMPLE.pipeline` in the copy the CI feed keeps, one recorded change in the actions
+  log, and one fleet machine in the registry. Each goes through the module that writes that record, as the existing
+  tests do (the change log's writer; the fleet registry, as `test_fleet.py` joins one).
+- **What the previews read.** Each action's preview reads state; the world holds what each reads (a draft of
+  `SAMPLE.process` for the draft actions, a rollout of the project for the production actions, and so on), written
+  through its owning module. The build lists them as it fills the examples: a preview that refuses on the world means
+  the world lacks a record, and the record is added.
+
+Which record gives each `many` read its item (test 6 requires at least one):
+
+| Read | Its item on the world |
+|---|---|
+| `machines` | the fleet machine |
+| `feeds`, `readings` | the feeds and readings the engine declares itself (`engine.live.build`'s readings) |
+| `projects` | the project |
+| `blocks` | the shipped library's blocks |
+| `runs` | `SAMPLE.run` and the two waiting runs |
+| `deploys` | `SAMPLE.deploy` |
+| `templates` | the factory's shipped templates |
+| `production-policy` | the policy's declared settings (`deploy/policy.SETTINGS`) |
+| `causes` | the endings' declared classes |
+| `at-once` | the declared concurrency settings |
+| `decisions` | the two waiting runs |
+| `actions` | the recorded change |
 - **GitHub.** `test_flows_desk.no_github(case, [])` and `ci_fulltests.read` patched to `samples.ci_tests()`.
 - **The hub.** `engine.live.build(readings, …)`, so `live` answers its measures.
 - **The project's id.** The world swaps `SAMPLE.project` for its own project's id in every example's values (its id
@@ -701,38 +799,42 @@ When an example can't answer on the world, the world is extended: no entry is ex
 
 ## Principles
 
-- principles.reuse: Reuses `Field` for options and answer keys, the `routes` read for narrowing (no new path), `perform` as the one place every face passes through, `sfactory/engine.py` `get` for the document (as `factory config history` reads the table), `doc_show` for showing it, and the existing fixtures (`make_repo`, `local_env`, `no_github`, `live.build`). New things, each weighed: `Topic` (weighed against a string tag, which has no sentence and no import-time check), `Example` (against a plain CLI string, which needs parsing to run and to render as an HTTP call), `Options` (against filtering the dict, which hides a handler's undeclared read instead of failing it), and `apidoc.py` (against a `docs/api.md` file, which would be a hand-kept copy; `taskfiles`' marker blocks render into a committed file, and that is the copy the ask rules out).
+- principles.reuse: Reuses `Field` for options and answer keys, the `routes` read for narrowing (no new path), `perform` as the one place every face passes through, `sfactory/engine.py` `get` for the document (as `factory config history` reads the table), `doc_show` for showing it, and the existing fixtures (`make_repo`, `local_env`, `no_github`, `live.build`). New things, each weighed: `Topic` (weighed against a string tag, which has no sentence and no import-time check), `Example` (against a plain CLI string, which needs parsing to run and to render as an HTTP call), `Options` (against filtering the dict, which hides a handler's undeclared read instead of failing it), `apidoc.py` (against a `docs/api.md` file, which would be a hand-kept copy; `taskfiles`' marker blocks render into a committed file, and that is the copy the ask rules out), `keys_of` (against a dict of sentences in `api.py`, a second owner of each type's fields), and `Connect` (against a per-entry "needs the engine" flag, a second fact beside what the handler does, or a list of commands that skip the connect).
 - principles.a-flow: No behaviour a person tunes. This is the table's contract and a read-only document. No flow, step or engine path is added, and no state changes: `describe` and `render` only read.
 - principles.generic: Names no project. The samples are the conventional `owner/repo` and a shipped flow's id, and the fixture's project is substituted for them. It holds for every client of the API (CLI, HTTP, the remote fleet CLI, any agent client).
-- principles.root-cause: The root cause is that a read's options and answer were prose in `says`, so nothing could check them, and the ruler, flow and backlog `says` had already drifted from the code. They become data the handler is bound to (`Options`), and a test runs each example. The next read is held by construction: it can't be declared without them (required keyword fields), and it can't read an option it doesn't declare.
-- principles.simple: Each part traces to one of the ask's bullets: topic and `TOPICS` (the topics), options and `Options` (the handler gets only what it declares), answer and many (what it answers), `Example` and `SAMPLE` (one example, run on a fixture), `describe(topic, entry)` (one topic or entry), `apidoc` (the generated document). Streams get only `topic`, and actions only `topic` and `example`. There is no JSON schema, no OpenAPI and no per-key types.
+- principles.root-cause: The root cause is that a read's options and answer were prose in `says`, so nothing could check them, and the ruler, flow and backlog `says` had already drifted from the code. They become data the handler is bound to (`Options`), and a test runs each example. The next read is held by construction: it can't be declared without them (required keyword fields), and it can't read an option it doesn't declare. The class of drift is closed for defaults too: no sentence holds a default as a literal; a default that is a value is read from the field or constant the code uses.
+- principles.simple: Each part traces to one of the ask's bullets: topic and `TOPICS` (the topics), options and `Options` (the handler gets only what it declares), answer and many (what it answers), `Example` and `SAMPLE` (one example, run on a fixture), `describe(topic, entry)` (one topic or entry), `apidoc` and `Connect` (the generated document, there whenever the engine is installed). Streams get only `topic`, and actions only `topic` and `example`. There is no JSON schema, no OpenAPI and no per-key types.
 - principles.prior-art: OpenAPI, taken: operation tags (topics), described parameters and response properties, and one example per operation; left: full schemas, still deferred (platform.md §3). kubectl `api-resources` and `explain`, taken: asking for one resource's description rather than the whole spec. GitHub's REST docs, taken: grouped by category and generated from the description, never by hand. Stripe, taken: refusing an unknown parameter by name.
 - principles.scales: A new read, action or topic is one entry of data. Narrowing by topic or entry keeps the answer small at any number of entries. The document and the test iterate the table, and neither lists an entry by name.
 - principles.a-setting: No setting. The topics and the samples describe; they decide no behaviour a person would tune.
-- principles.one-owner: The table owns every entry's facts. `says` loses the option and key lists it duplicated. The backlog's options are owned by `board.Filters` (metadata) and derived. Answer keys of a dataclass answer come from `dataclasses.fields(type)`. The document is rendered from the table on each ask and never stored. Where a handler names an option that the table declares, `Options` is the check between the two.
+- principles.one-owner: The table owns every entry's facts. `says` loses the option and key lists it duplicated. The backlog's options are owned by `board.Filters` (metadata) and derived, their defaults read from the fields. An answer key's sentence lives where its type is declared: a dataclass field's `metadata["says"]` (derived by `keys_of`), or a `(key, says)` tuple beside the function that builds the answer (`CARD_KEYS`, `BOARD_KEYS`); `api.py` lists keys only for an answer its own handler builds. A topic's sentence names its area, not its entries, which each entry's `topic` owns. The document is rendered from the table on each ask and never stored. Where a handler names an option that the table declares, `Options` is the check between the two.
 - principles.one-pattern: No page: the Desk is unchanged. The document is Markdown tables in the same form `factory doc show` prints for any document.
 - principles.decision-first: The document opens with the topics and what each covers. An agent asks one topic (`factory engine get / topic=runs`) and reads the entry it needs: what it answers first, then its options and example.
-- principles.no-magic-values: No value decides behaviour. The page size in `PER`'s sentence is `ui_list.Spec.per`, read rather than restated. The world's test waits on no timer: the sample run has ended, so `flow-watch` answers at once, and the dev server is asked, never slept on.
+- principles.no-magic-values: No value decides behaviour. The page size in `PER`'s sentence is `ui_list.Spec.per`, read rather than restated, and a backlog filter's default is its field's `default`. The test holds a sentence to being there (not empty), never to a chosen length. The world's test waits on no timer: the sample run has ended, so `flow-watch` answers at once, and the dev server is asked, never slept on.
 - principles.code-over-agent: No agent step or skill changes. An agent gets the facts from code (`get / topic=`, `factory doc show api`) instead of guessing from prose or reading the stores.
 
 ## Constraints & Verification
 
 - **Names.** `Topic`, `TOPICS`, `Sample`, `SAMPLE`, `Example`, `Options`, `Undeclared`, `options()`, `shown()`,
-  `describe(topic, entry)`, `DAYS`, `PER`, `PAGE`, `PAGED`, `RUN_ID`, `BACKLOG_OPTIONS` in `engine/engine/api.py`.
-  `render` in `plugins/factory/sfactory/apidoc.py`. The test file is `engine/tests/test_every_entry.py`, with
+  `describe(topic, entry)`, `keys_of`, `DAYS`, `PER`, `PAGE`, `PAGED`, `RUN_ID`, `BACKLOG_OPTIONS` in
+  `engine/engine/api.py`. `CARD_KEYS` and `BOARD_KEYS` in `plugins/factory/sfactory/board.py`. `Connect` in
+  `engine/engine/cli.py`. `render` in `plugins/factory/sfactory/apidoc.py`. The test file is `engine/tests/test_every_entry.py`, with
   `unittest` classes named for what they promise, as in `test_every_face.py`.
 - **Imports.** `sfactory/apidoc.py` is standard library only and imports nothing of the engine. `doc_show` reaches
   the engine only through `sfactory.engine.get`. `api.py` reaches `board.Filters` as `factory_board.Filters` (already
   imported).
 - **Errors.**
   - An option a read does not declare: `Refused` 400 `unknown-option`, naming one such option, the read's options
-    and `factory engine get / entry=<read>`.
+    and the routes read (`GET / with entry=<read> says each`). The table's words name no face's command.
   - A handler asking for an undeclared option: `Undeclared`, never caught as a refusal. `perform` lets it through,
-    the server answers 500 "failed" and logs the kind, and the test fails.
+    the server answers 500 "failed" and logs the kind, and the test fails (test 10 holds the 500).
   - An unknown topic: 400 `unknown-topic`, listing the ids.
-  - An unknown entry: 404 `not-found`.
+  - An unknown entry: 404 `not-found`, "no read, action or stream named <name> (GET / lists them)".
+  - The engine installed but off: `get /` (with or without `topic=`/`entry=`) and `factory doc show api` answer, as
+    the routes read asks no engine. An entry that asks the engine is refused: "the engine is off (nothing answers at
+    <address>); start it with `factory engine start`", exit 1 (test 14).
   - `factory doc show api` with no engine installed: the "not installed" exit that `factory_engine.get` already
-    gives. With the table refusing: its message, and exit 1.
+    gives, its message and exit 1. With the table refusing: its message, and exit 1 (test 12 holds both).
 - **Values.** The HTTP server drops blank query values (`parse_qs` without `keep_blank_values`). A blank option
   therefore reaches a read as absent, as today. `Options` doesn't change that.
 - **Keep.**
@@ -743,7 +845,8 @@ When an example can't answer on the world, the world is extended: no entry is ex
 - **Don't.**
   - Don't write `docs/api.md`.
   - Don't list an entry by name in the test, or exempt one.
-  - Don't put option lists or key lists back into `says`.
+  - Don't put option lists or key lists back into `says`, and don't write a default as a literal in any sentence.
+  - Don't keep an answer key's sentence in `api.py` when its type is declared elsewhere.
   - Don't wrap an action's values in `Options`.
   - Don't catch `Undeclared` as a refusal.
   - Don't add a cap or a cut to `describe`: narrowing is by topic and entry only.
@@ -752,18 +855,20 @@ When an example can't answer on the world, the world is extended: no entry is ex
 
 | # | Test | File | Kind or tier | Description |
 |---|------|------|--------------|-------------|
-| 1 | `test_every_entry_names_a_declared_topic_and_every_topic_has_entries` | `engine/tests/test_every_entry.py` | unit | Every read, action and stream's `topic` is in `TOPICS`. Every topic has at least one entry and a sentence of more than five words. |
+| 1 | `test_every_entry_names_a_declared_topic_and_every_topic_has_entries` | `engine/tests/test_every_entry.py` | unit | Every read, action and stream's `topic` is in `TOPICS`. Every topic has at least one entry and a sentence that is not empty. |
 | 2 | `test_every_read_declares_its_path_values_as_required_options` | `engine/tests/test_every_entry.py` | unit | Each `{placeholder}` of a read's path is one of its options with `required=True`. Option names are unique, and each option says something. |
 | 3 | `test_every_example_calls_its_own_entry_with_what_it_takes` | `engine/tests/test_every_entry.py` | unit | A read's example fills its path (`api.match("GET", shown(r)["path"] minus /api/v1)` is that read), gives only declared options, and gives every required one. An action's example gives only its fields (a field named with `<…>` matches its prefix family, e.g. `in.<input>` takes `in.title`) and every required one. |
 | 4 | `test_a_read_refuses_an_option_it_does_not_declare` | `engine/tests/test_every_entry.py` | unit | For every read, `perform` with its example plus `nonsense=1` raises `Refused` with status 400 and code `unknown-option`, and its words name `nonsense`. It is refused before the handler runs, so no world is needed. |
 | 5 | `test_a_handler_that_asks_for_an_undeclared_option_fails` | `engine/tests/test_every_entry.py` | unit | A `Read` built in the test, whose handler calls `p.get("hidden")` with `options=()`, raises `Undeclared` through `perform`. `Options` answers `get`, `[]` and `in` for a declared name, and iterates only what was sent. |
-| 6 | `test_every_read_example_answers_with_the_keys_it_describes` | `engine/tests/test_every_entry.py` | integration (Temporal dev server, the world above) | For every read, `api.run` of its example on the world returns a value and no `Refused`. The answer is a list exactly when `many`. Every top-level key (every item's, when `many`) is one the read describes, and every key it describes as required is present. For a `many` read, the world holds at least one item. |
-| 7 | `test_every_action_example_answers` | `engine/tests/test_every_entry.py` | integration (the same world) | For every action with a preview, the preview of its example on the world returns a value or a `Refused` below 500 (an answer in words), never another exception. For an action with no preview, test 3 is its check and it is not run, because running it acts on the engine (see Open Questions). |
-| 8 | `test_one_topic_or_one_entry_is_exactly_those_entries` | `engine/tests/test_every_entry.py` | unit | Through `api.perform(api.READS["routes"], …)`: for each topic, every answered entry has that topic and every entry of that topic is answered. For each entry name, exactly the entries of that name (`tasks-settings` gives a read and an action). No option gives every entry of the table. An unknown topic gives 400 `unknown-topic`, an unknown name 404. |
-| 9 | `test_the_api_document_is_the_table` | `engine/tests/test_every_entry.py` | unit | `apidoc.render(api.describe())` has a `## <id>` per topic in `TOPICS` order, and under it every entry of that topic with its example's `cli` line. `doc_show("api")`, with `sfactory.engine.get` patched to answer `{"data": api.describe()}`, prints exactly that rendering. |
-| 10 | `test_a_preview_changes_nothing_and_the_table_describes_itself` (extended) | `engine/tests/test_api.py` | integration (served Desk, HTTP) | `GET /api/v1/?topic=runs` answers only `runs` entries, and `?entry=spend-on` exactly one action. `GET /api/v1/runs?nonsense=1` answers 400 `unknown-option`. |
+| 6 | `test_every_read_example_answers_with_the_keys_it_describes` | `engine/tests/test_every_entry.py` | integration (Temporal dev server, the world above) | For every read, `api.run` of its example on the world returns a value and no `Refused`. The answer is a list exactly when `many`. Every top-level key (every item's, when `many`) is one the read describes, and every key it describes as required is present. For a `many` read, the world holds at least one item (the world's table says which record gives it). `decisions` answers the unreadable run's item with `unread`. The keys and option reads are proven on the paths the world takes; a key only a failing store gives is declared not required and held by review. |
+| 7 | `test_every_action_example_answers` | `engine/tests/test_every_entry.py` | integration (the same world) | For every action with a preview, the preview of its example on the world returns a value, never a `Refused` nor another exception: a preview that refuses on the world means the world lacks a record, and the world is extended. For an action with no preview, test 3 is its check and it is not run, because running it acts on the engine (see Open Questions). |
+| 8 | `test_one_topic_or_one_entry_is_exactly_those_entries` | `engine/tests/test_every_entry.py` | unit | Through `api.perform(api.READS["routes"], …)`: for each topic, every answered entry has that topic and every entry of that topic is answered. For each entry name, exactly the entries of that name; for every name shared by a read and an action (`set(api.READS) & set(api.ACTIONS)`, derived, never listed), `entry=<name>` gives exactly that read and that action. No option gives every entry of the table. An unknown topic gives 400 `unknown-topic`, an unknown name 404. |
+| 9 | `test_the_api_document_is_the_table` | `engine/tests/test_every_entry.py` | unit | `apidoc.render(api.describe())` has a `## <id>` per topic in `TOPICS` order, and under it every entry of that topic with its example's `cli` line. (`doc_show` is test 12's.) |
+| 10 | `test_a_preview_changes_nothing_and_the_table_describes_itself` (extended) | `engine/tests/test_api.py` | integration (served Desk, HTTP) | `GET /api/v1/?topic=runs` answers only `runs` entries, and `?entry=spend-on` exactly one action. `GET /api/v1/runs?nonsense=1` answers 400 `unknown-option`. A read added to `api.READS` for the test (`patch.dict`), whose handler calls `p.get("hidden")` with `options=()`, answers 500 over HTTP, never a 4xx refusal. |
 | 11 | `test_render_groups_each_entry_under_its_topic` | `tests/test_apidoc.py` | unit | A two-topic table built in the test: one section per topic in its order, a read's options, answer ("a list of items" when many) and example, an action's fields and example, a stream's line, and no ANSI colour. |
-| 12 | `test_doc_show_api_prints_the_engine_table_and_its_refusal` | `tests/test_apidoc.py` | unit | `doc_show("api")` with `sfactory.engine.get` patched: prints `render(data)` and returns 0, or prints the table's refusal and returns 1. An unknown name lists `api` among the documents. |
+| 12 | `test_doc_show_api_prints_the_engine_table_and_its_refusal` | `tests/test_apidoc.py` | unit | `doc_show("api")` with `sfactory.engine.get` patched: prints `render(data)` and returns 0; prints the table's refusal and returns 1; with `get` answering the engine's "not installed" error, prints that message and returns 1. An unknown name lists `api` among the documents. |
+| 13 | `test_remote_asks_the_table_for_the_one_action` | `engine/tests/test_fleet.py` | integration (served Desk, as the file's remote tests) | With `agent._call` wrapped to record its paths, `agent.remote("do", "fleet-set", …)` asks the table at `/?entry=fleet-set`, not `/`. `agent.remote("do", "nonsense", [])` raises `AgentError` carrying the table's 404 words ("no read, action or stream named nonsense"). |
+| 14 | `test_the_table_answers_while_the_engine_is_off` | `engine/tests/test_every_entry.py` | unit | With `cli.get_client` patched to raise, `cli.run(["get", "/", "entry=ruler"])` prints that one entry and returns 0, and `cli.run(["get", "/engine"])` prints the "the engine is off" refusal and returns 1. |
 
 Existing fixtures to reuse:
 
@@ -789,28 +894,36 @@ The existing tests that call reads through `perform`, and must keep passing with
 
 ## Implementation Checklist
 
-1. Add `metadata["says"]` to each field of `Filters` in `plugins/factory/sfactory/board.py`, as shown.
-2. Add `Topic`, `TOPICS`, `Sample`, `SAMPLE`, `Example`, `Undeclared`, `Options` and `options()` to
+1. Add `metadata["says"]` to each field of `Filters` in `plugins/factory/sfactory/board.py`, as shown (its meaning
+   only, no default), and declare `CARD_KEYS` and `BOARD_KEYS` beside `card_json` and `board_json`.
+2. Add `metadata["says"]` to each field of `Run` in `plugins/factory/sfactory/runlog.py`, of `FlowsView`, `FlowView`
+   and `CostsView` in `engine/engine/ops.py`, of `SettingsView` in `engine/engine/backlog.py`, of `Block` in
+   `plugins/factory/sfactory/sdlc.py` and of `Snapshot` in `plugins/factory/sfactory/ci/model.py`.
+3. Add `Topic`, `TOPICS`, `Sample`, `SAMPLE`, `Example`, `Undeclared`, `Options`, `options()` and `keys_of` to
    `engine/engine/api.py`. Give `Read`, `Action` and `Stream` their new keyword-only fields. Add `DAYS`, `PER`,
-   `PAGE`, `PAGED`, `RUN_ID` and `BACKLOG_OPTIONS`.
-3. Type every read handler and the helpers it calls in `engine/engine/api.py` as taking `Mapping[str, str]`, and make
+   `PAGE`, `PAGED`, `RUN_ID` and `BACKLOG_OPTIONS` (with `_filter_option`).
+4. Type every read handler and the helpers it calls in `engine/engine/api.py` as taking `Mapping[str, str]`, and make
    `perform` hand a read `options(entry, values)`.
-4. Fill in every entry of `READS`, `ACTIONS` and `STREAMS` in `engine/engine/api.py`: its topic per the topic table,
-   its options per the options table, its answer and `many` per the answer table (derived key lists with their
-   sentence dicts), and its example from `SAMPLE`. Cut each read's `says` to what it answers.
-5. Replace `describe` with `describe(topic, entry)` and `shown` in `engine/engine/api.py`, and make the `routes` read
+5. Fill in every entry of `READS`, `ACTIONS` and `STREAMS` in `engine/engine/api.py`: its topic per the topic table,
+   its options per the options table, its answer and `many` per the answer table (`keys_of` for a dataclass answer,
+   `CARD_KEYS`/`BOARD_KEYS` for the board's, a list beside the handler only for what the handler builds itself), and
+   its example from `SAMPLE`. Cut each read's `says` to what it answers, with no default written as a literal.
+6. Replace `describe` with `describe(topic, entry)` and `shown` in `engine/engine/api.py`, and make the `routes` read
    pass its options.
-6. Update the `get` and `do` help texts and the two "no read / no action" messages in `engine/engine/cli.py`.
-7. Make `remote` in `plugins/factory/sfactory/agent.py` ask for `/?entry=<action>`.
-8. Create `plugins/factory/sfactory/apidoc.py` with `render`.
-9. Replace `doc_show` in `plugins/factory/sfactory/cli.py` so it serves the generated `api` document.
-10. Update `docs/designs/platform.md` §2 and §3 (the entry's facts as data, narrowing, the generated document; OpenAPI
-    still deferred).
-11. Add the "A read or an action" line to the "Adding" list in `CLAUDE.md`.
-12. Create `engine/tests/test_every_entry.py` with the world and tests 1–9.
-13. Extend `test_a_preview_changes_nothing_and_the_table_describes_itself` in `engine/tests/test_api.py` (test 10).
-14. Create `tests/test_apidoc.py` (tests 11–12).
-15. Run the tests named in Testing Approach (the new files, the extended test, and the existing perform-calling
+7. Update the `get` and `do` help texts and the two "no read / no action" messages in `engine/engine/cli.py`, add
+   `Connect`, and make `run` hand `cmd_table` a `Connect` before it connects for any other command.
+8. Make `remote` in `plugins/factory/sfactory/agent.py` ask for `/?entry=<action>`.
+9. Create `plugins/factory/sfactory/apidoc.py` with `render`.
+10. Replace `doc_show` in `plugins/factory/sfactory/cli.py` so it serves the generated `api` document.
+11. Update `docs/designs/platform.md` §2 and §3 (the entry's facts as data, narrowing, the generated document; the
+    "**Resources:**" list becomes a pointer to `TOPICS` and `GET /api/v1/?topic=`; OpenAPI still deferred).
+12. Add the "A read or an action" line to the "Adding" list in `CLAUDE.md`.
+13. Create `engine/tests/test_every_entry.py` with the world (its waiting runs, change, fleet machine and what the
+    previews read) and tests 1–9 and 14.
+14. Extend `test_a_preview_changes_nothing_and_the_table_describes_itself` in `engine/tests/test_api.py` (test 10).
+15. Add test 13 to `engine/tests/test_fleet.py`.
+16. Create `tests/test_apidoc.py` (tests 11–12).
+17. Run the tests named in Testing Approach (the new files, the extended tests, and the existing perform-calling
     tests listed there) and fix what they report. Then run `(cd engine && python -m mypy engine)`.
 
 ## Acceptance Criteria
@@ -818,11 +931,13 @@ The existing tests that call reads through `perform`, and must keep passing with
 - [ ] `engine/engine/api.py` declares `TOPICS` once, each `Topic` with a sentence. Every `Read`, `Action` and `Stream` names one, and an entry without a topic or an example can't be constructed (required keyword fields). Test 1.
 - [ ] Every `Read` declares `options` (its path values as required options) and `answer` (top-level keys with a sentence, `many` for a list). Tests 2 and 6.
 - [ ] `api.perform` refuses a read given an option it does not declare (400 `unknown-option`, naming the read's options) and hands its handler an `Options`. Asking that for an undeclared name raises `Undeclared`. Tests 4, 5 and 10.
-- [ ] Every read's example answers on the fixture world with only described keys and every required one. Every action's preview example answers without a 5xx or an unexpected exception. Every example calls its own entry with only what it takes. Tests 3, 6 and 7.
+- [ ] Every read's example answers on the fixture world with only described keys and every required one. Every action's preview example answers with a value, never a refusal or an exception. Every example calls its own entry with only what it takes. Tests 3, 6 and 7.
+- [ ] Every answer key's sentence is declared where its type is: a dataclass field's `metadata["says"]` (`keys_of`), or `CARD_KEYS`/`BOARD_KEYS` in `board.py`; no sentence holds a default as a literal. Reading the modules named in the Files table; a field with no sentence fails at import (test 6 runs the import).
+- [ ] With the engine installed but off, `factory engine get /` (and `topic=`/`entry=`) and `factory doc show api` answer the table; a read that asks the engine says the engine is off. Test 14.
 - [ ] `GET /api/v1/` and `factory engine get /` take `topic=` and `entry=` and answer exactly those entries. With neither, they answer the whole table, with `topics` and, per entry, `topic`, `example`, and for a read `options` and `answer`. Tests 8 and 10.
 - [ ] `factory doc show api` prints the API's document rendered from the current build's table by `sfactory/apidoc.py`, and the repository holds no hand-written API document. Tests 9, 11 and 12, and reading `docs/`.
 - [ ] A read's `says` no longer lists its options or its answer's keys. The ruler's `since` says that none means every run, as the code does. Reading `engine/engine/api.py`.
-- [ ] `plugins/factory/sfactory/agent.py` `remote` asks the table for the one action it calls. `engine/tests/test_fleet.py` passes.
+- [ ] `plugins/factory/sfactory/agent.py` `remote` asks the table for the one action it calls, and an unknown name reaches the person in the table's words, which name no face. Test 13.
 - [ ] `docs/designs/platform.md` and `CLAUDE.md` say where a read's or an action's facts live and how an agent asks for them. Reading both.
 
 ## Open Questions
@@ -834,10 +949,11 @@ The existing tests that call reads through `perform`, and must keep passing with
   Holding actions to their fields means those services declare their forms as `Field` tuples the table takes. That
   is its own change of the service's form contract, best folded into the task that next changes those forms rather
   than filed now.
-- [ ] Is a refusal in words an answer for an action's preview example (test 7)? Recommended: yes. A preview that the
-  world can't satisfy (no rollout waiting at a wave, no draft) refuses in the reader's words with a 4xx, which proves
-  the path, the fields and the service's checks. A 5xx or another exception is a bug. Reads are held harder: a value
-  with the described keys, because their answer is what the test checks.
+- [ ] Is a refusal in words an answer for an action's preview example (test 7)? Recommended: no (changed at review).
+  A refusal also passes when the example itself is broken (a wrong id's 404, a blank field's "give the …"), so it
+  proves only that the preview does not crash. A preview is held to a value, as a read is, and the world holds what
+  each preview reads (a draft, a rollout at a wave, and so on): the rule "the world is extended, no entry is exempt"
+  then holds for actions too.
 - [ ] Should an action with no preview have its example run? Recommended: no, checked by test 3 only. Running it acts
   on the engine, and many such actions wait for the engine's record (read your writes, engineering rules §4), which a
   world with no worker never writes. That would be a wait the test can't end by an event. The check is by property
@@ -849,5 +965,5 @@ The existing tests that call reads through `perform`, and must keep passing with
 - [ ] Should `Read.settings` also appear in the table's answer? Recommended: not in this task. The ask names topic,
   options, answer and example, and `test_every_face.py` already holds the settings in code.
 - [ ] Should this be split (reads' data; narrowing and document)? Recommended: no. It is one cohesive change of about
-  eleven files, the entries' data and the test that holds them land together, and a table half declared would fail
+  seventeen files, the entries' data and the test that holds them land together, and a table half declared would fail
   its own test.
