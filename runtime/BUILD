@@ -16,6 +16,10 @@ python_tests(
         "tests/test_module_is_generic.py": {"dependencies": [":text"]},  # the package's decisions and its own tests
         # it loads a worker definition by its name (`tests.bad_sandbox_workflows:DEFINITION`), which no import names
         "tests/test_replay_check.py": {"dependencies": ["runtime/tests/bad_sandbox_workflows.py:../test-helpers"]},
+        # it runs the bindings' folder printer as a product's bundler does (`python -m factory_runtime.live.bindings.web`),
+        # a module no import names
+        "tests/test_live_client.py":
+            {"dependencies": ["runtime/factory_runtime/live/bindings/web/__main__.py:../../../../code"]},
     },
 )
 # The runtime's Python as text, for a test of another area that scans it: it brings none of its imports (no Temporal)
