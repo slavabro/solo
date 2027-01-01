@@ -21,15 +21,16 @@ ROOT = Path(__file__).resolve().parents[1]
 import isolation  # noqa: F401,E402 — the user's state is never touched (tests/isolation.py)
 sys.path.insert(0, str(ROOT / "plugins" / "factory"))
 
-from sfactory import agentclients, cli, clihelp, cliparse, cost, dispatch_steps, engine, evalselect  # noqa: E402
+from sfactory import agentclients, cli, clihelp, cliparse, cost, dispatch_steps, engine, evalselect, search  # noqa: E402
 from sfactory import config as config_mod, topics  # noqa: E402
+from sfactory.branches import tidy as branches_tidy  # noqa: E402
 from sfactory.machine import cli as machine_cli  # noqa: E402
 from sfactory.tasks import cli as tasks_cli  # noqa: E402
 from skillcheck import checks as skill_checks, config as skill_config  # noqa: E402
 from test_flow import make_project  # noqa: E402
 
 PLUGIN = Path(clihelp.__file__).resolve().parents[1]  # the plugin `{plugin}` names: the one this code runs from
-TOPIC_NAMED = {"engine", "fleet", "ci", "flows"}  # the commands whose name is a topic id (topics.py's rule)
+TOPIC_NAMED = {"engine", "fleet", "ci", "flows"}  # among the commands whose name is a topic id (topics.py's rule)
 
 
 def commands_of(page: str) -> set[str]:
@@ -95,7 +96,10 @@ class Fixture(unittest.TestCase):
             self.addCleanup(patch.stop)
 
     def main(self, *argv: str) -> tuple[int | str | None, str, str]:
-        return said(lambda: cli.main(["--repo", str(self.repo), *argv]))
+        """`factory --repo FIXTURE ARGV…`, the --repo left out for a command that acts on no one repo (it refuses it)."""
+        command = cli.BY_NAME.get(argv[0]) if argv else None
+        lead = [] if command is not None and command.no_repo else ["--repo", str(self.repo)]
+        return said(lambda: cli.main([*lead, *argv]))
 
 
 class TheLevels(Fixture):
@@ -111,17 +115,18 @@ class TheLevels(Fixture):
             with self.subTest(command=c.name):
                 self.assertIn(c.topic, topics.TOPICS)
                 self.assertIn(c.topic, listed, "its topic is a line of level 1")
+                line = cliparse.command(clihelp.command_item(c))
                 if not c.hidden:
-                    self.assertIn(f"factory {c.name}", pages[c.topic])
+                    self.assertIn(line, pages[c.topic])
                     continue
                 self.assertTrue(c.hidden.strip(), "a hidden command says why")
-                self.assertEqual([t for t, rows in pages.items() if f"factory {c.name}" in rows], [])
+                self.assertEqual([t for t, rows in pages.items() if line in rows], [])
                 text, code = clihelp.found([c.name], cli.COMMANDS, None, "no build")
                 self.assertEqual(code, 0)
-                self.assertIn(f"factory {c.name}", commands_of(text))
+                self.assertIn(line, commands_of(text))
                 self.assertIn(c.hidden, text)
         with mock.patch.object(engine, "table_of", side_effect=AssertionError("level 1 asked the engine")):
-            for argv in ([], ["--help"]):
+            for argv in ([], ["--help"], ["help"]):
                 with self.subTest(argv=argv):
                     code, out, _ = self.main(*argv)
                     self.assertEqual(code, 0)
@@ -156,13 +161,12 @@ class TheLevels(Fixture):
             [{"name": "page-live", "topic": topics.TABLE.id, "method": "GET", "path": "/api/v1/live",
               "says": "the sample's live stream", "scope": "read"}])
         pages = {t: clihelp.topic_page(topic, cli.COMMANDS, table, "") for t, topic in topics.TOPICS.items()}
-        for item in clihelp.entries(table):
+        for item in search.entries(table):
             with self.subTest(entry=item.name):
-                own = pages[item.topic]
-                self.assertIn(item.command, commands_of(own))
+                own, line = pages[item.topic], cliparse.command(item)
+                self.assertIn(line, commands_of(own))
                 self.assertIn(item.says, own)
-                self.assertEqual([t for t, page in pages.items() if t != item.topic and item.command in commands_of(page)],
-                                 [])
+                self.assertEqual([t for t, page in pages.items() if t != item.topic and line in commands_of(page)], [])
         self.assertIn("factory engine get /runs", commands_of(pages["runs"]))
         self.assertIn("factory engine do flow-stop", commands_of(pages["runs"]))
         self.assertIn("factory engine get /", commands_of(pages["api"]))
@@ -231,6 +235,15 @@ class TheNearestAnswer(Fixture):
                 self.assertIn(f"Its commands: {prog} --help", err)
                 self.assertIn(f"factory find {prog.split()[1]} nope", err)
                 self.assertNotIn("usage:", err)
+        for argv, expected in ((["--help"], 0), ([], cliparse.EXIT_USAGE)):  # the pointer `factory dispatch --help` works
+            with self.subTest(dispatch=argv):
+                code, out, err = said(lambda: dispatch_steps.main(argv))
+                self.assertEqual(code, expected)
+                self.assertEqual(commands_of(out + err), {"factory dispatch look", "factory dispatch start"})
+        code, _, err = said(lambda: dispatch_steps.main(["look", "extra"]))
+        self.assertEqual(code, cliparse.EXIT_USAGE)
+        self.assertIn("factory dispatch look takes no arguments", err)
+        self.assertNotIn("no command", err)
         code, out, _ = said(lambda: evalselect.main(["--help"], cfg))
         self.assertEqual(code, 0)
         self.assertIn("usage: factory evals", out)
@@ -242,22 +255,31 @@ class TheNearestAnswer(Fixture):
 
 class TheSearch(unittest.TestCase):
     def test_find_ranks_by_the_words_and_reports_the_missing(self):
-        self.assertEqual(cliparse.words("run's runs class"), ["run", "run", "class"])
-        named = cliparse.Item("command", "deploy", "ships the build", "factory deploy", "ci")
-        told = cliparse.Item("read", "status", "where the deploy stands", "factory engine get /status", "ci")
-        deeper = cliparse.Item("read", "builds", "every build", "factory engine get /builds", "ci", more="deploy id")
+        self.assertEqual(search.words("run's runs class"), ["run", "run", "class"])
+        named = search.Item("command", "deploy", "ships the build", "ci")
+        told = search.Item("read", "status", "where the deploy stands", "ci", "/status")
+        deeper = search.Item("read", "builds", "every build", "ci", "/builds", more="deploy id")
         # deploy: in named's name, in told's own sentence, in deeper's options only: that order, whatever the list's
-        self.assertEqual(cliparse.rank(["deploy"], [deeper, told, named]), ([named, told, deeper], []))
-        dog1 = cliparse.Item("read", "one", "the dog", "factory one", "ci")
-        dog2 = cliparse.Item("read", "two", "the dog", "factory two", "ci")
-        cat = cliparse.Item("read", "three", "the cat", "factory three", "ci")
+        self.assertEqual(search.rank(["deploy"], [deeper, told, named]), ([named, told, deeper], []))
+        self.assertEqual(search.rank(["deploy"], [deeper, told, named], deep=False)[0], [named, told], "not by options")
+        # a read is found by its path, never by the words a face writes it with (`factory engine get`)
+        self.assertEqual(search.rank(["status"], [deeper, told])[0], [told])
+        self.assertEqual(search.rank(["factory", "engine", "get"], [deeper, told]), ([], ["factory", "engine", "get"]))
+        dog1 = search.Item("read", "one", "the dog", "ci")
+        dog2 = search.Item("read", "two", "the dog", "ci")
+        cat = search.Item("read", "three", "the cat", "ci")
         # cat or dog: each item has one of them, in its sentence; cat is in one item of three (weight log 3), dog in
         # two (log 1.5), so cat's item first, then the dogs in the list's order
-        self.assertEqual(cliparse.rank(["cat", "dog"], [dog1, dog2, cat])[0], [cat, dog1, dog2])
+        self.assertEqual(search.rank(["cat", "dog"], [dog1, dog2, cat])[0], [cat, dog1, dog2])
         # the dog: the dogs have both words, the cat only `the`: only the best tier shows
-        self.assertEqual(cliparse.rank(["the", "dog"], [dog1, dog2, cat])[0], [dog1, dog2])
-        self.assertEqual(cliparse.rank(["dog", "zebra"], [dog1, dog2, cat]), ([dog1, dog2], ["zebra"]))
-        self.assertEqual(cliparse.rank(["zebra"], [dog1]), ([], ["zebra"]))
+        self.assertEqual(search.rank(["the", "dog"], [dog1, dog2, cat])[0], [dog1, dog2])
+        self.assertEqual(search.rank(["dog", "zebra"], [dog1, dog2, cat]), ([dog1, dog2], ["zebra"]))
+        self.assertEqual(search.rank(["zebra"], [dog1]), ([], ["zebra"]))
+        # the nearest: a name spelled like the word, and then no more; else the word in a name, path or sentence only
+        tasks = search.Item("command", "tasks", "every task", "tasks")
+        self.assertEqual(cliparse.nearest("taks", [named, told, tasks]), [tasks])
+        self.assertEqual(cliparse.nearest("deploy", [deeper, told]), [told], "not through its options")
+        self.assertEqual(cliparse.nearest("zqx", [deeper, told]), [])
         self.assertEqual(cliparse.spelled("abcd", ["abce", "abcf", "xyz"]), ["abce", "abcf"], "every name tied best")
         self.assertEqual(cliparse.spelled("tsak", ["task", "test", "tasks"]), ["task"])
         self.assertEqual(cliparse.spelled("xyz", ["inbox"]), [], f"below SPELLED_LIKE ({cliparse.SPELLED_LIKE})")
@@ -268,10 +290,10 @@ class TheSearch(unittest.TestCase):
              sample_read("find-kept", "/find/kept", topics.RUNS.id, "a file a step kept",
                          options=[field("wait", "the step that waits", False)])],
             [sample_action("find-stop", topics.RUNS.id, "end an open run")])
-        self.assertEqual(clihelp.searched(table, ["wait", "zqx"]),
+        self.assertEqual(search.searched(table, ["wait", "zqx"]),
                          {"found": [{"kind": "read", "name": "find-waits"}, {"kind": "read", "name": "find-kept"}],
                           "missing": ["zqx"]})
-        answer = {**table, **clihelp.searched(table, ["stop"])}
+        answer = {**table, **search.searched(table, ["stop"])}
         answer["reads"], answer["actions"] = [], table["actions"]
         commands = (clihelp.Command("halt", topics.RUNS.id, "stop what runs here", "factory halt", lambda a, r: 0),
                     clihelp.Command("other", topics.CI.id, "something else", "factory other", lambda a, r: 0))
@@ -307,19 +329,22 @@ class TheSearch(unittest.TestCase):
 
 
 class TopicsAndCommands(Fixture):
-    def test_every_commands_help_ends_with_its_example_or_keeps_its_refusal(self):
-        for c in cli.COMMANDS:
+    def test_every_commands_help_ends_with_its_example(self):
+        for c in cli.COMMANDS:  # every one answers --help: none may refuse it
             with self.subTest(command=c.name):
                 code, out, err = self.main(c.name, "--help")
-                if code == 0:
-                    self.assertEqual(out.rstrip().splitlines()[-1], f"Example: {c.example}")
-                else:
-                    self.assertNotIn("Example:", out + err)
+                self.assertEqual(code, 0, err)
+                self.assertEqual(out.rstrip().splitlines()[-1], f"Example: {c.example}")
+        code, out, _ = said(lambda: cost.main(["--help"]))
+        self.assertEqual(code, 0)
+        for name, says in cost.ACTIONS.items():  # one action a line, never one paragraph
+            with self.subTest(action=name):
+                self.assertTrue(any(line.split() == ["factory", "cost", name, *says.split()] for line in out.splitlines()))
 
     def test_a_command_named_like_a_topic_needs_a_subcommand(self):
-        self.assertEqual({c.name for c in cli.COMMANDS if c.name in topics.TOPICS}, TOPIC_NAMED,
-                         "a new command named like a topic: decide it (topics.py's rule)")
-        for name in sorted(TOPIC_NAMED):
+        named = {c.name for c in cli.COMMANDS if c.name in topics.TOPICS}
+        self.assertLessEqual(TOPIC_NAMED, named)
+        for name in sorted(named):
             with self.subTest(command=name):
                 code, out, err = said(lambda: cli.BY_NAME[name].run([], None))
                 if code == 0:
@@ -327,6 +352,57 @@ class TopicsAndCommands(Fixture):
                 else:
                     self.assertEqual(code, cliparse.EXIT_USAGE)
                     self.assertIn("required", err, "alone it refuses for a missing subcommand")
+                line = cliparse.command(clihelp.command_item(cli.BY_NAME[name]))
+                self.assertEqual(line, f"factory {name} --help", "its row reaches the command, not the topic")
+
+    def test_a_repo_given_first_reaches_the_command_or_is_refused(self):
+        other = make_project(Path(self.enterContext(tempfile.TemporaryDirectory())))
+        with mock.patch.object(branches_tidy, "tidy", return_value=0) as tidied:
+            code, _, err = said(lambda: cli.main(["--repo", str(other), "branches", "tidy", "--dry-run"]))
+        self.assertEqual(code, 0, err)
+        self.assertEqual(tidied.call_args.args[0], other)
+        with mock.patch.object(cost, "run_blockers", return_value=[]) as checked:
+            code, _, err = said(lambda: cli.main(["--repo", str(other), "cost", "check", "--capability", "c"]))
+        self.assertEqual(code, 0, err)
+        self.assertEqual(checked.call_args.args[0].resolve(), other.resolve())
+        overview = clihelp.overview(cli.COMMANDS)
+        for c in cli.COMMANDS:
+            if c.no_repo:
+                with self.subTest(refuses=c.name):
+                    code, out, err = said(lambda: cli.main(["--repo", str(other), c.name, "--help"]))
+                    self.assertEqual((code, out), (cliparse.EXIT_USAGE, ""))
+                    self.assertIn(f"factory {c.name} takes no --repo: {c.no_repo}", err)
+                    if not c.hidden:
+                        self.assertIn(c.name, overview.split("refuse it:")[1])
+
+
+class TheFind(Fixture):
+    def test_find_searches_the_cli_and_the_tables_own_read(self):
+        table = sample_table([], [sample_action("seam-tidy", topics.RUNS.id, "tidy an open run")])
+        answer = {**table, **search.searched(table, ["tidy", "zqx"])}
+        with mock.patch.object(engine, "table_of", return_value=(answer, "")) as asked:
+            code, out, _ = self.main("find", "tidy", "zqx")
+        asked.assert_called_once_with("words=tidy zqx")
+        self.assertEqual(code, 0)
+        mine, theirs = out.index("Topics and commands:"), out.index("The engine's reads and actions:")
+        self.assertLess(mine, theirs)
+        self.assertIn("factory branches", commands_of(out[mine:theirs]), "its sentence says tidy")
+        self.assertEqual(commands_of(out[theirs:]), {"factory engine do seam-tidy"})
+        self.assertIn("Nothing has: zqx", out)
+        nothing = {**table, "actions": [], "found": [], "missing": ["zqxjv"]}
+        with mock.patch.object(engine, "table_of", return_value=(nothing, "")):
+            code, out, _ = self.main("find", "zqxjv")
+        self.assertEqual(code, 1)
+        self.assertIn("Nothing has the words `zqxjv`", out)
+
+
+class TheOrder(unittest.TestCase):
+    def test_what_was_printed_comes_before_a_childs_output(self):
+        code = ("import sys; sys.path.insert(0, sys.argv[1]); from sfactory import engine; print('first'); "
+                "engine._run([sys.executable, '-c', 'print(\\'second\\')'])")
+        got = subprocess.run([sys.executable, "-c", code, str(ROOT / "plugins" / "factory")], capture_output=True,
+                             text=True, check=True)
+        self.assertEqual(got.stdout.split(), ["first", "second"])
 
 
 class ThePointer(unittest.TestCase):

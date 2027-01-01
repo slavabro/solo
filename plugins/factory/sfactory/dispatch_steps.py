@@ -12,7 +12,7 @@ from itertools import takewhile
 from pathlib import Path
 from typing import Any
 
-from . import atonce, board, cliparse, brief, config as config_mod, delivery, dispatch, engine, flow, runlog
+from . import atonce, board, cliparse, brief, config as config_mod, delivery, dispatch, engine, flow, runlog, search
 
 @dataclasses.dataclass(frozen=True)
 class For:
@@ -115,10 +115,20 @@ COMMANDS = {"look": look, "start": start}
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) != 1 or argv[0] not in COMMANDS:
-        items = [cliparse.Item("command", name, (fn.__doc__ or "").split("\n")[0], f"factory dispatch {name}", "")
-                 for name, fn in COMMANDS.items()]
-        print(cliparse.unknown("factory dispatch", argv[0] if argv else "", items), end="", file=sys.stderr)
+    """`factory dispatch COMMAND`: no word or --help lists the commands (exit 0 for help, EXIT_USAGE for none), a word
+    that names none answers with the nearest, and a command takes no arguments (it reads the run's inputs)."""
+    items = [search.Item("command", name, (fn.__doc__ or "").split("\n")[0], "") for name, fn in COMMANDS.items()]
+    if not argv or argv[0] in ("-h", "--help"):
+        print("\n".join(["usage: factory dispatch COMMAND", "", "The dispatch blocks' steps (the run's inputs come from "
+                         "its environment):", *cliparse.rows(items, prog="factory dispatch")]),
+              file=sys.stdout if argv else sys.stderr)
+        return 0 if argv else cliparse.EXIT_USAGE
+    if argv[0] not in COMMANDS:
+        print(cliparse.unknown("factory dispatch", argv[0], items), end="", file=sys.stderr)
+        return cliparse.EXIT_USAGE
+    if len(argv) > 1:
+        print(f"factory dispatch {argv[0]} takes no arguments (it reads the run's inputs from its environment): "
+              f"{' '.join(argv[1:])}", file=sys.stderr)
         return cliparse.EXIT_USAGE
     try:
         print(COMMANDS[argv[0]](os.environ, Path.cwd()))

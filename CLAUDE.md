@@ -88,5 +88,6 @@ claude plugin validate --strict . && claude plugin validate --strict plugins/fac
 - **A Desk page or a UI part:** from `plugins/factory/sfactory/ui/`, as `docs/designs/design-system.md` says; a new component gets a sample on `/design`.
 - **A `factory` command:** an entry in `cli.COMMANDS` with its topic (`sfactory/topics.py`) and a parser built by
   `cliparse.Parser`, the one parser class (`tests/test_one_parser.py`); help and `factory find` draw from it, so write no
-  help list by hand. A command hidden on purpose says why in its entry's `hidden=` (`tests/test_clihelp.py` holds it).
+  help list by hand. A command hidden on purpose says why in its entry's `hidden=`, and one that acts on no one repo
+  says why in `no_repo=` (it then refuses a leading `--repo`); `tests/test_clihelp.py` holds both.
 - **A CLI:** `home/bin/<name>` (POSIX sh, resolves the repo from its own real path).

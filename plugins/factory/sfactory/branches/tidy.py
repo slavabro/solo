@@ -119,13 +119,14 @@ def tidy(root: Path, settings: BranchSettings, local_only: bool = False, dry_run
     return 0
 
 
-def main(argv: list[str]) -> int:
+def main(argv: list[str], repo: Path | None = None) -> int:
+    """`factory branches`: `repo` is the --repo given before the name (cli.py); one after `tidy` wins."""
     ap = cliparse.Parser(prog="factory branches", description=__doc__.split("\n\n")[0])
     sub = ap.add_subparsers(dest="action", required=True)
     t = sub.add_parser("tidy", help="delete merged branches here and on the remote; settings: [branches]")
     t.add_argument("--local", action="store_true", help="this clone only: no network, silent when nothing is left")
     t.add_argument("--dry-run", action="store_true", help="list what would be deleted")
-    t.add_argument("--repo", type=Path, default=Path.cwd())
+    t.add_argument("--repo", type=Path, default=repo or Path.cwd())
     args = ap.parse_args(argv)
     try:
         cfg = config_mod.load(args.repo)

@@ -1,24 +1,23 @@
-"""The one parser of every `factory` command, and how asked words are matched to what exists: a command that does
-not exist answers with the nearest that do and the search line, never the whole usage. clihelp.py draws the help and
-the search from the same items.
+"""The one parser of every `factory` command, and the CLI's spelling of what search finds: a command that does not
+exist answers with the nearest that do and the search line, never the whole usage. The search itself is search.py's
+(no face's own); clihelp.py draws the help and `factory find` from the same items.
 
     Parser                                  argparse's, answering a subcommand that is not there `unknown`'s way
-    Item                                    a topic, command, read, action or stream, as help and search show it
-    rank(asked, items) -> (best, missing)   the items with the most of the asked words, best first
+    command(item, prog) -> str              the command line that runs or shows an item: the CLI's spelling of it
     spelled(word, names) -> [str]           the names spelled most like the word (the factory's one such matcher)
-    nearest(word, items) -> [Item]          spelled like the word, then having it
+    nearest(word, items) -> [Item]          spelled like the word; else having it in its name, path or sentence
     unknown(prog, word, items) -> str       the answer to a command line that names nothing
-    rows(items, labelled) -> [str]          one line an item, the commands lined up
+    rows(items, labelled, prog) -> [str]    one line an item, the commands lined up
 """
 
 from __future__ import annotations
 
 import argparse
 import difflib
-import math
-import re
 from collections.abc import Callable, Iterable, Sequence
-from dataclasses import dataclass
+
+from . import topics
+from .search import Item, rank
 
 # argparse's exit status for a command line it refuses: a command that is not there exits the same
 # source: ArgumentParser.error, "exits with status code 2" (https://docs.python.org/3/library/argparse.html#exiting-methods)
@@ -30,51 +29,6 @@ EXIT_USAGE = 2
 SPELLED_LIKE = 0.6
 
 
-@dataclass(frozen=True)
-class Item:
-    """Something a person can run or read, as help and search show it."""
-
-    kind: str  # "topic", "command", "read", "action" or "stream"
-    name: str
-    says: str  # its own sentence
-    command: str  # the command line that runs or shows it
-    topic: str  # its topic's id (topics.TOPICS); "" for a subcommand, whose parser knows none
-    more: str = ""  # the words of its options, fields and answer: searched, and weighed below its own
-
-
-def words(text: str) -> list[str]:
-    """The words of a text as search compares them, in order: lower case, a possessive or plural `s` dropped, so
-    `run's`, `runs` and `run` are one word (a word ending in `ss` keeps it)."""
-    out = []
-    for token in re.findall(r"[a-z0-9]+(?:'[a-z]+)?", text.lower()):
-        word = token.split("'")[0]
-        out.append(word[:-1] if len(word) > 1 and word.endswith("s") and not word.endswith("ss") else word)
-    return out
-
-
-def rank(asked: Iterable[str], items: Sequence[Item]) -> tuple[list[Item], list[str]]:
-    """(the items that have the most of the asked words, best first; the asked words no item has). Best first: more of
-    the words in its name or command, then in its own sentence, then the rarer words, each weighing
-    log(items / items that have it), so a word nearly every item has (`a`, `the`) counts for almost nothing; a tie
-    keeps the items' own order. How many show is the words' to say: every item with the most of them."""
-    wanted = list(dict.fromkeys(w for text in asked for w in words(text)))
-    texts = [(set(words(f"{i.name} {i.command}")), set(words(i.says)),
-              set(words(f"{i.name} {i.command} {i.says} {i.more}"))) for i in items]
-    have = {w: sum(w in every for _, _, every in texts) for w in wanted}
-    there = [w for w in wanted if have[w]]
-    weight = {w: math.log(len(items) / have[w]) for w in there}
-    scored = []
-    for n, (item, (named, own, every)) in enumerate(zip(items, texts)):
-        matched = [w for w in there if w in every]
-        if matched:
-            key = (len(matched), sum(w in named for w in matched), sum(w in own for w in matched),
-                   sum(weight[w] for w in matched), -n)
-            scored.append((key, item))
-    best = max((key[0] for key, _ in scored), default=0)
-    ranked = sorted((s for s in scored if s[0][0] == best), key=lambda s: s[0], reverse=True)
-    return [item for _, item in ranked], [w for w in wanted if not have[w]]
-
-
 def spelled(word: str, names: Iterable[str]) -> list[str]:
     """The names spelled most like a word that names nothing: every one that ties for the best SequenceMatcher ratio
     with it, in their own order, when that ratio reaches SPELLED_LIKE. How many show is the names' to say: no count."""
@@ -83,27 +37,47 @@ def spelled(word: str, names: Iterable[str]) -> list[str]:
     return [name for ratio, name in scored if best >= SPELLED_LIKE and ratio == best]
 
 
+def command(item: Item, prog: str = "factory") -> str:
+    """The command line that runs or shows an item, as the CLI writes it (search ranks none of it): a read by `get`
+    and its path, an action by `do` and its name, a stream by the API's path, a topic or command under `prog` (the
+    command line it is a subcommand of). A top-level command named like a topic gets `--help`: the word alone opens
+    the topic (topics.py), so its row reaches the command."""
+    if item.kind == "read":
+        return f"factory engine get {item.path or '/'}"
+    if item.kind == "action":
+        return f"factory engine do {item.name}"
+    if item.kind == "stream":
+        return f"GET {item.path}"
+    line = f"{prog} {item.name}"
+    return f"{line} --help" if item.kind == "command" and prog == "factory" and item.name in topics.TOPICS else line
+
+
 def nearest(word: str, items: Sequence[Item]) -> list[Item]:
-    """The items nearest a word that names nothing: those whose name is spelled like it (`spelled`), then those that
-    have it (`rank`), each once."""
+    """The items nearest a word that names nothing: those whose name is spelled like it (`spelled`); when none is, those
+    that have it in their name, path or own sentence (`rank`, not through their options' words). The rest is the
+    search's: `unknown` ends with its line."""
     close = spelled(word, (i.name for i in items))
-    by_spelling = [i for name in close for i in items if i.name == name]
-    return list(dict.fromkeys([*by_spelling, *rank([word], items)[0]]))
+    if close:
+        return list(dict.fromkeys(i for name in close for i in items if i.name == name))
+    return rank([word], items, deep=False)[0]
 
 
-def rows(items: Sequence[Item], labelled: bool = False) -> list[str]:
-    """One line an item: the command that runs it, then (labelled: its kind and topic, then) its sentence; the
-    commands lined up by the longest among them."""
-    width = max((len(i.command) for i in items), default=0)
-    return [f"  {i.command:<{width}}  " + (f"{i.kind} · {i.topic} · " if labelled else "") + i.says for i in items]
+def rows(items: Sequence[Item], labelled: bool = False, prog: str = "factory") -> list[str]:
+    """One line an item: the command that runs it (`command`, under `prog`), then (labelled: its kind and topic, then)
+    its sentence; the commands lined up by the longest among them."""
+    lines = [command(i, prog) for i in items]
+    width = max((len(line) for line in lines), default=0)
+    return [f"  {line:<{width}}  " + (f"{i.kind} · {i.topic} · " if labelled else "") + i.says
+            for line, i in zip(lines, items)]
 
 
 def unknown(prog: str, word: str, items: Sequence[Item]) -> str:
     """What a command line that names nothing answers (on stderr, exit EXIT_USAGE): the nearest that exist, each with
-    the command that runs it, and the search over everything with every word of the line; never the whole usage."""
+    the command that runs it, and the search over everything with every word of the line; never the whole usage.
+    `items` are `prog`'s subcommands (and what its parser adds nearby)."""
     near = nearest(word, items)
     lines = [f"{prog}: no command `{word}`." + (" The nearest:" if near else f" Its commands: {prog} --help")]
-    lines += rows(near)
+    lines += rows(near, prog=prog)
     lines.append("Search everything: factory find " + " ".join([*prog.split()[1:], word]))
     return "\n".join(lines) + "\n"
 
@@ -122,7 +96,6 @@ class Parser(argparse.ArgumentParser):
         # one Python the factory runs (.python-version); tests/test_clihelp.py holds the answer to it
         if action.nargs == argparse.PARSER and isinstance(value, str) and value not in (action.choices or {}):
             said = {a.dest: a.help or "" for a in getattr(action, "_choices_actions", ())}
-            siblings = [Item("command", name, said.get(name, ""), f"{self.prog} {name}", "")
-                        for name in action.choices or {}]
+            siblings = [Item("command", name, said.get(name, ""), "") for name in action.choices or {}]
             self.exit(EXIT_USAGE, unknown(self.prog, value, [*siblings, *(self.nearby() if self.nearby else [])]))
         super()._check_value(action, value)

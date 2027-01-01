@@ -72,6 +72,7 @@ same pointer.
 | 40 | `docs/designs/platform.md` | Modify | Lines 36 and 53: the topics are `TOPICS` in `plugins/factory/sfactory/topics.py`, which the table names; the `/` read also searches by `words`. |
 | 41 | `tests/BUILD` | Modify | Overrides: `"test_one_parser.py": {"dependencies": [PLUGIN, ENGINE]}` (it scans both folders, as `test_one_reader.py` does), and `"test_clihelp.py": {"dependencies": [PLUGIN, ENGINE]}` (it reads the plugin's skills, as `test_skillcheck.py` does). |
 | 42 | `tests/repo/test_pointer.py` | Create | Reads this repository's own `CLAUDE.md`, so it lives in `tests/repo/` with the tests whose subject is the repository: its pointer names `factory find`, a key of `cli.BY_NAME`. It reads no settings, so it is not one of `SELF_CHECKS` (whose own test requires each listed module to read them). |
+| 43 | `plugins/factory/sfactory/search.py` | Create | The one search, of no face: `Item`, `words`, `rank`, `entries` and `searched`, moved out of `cliparse.py` and `clihelp.py` at the review (see Open Questions). The API's `/` read, `factory find` and the nearest answer rank by it, on an item's name, path, sentence and fields, never on a CLI command line. |
 
 ## Scope
 
@@ -1746,10 +1747,11 @@ page = "/design"
       the engine CLI's nearest. Decided: one task, because the acceptance tests for `factory engine log` and
       `factory task list` need both slices, and (b) without (a)'s `find` would point at a command that does not yet
       exist.
-- [ ] The reads that empty `NO_ENTRY_YET`: rules, practices, reviewers (lenses) and documents as reads of the table, so
-      `checks` and `docs` hold entries and every face shows them (CLAUDE.md rule 12). Recommended: one follow-up task
-      for the four reads, filed once this lands (or folded into an open task that adds reads, if one exists), because
-      they are data the CLI alone shows today and this task only names the gap; `NO_ENTRY_YET`'s reasons then name it.
+- [ ] The read that empties `NO_ENTRY_YET`: documents as a read of the table, so `docs` holds entries and every face
+      shows them (CLAUDE.md rule 12). Recommended: one follow-up task for it, filed once this lands (or folded into an
+      open task that adds reads, if one exists); `NO_ENTRY_YET`'s reason then names it. (Found at the review: the
+      `rules`, `practices` and `lenses` reads and the `practice-set` action already exist, so they now name `checks`,
+      which leaves `NO_ENTRY_YET`.)
 - [x] Where the CLI-only commands sit. Decided: two new topics, `checks` (rules, practices, lenses, skillcheck, spec,
       os) and `docs` (doc, page, report, look); `upgrade` goes under `projects` ("how each one is set up"); `find` goes
       under `api`, whose sentence now covers finding your way. The new `checks` id avoids the `rules` command: that
@@ -1783,3 +1785,14 @@ page = "/design"
       `# source: …`: `EXIT_USAGE` and `SPELLED_LIKE` keep the design's reasons and cite argparse's and difflib's
       documentation in that form. mypy asks two annotations in `engine/engine/cli.py` (`read` in `entry_help`, `p` in
       `parser`). Recommended: keep; neither changes behaviour.
+- [ ] Six changes the review's findings asked of the built code, each beyond the design's letter. (1) The search moved
+      to `sfactory/search.py` (Files row 43): the engine's API imported the CLI's help module, and ranking on the CLI's
+      command lines made `words=engine` or `words=do` answer the whole table; `cliparse.command` now writes an item's
+      command line only when the CLI prints it. (2) The nearest answer stops at the names spelled like the word, and
+      otherwise takes only items with the word in their name, path or sentence, never through their options. (3) A
+      command named like a topic lists as `factory NAME --help`, since the word alone opens the topic. (4) `Command`
+      gains `no_repo` (why a command acts on no one repo): `factory --repo X NAME` refuses such a command instead of
+      dropping the repo, `branches` and `cost` take the repo given first, and level 1 says which refuse it. (5)
+      `factory help` is level 1, and `factory dispatch` with no word or `--help` lists its two commands. (6)
+      `engine._run` flushes stdout and stderr before a child, so `factory engine --help` keeps its order in a pipe.
+      Recommended: keep all six; each is held by a test in `tests/test_clihelp.py` or `engine/tests/test_help.py`.

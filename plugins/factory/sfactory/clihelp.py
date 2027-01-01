@@ -1,11 +1,9 @@
 """The CLI's help in three levels, and its search, drawn from what is declared: the topics (topics.py), the commands
-(cli.COMMANDS, each a `Command`) and the engine's table (its `/` read, engine/api.py). No line here is written for one
-command, read or topic.
+(cli.COMMANDS, each a `Command`) and the engine's table (its `/` read, engine/api.py), searched by search.py and
+written as the CLI writes them (cliparse.command). No line here is written for one command, read or topic.
 
     overview(commands) -> str                          `factory`: the topics, one line each, and how to search
     topic_page(topic, commands, table, why) -> str     `factory TOPIC`: its commands, and the engine's entries in it
-    entries(table) -> [Item]                           the table's reads, actions and streams as search finds them
-    searched(table, asked) -> dict                     the `/` read's `words` answer: found (best first), missing
     found(asked, commands, answer, why) -> (str, int)  `factory find WORDS`: what has the words, best first
 """
 
@@ -17,7 +15,8 @@ from pathlib import Path
 from typing import Any
 
 from . import topics
-from .cliparse import Item, rank, rows
+from .cliparse import rows
+from .search import Item, entries, rank
 
 FIND = "factory find WORDS"
 HEADS = (("read", "Reads (`factory engine get PATH --help`: its options, answer and one example):"),
@@ -35,40 +34,15 @@ class Command:
     example: str  # one command line that runs it: `factory NAME --help` ends with it
     run: Callable[[list[str], Path | None], int]  # its arguments after the name, and the --repo given before it
     hidden: str = ""  # why `factory TOPIC` leaves it out (search still finds it, with this reason); empty: listed
+    no_repo: str = ""  # why it takes no `--repo PATH` before its name (what it acts on instead); empty: it takes one
 
 
 def command_item(c: Command) -> Item:
-    return Item("command", c.name, c.says + (f" (not listed: {c.hidden})" if c.hidden else ""), f"factory {c.name}",
-                c.topic)
+    return Item("command", c.name, c.says + (f" (not listed: {c.hidden})" if c.hidden else ""), c.topic)
 
 
 def topic_items() -> list[Item]:
-    return [Item("topic", t.id, t.says, f"factory {t.id}", t.id) for t in topics.TOPICS.values()]
-
-
-def entries(table: Mapping[str, Any]) -> list[Item]:
-    """The table's reads, actions and streams as help lists them and search finds them: a read by the command that
-    gets it (its path as the table declares it, below `/api/v<version>`), an action by the command that does it, a
-    stream by the API's path; each with the words of its options, fields and answer."""
-    root = f"/api/v{table['api']}"
-
-    def said(fields: Sequence[Mapping[str, Any]]) -> str:
-        return " ".join(f"{f['name']} {f['says']}" for f in fields)
-
-    out = [Item("read", r["name"], r["says"], f"factory engine get {r['path'].removeprefix(root) or '/'}", r["topic"],
-                said([*r["options"], *r["answer"]["keys"]])) for r in table["reads"]]
-    out += [Item("action", a["name"], a["says"], f"factory engine do {a['name']}", a["topic"], said(a["fields"]))
-            for a in table["actions"]]
-    out += [Item("stream", x["name"], x["says"], f"GET {x['path']}", x["topic"]) for x in table["streams"]]
-    return out
-
-
-def searched(table: Mapping[str, Any], asked: Sequence[str]) -> dict[str, list[Any]]:
-    """The `/` read's answer to `words` (engine/api.py `describe` calls it on its own table's answer, so every face
-    searches the table by this code): the entries with the most of the words, best first, as `found` (each one's kind
-    and name), and the words no entry has as `missing`."""
-    hits, missing = rank(asked, entries(table))
-    return {"found": [{"kind": i.kind, "name": i.name} for i in hits], "missing": missing}
+    return [Item("topic", t.id, t.says, t.id) for t in topics.TOPICS.values()]
 
 
 def overview(commands: Sequence[Command]) -> str:
@@ -81,7 +55,9 @@ def overview(commands: Sequence[Command]) -> str:
     for t in topics.TOPICS.values():
         names = [c.name for c in commands if c.topic == t.id and not c.hidden]
         lines.append(f"  {t.id:<{width}}  {t.says}" + (f"; commands: {', '.join(names)}" if names else ""))
-    lines += ["", "Every command takes --repo PATH first (default: the git root of the current directory)."]
+    anywhere = [c.name for c in commands if c.no_repo and not c.hidden]
+    lines += ["", "A command acts on the repo at --repo PATH given before its name (default: the git root of the current "
+              "directory)" + (f"; these act on no one repo and refuse it: {', '.join(anywhere)}." if anywhere else ".")]
     return "\n".join(lines) + "\n"
 
 
@@ -108,7 +84,7 @@ def topic_page(topic: topics.Topic, commands: Sequence[Command], table: Mapping[
 
 def found(asked: Sequence[str], commands: Sequence[Command], answer: Mapping[str, Any] | None,
           why: str) -> tuple[str, int]:
-    """`factory find WORDS`: the topics and commands with the most of the words (ranked here, cliparse.rank: they are
+    """`factory find WORDS`: the topics and commands with the most of the words (ranked here, search.rank: they are
     the CLI's own), then the reads, actions and streams the `/` read found for them (`answer`: its `words` answer,
     in its order; None: `why` it is not there), each with the command that runs it; exit 1 when nothing has any."""
     mine, missing = rank(asked, [*topic_items(), *(command_item(c) for c in commands)])

@@ -9,6 +9,7 @@ The org: sfactory/org.py. Config: [cost], [org], [[budgets]] in the user file an
 
 from __future__ import annotations
 
+import argparse
 import calendar
 import datetime as dt
 import json
@@ -24,7 +25,7 @@ from typing import Callable, Iterable
 
 from .ui import fmt as ui_fmt
 from . import config as config_mod
-from . import cliparse, costconfig, hostos, usage
+from . import cliparse, costconfig, hostos, search, usage
 from . import gh as gh_mod
 from . import org as org_mod
 from .costconfig import Budget, CostConfig
@@ -694,10 +695,11 @@ ACTIONS: dict[str, str] = {  # `factory cost ACTION`; none: the report, by --by 
 }
 
 
-def main(argv: list[str]) -> int:
+def main(argv: list[str], repo: Path | None = None) -> int:
+    """`factory cost [ACTION]`: `repo` is the --repo given before the name (cli.py); one after it wins."""
     first = argv[0] if argv[:1] and not argv[0].startswith("-") else ""
+    items = [search.Item("command", name, says, "") for name, says in ACTIONS.items()]
     if first and first not in ACTIONS:
-        items = [cliparse.Item("command", name, says, f"factory cost {name}", "") for name, says in ACTIONS.items()]
         print(cliparse.unknown("factory cost", first, items), end="", file=sys.stderr)
         return cliparse.EXIT_USAGE
     action = first or "report"
@@ -710,10 +712,11 @@ def main(argv: list[str]) -> int:
     if action == "refresh":
         return refresh()
     ap = cliparse.Parser(prog=f"factory cost{'' if action == 'report' else ' ' + action}",
-                         description=__doc__.split("\n\n")[0],
-                         epilog="Actions: " + "; ".join(f"factory cost {n}: {s}" for n, s in ACTIONS.items())
+                         description=__doc__.split("\n\n")[0], formatter_class=argparse.RawDescriptionHelpFormatter,
+                         epilog="\n".join(["Actions:", *cliparse.rows(items, prog="factory cost")])
                          if action == "report" else None)
-    ap.add_argument("--repo", type=Path, help="the repo whose .factory.toml must load (default: the current repo)")
+    ap.add_argument("--repo", type=Path, default=repo,
+                    help="the repo whose .factory.toml must load (default: the current repo)")
     if action in ("report", "page"):
         ap.add_argument("--since", default="30d", help="7d, 30d, 24h, month, today or YYYY-MM-DD (default 30d)")
     if action == "report":

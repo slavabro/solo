@@ -48,7 +48,6 @@ PLACEHOLDER = re.compile(r"\{(\w+)\}")
 # The topics that hold no entry of the table yet, each with why: their commands are the CLI's alone, a gap every face
 # should close (CLAUDE.md rule 12). A closed list that may only shrink: a topic here that now holds an entry fails.
 NO_ENTRY_YET = {
-    "checks": "rules, practices and reviewers (lenses) are the CLI's alone until they are reads of the table",
     "docs": "the factory's documents and the pages a step writes are the CLI's alone until they are reads of the table",
 }
 

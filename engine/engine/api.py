@@ -34,7 +34,6 @@ from engine.factory import board as factory_board
 from engine.factory import brief as factory_brief
 from engine.factory import causes as factory_causes
 from engine.factory import ci as factory_ci
-from engine.factory import clihelp as factory_clihelp
 from engine.factory import ci_fulltests as factory_ci_fulltests
 from engine.factory import ci_model as factory_ci_model
 from engine.factory import ci_write as factory_ci_write
@@ -56,6 +55,7 @@ from engine.factory import topics as factory_topics
 from engine.factory import terminals as factory_terminals
 from engine.factory import runlog as factory_runlog
 from engine.factory import sdlc as factory_sdlc
+from engine.factory import search as factory_search
 from engine.factory import ui_list
 from engine.factory import settingskinds as factory_settingskinds
 from engine.factory import templates as factory_templates
@@ -1232,7 +1232,7 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
                                                                           _need(f, "name")[0],
                                                                           f.get("addendum", ""))),
                                    "live": ops.moved(ctx.settings, _project(ctx, f))},
-           topic=factory_topics.PROJECTS, example=Example.of({"project": SAMPLE.project, "name": "testing",
+           topic=factory_topics.CHECKS, example=Example.of({"project": SAMPLE.project, "name": "testing",
                                                "addendum": "waive: testing.one-tier — one tier here"})),
     Action("endings-set", "/projects/{project}/endings",
            "change how one kind of ending is told, or add a kind, in the project's endings.toml: opens a PR",
@@ -1733,15 +1733,15 @@ READS: dict[str, Read] = {r.name: r for r in (
          example=Example.of({"project": SAMPLE.project})),
     Read("practices", "/projects/{project}/practices", "every practice of the project as its default branch has it: "
          "whether it applies and why, its rules, the project's addendum and what is wrong in its files",
-         lambda ctx, p: ops.practices_view(ctx.settings, _project(ctx, p)), topic=factory_topics.PROJECTS, options=(P,),
+         lambda ctx, p: ops.practices_view(ctx.settings, _project(ctx, p)), topic=factory_topics.CHECKS, options=(P,),
          answer=(*said(ops.PRACTICES_KEYS), *said(factory_practices.SHOWN_KEYS)),
          example=Example.of({"project": SAMPLE.project})),
     Read("lenses", "/projects/{project}/lenses", "each reviewer that applies to the project",
-         lambda ctx, p: ops.lenses_view(ctx.settings, _project(ctx, p)), topic=factory_topics.PROJECTS, options=(P,),
+         lambda ctx, p: ops.lenses_view(ctx.settings, _project(ctx, p)), topic=factory_topics.CHECKS, options=(P,),
          answer=said(ops.LENSES_KEYS),
          example=Example.of({"project": SAMPLE.project})),
     Read("rules", "/rules", "the factory's rules every project follows, each by its number: shown only, they change "
-         "by a PR to the factory", lambda ctx, p: ops.rules_view(), topic=factory_topics.PROJECTS, options=(),
+         "by a PR to the factory", lambda ctx, p: ops.rules_view(), topic=factory_topics.CHECKS, options=(),
          answer=said(factory_practices.RULES_KEYS),
          example=Example.of()),
     Read("user-settings", "/user/settings", "your own settings in ~/.config/solo/factory.toml: spend, budgets, the org "
@@ -1794,11 +1794,11 @@ def shown(entry: Read | Action) -> dict[str, Any]:
 def describe(topic: str = "", entry: str = "", words: str = "") -> dict[str, Any]:
     """The API as data: what `factory engine get /` and GET /api/v1/ answer. `topic` narrows it to one topic's
     entries, `entry` to the entries of that name; none: every one. `words` narrows it to the entries that have the
-    most of them, ranked by the one search (clihelp.searched), and adds `found` in that order and `missing`. Its topics
-    are the one list (sfactory/topics.py)."""
+    most of them, ranked by the one search (sfactory/search.py, no face's own), and adds `found` in that order and
+    `missing`. Its topics are the one list (sfactory/topics.py)."""
     if words:
         whole = describe(topic, entry)
-        hits = factory_clihelp.searched(whole, words.split())
+        hits = factory_search.searched(whole, words.split())
         kept = {(f["kind"], f["name"]) for f in hits["found"]}
         for kind, rows in (("read", "reads"), ("action", "actions"), ("stream", "streams")):
             whole[rows] = [x for x in whole[rows] if (kind, x["name"]) in kept]

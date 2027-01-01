@@ -23,7 +23,7 @@ from factory_runtime.temporal import get_client
 from engine import actions, api, attachments, discuss, ops, recorded, registry, settings as settings_mod, tokens
 from engine.desk import server as desk
 from engine.factory import flow as factory_flow, hostos as install_hostos, install, runlog, status, targets, ui_fmt
-from engine.factory import apidoc as factory_apidoc, clihelp as factory_clihelp, cliparse, topics as factory_topics
+from engine.factory import apidoc as factory_apidoc, cliparse, search as factory_search, topics as factory_topics
 from engine.readings import Readings
 from engine.settings import DEPLOYMENT, EngineSettings
 from engine.support import cli as support_cli
@@ -766,12 +766,12 @@ DO_SAYS = ("any action of the one table, as JSON (--preview: what it would chang
            "and one example; `factory find WORDS` searches them all")
 
 
-def _nearby() -> list[cliparse.Item]:
+def _nearby() -> list[factory_search.Item]:
     """Beside its own commands, what a word that names none of them is matched with: the host commands `factory engine`
     parses itself (sfactory/engine.py) and every read, action and stream of the table."""
-    host = [cliparse.Item("command", name, h.says, f"factory engine {name}", factory_topics.ENGINE.id)
+    host = [factory_search.Item("command", name, h.says, factory_topics.ENGINE.id)
             for name, h in install.HOST_COMMANDS.items()]
-    return [*host, *factory_clihelp.entries(api.describe())]
+    return [*host, *factory_search.entries(api.describe())]
 
 
 def entry_help(verb: str, target: str) -> str:

@@ -11,7 +11,7 @@ import io
 import unittest
 
 from engine import api, cli
-from sfactory import clihelp, cliparse, topics
+from sfactory import clihelp, cliparse, search, topics
 
 
 def commands_of(page: str) -> set[str]:
@@ -35,10 +35,11 @@ class TheHelpIsTheTable(unittest.TestCase):
     def test_every_read_and_action_is_listed_under_its_topic(self):
         table = api.describe()
         pages = {t: commands_of(clihelp.topic_page(topic, (), table, "")) for t, topic in topics.TOPICS.items()}
-        for item in clihelp.entries(table):
+        for item in search.entries(table):
             with self.subTest(entry=item.name, kind=item.kind):
-                self.assertIn(item.command, pages[item.topic], "listed under its own topic")
-                others = [t for t, rows in pages.items() if t != item.topic and item.command in rows]
+                line = cliparse.command(item)
+                self.assertIn(line, pages[item.topic], "listed under its own topic")
+                others = [t for t, rows in pages.items() if t != item.topic and line in rows]
                 self.assertEqual(others, [], "and under no other")
 
     def test_the_table_is_searched_in_an_agents_own_words(self):
@@ -53,15 +54,16 @@ class TheHelpIsTheTable(unittest.TestCase):
         self.assertEqual(answer["missing"], ["zqxjv"])
 
     def test_a_guess_at_an_engine_command_answers_the_nearest(self):
-        items = clihelp.entries(api.describe())
-        for guess in ("log", "schedules"):
+        for guess in ("log", "schedules", "runs"):
             with self.subTest(guess=guess):
                 code, err = refused([guess])
                 self.assertEqual(code, cliparse.EXIT_USAGE)
                 self.assertIn(f"no command `{guess}`", err)
-                saying = [i.command for i in items if cliparse.words(guess)[0] in cliparse.words(i.says)]
-                self.assertTrue(saying, f"an entry's sentence has {guess}")
-                self.assertTrue(any(f"  {c}  " in err for c in saying), err)
+                rows = [line for line in err.splitlines() if line.startswith("  ")]
+                self.assertTrue(rows, "at least one nearest")
+                word = search.words(guess)[0]
+                for row in rows:  # a name spelled like it, or the word in its name, path or sentence: never its options'
+                    self.assertTrue(word in search.words(row) or cliparse.spelled(guess, search.words(row)), row)
                 self.assertIn(f"factory find engine {guess}", err)
                 self.assertNotIn("usage:", err)
 

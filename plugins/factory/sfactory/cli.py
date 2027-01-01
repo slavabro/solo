@@ -569,7 +569,7 @@ def run_rules(argv: list[str], repo: Path | None) -> int:  # the factory's own f
     return show_rules(ap.parse_args(argv).name)
 
 
-def run_engine(argv: list[str], repo: Path | None) -> int:  # machine-wide: it takes its own --repo options
+def run_engine(argv: list[str], repo: Path | None) -> int:  # machine-wide: its own commands take --repo
     return engine.main(argv)
 
 
@@ -599,13 +599,13 @@ def run_notify(argv: list[str], repo: Path | None) -> int:
 def run_branches(argv: list[str], repo: Path | None) -> int:
     from .branches import tidy as branches_tidy
 
-    return branches_tidy.main(argv)
+    return branches_tidy.main(argv, repo)
 
 
-def run_cost(argv: list[str], repo: Path | None) -> int:  # machine-wide too: every repo's spend
+def run_cost(argv: list[str], repo: Path | None) -> int:  # every repo's spend, and the budgets of the repo given
     from . import cost
 
-    return cost.main(argv)
+    return cost.main(argv, repo)
 
 
 def run_find(argv: list[str], repo: Path | None) -> int:
@@ -625,17 +625,18 @@ def _here(name: str) -> Callable[[list[str], Path | None], int]:
 
 COMMANDS: tuple[Command, ...] = (
     Command("engine", topics.ENGINE.id, "the factory engine on this machine: setting it up and running it, and its "
-            "own commands", "factory engine status", run_engine),
+            "own commands", "factory engine status", run_engine,
+            no_repo="it serves this machine: its own commands take --repo after their name where they act on one"),
     Command("doctor", topics.ENGINE.id, "does a run work here? prepare a scratch worktree like a run and check it",
             "factory doctor --no-agent", _here("doctor")),
     Command("agent", topics.ENGINE.id, "the agent's isolation: probe a real run's sandbox, or check what the settings "
             "make of it", "factory agent check", _here("agent")),
     Command("fleet", topics.FLEET.id, "this machine in the factory's fleet, and the control plane's reads and "
-            "actions", "factory fleet get /", run_fleet),
+            "actions", "factory fleet get /", run_fleet, no_repo="it acts on this machine's place in the fleet"),
     Command("machine", topics.FLEET.id, "the parts this machine hosts: setting each up and leaving it",
-            "factory machine show", run_machine),
+            "factory machine show", run_machine, no_repo="it acts on this machine"),
     Command("notify", topics.FLEET.id, "a desktop notification on this machine (printed where it can show none)",
-            "factory notify 'Build done' 'run 12 passed'", run_notify),
+            "factory notify 'Build done' 'run 12 passed'", run_notify, no_repo="it shows on this machine's desktop"),
     Command("config", topics.PROJECTS.id, "the repo's resolved settings, each with its home, and their history",
             "factory config history", _here("config")),
     Command("branches", topics.PROJECTS.id, "merged branches leave no trace: tidy this clone and its remote",
@@ -645,11 +646,13 @@ COMMANDS: tuple[Command, ...] = (
     Command("sdlc", topics.FLOWS.id, "the repo's SDLC: what its flows are made of, shown and checked",
             "factory sdlc check", run_sdlc),
     Command("flows", topics.FLOWS.id, "the factory:flow-apply block's step: a run's flow edit as one commit or one PR",
-            "factory flows step", run_flows),
+            "factory flows step", run_flows,
+            no_repo="a run's step: it works in the run's worktree, the current directory"),
     Command("step", topics.FLOWS.id, "the delivery scripts a flow's steps run", "factory step changed",
             _here("step")),
     Command("dispatch", topics.FLOWS.id, "the dispatch blocks' steps", "factory dispatch look",
-            run_dispatch, hidden="only the dispatch flow's own script steps run it, inside a run"),
+            run_dispatch, hidden="only the dispatch flow's own script steps run it, inside a run",
+            no_repo="a run's step: it works in the run's worktree, the current directory"),
     Command("inbox", topics.DECISIONS.id, "every decision that waits, from sessions and the engine, with its answer",
             "factory inbox", _here("inbox")),
     Command("brief", topics.DECISIONS.id, "what a waiting decision shows: its views, kept files and form",
@@ -670,36 +673,39 @@ COMMANDS: tuple[Command, ...] = (
     Command("efficiency", topics.MEASURES.id, "wasted tokens and repeated work in agent sessions, runs and the app's own "
             "model calls", "factory efficiency scan --since 7d", _here("efficiency")),
     Command("rules", topics.CHECKS.id, "the engineering rules every system the factory builds follows",
-            "factory rules engineering", run_rules),
+            "factory rules engineering", run_rules, no_repo="it prints the factory's own files"),
     Command("practices", topics.CHECKS.id, "best practice per technology, read by builders and reviewers, and which "
             "apply here", "factory practices --applicable --digest", run_practices),
     Command("lenses", topics.CHECKS.id, "which of the project's reviewers a change or a design calls for",
             "factory lenses --design DESIGN", run_lenses),
     Command("skillcheck", topics.CHECKS.id, "lint the repo's skills, commands, subagents and CLAUDE.md files",
-            "factory skillcheck . --strict", run_skillcheck),
+            "factory skillcheck . --strict", run_skillcheck,
+            no_repo="it lints the folder it is given"),
     Command("spec", topics.CHECKS.id, "every capability spec is well formed and each cited test exists",
             "factory spec check", _here("spec")),
     Command("os", topics.CHECKS.id, "OS-specific code only in the repo's owners of it", "factory os check", _here("os")),
     Command("doc", topics.DOCS.id, "the factory's own documents (`api`: the engine's table), and a document checked "
             "against its template", "factory doc show api", _here("doc")),
     Command("page", topics.DOCS.id, "a page made for a person draws as written where it is shown; the Desk's look as "
-            "CSS", "factory page style", run_page),
+            "CSS", "factory page style", run_page, no_repo="it checks the page or folder it is given"),
     Command("report", topics.DOCS.id, "the report page for a piece of work", "factory report template list",
             run_report),
     Command("look", topics.DOCS.id, "look at the pages a design declares, at its widths and colour schemes",
             "factory look DESIGN --plan", run_look),
     Command("find", topics.TABLE.id, "search every topic, command, read and action by words; each match with the "
-            "command that runs it", "factory find time lost", run_find),
+            "command that runs it", "factory find time lost", run_find,
+            no_repo="it searches the CLI and the engine, not a repo"),
 )
 BY_NAME: dict[str, Command] = {c.name: c for c in COMMANDS}
 
 
 def main(argv: list[str] | None = None) -> int:
     """The one dispatch: a topic alone is level 2, a command runs (with its example after its --help), anything else
-    answers with the nearest (cliparse.unknown), never the whole usage; nothing alone is level 1."""
+    answers with the nearest (cliparse.unknown), never the whole usage; nothing alone (or `help`) is level 1. A
+    `--repo PATH` before the name goes to the command, and a command that acts on no one repo refuses it."""
     argv = sys.argv[1:] if argv is None else argv
     repo, argv = (Path(argv[1]), argv[2:]) if argv[:1] == ["--repo"] and len(argv) > 1 else (None, argv)
-    if not argv or argv[0] in ("-h", "--help"):
+    if not argv or argv[0] in ("-h", "--help", "help"):
         print(clihelp.overview(COMMANDS), end="")
         return 0
     name, rest = argv[0], argv[1:]
@@ -711,6 +717,9 @@ def main(argv: list[str] | None = None) -> int:
     if command is None:
         items = [*clihelp.topic_items(), *(clihelp.command_item(c) for c in COMMANDS)]
         print(cliparse.unknown("factory", name, items), end="", file=sys.stderr)
+        return cliparse.EXIT_USAGE
+    if repo is not None and command.no_repo:  # never run it on another repo than the one asked, unsaid
+        print(f"factory {name} takes no --repo: {command.no_repo}", file=sys.stderr)
         return cliparse.EXIT_USAGE
     if rest[:1] not in (["-h"], ["--help"]):
         return command.run(rest, repo)

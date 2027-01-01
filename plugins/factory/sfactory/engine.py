@@ -116,6 +116,10 @@ def machine_id(path: Path | None = None) -> str:
 
 
 def _run(cmd: list[str], **kw) -> subprocess.CompletedProcess:
+    # a child not captured writes straight to our stdout and stderr: what we printed before it must come out first
+    # (Python buffers a pipe, the way an agent or a flow step reads us)
+    sys.stdout.flush()
+    sys.stderr.flush()
     return subprocess.run(cmd, text=True, **kw)
 
 
