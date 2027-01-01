@@ -265,7 +265,6 @@ ENGINE_LOGS = "engine logs"
 TEMPORAL = "temporal"
 CONTAINERS = "engine containers"
 STATE_FOLDER = "state folder"  # the folder itself, or an entry of it nothing in stores.py declares
-CHECKOUTS = "worktrees"  # the place of the runs' checkouts: code, read through git, not the system's data
 HOST_PORT = re.compile(r"(?:[a-z][a-z0-9+.-]*://)?[\w.-]+:(\d+)(?:/\S*)?")
 COMMAND_SPLIT = re.compile(r"[=|;&<>()]")
 
@@ -282,24 +281,22 @@ class SystemData:
 
     state: str  # stores.state_dir()
     logs: str  # engine.log_dir()
+    checkouts: str  # the runs' checkouts (the state folder's `worktrees` place): code, read through git, not data
     home: str = ""  # the user's home folder, for a word that spells it $HOME
     named: tuple[tuple[str, str], ...] = ()  # (file, store name): each store file an environment variable names
     ports: tuple[int, ...] = ()  # the engine's Temporal server and UI host ports
     compose: str = ""  # the engine's Docker Compose project
 
     def own_run(self, cwd: str) -> str:
-        """The run a session works for: its worktree's folder name (runner.run_place:
-        worktrees/<project>/<flow>/<run>); "" for a session outside a run's worktree."""
+        """The run a session works for, as the run's layout says its working folder is one of its own
+        (`runner.run_of`); "" for a session outside a run."""
         path = os.path.normpath(cwd) if cwd else ""
-        if not _within(path, self.state):
-            return ""
-        parts = Path(path).relative_to(self.state).parts
-        return parts[3] if len(parts) > 3 and parts[0] == CHECKOUTS else ""
+        return runner.run_of(Path(self.state), Path(path)) if _within(path, self.state) else ""
 
     def reached(self, word: str, own: str = "") -> str:
         """The name of the system's own data a path or a command word reaches; "" for none. It is one of: a store or
         a place of the state folder by its declared name, the engine's logs, its Temporal server, its containers. A
-        path in a checkout, or of the session's own run (`own`, any part under the entry starting with it), is the
+        path in a checkout, or one the run's layout says is of the session's own run (`own`, `runner.run_of`), is the
         session's own work."""
         if self.compose and re.fullmatch(rf"{re.escape(self.compose)}-[\w.-]+-\d+", word):
             return CONTAINERS
@@ -307,12 +304,12 @@ class SystemData:
             return TEMPORAL
         path = word.removeprefix("file:").split("?")[0]
         for var, value in (("HOME", self.home), (stores.STATE_VAR, self.state)):  # only these two: another variable
-            for form in (f"${var}", f"${{{var}}}"):  # (a step's $FACTORY_OUT) meant the session's, not the scanner's
-                if path == form or path.startswith(form + "/"):
+            for form in (f"${var}", f"${{{var}}}", *(["~"] if var == "HOME" else [])):  # (a step's $FACTORY_OUT)
+                if value and (path == form or path.startswith(form + "/")):  # meant the session's, not the scanner's
                     path = value + path[len(form):]
-        if not path.startswith(("/", "~")):
+        if not path.startswith("/"):
             return ""
-        full = os.path.normpath(os.path.expanduser(path))
+        full = os.path.normpath(path)
         named = dict(self.named)
         if full in named:
             return named[full]
@@ -323,7 +320,7 @@ class SystemData:
         parts = Path(full).relative_to(self.state).parts
         if not parts:
             return STATE_FOLDER
-        if parts[0] == CHECKOUTS or (own and any(p.startswith(own) for p in parts[1:])):
+        if _within(full, self.checkouts) or (own and runner.run_of(Path(self.state), Path(full)) == own):
             return ""
         return stores.entry_name(parts[0]) or STATE_FOLDER
 
@@ -352,7 +349,8 @@ def system_data() -> SystemData:
     state = stores.state_dir()
     shared = engine.shared()
     return SystemData(
-        state=os.path.normpath(state), logs=os.path.normpath(engine.log_dir()), home=str(Path.home()),
+        state=os.path.normpath(state), logs=os.path.normpath(engine.log_dir()),
+        checkouts=os.path.normpath(stores.place(state, "worktrees")), home=str(Path.home()),
         named=tuple((os.path.normpath(stores.path(state, s.name)), s.name) for s in stores.STORES
                     if s.env and os.environ.get(s.env)),
         ports=(shared.server_port, shared.ui_port), compose=engine.PROJECT)
@@ -924,8 +922,9 @@ class Scout:
                      items)
 
     def direct(self, s: Session) -> None:
-        """The session's reads of the system's own data around the CLI, by what each reached (never its words)."""
-        calls = [c for c in s.calls if c.reaches]
+        """The session's reads of the system's own data around the CLI, by what each reached (never its words). A Read,
+        Grep or Glob of a path `[efficiency] ignore` leaves out is not one; a shell command keeps no path to match."""
+        calls = [c for c in s.calls if c.reaches and not (c.name in ("Read", "Grep", "Glob") and self.ignored(c.target))]
         if calls:
             reached = Counter(c.reaches for c in calls)
             self.add(s, "direct-read", _sum(s, calls), len(calls),

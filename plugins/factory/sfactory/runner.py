@@ -21,7 +21,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import agentresult, agentsandbox, causes, envcache, identity, outputs, pin, runenv, stores
+from . import agentresult, agentsandbox, agentsession, causes, envcache, identity, outputs, pin, runenv, stores
 from . import config as config_mod
 from .config import CONFIG_NAME, Config
 from .runenv import REPORT_REL, RUN_DIR
@@ -460,6 +460,26 @@ def run_place(state: Path, project: str, process: str, run_id: str) -> RunPlace:
     logs = stores.place(state, "logs") / identity.slug(project) / kind
     return RunPlace(worktree=stores.place(state, "worktrees") / identity.slug(project) / kind / run_id,
                     branch=f"factory/{kind}/{run_id}", log=logs / f"{run_id}.log", report=logs / f"{run_id}.report.md")
+
+
+def run_of(state: Path, path: Path) -> str:
+    """The run `path` is part of, under the state directory `state`: the inverse of `run_place` (the run's worktree or
+    anything in it, its log, its report), and, asked of their owners, the folder its steps keep (`outputs.run_of`) and
+    its agent sessions (`agentsession.run_of`). "" for a path of no run. Each candidate is checked by building its place
+    again with `run_place`, so this never reads the layout another way than `run_place` writes it."""
+    for owner in (outputs.run_of, agentsession.run_of):
+        if run := owner(state, path):
+            return run
+    for root in (stores.place(state, "worktrees"), stores.place(state, "logs")):
+        parts = path.relative_to(root).parts if path.is_relative_to(root) else ()
+        if len(parts) < 3 or (project := identity.from_slug(parts[0])) is None:
+            continue
+        process = parts[1].removeprefix("flow-")
+        for run in (parts[2], parts[2].removesuffix(".log"), parts[2].removesuffix(".report.md")):
+            place = run_place(state, project, process, run)
+            if path in (place.log, place.report) or path.is_relative_to(place.worktree):
+                return run
+    return ""
 
 
 def prepare_run(cfg: Config, place: RunPlace, env: dict, *, process: str = "", ref: str = "", reuse: bool = False,

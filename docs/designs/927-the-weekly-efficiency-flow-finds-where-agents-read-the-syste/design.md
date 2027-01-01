@@ -729,3 +729,10 @@ a turn after the direct read, so it has a measured time. `test_every_detector_ha
 - [ ] One pattern per department holds every source it reached. Recommended: the agent may file one task per missing
   read (the skill already lets it write several tasks), so no split in code.
 - [x] Split: no. It is seven files, one cohesive detector.
+- [ ] The review held that `own_run` and `reached` copied the run layout (`parts[3]`, `CHECKOUTS = "worktrees"`, "any
+  part starting with the run id"). The fix asks the layout's owners instead, and so touches three files the Files table
+  does not list: `runner.py` gains `run_of(state, path)`, the inverse of `run_place`, checked by building the place
+  again; `outputs.py` and `agentsession.py` each gain the `run_of` of their own folder. `SystemData` keeps the checkouts
+  folder as a path from `stores.place(state, "worktrees")`, and `~` is read with the scan's `home`, as `$HOME` is.
+  Recommended: accept. The Technical Design's words on "the session's own run" and principles.one-owner then read
+  "asked of `runner.run_of`" where they say a copy checked by a test; the docs step brings them in line.

@@ -52,6 +52,14 @@ def folder(run_id: str, step: str, attempt: int) -> Path:
     return root() / run_id / f"{step}-{attempt}"
 
 
+def run_of(state: Path, path: Path) -> str:
+    """The run whose output folder `path` is in, under the state directory `state` (`folder`, `given`, `result_path`:
+    all under `<outputs>/<run>`); "" for a path outside one."""
+    root = stores.place(state, "outputs")
+    parts = path.relative_to(root).parts if path.is_relative_to(root) else ()
+    return parts[0] if parts else ""
+
+
 def given(run_id: str) -> Path:
     """What the run was started with, kept with it (the `images` of its start): no step's folder, which is `<step>-<n>`."""
     return root() / run_id / "given"

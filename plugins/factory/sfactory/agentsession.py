@@ -29,6 +29,14 @@ def folder(run_id: str) -> Path:
     return stores.place(runlog.db_path().parent, "sessions") / run_id
 
 
+def run_of(state: Path, path: Path) -> str:
+    """The run whose sessions folder (`folder`) `path` is in, under the state directory `state`; "" for a path outside
+    one."""
+    root = stores.place(state, "sessions")
+    parts = path.relative_to(root).parts if path.is_relative_to(root) else ()
+    return parts[0] if parts else ""
+
+
 def keep(run_id: str, step: str, client: str, session: str, at: int = 0) -> None:
     """Record the session `step` runs in, at `at` (now; a test names its own). An empty ID records nothing."""
     if not session:

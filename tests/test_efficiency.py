@@ -14,7 +14,7 @@ from unittest import mock
 import isolation  # noqa: F401,E402 — the user's state is never touched (tests/isolation.py)
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
 
-from sfactory import cli, config, efficiency, engine, runner, stores, usage  # noqa: E402
+from sfactory import agentsession, cli, config, efficiency, engine, outputs, runner, stores, usage  # noqa: E402
 
 SECRET = "SECRET-ACCOUNT-4417"  # stands in for private data: must never reach any output
 MODEL = "claude-opus-4-5"
@@ -473,6 +473,90 @@ class DirectReadTests(Base):
         }
         for command, name in cases.items():
             self.assertEqual(system.reached_by(command), name, command)
+
+    def test_the_run_a_path_is_part_of_is_the_inverse_of_its_place(self):
+        state, run = stores.state_dir(), "quality-fix-20270101-0000"
+        place = runner.run_place(state, "local/p", "quality-fix", run)
+        for path in (place.worktree, place.worktree / "src" / "app.py", place.log, place.report,
+                     outputs.folder(run, "build", 2) / "build.md",
+                     agentsession.folder(run) / "build.json"):
+            self.assertEqual(runner.run_of(state, path), run, path)
+        for path in (state, place.worktree.parent, place.log.parent, place.log.with_name("x.txt"),
+                     stores.place(state, "outputs"), stores.path(state, "runs"), self.repo / run):
+            self.assertEqual(runner.run_of(state, path), "", path)
+        self.assertEqual(efficiency.system_data().own_run(str(place.worktree / "src")), run)
+
+    def test_the_variable_home_file_url_ui_port_and_named_store_forms_are_read(self):
+        state = stores.state_dir()
+        runs = stores.path(state, "runs").name
+        store = next(s for s in stores.STORES if s.env)
+        elsewhere = self.dir / "elsewhere.db"
+        with mock.patch.dict(os.environ, {"HOME": str(state.parent), store.env: str(elsewhere)}):
+            system = efficiency.system_data()
+        ui = engine.shared().ui_port
+        cases = {
+            f"cat ${stores.STATE_VAR}/{runs}": "runs",
+            f"cat ${{{stores.STATE_VAR}}}/{runs}": "runs",
+            f"cat $HOME/{state.name}/{runs}": "runs",
+            f"cat ${{HOME}}/{state.name}/{runs}": "runs",
+            f"cat ~/{state.name}/{runs}": "runs",
+            f"sqlite3 file:{state / runs}?mode=ro .tables": "runs",
+            f"curl http://localhost:{ui}/namespaces": efficiency.TEMPORAL,
+            f"curl localhost:{ui}": efficiency.TEMPORAL,
+            f"sqlite3 {elsewhere} .tables": store.name,
+            f"sqlite3 {self.dir / 'other.db'} .tables": "",
+            f"cat $HOME/{runs}": "",
+        }
+        for command, name in cases.items():
+            self.assertEqual(system.reached_by(command), name, command)
+
+    def test_an_undeclared_entry_and_the_folder_itself_are_the_state_folder_never_their_name(self):
+        state, private, read = stores.state_dir(), "some-private-name", "other-private-name"
+        t = Transcript(self.repo)
+        t.call("Bash", {"command": f"cat {state / private}.txt"})
+        t.call("Bash", {"command": f"ls {state}"})
+        t.call("Read", {"file_path": str(state / f"{read}.txt")})  # a Read keeps its path, as every Read does
+        t.turn()
+        path = self.save(t, "s1")
+        report = self.scan()
+        (hit,) = self.found(report, "direct-read")
+        self.assertEqual(hit.items, ["state folder ×3"])
+        s = efficiency.read_session(str(path), system=efficiency.system_data())
+        efficiency.place(s)
+        for said in (json.dumps(report.as_dict()), efficiency.markdown(report)):
+            self.assertNotIn(private, said)
+            self.assertNotIn(read, said)
+        for said in (efficiency.show_text(s), repr(s)):  # a command's words are not kept even in memory
+            self.assertNotIn(private, said)
+
+    def test_a_path_the_project_ignores_is_no_direct_read(self):
+        state = stores.state_dir()
+        t = Transcript(self.repo)
+        t.call("Read", {"file_path": str(stores.path(state, "runs"))})
+        t.call("Grep", {"pattern": SECRET, "path": str(stores.place(state, "logs"))})
+        t.turn()
+        self.save(t, "s1")
+        (hit,) = self.found(self.scan(f'ignore = ["{stores.path(state, "runs")}*"]\n'), "direct-read")
+        self.assertEqual(hit.items, ["logs ×1"])
+        self.assertEqual(self.found(self.scan(f'ignore = ["{state}/*"]\n'), "direct-read"), [])
+
+    def test_the_direct_reads_section_adds_up_each_project_and_ranks_by_reads(self):
+        def hit(project: str, session: str, items: list[str]) -> efficiency.Finding:
+            count = sum(int(i.rpartition(" ×")[2]) for i in items)
+            return efficiency.Finding("direct-read", project, "Eng", session, 0.0, 0, count, "reads", items=items)
+
+        report = efficiency.Report("7d", "all", 3, 0, 0, 0.0, 0, 0.0, [
+            hit("b/two", "s3", ["runs ×1"]),
+            hit("a/one", "s1", ["runs ×2", "logs ×1"]),
+            hit("a/one", "s2", ["logs ×2"]),
+            hit("c/three", "s4", ["runs ×1"]),
+        ], [], [])
+        text = efficiency.markdown(report)
+        rows = [line for line in text.split("## Direct reads of the system's data")[1].split("\n## ")[0].splitlines()
+                if line.startswith("| ") and not line.startswith("| Project")]
+        self.assertEqual(rows, ["| a/one | 2 | 5 | logs ×3, runs ×2 |",  # 3 + 2 reads in two sessions, merged
+                                "| b/two | 1 | 1 | runs ×1 |",  # ties on reads go by project
+                                "| c/three | 1 | 1 | runs ×1 |"])
 
     def test_cli_scan_shows_direct_reads_by_project(self):
         self.store_read(str(stores.path(stores.state_dir(), "runs")))

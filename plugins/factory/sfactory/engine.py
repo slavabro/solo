@@ -1202,8 +1202,8 @@ def backup(to: Path | None = None) -> tuple[Path, list[str]]:
         if (state := stores.state_dir()).is_dir():
             _copy_state(state, root / "state")
             said.append(f"the state directory {home_form(state)} (without worktrees)")
-        if (SHARE / "logs").is_dir():
-            shutil.copytree(SHARE / "logs", root / "logs")
+        if log_dir().is_dir():
+            shutil.copytree(log_dir(), root / "logs")
             said.append("the workers' logs")
         if SETTINGS.is_file():
             shutil.copy2(SETTINGS, root / "engine.toml")
