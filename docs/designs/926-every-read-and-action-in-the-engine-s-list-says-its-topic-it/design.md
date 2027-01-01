@@ -928,17 +928,17 @@ The existing tests that call reads through `perform`, and must keep passing with
 
 ## Acceptance Criteria
 
-- [ ] `engine/engine/api.py` declares `TOPICS` once, each `Topic` with a sentence. Every `Read`, `Action` and `Stream` names one, and an entry without a topic or an example can't be constructed (required keyword fields). Test 1.
-- [ ] Every `Read` declares `options` (its path values as required options) and `answer` (top-level keys with a sentence, `many` for a list). Tests 2 and 6.
-- [ ] `api.perform` refuses a read given an option it does not declare (400 `unknown-option`, naming the read's options) and hands its handler an `Options`. Asking that for an undeclared name raises `Undeclared`. Tests 4, 5 and 10.
-- [ ] Every read's example answers on the fixture world with only described keys and every required one. Every action's preview example answers with a value, never a refusal or an exception. Every example calls its own entry with only what it takes. Tests 3, 6 and 7.
-- [ ] Every answer key's sentence is declared where its type is: a dataclass field's `metadata["says"]` (`keys_of`), or `CARD_KEYS`/`BOARD_KEYS` in `board.py`; no sentence holds a default as a literal. Reading the modules named in the Files table; a field with no sentence fails at import (test 6 runs the import).
-- [ ] With the engine installed but off, `factory engine get /` (and `topic=`/`entry=`) and `factory doc show api` answer the table; a read that asks the engine says the engine is off. Test 14.
-- [ ] `GET /api/v1/` and `factory engine get /` take `topic=` and `entry=` and answer exactly those entries. With neither, they answer the whole table, with `topics` and, per entry, `topic`, `example`, and for a read `options` and `answer`. Tests 8 and 10.
-- [ ] `factory doc show api` prints the API's document rendered from the current build's table by `sfactory/apidoc.py`, and the repository holds no hand-written API document. Tests 9, 11 and 12, and reading `docs/`.
-- [ ] A read's `says` no longer lists its options or its answer's keys. The ruler's `since` says that none means every run, as the code does. Reading `engine/engine/api.py`.
-- [ ] `plugins/factory/sfactory/agent.py` `remote` asks the table for the one action it calls, and an unknown name reaches the person in the table's words, which name no face. Test 13.
-- [ ] `docs/designs/platform.md` and `CLAUDE.md` say where a read's or an action's facts live and how an agent asks for them. Reading both.
+- [x] `engine/engine/api.py` declares `TOPICS` once, each `Topic` with a sentence. Every `Read`, `Action` and `Stream` names one, and an entry without a topic or an example can't be constructed (required keyword fields). Test 1.
+- [x] Every `Read` declares `options` (its path values as required options) and `answer` (top-level keys with a sentence, `many` for a list). Tests 2 and 6.
+- [x] `api.perform` refuses a read given an option it does not declare (400 `unknown-option`, naming the read's options) and hands its handler an `Options`. Asking that for an undeclared name raises `Undeclared`. Tests 4, 5 and 10.
+- [x] Every read's example answers on the fixture world with only described keys and every required one. Every action's preview example answers with a value, never a refusal or an exception. Every example calls its own entry with only what it takes. Tests 3, 6 and 7.
+- [x] Every answer key's sentence is declared where its type is: a dataclass field's `metadata["says"]` (`keys_of`), or `CARD_KEYS`/`BOARD_KEYS` in `board.py`; no sentence holds a default as a literal. Reading the modules named in the Files table; a field with no sentence fails at import (test 6 runs the import).
+- [x] With the engine installed but off, `factory engine get /` (and `topic=`/`entry=`) and `factory doc show api` answer the table; a read that asks the engine says the engine is off. Test 14.
+- [x] `GET /api/v1/` and `factory engine get /` take `topic=` and `entry=` and answer exactly those entries. With neither, they answer the whole table, with `topics` and, per entry, `topic`, `example`, and for a read `options` and `answer`. Tests 8 and 10.
+- [x] `factory doc show api` prints the API's document rendered from the current build's table by `sfactory/apidoc.py`, and the repository holds no hand-written API document. Tests 9, 11 and 12, and reading `docs/`.
+- [x] A read's `says` no longer lists its options or its answer's keys. The ruler's `since` says that none means every run, as the code does. Reading `engine/engine/api.py`.
+- [x] `plugins/factory/sfactory/agent.py` `remote` asks the table for the one action it calls, and an unknown name reaches the person in the table's words, which name no face. Test 13.
+- [x] `docs/designs/platform.md` and `CLAUDE.md` say where a read's or an action's facts live and how an agent asks for them. Reading both.
 
 ## Open Questions
 
