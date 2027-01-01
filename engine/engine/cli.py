@@ -642,9 +642,16 @@ def _pairs(items: list[str]) -> dict[str, str]:
     return out
 
 
+def engine_off(settings: EngineSettings) -> str:
+    """What every command says when nothing answers at the engine's server: `run` for the commands that connect first,
+    `Connect` for an entry of the table that asks the engine."""
+    return (f"the engine is off (nothing answers at {settings.temporal.server_url}); "
+            "start it with `factory engine start`")
+
+
 class Connect:
     """The engine's client, reached on first use: an entry that asks no engine (the table's own `routes`) answers
-    while it is off; one that asks is refused in the same words `run` gives when nothing answers."""
+    while it is off; one that asks is refused 503 `engine-down`, as the API refuses it, in `engine_off`'s words."""
 
     def __init__(self, settings: EngineSettings) -> None:
         self._settings = settings
@@ -655,8 +662,7 @@ class Connect:
             try:
                 self._client = await get_client(self._settings.temporal)
             except Exception:  # noqa: BLE001 — refused, unreachable or not up yet: one sentence, never a traceback
-                raise ops.OpError(f"the engine is off (nothing answers at {self._settings.temporal.server_url}); "
-                                  "start it with `factory engine start`") from None
+                raise api.Refused(engine_off(self._settings), 503, "engine-down") from None
         return self._client
 
 
@@ -941,8 +947,7 @@ async def run(argv: list[str]) -> int:
         try:
             client = await get_client(settings.temporal)
         except Exception:  # noqa: BLE001 — refused, unreachable or not up yet: one sentence, never a traceback
-            raise SystemExit(f"factory engine: the engine is off (nothing answers at {settings.temporal.server_url}); "
-                             "start it with `factory engine start`") from None
+            raise SystemExit(f"factory engine: {engine_off(settings)}") from None
         return await COMMANDS[a.command](client, settings, a)
     except ops.OpError as e:
         raise SystemExit(f"factory engine: {e}") from None

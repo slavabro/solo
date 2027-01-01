@@ -30,7 +30,7 @@ from factory_runtime.temporal import data_converter
 from engine import api, attributes, cli, feeds, live, ops, registry
 from engine import settings as settings_mod
 from engine.factory import causes, ci as ci_control, configbranch, confighome, enginedeploy, endingsources, install
-from engine.factory import outputs, report_model, runlog, tasks_model, tasks_store
+from engine.factory import outputs, report_model, runlog, runner, tasks_model, tasks_store
 from engine.models import RolloutProgress
 from engine.workflows.rollout import rollout_id
 from engine.readings import Readings
@@ -209,7 +209,12 @@ class TheTableAnswersWhileTheEngineIsOff(unittest.TestCase, Isolated):
         self.assertEqual(([r["name"] for r in data["reads"]], data["actions"], data["streams"]), (["ruler"], [], []))
         code, out = ran("get", "/engine")
         self.assertEqual(code, 1, out)
-        self.assertIn("the engine is off", json.loads(out)["error"]["message"])
+        off_words = cli.engine_off(settings_mod.load())
+        # the API's code for the engine down (desk/server.py's 503 engine-down), in the words every command says it
+        self.assertEqual(json.loads(out)["error"], {"code": "engine-down", "message": off_words})
+        with self.assertRaises(SystemExit) as connecting:  # a command that connects first says the same sentence
+            ran("status")
+        self.assertEqual(str(connecting.exception), f"factory engine: {off_words}")
 
 
 # ---- the world every example runs on ---------------------------------------------------------------------------------
@@ -284,11 +289,13 @@ class World:
         patch.start()
         self.case.addCleanup(patch.stop)
 
+    GONE = "a run of a flow the project no longer has"  # the name its id is swapped in by
+
     def on_loop(self, op: Any) -> Any:
         return asyncio.run_coroutine_threadsafe(op, self.loop).result()
 
     def ctx(self) -> api.Ctx:
-        hub, _ = live.build(Readings(background=False), lambda: 30.0, FakeTicker(), FakeClock())
+        hub, _ = live.build(Readings(background=False), runner.liveness_bound, FakeTicker(), FakeClock())
         return api.Ctx(self.settings, "test", lambda op: self.on_loop(op(self.env.client)),
                        readings=Readings(background=False), hub=hub)
 
@@ -327,7 +334,7 @@ class World:
         runlog.end(failed, "failed", cause=causes.CHANGE, ending=endingsources.CheckSource().ending(
             endingsources.CheckFact(s.step, "", 1, causes.CHANGE, 20, line="a check failed")))
         runlog.finish(failed, "failed")
-        self.run("a run of a flow the project no longer has", process="gone")  # its wait can't be read
+        self.run(self.GONE, process="gone")  # its wait can't be read
         tasks_store.TaskStore().apply(self.project, "memory", [tasks_model.Task(
             key=s.task, title="Say what a read answers", kind="feature", updated="2027-01-01T00:00:00Z")])
         kind, key = report_model.parse_subject(s.report)
@@ -350,6 +357,7 @@ class World:
             os.utime(install.BUILDS / build, (made, made))
         install.CURRENT.write_text("b-new")
         install.SOURCE.write_text(str(self.repo))  # where b-new was deployed from: the deploy source is its origin's
+        install.deploy_source().refresh()  # its deploy-only clone, fetched as the deploy before left it
         for n, why in ((20, "fewer tasks at once"), (25, "a little more")):  # the config branch's changes
             made = configbranch.commit(self.repo, ".factory", "origin/main", window(n), lambda tree: [],
                                        key=f"run-{n}/apply", run=f"run-{n}", kind="limits", who="pat", why=why,
@@ -393,7 +401,14 @@ class EveryExampleAnswersOnTheWorld(unittest.TestCase):
                 continue
             with self.subTest(action=a.name):
                 got = api.run(a, self.world.ctx(), self.world.values(a), preview=True)
-                self.assertIsNotNone(got)
+                self.assertTrue(got, "a preview that finds nothing: the world holds what it reads")
+
+    def test_a_wait_that_cant_be_read_is_answered_with_why(self):
+        gone = self.world.swaps[World.GONE]
+        items = api.run(api.READS["decisions"], self.world.ctx(), {})
+        unread = [i.get("unread") for i in items if i["run"] == gone]
+        self.assertEqual(len(unread), 1, "the run is listed, never hidden")
+        self.assertTrue(unread[0], "why its wait can't be read")
 
 
 if __name__ == "__main__":

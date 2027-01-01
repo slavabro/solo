@@ -44,16 +44,20 @@ class Section:
 
 @dataclass(frozen=True)
 class Template:
-    name: str
-    path: Path
-    source: str  # factory · overridden (a project's file with the factory's name) · project (the project's own)
-    purpose: str
-    sections: tuple[Section, ...]
-    boxes: tuple[str, ...]
-    text: str  # the file, without the override marker
-    copied: str = ""  # an override: the factory file's hash it was copied from
-    factory_changed: bool = False  # an override whose factory file has changed since it was copied
-    problems: tuple[str, ...] = field(default=())
+    """A document template, as the `templates` read answers it (each field says itself)."""
+    name: str = field(metadata={"says": "the template's name"})
+    path: Path = field(metadata={"says": "its file"})
+    source: str = field(metadata={"says": "whose file: factory, overridden (a project's file with the factory's name) "
+                                          "or project (the project's own)"})
+    purpose: str = field(metadata={"says": "what it is for"})
+    sections: tuple[Section, ...] = field(metadata={"says": "its sections"})
+    boxes: tuple[str, ...] = field(metadata={"says": "the boxes it asks the reader to tick"})
+    text: str = field(metadata={"says": "the template, as text, without the override marker"})
+    copied: str = field(default="", metadata={"says": "an override: the hash of the factory's file it was copied from "
+                                                      "(\"\": not an override)"})
+    factory_changed: bool = field(default=False, metadata={"says": "whether the factory's file has changed since the "
+                                                                   "project copied it"})
+    problems: tuple[str, ...] = field(default=(), metadata={"says": "what is wrong with it"})
 
 
 

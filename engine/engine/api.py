@@ -25,12 +25,13 @@ from pydantic import BaseModel
 from temporalio.client import Client
 
 from factory_runtime.live.bindings import threaded
-from factory_runtime.live.core.hub import Hub
+from factory_runtime.live.core.hub import Hub, Measures
 from factory_runtime.live.core.model import UnknownRead
 
-from engine import actions, backlog, discuss, feeds, ops, production, registry, tokens
+from engine import actions, backlog, discuss, feeds, health, ops, production, registry, tokens
 from engine.factory import atonce as factory_atonce
 from engine.factory import board as factory_board
+from engine.factory import brief as factory_brief
 from engine.factory import causes as factory_causes
 from engine.factory import ci as factory_ci
 from engine.factory import ci_fulltests as factory_ci_fulltests
@@ -40,18 +41,23 @@ from engine.factory import endingsources as factory_endingsources
 from engine.factory import config as factory_config
 from engine.factory import confighome as factory_confighome
 from engine.factory import deploy_policy
+from engine.factory import enginedeploy as factory_enginedeploy
 from engine.factory import flow as factory_flow
 from engine.factory import gh as factory_gh
 from engine import readings as readings_mod
 from engine.readings import Readings
 from engine.factory import identity as factory_identity
 from engine.factory import install
+from engine.factory import limits as factory_limits
+from engine.factory import practices as factory_practices
 from engine.factory import targets as factory_targets
 from engine.factory import terminals as factory_terminals
 from engine.factory import runlog as factory_runlog
 from engine.factory import sdlc as factory_sdlc
 from engine.factory import ui_list
 from engine.factory import settingskinds as factory_settingskinds
+from engine.factory import templates as factory_templates
+from engine.factory import usersettings as factory_usersettings
 from engine.readings import Reading
 from engine import settings as settings_mod
 from engine.settings import MACHINE_ID
@@ -292,6 +298,12 @@ def keys_of(cls: type) -> tuple[Field, ...]:
     """An answer's keys when the answer is the dataclass `cls`, encoded: each field with the sentence its own module
     gives it (`metadata["says"]`). A field with no sentence fails here, when the table is built."""
     return tuple(Field(f.name, f.metadata["says"]) for f in dataclasses.fields(cls))
+
+
+def said(keys: Iterable[tuple[str, str]], required: bool = True) -> tuple[Field, ...]:
+    """An answer's keys when a function builds it: the (key, sentence) pairs its own module declares beside that
+    function (`board.CARD_KEYS` beside `card_json`). `required`: False for the keys it gives only in some answers."""
+    return tuple(Field(k, s, required) for k, s in keys)
 
 
 def _stream(ctx: Ctx, reads: list[str], seen: dict[str, str], resumed: bool = False) -> Iterator[bytes]:
@@ -1492,66 +1504,17 @@ def _projects(ctx: Ctx, p: Mapping[str, str]) -> Any:
              "schedules": r.flows} for r in snap.repos]
 
 
-# the answers these reads' handlers build themselves (their keys are said here, beside them)
-DEPLOY_KEYS = (Field("deploy_id", "the deploy's id"), Field("log", "its log, as text"),
-               Field("state", "where it stands: running, ended or failed"),
-               Field("exit_code", "its exit code (null: still running)"),
-               Field("meta", "what it deploys: the source, the commit and who asked"))
-DECISION_KEYS = (
-    *(Field(k, s) for k, s in (
-        ("run", "the run's id"), ("project", "its project"), ("process", "its flow"), ("name", "the flow's name"),
-        ("target", "what the run acts on"), ("subject", "which one"), ("step", "the step that waits"),
-        ("step_name", "the step's name"), ("executor", "what runs the run's agent steps"),
-        ("since", "since when it waits"), ("kind", "what kind of wait: a decision, an agent's question, a pause, a "
-                                                "hold"),
-        ("says", "what it asks, in one sentence"), ("word", "where it stands, in a word or two"),
-        ("gap", "how long it has waited"), ("reminded", "when the person was last reminded"),
-        ("waits_for", "who it waits for, in words"), ("command", "the command that answers it"),
-        ("offers", "what answering it offers"))),
-    # what a kind of wait adds (a decision's outcomes, an agent's question), and why a run's wait can't be read
-    *(Field(k, s, False) for k, s in (
-        ("asks", "when the step asks: always, or once it is trusted"), ("streak", "how many times in a row it was "
-                                                                              "approved as it is"),
-        ("trust_lost", "when and why the step lost its trust (null: it did not)"),
-        ("shows", "what the decision shows the person"), ("outcomes", "the answers it takes"),
-        ("exits", "where each answer goes on to"), ("approve_note", "whether an approval may carry a note"),
-        ("author", "the step that wrote the work decided on"), ("goes_on", "what happens when it is approved"),
-        ("goes_to", "the step a revision goes back to"), ("discuss", "whether it can be discussed with the agent"),
-        ("support", "the support case that handles it"), ("question", "an agent's question"),
-        ("handled", "who asks the person instead (support), \"\" none"),
-        ("working", "whether the agent's session works on while it asks"),
-        ("boxes", "the boxes its form asks the person to tick"), ("case", "the case for it, as its brief makes it"),
-        ("title", "the title of what it acts on"), ("discussion", "the discussion of it with the agent"),
-        ("finding", "what it is about, in a sentence"), ("set", "the set of views it shows"),
-        ("set_name", "that set's name"), ("detail", "what kind of thing is decided on"),
-        ("views", "the views it shows"), ("files", "the files it shows"), ("form", "the form it asks to be filled"),
-        ("text", "the document decided on, as text"), ("answer", "the answer given so far"),
-        ("unread", "why the run's wait can't be read")))
-)
-
-
 READS: dict[str, Read] = {r.name: r for r in (
     Read("engine", "/engine", "the engine: its settings, the projects it serves, its schedules and the builds its "
          "workers run", lambda ctx, p: ctx.on_engine(lambda c: ops.snapshot(c, ctx.settings)),
          settings=("engine.toml:*",),
          topic=ENGINE, options=(),
-         answer=(Field("settings", "this machine's engine settings (engine.toml), each with its value in force"),
-                 Field("repos", "each checkout the engine serves: entry, root, project, problem, flows, processes, "
-                                "departments"),
-                 Field("schedules", "every factory schedule, including any no configured repo claims"),
-                 Field("builds", "each build the engine's workers run, and which of them poll now"),
-                 Field("current_build", "the build new runs start on (null: none yet)"),
-                 Field("department_names", "the org's departments in its order: id and name"),
-                 Field("build_waiters", "the starts waiting for a build that reads their repo"),
-                 Field("build_waiters_error", "why the starts waiting for a build could not be read (\"\": they "
-                                              "were)")),
+         answer=keys_of(ops.EngineSnapshot),
          example=Example.of()),
     Read("stuck-runs", "/engine/stuck-runs", "the open runs that cannot move: a workflow task that keeps failing, or a "
          "run pinned to a build no worker polls", lambda ctx, p: ctx.on_engine(lambda c: _stuck_runs(c, ctx.settings)),
          topic=ENGINE, options=(),
-         answer=(Field("runs", "each stuck run, its flow and why"),
-                 Field("error", "why they could not be read (unknown, never none; \"\": they were)"),
-                 Field("says", "the engine's health, in one sentence about them")),
+         answer=said(health.STUCK_KEYS),
          example=Example.of()),
     Read("deploy-source", "/engine/deploy-source", "where the engine's code comes from (deploy-source.toml)",
          lambda ctx, p: _deploy_source(), settings=("deploy-source.toml:*",), topic=ENGINE, options=(),
@@ -1560,33 +1523,17 @@ READS: dict[str, Read] = {r.name: r for r in (
          example=Example.of()),
     Read("machines", "/machines", "the fleet: every machine and its roles", lambda ctx, p: ops.fleet(ctx.settings),
          topic=FLEET, options=(),
-         answer=(Field("id", "the machine's fleet id"), Field("label", "its label"),
-                 Field("roles", "its roles in the fleet"), Field("joined_at", "when it joined"),
-                 Field("reported_at", "when it last reported about itself (null: never)"),
-                 Field("report", "what it last reported about itself")),
+         answer=keys_of(registry.Machine),
          many=True, example=Example.of()),
     Read("feeds", "/engine/feeds", "every feed: what it keeps current, how it learns of change, its intervals and what "
          "it last read", lambda ctx, p: ctx.on_engine(lambda c: ops.feed_views(c, ctx.settings)),
          settings=("engine.toml:feeds",), topic=ENGINE, options=(),
-         answer=(Field("kind", "the kind of feed, e.g. tasks"), Field("subject", "what it reads: a project or machine"),
-                 Field("says", "what it keeps current, in words"),
-                 Field("pull_seconds", "seconds between its reads"),
-                 Field("reconcile_seconds", "seconds between its full reads"),
-                 Field("ok", "whether its last read worked"), Field("message", "what its last read said"),
-                 Field("changed", "what its last read changed"), Field("read_at", "when it last read"),
-                 Field("push", "whether it learns of change by push, not by pulling only"),
-                 Field("why_not_push", "why it pulls only (\"\": it is pushed to)"),
-                 Field("verdict", "how it does, in one word"), Field("reason", "why, in words")),
+         answer=keys_of(feeds.FeedView),
          many=True, example=Example.of()),
     Read("readings", "/engine/readings", "every reading the Desk keeps: its source, how fresh it is kept, past what "
          "age it is stale, and its keys kept and failed", lambda ctx, p: ctx.readings.overview(),
          settings=("engine.toml:readings",), topic=ENGINE, options=(),
-         answer=(Field("kind", "the reading, e.g. github.ci"), Field("source", "where it is read from"),
-                 Field("fresh_seconds", "seconds it is kept before it is read again, as set"),
-                 Field("declared_fresh_seconds", "the seconds its source declares"),
-                 Field("stale_seconds", "past this age it is shown as stale"),
-                 Field("local", "whether it is read on this machine"),
-                 Field("kept", "the keys it holds"), Field("failed", "the keys whose last read failed")),
+         answer=said(readings_mod.OVERVIEW_KEYS),
          many=True, example=Example.of()),
     Read("projects", "/projects", "every project, its flows and schedules", _projects, topic=PROJECTS, options=(),
          answer=(Field("id", "the project's id, e.g. owner/repo"), Field("name", "its name"),
@@ -1623,26 +1570,12 @@ READS: dict[str, Read] = {r.name: r for r in (
                            False),
                   Field("until", "where it ends, in the same forms; none: now", False),
                   Field("process", "only this flow, e.g. feature-delivery", False)),
-         answer=(Field("project", "the project's id"),
-                 Field("since", "where the window starts (null: every run)"),
-                 Field("until", "where it ends (null: now)"),
-                 Field("flows", "each flow's measures: per task, machine time, waiting and queue time, failed runs by "
-                                "class, the share of machine time on repeated steps, landings and failed rollouts, "
-                                "each step's time and failures, the machine time lost by class (`lost`, `lost_parts`)"),
-                 Field("settings_changes", "the settings changes that landed in the window")),
+         answer=said(factory_flow.RULER_KEYS),
          example=Example.of({"project": SAMPLE.project, "since": "7d"})),
     Read("limits", "/projects/{project}/limits", "which limit the line is over: each of the ruler's numbers over the "
          "last [limits] window tasks of the delivery flows, against its limit, with what it rests on",
          _limits, settings=(setting("limits.*"),), topic=MEASURES, options=(P,),
-         answer=(Field("window", "how many tasks the window counts"), Field("tasks", "the tasks it counts"),
-                 Field("until", "where the window ends"),
-                 Field("figures", "each number against its limit, with what it rests on"),
-                 Field("over", "the limits crossed: dispatch then starts only a fix to the line"),
-                 Field("stops", "what crossing each limit stops"), Field("says", "the finding, in words"),
-                 Field("machine", "the window's machine time, against no limit"),
-                 Field("lost", "the machine time lost, by class"),
-                 Field("lost_parts", "where the lost machine time went"),
-                 Field("ended", "the runs that ended in the window")),
+         answer=said(factory_limits.READING_KEYS),
          example=Example.of({"project": SAMPLE.project})),
     Read("blocks", "/projects/{project}/blocks", "every block a step can be made of",
          lambda ctx, p: ops.blocks(ctx.settings, _project(ctx, p)), topic=FLOWS, options=(P,),
@@ -1651,12 +1584,7 @@ READS: dict[str, Read] = {r.name: r for r in (
     Read("landing", "/projects/{project}/landing", "the lane onto the default branch: whether it holds and why, the "
          "changes in it in their order and every one that left it, newest first", _landing, topic=CI,
          options=(P, *PAGED),
-         answer=(Field("held", "whether the lane holds, and why"), Field("since", "since when it holds"),
-                 Field("queue", "the changes in it, in their order"),
-                 Field("recent", "this page of the changes that left it, newest first: each with its state and why "
-                                 "(landed, put out with the reason and the failed log, the rollout that carries it)"),
-                 Field("refused_drops", "the names whose drop the CI system refused for good, each with `words`: "
-                                        "what it is and what ends it")),
+         answer=said(ops.LANDING_KEYS),
          example=Example.of({"project": SAMPLE.project, "per": "20"})),
     Read("ci", "/projects/{project}/ci", "a project's CI: where it runs, its targets, runs, what is stuck, and the "
          "default branch's newest commit with its tests",
@@ -1669,14 +1597,7 @@ READS: dict[str, Read] = {r.name: r for r in (
          "week's measures and the settings that steer them",
          lambda ctx, p: factory_ci_fulltests.summary(ops.tests_read(ctx.settings, _project(ctx, p))),
          settings=TESTS_FORM, topic=CI, options=(P,),
-         answer=(Field("project", "the project's id"), Field("default_branch", "its default branch"),
-                 Field("lede", "what the tests are, in one sentence"),
-                 Field("unit", "the tests as one unit: their command and groups"),
-                 Field("places", "where they run: at landing, always, and each step a flow places"),
-                 Field("places_error", "why the places could not be read (\"\": they were)"),
-                 Field("week", "this week's measures, each with its source"),
-                 Field("settings", "the settings that steer them, each with its home and the action that changes it"),
-                 Field("refused", "what the CI system refused, and why")),
+         answer=said(factory_ci_fulltests.SUMMARY_KEYS),
          example=Example.of({"project": SAMPLE.project})),
     Read("pipeline", "/projects/{project}/ci/pipelines/{id}", "one CI run, as its stages", _pipeline, topic=CI,
          options=(P, Field("id", "the CI run's id (GET ci lists the recent ones)")),
@@ -1687,22 +1608,14 @@ READS: dict[str, Read] = {r.name: r for r in (
          "factory's catalogue and the project's own endings.toml beside it",
          lambda ctx, p: ops.endings_view(ctx.settings, _project(ctx, p)), settings=ENDINGS_FORM, topic=PROJECTS,
          options=(P,),
-         answer=(Field("kinds", "each kind: what it declares, whether the project's file sets it (`own`) and its "
-                                "sample told as every face tells it (`told`)"),
-                 Field("tones", "the tones a kind can take"), Field("sources", "the sources an ending comes from"),
-                 Field("classes", "the classes of cause a kind can name"),
-                 Field("file", "the project's endings.toml: where it is and what it says")),
+         answer=said(ops.ENDINGS_KEYS),
          example=Example.of({"project": SAMPLE.project})),
     Read("ending-measure", "/ending-measure", "how completely the steps that ended badly over the window were recorded",
          _ending_measure, topic=MEASURES,
          options=(Field("project", "only this project's steps, e.g. owner/repo; none: every project's", False),
                   Field("days", f"a whole number of days back, or {ui_list.ALL}; none: the history the engine keeps",
                         False)),
-         answer=(Field("ended", "the steps that ended badly"), Field("complete", "those recorded completely"),
-                 Field("legacy", "those from before the record"),
-                 Field("fallback", "each fallback by step and kind, with its sentence"),
-                 Field("says", "the finding, in words"), Field("since", "where the window starts"),
-                 Field("days", "the window, in days (null: the history the engine keeps)")),
+         answer=said(ops.ENDING_MEASURE_KEYS),
          example=Example.of({"project": SAMPLE.project, "days": "14"})),
     Read("runs", "/runs", "every flow run, newest first, a page at a time", _runs_read, topic=RUNS,
          options=(Field("project", "only this project's runs, e.g. owner/repo", False),
@@ -1736,31 +1649,23 @@ READS: dict[str, Read] = {r.name: r for r in (
                   Field("name", "a file its outputs list, e.g. tiers.md (GET /runs/{id} lists them)"),
                   Field("offset", "the first line, from 1; none: the first", False),
                   Field("limit", "how many lines; none: to the end", False)),
-         answer=(Field("name", "the file's name"), Field("bytes", "its size"), Field("lines", "how many lines it has"),
-                 Field("offset", "the first line shown"), Field("text", "the lines shown"),
-                 Field("next_offset", "where the next page starts (0: at the end)")),
+         answer=said(ops.KEPT_KEYS),
          example=Example.of({"id": SAMPLE.run, "seq": SAMPLE.seq, "name": SAMPLE.kept})),
     Read("deploys", "/engine/deploys", "every engine deploy, newest first, a page at a time",
          lambda ctx, p: _paged(ops.deploys_newest(ctx.settings), p), topic=ENGINE, options=PAGED,
-         answer=DEPLOY_KEYS, many=True, example=Example.of({"per": "10"})),
+         answer=keys_of(factory_enginedeploy.Run), many=True, example=Example.of({"per": "10"})),
     Read("deploy", "/engine/deploys/{id}", "an engine deploy: its log and whether it has ended", _deploy, topic=ENGINE,
-         options=(Field("id", "the deploy's id (GET /engine/deploys lists them)"),), answer=DEPLOY_KEYS,
+         options=(Field("id", "the deploy's id (GET /engine/deploys lists them)"),),
+         answer=keys_of(factory_enginedeploy.Run),
          example=Example.of({"id": SAMPLE.deploy})),
     Read("templates", "/projects/{project}/templates", "every document template the project's flows can use",
          lambda ctx, p: ops.templates_view(ctx.settings, _project(ctx, p)), topic=PROJECTS, options=(P,),
-         answer=(Field("name", "the template's name"), Field("path", "its file"),
-                 Field("source", "whose file: the factory's, or the project's own"),
-                 Field("purpose", "what it is for"), Field("sections", "its sections"),
-                 Field("boxes", "the boxes it asks the reader to tick"), Field("text", "the template, as text"),
-                 Field("copied", "whether the project holds a copy of the factory's"),
-                 Field("factory_changed", "whether the factory's has changed since the project copied it"),
-                 Field("problems", "what is wrong with it")),
+         answer=keys_of(factory_templates.Template),
          many=True, example=Example.of({"project": SAMPLE.project})),
     Read("production", "/production", "every product's production: instances, releases, health, rollouts, and each "
          "environment's next release", lambda ctx, p: production.read(ctx.settings, ctx.readings, _runs(ctx)),
          topic=PRODUCTION, options=(),
-         answer=(Field("products", "each product's production, as GET /projects/{project}/production answers it"),
-                 Field("undeclared", "the projects that declare no production")),
+         answer=keys_of(production.Production),
          example=Example.of()),
     Read("production-policy", "/production/policy", "every delivery setting: where it may be set, its options and what "
          "each means", lambda ctx, p: _policy(), topic=PRODUCTION, options=(),
@@ -1774,15 +1679,7 @@ READS: dict[str, Read] = {r.name: r for r in (
     Read("product-production", "/projects/{project}/production", "one product's production",
          lambda ctx, p: production.product(ctx.settings, ctx.readings, _project(ctx, p), _runs(ctx)),
          topic=PRODUCTION, options=(P,),
-         answer=(Field("project", "the project's id"), Field("label", "its name"),
-                 Field("deploy", "its [deploy] settings"), Field("instances", "each instance and its health"),
-                 Field("problem", "why production can't be read (null: it can)"),
-                 Field("rollouts", "each environment's rollout"), Field("releases", "the releases"),
-                 Field("ci_gate", "the CI a release must pass"),
-                 Field("next", "each environment's next release"),
-                 Field("flows", "the flows that change production"),
-                 Field("inventory", "what runs where"), Field("silent", "the instances that have not reported"),
-                 Field("live", "whether a change of its policy is live (the project has moved)")),
+         answer=keys_of(production.ProductView),
          example=Example.of({"project": SAMPLE.project})),
     Read("causes", "/causes", "the classes a failed step records its cause in, and what each means",
          lambda ctx, p: [{"class": c, "means": factory_causes.MEANS[c]} for c in factory_causes.CLASSES],
@@ -1791,96 +1688,65 @@ READS: dict[str, Read] = {r.name: r for r in (
     Read("places", "/places", "the run places: each project's limit, the runs that hold its places and those waiting "
          "for one in their turn, and the machine's limit", lambda ctx, p: ops.places(ctx.settings), topic=RUNS,
          options=(),
-         answer=(Field("machine", "the machine's limit (engine.toml max_parallel)"),
-                 Field("used", "the places held over every project"),
-                 Field("projects", "each project: its limit, the runs that hold its places and those waiting for one "
-                                   "(a resume before a new start), and why its limit can't be read")),
+         answer=keys_of(ops.RunPlaces),
          example=Example.of()),
     Read("at-once", "/engine/at-once", "how many of each kind of work run at once on this machine",
          lambda ctx, p: ops.at_once(ctx.settings), settings=("engine.toml:max_parallel", "engine.toml:at_once"),
          topic=ENGINE, options=(),
-         answer=(Field("count", "the kind of work: its key, label and what it means"),
-                 Field("value", "the count in effect (null: every one planned)"),
-                 Field("chosen", "whether it was set"), Field("default", "the default it is derived from")),
+         answer=keys_of(factory_atonce.Shown),
          many=True, example=Example.of()),
     Read("decisions", "/decisions", "every decision a run waits for", lambda ctx, p: ops.inbox(ctx.settings),
-         topic=DECISIONS, options=(), answer=DECISION_KEYS, many=True, example=Example.of()),
+         topic=DECISIONS, options=(),
+         answer=(*said(factory_brief.WAIT_KEYS), *said(ops.INBOX_KEYS, False),
+                 *said(factory_brief.WAIT_KIND_KEYS, False)),
+         many=True, example=Example.of()),
     Read("flow-watch", "/runs/{id}/watch", "wait until a run needs a person, ends or fails, then say which, what it "
          "asks and the command that answers it",
          lambda ctx, p: ctx.on_engine(lambda c: ops.watch_run(c, ctx.settings, _need(p, "id")[0])),
          still={"state": "still"}, topic=RUNS, options=(RUN_ID,),
-         answer=(Field("run", "the run's id"),
-                 Field("state", "waits, ended or failed; still when the face's bound passed: ask again"),
-                 Field("kind", "what kind of wait", False), Field("waits_for", "who it waits for", False),
-                 Field("step", "the step it is at", False), Field("says", "where it stands, in words", False),
-                 Field("asks", "what it asks", False), Field("since", "since when it waits", False),
-                 Field("late", "whether it waits past its reminder", False),
-                 Field("command", "the command that answers it", False),
-                 Field("result", "how it ended", False)),
+         answer=(*said(ops.WATCH_KEYS), *said(ops.WATCH_STATE_KEYS, False)),
          example=Example.of({"id": SAMPLE.run})),
     Read("waits", "/projects/{project}/waits", "how long runs wait for a person and whether reminders help, by flow "
          "and step, over the run log's window", lambda ctx, p: ops.wait_report(ctx.settings, _project(ctx, p)),
          settings=(setting("waits.*"),), topic=MEASURES, options=(P,),
-         answer=(Field("rows", "each flow and step: waits, median, longest, reminders, helped"),
-                 Field("since", "where the window starts"), Field("says", "the finding, in words"),
-                 Field("settings", "the project's [waits] settings")),
+         answer=said(ops.WAITS_KEYS),
          example=Example.of({"project": SAMPLE.project})),
     Read("costs", "/costs", "agent spend, every day since the first or over the last days asked for",
          lambda ctx, p: ops.costs_view(ctx.settings, days=_window(p)), topic=MEASURES, options=(DAYS,),
          answer=keys_of(ops.CostsView), example=Example.of({"days": "30"})),
     Read("actions", "/actions", "every change made, by whom, newest first, a page at a time",
          lambda ctx, p: _paged(ops.actions_newest(ctx.settings), p), topic=MEASURES, options=PAGED,
-         answer=(Field("time", "when it was made"), Field("who", "who made it: desk, cli, token:<name>, a machine"),
-                 Field("action", "the action, e.g. settings-set"), Field("target", "what it changed"),
-                 Field("before", "what it was before (null: nothing)"), Field("after", "what it is after")),
+         answer=keys_of(ops.Change),
          many=True, example=Example.of({"per": "20"})),
     Read("support", "/projects/{project}/support", "a project's open support cases, what support may do there and how "
          "each is set, and why it is not working", _support, topic=SUPPORT, options=(P,),
-         answer=(Field("project", "the project's id"), Field("enabled", "whether support is on"),
-                 Field("problems", "why it is not working"), Field("cases", "the open cases"),
-                 Field("operations", "what support may do, and how each is set")),
+         answer=said(support_service.AS_DATA_KEYS),
          example=Example.of({"project": SAMPLE.project})),
     Read("backlog", "/projects/{project}/backlog", "a project's backlog: every task where it sits",
          lambda ctx, p: factory_board.board_json(backlog.board(ctx.settings, _project(ctx, p),
                                                                factory_board.Filters.parse(p)).board),
-         topic=TASKS, options=(P, *BACKLOG_OPTIONS), answer=tuple(Field(k, s) for k, s in factory_board.BOARD_KEYS),
+         topic=TASKS, options=(P, *BACKLOG_OPTIONS), answer=said(factory_board.BOARD_KEYS),
          example=Example.of({"project": SAMPLE.project, "view": "list", "lanes": "priority"})),
     Read("task", "/projects/{project}/tasks/{key}", "one task: every field the tracker gave, its links and runs", _task,
          topic=TASKS, options=(P, Field("key", "the task's key, e.g. 42")),
-         answer=tuple(Field(k, s) for k, s in factory_board.CARD_KEYS),
+         answer=said(factory_board.CARD_KEYS),
          example=Example.of({"project": SAMPLE.project, "key": SAMPLE.task})),
     Read("settings", "/projects/{project}/settings", "every setting of the project as its default branch and its "
          "config branch have it", lambda ctx, p: ops.project_settings(ctx.settings, _project(ctx, p)),
          settings=(f"{factory_confighome.CODE_FILE}:*", f"{factory_confighome.SETTINGS_FILE}:*"), topic=PROJECTS,
          options=(P,),
-         answer=(Field("project", "the project's id"), Field("ref", "the default branch's commit it was read at"),
-                 Field("config_ref", "the config branch's commit it was read at (\"\": none)"),
-                 Field("moved", "whether the project has moved: a live setting is on the config branch"),
-                 Field("settings", "each setting: its home (`home`, `label`: with the code, by PR; or live, on the "
-                                   "config branch) and the file it is read from, its value in force, what the file "
-                                   "says (null: the default holds), its default, whether it is a table, whether the "
-                                   "settings form (settings-set) changes it, and for a live one who set it last, when "
-                                   "and why (`set_by`; absent: the default)")),
+         answer=said(ops.SETTINGS_KEYS),
          example=Example.of({"project": SAMPLE.project})),
     Read("config-history", "/projects/{project}/config-history", "every change on the project's config branch, newest "
          "first", lambda ctx, p: ops.config_history(ctx.settings, _project(ctx, p), _page(p)), topic=PROJECTS,
          options=(P, *PAGED),
-         answer=(Field("project", "the project's id"), Field("moved", "whether the project has moved"),
-                 Field("changes", "this page of the changes: when, its title, who and why, its run, kind, settings "
-                                  "and files, and whether it can be undone (`undo`: why not; `blocked_by`: the change "
-                                  "to undo first)"),
-                 Field("total", "how many changes there are"),
-                 Field("empty", "what the page says when there are none", False),
-                 Field("problem", "what is wrong with the branch (null: none): its `kind` (`lost`, `absent`, "
-                                  "`unmarked`), `heading`, `words` naming what restores it, `consequence` for a save, "
-                                  "`said`, and `reads_refused`"),
-                 Field("saves_refused", "the words every save is refused with while the problem holds", False)),
+         answer=(*said(ops.CONFIG_HISTORY_KEYS), *said(ops.CONFIG_HISTORY_MAY_KEYS, False)),
          example=Example.of({"project": SAMPLE.project, "per": "20"})),
     Read("config-check", "/projects/{project}/config-check", "whether this engine's build reads a change of the config "
          "branch, laid over a code commit and read and checked as a run reads them", _config_check, topic=PROJECTS,
          options=(P, Field("code", "the code commit the files are laid over"),
                   Field("files", "a JSON object of the config branch's files as text, by path; none: {}", False)),
-         answer=(Field("problems", "what is wrong when it is read (none: it reads them)"),),
+         answer=said(ops.CONFIG_CHECK_KEYS),
          example=Example.of({"project": SAMPLE.project, "code": "main"})),
     Read("tasks-settings", "/projects/{project}/settings/tasks", "where the project's tasks live, how they map, the "
          "check and the feed", lambda ctx, p: backlog.settings_view(ctx.settings, _project(ctx, p)),
@@ -1889,40 +1755,24 @@ READS: dict[str, Read] = {r.name: r for r in (
     Read("practices", "/projects/{project}/practices", "every practice of the project as its default branch has it: "
          "whether it applies and why, its rules, the project's addendum and what is wrong in its files",
          lambda ctx, p: ops.practices_view(ctx.settings, _project(ctx, p)), topic=PROJECTS, options=(P,),
-         answer=(Field("project", "the project's id"), Field("ref", "the default branch's commit it was read at"),
-                 Field("live", "whether a change of an addendum is live (the project has moved)"),
-                 Field("practices", "each practice: whether it applies and why, its rules (fixed by the factory, "
-                                    "waived by the project) and the project's addendum (practice-set changes it)"),
-                 Field("problems", "what is wrong in its files"),
-                 Field("addendum_lines", "how many lines an addendum may hold")),
+         answer=(*said(ops.PRACTICES_KEYS), *said(factory_practices.SHOWN_KEYS)),
          example=Example.of({"project": SAMPLE.project})),
     Read("lenses", "/projects/{project}/lenses", "each reviewer that applies to the project",
          lambda ctx, p: ops.lenses_view(ctx.settings, _project(ctx, p)), topic=PROJECTS, options=(P,),
-         answer=(Field("project", "the project's id"), Field("ref", "the default branch's commit it was read at"),
-                 Field("lenses", "each reviewer: its skill, mode, triggers, whether it is on, and where it comes from "
-                                 "(the factory, a practice, the project's [[lens]])")),
+         answer=said(ops.LENSES_KEYS),
          example=Example.of({"project": SAMPLE.project})),
     Read("rules", "/rules", "the factory's rules every project follows, each by its number: shown only, they change "
          "by a PR to the factory", lambda ctx, p: ops.rules_view(), topic=PROJECTS, options=(),
-         answer=(Field("files", "each rules file and its rules, by number"),
-                 Field("changes", "how they change: a PR to the factory")),
+         answer=said(factory_practices.RULES_KEYS),
          example=Example.of()),
     Read("user-settings", "/user/settings", "your own settings in ~/.config/solo/factory.toml: spend, budgets, the org "
          "and this machine's [machine]", lambda ctx, p: ops.user_settings(), settings=("factory.toml:*",),
          topic=ENGINE, options=(),
-         answer=(Field("file", "the file"),
-                 Field("settings", "each setting, with what the file says (null: the default holds) and a table's "
-                                   "TOML; user-set changes them")),
+         answer=said(factory_usersettings.SHOWN_KEYS),
          example=Example.of()),
     Read("live", "/engine/live", "the live hub's measures (factory_runtime.live Measures)", _live, desk=True,
          topic=TABLE, options=(),
-         answer=(Field("viewers", "streams open"), Field("keys", "reads watched, each read again at its period"),
-                 Field("changes", "changes heard"), Field("pushes", "changes pushed to a page"),
-                 Field("polls", "the asks a page's timer at each viewer's quickest read would have made"),
-                 Field("lag_last", "the seconds from the last change to its push (null before any)"),
-                 Field("lag_max", "the worst of them (null before any)"),
-                 Field("reconnects", "streams that came back"),
-                 Field("since", "the time the counts start, seconds since the epoch")),
+         answer=keys_of(Measures),
          example=Example.of()),
     Read("routes", "/", "this table: every read, action and stream, each with its topic, what it takes, what a read "
          "answers and one example", lambda ctx, p: describe(p.get("topic", ""), p.get("entry", "")), topic=TABLE,

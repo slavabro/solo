@@ -18,7 +18,7 @@ import subprocess
 import threading
 import time
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
@@ -67,11 +67,14 @@ class Plan:
 
 @dataclass(frozen=True)
 class Run:
-    deploy_id: str
-    log: str
-    state: Literal["running", "done", "failed", "unknown"]
-    exit_code: int | None
-    meta: dict[str, Any]  # source, head, branch, build, commit, started (epoch s) and how it was started
+    """One engine deploy, as the `deploys` and `deploy` reads answer it (each field says itself)."""
+    deploy_id: str = field(metadata={"says": "the deploy's id"})
+    log: str = field(metadata={"says": "its log, as text"})
+    state: Literal["running", "done", "failed", "unknown"] = field(
+        metadata={"says": "where it stands: running, done, failed, or unknown when its record can't be read"})
+    exit_code: int | None = field(metadata={"says": "its exit code (null: still running)"})
+    meta: dict[str, Any] = field(metadata={"says": "what it deploys and how it was started: the source, head, branch, "
+                                                   "build, commit and when it started (epoch s)"})
 
     @property
     def commit(self) -> str:

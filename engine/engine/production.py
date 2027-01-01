@@ -129,19 +129,32 @@ def flows_on(settings: EngineSettings, root: Path, project: str, environment: st
 
 @dataclass(frozen=True)
 class ProductView:
-    project: str
-    label: str
-    deploy: Any  # deploy_settings.DeploySettings
-    instances: tuple[InstanceView, ...] = ()
-    problem: str = ""  # why its [deploy] can't be read
-    rollouts: dict[str, Reading[Any]] = field(default_factory=dict)  # environment → its rollout run (models.RolloutProgress), or None
-    releases: Reading[Any] | None = None  # what can ship, newest first (deploy/releases.py); None: its record has no pause
-    ci_gate: str = ""  # the CI job a release must pass ([ci] gate; "" = every check)
-    next: tuple[Any, ...] = ()  # each environment's next release (delivery.Next), in order
-    flows: dict[str, Reading[Any]] = field(default_factory=dict)  # environment → the flows run on it (EnvironmentFlow)
-    inventory: Reading[Any] | None = None  # the instances that joined, from the record (deploy/inventory.py)
-    silent: tuple[Any, ...] = ()  # instances not seen within their environment's silent_after_minutes: none ships there
-    live: bool = False  # the project has moved: its delivery policy changes live on the config branch, not by a PR
+    """One product's production, as the `product-production` read answers it (each field says itself)."""
+    project: str = field(metadata={"says": "the project's id"})
+    label: str = field(metadata={"says": "its name"})
+    deploy: Any = field(metadata={"says": "its [deploy] settings"})  # deploy_settings.DeploySettings
+    instances: tuple[InstanceView, ...] = field(default=(), metadata={"says": "each instance and its health"})
+    problem: str = field(default="", metadata={"says": "why its [deploy] can't be read (\"\": it can)"})
+    # models.RolloutProgress, or None
+    rollouts: dict[str, Reading[Any]] = field(default_factory=dict,
+                                              metadata={"says": "each environment's rollout run, by environment"})
+    # deploy/releases.py
+    releases: Reading[Any] | None = field(default=None, metadata={"says": "what can ship, newest first (null: its "
+                                                                          "record has no pause)"})
+    ci_gate: str = field(default="", metadata={"says": "the CI job a release must pass ([ci] gate; \"\": every "
+                                                       "check)"})
+    # delivery.Next
+    next: tuple[Any, ...] = field(default=(), metadata={"says": "each environment's next release, in order"})
+    # EnvironmentFlow
+    flows: dict[str, Reading[Any]] = field(default_factory=dict,
+                                           metadata={"says": "the flows run on each environment, by environment"})
+    # deploy/inventory.py
+    inventory: Reading[Any] | None = field(default=None, metadata={"says": "the instances that joined, from the "
+                                                                           "record"})
+    silent: tuple[Any, ...] = field(default=(), metadata={"says": "the instances not seen within their environment's "
+                                                                  "silent_after_minutes: none ships there"})
+    live: bool = field(default=False, metadata={"says": "whether the project has moved: its delivery policy changes "
+                                                        "live on the config branch, not by a PR"})
 
     @property
     def short(self) -> list[str]:
@@ -155,8 +168,12 @@ class ProductView:
 
 @dataclass(frozen=True)
 class Production:
-    products: tuple[ProductView, ...] = ()
-    undeclared: tuple[str, ...] = field(default_factory=tuple)  # projects with no [deploy]: nothing to show yet
+    """Every product's production, as the `production` read answers it (each field says itself)."""
+    products: tuple[ProductView, ...] = field(
+        default=(), metadata={"says": "each product's production, as GET /projects/{project}/production answers it"})
+    undeclared: tuple[str, ...] = field(default_factory=tuple,
+                                        metadata={"says": "the projects that declare no production: nothing to show "
+                                                          "yet"})
 
 
 def read(settings: EngineSettings, readings: Readings, runs: Callable[[str, str], Any] | None = None,

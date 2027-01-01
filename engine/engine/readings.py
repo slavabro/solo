@@ -516,6 +516,15 @@ class Kept(Generic[T]):
             self._reads.pop(key, None)
 
 
+# what Readings.overview answers for each reader, each key with its sentence (the API's `readings` read's answer)
+OVERVIEW_KEYS: tuple[tuple[str, str], ...] = (
+    ("kind", "the reading, e.g. github.ci"), ("source", "where it is read from"),
+    ("fresh_seconds", "seconds it is kept before it is read again, as set"),
+    ("declared_fresh_seconds", "the seconds its source declares"),
+    ("stale_seconds", "past this age it is shown as stale"), ("local", "whether it is read on this machine"),
+    ("kept", "how many keys it holds"), ("failed", "how many of them failed their last read"))
+
+
 class Readings:
     """Every reader's kept reads, by kind: what the Desk's request threads share. `kept(kind, reading)` hears each read
     kept and `on_change(kind, scope)` what a change expired: the live hub's producer and its `changed`, given as

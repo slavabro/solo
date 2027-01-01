@@ -148,6 +148,12 @@ def when(at: str) -> str:
     return at[:16].replace("T", " ") + " UTC"
 
 
+# what as_data answers, each key with its sentence (the API's `support` read's answer)
+AS_DATA_KEYS: tuple[tuple[str, str], ...] = (
+    ("project", "the project's id"), ("enabled", "whether support is on"), ("problems", "why it is not working"),
+    ("cases", "the open cases (null: they are not known)"), ("operations", "what support may do, and how each is set"))
+
+
 def as_data(board: Board) -> dict[str, Any]:
     """A project's support as data, in the words the CLI and the API share. `cases` is None when they are not known."""
     return {

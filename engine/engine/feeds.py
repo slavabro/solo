@@ -154,21 +154,22 @@ async def route(client: Client, settings: EngineSettings, provider: str, event: 
 
 @dataclass(frozen=True)
 class FeedView:
-    """One running feed, for a page, the CLI or the API."""
+    """One running feed, for a page, the CLI or the API (the `feeds` read; each field says itself)."""
 
-    kind: str
-    subject: str
-    says: str
-    pull_seconds: int
-    reconcile_seconds: int
-    ok: bool | None  # its last read; None before one
-    message: str
-    changed: int
-    read_at: float | None  # workflow time of its last read (epoch s)
-    push: bool  # a webhook tells it of changes, besides the pull
-    why_not_push: str  # when it is pull only: why
-    verdict: str = ""  # what its last read holds of its subject, apart from its news (FeedResult.verdict)
-    reason: str = ""  # that verdict's kind, as data (FeedResult.reason)
+    kind: str = field(metadata={"says": "the kind of feed, e.g. tasks"})
+    subject: str = field(metadata={"says": "what it reads: a project or machine"})
+    says: str = field(metadata={"says": "what it keeps current, in words"})
+    pull_seconds: int = field(metadata={"says": "seconds between its reads"})
+    reconcile_seconds: int = field(metadata={"says": "seconds between its full reads"})
+    ok: bool | None = field(metadata={"says": "whether its last read worked (null: before its first)"})
+    message: str = field(metadata={"says": "what its last read said"})
+    changed: int = field(metadata={"says": "how many things its last read changed"})
+    read_at: float | None = field(metadata={"says": "the workflow time of its last read, epoch seconds (null: never)"})
+    push: bool = field(metadata={"says": "whether a webhook tells it of change, besides the pull"})
+    why_not_push: str = field(metadata={"says": "why it pulls only (\"\": it is pushed to)"})
+    verdict: str = field(default="", metadata={"says": "what its last read holds of its subject, apart from its news "
+                                                       "(FeedResult.verdict)"})
+    reason: str = field(default="", metadata={"says": "that verdict's kind, as data (FeedResult.reason)"})
 
 
 async def status(client: Client, kind: str, subject: str) -> dict[str, Any]:

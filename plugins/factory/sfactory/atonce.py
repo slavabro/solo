@@ -95,11 +95,12 @@ COUNTS = (
 
 @dataclass(frozen=True)
 class Shown:
-    """A count as it stands: in effect, whether the person set it, and its derived default."""
-    count: Count
-    value: int | None  # None: every one that is planned
-    chosen: bool  # the person set it in engine.toml
-    default: int | None
+    """A count as it stands: in effect, whether the person set it, and its derived default (the `at-once` read;
+    each field says itself)."""
+    count: Count = field(metadata={"says": "the kind of work: its key, label and what it means"})
+    value: int | None = field(metadata={"says": "the count in effect (null: every one that is planned)"})
+    chosen: bool = field(metadata={"says": "whether the person set it in engine.toml"})
+    default: int | None = field(metadata={"says": "the default it is derived from"})
 
 
 def shown(raw: dict[str, Any]) -> list[Shown]:

@@ -213,28 +213,36 @@ class BuildView:
 
 @dataclass(frozen=True)
 class EngineSnapshot:
-    settings: EngineSettings
-    repos: tuple[RepoView, ...]
-    schedules: tuple[ScheduleView, ...]  # every factory schedule, including any no configured repo claims
-    builds: tuple[BuildView, ...]
-    current_build: str | None
-    department_names: tuple[tuple[str, str], ...] = ()  # (id, name), the org's order, loaded once per read
-    # the starts waiting for a build that reads their repo (build_waiters: the `build-wait/` workflows), and why that
-    # read failed ("" when it did not): said, never "none"
-    build_waiters: tuple[dict[str, str], ...] = ()
-    build_waiters_error: str = ""
+    """The engine as the `engine` read answers it: each field says itself (`metadata["says"]`, api.keys_of)."""
+    settings: EngineSettings = field(metadata={"says": "this machine's engine settings (engine.toml), each with its "
+                                                       "value in force"})
+    repos: tuple[RepoView, ...] = field(metadata={"says": "each checkout the engine serves: entry, root, project, "
+                                                          "problem, flows, processes, departments"})
+    schedules: tuple[ScheduleView, ...] = field(metadata={"says": "every factory schedule, including any no "
+                                                                  "configured repo claims"})
+    builds: tuple[BuildView, ...] = field(metadata={"says": "each build the engine's workers run, and which of them "
+                                                            "poll now"})
+    current_build: str | None = field(metadata={"says": "the build new runs start on (null: none yet)"})
+    # loaded once per read
+    department_names: tuple[tuple[str, str], ...] = field(
+        default=(), metadata={"says": "the org's departments in its order: id and name"})
+    # the `build-wait/` workflows; the error is said, never "none"
+    build_waiters: tuple[dict[str, str], ...] = field(
+        default=(), metadata={"says": "the starts waiting for a build that reads their repo"})
+    build_waiters_error: str = field(
+        default="", metadata={"says": "why the starts waiting for a build could not be read (\"\": they were)"})
 
 
 @dataclass(frozen=True)
 class Change:
-    """One line of the action log."""
+    """One line of the action log, as the `actions` read answers it (each field says itself)."""
 
-    time: str
-    who: str
-    action: str
-    target: str
-    before: Any
-    after: Any
+    time: str = field(metadata={"says": "when it was made"})
+    who: str = field(metadata={"says": "who made it: desk, cli, token:<name>, a machine"})
+    action: str = field(metadata={"says": "the action, e.g. settings-set"})
+    target: str = field(metadata={"says": "what it changed"})
+    before: Any = field(metadata={"says": "what it was before (null: nothing)"})
+    after: Any = field(metadata={"says": "what it is after"})
 
 
 @dataclass(frozen=True)
@@ -1348,6 +1356,13 @@ def _sdlc_repo(settings: EngineSettings, project_id: str) -> tuple[Path, Any]:
     return repo.root, repo.cfg
 
 
+# what wait_report answers, each key with its sentence (the `waits` read's answer)
+WAITS_KEYS: tuple[tuple[str, str], ...] = (
+    ("rows", "each flow and step: waits, median, longest, reminders, helped"),
+    ("since", "where the window starts"), ("says", "the finding, in words"),
+    ("settings", "the project's [waits] settings"))
+
+
 def wait_report(settings: EngineSettings, project_id: str) -> dict[str, Any]:
     """The `waits` read: runlog.wait_report over the run log's window, with the project's `[waits]` settings (a gap
     of none: derived from past waits)."""
@@ -1427,6 +1442,16 @@ def limits(settings: EngineSettings, project_id: str) -> Any:
             return factory_limits.read(project)
     except factory_flow.FlowError as e:
         raise OpError(str(e)) from e
+
+
+# what landing answers, each key with its sentence (the `landing` read's answer)
+LANDING_KEYS: tuple[tuple[str, str], ...] = (
+    ("held", "whether the lane holds, and why"), ("since", "since when it holds"),
+    ("queue", "the changes in it, in their order"),
+    ("recent", "this page of the changes that left it, newest first: each with its state and why (landed, put out with "
+               "the reason and the failed log, the rollout that carries it)"),
+    ("refused_drops", "the names whose drop the CI system refused for good, each with `words`: what it is and what "
+                      "ends it"))
 
 
 def landing(settings: EngineSettings, project_id: str, page: tuple[int, int] | None = None) -> dict[str, Any]:
@@ -2621,6 +2646,14 @@ def run_outputs(settings: EngineSettings, run_id: str) -> list[dict[str, Any]]:
             for o in factory_runlog.outputs(run_id)]
 
 
+# what ending_measure answers, each key with its sentence (the `ending-measure` read's answer)
+ENDING_MEASURE_KEYS: tuple[tuple[str, str], ...] = (
+    ("ended", "the steps that ended badly"), ("complete", "those recorded completely"),
+    ("legacy", "those from before the record"), ("fallback", "each fallback by step and kind, with its sentence"),
+    ("says", "the finding, in words"), ("since", "where the window starts"),
+    ("days", "the window, in days (null: the history the engine keeps)"))
+
+
 def ending_measure(settings: EngineSettings, project: str = "", days: int | None = None) -> dict[str, Any]:
     """How completely the steps that ended badly in the window were recorded (runlog.ending_measure): complete,
     fallbacks by step and kind, rows from before the record. The window is the overview's own: `days`, else the
@@ -2628,6 +2661,13 @@ def ending_measure(settings: EngineSettings, project: str = "", days: int | None
     window = days if days is not None else settings.retention_days
     since = datetime.now(timezone.utc) - timedelta(days=window)
     return {**factory_runlog.ending_measure(project, since), "days": window}
+
+
+# what kept_text answers, each key with its sentence (the `kept` read's answer)
+KEPT_KEYS: tuple[tuple[str, str], ...] = (
+    ("name", "the file's name"), ("bytes", "its size"), ("lines", "how many lines it has"),
+    ("offset", "the first line shown"), ("text", "the lines shown"),
+    ("next_offset", "where the next page starts (0: at the end)"))
 
 
 def kept_text(run_id: str, seq: int, name: str, offset: int = 1, limit: int = 0) -> dict[str, Any] | None:
@@ -2742,6 +2782,12 @@ def _resolver(settings: EngineSettings) -> Callable[[factory_runlog.Run], Any]:
     return resolve
 
 
+# what inbox's `extra` adds to each decision's item, beside brief.WAIT_KEYS (the `decisions` read's answer)
+INBOX_KEYS: tuple[tuple[str, str], ...] = (
+    ("boxes", "the boxes its form asks the person to tick"), ("case", "the case for it, as its brief makes it"),
+    ("title", "the title of what it acts on"), ("discussion", "the discussion of it with the agent"))
+
+
 def inbox(settings: EngineSettings, handled: bool = False) -> list[dict[str, Any]]:
     """Every person's decision a flow run waits for, oldest first: what it is, where it runs, how to answer. The same
     reader as `factory inbox` (brief.waiting); the engine only says where a project's checkout is. A run whose wait
@@ -2837,10 +2883,13 @@ class ProjectPlaces:
 
 @dataclass(frozen=True)
 class RunPlaces:
-    """Who holds the run places and who waits for one (runlog.Slots): each project's and the machine's."""
-    machine: int  # engine.toml max_parallel
-    used: int  # places held over every project
-    projects: tuple[ProjectPlaces, ...]
+    """Who holds the run places and who waits for one (runlog.Slots): each project's and the machine's, as the
+    `places` read answers it (each field says itself)."""
+    machine: int = field(metadata={"says": "the machine's limit (engine.toml max_parallel)"})
+    used: int = field(metadata={"says": "the places held over every project"})
+    projects: tuple[ProjectPlaces, ...] = field(
+        metadata={"says": "each project: its limit, the runs that hold its places and those waiting for one (a resume "
+                          "before a new start), and why its limit can't be read"})
 
 
 def places(settings: EngineSettings) -> RunPlaces:
@@ -3427,6 +3476,16 @@ async def keep_pauses(client: Client, settings: EngineSettings) -> list[str]:
 
 # ---- a session's watch of its run: a long-poll Update the workflow's own state answers -----------------------------
 
+# what watch_run answers, each key with its sentence (the `flow-watch` read's answer): always, then by its state
+WATCH_KEYS: tuple[tuple[str, str], ...] = (
+    ("run", "the run's id"), ("state", "waits, ended or failed; still when the face's bound passed: ask again"))
+WATCH_STATE_KEYS: tuple[tuple[str, str], ...] = (
+    ("kind", "what kind of wait"), ("waits_for", "who it waits for"), ("step", "the step it is at"),
+    ("says", "where it stands, in words"), ("asks", "what it asks"), ("since", "since when it waits"),
+    ("late", "how late it waits past its reminder, in words"), ("command", "the command that answers it"),
+    ("result", "how it ended"))
+
+
 async def watch_run(client: Client, settings: EngineSettings, run_id: str) -> dict[str, Any]:
     """Return when the run needs a person, ends or fails, with what it asks and the command that answers it: the run log
     says which (`flow.wait_of`). No poll and no timer: the workflow's own state decides; the face's bound answers `still`.
@@ -3942,6 +4001,17 @@ def _set_by(entry: Any) -> dict[str, str]:
                       else f"{entry.who}, {factory_ui_fmt.day(entry.when)}" + (f": {entry.why}" if entry.why else ""))}
 
 
+# what project_settings answers, each key with its sentence (the `settings` read's answer)
+SETTINGS_KEYS: tuple[tuple[str, str], ...] = (
+    ("project", "the project's id"), ("ref", "the default branch's commit it was read at"),
+    ("config_ref", "the config branch's commit it was read at (\"\": none)"),
+    ("moved", "whether the project has moved: a live setting is on the config branch"),
+    ("settings", "each setting: its home (`home`, `label`: with the code, by PR; or live, on the config branch) and "
+                 "the file it is read from, its value in force, what the file says (null: the default holds), its "
+                 "default, whether it is a table, whether the settings form (settings-set) changes it, and for a live "
+                 "one who set it last, when and why (`set_by`; absent: the default)"))
+
+
 def project_settings(settings: EngineSettings, project_id: str) -> dict[str, Any]:
     """Every setting of the project as its pair has it (config.settings_shown), each with its home's label and the
     file it is read from (confighome), who set a factory-home one last, when and why (configbranch.last_set; absent:
@@ -4013,6 +4083,20 @@ def _undo(entry: Any, blocked: Any) -> str:
     if blocked is entry:
         return "the move is not undone here"
     return f"changed again on {factory_ui_fmt.day(blocked.when)} by {blocked.who}: undo that change first"
+
+
+# what config_history answers, each key with its sentence (the `config-history` read's answer): always, then
+# only for a moved project's page (`empty`) or a branch with a problem (`saves_refused`)
+CONFIG_HISTORY_KEYS: tuple[tuple[str, str], ...] = (
+    ("project", "the project's id"), ("moved", "whether the project has moved"),
+    ("changes", "this page of the changes: when, its title, who and why, its run, kind, settings and files, and "
+                "whether it can be undone (`undo`: why not; `blocked_by`: the change to undo first)"),
+    ("total", "how many changes there are"),
+    ("problem", "what is wrong with the branch (null: none): its `kind` (`lost`, `absent`, `unmarked`), `heading`, "
+                "`words` naming what restores it, `consequence` for a save, `said`, and `reads_refused`"))
+CONFIG_HISTORY_MAY_KEYS: tuple[tuple[str, str], ...] = (
+    ("empty", "what the page says when there are none"),
+    ("saves_refused", "the words every save is refused with while the problem holds"))
 
 
 def config_history(settings: EngineSettings, project_id: str, page: tuple[int, int] | None = None) -> dict[str, Any]:
@@ -4098,6 +4182,10 @@ async def config_revert(client: Client, settings: EngineSettings, project_id: st
     return made
 
 
+# what config_check answers (the `config-check` read's answer)
+CONFIG_CHECK_KEYS: tuple[tuple[str, str], ...] = (("problems", "what is wrong when it is read (none: it reads them)"),)
+
+
 def config_check(settings: EngineSettings, project_id: str, code: str, files: dict[str, str]) -> dict[str, Any]:
     """Whether this build reads a config change: the branch's files (`files`, as text by their paths) laid over the
     code commit `code` as this engine's checkout has it, then read and checked as a run would (sdlc.live_problems).
@@ -4125,6 +4213,13 @@ def config_check(settings: EngineSettings, project_id: str, code: str, files: di
     return {"problems": [p.replace(f"{tree}/", "") for p in problems]}
 
 
+# what practices_view answers, each key with its sentence (the `practices` read's answer): its own, then what
+# practices.shown gives (practices.SHOWN_KEYS)
+PRACTICES_KEYS: tuple[tuple[str, str], ...] = (
+    ("project", "the project's id"), ("ref", "the default branch's commit it was read at"),
+    ("live", "whether a change of an addendum is live (the project has moved)"))
+
+
 def practices_view(settings: EngineSettings, project_id: str) -> dict[str, Any]:
     """Every practice of the project as its default branch has it (practices.shown): whether each applies and why,
     its rules with the fixed and the waived marked, the project's addendum and what is wrong in its files."""
@@ -4132,6 +4227,13 @@ def practices_view(settings: EngineSettings, project_id: str) -> dict[str, Any]:
     shown: dict[str, Any] = factory_practices.shown(cfg)
     live = bool(config.revision(root, cfg.default_branch).config)  # an addendum is the factory's: live once moved
     return {"project": project_id, "ref": f"origin/{cfg.default_branch}", "live": live} | shown
+
+
+# what lenses_view answers, each key with its sentence (the `lenses` read's answer)
+LENSES_KEYS: tuple[tuple[str, str], ...] = (
+    ("project", "the project's id"), ("ref", "the default branch's commit it was read at"),
+    ("lenses", "each reviewer: its skill, mode, triggers, whether it is on, and where it comes from (the factory, a "
+               "practice, the project's [[lens]])"))
 
 
 def lenses_view(settings: EngineSettings, project_id: str) -> dict[str, Any]:
@@ -4179,6 +4281,15 @@ async def practice_save(client: Client, settings: EngineSettings, project_id: st
     log_action(settings, who, "practice-set", f"{project_id}/{name}", [list(r) for r in rows],
                {"workflow": made["workflow"]})
     return made
+
+
+# what endings_view answers, each key with its sentence (the `endings` read's answer)
+ENDINGS_KEYS: tuple[tuple[str, str], ...] = (
+    ("kinds", "each kind: what it declares, whether the project's file sets it (`own`) and its sample told as every "
+              "face tells it (`told`)"),
+    ("tones", "the tones a kind can take"), ("sources", "the sources an ending comes from"),
+    ("classes", "the classes of cause a kind can name"),
+    ("file", "the project's endings.toml: where it is and what it says"))
 
 
 def endings_view(settings: EngineSettings, project_id: str) -> dict[str, Any]:

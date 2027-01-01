@@ -974,10 +974,17 @@ The existing tests that call reads through `perform`, and must keep passing with
 - [ ] The build: `flow-change` had no field its preview example could change. Recommended, and built: the field
   `f.<setting>` (a step's setting), the one the flow editor's form already sends, is declared on the action. This is
   the one change to an action's fields. The handler is still not held to them (the first question).
-- [ ] The build: dataclass answers outside the Files table. `EngineSnapshot`, `registry.Machine`, `feeds.FeedView`,
-  the run places, `atonce.Shown`, the deploy run, `ops.Change` and the templates list their keys in `api.py`, as the
-  design's answer table gives them, not as `metadata["says"]` in their modules. Recommended: move each into its module
-  (`keys_of`) in the task that next changes it. This build keeps to the Files table.
+- [ ] The build: answers built outside the Files table's modules. Recommended, and built (build 5, sent back by the
+  review's bar): the design's rule holds for every one, so `api.py` lists only the keys its own handlers build.
+  A dataclass answer says itself in its module (`metadata["says"]`, `keys_of`): `ops.EngineSnapshot`, `ops.Change`,
+  `ops.RunPlaces`, `registry.Machine`, `feeds.FeedView`, `enginedeploy.Run`, `atonce.Shown`, `templates.Template`,
+  `production.Production` and `ProductView`, and the live hub's `Measures` (`runtime/factory_runtime/live/core/hub.py`).
+  A function-built answer has its `(key, says)` tuple beside the function (`api.said`): `brief.WAIT_KEYS` and
+  `WAIT_KIND_KEYS` beside `waiting`, `ops.INBOX_KEYS` beside `inbox` (what its `extra` adds), the `ops` views'
+  (`LANDING_KEYS`, `WATCH_KEYS`, `SETTINGS_KEYS`, `CONFIG_HISTORY_KEYS`, …), `flow.RULER_KEYS`, `limits.READING_KEYS`,
+  `practices.RULES_KEYS` and `SHOWN_KEYS`, `usersettings.SHOWN_KEYS`, `ci/fulltests.SUMMARY_KEYS`,
+  `health.STUCK_KEYS`, `support/service.AS_DATA_KEYS` and `readings.OVERVIEW_KEYS`. A key an answer gives only
+  sometimes is in a second tuple, declared not required. Each of those files changes by these declarations only.
 - [ ] The build: what `Run.as_dict` leaves out. Recommended, and built: `runlog.LEFT_OUT` (`root`, `says`) is the one
   list. `as_dict` drops those fields, and the `runs` read's answer is `keys_of(Run)` without them.
 - [ ] The build: the world. Recommended, and built: a moved project (`test_flow_pin.Remote`) with its config branch in
@@ -1017,3 +1024,8 @@ The existing tests that call reads through `perform`, and must keep passing with
   the sandbox, `docs/`, the manifest, a child's import roots, the recorded install source, and the Desk's scan of
   this machine's transcripts. This build's own test failed only on the compose file, which `tests/devserver.py` now
   declares (`:infra`). Recommended: change nothing. The next tests step runs on `6b0efae`.
+- [ ] The build, sent back by the review's bar (build 5): the engine off, as the CLI's table refuses it. Recommended,
+  and built: `Connect` refuses it as `api.Refused(…, 503, "engine-down")`, the code and status the API gives for the
+  same condition (`desk/server.py`), not as an `ops.OpError`, which would be a plain 400 `refused`. Its sentence is
+  `cli.engine_off(settings)`, the one `run` also gives when it connects for every other command. Test 14 holds both:
+  the code and the one sentence.

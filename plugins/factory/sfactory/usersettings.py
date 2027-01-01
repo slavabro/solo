@@ -48,6 +48,13 @@ def _written(raw: dict[str, Any], name: str) -> Any:
     return node
 
 
+# what shown answers, each key with its sentence (the engine's `user-settings` read's answer)
+SHOWN_KEYS: tuple[tuple[str, str], ...] = (
+    ("file", "the file"),
+    ("settings", "each setting, with what the file says (null: the default holds) and a table's TOML; user-set changes "
+                 "them"))
+
+
 def shown(path: Path | None = None) -> dict[str, Any]:
     """Every setting the file takes, each with what the file says (None: the factory's default holds), whether it is
     a table, and a table's TOML as a form shows it and `edit` takes it back."""

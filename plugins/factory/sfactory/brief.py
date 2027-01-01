@@ -699,6 +699,35 @@ def case(run: runlog.Run, brief: dict[str, Any] | None) -> dict[str, Any]:
     }
 
 
+# what each item of `waiting` holds, each key with its sentence (the engine's `decisions` read's answer, with what
+# ops.inbox's `extra` adds): every item's keys, then those a kind of wait adds and why a run's wait can't be read
+WAIT_KEYS: tuple[tuple[str, str], ...] = (
+    ("run", "the run's id"), ("project", "its project"), ("process", "its flow"), ("name", "the flow's name"),
+    ("target", "what the run acts on"), ("subject", "which one"), ("step", "the step that waits"),
+    ("step_name", "the step's name"), ("executor", "what runs the run's agent steps"),
+    ("since", "since when it waits"), ("kind", "what kind of wait: a decision, an agent's question, a pause, a hold"),
+    ("says", "what it asks, in one sentence"), ("word", "where it stands, in a word or two"),
+    ("gap", "how long it has waited"), ("reminded", "when the person was last reminded"),
+    ("waits_for", "who it waits for, in words"), ("command", "the command that answers it"),
+    ("offers", "what answering it offers"))
+WAIT_KIND_KEYS: tuple[tuple[str, str], ...] = (
+    ("asks", "when the step asks: always, or once it is trusted"),
+    ("streak", "how many times in a row it was approved as it is"),
+    ("trust_lost", "when and why the step lost its trust (null: it did not)"),
+    ("shows", "what the decision shows the person"), ("outcomes", "the answers it takes"),
+    ("exits", "where each answer goes on to"), ("approve_note", "whether an approval may carry a note"),
+    ("author", "the step that wrote the work decided on"), ("goes_on", "what happens when it is approved"),
+    ("goes_to", "the step a revision goes back to"), ("discuss", "whether it can be discussed with the agent"),
+    ("support", "the support case that handles it"), ("question", "an agent's question"),
+    ("handled", "who asks the person instead (support), \"\" none"),
+    ("working", "whether the agent's session works on while it asks"),
+    ("finding", "what it is about, in a sentence"), ("set", "the set of views it shows"),
+    ("set_name", "that set's name"), ("detail", "what kind of thing is decided on"), ("views", "the views it shows"),
+    ("files", "the files it shows"), ("form", "the form it asks to be filled"),
+    ("text", "the document decided on, as text"), ("answer", "the answer given so far"),
+    ("unread", "why the run's wait can't be read"))
+
+
 def waiting(resolve: Callable[[runlog.Run], Any] | None = None,
             extra: Callable[[sdlc.Project, runlog.Run, dict[str, Any]], None] | None = None,
             handled: bool = False) -> list[dict[str, Any]]:

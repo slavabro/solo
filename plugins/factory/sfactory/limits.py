@@ -98,6 +98,18 @@ class Reading:
                 "ended": {"keys": list(self.ended), "by": self.ended_by, "at": self.ended_at} if self.ended else None}
 
 
+# what Reading.as_dict answers, each key with its sentence (the engine's `limits` read's answer)
+READING_KEYS: tuple[tuple[str, str], ...] = (
+    ("window", "how many tasks the window counts, at most"), ("tasks", "the window's tasks, oldest first"),
+    ("until", "where the window ends"), ("figures", "each number against its limit, with what it rests on"),
+    ("over", "the limits crossed: dispatch then starts only a fix to the line"),
+    ("stops", "the crossings that stop the line: those no person ended the stop for"),
+    ("says", "which limits stop the line, in words (\"\": none does)"),
+    ("machine", "the window's machine time in seconds, against no limit"),
+    ("lost", "the machine time that brought no value, by class"), ("lost_parts", "where that machine time went"),
+    ("ended", "the stop a person ended: its limits' keys, by whom and when (null: none)"))
+
+
 SCHEMA = "CREATE TABLE IF NOT EXISTS ended(project TEXT PRIMARY KEY, keys TEXT, by TEXT, at TEXT);"
 
 

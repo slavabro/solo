@@ -72,6 +72,13 @@ async def read(client: Client, settings: EngineSettings, snap: ops.EngineSnapsho
     return Live(snap, pollers=pollers, pollers_error=pollers_error, stuck=stuck, stuck_error=stuck_error)
 
 
+# what stuck_view answers, each key with its sentence (the API's `stuck-runs` read's answer)
+STUCK_KEYS: tuple[tuple[str, str], ...] = (
+    ("runs", "each stuck run, its flow and why"),
+    ("error", "why they could not be read (unknown, never none; \"\": they were)"),
+    ("says", "the engine's health, in one sentence about them"))
+
+
 def stuck_view(live: Live) -> dict[str, Any]:
     """The open runs that cannot move, as the API's `stuck-runs` read gives them: each run and why, the read's error
     ("" when it was read), and the health's sentence for them."""

@@ -323,6 +323,17 @@ def read(root: Path, provider: Provider | None = None, now: float | None = None,
     return Tests(proj.name, proj.default_branch, unit, found, week, shown(cfg), error, refused)
 
 
+# what summary answers, each key with its sentence (the engine's `tests` read's answer)
+SUMMARY_KEYS: tuple[tuple[str, str], ...] = (
+    ("project", "the project's id"), ("default_branch", "its default branch"),
+    ("lede", "what the tests are, in one sentence"), ("unit", "the tests as one unit: their command and groups"),
+    ("places", "where they run: at landing, always, and each step a flow places"),
+    ("places_error", "why the places could not be read (\"\": they were)"),
+    ("week", "this week's measures, each with its source"),
+    ("settings", "the settings that steer them, each with its home and the action that changes it"),
+    ("refused", "what the CI system refused, and why"))
+
+
 def summary(t: Tests) -> dict[str, Any]:
     """The read as data (the API's `tests`, `factory ci status --json`): every figure a number or null, never 0 for
     one not read."""

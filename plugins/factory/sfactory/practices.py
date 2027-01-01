@@ -315,6 +315,11 @@ def addendum_problems(cfg: config_mod.Config, practice: Practice, text: str, pat
 RULE_HEADING = re.compile(r"^## (\d+)\. (.+)$")
 
 
+# what factory_rules answers, each key with its sentence (the engine's `rules` read's answer)
+RULES_KEYS: tuple[tuple[str, str], ...] = (
+    ("files", "each rules file and its rules, by number"), ("changes", "how they change: a PR to the factory"))
+
+
 def factory_rules() -> dict[str, Any]:
     """The factory's rules files (`factory rules`), each rule by its number, title and text: what the faces show.
     A project adds to them in its own rules and practices and never relaxes them, so no face of a project changes them."""
@@ -341,6 +346,13 @@ class PracticeError(ValueError):
 
 def addendum_file(cfg: config_mod.Config, name: str) -> str:
     return f"{cfg.sdlc.dir}/practices/{name}.md"
+
+
+# what shown answers, each key with its sentence (beside the engine's own, the `practices` read's answer)
+SHOWN_KEYS: tuple[tuple[str, str], ...] = (
+    ("practices", "each practice: whether it applies and why, its rules (fixed by the factory, waived by the project) "
+                  "and the project's addendum (practice-set changes it)"),
+    ("problems", "what is wrong in its files"), ("addendum_lines", "how many lines an addendum may hold"))
 
 
 def shown(cfg: config_mod.Config) -> dict[str, Any]:

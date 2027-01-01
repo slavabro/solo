@@ -2908,6 +2908,16 @@ def person_waits(project_id: str, runs: Iterable[runlog.Run], since: dt.datetime
     return found
 
 
+# what ruler answers, each key with its sentence (the engine's `ruler` read's answer)
+RULER_KEYS: tuple[tuple[str, str], ...] = (
+    ("project", "the project's id"), ("since", "where the window starts (null: every run)"),
+    ("until", "where it ends (null: now)"),
+    ("flows", "each flow's measures: per task, machine time, waiting and queue time, failed runs by class, the share "
+              "of machine time on repeated steps, landings and failed rollouts, each step's time and failures, the "
+              "machine time lost by class (`lost`, `lost_parts`)"),
+    ("settings_changes", "the settings changes that landed in the window"))
+
+
 def ruler(project: sdlc.Project, repo: Path, since: dt.datetime | None, until: dt.datetime | None = None,
           process: str = "") -> dict[str, Any]:
     """The ruler: per flow of the project (or the one `process`), over the window [since, until), how long each task

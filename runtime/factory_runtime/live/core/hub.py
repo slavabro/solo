@@ -22,17 +22,19 @@ Frame = Push | Still | Beat
 class Measures:
     """What the hub shows about itself (the `live` read, in every face)."""
 
-    viewers: int  # streams open: a tab, an API client or a CLI watch each
-    keys: int  # reads watched, each read again at its period while watched
-    changes: int  # changes told (`changed`): one per key named, or one per kind when it names none
-    pushes: int
-    lag_last: float | None  # seconds from a change to its push being taken by a viewer; None: no push yet
-    lag_max: float | None
-    reconnects: int  # streams that came back: a subscription its client said resumes one it had (`resumed`)
-    since: float  # wall time the hub started: what the counts are counted since
-    # what a timer per open page would have asked instead (each viewer's quickest read's period, once per period it was
-    # open, the left included): beside `pushes`, the asks the stream saved
-    polls: int
+    viewers: int = field(metadata={"says": "streams open: a tab, an API client or a CLI watch each"})
+    keys: int = field(metadata={"says": "reads watched, each read again at its period while watched"})
+    changes: int = field(metadata={"says": "changes heard: one per key named, or one per kind when it names none"})
+    pushes: int = field(metadata={"says": "changes pushed to a page"})
+    lag_last: float | None = field(metadata={"says": "the seconds from the last change to its push being taken by a "
+                                                     "viewer (null before any)"})
+    lag_max: float | None = field(metadata={"says": "the worst of them (null before any)"})
+    reconnects: int = field(metadata={"says": "streams that came back: a subscription its client said resumes one it "
+                                              "had"})
+    since: float = field(metadata={"says": "the time the counts start, seconds since the epoch"})
+    # beside `pushes`, the asks the stream saved
+    polls: int = field(metadata={"says": "the asks a timer per open page would have made instead: each viewer's "
+                                         "quickest read's period, once per period it was open"})
 
 
 @dataclass(eq=False)

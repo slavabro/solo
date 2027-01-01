@@ -47,12 +47,13 @@ class RegistryError(ValueError):
 
 @dataclass(frozen=True)
 class Machine:
-    id: str
-    label: str
-    roles: tuple[str, ...]
-    joined_at: str
-    reported_at: str | None = None
-    report: dict[str, Any] = field(default_factory=dict)
+    """A machine of the fleet, as the `machines` read answers it (each field says itself)."""
+    id: str = field(metadata={"says": "the machine's fleet id"})
+    label: str = field(metadata={"says": "its label"})
+    roles: tuple[str, ...] = field(metadata={"says": "its roles in the fleet"})
+    joined_at: str = field(metadata={"says": "when it joined"})
+    reported_at: str | None = field(default=None, metadata={"says": "when it last reported about itself (null: never)"})
+    report: dict[str, Any] = field(default_factory=dict, metadata={"says": "what it last reported about itself"})
 
     @property
     def control_plane(self) -> bool:
