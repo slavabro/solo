@@ -25,8 +25,21 @@ OVER_BUDGET = "budget"
 OVERDUE = "overdue"
 
 
+def _root() -> Path:
+    """Where the runs' sessions folders live: beside the run log (so `FACTORY_RUNS_DB` moves both)."""
+    return stores.place(runlog.db_path().parent, "sessions")
+
+
 def folder(run_id: str) -> Path:
-    return stores.place(runlog.db_path().parent, "sessions") / run_id
+    return _root() / run_id
+
+
+def run_of(path: Path) -> str:
+    """The run whose sessions folder (`folder`) `path` is in, under the root `folder` writes to; "" for a path outside
+    one."""
+    base = _root()
+    parts = path.relative_to(base).parts if path.is_relative_to(base) else ()
+    return parts[0] if parts else ""
 
 
 def keep(run_id: str, step: str, client: str, session: str, at: int = 0) -> None:

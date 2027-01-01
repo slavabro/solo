@@ -59,7 +59,7 @@ already merged by message id.
 ## Detectors
 
 Thresholds are `[efficiency] thresholds.<name>` (defaults in `sfactory/config.py` `DEFAULT_THRESHOLDS`); any detector
-can be turned off with `[efficiency] disabled`. A finding below `min_usd` (0.25) is dropped, except the two counted ones.
+can be turned off with `[efficiency] disabled`. A finding below `min_usd` (0.25) is dropped, except the counted ones.
 
 | Detector | Fires when (default) | At stake |
 |---|---|---|
@@ -77,6 +77,7 @@ can be turned off with `[efficiency] disabled`. A finding below `min_usd` (0.25)
 | duplicate-effort | sessions in different worktrees of one repo editing `duplicate_shared_files` (3)+ of the same files (≥ `duplicate_overlap` 0.6 of the smaller set; files most sessions touch don't count) or on the same branch | the cluster's cost minus its biggest session |
 | permission-prompts | `permission_prompts` (5)+ calls waiting for approval (AskUserQuestion excluded) | counted; lists the commands to allowlist |
 | user-correction | a typed prompt matching a correction pattern (`no`, `stop`, `repeat` "I said", `wrong`, `revert`, `why did…`) or an interrupt | the work since the prompt before it; learning-loop candidates |
+| direct-read | a Read, Grep, Glob or shell command reaches the system's own data around the CLI: a store or place of the state folder (`stores.py`), the engine's log folder, its Temporal server's ports, its Compose containers; a run's checkout and the session's own run are its own | counted; names what was reached, per project; fix: a read in the engine's table |
 | runtime-repeat-prompt | `runtime_repeat_min` (3)+ calls with one `prompt_hash` | the repeats: a cache candidate |
 | runtime-expensive-model | an agent/task on `expensive_models` (`*opus*`), 5+ calls, median output ≤ `runtime_trivial_output_tokens` (500) | what its calls would cost less one tier down: their tokens at the next tier's list prices |
 | runtime-retry | calls with outcome error, retry or expired, or attempt > 1 | their cost |
@@ -84,6 +85,15 @@ can be turned off with `[efficiency] disabled`. A finding below `min_usd` (0.25)
 
 Skills and CLAUDE.md files loaded every session are measured as `base-context`; their sizes come from `skillcheck`
 and the judgement from `/factory:skills-review`.
+
+What counts as the system's own data for `direct-read` is derived at each scan from the owners of those facts, never a
+list of commands (`SystemData`, `system_data`): the state folder and its declared entries (`stores.state_dir`,
+`stores.entry_name`), the store files an environment variable names (`stores.path`), the engine's log folder
+(`engine.log_dir`), its Temporal server and UI ports (`engine.shared()`) and its Compose project (`engine.PROJECT`). A
+call keeps only the name of what it reached (`runs`, `logs`, `engine logs`, `temporal`, `engine containers`, or `state
+folder` for an undeclared entry), never its words. A run's checkout (`worktrees`) and anything of the session's own run
+(its outputs, its log) are the session's own work. Processes, a relative path after `cd`, a symlinked path and a
+Temporal CLI addressed from its environment are not recognised.
 
 ## Runtime usage schema (v2)
 

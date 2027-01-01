@@ -194,6 +194,12 @@ class StateFolderTest(unittest.TestCase):
         self.assertEqual(stores.undeclared(state), ["attachments", "attachments.json", "runs.db.bak", "runsx.db"])
         self.assertEqual(stores.undeclared(state / "missing"), [])
 
+    def test_entry_name_names_stores_places_and_nothing_else(self):
+        runs = stores.BY_NAME["runs"].version
+        names = {f"runs.v{runs}.db": "runs", f"runs.v{runs - 1}.db-wal": "runs", "tasks.db-shm": "tasks.db",
+                 "logs": "logs", "runsx.db": "", "attachments": ""}
+        self.assertEqual({n: stores.entry_name(n) for n in names}, names)
+
 
 class StoresTest(unittest.TestCase):
     def setUp(self):
