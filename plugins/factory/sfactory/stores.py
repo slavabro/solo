@@ -295,18 +295,21 @@ def _family(store: Store) -> re.Pattern[str]:
     return re.compile(rf"(?P<file>{re.escape(store.name)}(?:\.v(?P<v>\d+))?{re.escape(store.suffix)}){tail}")
 
 
+def entry_name(name: str) -> str:
+    """The declared name of `name`, an entry at the top of the state folder: the place's (a database's SQLite
+    companions folded in), the store's for any file of it whatever its version (`_family`), or "" when nothing here
+    declares it."""
+    bare = next((name.removesuffix(c) for c in SIDECARS if name.endswith(c)), name)
+    if bare in PLACE:
+        return bare
+    return next((s.name for s in STORES if _family(s).fullmatch(name)), "")
+
+
 def undeclared(state: Path) -> list[str]:
-    """The names at the top of the state folder `state` that nothing here declares, sorted: neither a place (with a
-    database's companions) nor any file of a store, whatever its version (`_family`)."""
+    """The names at the top of the state folder `state` that nothing here declares, sorted (`entry_name`)."""
     if not state.is_dir():
         return []
-    families = [_family(s) for s in STORES]
-    out = []
-    for entry in sorted(state.iterdir()):
-        bare = next((entry.name.removesuffix(c) for c in SIDECARS if entry.name.endswith(c)), entry.name)
-        if not (bare in PLACE or any(f.fullmatch(entry.name) for f in families)):
-            out.append(entry.name)
-    return out
+    return [entry.name for entry in sorted(state.iterdir()) if not entry_name(entry.name)]
 
 
 def _ids(db: Path, sql: str) -> set[str] | None:

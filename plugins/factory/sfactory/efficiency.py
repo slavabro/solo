@@ -24,6 +24,7 @@ import datetime as dt
 import functools
 import hashlib
 import json
+import os
 import re
 import shlex
 import statistics
@@ -46,11 +47,12 @@ from .ui import fmt as ui_fmt
 DETECTORS = (
     "repeat-read", "big-read", "oversized-result", "repeat-call", "retry-unchanged", "polling", "cache-rebuild",
     "long-context", "subagent-overspawn", "subagent-reread", "base-context", "duplicate-effort",
-    "permission-prompts", "user-correction",
+    "permission-prompts", "user-correction", "direct-read",
     "runtime-repeat-prompt", "runtime-expensive-model", "runtime-retry", "runtime-unused",
 )
-# Detectors that count events rather than dollars: reported by count, never dropped by min_usd.
-COUNTED = {"permission-prompts", "user-correction"}
+# Detectors that count events rather than dollars: reported by count, never dropped by min_usd. A direct read is a read
+# the CLI lacks whatever it cost.
+COUNTED = {"permission-prompts", "user-correction", "direct-read"}
 
 # Departments are functions (the org's, org.load: the one owner); the project is a separate dimension. Work with no
 # declared owner is the principal's own: the org's Direct bucket.
@@ -144,7 +146,8 @@ class Turn:
 
 @dataclass
 class Call:
-    """One tool call, reduced to what is safe to keep: no input values except paths and the command head."""
+    """One tool call, reduced to what is safe to keep: no input values except paths, the command head and the name of
+    the system's data it reached."""
 
     id: str
     name: str
@@ -158,6 +161,7 @@ class Call:
     error: bool = False
     prompted: bool = False  # the user had to approve it
     rejected: bool = False
+    reaches: str = ""  # the system's own data it reached directly, by name (SystemData.reached); "" for none
 
 
 @dataclass
@@ -256,6 +260,104 @@ def _tokens(text_len: int) -> int:
     return text_len // 4  # the same estimate skillcheck uses (bytes / 4)
 
 
+# The names a direct read gives what it reached outside the state folder's declared entries (stores.py names those).
+ENGINE_LOGS = "engine logs"
+TEMPORAL = "temporal"
+CONTAINERS = "engine containers"
+STATE_FOLDER = "state folder"  # the folder itself, or an entry of it nothing in stores.py declares
+CHECKOUTS = "worktrees"  # the place of the runs' checkouts: code, read through git, not the system's data
+HOST_PORT = re.compile(r"(?:[a-z][a-z0-9+.-]*://)?[\w.-]+:(\d+)(?:/\S*)?")
+COMMAND_SPLIT = re.compile(r"[=|;&<>()]")
+
+
+def _within(path: str, folder: str) -> bool:
+    return bool(folder) and (path == folder or path.startswith(folder.rstrip("/") + "/"))
+
+
+@dataclass(frozen=True)
+class SystemData:
+    """Where the factory keeps its own data on this machine, each with the name a finding gives it. It is derived at
+    each scan from the owners of those facts (`system_data`), never a list of commands. It is plain values, so it
+    travels to the reading processes."""
+
+    state: str  # stores.state_dir()
+    logs: str  # engine.log_dir()
+    home: str = ""  # the user's home folder, for a word that spells it $HOME
+    named: tuple[tuple[str, str], ...] = ()  # (file, store name): each store file an environment variable names
+    ports: tuple[int, ...] = ()  # the engine's Temporal server and UI host ports
+    compose: str = ""  # the engine's Docker Compose project
+
+    def own_run(self, cwd: str) -> str:
+        """The run a session works for: its worktree's folder name (runner.run_place:
+        worktrees/<project>/<flow>/<run>); "" for a session outside a run's worktree."""
+        path = os.path.normpath(cwd) if cwd else ""
+        if not _within(path, self.state):
+            return ""
+        parts = Path(path).relative_to(self.state).parts
+        return parts[3] if len(parts) > 3 and parts[0] == CHECKOUTS else ""
+
+    def reached(self, word: str, own: str = "") -> str:
+        """The name of the system's own data a path or a command word reaches; "" for none. It is one of: a store or
+        a place of the state folder by its declared name, the engine's logs, its Temporal server, its containers. A
+        path in a checkout, or of the session's own run (`own`, any part under the entry starting with it), is the
+        session's own work."""
+        if self.compose and re.fullmatch(rf"{re.escape(self.compose)}-[\w.-]+-\d+", word):
+            return CONTAINERS
+        if (m := HOST_PORT.fullmatch(word)) and int(m.group(1)) in self.ports:
+            return TEMPORAL
+        path = word.removeprefix("file:").split("?")[0]
+        for var, value in (("HOME", self.home), (stores.STATE_VAR, self.state)):  # only these two: another variable
+            for form in (f"${var}", f"${{{var}}}"):  # (a step's $FACTORY_OUT) meant the session's, not the scanner's
+                if path == form or path.startswith(form + "/"):
+                    path = value + path[len(form):]
+        if not path.startswith(("/", "~")):
+            return ""
+        full = os.path.normpath(os.path.expanduser(path))
+        named = dict(self.named)
+        if full in named:
+            return named[full]
+        if _within(full, self.logs):
+            return ENGINE_LOGS
+        if not _within(full, self.state):
+            return ""
+        parts = Path(full).relative_to(self.state).parts
+        if not parts:
+            return STATE_FOLDER
+        if parts[0] == CHECKOUTS or (own and any(p.startswith(own) for p in parts[1:])):
+            return ""
+        return stores.entry_name(parts[0]) or STATE_FOLDER
+
+    def reached_by(self, command: str, own: str = "") -> str:
+        """What a shell command reaches of the system's own data: the first of its words `reached` names, or the
+        engine's Compose project after `-p` / `--project-name`; "" for none."""
+        try:
+            words = shlex.split(command, comments=True)
+        except ValueError:
+            words = command.split()
+        parts = [p for w in words for p in COMMAND_SPLIT.split(w) if p]
+        for before, word in zip(["", *parts], parts):
+            if self.compose and before in ("-p", "--project-name") and word == self.compose:
+                return CONTAINERS
+            if found := self.reached(word, own):
+                return found
+        return ""
+
+
+def system_data() -> SystemData:
+    """Where the system keeps its own data on this machine, read from the owner of each fact: stores.py (the state
+    folder, its entries, the store files an environment variable names) and engine.py (its log folder, its Temporal
+    server's ports, its Compose project)."""
+    from . import engine  # read when a scan asks: it reads engine.toml
+
+    state = stores.state_dir()
+    shared = engine.shared()
+    return SystemData(
+        state=os.path.normpath(state), logs=os.path.normpath(engine.log_dir()), home=str(Path.home()),
+        named=tuple((os.path.normpath(stores.path(state, s.name)), s.name) for s in stores.STORES
+                    if s.env and os.environ.get(s.env)),
+        ports=(shared.server_port, shared.ui_port), compose=engine.PROJECT)
+
+
 TWO_WORD = {"git", "gh", "npm", "pnpm", "yarn", "make", "docker", "uv", "cargo", "go", "kubectl", "factory", "brew",
             "pip", "pip3", "poetry", "bun", "npx", "claude", "orca", "terraform", "helm", "skillcheck"}
 SKIP_SEGMENTS = {"cd", "pushd", "popd", "export", "source", ".", "set", "unset", "do", "then", "else", "done", "fi",
@@ -301,7 +403,7 @@ def _key(name: str, inp: dict) -> str:
     return hashlib.sha1((name + json.dumps(norm, sort_keys=True, default=str)).encode()).hexdigest()[:12]
 
 
-def _call(block: dict, ts: float, turn: int) -> Call:
+def _call(block: dict, ts: float, turn: int, system: SystemData | None = None, own: str = "") -> Call:
     name, inp = block.get("name", "?"), block.get("input") or {}
     call = Call(id=block.get("id", ""), name=name, ts=ts, turn=turn, key=_key(name, inp))
     if name in ("Read", *EDIT_TOOLS):
@@ -314,10 +416,13 @@ def _call(block: dict, ts: float, turn: int) -> Call:
         cmd = str(inp.get("command") or "")
         call.target = command_head(cmd)
         call.sleep = sum(float(s) for s in re.findall(r"(?:^|[\s;&|(])sleep\s+(\d+(?:\.\d+)?)", cmd))
+        call.reaches = system.reached_by(cmd, own) if system else ""
     elif name in SPAWN_TOOLS:
         call.target = str(inp.get("subagent_type") or "general-purpose")
     elif name == "Skill":
         call.target = str(inp.get("skill") or "")
+    if system and name in ("Read", "Grep", "Glob") and call.target:
+        call.reaches = system.reached(call.target, own)
     if call.target and not SAFE_WORD.match(call.target.replace(" ", "_")) and name not in ("Read", "Grep", "Glob", *EDIT_TOOLS):
         call.target = "?"
     return call
@@ -352,8 +457,10 @@ def _prompt_kind(record: dict, text: str) -> str:
     return "typed"
 
 
-def read_session(path: str, corrections: list[tuple[str, str]] | None = None) -> Session | None:
-    """One transcript, reduced (see the module docstring). None if it holds no model request."""
+def read_session(path: str, corrections: list[tuple[str, str]] | None = None,
+                 system: SystemData | None = None) -> Session | None:
+    """One transcript, reduced (see the module docstring). None if it holds no model request. With `system`, each
+    call that reached the system's own data keeps that data's name (`Call.reaches`), never the words that reached it."""
     p = Path(path)
     patterns = [(n, re.compile(rx, re.I)) for n, rx in (corrections or list(DEFAULT_CORRECTIONS.items()))]
     s = Session(id=p.stem, path=path)
@@ -405,7 +512,7 @@ def read_session(path: str, corrections: list[tuple[str, str]] | None = None) ->
                 t.cache_read = max(t.cache_read, int(usage.get("cache_read_input_tokens") or 0))
                 for b in msg.get("content") or []:
                     if isinstance(b, dict) and b.get("type") == "tool_use":
-                        c = _call(b, ts, by_msg[mid])
+                        c = _call(b, ts, by_msg[mid], system, system.own_run(s.cwd) if system else "")
                         t.n_tools += 1
                         s.calls.append(c)
                         calls[c.id] = c
@@ -689,6 +796,7 @@ class Scout:
         self.polling(s)
         self.cache(s)
         self.people(s)
+        self.direct(s)
 
     def reads(self, s: Session) -> None:
         last: dict[str, tuple[int, str]] = {}
@@ -814,6 +922,15 @@ class Scout:
             self.add(s, "user-correction", (tokens, usd), len(corrections),
                      f"{len(corrections)} corrections or interrupts of {sum(p.kind == 'typed' for p in s.prompts)} prompts",
                      items)
+
+    def direct(self, s: Session) -> None:
+        """The session's reads of the system's own data around the CLI, by what each reached (never its words)."""
+        calls = [c for c in s.calls if c.reaches]
+        if calls:
+            reached = Counter(c.reaches for c in calls)
+            self.add(s, "direct-read", _sum(s, calls), len(calls),
+                     f"{len(calls)} reads of the system's own data around the CLI ({len(reached)} sources)",
+                     _top(reached, len(reached)))
 
     # -- across sessions
 
@@ -1051,8 +1168,10 @@ class Report:
 
 
 def _read_all(paths: list[Path], corrections, workers: int) -> list[Session]:
-    """Each transcript read in a process of its own, `workers` at once: parsing holds the interpreter."""
-    found = atonce.run(_read_one, [(str(p), corrections) for p in paths], workers, processes=True)
+    """Each transcript read in a process of its own, `workers` at once: parsing holds the interpreter. Each reads
+    against where the system keeps its own data, derived once for the scan (`system_data`)."""
+    system = system_data()
+    found = atonce.run(_read_one, [(str(p), corrections, system) for p in paths], workers, processes=True)
     return [s for s in found if s]
 
 
@@ -1237,6 +1356,22 @@ def markdown(report: Report, top: int = 20) -> str:
         out += ["", "## Permission prompts", "",
                 f"{sum(f.count for f in perm)} approvals in {len(perm)} sessions; most asked: "
                 + ", ".join(_top(heads, 8))]
+    direct = [f for f in report.findings if f.detector == "direct-read"]
+    if direct:
+        out += ["", "## Direct reads of the system's data", "",
+                "Reads around the CLI, by what they reached: each is a read the CLI lacks.", "",
+                "| Project | Sessions | Reads | Reached |", "|---|---|---|---|"]
+        rows = []
+        for project in {f.project for f in direct}:
+            mine = [f for f in direct if f.project == project]
+            reached: Counter = Counter()
+            for f in mine:
+                for item in f.items:
+                    name, _, n = item.rpartition(" ×")
+                    reached[name] += int(n or 0)
+            rows.append((sum(f.count for f in mine), project, len(mine), reached))
+        for reads, project, n, reached in sorted(rows, key=lambda r: (-r[0], r[1]))[:top]:
+            out.append(f"| {project} | {n} | {reads} | {_cell(', '.join(_top(reached, len(reached))))} |")
     out += ["", "## By project", "", "| Project | Sessions | Cost | Subagents | Factory runs | Cache read share |",
             "|---|---|---|---|---|---|"]
     for r in report.projects:
@@ -1255,13 +1390,13 @@ def find_transcript(projects_dir: Path, session: str) -> Path | None:
 
 
 def timeline(s: Session) -> list[dict]:
-    """A session's tool calls, safe to show: names, paths, command heads, sizes and costs."""
+    """A session's tool calls, safe to show: names, paths, command heads, what they reached, sizes and costs."""
     rows = []
     for c in s.calls:
         tokens, usd = call_cost(s, c)
         rows.append({"turn": c.turn, "when": _when(c.ts), "tool": c.name, "target": rel(s, c.target),
-                     "span": c.span, "result_tokens": c.result_tokens, "error": c.error, "prompted": c.prompted,
-                     "sleep": c.sleep, "usd": round(usd, 4), "key": c.key})
+                     "span": c.span, "reaches": c.reaches, "result_tokens": c.result_tokens, "error": c.error,
+                     "prompted": c.prompted, "sleep": c.sleep, "usd": round(usd, 4), "key": c.key})
     return rows
 
 
@@ -1282,6 +1417,8 @@ FIXES = {
     "duplicate-effort": "one task, one worktree: check the task system before starting",
     "permission-prompts": "allowlist the safe read-only commands (`[agent] extra_allowed_tools` or the repo's settings)",
     "user-correction": "the rule that would have prevented it, where the session read its rules",
+    "direct-read": "a read in the engine's table (`engine/api.py` READS, served by `factory engine get`, the API and "
+                   "the Desk) for the fact the session went to the store, log, server or container for",
     "runtime-*": "a prompt cache, a cheaper model tier for the job, a retry policy, or dropping the unused job",
     "scan-error": "make the scan's source work again (the `[efficiency]` setting it names)",
 }
@@ -1304,9 +1441,10 @@ def patterns(report: Report, show: Callable[[str], str]) -> dict:
     symptom, and goes to the department that owns what it changes. Ranked by the machine time at stake (`seconds`),
     then by how many sessions it recurs in: time lost is what the principal optimises, so its $ is shown beside and
     never ranked by. Every pattern with time lost measured is kept, and a scan error (a pattern of its own): by what
-    was measured, no count. Each carries its class of time lost (`LOST_CLASS`), its typical fix and the timeline of its
-    worst session (`show`). One with no time measured is folded into `later` (`left` says how many), on a line with no
-    timeline: shown, not filed. `outcome` is `nothing` when none is kept."""
+    was measured, no count. Each carries its class of time lost (`LOST_CLASS`), its typical fix, the projects it was
+    found in with their events, and the timeline of its worst session (`show`). One with no time measured is folded
+    into `later` (`left` says how many), on a line with no timeline: shown, not filed. `outcome` is `nothing` when
+    none is kept."""
     groups: dict[tuple[str, str], list[Finding]] = {}
     for f in report.findings:
         groups.setdefault((f.department, f.detector), []).append(f)
@@ -1315,14 +1453,18 @@ def patterns(report: Report, show: Callable[[str], str]) -> dict:
         found.sort(key=lambda f: (-f.seconds, -f.count, -f.usd))
         sessions = list(dict.fromkeys(s for f in found for s in ([f.session] if f.session else f.sessions)))
         items = Counter(i for f in found for i in f.items)
+        projects: Counter = Counter()
+        for f in found:
+            projects[f.project] += f.count
         made.append({"department": department, "detector": detector, "lost": LOST_CLASS.get(detector, ""),
                      "seconds": round(sum(f.seconds for f in found), 1), "usd": round(sum(f.usd for f in found), 2),
                      "count": sum(f.count for f in found), "sessions": sessions,
+                     "projects": _top(projects, len(projects)),
                      "items": [i for i, _ in items.most_common()], "what": [f.what for f in found],
                      "fix": fix_for(detector)})
     made.sort(key=lambda p: (-p["seconds"], -len(p["sessions"]), -p["count"], p["department"], p["detector"]))
     made += [{"department": "", "detector": "scan-error", "lost": "", "seconds": 0.0, "usd": 0.0, "count": 1,
-              "sessions": [], "items": [e],
+              "sessions": [], "projects": [], "items": [e],
               "what": [e], "fix": fix_for("scan-error")} for e in report.errors]
     kept = [p for p in made if p["seconds"] > 0 or p["detector"] == "scan-error"]
     later = [p for p in made if p not in kept]
@@ -1353,6 +1495,7 @@ def write_patterns(made: dict, out) -> str:
                   f"- Time at stake: {_minutes(p['seconds'])}" + (f" ({p['lost']})" if p["lost"] else "")
                   + f" · ${p['usd']:,.2f} · {p['count']} times · {len(p['sessions'])} sessions",
                   f"- Typical fix: {p['fix']}"]
+        lines += [f"- Projects: {', '.join(p['projects'])}"] if p.get("projects") else []
         lines += [f"- Behind it: {', '.join(p['items'])}"] if p["items"] else []
         lines += [f"- {w}" for w in p["what"]]
         if p.get("worst"):
@@ -1369,7 +1512,7 @@ def write_patterns(made: dict, out) -> str:
 def session_for_show(cfg: Config, session: str) -> Session | None:
     """One session as `factory efficiency show` reads it, placed and owned; None when it has no model requests."""
     found = find_transcript(Path(cfg.efficiency.projects_dir).expanduser(), session)
-    s = read_session(str(found)) if found else None
+    s = read_session(str(found), system=system_data()) if found else None
     if s is not None:
         place(s)
         s.department = department_of(s, Org([s.repo_root]))
@@ -1384,6 +1527,7 @@ def show_text(s: Session) -> str:
     for r in timeline(s):
         flags = ("E" if r["error"] else "-") + ("P" if r["prompted"] else "-") + ("S" if r["sleep"] else "-")
         lines.append(f"{r['turn']:>5}  {r['when']:16}  {r['tool'][:12]:12}  {ui_fmt.tokens(r['result_tokens']):>7}  "
-                     f"{r['usd']:>7.3f}  {flags:5}  {r['target']}{' [' + r['span'] + ']' if r['span'] else ''}")
-    lines.append("flags: E = error, P = waited for approval, S = slept")
+                     f"{r['usd']:>7.3f}  {flags:5}  {r['target']}{' [' + r['span'] + ']' if r['span'] else ''}"
+                     f"{' reached ' + r['reaches'] if r['reaches'] else ''}")
+    lines.append("flags: E = error, P = waited for approval, S = slept; reached = the system's own data, read directly")
     return "\n".join(lines)

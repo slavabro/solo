@@ -785,13 +785,18 @@ def service_env() -> dict:
     }
 
 
+def log_dir() -> Path:
+    """The engine's own log folder: each build's worker log, and logs/retired/ for the retired builds' logs."""
+    return SHARE / "logs"
+
+
 def worker_log(build: str) -> Path:
     """A build's worker log: it lives with its build; retire keeps it in logs/retired/ (`keep_worker_log`)."""
-    return SHARE / "logs" / f"worker-{build}.log"
+    return log_dir() / f"worker-{build}.log"
 
 
 def retired_logs() -> Path:
-    return SHARE / "logs" / "retired"
+    return log_dir() / "retired"
 
 
 def keep_worker_log(build: str) -> None:

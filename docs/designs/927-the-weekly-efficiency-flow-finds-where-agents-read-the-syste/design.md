@@ -1,6 +1,6 @@
 # #927: The weekly efficiency flow finds where agents read the system's own data directly instead of through the CLI, and files the missing command
 
-**Design:** drafting
+**Design:** approved
 
 ## Description
 
@@ -686,15 +686,15 @@ a turn after the direct read, so it has a measured time. `test_every_detector_ha
 
 ## Implementation Checklist
 
-1. Add `entry_name` to `plugins/factory/sfactory/stores.py` and make `undeclared` use it.
-2. Add `log_dir()` to `plugins/factory/sfactory/engine.py` and build `worker_log` and `retired_logs` on it.
-3. Add `import os`, the `direct-read` entry in `DETECTORS` and `COUNTED`, `Call.reaches`, the constants, `_within`, `SystemData` and `system_data` to `plugins/factory/sfactory/efficiency.py`.
-4. Change `_call`, `read_session` and `_read_all` in `plugins/factory/sfactory/efficiency.py` to record `reaches`.
-5. Add `Scout.direct` and call it from `Scout.session` in `plugins/factory/sfactory/efficiency.py`.
-6. Add the `direct-read` fix to `FIXES`, `projects` to `patterns`, the "Projects" line to `write_patterns`, the section to `markdown`, and `reaches` to `timeline`, `show_text` and `session_for_show` in `plugins/factory/sfactory/efficiency.py`.
-7. Add the `direct-read` row and its paragraph to `docs/tasks/F-32-efficiency-scout.md`.
-8. Write tests 1 to 6 in `tests/test_efficiency.py`, test 7 in `tests/test_efficiency_patterns.py` and test 8 in `tests/repo/test_stores.py`.
-9. Run `pants test tests/test_efficiency.py tests/test_efficiency_patterns.py tests/repo/test_stores.py` and fix what they report.
+- [x] 1. Add `entry_name` to `plugins/factory/sfactory/stores.py` and make `undeclared` use it.
+- [x] 2. Add `log_dir()` to `plugins/factory/sfactory/engine.py` and build `worker_log` and `retired_logs` on it.
+- [x] 3. Add `import os`, the `direct-read` entry in `DETECTORS` and `COUNTED`, `Call.reaches`, the constants, `_within`, `SystemData` and `system_data` to `plugins/factory/sfactory/efficiency.py`.
+- [x] 4. Change `_call`, `read_session` and `_read_all` in `plugins/factory/sfactory/efficiency.py` to record `reaches`.
+- [x] 5. Add `Scout.direct` and call it from `Scout.session` in `plugins/factory/sfactory/efficiency.py`.
+- [x] 6. Add the `direct-read` fix to `FIXES`, `projects` to `patterns`, the "Projects" line to `write_patterns`, the section to `markdown`, and `reaches` to `timeline`, `show_text` and `session_for_show` in `plugins/factory/sfactory/efficiency.py`.
+- [x] 7. Add the `direct-read` row and its paragraph to `docs/tasks/F-32-efficiency-scout.md`.
+- [x] 8. Write tests 1 to 6 in `tests/test_efficiency.py`, test 7 in `tests/test_efficiency_patterns.py` and test 8 in `tests/repo/test_stores.py`.
+- [x] 9. Run `pants test tests/test_efficiency.py tests/test_efficiency_patterns.py tests/repo/test_stores.py` and fix what they report.
 
 ## Acceptance Criteria
 

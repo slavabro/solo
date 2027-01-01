@@ -64,6 +64,17 @@ class Patterns(unittest.TestCase):
     def test_nothing_found_ends_the_run_without_an_agent(self):
         self.assertEqual(efficiency.patterns(report([]), show=self.show)["outcome"], "nothing")
 
+    def test_a_direct_read_found_ends_the_first_step_found_with_the_engine_table_fix(self):
+        out = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        made = efficiency.patterns(report([found("direct-read", "Engineering", "s1", 0.0, items=["runs ×1"], seconds=6),
+                                           found("direct-read", "Engineering", "s2", 0.0, items=["logs ×1"], seconds=4)]),
+                                   show=self.show)
+        (p,) = made["patterns"]
+        self.assertEqual((made["outcome"], p["detector"], p["projects"]), ("found", "direct-read", ["shop ×2"]))
+        self.assertIn("`engine/api.py` READS", p["fix"])
+        efficiency.write_patterns(made, out)
+        self.assertIn("- Projects: shop ×2", (out / "patterns.md").read_text())
+
     def test_every_detector_has_its_typical_fix(self):
         self.assertEqual(set(efficiency.FIXES),
                          {d for d in efficiency.DETECTORS if not d.startswith("runtime-")} | {"runtime-*", "scan-error"})

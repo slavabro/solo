@@ -2,6 +2,7 @@
 
 import datetime as dt
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -13,7 +14,7 @@ from unittest import mock
 import isolation  # noqa: F401,E402 — the user's state is never touched (tests/isolation.py)
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
 
-from sfactory import cli, config, efficiency, usage  # noqa: E402
+from sfactory import cli, config, efficiency, engine, runner, stores, usage  # noqa: E402
 
 SECRET = "SECRET-ACCOUNT-4417"  # stands in for private data: must never reach any output
 MODEL = "claude-opus-4-5"
@@ -406,6 +407,84 @@ class ScopeAndPrivacyTests(Base):
         efficiency.place(s)
         self.assertNotIn(SECRET, efficiency.show_text(s) + json.dumps(efficiency.timeline(s)))
         self.assertNotIn(SECRET, repr(s))  # not even in memory
+
+
+class DirectReadTests(Base):
+    """A session that read the system's own data around the CLI: what it reached is derived from stores.py and
+    engine.py, and only its name is kept."""
+
+    def store_read(self, target: str, sid: str = "s1") -> Path:
+        t = Transcript(self.repo)
+        t.call("Bash", {"command": f'sqlite3 {target} "select * from runs where note = \'{SECRET}\'"'})
+        t.turn()  # the next request: the read's time is measured
+        return self.save(t, sid)
+
+    def test_a_command_on_a_declared_store_is_a_direct_read_named_by_the_store(self):
+        self.store_read(str(stores.path(stores.state_dir(), "runs")))
+        (hit,) = self.found(self.scan(), "direct-read")
+        self.assertEqual((hit.items, hit.count, hit.project), (["runs ×1"], 1, "local/repo"))
+        self.assertGreater(hit.seconds, 0)
+
+    def test_the_same_command_on_a_file_not_the_systems_finds_nothing(self):
+        self.store_read(str(self.repo / "runs.v5.db"))
+        self.assertEqual(self.found(self.scan(), "direct-read"), [])
+
+    def test_a_direct_read_keeps_no_argument_text(self):
+        store = str(stores.path(stores.state_dir(), "runs"))
+        path = self.store_read(store)
+        report = self.scan()
+        self.assertTrue(self.found(report, "direct-read"))
+        s = efficiency.read_session(str(path), system=efficiency.system_data())
+        efficiency.place(s)
+        self.assertIn("reached runs", efficiency.show_text(s))
+        for said in (json.dumps(report.as_dict()), efficiency.markdown(report), efficiency.show_text(s), repr(s)):
+            self.assertNotIn(SECRET, said)
+            self.assertNotIn(store, said)
+
+    def test_the_sessions_own_run_and_checkouts_are_its_own_work(self):
+        state = stores.state_dir()
+        own, other = "quality-fix-20270101-0000", "feature-delivery-20270101-0001"
+        mine, theirs = runner.run_place(state, "local/p", "x", own), runner.run_place(state, "local/p", "x", other)
+        outputs = stores.place(state, "outputs")
+        t = Transcript(mine.worktree)
+        for path in (outputs / own / "build.md", theirs.worktree / "app.py", mine.log):  # its own, a checkout
+            t.call("Read", {"file_path": str(path)})
+        t.call("Bash", {"command": "cat $FACTORY_OUT/x"})  # the session's variable, not the scanner's
+        t.call("Read", {"file_path": str(outputs / other / "build.md")})
+        t.call("Grep", {"pattern": SECRET, "path": str(theirs.log)})
+        t.turn()
+        self.save(t, "run1")
+        with mock.patch.dict(os.environ, {"FACTORY_OUT": str(outputs / other)}):
+            report = self.scan(all_repos=True)
+        (hit,) = self.found(report, "direct-read")
+        self.assertEqual((sorted(hit.items), hit.count), (["logs ×1", "outputs ×1"], 2))
+
+    def test_the_engines_server_containers_and_logs_are_named(self):
+        system = efficiency.system_data()
+        port = engine.shared().server_port
+        cases = {
+            f"temporal workflow list --address localhost:{port}": efficiency.TEMPORAL,
+            f"temporal workflow list --address localhost:{port + 1}": "",
+            f"docker logs {engine.PROJECT}-db-1": efficiency.CONTAINERS,
+            f"docker compose -p {engine.PROJECT} ps": efficiency.CONTAINERS,
+            f"docker compose --project-name={engine.PROJECT} ps": efficiency.CONTAINERS,
+            f"tail -n 50 {engine.log_dir() / 'worker-abc.log'}": efficiency.ENGINE_LOGS,
+            f"tail -n 50 {self.repo / 'worker-abc.log'}": "",
+        }
+        for command, name in cases.items():
+            self.assertEqual(system.reached_by(command), name, command)
+
+    def test_cli_scan_shows_direct_reads_by_project(self):
+        self.store_read(str(stores.path(stores.state_dir(), "runs")))
+        (self.repo / ".factory.toml").write_text(f'[efficiency]\nprojects_dir = "{self.projects}"\n')
+        import contextlib
+        import io
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(cli.main(["efficiency", "scan", "--repo", str(self.repo)]), 0)
+        text = out.getvalue()
+        self.assertIn("## Direct reads of the system's data", text)
+        self.assertIn("| local/repo | 1 | 1 | runs ×1 |", text)
 
 
 class RuntimeTests(Base):
