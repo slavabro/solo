@@ -145,7 +145,7 @@ class Run:
     project: str = field(metadata={"says": "the project it runs in, e.g. owner/repo"})
     root: str = field(metadata={"says": "the checkout it runs from"})
     process: str = field(metadata={"says": "the flow it runs"})
-    target: str = field(metadata={"says": "what it acts on (sfactory/targets.py): project, task or environment"})
+    target: str = field(metadata={"says": "what it acts on: project, task or environment"})
     subject: str = field(metadata={"says": "which one: a task's key, an environment's name (\"\": the project)"})
     who: str = field(metadata={"says": "who started it: desk, cli, token:<name> (the API), factory (a schedule, an "
                                        "event no person sent)"})
@@ -159,8 +159,8 @@ class Run:
     data: dict[str, str] = field(default_factory=dict, metadata={"says": "what it was given, by name"})
     depth: int = field(default=0, metadata={"says": "how deep it sits among the runs that started it (0: none did)"})
     workflow: str = field(default="", metadata={"says": "the engine's workflow running it (\"\" for a session's run)"})
-    held: str = field(default="", metadata={"says": "what it waits for besides a step (a HOLDS key); \"\" when "
-                                                   "nothing"})
+    held: str = field(default="", metadata={"says": f"what it waits for besides a step: one of {', '.join(HOLDS)} "
+                                                   "(\"\": nothing)"})
     trigger: str = field(default="manual", metadata={"says": "what started it: manual, schedule, event"})
     person: bool = field(default=False, metadata={"says": "a person started it (the Desk, the CLI, a person's API "
                                                          "token), not a script or a trigger"})

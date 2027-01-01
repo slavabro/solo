@@ -50,8 +50,12 @@ class TheDocumentIsTheTable(unittest.TestCase):
         in_runs, in_api = text[runs:api], text[api:]
         self.assertIn("### `runs`: GET /api/v1/runs", in_runs)
         self.assertIn("| `kind` | no | only runs of this kind |", in_runs)
+        self.assertIn("| Option | Required | What it is |", in_runs)
         self.assertIn("a list of items with these keys", in_runs)
+        self.assertIn("| Key | Always there | What it is |", in_runs, "an answer's key is there or not, never sent")
+        self.assertNotIn("| Key | Required |", text)
         self.assertIn("| `id` | yes | the run's id |", in_runs)
+        self.assertIn("| Field | Required | What it is |", in_runs)
         self.assertIn("    factory engine get /runs kind=waiting", in_runs)
         self.assertIn("### `flow-stop`: POST /api/v1/runs/stop", in_runs)
         self.assertIn("It previews first", in_runs)

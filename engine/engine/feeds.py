@@ -25,6 +25,7 @@ from temporalio.client import Client, WorkflowExecutionStatus
 from temporalio.common import WorkflowIDConflictPolicy, WorkflowIDReusePolicy
 from temporalio.service import RPCError, RPCStatusCode
 
+from engine import rescue
 from engine.models import MACHINE, EmitInput, FeedRef, FeedResult, FeedState
 from engine.readings import Readings
 from engine.settings import TASK_QUEUE, EngineSettings
@@ -167,9 +168,11 @@ class FeedView:
     read_at: float | None = field(metadata={"says": "the workflow time of its last read, epoch seconds (null: never)"})
     push: bool = field(metadata={"says": "whether a webhook tells it of change, besides the pull"})
     why_not_push: str = field(metadata={"says": "why it pulls only (\"\": it is pushed to)"})
-    verdict: str = field(default="", metadata={"says": "what its last read holds of its subject, apart from its news "
-                                                       "(FeedResult.verdict)"})
-    reason: str = field(default="", metadata={"says": "that verdict's kind, as data (FeedResult.reason)"})
+    verdict: str = field(default="", metadata={"says": "a state its last read holds of its subject, kept apart from "
+                                                       "its news: for delivery, what the engine's rescue does or why "
+                                                       "not, when a repo is ahead of the engine (\"\": none is)"})
+    reason: str = field(default="", metadata={"says": "that verdict's kind, as a word: for delivery, one of "
+                                                      f"{', '.join(rescue.Reason)} (\"\": a feed that holds none)"})
 
 
 async def status(client: Client, kind: str, subject: str) -> dict[str, Any]:
