@@ -13,6 +13,14 @@ import tempfile
 import unittest
 from pathlib import Path
 
+# The test tool gives a test its import roots as folders relative to its sandbox (Pants: `.`, `engine`,
+# `plugins/factory`, `runtime`, `tests`), which a child started in another folder (a Desk in engine/, `python -c` in a
+# test's folder) would look for there. Each reaches every child as the absolute folder it is, ahead of what the child is
+# given; a run with no relative root (unittest from the checkout) changes nothing (tests/test_child_roots.py).
+_ROOTS = [os.path.abspath(p) for p in sys.path if p and not os.path.isabs(p)]
+if _ROOTS:
+    os.environ["PYTHONPATH"] = os.pathsep.join([*_ROOTS, *filter(None, [os.environ.get("PYTHONPATH")])])
+
 # The tests may run inside a flow step (an agent proving its build runs `factory verify`), whose environment names its run: a test
 # that asks "am I inside a flow step?" must get the answer it sets up, not the one it was launched under. What a run's environment
 # sets is cleared before any module reads it; IN_A_RUN keeps whether the tests were launched from one, for the few that need the host

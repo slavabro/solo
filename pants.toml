@@ -1,6 +1,9 @@
 [GLOBAL]
 pants_version = "2.33.2"
 backend_packages = ["pants.backend.python"]
+# Pants leaves every folder whose name starts with a dot out of every sandbox (its default pants_ignore, `.*/`): the
+# dot-folders a module reads are let back in here (the plugin's manifest, the workflows)
+pants_ignore.add = ["!.claude-plugin/", "!.github/"]
 
 [source]
 # the import roots: the repo (a sketch under docs/), tests (helpers by top-level name: `import isolation`), the

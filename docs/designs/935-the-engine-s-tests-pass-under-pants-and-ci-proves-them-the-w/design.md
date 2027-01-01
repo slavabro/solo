@@ -1,6 +1,6 @@
 # #935: The engine's tests pass under Pants and CI proves them the way a machine runs them
 
-**Design:** drafting
+**Design:** approved
 
 ## Description
 
@@ -303,13 +303,13 @@ Fixtures reused: `leftovers.Folder` and `Isolated` in `engine/tests/test_desk.py
 
 ## Implementation Checklist
 
-1. Add `pants_ignore.add = ["!.claude-plugin/", "!.github/"]` to `[GLOBAL]` in `pants.toml`, with its comment.
-2. Rewrite `engine/BUILD` as shown.
-3. Rewrite `plugins/factory/BUILD` as shown.
-4. Add the absolute-roots block to `tests/isolation.py`.
-5. Create `tests/test_child_roots.py`.
-6. Change `Isolated` and add `AnIsolatedDeskReadsNoCheckoutOfItsOwn` in `engine/tests/test_desk.py`.
-7. Run the tests named in Testing Approach and fix what they report:
+1. [x] Add `pants_ignore.add = ["!.claude-plugin/", "!.github/"]` to `[GLOBAL]` in `pants.toml`, with its comment.
+2. [x] Rewrite `engine/BUILD` as shown.
+3. [x] Rewrite `plugins/factory/BUILD` as shown.
+4. [x] Add the absolute-roots block to `tests/isolation.py`.
+5. [x] Create `tests/test_child_roots.py`.
+6. [x] Change `Isolated` and add `AnIsolatedDeskReadsNoCheckoutOfItsOwn` in `engine/tests/test_desk.py`.
+7. [x] Run the tests named in Testing Approach and fix what they report:
    - `(cd engine && python -m unittest tests.test_desk.AnIsolatedDeskReadsNoCheckoutOfItsOwn tests.test_desk.GitHubReadTest tests.test_isolation tests.test_pin tests.test_pins)`
      under unittest;
    - tests 1, 2 and 4 under Pants, in this run's tests step.

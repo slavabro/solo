@@ -577,7 +577,12 @@ class CasesTest(unittest.TestCase):
 
 class Isolated:
     """The desk's token, engine.toml and builds in a temp dir, never this machine's own install; and its Desk never
-    reaches this machine's own engine: a test that needs Temporal names its test server's address."""
+    reaches this machine's own engine: a test that needs Temporal names its test server's address. The installed
+    source is a fixture checkout with an origin of its own: with none recorded, the deploy source falls back to the
+    checkout this code runs from (sfactory/engine.py `deploy_source`) and reads its git origin, which a test's sandbox
+    does not have and a CI checkout has as the real repository."""
+
+    ORIGIN = "https://forge.invalid/o/factory.git"
 
     def isolate(self, case: unittest.TestCase) -> Path:
         tmp = leftovers.Folder()
@@ -600,7 +605,25 @@ class Isolated:
             patch = mock.patch.object(install, name, value)
             patch.start()
             case.addCleanup(patch.stop)
+        checkout = base / "checkout"
+        subprocess.run(["git", "init", "-q", str(checkout)], check=True)
+        subprocess.run(["git", "-C", str(checkout), "remote", "add", "origin", self.ORIGIN], check=True)
+        install.SOURCE.write_text(f"{checkout}\n")
         return base
+
+
+class AnIsolatedDeskReadsNoCheckoutOfItsOwn(unittest.TestCase, Isolated):
+    def test_its_deploy_plan_comes_from_the_fixtures_source_whatever_checkout_runs_the_tests(self):
+        from sfactory import enginedeploy, gitfacts
+
+        base = self.isolate(self)
+        elsewhere = leftovers.Folder()
+        self.addCleanup(elsewhere.cleanup)
+        with mock.patch.object(install, "FACTORY", Path(elsewhere.name)):  # no git, as a test's sandbox is
+            got = enginedeploy.plan(base)
+            origin = gitfacts.origin_url(Path(install.recorded_source() or ""))
+        self.assertIsNotNone(got)
+        self.assertEqual(origin, self.ORIGIN)
 
 
 class Served:
