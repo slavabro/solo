@@ -318,18 +318,18 @@ Fixtures reused: `leftovers.Folder` and `Isolated` in `engine/tests/test_desk.py
 
 ## Acceptance Criteria
 
-- [ ] `pants test engine/tests::` passes on a machine: this run's tests step, which selects every engine test because
+- [x] `pants test engine/tests::` passes on a machine: this run's tests step, which selects every engine test because
   `engine/BUILD` changed.
-- [ ] `engine/BUILD` declares `infra`, `lock` and `histories`, and each engine module that names one of them, or
+- [x] `engine/BUILD` declares `infra`, `lock` and `histories`, and each engine module that names one of them, or
   `docs/`, `home/` or `tests/test_runlog.py`, declares it in its own entry.
-- [ ] `plugins/factory/BUILD` declares `engine:infra` and `//:home` on `sfactory/engine.py`, and `//:home` on
+- [x] `plugins/factory/BUILD` declares `engine:infra` and `//:home` on `sfactory/engine.py`, and `//:home` on
   `sfactory/org.py`, each keeping `:data`.
-- [ ] `pants.toml` re-includes `.claude-plugin/` and `.github/`, and `GitHubReadTest` passes under Pants.
-- [ ] A child process a test starts imports the sandbox's roots from any folder (`tests/test_child_roots.py`). So
+- [x] `pants.toml` re-includes `.claude-plugin/` and `.github/`, and `GitHubReadTest` passes under Pants.
+- [x] A child process a test starts imports the sandbox's roots from any folder (`tests/test_child_roots.py`). So
   `test_figures_imports_no_page`, `DeskRestartTest` and `engine/tests/test_isolation.py` pass under Pants.
-- [ ] `Isolated` records a fixture source with its own origin, and no Desk test reads the running checkout's git
+- [x] `Isolated` records a fixture source with its own origin, and no Desk test reads the running checkout's git
   (test 3). `ClockTest` and `test_live_reads` pass under Pants.
-- [ ] No engine test is skipped, removed or retried. CI's workflow and `.factory.toml` are unchanged.
+- [x] No engine test is skipped, removed or retried. CI's workflow and `.factory.toml` are unchanged.
 
 ## Open Questions
 
