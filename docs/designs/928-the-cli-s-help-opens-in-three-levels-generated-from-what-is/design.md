@@ -1703,40 +1703,40 @@ page = "/design"
 
 ## Acceptance Criteria
 
-- [ ] `plugins/factory/sfactory/cli.py` dispatches every top-level command through `COMMANDS`. It has no `if argv[…]`
+- [x] `plugins/factory/sfactory/cli.py` dispatches every top-level command through `COMMANDS`. It has no `if argv[…]`
       chain, no usage docstring and no placeholder subparser. Every entry names a topic of `topics.TOPICS`, a sentence
       and an example (tests 1 and 2).
-- [ ] `factory` alone prints every topic of `topics.TOPICS`, one line each, with the listed commands in it and the
+- [x] `factory` alone prints every topic of `topics.TOPICS`, one line each, with the listed commands in it and the
       `factory find WORDS` line, without asking the engine (test 1). `factory --help` still starts with
       `usage: factory`.
-- [ ] `factory TOPIC` prints that topic's commands and each of the engine's reads, actions and streams in it, one line
+- [x] `factory TOPIC` prints that topic's commands and each of the engine's reads, actions and streams in it, one line
       each, with the command that runs it. Without a build, it prints the commands and why the rest is missing
       (tests 3 and 12).
-- [ ] `factory COMMAND --help` ends with `Example:` and the command's example, or keeps a non-zero status with no
+- [x] `factory COMMAND --help` ends with `Example:` and the command's example, or keeps a non-zero status with no
       example (tests 2 and 16). `factory engine get PATH --help` and `factory engine do NAME --help` print that
       entry's options or fields, its answer and one example. `factory engine get --help` says that `get /` lists every
       read and action (test 15).
-- [ ] The `/` read's `words` option (`GET /api/v1/?words=…`, `factory engine get / words=…`) finds the `costs` read for
+- [x] The `/` read's `words` option (`GET /api/v1/?words=…`, `factory engine get / words=…`) finds the `costs` read for
       "cost", the `ruler` read for "time lost" and the `kept` read for "a run's output file" (test 13), and
       `factory find WORDS` prints what it found after the CLI's own topics and commands, each with the command that
       runs it (test 6).
-- [ ] `factory run`, `factory task list`, `factory engine log` and `factory engine schedules` each answer with nearest
+- [x] `factory run`, `factory task list`, `factory engine log` and `factory engine schedules` each answer with nearest
       existing ones and the `factory find` line, exit 2, and never with the usage (tests 4, 5, 9 and 14); so do a wrong
       word to `factory cost`, `factory evals` and `factory dispatch` (test 18).
-- [ ] The one hidden command, `dispatch`, says why in its `Command.hidden`. `find` still returns it with that reason
+- [x] The one hidden command, `dispatch`, says why in its `Command.hidden`. `find` still returns it with that reason
       (test 1).
-- [ ] No module of `plugins/factory/sfactory` or `engine/engine` builds or subclasses an `ArgumentParser` outside
+- [x] No module of `plugins/factory/sfactory` or `engine/engine` builds or subclasses an `ArgumentParser` outside
       `cliparse.py`, with no exception (test 8).
-- [ ] The commands named like a topic are exactly `engine`, `fleet`, `ci` and `flows`, and each needs a subcommand
+- [x] The commands named like a topic are exactly `engine`, `fleet`, `ci` and `flows`, and each needs a subcommand
       (test 17).
 - [ ] The Desk's sample server, on `cliparse.Parser`, still starts and serves its design page as before
       (look:preview-serves).
-- [ ] `engine/engine/api.py` declares no topic. Its entries name topics from `plugins/factory/sfactory/topics.py`, and
+- [x] `engine/engine/api.py` declares no topic. Its entries name topics from `plugins/factory/sfactory/topics.py`, and
       every topic there holds an entry but those of the closed list `NO_ENTRY_YET`, which the API document still
       lists (tests 10 and 11).
-- [ ] `plugins/factory/skills/find/SKILL.md` is model-invocable. Its description names `factory find WORDS`, and it is
+- [x] `plugins/factory/skills/find/SKILL.md` is model-invocable. Its description names `factory find WORDS`, and it is
       among what a session of a fixture project loads (test 7). `skillcheck . --strict` passes with it (no SC019).
-- [ ] `CLAUDE.md` has the pointer line naming `factory find WORDS`, after its opening paragraph, and the command it
+- [x] `CLAUDE.md` has the pointer line naming `factory find WORDS`, after its opening paragraph, and the command it
       names exists (test 20).
 
 ## Open Questions
