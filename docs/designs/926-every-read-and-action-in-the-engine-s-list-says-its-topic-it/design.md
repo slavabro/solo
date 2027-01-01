@@ -1011,3 +1011,9 @@ The existing tests that call reads through `perform`, and must keep passing with
   `20270101T090000Z`. After 09:00 UTC on 1 Jan the old build sorted newer than the deploy, and `production-rollback`
   had nothing to go back to. The world now dates each build from the deploy's id (`test_every_entry.py`), so the
   test passes at any hour.
+- [ ] The build, sent back by the tests step again (1 Jan, build 3), with 282 failures of the same classes. That run
+  tested `04b18f6`, which does not hold #935. Its log was written at 14:59:08, and the merge of main that brings #935
+  (`6b0efae`) came at 14:59:09. Every failure is one of #935's causes: the compose file or the histories missing from
+  the sandbox, `docs/`, the manifest, a child's import roots, the recorded install source, and the Desk's scan of
+  this machine's transcripts. This build's own test failed only on the compose file, which `tests/devserver.py` now
+  declares (`:infra`). Recommended: change nothing. The next tests step runs on `6b0efae`.
