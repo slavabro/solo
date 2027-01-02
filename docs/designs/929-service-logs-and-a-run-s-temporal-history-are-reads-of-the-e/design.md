@@ -25,17 +25,20 @@ so do the Temporal core's own lines.
 | 1 | `plugins/factory/sfactory/pagecursor.py` | Create | The one opaque cursor of a paged read: `encode(of, position)` and `decode(cursor, of)`. A cursor another read wrote, or one typed by hand, is refused in the caller's words. |
 | 2 | `plugins/factory/sfactory/servicelog.py` | Create | Owns the service log's one line format. The writer: `Formatter`, `handler`, `setup`, and prints turned into records. The reader: `read` pages records newest first across logs, by level, time window and Temporal execution. |
 | 3 | `plugins/factory/sfactory/engine.py` | Modify | `desk_log()`, `agent_log()` and `service_logs()`: every service log on the machine, by its service's name. `desk_service` and `agent_service` take their log from the first two. `engine_argv()`: the worker's and the Desk's services run their module through `engine.logsetup`, which starts their logging first. |
-| 4 | `plugins/factory/sfactory/agent.py` | Modify | The fleet agent's loop starts with `servicelog.setup()`, so its lines are records in the format. |
+| 4 | `plugins/factory/sfactory/agent.py` | Modify | The fleet agent's loop starts with `servicelog.setup()`, so its lines are records in the format. Its two failure lines log through `logging` at their level (error when it stops, warning when it tries again). |
 | 5 | `engine/engine/factory.py` | Modify | Re-exports `pagecursor` and `servicelog` to the engine, as it does every other sfactory module. |
-| 6 | `engine/engine/logsetup.py` | Create | How an engine service runs (`python -m engine.logsetup MODULE ARG…`): it starts the format, with each record's Temporal work as fields and the Temporal core's lines forwarded into it, then runs MODULE as `python -m MODULE ARG…` would. The worker's and the Desk's own code is unchanged. |
+| 6 | `engine/engine/logsetup.py` | Create | How an engine service runs (`python -m engine.logsetup MODULE ARG…`): it starts the format, with each record's Temporal work as fields and the Temporal core's lines forwarded into it, then runs MODULE as `python -m MODULE ARG…` would. The worker's and the Desk's own code starts no logging. |
 | 7 | `engine/engine/history.py` | Create | A Temporal execution as a read names it (`Execution`). Also one page of an execution's history, and an event in Temporal's JSON form with its payloads decoded and its text redacted. |
-| 8 | `engine/engine/ops.py` | Modify | `run_executions`, the one owner of which executions drive a run (`run_woke` now uses it). Adds `run_history` and `logs`, with `RUN_HISTORY_KEYS` and `LOGS_KEYS`. |
-| 9 | `engine/engine/api.py` | Modify | The `logs` and `run-history` reads, with their options, answer keys and examples. Adds the handlers `_logs` and `_run_history`, the `_per` helper (which `_page` now uses), and `CURSOR`. |
-| 10 | `engine/tests/test_every_entry.py` | Modify | The World writes one Desk record for the `logs` example, and points `log_dir` at its own folder so the test never reads this machine's logs. |
-| 11 | `engine/tests/test_run_reads.py` | Create | Both reads on a fixture engine: a fixture workflow with a timer and a failed activity, a worker whose records are written in the format, and `event_json` on a kept history. |
-| 12 | `tests/test_servicelog.py` | Create | The format and the reader: one JSON record per line, prints as records, newest first, level, window and execution, paging that reaches every record once, lines outside the format, and cursors. |
-| 13 | `tests/test_engine_install.py` | Modify | `service_logs` lists the Desk's, the agent's and each build's worker log, a retired build's too, and never a service with no file. The Desk's and the worker's argv assertions (launchd, systemd) name `engine.logsetup` before their module. |
-| 14 | `docs/designs/engine.md` | Modify | A "Service logs" paragraph: the one format, who writes it, and the `logs` and `run-history` reads. It replaces the bare path list. |
+| 8 | `engine/engine/ops.py` | Modify | `run_executions`, the one owner of which executions drive a run (`run_woke` now uses it), and `_why_none_held`, the one reason both reads give when Temporal lists none. Adds `run_history` and `logs`, with `RUN_HISTORY_KEYS` and `LOGS_KEYS`. |
+| 9 | `engine/engine/api.py` | Modify | The `logs` and `run-history` reads, with their options, answer keys and examples. Adds the handlers `_logs` and `_run_history`, the `_per` helper (which `_page` now uses), `CURSOR`, and the window's shared parts (`since_field`, `UNTIL`, `_window`), which the `ruler` read now uses too. |
+| 10 | `engine/engine/desk/__main__.py` | Modify | Its two failure lines (`not serving`, `can't listen`) log through `logging.getLogger("engine.desk")` at error, with the same words. Its `serving on` line stays a print. |
+| 11 | `engine/engine/desk/server.py` | Modify | Its failure lines log through the same logger at their level, with the same words: `can't hear other processes' changes` (warning), `api … failed` and a 5xx in `log_request` (error), and `log_message` (warning). The `stopping; waiting` line stays a print. |
+| 12 | `engine/tests/test_every_entry.py` | Modify | The World writes one Desk record for the `logs` example, and points `log_dir` at its own folder so the test never reads this machine's logs. |
+| 13 | `engine/tests/test_run_reads.py` | Create | Both reads on a fixture engine: a fixture workflow that continues as new once, with a timer and a failed activity; a worker whose records are written in the format; `event_json` on a kept history; `temporal_context`; redaction and each log's size; every row of the Errors table. |
+| 14 | `engine/tests/servicefixture.py` | Create | A module test 17 runs as a service: it prints to stdout and to stderr, logs a warning, then raises. |
+| 15 | `tests/test_servicelog.py` | Create | The format and the reader: one JSON record per line, prints as records, newest first, level, window and execution, paging that reaches every record once, lines outside the format, and cursors. |
+| 16 | `tests/test_engine_install.py` | Modify | `service_logs` lists the Desk's, the agent's and each build's worker log, a retired build's too, and never a service with no file. The Desk's and the worker's argv assertions (launchd, systemd) name `engine.logsetup` before their module. Every service `sfactory/engine.py` declares is held to the format (test 22). |
+| 17 | `docs/designs/engine.md` | Modify | A "Service logs" paragraph: the one format, who writes it, and the `logs` and `run-history` reads. It replaces the bare path list. |
 
 None of these files holds the project's rules (no skill, `.factory.toml`, `.factory/` or `CLAUDE.md`).
 
@@ -83,13 +86,17 @@ only when the record has them.
   as `python -m` would (`runpy.run_module(..., run_name="__main__", alter_sys=True)`), so logging is started before
   either makes a Temporal client. This is the wrapper pattern of `coverage run -m` and `opentelemetry-instrument`.
   Being a service is what gives a process its logging, so `python -m engine.desk` run by hand (as
-  `engine/tests/test_desk.py` does) still writes plain text to its terminal. It also leaves the Desk's and the
-  worker's code unchanged: the worker's own `logging.basicConfig` does nothing once the root logger has a handler.
-  `servicelog.setup()` is called by the fleet agent, which runs without Temporal.
+  `engine/tests/test_desk.py` does) still writes plain text to its terminal. Neither module's code starts logging:
+  the worker's own `logging.basicConfig` does nothing once the root logger has a handler. `servicelog.setup()` is
+  called by the fleet agent, which runs without Temporal. Test 22 holds every service to one of the two.
   - Both remove any other root handler, so a record is written once, at INFO and above.
-  - Both turn `sys.stdout` (INFO, logger `stdout`) and `sys.stderr` (WARNING, logger `stderr`) into records, as
-    Celery's worker does with its output. So the Desk's `print(..., file=sys.stderr)` and the sfactory code's
-    `print("factory: …")` inside activities become records with no change at the call sites.
+  - Both turn `sys.stdout` (logger `stdout`) and `sys.stderr` (logger `stderr`) into records at INFO, as Celery's
+    worker does with its output. The logger says which stream a line took. A stream is not a level: the services
+    print routine lines to stderr (the Desk's `serving on …`, the sfactory code's `print("factory: …")` inside
+    activities), and a level taken from the stream would answer them to `level=warning`. So prints become records
+    with no change at their call sites, and the lines that are warnings or errors say so through `logging` at their
+    level: the Desk's failure lines (`engine/engine/desk/`, logger `engine.desk`, same words) and the agent's. Run by
+    hand with no handler set, `logging`'s last-resort handler writes those same words to stderr, as today.
   - Both log an exception no code caught (`sys.excepthook`, `threading.excepthook`) as a CRITICAL record with its
     traceback.
 - **Temporal context.** Temporal's own loggers already put their context on each record as a field:
@@ -128,12 +135,15 @@ only when the record has them.
   and the window is narrowed to start at the earliest execution's start: no line of an execution can be written
   before it started. This one option needs the engine, so it goes through `ctx.on_engine`, and with the engine down
   the face answers 503 `engine-down`. Every other option reads files only and answers while the engine is off.
+  When Temporal lists no execution of a run the run log knows, the read answers at once with no lines and the same
+  `says` as `run-history` (`ops._why_none_held`), and reads no file.
 - **Cursor.** The cursor is `pagecursor.encode("logs", {"ends": {name: byte}})`. For each log, it holds the byte
   where the next read ends: the start of the last record a page took from that log, or the log's size for a log
   the page took none from. A log that appeared after the first page holds only newer records, so it is left out.
   Lines appended after the first page do not shift later pages.
 - **Redaction.** `message` and `exception` go through `endings.redact` (credentials out, the home folder written
-  `~`), as every face's ending text does.
+  `~`), as every face's ending text does. The other fields are names the code writes (logger, workflow id,
+  activity type), and are answered as written.
 
 ### The `run-history` read
 
@@ -162,8 +172,12 @@ only when the record has them.
   - Every string goes through `endings.redact`, because stack traces name the machine's paths.
 - **None held.** When Temporal holds no execution, the run log decides what the read answers:
   - The run log does not know the run either: 404 `not-found`.
-  - The run log knows it: `executions` is `[]` and `says` gives the reason. Either the run started no workflow
-    (`run.workflow` is empty), or Temporal's retention (`retention_days`, engine.toml) has passed its history.
+  - The run log knows it: `executions` is `[]` and `says` gives the reason, from the run log's facts
+    (`ops._why_none_held`, which `logs` with `run` also uses):
+    - the run started no workflow (`run.workflow` is empty);
+    - it ended more than `retention_days` (engine.toml) ago, so Temporal's retention has passed its history;
+    - otherwise, Temporal lists no execution carrying its `FactoryRun`: a workflow that started moments ago is
+      listed a little later, or its workflow never recorded the run.
 - **No copy is kept.** Every page is read from Temporal when it is asked for. No store, reading or cache is added.
 
 ### Decisions
@@ -172,11 +186,11 @@ only when the record has them.
 |---|---|---|
 | Where the log's facts come from | One JSON record per line, written by each service (`servicelog`), with the Temporal context as fields. | Filtering by level, time and run needs those facts on the line. Today only the worker's lines carry a time and a level, and none carry a run. Parsing free text would guess; this fixes the cause. JSON lines can be read backwards line by line and hold a traceback in one line. |
 | How a line is tied to a run | By the Temporal execution the record was written in, matched to the run's executions in Temporal. | Temporal already puts the execution on every activity and workflow record. Activity info has no search attributes, so the run id cannot be stamped without new plumbing through each activity's input. Temporal owns which executions drive a run. |
-| Where a service's logging starts | The service's argv runs its module through `engine.logsetup` (`install.engine_argv`). | Logging is a property of running as a service, so the service definition is where it is set, once, for the worker and the Desk alike. Neither module's code changes, and a module run by hand keeps its terminal output. This is the pattern of `coverage run -m` and `opentelemetry-instrument`. Calling `start()` in each module's `main` would touch the Desk's code, and the rule that every service logs one format would then live in two places. |
-| Prints | Turned into records at the stream (INFO from stdout, WARNING from stderr). | One writer, with no edit at dozens of print sites. Celery's `worker_redirect_stdouts` is the same pattern and uses the same level. |
+| Where a service's logging starts | The worker's and the Desk's argv run their module through `engine.logsetup` (`install.engine_argv`). The fleet agent, which runs from the checkout without Temporal, calls `servicelog.setup()` at its loop's start. | Logging is a property of running as a service, so the service definition is where it is set, once, for the worker and the Desk alike. Neither module starts logging itself, and a module run by hand keeps its terminal output. This is the pattern of `coverage run -m` and `opentelemetry-instrument`. There are two entry points, one per runtime (the engine's venv, the checkout). Test 22 holds them together: it goes over every `hostos.Service` that `sfactory/engine.py` declares and fails for one that reaches neither. |
+| Prints | Turned into records at the stream, at INFO, under the logger `stdout` or `stderr`. | One writer, with no edit at dozens of print sites. A stream is not a level: routine lines go to stderr, so the level a record has is the one its writer states. The lines that are warnings or errors log at their level. Celery's `worker_redirect_stdouts` is the same redirect. Its one level for both streams (`worker_redirect_stdouts_level`, WARNING by default) is left, for the same reason. |
 | Temporal core lines | Forwarded to Python logging at the SDK's default level. | They arrive today as raw ANSI lines. The SDK's own `LogForwardingConfig` is the mechanism built for this, and no level of ours is chosen. |
 | The level written | INFO, the level `basicConfig` writes today. | Unchanged behaviour. The read's `level` filters what is written. Writing DEBUG would fill the log with the SDK's and urllib's lines that nothing asks for (Open Questions). |
-| Paging | An opaque cursor (`cursor=` in, `next` out) and `per` (the existing `PER` field, default `ui_list.Spec.per`). | A numbered page shifts as lines are appended (logs) and cannot carry Temporal's page token (history). Slack and Stripe page by cursor, and journalctl does the same with `--after-cursor`. `per` is reused so every paged read has one page-size option. |
+| Paging | An opaque cursor (`cursor=` in, `next` out) and `per` (the existing `PER` field, default `ui_list.Spec.per`). | A numbered page shifts as lines are appended (logs) and cannot carry Temporal's page token (history). Slack and Stripe page by cursor, and journalctl does the same with `--after-cursor`. `per` is reused as the two reads' page size. `kept` still pages by `offset`/`limit` and answers `next_offset`, so the table has three paging schemes until it moves onto the cursor (Open Questions). |
 | Order | `logs` newest first. `run-history` in Temporal's own order, oldest first. | Logs are read like `tail` and like the table's other newest-first lists. A history is a sequence whose event ids count up, and Temporal pages it forward. |
 | Lines with no level | Kept at every level, answered with `level: null`. | Missing is not zero. A line outside the format is most often a crash's own output, which is what `level=error` is asked for. |
 | The Desk | Served through its API (`/api/v1/engine/logs`, `/api/v1/runs/{id}/history`). No page is added. | Rule 12: the capability is the table's, and every face has it. A Desk page for either read is its own task (Open Questions). |
@@ -247,7 +261,7 @@ from typing import Any, TextIO
 
 from . import pagecursor
 
-READ = "logs"  # the read whose cursor this module writes
+READ = "logs"  # the read whose cursor this module writes; api.py's Read takes its name from here
 LEVELS: tuple[str, ...] = ("debug", "info", "warning", "error", "critical")  # what `least` takes, lowest first
 _RANK = {name: n for n, name in enumerate(LEVELS)}
 # the least level a service writes: the level every service wrote before this format (the worker's basicConfig);
@@ -355,8 +369,9 @@ class _Printed(io.TextIOBase):
 
 def setup(context: Context | None = None) -> None:
     """A service's logging, once at its start: every record a line of the format on the output its service manager
-    appends to its log, at WRITTEN and above; what it prints a record too (stdout at INFO under `stdout`, stderr at
-    WARNING under `stderr`); an exception no code caught a CRITICAL record with its traceback."""
+    appends to its log, at WRITTEN and above; what it prints a record too, at INFO under the logger `stdout` or
+    `stderr` (a stream is not a level: a line that is a warning logs at its level); an exception no code caught a
+    CRITICAL record with its traceback."""
     real = sys.stderr
     root = logging.getLogger()
     for old in list(root.handlers):
@@ -364,7 +379,7 @@ def setup(context: Context | None = None) -> None:
     root.addHandler(handler(real, context))
     root.setLevel(WRITTEN)
     sys.stdout = _Printed(logging.getLogger("stdout"), logging.INFO, real)
-    sys.stderr = _Printed(logging.getLogger("stderr"), logging.WARNING, real)
+    sys.stderr = _Printed(logging.getLogger("stderr"), logging.INFO, real)
     uncaught = logging.getLogger("uncaught")
     sys.excepthook = lambda kind, value, tb: uncaught.critical("%s", value, exc_info=(kind, value, tb))
     threading.excepthook = lambda e: uncaught.critical(
@@ -707,27 +722,47 @@ def agent_service() -> hostos.Service:
 ```
 
 ```python
-# plugins/factory/sfactory/agent.py — the import block gains servicelog, and the agent's loop starts its logging
+# plugins/factory/sfactory/agent.py — the import block gains logging and servicelog, and the agent's loop starts its
+# logging; LOG after the imports
+import logging
+
 from . import cliparse
 from . import engine as install
 from . import hostos
 from . import servicelog
 from . import tls
+
+LOG = logging.getLogger("factory.fleet.agent")  # its failure lines, at their level (a print is INFO)
 ```
 
 ```python
-# plugins/factory/sfactory/agent.py — in main, the agent's loop (the last branch), unchanged but for its first line
+# plugins/factory/sfactory/agent.py — in main, the agent's loop (the last branch): its first line starts the format,
+# and its two failure lines log at their level, with the same words
         servicelog.setup()  # the agent's service: its lines in the service log's format (the `logs` read)
         while True:  # the agent: a failed report is said and tried again next beat; a removed machine stops
             try:
                 report_once()
             except Rejected as e:
-                print(f"factory fleet agent: the control plane no longer takes this machine's token ({e}); "
-                      "stopping. Join again with a new code, or `factory fleet leave`.", file=sys.stderr, flush=True)
+                LOG.error("factory fleet agent: the control plane no longer takes this machine's token (%s); "
+                          "stopping. Join again with a new code, or `factory fleet leave`.", e)
                 return 0  # a clean stop: its service restarts it only after a failure
             except AgentError as e:
-                print(f"factory fleet agent: {e}", file=sys.stderr, flush=True)
+                LOG.warning("factory fleet agent: %s", e)
             time.sleep(every())
+```
+
+```python
+# engine/engine/desk/__main__.py — imports gain logging; LOG after them; the two failure prints become:
+LOG = logging.getLogger("engine.desk")  # its failure lines, at their level (a print is INFO)
+        LOG.error("factory desk: not serving: %s (engine.toml)", problem)
+        LOG.error("factory desk: can't listen on %s: %s (listen in engine.toml)", settings.listen, e.strerror)
+# engine/engine/desk/server.py — imports gain logging; LOG after them; each failure write becomes, same words:
+LOG = logging.getLogger("engine.desk")
+            LOG.warning("factory desk: can't hear other processes' changes (%s): a page shows them after the Desk's "
+                        "own next change or read", _short(e))
+            LOG.error("factory desk: api %s failed: %s", entry.name, type(e).__name__)
+            LOG.error("factory desk: %s %s %s", self.command, urlsplit(self.path).path, code)  # log_request, a 5xx
+        LOG.warning("factory desk: %s", SECRET.sub(r"\1…", format % args))  # log_message
 ```
 
 ```python
@@ -788,7 +823,23 @@ async def run_woke(client: Client, run_id: str) -> list[dict[str, Any]]:
 
 ```python
 # engine/engine/ops.py — after kept_text, in the runs section
-RUN_HISTORY = "run-history"  # the read whose cursor run_history writes
+RUN_HISTORY = "run-history"  # the read whose cursor run_history writes; api.py's Read takes its name from here
+
+
+def _why_none_held(settings: EngineSettings, run: factory_runlog.Run) -> str:
+    """Why Temporal lists no execution of a run the run log knows, from the run log's own facts (the `says` of
+    run_history and of logs with `run`): it started no workflow; it ended longer ago than Temporal keeps a closed
+    history; or Temporal lists none carrying its FactoryRun (a workflow moments old is listed a little later)."""
+    if not run.workflow:
+        return "it started no workflow"
+    ended = datetime.fromisoformat(run.ended) if run.ended else None
+    if ended is not None and ended.tzinfo is None:  # the run log's times are UTC
+        ended = ended.replace(tzinfo=timezone.utc)
+    if ended is not None and ended < datetime.now(timezone.utc) - timedelta(days=settings.retention_days):
+        return (f"Temporal no longer holds it: it keeps a closed run's history {settings.retention_days} days "
+                "(retention_days, engine.toml)")
+    return (f"Temporal lists no execution carrying this run ({attributes.RUN.name}): a workflow that started moments "
+            "ago is listed a little later, or its workflow never recorded the run")
 
 # what run_history answers, each key with its sentence (the `run-history` read's answer)
 RUN_HISTORY_KEYS: tuple[tuple[str, str], ...] = (
@@ -817,10 +868,8 @@ async def run_history(client: Client, settings: EngineSettings, run_id: str, cur
         run = factory_runlog.get(run_id)
         if run is None:
             return None
-        says = ("it started no workflow" if not run.workflow else
-                f"Temporal no longer holds it: it keeps a closed run's history {settings.retention_days} days "
-                "(retention_days, engine.toml)")
-        return {"run": run_id, "executions": [], "execution": None, "events": [], "next": None, "says": says}
+        return {"run": run_id, "executions": [], "execution": None, "events": [], "next": None,
+                "says": _why_none_held(settings, run)}
     index, token = 0, b""
     if cursor:
         position = factory_pagecursor.decode(cursor, RUN_HISTORY)
@@ -851,48 +900,77 @@ LOGS_KEYS: tuple[tuple[str, str], ...] = (
         f"{f.name} ({f.metadata['says']})" for f in dataclasses.fields(factory_servicelog.Line))),
     ("next", "the cursor of the next, older page: give it as cursor= (null: no older line is left)"),
     ("services", "every log the engine keeps on this machine: its service's name, its size in bytes and when it was "
-                 "last written"))
+                 "last written"),
+    ("says", "with run=, why Temporal lists none of the run's executions, so no line is answered (null: it does, or "
+             "no run was asked)"))
 
 
-def logs(*, service: str, run: str, executions: Sequence[history.Execution] | None, least: str | None,
-         since: datetime | None, until: datetime | None, cursor: str, per: int) -> dict[str, Any] | None:
+def logs(settings: EngineSettings, *, service: str, run: str, executions: Sequence[history.Execution] | None,
+         least: str | None, since: datetime | None, until: datetime | None, cursor: str,
+         per: int) -> dict[str, Any] | None:
     """A page of the engine's service logs, newest first (servicelog.read): one service's (`service`, a name
     install.service_logs gives) or every one's; with `run`, only the lines its executions (run_executions, given as
-    `executions`) wrote, read back no further than the first of them started. Every text redacted as every face's
-    ending text is (endings.redact). None: no such run (Temporal holds no execution of it and the run log does not
-    know it). OpError: no such service."""
+    `executions`) wrote, read back no further than the first of them started, and none with `says` when Temporal lists
+    none (_why_none_held, as run_history says it). A line's `message` and `exception` redacted as every face's ending
+    text is (endings.redact). None: no such run (Temporal holds no execution of it and the run log does not know
+    it). OpError: no such service."""
     kept = install.service_logs()
     if service and service not in kept:
         raise OpError("service: one of " + (", ".join(sorted(kept)) or "none: no service has written a log here"))
+    services = [{"name": name, "bytes": path.stat().st_size,
+                 "written": datetime.fromtimestamp(path.stat().st_mtime, timezone.utc).isoformat(timespec="seconds")}
+                for name, path in sorted(kept.items())]
     ids: frozenset[str] | None = None
     if run:
-        if not executions and factory_runlog.get(run) is None:
-            return None
-        ids = frozenset(e.execution for e in executions or ())
-        if executions:  # no line of an execution is written before it started
-            began = min(datetime.fromisoformat(e.started) for e in executions)
-            since = max(since, began) if since is not None else began
+        if not executions:
+            known = factory_runlog.get(run)
+            if known is None:
+                return None
+            return {"lines": [], "next": None, "services": services, "says": _why_none_held(settings, known)}
+        ids = frozenset(e.execution for e in executions)
+        began = min(datetime.fromisoformat(e.started) for e in executions)  # no line of it is written sooner
+        since = max(since, began) if since is not None else began
     page = factory_servicelog.read({service: kept[service]} if service else kept, per=per, least=least, since=since,
                                    until=until, executions=ids, cursor=cursor or None)
     home = str(Path.home())
     return {"lines": [replace(line, message=factory_endings.redact(line.message, home),
                               exception=factory_endings.redact(line.exception, home) if line.exception else None)
                       for line in page.lines],
-            "next": page.next,
-            "services": [{"name": name, "bytes": path.stat().st_size,
-                          "written": datetime.fromtimestamp(path.stat().st_mtime, timezone.utc).isoformat(
-                              timespec="seconds")} for name, path in sorted(kept.items())]}
+            "next": page.next, "services": services, "says": None}
 ```
 
 `ops.py` already imports `base64`? It does not: add `import base64` and `import dataclasses` to its standard
 imports (the module imports `from dataclasses import asdict, dataclass, field, replace`, which `replace` above
-uses).
+uses), and `timedelta` to its `datetime` import if it is not there.
 
 ```python
 # engine/engine/api.py — imports: `from engine.factory import servicelog as factory_servicelog` and
-# `from engine.factory import pagecursor as factory_pagecursor` among the engine.factory imports.
+# `from engine.factory import pagecursor as factory_pagecursor` among the engine.factory imports, and `datetime`
+# (for _window's type) if the module does not import it.
 # Shared options, after RUN_ID:
 CURSOR = Field("cursor", "where the page starts: the `next` the page before answered; none: the first page", False)
+
+
+def since_field(none: str) -> Field:
+    """The window's start, as `ruler` and `logs` take it; `none` says what no start means to that read."""
+    return Field("since", f"where the window starts: 30m, 24h, 7d, 2w, a date, or all; none: {none}", False)
+
+
+UNTIL = Field("until", "where it ends, in the same forms; none: now", False)
+
+
+def _window(p: Mapping[str, str]) -> tuple[datetime | None, datetime | None]:
+    """The asked window (`since`, `until`) as factory_flow.since_window reads it; Refused when either is unreadable."""
+    try:
+        since = factory_flow.since_window(p.get("since") or "")  # none asked for: no start
+        until = factory_flow.since_window(p["until"]) if p.get("until") else None
+    except ValueError as e:
+        raise Refused(str(e)) from None
+    return since, until
+
+
+# _ruler takes its window from _window (its ops.ruler call keeps its own except), and the `ruler` read's options
+# become (P, since_field("every run"), UNTIL, Field("process", …)), the same words as today
 
 
 # _per and _page replace _page where it is
@@ -938,15 +1016,12 @@ def _logs(ctx: Ctx, p: Mapping[str, str]) -> Any:
     least = (p.get("level") or "").strip().lower() or None
     if least is not None and least not in factory_servicelog.LEVELS:
         raise Refused("level: one of " + ", ".join(factory_servicelog.LEVELS))
-    try:
-        since = factory_flow.since_window(p.get("since") or "")
-        until = factory_flow.since_window(p["until"]) if p.get("until") else None
-    except ValueError as e:
-        raise Refused(str(e)) from None
+    since, until = _window(p)
+    # the engine-side part is fetched here and handed to the one ops call, as _run does with its workflow's facts
     executions = ctx.on_engine(lambda c: ops.run_executions(c, run_id)) if run_id else None
     try:
-        got = ops.logs(service=(p.get("service") or "").strip(), run=run_id, executions=executions, least=least,
-                       since=since, until=until, cursor=(p.get("cursor") or "").strip(), per=_per(p))
+        got = ops.logs(ctx.settings, service=(p.get("service") or "").strip(), run=run_id, executions=executions,
+                       least=least, since=since, until=until, cursor=(p.get("cursor") or "").strip(), per=_per(p))
     except (ops.OpError, factory_pagecursor.BadCursor) as e:
         raise Refused(str(e)) from None
     if got is None:
@@ -956,8 +1031,9 @@ def _logs(ctx: Ctx, p: Mapping[str, str]) -> Any:
 
 ```python
 # engine/engine/api.py — in READS, `logs` after `deploy`, and `run-history` after `kept`
-    Read("logs", "/engine/logs", "the engine's service logs (each build's worker, the Desk, the fleet agent), newest "
-         "first, a page at a time: by service, by run, by time and by level", _logs, topic=factory_topics.ENGINE,
+    Read(factory_servicelog.READ, "/engine/logs", "the engine's service logs (each build's worker, the Desk, the "
+         "fleet agent), newest first, a page at a time: by service, by run, by time and by level", _logs,
+         settings=("engine.toml:retention_days",), topic=factory_topics.ENGINE,
          options=(Field("service", "only this service's log: a name `services` lists, e.g. desk or worker-<build>; "
                                    "none: every one", False),
                   Field("run", "only the lines the run's Temporal executions wrote (asks the engine), e.g. "
@@ -965,16 +1041,14 @@ def _logs(ctx: Ctx, p: Mapping[str, str]) -> Any:
                   Field("level", "the least level: " + ", ".join(factory_servicelog.LEVELS) + "; none: every line "
                                  "(a line written outside the log's format has no level and is answered at every "
                                  "level)", False),
-                  Field("since", f"where the window starts: 30m, 24h, 7d, 2w, a date, or {ui_list.ALL}; none: the "
-                                 "log's first line", False),
-                  Field("until", "where the window ends: 30m, 24h, 7d, 2w or a date; none: now", False),
+                  since_field("the log's first line"), UNTIL,
                   CURSOR, PER),
          answer=said(ops.LOGS_KEYS),
          example=Example.of({"service": "desk", "level": "warning", "per": "50"})),
 ```
 
 ```python
-    Read("run-history", "/runs/{id}/history", "one run's Temporal history as Temporal holds it: each execution that "
+    Read(ops.RUN_HISTORY, "/runs/{id}/history", "one run's Temporal history as Temporal holds it: each execution that "
          "drives it and their events (timers, signals, activity attempts, each failure whole), a page at a time",
          _run_history, settings=("engine.toml:retention_days",), topic=factory_topics.RUNS,
          options=(RUN_ID, CURSOR, PER),
@@ -1004,14 +1078,15 @@ starts with `/runs/{id}/history`.
 ## Principles
 
 - principles.reuse: Reuses the read table (`Read`, `Field`, `Example`, `said`, `keys_of`). It reuses the existing
-  `PER` option and `ui_list.Spec.per`, the ruler's `since`/`until` parsing (`factory_flow.since_window`),
-  `endings.redact`, and the search `run_woke` already ran (`FactoryRun` visibility, now `ops.run_executions`, one
-  owner for both). It also reuses Temporal's own paging token, its loggers' context fields (`temporal_activity` and
-  `temporal_workflow`), the SDK's `LogForwardingConfig` and `hostos.Service.log` as the file. It weighed extending
-  `run`, `engine`, `stuck-runs` and `deploy`; the Technical Design's table says why each is kept. The new parts are
-  a cursor module, because no read had a cursor and `kept`'s `next_offset` is one file's line number, and the
-  format module, because no format exists: the worker's `basicConfig` is the only one, and the Desk and the agent
-  write bare text.
+  `PER` option and `ui_list.Spec.per`, the ruler's window: its `since` and `until` options and their parsing
+  (`factory_flow.since_window`), lifted into `since_field`, `UNTIL` and `_window`, which `ruler` and `logs` both use.
+  It reuses `endings.redact`, and the search `run_woke` already ran (`FactoryRun` visibility, now
+  `ops.run_executions`, one owner for both). It also reuses Temporal's own paging token, its loggers' context fields
+  (`temporal_activity` and `temporal_workflow`), the SDK's `LogForwardingConfig` and `hostos.Service.log` as the
+  file. It weighed extending `run`, `engine`, `stuck-runs` and `deploy`; the Technical Design's table says why each
+  is kept. The new parts are a cursor module, because no read had a cursor (`kept`'s `next_offset` is one file's line
+  number, and moving `kept` onto the cursor is left to Open Questions), and the format module, because no format
+  exists: the worker's `basicConfig` is the only one, and the Desk and the agent write bare text.
 - principles.a-flow: Both are reads, and no state changes. No flow, step or block is added, and the engine names no
   flow, step or task kind.
 - principles.generic: Nothing names a project. Services come from the files on disk. The OS difference stays in
@@ -1019,7 +1094,9 @@ starts with `/runs/{id}/history`.
   Temporal binding stays in `engine/logsetup.py`.
 - principles.root-cause: The cause is that the services write lines with no structure, so no read could ask them by
   run, level or time. The fix is one format at every writer: logging records, prints, uncaught exceptions and the
-  Temporal core. A new service is covered by calling `setup`.
+  Temporal core. A new service is covered by construction: test 22 goes over every `hostos.Service` that
+  `sfactory/engine.py` declares and fails until its argv runs through `SERVICE_MAIN` (the engine's services) or its
+  entry calls `servicelog.setup` (the fleet agent, checked by running its loop).
 - principles.simple: Each part traces to an ask or a criterion:
   - the format, for filtering by level, time and run;
   - the print redirect and the core forwarding, for one format;
@@ -1031,8 +1108,9 @@ starts with `/runs/{id}/history`.
   own.
 - principles.prior-art: systemd's journal (`journalctl -u UNIT --since --until -p PRIORITY --after-cursor`) gives
   the options: service, window, least level, cursor paging. Left: its binary store, because the file is kept.
-  Celery's `worker_redirect_stdouts` gives prints as records at WARNING. Slack's and Stripe's cursor pagination give
-  the opaque `cursor`/`next`. `temporal workflow show --output json` and the Temporal UI's codec server give events
+  Celery's `worker_redirect_stdouts` gives the redirect of prints into records. Its one level for both streams
+  (WARNING by default) is left: a stream is not a level, so prints are INFO and a warning logs at its level.
+  Slack's and Stripe's cursor pagination give the opaque `cursor`/`next`. `temporal workflow show --output json` and the Temporal UI's codec server give events
   in protojson with payloads decoded. Kubernetes `kubectl logs --since` gives relative windows, which the table
   already speaks (`30m`, `24h`).
 - principles.scales: A new build's log is a new file that `service_logs` finds. A run with a hundred executions or
@@ -1041,7 +1119,10 @@ starts with `/runs/{id}/history`.
 - principles.a-setting: No new setting. The page size is the existing `per`, with `ui_list.Spec.per` as its default.
   The written level stays INFO, as today. `retention_days` is shown by name (`settings=`).
 - principles.one-owner: `servicelog` owns the line format (writer and reader). `install.service_logs` owns which
-  logs exist. `ops.run_executions` owns which executions are a run's. Temporal owns the history (no copy).
+  logs exist. `ops.run_executions` owns which executions are a run's, and `ops._why_none_held` why there are none.
+  Each read's name is typed once (`servicelog.READ`, `ops.RUN_HISTORY`), and its `Read` entry and its cursor both
+  take it from there. The window's options and parsing are `api`'s `since_field`, `UNTIL` and `_window`. Temporal
+  owns the history (no copy).
   `pagecursor` owns the cursor's encoding. `endings.redact` owns redaction. The `deploy` read keeps the deployer's
   log.
 - principles.one-pattern: No page. The Desk serves both through its API.
@@ -1054,8 +1135,15 @@ starts with `/runs/{id}/history`.
   - The page size is the caller's `per`, with the list page's existing default.
   - The block reader uses `mmap`, so no buffer size is chosen.
   - Lines are never capped or counted away.
-  - Tests wait for the workflow's end (`handle.result()`) and never sleep. The fixture's timer is 1 ms, the
-    shortest Temporal takes, so the test runs on the event of its firing.
+  - A print's level is not taken from its stream: prints are INFO, and a line that is a warning or an error states
+    its level where it is written.
+  - `says` for a run Temporal lists none of follows the run log's facts (its `workflow`, its `ended` against
+    `retention_days`), not a guess.
+  - Tests never sleep on a chosen time. They wait for the workflow's end (`handle.result()`), then for the state the
+    reads depend on: visibility listing the run's executions closed, polled by the bounded wait `until` of
+    `test_flow_engine.py`'s `EngineCase`, which fails with a named message. The expected event counts come from
+    Temporal's own history (`fetch_history`), not visibility's row. The fixture's timer is 1 ms, the shortest
+    Temporal takes, so the test runs on the event of its firing.
 - principles.code-over-agent: No agent step or skill. Agents call the reads in place of `tail` and `temporal`.
 
 ## Constraints & Verification
@@ -1069,8 +1157,10 @@ starts with `/runs/{id}/history`.
 - **Imports.** The engine takes sfactory modules through `engine.factory` (`from engine.factory import servicelog
   as factory_servicelog`), never `import sfactory…`. `servicelog` and `pagecursor` import no third-party module.
   `history` never imports `ops`: `ops` imports `history`.
-- **Layers.** `api` handlers parse, call `ops`, and map `OpError` and `BadCursor` to 400 and `None` to 404. Only
-  `ops` composes. `servicelog` reads files and never Temporal. `history` talks to Temporal through the client it is
+- **Layers.** `api` handlers parse, call `ops`, and map `OpError` and `BadCursor` to 400 and `None` to 404. A
+  handler may fetch the engine-side part through `ctx.on_engine` and pass it into one `ops` call, as `_run` does
+  (`_logs` fetches `ops.run_executions` only when `run` is asked, so the rest answers with the engine off); every
+  other composition is `ops`'s. `servicelog` reads files and never Temporal. `history` talks to Temporal through the client it is
   given.
 - **Errors.** Each case answers as follows:
 
@@ -1083,7 +1173,9 @@ starts with `/runs/{id}/history`.
   | `per` not a whole number of at least 1 | 400. |
   | `cursor` that is not this read's, or is malformed | 400 ("give the `next` its page answered"). |
   | A history cursor naming an execution Temporal no longer holds | 400 ("read the history from its start"). |
-  | A run neither Temporal nor the run log knows | 404 `not-found`. |
+  | A run neither Temporal nor the run log knows (either read) | 404 `not-found`. |
+  | A run the run log knows and Temporal lists none of (either read) | 200, no event or line, `says` from `_why_none_held`. |
+  | `logs` on a machine where no service has written a log | 200: `lines` `[]`, `next` null, `services` `[]`. |
   | `run-history` with the engine down | 503 `engine-down` (`ctx.on_engine`). |
   | `logs` with `run` and the engine down | 503 `engine-down`. |
   | `logs` without `run` and the engine down | Answers from the files. |
@@ -1097,7 +1189,10 @@ starts with `/runs/{id}/history`.
   - change `hostos`: the service managers keep appending stdout and stderr to `Service.log`.
 - **Concurrency.** `_Printed` holds a lock only while it splits the buffered text. It logs outside the lock, and a
   write re-entered on the same thread goes to the real stream.
-- **Service argv.** No file under `engine/engine/desk/` changes. The Desk's and the worker's logging start only in `engine.logsetup`, reached through `install.engine_argv`.
+- **Service argv.** No code under `engine/engine/desk/` or in `engine/engine/worker.py` starts or configures
+  logging. The Desk's and the worker's logging start only in `engine.logsetup`, reached through
+  `install.engine_argv`. The Desk's changes are its failure lines' call sites alone, each logging through
+  `logging.getLogger("engine.desk")` at its level with the words it prints today.
 - **The test World** must patch `install.log_dir`, so that no test reads this machine's own logs.
 
 ## Testing Approach
@@ -1106,64 +1201,89 @@ starts with `/runs/{id}/history`.
 |---|------|------|--------------|-------------|
 | 1 | `test_a_record_is_one_json_line_with_its_time_level_logger_and_traceback` | `tests/test_servicelog.py` | unit | A record made with `logging.makeLogRecord` at a fixed `created` and `exc_info` formats to one line. Its `ts` is that instant in UTC, its `level` is lowercase, and its `exception` holds the traceback. |
 | 2 | `test_the_context_adds_its_temporal_work_and_leaves_empty_keys_out` | `tests/test_servicelog.py` | unit | A context that answers workflow, execution and attempt puts them on the line; one answering `None` adds no key. |
-| 3 | `test_what_a_service_prints_becomes_a_record_per_line` | `tests/test_servicelog.py` | unit | `_Printed` over a logger with a `handler` on a `StringIO`: "a\nb" then "c\n" gives three records at the level given. A blank line gives none. |
+| 3 | `test_what_a_service_prints_becomes_a_record_per_line` | `tests/test_servicelog.py` | unit | `_Printed` over a logger with a `handler` on a `StringIO`: "a\nb" then "c\n" gives two records, `a` and `bc`, at the level given (the held `b` joins the next write). "d" then `flush()` gives the record `d`. A blank line gives none. |
 | 4 | `test_newest_first_across_logs_by_time` | `tests/test_servicelog.py` | unit | Two log files with interleaved fixed times are answered in descending time order, each line with its service's name. |
-| 5 | `test_every_record_is_reached_once_page_by_page` | `tests/test_servicelog.py` | unit | Seven records over two files with `per=3`: following `next` gives 3, 3 and 1 records, with no repeat and none missing, and the last `next` is `None`. Lines appended after the first page do not appear on later pages. |
+| 5 | `test_every_record_is_reached_once_page_by_page` | `tests/test_servicelog.py` | unit | Seven records over two files with `per=3`: following `next` gives 3, 3 and 1 records, with no repeat and none missing, and the last `next` is `None`. Lines appended after the first page do not appear on later pages. A second walk: after its first page, a third log file is made and one of the two is deleted, and `next` is followed with a mapping that holds the new file and not the deleted one. The new file's records never appear, the deleted log's records stop, and no error is raised. |
 | 6 | `test_level_window_and_execution_narrow_the_records` | `tests/test_servicelog.py` | unit | `least="warning"` leaves out info records and keeps a line outside the format. `since`/`until` keep only records in the window and leave out records with no time. `executions` keeps only those records. |
 | 7 | `test_lines_outside_the_format_are_one_record_at_the_time_before_them` | `tests/test_servicelog.py` | unit | Two raw lines (one with ANSI codes) after a record are one record, with that record's `ts`, `level` None and the codes gone. Raw lines at the file's start have `ts` None. |
 | 8 | `test_a_line_still_being_written_is_left_for_a_later_read` | `tests/test_servicelog.py` | unit | A file whose last line has no newline: that line is not answered. |
-| 9 | `test_a_cursor_is_refused_when_no_read_wrote_it` | `tests/test_servicelog.py` | unit | `pagecursor.decode` of a random string, of a cut cursor, and of another read's cursor raises `BadCursor`; `encode` then `decode` gives the position back. |
+| 9 | `test_a_cursor_is_refused_when_no_read_wrote_it` | `tests/test_servicelog.py` | unit | `pagecursor.decode` of fixed inputs raises `BadCursor`: `"not-a-cursor"`, `"MTIz"` (valid base64 of a JSON number, not an object), a real cursor with its last four characters cut off, and another read's cursor; `encode` then `decode` gives the position back. |
 | 10 | `test_every_service_log_is_listed_by_its_service` | `tests/test_engine_install.py` | unit | With `log_dir` and the state folder in a temp dir: `desk.log`, `worker-b1.log` live and `worker-b0.log` retired are listed as `desk`, `worker-b1` and `worker-b0`. `agent` is absent (it has no file). `desk_service().log == desk_log()`. |
 | 11 | `test_a_runs_history_holds_its_timer_and_its_failed_attempt` | `engine/tests/test_run_reads.py` | integration | The details follow this table. |
-| 12 | `test_a_runs_history_is_paged_and_reaches_every_event_once` | `engine/tests/test_run_reads.py` | integration | The same run read with `per=3`, following `next`: the events' `eventId`s (protojson writes int64 as strings, so compare `int(...)`) are 1…N once each, N being the execution's `events`, and the last `next` is `None`. |
+| 12 | `test_a_runs_history_is_paged_and_reaches_every_event_once` | `engine/tests/test_run_reads.py` | integration | The same run, whose two executions `executions` lists oldest first, read with `per=3`, following `next`. Each execution's events' `eventId`s (protojson writes int64 as strings, so compare `int(...)`) are 1…N_i once each and in order, N_i being the event count of that execution's `fetch_history()` (Temporal's own, not visibility's row). The pages move to the second execution when the first ends, and the last `next` is `None`. |
 | 13 | `test_a_line_written_in_the_run_is_returned_when_asked_by_its_run` | `engine/tests/test_run_reads.py` | integration | The details follow this table. |
 | 14 | `test_a_run_no_one_knows_is_not_found_and_the_engine_down_is_said` | `engine/tests/test_run_reads.py` | integration | `run-history` of an unknown run answers 404 `not-found`. With a `Ctx` whose `on_engine` raises `api.engine_down(...)`, `run-history` and `logs` with `run` answer 503, and `logs` without `run` answers. |
 | 15 | `test_a_failure_comes_whole_decoded_and_redacted` | `engine/tests/test_run_reads.py` | unit | The test builds a `HistoryEvent` of type `ACTIVITY_TASK_FAILED` with no server. Its `Failure` has message `"/home/pat/repo failed: token=abc123"`, a stack trace, a `cause`, and `application_failure_info` (type `FixtureFailed`, `details` = `await data_converter().encode([{"kind": "fixture"}])`). `history.event_json(event, data_converter(), "/home/pat")` answers `failure.message == "~/repo failed: token=" + endings.HIDDEN`, keeps `failure.cause.message`, and gives `applicationFailureInfo.details.payloads[0] == {"kind": "fixture"}`. A payload of an encoding no converter reads (`metadata.encoding` `binary/unknown`) is answered as Temporal holds it. |
 | 16 | `test_the_engines_services_run_through_their_logging` | `tests/test_engine_install.py` | unit | `worker_service(...).argv` is `[python, "-m", "engine.logsetup", "engine.worker", "--build-id", build]` and `desk_service(...).argv` is `[python, "-m", "engine.logsetup", "engine.desk"]`. Both are rendered so by launchd and systemd (the existing argv assertions, changed). |
-| 17 | `test_a_module_run_as_a_service_writes_the_format` | `engine/tests/test_run_reads.py` | integration | A subprocess `[sys.executable, "-m", "engine.logsetup", "json.tool"]` with `{"a": 1}` on stdin exits 0. Each line of its stderr is a JSON record, and one has logger `stdout`, level `info`, and the pretty-printed JSON's first line as its message: the module ran, with its argv, and its print became a record. |
+| 17 | `test_a_module_run_as_a_service_writes_the_format` | `engine/tests/test_run_reads.py` | integration | A subprocess `[sys.executable, "-m", "engine.logsetup", "tests.servicefixture", "said"]`, run in `engine/`, exits 1 (its uncaught exception). `start()` runs whole in it: the Runtime with core forwarding is made, and the format is written. Each line of its stderr is a JSON record, and the records are: logger `stdout`, level `info`, message `said` (the module ran, with its argv); logger `stderr`, level `info` (a stream is not a level); logger `fixture`, level `warning`; logger `uncaught`, level `critical`, with an `exception` naming `RuntimeError`. That the core's own lines reach `temporalio.core` is proven by reading `start`: the core emits no line a test can trigger on demand. |
 | 18 | `test_every_read_example_answers_with_the_keys_it_describes` (existing) | `engine/tests/test_every_entry.py` | integration | Unchanged test. It now holds `logs`, answered from the World's Desk record, and `run-history`, where the World's run has no workflow: `executions` is `[]` and `says` is "it started no workflow". It also holds both to every rule of the table: topic, options, example and unknown option. |
 | 19 | `test_every_read_and_action_is_listed_under_its_topic` (existing) | `engine/tests/test_help.py` | unit | Unchanged test: `logs` appears under `factory engine`, `run-history` under `factory runs`, and neither under another topic. The guess `factory engine log` offers `logs` (the existing "log" test). |
+| 20 | `test_logs_redacts_its_text_and_says_each_logs_size_and_time` | `engine/tests/test_run_reads.py` | unit | A Desk log in a patched state folder holds one record whose `message` and `exception` contain `str(Path.home()) + "/repo"` and `token=abc123`; its mtime is set with `os.utime` to a fixed instant. `ops.logs` answers `~/repo` and `token=` + `endings.HIDDEN` in both fields, and `services` gives `desk` with `bytes == len(content)` and `written` that instant in ISO UTC, to the second. |
+| 21 | `test_each_refused_ask_answers_as_the_errors_table_says` | `engine/tests/test_run_reads.py` | integration | One `subTest` per row of the Errors table, each through `api.run` with the bad input, asserting the status, the code and the words promised: `level` not in `LEVELS`; an unknown `service`, and any `service` with no log at all (`none: no service has written a log here`); an unreadable `since` and `until`; `per` of `0` and `x`; a malformed cursor and the other read's cursor, to each read; a `run-history` cursor naming an execution the fixture run does not have; `logs` with an unknown `run` (404); the empty machine (`lines == []`, `next is None`, `services == []`). Two runs the run log knows, with a `workflow` no execution carries, give `says` from `_why_none_held` to both reads: one ended longer than `retention_days` ago (retention passed), one ended now (Temporal lists none carrying it). The rows that ask Temporal run on test 11's dev server; the others use a `Ctx` whose `on_engine` fails the test if called. |
+| 22 | `test_every_service_writes_the_format` | `tests/test_engine_install.py` | unit | Goes over every function of `sfactory/engine.py` whose return annotation is `hostos.Service`, so a new one is found with no list to edit. Each service's argv runs through `SERVICE_MAIN` (`argv[1:3] == ["-m", SERVICE_MAIN]`), or its label is in the test's map of services that set up their own logging, whose check runs: the fleet agent's loop, run with `report_once` raising `Rejected`, leaves the root logger with one handler whose formatter is a `servicelog.Formatter` (`sys.stdout`, `sys.stderr`, the hooks and the root handlers restored at cleanup). A service that reaches neither fails with its label. |
+| 23 | `test_a_records_temporal_context_is_read_from_what_temporal_put_on_it` | `engine/tests/test_run_reads.py` | unit | `logsetup.temporal_context` of a record made with `logging.makeLogRecord` carrying `temporal_workflow` (`workflow_id`, `run_id`) answers its workflow and execution; one carrying `temporal_activity` answers workflow, execution, activity and attempt; a plain record outside any activity answers `None`. |
 
 **Test 11 in detail.** It runs on a dev server (`engine/tests/devserver.local_env(search_attributes=attributes.KEYS,
 namespace=NAMESPACE, data_converter=data_converter())`) with a `Worker` running a fixture workflow
-`FixtureRun`. `FixtureRun` has these parts:
+`FixtureRun`. The test class is an `EngineCase` (`test_flow_engine.py`), for its bounded wait `until`. `FixtureRun`
+takes one flag, `second`, and has these parts:
 
-- `workflow.sleep(timedelta(milliseconds=1))`;
-- an activity `fixture_fails`. It logs through `activity.logger.warning` and through `logging.getLogger("fixture")`,
-  then raises `ApplicationError("the fixture step gave up", {"kind": "fixture"}, type="FixtureFailed",
-  non_retryable=True)`;
+- the first execution (`second` false): `workflow.sleep(timedelta(milliseconds=1))`, then
+  `workflow.continue_as_new(True, search_attributes=workflow.info().typed_search_attributes)`, so the second
+  execution carries the same `FactoryRun`;
+- the second execution: an activity `fixture_fails`. It logs a warning through `activity.logger` and an error
+  through `logging.getLogger("fixture")`, then raises `ApplicationError("the fixture step gave up", {"kind":
+  "fixture"}, type="FixtureFailed", non_retryable=True)`;
 - it catches the `ActivityError` and returns.
 
 The workflow is started with `search_attributes=TypedSearchAttributes([SearchAttributePair(attributes.RUN,
-run_id)])`, and the test awaits `handle.result()`. It then calls `api.run(READS["run-history"], ctx, {"id": run_id})`
-in a thread (`asyncio.to_thread`), with `ctx.on_engine` running on the test's loop
-(`asyncio.run_coroutine_threadsafe(op(client), loop).result()`). The answer must have:
+run_id)])`, and the test awaits `handle.result()`, which follows the continued run. It then waits on visibility's own
+state, which is what the reads read: `until` polls `ops.run_executions(client, run_id)` until it lists two
+executions, `CONTINUED_AS_NEW` then `COMPLETED`, and fails with a named message otherwise. It then calls
+`api.run(READS["run-history"], ctx, {"id": run_id})` in a thread (`asyncio.to_thread`), with `ctx.on_engine` running
+on the test's loop (`asyncio.run_coroutine_threadsafe(op(client), loop).result()`), and follows `next`. The answers
+must have:
 
-- one execution;
-- events that include `EVENT_TYPE_TIMER_STARTED` and `EVENT_TYPE_TIMER_FIRED`;
-- an `EVENT_TYPE_ACTIVITY_TASK_FAILED` whose `failure.message` is the message and whose
+- two executions, oldest first, the first `CONTINUED_AS_NEW` and the second `COMPLETED`;
+- in the first execution's events, `EVENT_TYPE_TIMER_STARTED` and `EVENT_TYPE_TIMER_FIRED`;
+- in the second's, an `EVENT_TYPE_ACTIVITY_TASK_FAILED` whose `failure.message` is the message and whose
   `failure.applicationFailureInfo` has `type` `FixtureFailed`, `nonRetryable` true and
   `details.payloads[0] == {"kind": "fixture"}`;
 - a `failure.stackTrace` that is not empty.
 
 **Test 13 in detail.** It uses the same fixture run. While the worker runs, a `servicelog.handler(file,
-logsetup.temporal_context)` is on the root logger (removed at cleanup), writing to `worker-fixture.log` in a patched
-`install.log_dir`. `FACTORY_RUNS_DB` and `FACTORY_ENGINE_STATE` are patched to temp paths. `logs` with `run` answers
-two records:
+logsetup.temporal_context)` is on the root logger and the root level is INFO, writing to `worker-fixture.log` in a
+patched `install.log_dir`. `activity.logger.activity_info_on_message` is set to False, as `logsetup.start` sets it.
+All three are restored at cleanup. `FACTORY_RUNS_DB` and `FACTORY_ENGINE_STATE` are patched to temp paths. After
+`start_workflow` and before awaiting `result()`, the test logs an error through `logging.getLogger("fixture")`
+outside any activity, so it is written after the first execution started and only the execution filter can leave it
+out. After the visibility wait of test 11, `logs` with `run` answers two records:
 
-- the activity logger's warning, with `execution == handle.result_run_id`, `activity == "fixture_fails"` and
-  `attempt == 1`;
-- the plain logger's record, which has the same execution.
+- the activity logger's warning, with `execution` the second execution's (the one `run_executions` lists second),
+  `activity == "fixture_fails"`, `attempt == 1`, and a message with no activity info appended to it;
+- the plain logger's error, which has the same execution.
 
-A record the test logs outside any activity is not in it, but is in `logs` without `run`. `level=error` leaves out
-the warning.
+The record logged outside any activity is not in it, but is in `logs` without `run`. `level=error` with `run` keeps
+exactly the plain logger's error.
 
 **Fixtures reused:**
 
 - `engine/tests/devserver.local_env`;
+- `EngineCase` and its `until` (`engine/tests/test_flow_engine.py`);
 - `factory_runtime.temporal.converter.data_converter`;
 - the World of `test_every_entry.py`;
 - `tests/test_engine_install.py`'s temp-folder patches of `install` paths.
+
+## Looks
+
+The Desk's code changes only at its failure lines' call sites (they log through `logging`), and no page draws
+anything new. The look proves that the Desk, started through `engine.logsetup`, still serves and draws a page.
+
+```toml
+[[look]]
+id = "desk-still-draws"
+page = "/design"
+```
 
 ## Implementation Checklist
 
@@ -1174,32 +1294,42 @@ the warning.
    - add `desk_log`, `agent_log` and `service_logs`;
    - change `desk_service` and `agent_service` to take their logs from the first two;
    - add `SERVICE_MAIN` and `engine_argv`, and build the argv of `worker_service` and `desk_service` with it.
-4. Modify `plugins/factory/sfactory/agent.py`: import `servicelog` and call `servicelog.setup()` before the agent's
-   `while True` loop.
+4. Modify `plugins/factory/sfactory/agent.py`: import `logging` and `servicelog`, add `LOG`, call
+   `servicelog.setup()` before the agent's `while True` loop, and log its two failure lines through `LOG` at their
+   level, with the same words.
 5. Modify `engine/engine/factory.py`: add `pagecursor` and `servicelog` to the `from sfactory import apidoc, …` line.
 6. Create `engine/engine/logsetup.py` as shown (`temporal_context`, `start`, `main`).
-7. Create `engine/engine/history.py` as shown (`Execution`, `page`, `event_json` and its helpers).
-8. Modify `engine/engine/ops.py`:
-    - add the imports (`base64`, `dataclasses`, `history`, `factory_pagecursor`, `factory_servicelog`);
+7. Modify `engine/engine/desk/__main__.py` and `engine/engine/desk/server.py`: add `LOG =
+   logging.getLogger("engine.desk")` and log each failure line the Code Examples list through it at its level, with
+   the words it prints today; leave `serving on` and `stopping; waiting` as prints.
+8. Create `engine/engine/history.py` as shown (`Execution`, `page`, `event_json` and its helpers).
+9. Modify `engine/engine/ops.py`:
+    - add the imports (`base64`, `dataclasses`, `timedelta`, `history`, `factory_pagecursor`, `factory_servicelog`);
     - add `run_executions` and make `run_woke` use it;
-    - add `RUN_HISTORY`, `RUN_HISTORY_KEYS`, `run_history`, `LOGS_KEYS` and `logs` after `kept_text`.
-9. Modify `engine/engine/api.py`:
+    - add `RUN_HISTORY`, `_why_none_held`, `RUN_HISTORY_KEYS`, `run_history`, `LOGS_KEYS` and `logs` after
+      `kept_text`.
+10. Modify `engine/engine/api.py`:
     - import `factory_servicelog` and `factory_pagecursor`;
-    - add `CURSOR`;
+    - add `CURSOR`, `since_field`, `UNTIL` and `_window`, and make `_ruler` and the `ruler` read's options use them;
     - add `_per` and make `_page` use it;
     - add `_run_history` and `_logs`;
-    - add the `logs` read after `deploy` and the `run-history` read after `kept`.
-10. Modify `engine/tests/test_every_entry.py`: in `World.records`, patch `install.log_dir` and write the Desk record.
-11. Create `tests/test_servicelog.py` with tests 1–9.
-12. Modify `tests/test_engine_install.py` with tests 10 and 16, and change its Desk and worker argv assertions (lines 273, 281, 954, 995) to name `engine.logsetup` before the module.
-13. Create `engine/tests/test_run_reads.py` with tests 11–15 and 17, the fixture workflow and its activity.
-14. Modify `docs/designs/engine.md`: replace its list of log paths with a "Service logs" paragraph. It says:
+    - add the `logs` read (named `factory_servicelog.READ`) after `deploy` and the `run-history` read (named
+      `ops.RUN_HISTORY`) after `kept`.
+11. Modify `engine/tests/test_every_entry.py`: in `World.records`, patch `install.log_dir` and write the Desk record.
+12. Create `tests/test_servicelog.py` with tests 1–9.
+13. Modify `tests/test_engine_install.py` with tests 10, 16 and 22, and change its Desk and worker argv assertions
+    (lines 273, 281, 954, 995) to name `engine.logsetup` before the module.
+14. Create `engine/tests/servicefixture.py`: it prints its first argument to stdout and a line to stderr, logs a
+    warning through `logging.getLogger("fixture")`, then raises `RuntimeError`.
+15. Create `engine/tests/test_run_reads.py` with tests 11–15, 17, 20, 21 and 23, the fixture workflow and its
+    activity.
+16. Modify `docs/designs/engine.md`: replace its list of log paths with a "Service logs" paragraph. It says:
     - the one format, and that every service writes it (the services run through `engine.logsetup`; the agent calls `servicelog.setup`);
     - where each log is (`install.service_logs`);
     - that `factory engine get /engine/logs` and `factory engine get /runs/ID/history` read them.
-15. Run the tests named in Testing Approach and fix what they report:
-    - `pants test tests/test_servicelog.py tests/test_engine_install.py`;
-    - `(cd engine && python -m unittest tests.test_run_reads tests.test_every_entry tests.test_help tests.test_step_waits tests.test_flow_engine)`;
+17. Run the tests named in Testing Approach, and those of the code they change, and fix what they report:
+    - `pants test tests/test_servicelog.py tests/test_engine_install.py tests/test_fleet.py`;
+    - `(cd engine && python -m unittest tests.test_run_reads tests.test_every_entry tests.test_help tests.test_step_waits tests.test_flow_engine tests.test_desk)`;
     - `(cd engine && python -m mypy engine)`.
 
 ## Acceptance Criteria
@@ -1211,21 +1341,30 @@ the warning.
   options are `id`, `cursor` and `per`, its answer `said(ops.RUN_HISTORY_KEYS)`, and it has one example.
   `test_every_entry` passes for it.
 - [ ] A line a fixture worker writes inside a run's activity is answered by `logs` with `run=` that run, with its
-  execution, activity and attempt. A line written outside the run is not (test 13).
-- [ ] A fixture run's `run-history` holds its timer (`TIMER_STARTED`, `TIMER_FIRED`) and its failed attempt. The
-  failure comes whole: message, stack trace, type, `nonRetryable`, and decoded details (test 11).
-- [ ] Both reads are paged by `cursor`/`next` and `per`, and reach every record or event once with none cut
-  (tests 5, 12). No read keeps a copy of either: `ops.logs` reads the files and `ops.run_history` reads Temporal
-  (reading `ops.py`).
+  execution, activity and attempt, and no activity info appended to its message. A line written outside the run is
+  not (test 13). A record's Temporal context is read from what Temporal's loggers put on it (test 23).
+- [ ] A fixture run's `run-history` lists both its executions, oldest first, and holds its timer (`TIMER_STARTED`,
+  `TIMER_FIRED`) and its failed attempt. The failure comes whole: message, stack trace, type, `nonRetryable`, and
+  decoded details (test 11).
+- [ ] Both reads are paged by `cursor`/`next` and `per`, and reach every record or event once with none cut, the
+  history across a continued-as-new execution too (tests 5, 12). No read keeps a copy of either: `ops.logs` reads
+  the files and `ops.run_history` reads Temporal (reading `ops.py`).
 - [ ] `factory engine` lists `logs` and `factory runs` lists `run-history`, each under its own topic only
   (`test_help`).
 - [ ] The worker, the Desk and the fleet agent write every record, print and uncaught exception as one JSON line
-  (`servicelog.Formatter`). The worker's and the Desk's services run through `engine.logsetup`
-  (`install.engine_argv`), which also forwards the Temporal core's lines into the format, and no file under
-  `engine/engine/desk/` changes (tests 1–3, 16, 17).
+  (`servicelog.Formatter`): prints at INFO under `stdout` or `stderr`, an uncaught exception CRITICAL with its
+  traceback (tests 1–3, 17). The worker's and the Desk's services run through `engine.logsetup`
+  (`install.engine_argv`), which also forwards the Temporal core's lines into the format (tests 16, 17; the
+  forwarding by reading `start`), and every service the install declares reaches the format (test 22). No code
+  under `engine/engine/desk/` starts logging (reading the diff).
+- [ ] The Desk's design page still draws, with no console error, after its failure lines log through `logging`
+  (look:desk-still-draws).
 - [ ] `logs` without `run` answers while the engine is off. `logs` with `run`, and `run-history`, answer 503
   `engine-down` then (test 14).
-- [ ] Every string `logs` and `run-history` answer has passed `endings.redact` (test 15, reading `ops.logs`).
+- [ ] Every refused ask answers as the Errors table says, and a run Temporal lists none of gets `says` from the run
+  log's facts, the same in both reads (test 21).
+- [ ] The `message` and `exception` of each `logs` line, and every string of `run-history`, have passed
+  `endings.redact` (tests 15, 20). `logs`'s `services` gives each log's size and last write (test 20).
 - [ ] `ops.run_woke` finds a run's executions through `ops.run_executions`, the one owner (reading `ops.py`;
   `test_step_waits` and `test_flow_engine` pass).
 
@@ -1237,9 +1376,15 @@ the warning.
 - [x] The deployer's log: the ask lists it among those no read returns, but the `deploy` read already answers it
   whole (`log`). Recommended and taken: `deploy` stays its one owner, and `logs` does not read `deploys/`, because
   a second read of the same file would be a second owner.
-- [ ] Split into two tasks (`logs` with the format; `run-history`)? Recommended: keep one. They share the cursor and
-  `ops.run_executions`, and together they are 16 files, about the size the split rule leaves whole. If it must split:
-  first `run-history` with `pagecursor` and `run_executions` (9 files), then `logs` on top of them.
+- [ ] Split into two tasks (`logs` with the format; `run-history`)? Recommended: keep one. They share the cursor,
+  `ops.run_executions` and `ops._why_none_held`, and together they are the Files table's rows. If it must split:
+  first `run-history` with `pagecursor`, `run_executions` and `_why_none_held`, then `logs` with the format on top
+  of them.
+- [ ] Move `kept` onto `pagecursor` and `per` in this change? Recommended: not here. `kept` pages by
+  `offset`/`limit` and answers `next_offset`, which its callers read, and changing its contract is outside this
+  task's ask. After this change the table has three paging schemes (page numbers, offset/limit, cursor); moving
+  `kept` onto the cursor is the next step, folded into a task that already changes `kept`, or filed once the owner
+  agrees.
 - [ ] `logs` with `run` while the engine is down: refuse, or fall back to the run log's `workflow` id? Recommended:
   refuse with 503 `engine-down`. Only Temporal knows every execution of a run (continued as new, children,
   take-overs), and the run log keeps only the latest workflow, so a fallback would answer some of a run's lines as
