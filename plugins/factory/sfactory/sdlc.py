@@ -2932,6 +2932,8 @@ def run_data(pairs: list[str]) -> dict[str, str]:
 
 
 def main(argv: list[str], cfg: Config) -> int:
+    from . import flow  # flow imports this module, so it comes in here, as in each action
+
     ap = cliparse.Parser(prog="factory sdlc", description="the project's SDLC: blocks and processes")
     sub = ap.add_subparsers(dest="action", required=True)
     sub.add_parser("check", help="validate the project's blocks and processes")
@@ -2944,12 +2946,12 @@ def main(argv: list[str], cfg: Config) -> int:
     sp.add_argument("process")
     sp.add_argument("--json", action="store_true")
     sp.add_argument("--spend", action="store_true", help="tokens and cost per step, from the usage store and runs")
-    sp.add_argument("--since", default="all", help="the spend window: 30d, 24h, 2w, a date or all (default all)")
+    sp.add_argument("--since", default="all", help=f"the spend window: {flow.window_forms()} (default all)")
     rl = sub.add_parser("ruler", help="per flow over a window: each task's time (machine, waiting for a person, in a "
                         "queue), failed runs by class, rework, failed rollouts, each step's time and failures, and the "
                         "settings changes that landed (the engine's /projects/{project}/ruler, from the run log)")
     rl.add_argument("--process", default="", help="one flow only")
-    rl.add_argument("--since", default="all", help="the window's start: 7d, 24h, 2w, a date or all (default all)")
+    rl.add_argument("--since", default="all", help=f"the window's start: {flow.window_forms()} (default all)")
     rl.add_argument("--until", default="", help="the window's end: a date (default now)")
     rl.add_argument("--json", action="store_true")
     pp = sub.add_parser("plan", help="a process's steps in the order they run, with how each runs")
@@ -3320,7 +3322,12 @@ def _flow_main(args: argparse.Namespace, cfg: Config, project: Project) -> int:
                           f"{e.get('skill') or e['block']:<22} {how}{hooks}")
             return 0
         if args.action == "show":
-            data = flow.project_spend(project, args.process, flow.since_window(args.since))
+            try:
+                since = flow.since_window(args.since)
+            except ValueError as e:
+                print(f"factory sdlc: --since: {e}", file=sys.stderr)
+                return 2
+            data = flow.project_spend(project, args.process, since)
             if args.json:
                 out(data)
             else:

@@ -227,6 +227,9 @@ class RulerTest(unittest.TestCase):
                 self.assertEqual(sdlc.main(["ruler", *[x for kv in asked.items() for x in kv]], cfg), 2)
             self.assertEqual(said.getvalue().strip(),
                              f"factory sdlc ruler: {option}: '01/02/2027' is none of {flow.window_forms()}")
+        with contextlib.redirect_stderr(io.StringIO()) as said:  # the spend's window is refused the same way, by name
+            self.assertEqual(sdlc.main(["show", "ship", "--spend", "--since", "01/02/2027"], cfg), 2)
+        self.assertEqual(said.getvalue().strip(), f"factory sdlc: --since: '01/02/2027' is none of {flow.window_forms()}")
 
 
     def test_the_ruler_reads_where_time_was_lost_from_the_outputs_and_cause_records(self) -> None:

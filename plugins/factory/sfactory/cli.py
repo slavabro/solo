@@ -817,7 +817,7 @@ def local(name: str, argv: list[str], repo: Path | None) -> int:
                   "session (patterns.json, patterns.md); reports `nothing` when there is none")
     ef = sub.add_parser("efficiency").add_subparsers(dest="action", required=True)
     es = ef.add_parser("scan")
-    es.add_argument("--since", help="window: 7d, 24h, 2w or a date (default: [efficiency] since)")
+    es.add_argument("--since", help=f"window: {', '.join(efficiency.SINCE_FORMS)} (default: [efficiency] since)")
     es.add_argument("--all", action="store_true", help="every project, not only this repo and its worktrees")
     es.add_argument("--json", action="store_true")
     es.add_argument("--top", type=int, default=20, help="rows in the top findings table")

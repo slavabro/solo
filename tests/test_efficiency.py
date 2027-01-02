@@ -669,6 +669,14 @@ class ConfigTests(Base):
         self.assertEqual(str(refused.exception),  # the date's form by example, and no option named (each face's)
                          "'last week' is none of 30m, 24h, 7d, 2w, a date as 2026-11-01")
 
+    def test_scan_names_where_a_bad_window_came_from(self):
+        with self.assertRaises(ValueError) as refused:  # the scan's own flag
+            efficiency.scan(self.cfg(), since="last week", workers=1)
+        self.assertTrue(str(refused.exception).startswith("--since: 'last week' is none of"), refused.exception)
+        with self.assertRaises(ValueError) as refused:  # the project's setting, when no flag is given
+            efficiency.scan(self.cfg('since = "last week"\n'), since=None, workers=1)
+        self.assertTrue(str(refused.exception).startswith("efficiency.since: 'last week' is none of"), refused.exception)
+
     def test_cli_scan_and_show(self):
         t = Transcript(self.repo)
         for _ in range(3):
