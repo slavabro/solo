@@ -84,7 +84,7 @@ def topic_page(topic: topics.Topic, commands: Sequence[Command], table: Mapping[
 
 def found(asked: Sequence[str], commands: Sequence[Command], answer: Mapping[str, Any] | None,
           why: str) -> tuple[str, int]:
-    """`factory find WORDS`: the topics and commands with the most of the words (ranked here, search.rank: they are
+    """`factory find WORDS`: the topics and commands the words find (ranked here, search.rank: they are
     the CLI's own), then the reads, actions and streams the `/` read found for them (`answer`: its `words` answer,
     in its order; None: `why` it is not there), each with the command that runs it; exit 1 when nothing has any."""
     mine, missing = rank(asked, [*topic_items(), *(command_item(c) for c in commands)])

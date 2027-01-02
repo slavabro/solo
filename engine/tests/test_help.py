@@ -1,7 +1,7 @@
 """The CLI's help and search over the engine's real table (#928): every read and action is listed under its topic at
-level 2, the `/` read's `words` finds an entry in an agent's own words, a guess at an engine command answers with the
-nearest, and `get PATH --help` / `do NAME --help` say one entry. Nothing here names the order over the real table: it
-grows (tests/test_clihelp.py proves the order on sample items)."""
+level 2, the `/` read's `words` finds an entry in an agent's own words and a plain question finds what it asks for, a
+guess at an engine command answers with the nearest, and `get PATH --help` / `do NAME --help` say one entry. Nothing
+here names the order over the real table: it grows (tests/test_clihelp.py proves the order on sample items)."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ import io
 import unittest
 
 from engine import api, cli
-from sfactory import clihelp, cliparse, search, topics
+from sfactory import cli as factory_cli, clihelp, cliparse, search, topics
 
 
 def commands_of(page: str) -> set[str]:
@@ -53,6 +53,32 @@ class TheHelpIsTheTable(unittest.TestCase):
                 self.assertEqual(answer["missing"], [])
         answer = api.describe(words="cost zqxjv")
         self.assertEqual(answer["missing"], ["zqxjv"])
+
+    def test_a_plain_question_finds_what_it_asks_for(self):
+        # the rare word decides: `a`, `of` and `run`, which many entries have, never cut the one that has it
+        for words, names in (("cost of a run", {"costs"}), ("why did a run fail", {"run", "causes"}),
+                             ("outputs of a step", {"kept"})):
+            with self.subTest(words=words):
+                found = {f["name"] for f in api.describe(words=words)["found"] if f["kind"] == "read"}
+                self.assertTrue(found & names, f"{sorted(names)} among {sorted(found)}")
+        cost = next(c for c in factory_cli.COMMANDS if c.name == "cost")
+        said, code = clihelp.found(["cost", "of", "a", "run"], factory_cli.COMMANDS,
+                                   api.describe(words="cost of a run"), "")
+        self.assertEqual(code, 0)
+        self.assertIn(f"  {cliparse.command(clihelp.command_item(cost))}  ", said, "the CLI's cost command too")
+        # a word's forms meet: what `fail` finds, `failed` finds; a word no entry has is said plainly
+        for base, forms in (("fail", ("fails", "failed", "failing", "failure")), ("crash", ("crashes", "crashed"))):
+            meant = api.describe(words=base)["found"]
+            for word in forms:
+                with self.subTest(word=word):
+                    answer = api.describe(words=word)
+                    self.assertEqual(answer["found"], meant)
+                    self.assertEqual(answer["missing"], [] if meant else [word])
+                    if not meant:
+                        said, code = clihelp.found([word], (), answer, "")
+                        self.assertEqual(code, 1)
+                        self.assertIn(f"Nothing has the words `{word}`", said)
+        self.assertTrue(api.describe(words="fail")["found"], "an entry says fail")
 
     def test_a_guess_at_an_engine_command_answers_the_nearest(self):
         p = cli.parser()

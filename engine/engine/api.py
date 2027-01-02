@@ -1690,7 +1690,8 @@ READS: dict[str, Read] = {r.name: r for r in (
          settings=(setting("waits.*"),), topic=factory_topics.MEASURES, options=(P,),
          answer=said(ops.WAITS_KEYS),
          example=Example.of({"project": SAMPLE.project})),
-    Read("costs", "/costs", "agent spend, every day since the first or over the last days asked for",
+    Read("costs", "/costs", "agent spend, what agent usage cost, every day since the first or over the last days "
+         "asked for",
          lambda ctx, p: ops.costs_view(ctx.settings, days=_window(p)), topic=factory_topics.MEASURES, options=(DAYS,),
          answer=keys_of(ops.CostsView), example=Example.of({"days": "30"})),
     Read("actions", "/actions", "every change made, by whom, newest first, a page at a time",
@@ -1757,7 +1758,7 @@ READS: dict[str, Read] = {r.name: r for r in (
          "answers and one example", lambda ctx, p: describe(p.get("topic", ""), p.get("entry", ""), p.get("words", "")), topic=factory_topics.TABLE,
          options=(Field("topic", "only this topic's entries: one of " + ", ".join(factory_topics.TOPICS), False),
                   Field("entry", "only the entries of this name (a read and an action may share one)", False),
-                  Field("words", "only the entries that have the most of these words, best first (what "
+                  Field("words", "only the entries these words find, by what the words weigh, best first (what "
                                  "`factory find` searches)", False)),
          answer=(Field("api", "the API's version"),
                  Field("topics", "each topic asked for: its id and what it covers"),
@@ -1793,8 +1794,8 @@ def shown(entry: Read | Action) -> dict[str, Any]:
 
 def describe(topic: str = "", entry: str = "", words: str = "") -> dict[str, Any]:
     """The API as data: what `factory engine get /` and GET /api/v1/ answer. `topic` narrows it to one topic's
-    entries, `entry` to the entries of that name; none: every one. `words` narrows it to the entries that have the
-    most of them, ranked by the one search (sfactory/search.py, no face's own), and adds `found` in that order and
+    entries, `entry` to the entries of that name; none: every one. `words` narrows it to the entries the words find,
+    ranked by what they weigh in the one search (sfactory/search.py, no face's own), and adds `found` in that order and
     `missing`. Its topics are the one list (sfactory/topics.py)."""
     if words:
         whole = describe(topic, entry)

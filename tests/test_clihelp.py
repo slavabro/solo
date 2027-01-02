@@ -271,11 +271,28 @@ class TheSearch(unittest.TestCase):
         dog1 = search.Item("read", "one", "the dog", "ci")
         dog2 = search.Item("read", "two", "the dog", "ci")
         cat = search.Item("read", "three", "the cat", "ci")
-        # cat or dog: each item has one of them, in its sentence; cat is in one item of three (weight log 3), dog in
-        # two (log 1.5), so cat's item first, then the dogs in the list's order
-        self.assertEqual(search.rank(["cat", "dog"], [dog1, dog2, cat])[0], [cat, dog1, dog2])
-        # the dog: the dogs have both words, the cat only `the`: only the best tier shows
+        # cat or dog: each item has one of them, in its sentence; cat is in one item of three (weight log 3 = 1.10),
+        # dog in two (log 1.5 = 0.41): cat's item lacks 0.41, less than cat weighs; the dogs lack cat itself
+        self.assertEqual(search.rank(["cat", "dog"], [dog1, dog2, cat])[0], [cat])
+        # the dog: `the` is in every item and weighs nothing, so the cat (only `the`) lacks all of dog
         self.assertEqual(search.rank(["the", "dog"], [dog1, dog2, cat])[0], [dog1, dog2])
+        self.assertEqual(search.rank(["the"], [dog1, dog2, cat])[0], [dog1, dog2, cat], "alone, it finds them all")
+        # two words that weigh the same and no item has both: each item lacks one, as little as any item: both show
+        bird = search.Item("read", "four", "the bird", "ci")
+        self.assertEqual(search.rank(["cat", "bird"], [dog1, cat, bird])[0], [cat, bird])
+        # cost of a run: three items have `of`, `a` and `run` (each in 3 of 4: log 4/3 = 0.29), one has the rare
+        # `cost` (log 4 = 1.39) in its name: it lacks 0.86, less than cost weighs, and the three lack cost itself
+        costs = search.Item("read", "costs", "agent spend", "measures", "/costs")
+        runs = [search.Item("read", n, f"the {n} of a run", "runs") for n in ("flow", "step", "file")]
+        self.assertEqual(search.rank(["cost of a run"], [*runs, costs]), ([costs], []))
+        # one form for a word's plural, past and -ing (and -ure), by one rule of endings, never a list of pairs
+        for same in (["crash", "crashes", "crashed", "crashing"], ["fail", "fails", "failed", "failing", "failure"],
+                     ["use", "uses", "used", "using"], ["stop", "stops", "stopped", "stopping"],
+                     ["entry", "entries"], ["need", "needs", "needed"], ["class", "classes"], ["status", "statuses"], ["api", "apis"]):
+            with self.subTest(same=same):
+                self.assertEqual(len(set(search.words(" ".join(same)))), 1, search.words(" ".join(same)))
+        self.assertEqual(len(set(search.words("red run ring this"))), 4, "a short word keeps its ending")
+        self.assertEqual(search.rank(["crashes"], [dog1]), ([], ["crashes"]), "a missing word as it was asked")
         self.assertEqual(search.rank(["dog", "zebra"], [dog1, dog2, cat]), ([dog1, dog2], ["zebra"]))
         self.assertEqual(search.rank(["zebra"], [dog1]), ([], ["zebra"]))
         # the nearest: a name that is the word (as words() compares) and no more; else the word in a name, path or

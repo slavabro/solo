@@ -5,7 +5,7 @@ cliparse.py) all rank by it. How a face writes an item (the CLI's command line) 
 
     Item                                        a topic, command, read, action or stream, as search sees it
     words(text) -> [str]                        the words of a text as search compares them
-    rank(asked, items, deep) -> (best, missing) the items with the most of the asked words, best first
+    rank(asked, items, deep) -> (best, missing) the items the asked words find, by what they weigh
     entries(table) -> [Item]                    the table's reads, actions and streams (its `/` read's answer)
     searched(table, asked) -> dict              the `/` read's `words` answer: found (best first), missing
 """
@@ -32,21 +32,49 @@ class Item:
 
 
 def words(text: str) -> list[str]:
-    """The words of a text as search compares them, in order: lower case, a possessive or plural `s` dropped, so
-    `run's`, `runs` and `run` are one word (a word ending in `ss` keeps it)."""
-    out = []
-    for token in re.findall(r"[a-z0-9]+(?:'[a-z]+)?", text.lower()):
-        word = token.split("'")[0]
-        out.append(word[:-1] if len(word) > 1 and word.endswith("s") and not word.endswith("ss") else word)
-    return out
+    """The words of a text as search compares them, in order: lower case, each in its one form (`_form`), so `run's`,
+    `runs` and `run` are one word, and so are `crash`, `crashes`, `crashed` and `crashing`."""
+    return [_form(token.split("'")[0]) for token in _tokens(text)]
+
+
+def _tokens(text: str) -> list[str]:
+    """The words of a text as it spells them: lower case, a possessive kept (`run's`)."""
+    return re.findall(r"[a-z0-9]+(?:'[a-z]+)?", text.lower())
+
+
+def _form(word: str) -> str:
+    """The one form of an English word that its plural, past and -ing forms share, by one rule of endings (no list of
+    words): a plural's `s`, `es` or `ies` (to `y`) goes, then an `ed` or `ing` with a vowel before it, one of a doubled
+    last letter with it (`stopped`, `running`), then a last `e` and a last `ur` (`use`, `used`, `using`; `fail`,
+    `failure`). A word ending in `ss` or `us` is no plural (`class`, `status`); `eed` keeps its `ed`
+    (`need`); a short word keeps what would leave it too short to say (`red`, `ring`, `our`)."""
+    if len(word) > 4 and word.endswith(("ies", "ied")):
+        return word[:-3] + "y"
+    if word.endswith("es") and word[:-2].endswith(("s", "x", "z", "ch", "sh")):
+        word = word[:-2]
+    elif len(word) > 1 and word.endswith("s") and not word.endswith(("ss", "us")):
+        word = word[:-1]
+    for ending in ("ing", "ed"):
+        stem = word[:-len(ending)]
+        if word.endswith(ending) and re.search("[aeiouy]", stem) and not (ending == "ed" and stem.endswith("e")):
+            word = stem[:-1] if len(stem) > 3 and stem[-1] == stem[-2] and stem[-1] not in "aeioulsz" else stem
+            break
+    if len(word) > 2 and word.endswith("e"):
+        word = word[:-1]
+    if len(word) > 4 and word.endswith("ur"):
+        word = word[:-2]
+    return word
 
 
 def rank(asked: Iterable[str], items: Sequence[Item], deep: bool = True) -> tuple[list[Item], list[str]]:
-    """(the items that have the most of the asked words, best first; the asked words no item has). An item has a word
-    in its name or path, in its own sentence, or (deep) in the words of its options, fields and answer. Best first:
-    more of the words in its name or path, then in its own sentence, then the rarer words, each weighing
-    log(items / items that have it), so a word nearly every item has (`a`, `the`) counts for almost nothing; a tie
-    keeps the items' own order. How many show is the words' to say: every item with the most of them."""
+    """(the items the asked words find, best first; the asked words no item has, as they were asked). An item has a
+    word in its name or path, in its own sentence, or (deep) in the words of its options, fields and answer. What the
+    words weigh decides: each weighs log(items / items that have it), so a word nearly every item has (`a`, `of`)
+    weighs almost nothing and a rare one much. How many show is the words' and the items' to say, no count: every
+    item that has an asked word and lacks less of their weight than the heaviest of them weighs, or lacks no more
+    than any item does (so the best always show). So an item may lack only the common words, never the rare one, and
+    one that has it is never cut by those with only the common ones. Best first: the most weight it has, then more of
+    the words in its name or path, then in its own sentence; a tie keeps the items' own order."""
     wanted = list(dict.fromkeys(w for text in asked for w in words(text)))
     texts = []
     for i in items:
@@ -55,16 +83,19 @@ def rank(asked: Iterable[str], items: Sequence[Item], deep: bool = True) -> tupl
     have = {w: sum(w in every for _, _, every in texts) for w in wanted}
     there = [w for w in wanted if have[w]]
     weight = {w: math.log(len(items) / have[w]) for w in there}
+    heaviest = max(weight.values(), default=0.0)
+    lacks = [sum(weight[w] for w in there if w not in every) for _, _, every in texts]
+    least = min((lacked for lacked, (_, _, every) in zip(lacks, texts) if every & set(there)), default=0.0)
     scored = []
-    for n, (item, (named, own, every)) in enumerate(zip(items, texts)):
+    for n, (item, (named, own, every), lacked) in enumerate(zip(items, texts, lacks)):
         matched = [w for w in there if w in every]
-        if matched:
-            key = (len(matched), sum(w in named for w in matched), sum(w in own for w in matched),
-                   sum(weight[w] for w in matched), -n)
+        if matched and (lacked < heaviest or lacked <= least):
+            key = (sum(weight[w] for w in matched), sum(w in named for w in matched),
+                   sum(w in own for w in matched), -n)
             scored.append((key, item))
-    best = max((key[0] for key, _ in scored), default=0)
-    ranked = sorted((s for s in scored if s[0][0] == best), key=lambda s: s[0], reverse=True)
-    return [item for _, item in ranked], [w for w in wanted if not have[w]]
+    ranked = sorted(scored, key=lambda s: s[0], reverse=True)
+    spelt = dict.fromkeys(t for text in asked for t in _tokens(text))
+    return [item for _, item in ranked], [t for t in spelt if not have[_form(t.split("'")[0])]]
 
 
 def entries(table: Mapping[str, Any]) -> list[Item]:
@@ -85,7 +116,7 @@ def entries(table: Mapping[str, Any]) -> list[Item]:
 
 def searched(table: Mapping[str, Any], asked: Sequence[str]) -> dict[str, list[Any]]:
     """The `/` read's answer to `words` (engine/api.py `describe` calls it on its own table's answer, so every face
-    searches the table by this code): the entries with the most of the words, best first, as `found` (each one's kind
+    searches the table by this code): the entries the words find, best first, as `found` (each one's kind
     and name), and the words no entry has as `missing`."""
     hits, missing = rank(asked, entries(table))
     return {"found": [{"kind": i.kind, "name": i.name} for i in hits], "missing": missing}

@@ -43,7 +43,7 @@ because it is drawn from the same declaration the dispatch uses.
 - `plugins/factory/skills/find/SKILL.md`
   The pointer every session loads: a model-invocable skill whose description says to start at `factory find WORDS` for any fact about the system. Its description sits in every session's skill listing, in every project that loads the plugin.
 - `engine/tests/test_help.py`
-  Tests against the real table: every read and action is listed under its topic at level 2; the `/` read's `words` finds "cost", "time lost" and "a run's output file" (membership, not order); `factory engine log` and `factory engine schedules` answer with the nearest; `get PATH --help` and `do NAME --help` say one entry, and `get --help`, `do --help` and a `get`/`do` with no target say theirs.
+  Tests against the real table: every read and action is listed under its topic at level 2; the `/` read's `words` finds "cost", "time lost" and "a run's output file", and a plain question ("cost of a run", "why did a run fail", "outputs of a step", a word's other forms) finds what it asks for (membership, not order); `factory engine log` and `factory engine schedules` answer with the nearest; `get PATH --help` and `do NAME --help` say one entry, and `get --help`, `do --help` and a `get`/`do` with no target say theirs.
 - `tests/test_clihelp.py`
   The table, the levels, the search and the nearest answer, on the real commands and a sample table; every command's `--help`; a topic-named command needs a subcommand; every refusal's nearest answer; `engine.table_of`'s whys. Also: the pointer is among what a session of a fixture project loads, and it names a command that exists.
 - `tests/test_one_parser.py`
@@ -62,9 +62,9 @@ because it is drawn from the same declaration the dispatch uses.
 - `action.yml`
   A `run:` that is a factory command line runs in the repo at `path`, without a leading `--repo`, so the commands that act on no one repo (`rules`, `page`, `find`) keep working in a project's CI.
 - `engine/engine/api.py`
-  `Topic`, the topic constants and `TOPICS` leave this file. Every entry names `factory_topics.<TOPIC>` from `sfactory/topics.py`, the one list. `describe` and the routes read list its topics. The routes read (`/`) gains the option `words`: the entries that have the most of the words, best first (`search.searched`, in `sfactory/search.py`), with the answer keys `found` and `missing`. So `GET /api/v1/?words=…`, the Desk and `factory find` search the table by one code.
+  `Topic`, the topic constants and `TOPICS` leave this file. Every entry names `factory_topics.<TOPIC>` from `sfactory/topics.py`, the one list. `describe` and the routes read list its topics. The routes read (`/`) gains the option `words`: the entries the words find, by what they weigh, best first (`search.searched`, in `sfactory/search.py`), with the answer keys `found` and `missing`. So `GET /api/v1/?words=…`, the Desk and `factory find` search the table by one code.
 - `engine/engine/factory.py`
-  Loads `apidoc`, `clihelp`, `cliparse` and `topics` from `sfactory` for the engine's modules.
+  Loads `apidoc`, `cliparse`, `search` and `topics` from `sfactory` for the engine's modules.
 - `engine/engine/cli.py`
   The engine CLI's parser becomes `cliparse.Parser` with `nearby`: the host commands and every entry of the table. So `factory engine log` answers with the reads whose sentence has the word. `get` and `do` say in their own help that `get /` lists everything and that `factory find` searches it. `get PATH --help` and `do NAME --help` print that one entry (`entry_help`).
 - `engine/engine/worker.py`

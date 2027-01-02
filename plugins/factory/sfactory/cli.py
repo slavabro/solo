@@ -668,7 +668,8 @@ COMMANDS: tuple[Command, ...] = (
             "factory evals run -- CMD", run_evals),
     Command("pr", topics.CI.id, "the merge gate and the lane: may a pull request land, and landing it",
             "factory pr lane", run_pr),
-    Command("cost", topics.MEASURES.id, "agent spend, by who spent it, on what and when, and the budgets that hold it",
+    Command("cost", topics.MEASURES.id, "agent spend, what agent usage cost, by who spent it, on what and when, and "
+            "the budgets that hold it",
             "factory cost --by model --since 7d", run_cost),
     Command("efficiency", topics.MEASURES.id, "wasted tokens and repeated work in agent sessions, runs and the app's own "
             "model calls", "factory efficiency scan --since 7d", _here("efficiency")),

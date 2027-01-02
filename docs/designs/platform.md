@@ -53,7 +53,7 @@ data … follow best practices and we'll have API and CLI for everything". This 
   (`/api/v1/projects/slavabro/FamilyOffice/environments/production/instances/default`).
 - **Resources:** the areas are the topics, `TOPICS` in `plugins/factory/sfactory/topics.py`, which the table names;
   `GET /api/v1/?topic=<id>` answers one topic's entries, `?entry=<name>` one entry's (`factory engine get / topic=runs`)
-  and `?words=<words>` the entries that have the most of them, best first (what `factory find` searches), and
+  and `?words=<words>` the entries the words find, by what they weigh, best first (what `factory find` searches), and
   `GET /api/v1/` the whole table, for programs.
 - **The document:** `factory doc show api`, rendered from the table on the current build (`sfactory/apidoc.py`), never
   written by hand: each topic, then each read's options, answer and example, and each action's fields and example.
