@@ -71,6 +71,7 @@ from engine.readings import (Kept, Reading, Readings, Stamped, Unanswered, days_
                              key_subject)
 from engine.factory import agent as factory_agent
 from engine.factory import flow as factory_flow
+from engine.factory import servicelog as factory_servicelog
 from engine.factory import usage as factory_usage
 from engine.factory import install, keptpage, outputs, runlog, runner, stores, ui, ui_list
 from engine.models import FlowRef
@@ -1873,7 +1874,9 @@ class Desk:
                                                                "timeout"))
         except Exception as e:  # noqa: BLE001 — a bug: said in words, never a traceback; the log has its kind
             LOG.error("factory desk: api %s failed: %s", entry.name, type(e).__name__)
-            status, text = 500, api.error_json(api.Refused("this failed in the Desk; see its log", 500, "failed"))
+            status, text = 500, api.error_json(api.Refused(
+                f"this failed in the Desk; why: `{factory_servicelog.asked(install.desk_log().stem, 'error')}`", 500,
+                "failed"))
         if acting and key:
             tokens.settle(settings, who.name, key, status, text)
         return answer(status, text)

@@ -32,7 +32,6 @@ from typing import Any
 from . import cliparse
 from . import engine as install
 from . import hostos
-from . import servicelog
 from . import tls
 
 LOG = logging.getLogger("factory.fleet.agent")  # its failure lines, at their level (a print is INFO)
@@ -226,7 +225,6 @@ def main(argv: list[str]) -> int:
             TOKEN.unlink(missing_ok=True)
             print("this machine's token is forgotten; remove it on the control plane (the Fleet page)")
             return 0
-        servicelog.setup()  # the agent's service: its lines in the service log's format (the `logs` read)
         while True:  # the agent: a failed report is said and tried again next beat; a removed machine stops
             try:
                 report_once()

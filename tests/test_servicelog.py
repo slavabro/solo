@@ -6,14 +6,18 @@ wrote. Unit tier: files in a temp folder, no engine."""
 import io
 import json
 import logging
+import os
+import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
 
 import isolation  # noqa: F401,E402 — the user's state is never touched (tests/isolation.py)
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
+PLUGIN = Path(__file__).resolve().parents[1] / "plugins" / "factory"
+sys.path.insert(0, str(PLUGIN))
 
 from sfactory import pagecursor, servicelog  # noqa: E402
 
@@ -92,6 +96,54 @@ class TheFormat(Folder):
         self.assertEqual({s["level"] for s in said}, {"warning"})
         self.assertEqual({s["logger"] for s in said}, {"test_servicelog.printed"})
 
+    def test_each_threads_print_is_its_own_record_with_its_own_context(self):
+        """print writes its text and its newline apart: two threads printing at once never make one record of both,
+        and each record carries the context of the thread that wrote it."""
+        out = io.StringIO()
+        logger = logging.getLogger("test_servicelog.threads")
+        logger.propagate = False
+        written = servicelog.handler(out, lambda r: {"workflow": threading.current_thread().name})
+        logger.addHandler(written)
+        self.addCleanup(logger.removeHandler, written)
+        printed = servicelog._Printed(logger, logging.WARNING, io.StringIO())
+        a_wrote, b_wrote, a_ended = threading.Event(), threading.Event(), threading.Event()
+
+        def a() -> None:
+            printed.write("from a")
+            a_wrote.set()
+            b_wrote.wait()
+            printed.write("\n")
+            a_ended.set()
+
+        def b() -> None:
+            a_wrote.wait()
+            printed.write("from b")  # between a's text and a's newline
+            b_wrote.set()
+            a_ended.wait()
+            printed.write("\n")
+        threads = [threading.Thread(target=a, name="A"), threading.Thread(target=b, name="B")]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        said = [json.loads(line) for line in out.getvalue().splitlines()]
+        self.assertEqual([(s["message"], s["workflow"]) for s in said], [("from a", "A"), ("from b", "B")])
+
+    def test_a_module_run_through_the_service_entry_writes_the_format(self):
+        """`python -m sfactory.servicelog MODULE ARG…` (the fleet agent's service, sfactory/engine.py factory_argv):
+        the module runs as `python -m` runs it, with its own argv, and what it prints and logs are records."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        (Path(tmp.name) / "printer.py").write_text(
+            "import logging, sys\nprint('printed', sys.argv[1:])\nlogging.getLogger('printer').warning('warned')\n")
+        env = {**os.environ, "PYTHONPATH": os.pathsep.join((str(PLUGIN), tmp.name))}
+        done = subprocess.run([sys.executable, "-m", "sfactory.servicelog", "printer", "a", "b"], cwd=tmp.name,
+                              env=env, capture_output=True, text=True)
+        self.assertEqual((done.returncode, done.stdout), (0, ""), done.stderr)
+        said = [json.loads(line) for line in done.stderr.splitlines()]
+        self.assertEqual([(s["logger"], s["level"], s["message"]) for s in said],
+                         [("stdout", "info", "printed ['a', 'b']"), ("printer", "warning", "warned")])
+
 
 class TheReader(Folder):
     def test_newest_first_across_logs_by_time(self):
@@ -157,8 +209,9 @@ class TheReader(Folder):
         self.assertEqual(self.messages(servicelog.read(early, per=10, since=before_all)), ["r"])  # no time: no window
         self.assertEqual(self.messages(servicelog.read(early, per=10)), ["r", "no record before me"])
         self.assertEqual(self.messages(servicelog.read(early, per=10, until=until)), ["r"])  # no time: no window
-        with self.assertRaises(ValueError):
+        with self.assertRaises(servicelog.BadLevel) as refused:
             servicelog.read(logs, per=10, least="loud")
+        self.assertEqual(str(refused.exception), "level: one of " + ", ".join(servicelog.LEVELS))
 
     def test_lines_outside_the_format_are_one_record_at_the_time_before_them(self):
         logs = {"w": self.log("w", "raw at the start", record("first", T0 + 1), "\x1b[31mred\x1b[0m line",
@@ -171,6 +224,43 @@ class TheReader(Folder):
         self.assertIsNone(loose.level)
         self.assertIsNone(lines[3].ts)
         self.assertIsNone(lines[3].level)
+
+    def test_a_json_line_the_format_did_not_write_is_a_loose_line(self):
+        """A line is a record only when its `ts` is an ISO time with its zone: another JSON logger's line (a child
+        that inherited the output) is a loose line, at any window, and a record is placed by its time, whatever zone
+        it is written in."""
+        foreign = ['{"ts": "yesterday", "level": "info", "message": "not iso"}',
+                   '{"ts": "2027-01-02T04:00:01.500", "level": "info", "message": "no zone"}']
+        logs = {"a": self.log("a", record("a1", T0 + 1), *foreign, record("a4", T0 + 4)),
+                "b": self.log("b", '{"ts": "2027-01-02T06:00:03+02:00", "level": "info", "message": "zoned"}')}
+        lines = servicelog.read(logs, per=10).lines
+        self.assertEqual([line.message for line in lines], ["a4", "zoned", "\n".join(foreign), "a1"])
+        loose = lines[2]
+        self.assertEqual((loose.ts, loose.level), (iso(T0 + 1), None))  # the time of the record before it
+        since, until = (datetime.fromtimestamp(T0 + at, timezone.utc) for at in (0.5, 3.5))
+        self.assertEqual(self.messages(servicelog.read(logs, per=10, since=since, until=until)),
+                         ["zoned", "\n".join(foreign), "a1"])
+
+    def test_a_log_emptied_or_cut_shorter_between_pages_is_read_from_its_new_end(self):
+        a = self.log("a", *(record(f"a{n}", T0 + n) for n in (1, 3, 5, 7)))
+        b = self.log("b", *(record(f"b{n}", T0 + n) for n in (2, 4, 6)))
+        first = servicelog.read({"a": a, "b": b}, per=3)
+        self.assertEqual(self.messages(first), ["a7", "b6", "a5"])
+        self.log("a", record("a1", T0 + 1))  # rotated by hand: cut to its first record
+        self.log("b")  # emptied
+        rest, cursor = [], first.next
+        while cursor:
+            page = servicelog.read({"a": a, "b": b}, per=3, cursor=cursor)
+            rest.extend(self.messages(page))
+            cursor = page.next
+        self.assertEqual(rest, ["a1"])  # nothing answered twice, and no error
+
+    def test_a_cursor_of_this_read_whose_ends_are_not_bytes_is_refused(self):
+        logs = {"desk": self.log("desk", record("d1", T0 + 1))}
+        for ends in ({"desk": "x"}, {"desk": -1}, {"desk": True}, "x", None):
+            with self.subTest(ends=ends), self.assertRaises(pagecursor.BadCursor) as refused:
+                servicelog.read(logs, per=10, cursor=pagecursor.encode(servicelog.READ, {"ends": ends}))
+            self.assertIn("give the `next` its page answered", str(refused.exception))
 
     def test_a_line_still_being_written_is_left_for_a_later_read(self):
         logs = {"w": self.log("w", record("whole", T0 + 1), tail=record("half", T0 + 2)[:10])}

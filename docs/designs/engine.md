@@ -39,9 +39,10 @@ engine commands it runs the engine's own virtualenv (`<venv>/bin/python -m engin
 (`sfactory/servicelog.py`): its time, level, logger, message and traceback, and the Temporal workflow, execution,
 activity and attempt it was written in. A build's worker and the Desk run through `python -m engine.logsetup MODULE`
 (`install.engine_argv`), which starts the format before the module runs, forwards the Temporal core's own lines into
-it and turns prints and uncaught exceptions into records; the fleet agent calls `servicelog.setup()`. The service
-manager appends it to each service's log: the Desk's and the agent's in the state folder, each build's worker's in
-`logs/` (`logs/retired/` once retired), all listed by `install.service_logs`. Read them with
+it and turns prints and uncaught exceptions into records; the fleet agent's service runs `factory fleet agent`
+through `sfactory.servicelog` the same way (`install.factory_argv`). Run by hand, each writes to its terminal. The
+service manager appends it to each service's log: the Desk's and the agent's in the state folder, each build's
+worker's in `logs/` (`logs/retired/` once retired), all listed by `install.service_logs`. Read them with
 `factory engine get /engine/logs` (by service, run, level and window, newest first, paged by `cursor`), and a run's
 Temporal history, each failure whole, with `factory engine get /runs/ID/history`; the deployer's log is the `deploy`
 read's.

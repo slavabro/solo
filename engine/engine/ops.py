@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import binascii
 import contextlib
 import dataclasses
 import copy
@@ -2716,16 +2717,16 @@ def kept_text(run_id: str, seq: int, name: str, offset: int = 1, limit: int = 0)
 RUN_HISTORY = "run-history"  # the read whose cursor run_history writes; api.py's Read takes its name from here
 
 
-def _why_none_held(settings: EngineSettings, run: factory_runlog.Run) -> str:
+def _why_none_held(settings: EngineSettings, run: factory_runlog.Run, now: datetime) -> str:
     """Why Temporal lists no execution of a run the run log knows, from the run log's own facts (the `says` of
-    run_history and of logs with `run`): it started no workflow; it ended longer ago than Temporal keeps a closed
-    history; or Temporal lists none carrying its FactoryRun (a workflow moments old is listed a little later)."""
+    run_history and of logs with `run`): it started no workflow; it ended longer ago, at `now`, than Temporal keeps a
+    closed history; or Temporal lists none carrying its FactoryRun (a workflow moments old is listed a little later)."""
     if not run.workflow:
         return "it started no workflow"
     ended = datetime.fromisoformat(run.ended) if run.ended else None
     if ended is not None and ended.tzinfo is None:  # the run log's times are UTC
         ended = ended.replace(tzinfo=timezone.utc)
-    if ended is not None and ended < datetime.now(timezone.utc) - timedelta(days=settings.retention_days):
+    if ended is not None and ended < now - timedelta(days=settings.retention_days):
         return (f"Temporal no longer holds it: it keeps a closed run's history {settings.retention_days} days "
                 "(retention_days, engine.toml)")
     return (f"Temporal lists no execution carrying this run ({attributes.RUN.name}): a workflow that started moments "
@@ -2747,29 +2748,29 @@ RUN_HISTORY_KEYS: tuple[tuple[str, str], ...] = (
     ("says", "why Temporal holds none of it (null: it does)"))
 
 
-async def run_history(client: Client, settings: EngineSettings, run_id: str, cursor: str,
-                      per: int) -> dict[str, Any] | None:
+async def run_history(client: Client, settings: EngineSettings, run_id: str, cursor: str, per: int,
+                      now: datetime | None = None) -> dict[str, Any] | None:
     """A page of a run's Temporal history, read from Temporal (no copy kept): its executions (run_executions) and
     `per` events of one of them from where `cursor` says (none: the first's first event), each as event_json answers
     it; `next` names the rest of that execution, then the next execution's first event. None: no such run (Temporal
-    holds none of it and the run log does not know it). OpError, BadCursor: a cursor this read did not write, or one
-    naming an execution Temporal no longer holds."""
+    holds none of it and the run log does not know it). `now`: the time `says` is judged at (none: the clock's).
+    BadCursor: a cursor this read did not write; OpError: one naming an execution the run does not have."""
     found = await run_executions(client, run_id)
     if not found:
         run = factory_runlog.get(run_id)
         if run is None:
             return None
         return {"run": run_id, "executions": [], "execution": None, "events": [], "next": None,
-                "says": _why_none_held(settings, run)}
+                "says": _why_none_held(settings, run, now or datetime.now(timezone.utc))}
     index, token = 0, b""
     if cursor:
         position = factory_pagecursor.decode(cursor, RUN_HISTORY)
         named = [n for n, e in enumerate(found)
                  if (e.workflow, e.execution) == (position.get("workflow"), position.get("execution"))]
         if not named:
-            raise OpError("cursor: it names an execution Temporal no longer holds (its retention passed): read the "
-                          "history from its start")
-        index, token = named[0], base64.urlsafe_b64decode(str(position.get("token") or ""))
+            raise OpError("cursor: it names an execution this run does not have (a cursor of another run's history, "
+                          "or one whose history Temporal no longer holds): read the history from its start")
+        index, token = named[0], _history_token(position)
     at = found[index]
     events, after = await history.page(client, at, token, per)
     home = str(Path.home())
@@ -2785,6 +2786,18 @@ async def run_history(client: Client, settings: EngineSettings, run_id: str, cur
             "next": factory_pagecursor.encode(RUN_HISTORY, goes_on) if goes_on else None, "says": None}
 
 
+def _history_token(position: Mapping[str, Any]) -> bytes:
+    """The Temporal page token a run-history cursor holds; BadCursor when it is not one this read wrote (the token
+    base64 of Temporal's bytes, "" for an execution's first page)."""
+    token = position.get("token", "")
+    try:
+        if not isinstance(token, str):
+            raise ValueError(token)
+        return base64.b64decode(token.encode("ascii"), altchars=b"-_", validate=True)  # as urlsafe_b64encode wrote it
+    except (ValueError, binascii.Error):  # a token not base64, or not ASCII (UnicodeEncodeError is a ValueError)
+        raise factory_pagecursor.refused(RUN_HISTORY) from None
+
+
 # what logs answers, each key with its sentence (the `logs` read's answer)
 LOGS_KEYS: tuple[tuple[str, str], ...] = (
     ("lines", "the page's records, newest first: each its " + ", ".join(
@@ -2797,17 +2810,19 @@ LOGS_KEYS: tuple[tuple[str, str], ...] = (
 
 
 def logs(settings: EngineSettings, *, service: str, run: str, executions: Sequence[history.Execution] | None,
-         least: str | None, since: datetime | None, until: datetime | None, cursor: str,
-         per: int) -> dict[str, Any] | None:
+         least: str | None, since: datetime | None, until: datetime | None, cursor: str, per: int,
+         now: datetime | None = None) -> dict[str, Any] | None:
     """A page of the engine's service logs, newest first (servicelog.read): one service's (`service`, a name
     install.service_logs gives) or every one's; with `run`, only the lines its executions (run_executions, given as
     `executions`) wrote, read back no further than the first of them started, and none with `says` when Temporal lists
     none (_why_none_held, as run_history says it). A line's `message` and `exception` redacted as every face's ending
-    text is (endings.redact). None: no such run (Temporal holds no execution of it and the run log does not know
-    it). OpError: no such service."""
+    text is (endings.redact). `now`: the time `says` is judged at (none: the clock's). None: no such run (Temporal
+    holds no execution of it and the run log does not know it). OpError: no such service. servicelog.BadLevel,
+    BadCursor: a level or a cursor the read does not take."""
     kept = install.service_logs()
     if service and service not in kept:
-        raise OpError("service: one of " + (", ".join(sorted(kept)) or "none: no service has written a log here"))
+        raise OpError(f"service: one of {', '.join(sorted(kept))}" if kept else
+                      "service: no service has written a log here")
     services = [{"name": name, "bytes": path.stat().st_size,
                  "written": datetime.fromtimestamp(path.stat().st_mtime, timezone.utc).isoformat(timespec="seconds")}
                 for name, path in sorted(kept.items())]
@@ -2817,7 +2832,8 @@ def logs(settings: EngineSettings, *, service: str, run: str, executions: Sequen
             known = factory_runlog.get(run)
             if known is None:
                 return None
-            return {"lines": [], "next": None, "services": services, "says": _why_none_held(settings, known)}
+            return {"lines": [], "next": None, "services": services,
+                    "says": _why_none_held(settings, known, now or datetime.now(timezone.utc))}
         ids = frozenset(e.execution for e in executions)
         began = min(datetime.fromisoformat(e.started) for e in executions)  # no line of it is written sooner
         since = max(since, began) if since is not None else began

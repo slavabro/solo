@@ -842,43 +842,22 @@ class EngineInstallTest(unittest.TestCase):
 
     def test_every_service_writes_the_format(self):
         """Every hostos.Service sfactory/engine.py declares (found by its return annotation, so a new one is held with
-        no list to edit) runs through SERVICE_MAIN or sets up the format itself, which its check proves by running."""
+        no list to edit) runs through a service entry that starts the format: SERVICE_MAIN for the engine's (python -m
+        engine.logsetup MODULE), FACTORY_SERVICE_MAIN for the factory's own code (the launcher runs it as `python -m`);
+        being a service is what gives a process the format, so no service's code starts logging itself."""
         import inspect
-        import logging
 
-        from sfactory import agent, servicelog
-
-        def agent_sets_up_its_logging() -> None:
-            root = logging.getLogger()
-            kept = (sys.stdout, sys.stderr, sys.excepthook, threading.excepthook, list(root.handlers), root.level)
-
-            def restore() -> None:
-                sys.stdout, sys.stderr, sys.excepthook, threading.excepthook = kept[:4]
-                for h in list(root.handlers):
-                    root.removeHandler(h)
-                for h in kept[4]:
-                    root.addHandler(h)
-                root.setLevel(kept[5])
-            self.addCleanup(restore)
-            sys.stderr = io.StringIO()  # the service's output: the format is written here, never to the test's
-            with mock.patch.object(agent, "report_once", side_effect=agent.Rejected("removed")):
-                self.assertEqual(agent.main(["agent"]), 0)
-            self.assertEqual(len(root.handlers), 1)
-            self.assertIsInstance(root.handlers[0].formatter, servicelog.Formatter)
-
-        own = {engine.AGENT_LABEL: agent_sets_up_its_logging}  # services that set up their own logging
         made = {"str": "b1", "Path": self.tmp / "build"}
         found = [fn for _, fn in inspect.getmembers(engine, inspect.isfunction)
                  if fn.__module__ == engine.__name__ and inspect.get_annotations(fn).get("return") == "hostos.Service"]
         self.assertTrue(found)
+        entries = (["-m", engine.SERVICE_MAIN], [engine.FACTORY_SERVICE_MAIN, "sfactory"])
         for fn in found:
             svc = fn(*(made[p.annotation] for p in inspect.signature(fn).parameters.values()))
             with self.subTest(svc.label):
-                if svc.argv[1:3] == ["-m", engine.SERVICE_MAIN]:
-                    continue
-                self.assertIn(svc.label, own, f"{svc.label}: runs neither through {engine.SERVICE_MAIN} nor sets "
-                                              "up the service log's format itself")
-                own[svc.label]()
+                self.assertIn(svc.argv[1:3], entries, f"{svc.label}: runs through neither {engine.SERVICE_MAIN} nor "
+                                                      f"{engine.FACTORY_SERVICE_MAIN}")
+        self.assertEqual(engine.agent_service().argv[0], str(engine.FACTORY / "plugins" / "factory" / "launch"))
 
     def test_a_retired_builds_log_is_kept_for_the_run_log_retention(self):
         engine.retired_logs().mkdir(parents=True)

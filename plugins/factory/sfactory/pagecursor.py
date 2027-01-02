@@ -14,6 +14,12 @@ class BadCursor(ValueError):
     """A cursor no read wrote: typed by hand, cut short, or another read's."""
 
 
+def refused(of: str) -> BadCursor:
+    """The refusal of a cursor the read `of` did not write, in its caller's words: raised by `decode`, and by the read
+    itself when a position that decodes as its own does not hold the fields it writes."""
+    return BadCursor(f"cursor: not one the {of} read wrote (give the `next` its page answered)")
+
+
 def encode(of: str, position: dict[str, Any]) -> str:
     """The cursor of `position` in the read `of`."""
     raw = json.dumps({"of": of, **position}, separators=(",", ":"), sort_keys=True).encode()
@@ -22,11 +28,10 @@ def encode(of: str, position: dict[str, Any]) -> str:
 
 def decode(cursor: str, of: str) -> dict[str, Any]:
     """The position `cursor` names in the read `of`; BadCursor when it is not one that read wrote."""
-    refused = BadCursor(f"cursor: not one the {of} read wrote (give the `next` its page answered)")
     try:
         position = json.loads(base64.urlsafe_b64decode((cursor + "=" * (-len(cursor) % 4)).encode()))
     except (binascii.Error, ValueError, UnicodeDecodeError):
-        raise refused from None
+        raise refused(of) from None
     if not isinstance(position, dict) or position.get("of") != of:
-        raise refused
+        raise refused(of)
     return position

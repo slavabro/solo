@@ -3,10 +3,16 @@ worker, the Desk, the fleet agent) to the output its service manager appends to 
 back a page at a time, newest first, by the `logs` read (engine/api.py). This module owns the line's format: the
 writer (`Formatter`, `handler`, `setup`) and the reader (`read`). Standard library only: what a Temporal worker adds to
 a record (its workflow, execution, activity and attempt) comes through `context`, which the engine gives
-(engine/logsetup.py)."""
+(engine/logsetup.py).
+
+Run by the launcher as `plugins/factory/launch sfactory.servicelog MODULE [ARG…]`, it is how a service of the
+factory's own code runs (the fleet agent: its argv, sfactory/engine.py `factory_argv`), as engine/logsetup.py is the
+engine's: `setup` first, then MODULE as `python -m MODULE ARG…` would run it. Being a service is what gives a process
+the format: the same command run by hand writes to its terminal as it always has."""
 
 from __future__ import annotations
 
+import argparse
 import heapq
 import io
 import json
@@ -14,6 +20,7 @@ import logging
 import mmap
 import os
 import re
+import runpy
 import sys
 import threading
 from collections.abc import Callable, Iterator, Mapping
@@ -22,17 +29,24 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, TextIO
 
-from . import pagecursor
+from . import cliparse, pagecursor
 
-READ = "logs"  # the read whose cursor this module writes; api.py's Read takes its name from here
+READ = "logs"  # the read whose cursor this module writes; api.py's Read takes its name and path from here
+READ_PATH = "/engine/logs"
 LEVELS: tuple[str, ...] = ("debug", "info", "warning", "error", "critical")  # what `least` takes, lowest first
 _RANK = {name: n for n, name in enumerate(LEVELS)}
-# the least level a service writes: the level every service wrote before this format (the worker's basicConfig);
-# the read's `level` narrows what is written, and DEBUG would fill the log with its libraries' lines
+# the least level a service writes, the one owner (setup, and the worker's terminal when it is run by hand, take it
+# here): INFO, the level every service wrote before this format; the read's `level` narrows what is written, and DEBUG
+# would fill the log with its libraries' lines
 WRITTEN = logging.INFO
 CONTEXT_KEYS: tuple[str, ...] = ("workflow", "execution", "activity", "attempt")
 Context = Callable[[logging.LogRecord], Mapping[str, Any] | None]
 _ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+_NO_TIME = datetime.min.replace(tzinfo=timezone.utc)  # where a line with no time sorts in the merge: after every other
+
+
+class BadLevel(ValueError):
+    """A `least` level that is none of LEVELS: the read's caller refuses it in these words."""
 
 
 @dataclass(frozen=True)
@@ -92,13 +106,15 @@ def handler(stream: TextIO, context: Context | None = None) -> logging.Handler:
 
 class _Printed(io.TextIOBase):
     """What a service prints, a record per line (the way Celery's worker redirects its output to its logger), so the
-    log holds one format. A write made while this thread is already writing one (logging reporting its own error)
-    goes to the real stream, never round again."""
+    log holds one format. Each thread's text is held apart until its newline and logged from that thread, so a line is
+    never two threads' text and carries the context of the thread that wrote it (the worker's activities print at
+    once, each in its own thread). A write made while this thread is already writing one (logging reporting its own
+    error) goes to the real stream, never round again."""
 
     def __init__(self, logger: logging.Logger, level: int, real: TextIO) -> None:
         super().__init__()
         self._logger, self._level, self._real = logger, level, real
-        self._held, self._lock, self._busy = "", threading.Lock(), threading.local()
+        self._here = threading.local()  # this thread's: `held`, its text before a newline; `busy`, while it logs
 
     def writable(self) -> bool:
         return True
@@ -107,27 +123,24 @@ class _Printed(io.TextIOBase):
         return self._real.fileno()
 
     def write(self, text: str) -> int:
-        if getattr(self._busy, "on", False):
+        if getattr(self._here, "busy", False):
             return self._real.write(text)
-        with self._lock:
-            self._held += text
-            *whole, self._held = self._held.split("\n")
+        *whole, self._here.held = (getattr(self._here, "held", "") + text).split("\n")
         self._said(whole)
         return len(text)
 
     def flush(self) -> None:
-        with self._lock:
-            held, self._held = self._held, ""
+        held, self._here.held = getattr(self._here, "held", ""), ""
         self._said([held])
 
     def _said(self, lines: list[str]) -> None:
-        self._busy.on = True
+        self._here.busy = True
         try:
             for line in lines:
                 if line.strip():
                     self._logger.log(self._level, line.rstrip())
         finally:
-            self._busy.on = False
+            self._here.busy = False
 
 
 def setup(context: Context | None = None) -> None:
@@ -150,6 +163,25 @@ def setup(context: Context | None = None) -> None:
         exc_info=(e.exc_type, e.exc_value, e.exc_traceback))  # type: ignore[arg-type]
 
 
+def main(argv: list[str]) -> None:
+    """Run MODULE with ARG… as a service: its logging started (`setup`), then the module as `python -m` runs it, its
+    own argv what it would be had it been run so."""
+    parser = cliparse.Parser(prog="sfactory.servicelog", description="run a module as a service of the factory's "
+                                                                      "own code, its lines in the service log's format")
+    parser.add_argument("module", help="the module the service runs, e.g. sfactory")
+    parser.add_argument("args", nargs=argparse.REMAINDER, help="its arguments, as it takes them")
+    given = parser.parse_args(argv)
+    setup()
+    sys.argv = [given.module, *given.args]
+    runpy.run_module(given.module, run_name="__main__", alter_sys=True)
+
+
+def asked(service: str, least: str) -> str:
+    """The command that reads a service's lines at `least` and above, newest first: how a message that sends a person
+    to a service's log names it (a log holds JSON, one record a line; the read answers it readably)."""
+    return f"factory engine get {READ_PATH} service={service} level={least}"
+
+
 # ---- the reader ----------------------------------------------------------------------------------------------------
 
 def _backwards(path: Path, end: int) -> Iterator[tuple[int, bytes]]:
@@ -169,19 +201,33 @@ def _backwards(path: Path, end: int) -> Iterator[tuple[int, bytes]]:
             stop = start - 1
 
 
-def _parsed(raw: bytes) -> dict[str, Any] | None:
+def _parsed(raw: bytes) -> tuple[dict[str, Any], datetime] | None:
+    """A line of the format, with its time: a JSON object with a `level` and a `ts` that is an ISO time with its zone.
+    None: a line written outside the format, though it be JSON (a child's own logger, a `ts` of another form), which
+    the reader keeps as a loose line."""
     try:
         said = json.loads(raw)
     except ValueError:
         return None
-    return said if isinstance(said, dict) and isinstance(said.get("ts"), str) and "level" in said else None
+    if not isinstance(said, dict) or not isinstance(said.get("ts"), str) or "level" not in said:
+        return None
+    try:
+        when = datetime.fromisoformat(said["ts"])
+    except ValueError:
+        return None
+    return (said, when) if when.tzinfo is not None else None
+
+
+def _text(value: Any) -> str | None:
+    return None if value is None else str(value)
 
 
 def _record(service: str, said: Mapping[str, Any]) -> Line:
     attempt = said.get("attempt")
-    return Line(service, str(said["ts"]), str(said.get("level") or "") or None, said.get("logger"),
-                str(said.get("message", "")), said.get("exception"), said.get("workflow"), said.get("execution"),
-                said.get("activity"), attempt if isinstance(attempt, int) else None)
+    return Line(service, str(said["ts"]), str(said.get("level") or "") or None, _text(said.get("logger")),
+                str(said.get("message", "")), _text(said.get("exception")), _text(said.get("workflow")),
+                _text(said.get("execution")), _text(said.get("activity")),
+                attempt if isinstance(attempt, int) and not isinstance(attempt, bool) else None)
 
 
 def _loose(service: str, ts: str | None, lines: list[bytes]) -> Line:
@@ -189,38 +235,35 @@ def _loose(service: str, ts: str | None, lines: list[bytes]) -> Line:
     return Line(service, ts, None, None, text, None, None, None, None, None)
 
 
-def _records(service: str, path: Path, end: int) -> Iterator[tuple[int, Line]]:
-    """The log's records before byte `end`, newest first, each with the byte it starts at. Lines written outside the
-    format between two records are one record, at the time of the record before them (written no sooner); those
-    before the first record have no time."""
+def _records(service: str, path: Path, end: int) -> Iterator[tuple[int, Line, datetime | None]]:
+    """The log's records before byte `end`, newest first, each with the byte it starts at and its time (as `_parsed`
+    read it, once). Lines written outside the format between two records are one record, at the time of the record
+    before them (written no sooner); those before the first record have no time."""
     loose: list[bytes] = []
     loose_at = 0
     for at, raw in _backwards(path, end):
-        said = _parsed(raw)
-        if said is None:
+        parsed = _parsed(raw)
+        if parsed is None:
             if raw.strip():
                 loose.append(raw)
                 loose_at = at
             continue
+        said, when = parsed
         if loose:
-            yield loose_at, _loose(service, str(said["ts"]), loose)
+            yield loose_at, _loose(service, str(said["ts"]), loose), when
             loose = []
-        yield at, _record(service, said)
+        yield at, _record(service, said), when
     if loose:
-        yield loose_at, _loose(service, None, loose)
-
-
-def _when(line: Line) -> datetime | None:
-    return datetime.fromisoformat(line.ts) if line.ts else None
+        yield loose_at, _loose(service, None, loose), None
 
 
 def _kept(service: str, path: Path, end: int, least: str | None, since: datetime | None, until: datetime | None,
-          executions: frozenset[str] | None) -> Iterator[tuple[tuple[str, str, int], int, Line]]:
-    """The records of one log the read keeps, newest first, each with its place in the merge and the byte it starts
-    at. With `since`, the log is read back only to its first record older than it (a log is written in time order;
-    the Temporal core's forwarded lines may be some milliseconds late: LogForwardingConfig)."""
-    for at, line in _records(service, path, end):
-        when = _when(line)
+          executions: frozenset[str] | None) -> Iterator[tuple[tuple[datetime, str, int], int, Line]]:
+    """The records of one log the read keeps, newest first, each with its place in the merge (its time, then its log
+    and byte) and the byte it starts at. With `since`, the log is read back only to its first record older than it (a
+    log is written in time order; the Temporal core's forwarded lines may be some milliseconds late:
+    LogForwardingConfig)."""
+    for at, line, when in _records(service, path, end):
         if since is not None and when is not None and when < since:
             return
         if (since is not None or until is not None) and when is None:
@@ -231,7 +274,17 @@ def _kept(service: str, path: Path, end: int, least: str | None, since: datetime
             continue
         if executions is not None and line.execution not in executions:
             continue
-        yield (line.ts or "", service, at), at, line
+        yield (when or _NO_TIME, service, at), at, line
+
+
+def _ends(position: Mapping[str, Any]) -> dict[str, int]:
+    """Where a cursor of this read says each log's page ends: a byte of each, by its service's name. BadCursor when it
+    is not that shape (a cursor made by hand that decodes as this read's)."""
+    ends = position.get("ends")
+    if not isinstance(ends, dict) or not all(
+            isinstance(n, str) and isinstance(b, int) and not isinstance(b, bool) and b >= 0 for n, b in ends.items()):
+        raise pagecursor.refused(READ)
+    return ends
 
 
 def read(logs: Mapping[str, Path], *, per: int, least: str | None = None, since: datetime | None = None,
@@ -241,11 +294,12 @@ def read(logs: Mapping[str, Path], *, per: int, least: str | None = None, since:
     or above (a line with no level is kept at every level), written in [since, until] (a line with no time only when
     no window is asked), and, with `executions`, written in one of those Temporal executions. `next` goes on where the
     page ends, so every record is reached once, page by page; lines appended after the first page wait for a read from
-    the newest again. BadCursor: a cursor this read did not write."""
+    the newest again, and a log emptied or cut shorter between pages is read from its new end. BadLevel: a `least`
+    none of LEVELS. BadCursor: a cursor this read did not write."""
     if least is not None and least not in _RANK:
-        raise ValueError("level: one of " + ", ".join(LEVELS))
+        raise BadLevel("level: one of " + ", ".join(LEVELS))
     if cursor:
-        ends = {n: int(b) for n, b in dict(pagecursor.decode(cursor, READ).get("ends") or {}).items() if n in logs}
+        ends = {n: b for n, b in _ends(pagecursor.decode(cursor, READ)).items() if n in logs}
     else:
         ends = {n: p.stat().st_size for n, p in logs.items()}
     merged = heapq.merge(*(_kept(n, logs[n], ends[n], least, since, until, executions) for n in sorted(ends)),
@@ -257,3 +311,9 @@ def read(logs: Mapping[str, Path], *, per: int, least: str | None = None, since:
         lines.append(line)
         ends[line.service] = at
     return Page(lines, None)
+
+
+if __name__ == "__main__":
+    from . import servicelog  # the one module (run as __main__ it is a second copy): its setup is the one others see
+
+    servicelog.main(sys.argv[1:])

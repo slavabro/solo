@@ -51,7 +51,7 @@ DETECTORS = (
     "runtime-repeat-prompt", "runtime-expensive-model", "runtime-retry", "runtime-unused",
 )
 # Detectors that count events rather than dollars: reported by count, never dropped by min_usd. A direct read is a read
-# the CLI lacks whatever it cost.
+# the CLI lacks, or one the agent was not sent to, whatever it cost.
 COUNTED = {"permission-prompts", "user-correction", "direct-read"}
 
 # Departments are functions (the org's, org.load: the one owner); the project is a separate dimension. Work with no
@@ -1358,7 +1358,8 @@ def markdown(report: Report, top: int = 20) -> str:
     direct = [f for f in report.findings if f.detector == "direct-read"]
     if direct:
         out += ["", "## Direct reads of the system's data", "",
-                "Reads around the CLI, by what they reached: each is a read the CLI lacks.", "",
+                "Reads around the CLI, by what they reached: each is a read the CLI lacks, or one the session was "
+                "not sent to (`factory find WORDS` says whether one answers it).", "",
                 "| Project | Sessions | Reads | Reached |", "|---|---|---|---|"]
         rows = []
         for project in {f.project for f in direct}:
@@ -1416,8 +1417,10 @@ FIXES = {
     "duplicate-effort": "one task, one worktree: check the task system before starting",
     "permission-prompts": "allowlist the safe read-only commands (`[agent] extra_allowed_tools` or the repo's settings)",
     "user-correction": "the rule that would have prevented it, where the session read its rules",
-    "direct-read": "a read in the engine's table (`engine/api.py` READS, served by `factory engine get`, the API and "
-                   "the Desk) for the fact the session went to the store, log, server or container for",
+    "direct-read": "where `factory find WORDS` finds a read for the fact the session went to the store, log, server "
+                   "or container for, the skill or CLAUDE.md line that sends the agent to it; where none answers it, a "
+                   "read in the engine's table (`engine/api.py` READS, served by `factory engine get`, the API and the "
+                   "Desk)",
     "runtime-*": "a prompt cache, a cheaper model tier for the job, a retry policy, or dropping the unused job",
     "scan-error": "make the scan's source work again (the `[efficiency]` setting it names)",
 }

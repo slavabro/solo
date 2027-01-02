@@ -26,6 +26,7 @@ from engine import live, sleeps
 from factory_runtime.temporal.liveness import Liveness
 from engine.awake import Awake, still_open
 from engine.factory import cliparse, install
+from engine.factory import servicelog as factory_servicelog
 from engine.settings import DEPLOYMENT, TASK_QUEUE, EngineSettings
 from engine.workflows import WORKFLOWS
 from engine.workflows.flow import STEP_ACTIVITIES
@@ -110,7 +111,9 @@ async def main() -> None:
     parser = cliparse.Parser(prog="engine.worker", description=__doc__.splitlines()[0])
     parser.add_argument("--build-id", help="override the computed Build ID")
     args = parser.parse_args()
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    # Run by hand, its terminal: a person reads it there, as text, at the level a service writes (servicelog.WRITTEN,
+    # its one owner). As a service engine.logsetup has set the root handler first, so this does nothing.
+    logging.basicConfig(level=factory_servicelog.WRITTEN, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     settings = settings_mod.load()
     client = await get_client(settings.temporal)
     from engine import ops  # the operator's module: the worker's own code never needs it

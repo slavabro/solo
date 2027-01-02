@@ -897,22 +897,27 @@ RUN_ID = Field("id", "the run's id (GET /runs lists them)")
 CURSOR = Field("cursor", "where the page starts: the `next` the page before answered; none: the first page", False)
 
 
+WINDOW_FORMS = "30m, 24h, 7d, 2w, a date, or all"  # what factory_flow.since_window reads
+
+
 def since_field(none: str) -> Field:
     """The window's start, as `ruler` and `logs` take it; `none` says what no start means to that read."""
-    return Field("since", f"where the window starts: 30m, 24h, 7d, 2w, a date, or all; none: {none}", False)
+    return Field("since", f"where the window starts: {WINDOW_FORMS}; none: {none}", False)
 
 
 UNTIL = Field("until", "where it ends, in the same forms; none: now", False)
 
 
 def _since_until(p: Mapping[str, str]) -> tuple[datetime | None, datetime | None]:
-    """The asked window (`since`, `until`) as factory_flow.since_window reads it; Refused when either is unreadable."""
-    try:
-        since = factory_flow.since_window(p.get("since") or "")  # none asked for: no start
-        until = factory_flow.since_window(p["until"]) if p.get("until") else None
-    except ValueError as e:
-        raise Refused(str(e)) from None
-    return since, until
+    """The asked window (`since`, `until`) as factory_flow.since_window reads it; Refused, in the words of the option
+    it names, when either is unreadable."""
+    window: dict[str, datetime | None] = {}
+    for name in ("since", "until"):  # none asked for: no start, and no end (now)
+        try:
+            window[name] = factory_flow.since_window(p[name]) if p.get(name) else None
+        except ValueError:
+            raise Refused(f"{name}: {p[name]!r} is none of {WINDOW_FORMS}") from None
+    return window["since"], window["until"]
 
 
 def _filter_option(f: dataclasses.Field[Any]) -> Field:
@@ -1425,16 +1430,14 @@ def _logs(ctx: Ctx, p: Mapping[str, str]) -> Any:
     """The logs a read asks for; only `run` asks the engine (which executions are the run's), so every other ask is
     answered while the engine is off."""
     run_id = (p.get("run") or "").strip()
-    least = (p.get("level") or "").strip().lower() or None
-    if least is not None and least not in factory_servicelog.LEVELS:
-        raise Refused("level: one of " + ", ".join(factory_servicelog.LEVELS))
+    least = (p.get("level") or "").strip().lower() or None  # servicelog.read refuses one it does not know
     since, until = _since_until(p)
     # the engine-side part is fetched here and handed to the one ops call, as _run does with its workflow's facts
     executions = ctx.on_engine(lambda c: ops.run_executions(c, run_id)) if run_id else None
     try:
         got = ops.logs(ctx.settings, service=(p.get("service") or "").strip(), run=run_id, executions=executions,
                        least=least, since=since, until=until, cursor=(p.get("cursor") or "").strip(), per=_per(p))
-    except (ops.OpError, factory_pagecursor.BadCursor) as e:
+    except (ops.OpError, factory_pagecursor.BadCursor, factory_servicelog.BadLevel) as e:
         raise Refused(str(e)) from None
     if got is None:
         raise Refused("no such run", 404, "not-found")
@@ -1702,8 +1705,8 @@ READS: dict[str, Read] = {r.name: r for r in (
          options=(Field("id", "the deploy's id (GET /engine/deploys lists them)"),),
          answer=keys_of(factory_enginedeploy.Run),
          example=Example.of({"id": SAMPLE.deploy})),
-    Read(factory_servicelog.READ, "/engine/logs", "the engine's service logs (each build's worker, the Desk, the "
-         "fleet agent), newest first, a page at a time: by service, by run, by time and by level", _logs,
+    Read(factory_servicelog.READ, factory_servicelog.READ_PATH, "the engine's service logs (each build's worker, the "
+         "Desk, the fleet agent), newest first, a page at a time: by service, by run, by time and by level", _logs,
          settings=("engine.toml:retention_days",), topic=factory_topics.ENGINE,
          options=(Field("service", "only this service's log: a name `services` lists, e.g. desk or worker-<build>; "
                                    "none: every one", False),

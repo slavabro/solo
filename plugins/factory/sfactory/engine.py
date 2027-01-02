@@ -38,7 +38,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from . import enginehome, enginesource, hostos, locks, pin, stores
+from . import enginehome, enginesource, hostos, locks, pin, servicelog, stores
 
 if TYPE_CHECKING:  # a reader's pair; config is imported where it is read
     from . import config as config_mod
@@ -936,6 +936,17 @@ def engine_argv(python: Path, module: str, *args: str) -> list[str]:
     return [str(python), "-m", SERVICE_MAIN, module, *args]
 
 
+# how a service of the factory's own code runs (the fleet agent, from the checkout, without the engine's venv): its
+# logging started first (sfactory/servicelog.py), as SERVICE_MAIN starts an engine service's
+FACTORY_SERVICE_MAIN = "sfactory.servicelog"
+
+
+def factory_argv(*args: str) -> list[str]:
+    """A service of the factory's own code: `factory args…` from this checkout, started as all factory code is (the
+    launcher, plugins/factory/launch) and run through FACTORY_SERVICE_MAIN, which starts the service log's format."""
+    return [str(FACTORY / "plugins" / "factory" / "launch"), FACTORY_SERVICE_MAIN, "sfactory", *args]
+
+
 def worker_service(build: str, build_dir: Path, python: Path) -> hostos.Service:
     # The stop signal goes to the worker alone, which cancels its sessions and kills their groups itself; only what
     # is left after the allowance is killed.
@@ -963,7 +974,7 @@ def agent_service() -> hostos.Service:
     """The factory agent on a joined machine: `factory fleet agent` from this checkout, restarted when it fails."""
     return hostos.Service(
         label=AGENT_LABEL, description="Solo agent",
-        argv=[str(FACTORY / "home" / "bin" / "factory"), "fleet", "agent"], cwd=FACTORY,
+        argv=factory_argv("fleet", "agent"), cwd=FACTORY,
         log=agent_log(), env=service_env(), restart=hostos.Restart.ON_FAILURE, background=True,
     )  # fmt: skip
 
@@ -1047,8 +1058,9 @@ def deploy() -> list[str]:
     def current() -> bool:
         said.append(engine_cli(python, "set-current", "--build-id", build, capture=True))
         if said[-1].returncode and not hostos.running(service_label(build), _ran):
-            raise SystemExit(f"factory engine: build {build} never became current: its worker stopped "
-                             f"(its log: {worker_log(build)}):\n{said[-1].stderr[-1500:]}")
+            raise SystemExit(f"factory engine: build {build} never became current: its worker stopped (why: "
+                             f"`{servicelog.asked(worker_log(build).stem, 'warning')}`; its log: "
+                             f"{worker_log(build)}):\n{said[-1].stderr[-1500:]}")
         return said[-1].returncode == 0
     hostos.until(None, current)
     write_atomic(CURRENT, build)

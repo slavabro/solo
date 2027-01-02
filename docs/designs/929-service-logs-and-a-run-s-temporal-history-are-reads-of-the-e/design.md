@@ -1380,11 +1380,13 @@ page = "/design"
   `ops.run_executions` and `ops._why_none_held`, and together they are the Files table's rows. If it must split:
   first `run-history` with `pagecursor`, `run_executions` and `_why_none_held`, then `logs` with the format on top
   of them.
-- [ ] Move `kept` onto `pagecursor` and `per` in this change? Recommended: not here. `kept` pages by
-  `offset`/`limit` and answers `next_offset`, which its callers read, and changing its contract is outside this
-  task's ask. After this change the table has three paging schemes (page numbers, offset/limit, cursor); moving
-  `kept` onto the cursor is the next step, folded into a task that already changes `kept`, or filed once the owner
-  agrees.
+- [x] Move `kept` onto `pagecursor` and `per` in this change? Taken in the build (the review's bar asked): `kept`
+  stays on `offset`/`limit`, and this is not a state it waits to leave, so the Decisions row's "until it moves onto
+  the cursor" no longer holds. A cursor is for a position the reader cannot name: lines that shift as a log is
+  appended, or Temporal's opaque page token. A kept file is written once, when its step ends, and never changes, so a
+  line number is a stable position that a person or an agent can name ("read from line 120"), and its default is
+  the whole file. No open task changes `kept`. If the owner wants one paging for every read, that is a task about
+  the table's paging, filed with the owner's agreement, not a part of this one.
 - [ ] `logs` with `run` while the engine is down: refuse, or fall back to the run log's `workflow` id? Recommended:
   refuse with 503 `engine-down`. Only Temporal knows every execution of a run (continued as new, children,
   take-overs), and the run log keeps only the latest workflow, so a fallback would answer some of a run's lines as
@@ -1397,10 +1399,16 @@ page = "/design"
   DEBUG records, and the read's `level` filters what is written. A setting would be added when a case does.
 - [ ] A Desk page for either read (a run page's "history" tab, a logs page)? Recommended: not in this task. The Desk
   serves both through its API (rule 12), and a page is its own design with a look.
-- [ ] The efficiency scout (the weekly efficiency flow's task,
-  [#927](https://github.com/slavabro/solo/issues/927)) reports any direct read of `log_dir()` or use of `temporal` as "a read the CLI
-  lacks". Once these reads exist, they are reads around an existing read. Recommended: the scout's sentence follows
-  in that task's own change, not here, since that is its owner.
+- [x] The efficiency scout (the weekly efficiency flow's task,
+  [#927](https://github.com/slavabro/solo/issues/927), already landed) reports any direct read of `log_dir()` or use
+  of `temporal` as "a read the CLI lacks". Once these reads exist, they are reads around an existing read. Taken in
+  the build (the review's bar asked): the report's heading and the finding's fix (`sfactory/efficiency.py`, not in
+  the Files table) now say a direct read is a read the CLI lacks or one the session was not sent to, and its fix is
+  the skill or CLAUDE.md line that sends the agent to the read `factory find WORDS` finds, else a new read. Naming
+  the exact read for each source is folded into
+  [#930 (the hook refuses a direct read where a read answers for it)](https://github.com/slavabro/solo/issues/930),
+  open now: its first ask is that each read of the list says which store or source it answers for, which is where
+  the scout takes the read's name from, rather than a typed list here.
 - [ ] Payloads decoded, or left as Temporal holds them (base64, zlib)? Recommended and taken: decoded by the
   engine's own converter, with an unreadable one left as it is. The Temporal UI does the same through a codec
   server, and an agent cannot read zlib-wrapped base64.
@@ -1424,6 +1432,22 @@ page = "/design"
 - [x] `servicelog.setup` run twice in one process (a test running the agent's loop twice, as
   `engine/tests/test_fleet.py` does) wrapped stderr twice, so each record was written inside another. Taken in the
   build: `setup` writes to the real output under its own redirect, never through it.
+- [x] The fleet agent's logging (the review's bar asked that running as a service be the one way a process gets
+  the format). Taken in the build, superseding the Decisions row's "calls `servicelog.setup()` at its loop's start":
+  its service's argv runs `factory fleet agent` through `sfactory.servicelog` (`install.factory_argv`:
+  `plugins/factory/launch sfactory.servicelog sfactory fleet agent`, as `engine.logsetup` runs an engine service),
+  so `agent.py` starts no logging and `factory fleet agent` run by hand writes to its terminal. Test 22 then checks
+  every service's argv alone, with no map of exceptions.
+- [x] The worker's `logging.basicConfig` (the Constraints say no code in `worker.py` starts or configures logging).
+  Taken in the build: it stays as the terminal's text when the worker is run by hand, with its level taken from
+  `servicelog.WRITTEN`, the one owner of the level written. As a service it does nothing (`engine.logsetup` has set
+  the root handler first), so the service's logging is still started only in `engine.logsetup`.
+- [x] Two messages send a person to a service's log file: a failed deploy's "its worker stopped", and the Desk's
+  500. After this change the file holds JSON. Taken in the build (the review's bar asked): each names the read that
+  answers it readably, worded by `servicelog.asked` (`factory engine get /engine/logs service=… level=…`, the read's
+  path owned beside its name in `servicelog.READ_PATH`); the deploy's message keeps the file's path.
+- [x] `since` and `until` refused in the CLI's words (`--since: …` for either). Taken in the build: `_since_until`
+  refuses each in its own option's name (`until: 'x' is none of 30m, 24h, 7d, 2w, a date, or all`).
 - [x] Test 17 runs `tests.servicefixture` by name in a child process, which no import names, so Pants would leave it
   out of the test's sandbox. Taken in the build: `engine/BUILD` (not in the Files table) declares it for
   `tests/test_run_reads.py`, as it does `engine/desk/__main__.py` for `tests/test_desk.py`.

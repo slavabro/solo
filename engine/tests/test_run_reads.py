@@ -229,21 +229,26 @@ class RunReads(EngineCase, Isolated):
             empty = api.run(api.READS["logs"], offline, {})
             self.assertEqual((empty["lines"], empty["next"], empty["services"]), ([], None, []))
         with self.subTest("a service on a machine with no log"):
-            self.assertIn("none: no service has written a log here", str(off("logs", {"service": "desk"})))
+            self.assertEqual(str(off("logs", {"service": "desk"})), "service: no service has written a log here")
         install.desk_log().write_text(servicelog.Formatter().format(logging.makeLogRecord({"msg": "m"})) + "\n")
         cases: list[tuple[str, str, dict[str, str], str]] = [
             ("unknown option", "logs", {"bogus": "1"}, "unknown-option"),
             ("level", "logs", {"level": "loud"}, ", ".join(servicelog.LEVELS)),
             ("service", "logs", {"service": "nobody"}, "service: one of desk"),
-            ("since", "logs", {"since": "yesterday-ish"}, ""),
-            ("until", "logs", {"until": "yesterday-ish"}, ""),
+            ("since", "logs", {"since": "yesterday-ish"}, f"since: 'yesterday-ish' is none of {api.WINDOW_FORMS}"),
+            ("until", "logs", {"until": "yesterday-ish"}, f"until: 'yesterday-ish' is none of {api.WINDOW_FORMS}"),
             ("per 0, logs", "logs", {"per": "0"}, "per: a whole number of at least 1"),
             ("per x, logs", "logs", {"per": "x"}, "per: a whole number"),
             ("per 0, history", "run-history", {"id": "r", "per": "0"}, "per: a whole number of at least 1"),
             ("per x, history", "run-history", {"id": "r", "per": "x"}, "per: a whole number"),
             ("a malformed cursor, logs", "logs", {"cursor": "not-a-cursor"}, "give the `next` its page answered"),
             ("the other read's cursor, logs", "logs", {"cursor": pagecursor.encode(ops.RUN_HISTORY, {"token": ""})},
-             "give the `next` its page answered")]
+             "give the `next` its page answered"),
+            ("this read's cursor with ends not bytes, logs", "logs",
+             {"cursor": pagecursor.encode(servicelog.READ, {"ends": {"desk": "x"}})},
+             "give the `next` its page answered"),
+            ("this read's cursor with no ends, logs", "logs",
+             {"cursor": pagecursor.encode(servicelog.READ, {"ends": "x"})}, "give the `next` its page answered")]
         for what, entry, values, says in cases:
             with self.subTest(what):
                 no = off(entry, values)
@@ -253,13 +258,20 @@ class RunReads(EngineCase, Isolated):
                 else:
                     self.assertIn(says, str(no))
         run_id = await self.fixture_run()  # the rows that ask Temporal
+        first = (await ops.run_executions(self.client, run_id))[0]
         for what, cursor, says in (
+                ("this read's cursor with a token not base64, history", pagecursor.encode(ops.RUN_HISTORY, {
+                    "workflow": first.workflow, "execution": first.execution, "token": "%%%%"}),
+                 "give the `next` its page answered"),
+                ("this read's cursor with a token not text, history", pagecursor.encode(ops.RUN_HISTORY, {
+                    "workflow": first.workflow, "execution": first.execution, "token": 7}),
+                 "give the `next` its page answered"),
                 ("a malformed cursor, history", "not-a-cursor", "give the `next` its page answered"),
                 ("the other read's cursor, history", pagecursor.encode(servicelog.READ, {"ends": {}}),
                  "give the `next` its page answered"),
                 ("an execution the run does not have", pagecursor.encode(ops.RUN_HISTORY, {
                     "workflow": "fixture/elsewhere", "execution": "none", "token": ""}),
-                 "read the history from its start")):
+                 "it names an execution this run does not have")):
             with self.subTest(what):
                 no = await self.refused("run-history", {"id": run_id, "cursor": cursor})
                 self.assertEqual(no.status, 400)
@@ -267,23 +279,29 @@ class RunReads(EngineCase, Isolated):
         with self.subTest("logs of an unknown run"):
             no = await self.refused("logs", {"run": "no-such-run"})
             self.assertEqual((no.status, no.code), (404, "not-found"))
-        retention = self.settings.retention_days
-        long_ago = (datetime.now(timezone.utc) - timedelta(days=retention + 1)).isoformat(timespec="microseconds")
-        known = {}
-        for name, ended in (("retention passed", long_ago), ("ended now", None)):
+        now = datetime(2027, 1, 2, 4, 0, 0, tzinfo=timezone.utc)  # the instant `says` is judged at: no clock is read
+        kept_until = now - timedelta(days=self.settings.retention_days)  # a run that ended then is still held
+        passed = f"{self.settings.retention_days} days (retention_days, engine.toml)"
+        held = "Temporal lists no execution carrying this run"
+        for name, ended, says in (("ended a retention ago to the second", kept_until, held),
+                                  ("ended a second before that", kept_until - timedelta(seconds=1), passed),
+                                  ("ended at the instant asked", now, held)):
             run = runlog.start("local/demo", str(self.repo), "demo", target="task", subject="T-1", who="cli",
                                workflow=f"flow/none-carries/{uuid.uuid4().hex[:8]}")
-            with mock.patch.object(runlog, "now", (lambda at=ended: at) if ended else runlog.now):
+            with mock.patch.object(runlog, "now", lambda at=ended: at.isoformat(timespec="microseconds")):
                 runlog.finish(run.id, "ok")
-            known[name] = run.id
-        for name, says in (("retention passed", f"{retention} days (retention_days, engine.toml)"),
-                           ("ended now", "Temporal lists no execution carrying this run")):
-            for entry, values in (("run-history", {"id": known[name]}), ("logs", {"run": known[name]})):
-                with self.subTest(f"{name}: {entry}"):
-                    got = await self.ask(entry, values)
-                    self.assertIn(says, got["says"])
-                    self.assertEqual(got.get("events", got.get("lines")), [])
-                    self.assertIsNone(got["next"])
+            with self.subTest(f"{name}: run-history"):
+                got = await ops.run_history(self.client, self.settings, run.id, "", 10, now=now)
+                self.assertIn(says, got["says"])
+                self.assertEqual((got["events"], got["next"]), ([], None))
+            with self.subTest(f"{name}: logs"):
+                got = ops.logs(self.settings, service="", run=run.id, executions=[], least=None, since=None,
+                               until=None, cursor="", per=10, now=now)
+                self.assertIn(says, got["says"])
+                self.assertEqual((got["lines"], got["next"]), ([], None))
+        with self.subTest("through the read, at the clock's time"):
+            got = await self.ask("logs", {"run": run.id})
+            self.assertIn(held, got["says"])
 
 
 class LogsAnswer(unittest.TestCase, Isolated):
