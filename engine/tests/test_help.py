@@ -73,11 +73,19 @@ class TheHelpIsTheTable(unittest.TestCase):
                                     or word in search.words(f"{item.name} {item.path} {item.says}"), item)
                 self.assertIn(f"factory find engine {guess}", err)
                 self.assertNotIn("usage:", err)
-        shown = refused(["log"])[1]
-        self.assertIn(f"  factory engine get {api.READS['deploy'].path}  ", shown,
-                      "the deploy read says log: a name spelled like it (backlog) never hides it")
-        runs = [line[2:].split("  ", 1)[0] for line in refused(["runs"])[1].splitlines() if line.startswith("  ")]
-        self.assertEqual(runs, [f"factory engine get {api.READS['runs'].path}"], "the runs read is the word: it alone")
+        def nearest_to(guess: str) -> list[search.Item]:
+            return [by_line[line[2:].split("  ", 1)[0]] for line in refused([guess])[1].splitlines()
+                    if line.startswith("  ")]
+        says_log = [i for i in search.entries(api.describe()) if "log" in search.words(i.says)]
+        self.assertTrue(says_log, "an entry's own sentence says log: the guess below checks it")
+        shown = nearest_to("log")
+        for item in says_log:  # found from the table, whichever entries say it
+            with self.subTest(says_log=item.name):
+                self.assertIn(item, shown, "a name spelled like log (backlog) never hides an entry that says it")
+        shown = nearest_to("runs")
+        self.assertTrue(all(search.words(i.name) == search.words("runs") for i in shown),
+                        "an item is named the word: those named it, and no more")
+        self.assertIn(next(i for i in search.entries(api.describe()) if i.kind == "read" and i.name == "runs"), shown)
 
     def test_one_entry_says_its_options_answer_and_example(self):
         kept = cli.entry_help("get", "/runs/{id}/kept/{seq}")
