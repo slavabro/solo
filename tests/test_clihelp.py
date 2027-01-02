@@ -307,12 +307,17 @@ class TheSearch(unittest.TestCase):
                          [support, stopper, trust])
         # the words' weight orders before the name: cost is in two items of five (log 2.5 = 0.92), run in three
         # (log 5/3 = 0.51); named has cost in its name, said has cost and run in its sentence: said has the next
-        # word too, so it ranks first, though named has cost in its name. Said does not cut named: said has cost
-        # only in its sentence, a weaker place than named's name. So both show
+        # word too, so it ranks first, though named has cost in its name. Said does not cut named, as run, the word
+        # said has and named lacks, is in three items: not rarer than cost, named's rarest. So both show
         named_cost = search.Item("read", "cost", "what it took", "measures")
         said = search.Item("read", "tally", "the cost of a run", "measures")
         others = [search.Item("read", n, s, "runs") for n, s in (("a", "a run"), ("b", "another run"), ("c", "nothing"))]
         self.assertEqual(search.rank(["cost run"], [named_cost, *others, said])[0], [said, named_cost])
+        # the place keeps an item: cost is in both items (log 1 = 0), today in tally2 alone (log 2 = 0.69). Tally2
+        # has cost and the rarer today, so by the words alone it would cut named_cost; but tally2 has cost only in its
+        # sentence, a weaker place than named_cost's name, so it does not beat named_cost on cost, and both show
+        tally2 = search.Item("read", "tally2", "the cost today", "measures")
+        self.assertEqual(search.rank(["cost today"], [named_cost, tally2])[0], [tally2, named_cost])
         # one form for a word's plural, past and -ing, by the Snowball English stemmer's steps, never a list of pairs
         for same in (["crash", "crashes", "crashed", "crashing"], ["fail", "fails", "failed", "failing"],
                      ["use", "uses", "used", "using"], ["stop", "stops", "stopped", "stopping"], ["note", "notes"],
