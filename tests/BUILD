@@ -26,7 +26,7 @@ python_tests(
         "test_ci.py": {"dependencies": [":fixtures", "//:github"]},
         "test_ci_suites.py": {"dependencies": ["plugins/factory/sfactory/ci/unitrunner.py:../../code"]},  # by path
         "test_ci_triggers.py": {"dependencies": [":fixtures"]},
-        "test_clihelp.py": {"dependencies": [PLUGIN, ENGINE]},
+        "test_clihelp.py": {"dependencies": [PLUGIN, ENGINE, "//:github"]},
         "test_confighome.py": {"dependencies": ["//:docs"]},
         "test_cost.py": {"dependencies": ["//:home"]},
         "test_delivery.py": {"dependencies": ["//:home", PLUGIN]},

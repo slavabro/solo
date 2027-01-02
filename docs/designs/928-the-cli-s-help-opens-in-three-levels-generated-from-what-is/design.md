@@ -1804,3 +1804,6 @@ page = "/design"
       (`search.searched`, `search.rank`, `search.entries`, `search.Item`, `cliparse.command(item)`); the code examples
       above keep their pre-review shape, which row 43 and this list supersede.
       Recommended: keep all eight; each is held by a test in `tests/test_clihelp.py` or `engine/tests/test_help.py`.
+- [ ] `TheAction` in (7) reads `action.yml`, which no import brings into its Pants sandbox. So Files row 41's override
+      for `test_clihelp.py` also names `//:github` (the group that holds `action.yml`, as `test_ci.py` names it), and a
+      change to the action runs that test. Recommended: keep.
