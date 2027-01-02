@@ -884,14 +884,20 @@ def agent_log() -> Path:
     return stores.place(stores.state_dir(), "agent.log")
 
 
+def service_name(log: Path) -> str:
+    """The name of the service that writes `log`, as the `logs` read's `service=` takes it: the one rule, the file's
+    stem, for service_logs and for every message that names a service's log."""
+    return log.stem
+
+
 def service_logs() -> dict[str, Path]:
-    """Every service log on this machine, by its service's name, as the files are: the Desk's (`desk`), the fleet
-    agent's (`agent`) and each build's worker's (`worker-<build>`), live in log_dir() or retired in logs/retired/
-    until the run-log retention (`prune_retired_logs`). A service that never ran has none."""
-    found = {name: path for name, path in (("desk", desk_log()), ("agent", agent_log())) if path.is_file()}
+    """Every service log on this machine, by its service's name (service_name), as the files are: the Desk's
+    (`desk`), the fleet agent's (`agent`) and each build's worker's (`worker-<build>`), live in log_dir() or retired
+    in logs/retired/ until the run-log retention (`prune_retired_logs`). A service that never ran has none."""
+    found = {service_name(path): path for path in (desk_log(), agent_log()) if path.is_file()}
     for folder in (retired_logs(), log_dir()):  # a build's live log, when both are there, is the one it writes
         if folder.is_dir():
-            found.update((log.stem, log) for log in sorted(folder.glob("worker-*.log")))
+            found.update((service_name(log), log) for log in sorted(folder.glob("worker-*.log")))
     return found
 
 
@@ -1059,7 +1065,7 @@ def deploy() -> list[str]:
         said.append(engine_cli(python, "set-current", "--build-id", build, capture=True))
         if said[-1].returncode and not hostos.running(service_label(build), _ran):
             raise SystemExit(f"factory engine: build {build} never became current: its worker stopped (why: "
-                             f"`{servicelog.asked(worker_log(build).stem, 'warning')}`; its log: "
+                             f"`{servicelog.asked(service_name(worker_log(build)), 'warning')}`; its log: "
                              f"{worker_log(build)}):\n{said[-1].stderr[-1500:]}")
         return said[-1].returncode == 0
     hostos.until(None, current)

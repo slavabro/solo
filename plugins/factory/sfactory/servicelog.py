@@ -277,6 +277,15 @@ def _kept(service: str, path: Path, end: int, least: str | None, since: datetime
         yield (when or _NO_TIME, service, at), at, line
 
 
+def level_asked(level: str) -> str | None:
+    """The `least` level a read's `level` names, in any case (blank: every level), checked before anything else is
+    asked, so a caller refuses it whatever the rest of the ask finds; BadLevel: none of LEVELS."""
+    least = level.strip().lower() or None
+    if least is not None and least not in _RANK:
+        raise BadLevel("level: one of " + ", ".join(LEVELS))
+    return least
+
+
 def _ends(position: Mapping[str, Any]) -> dict[str, int]:
     """Where a cursor of this read says each log's page ends: a byte of each, by its service's name. BadCursor when it
     is not that shape (a cursor made by hand that decodes as this read's)."""
@@ -295,9 +304,8 @@ def read(logs: Mapping[str, Path], *, per: int, least: str | None = None, since:
     no window is asked), and, with `executions`, written in one of those Temporal executions. `next` goes on where the
     page ends, so every record is reached once, page by page; lines appended after the first page wait for a read from
     the newest again, and a log emptied or cut shorter between pages is read from its new end. BadLevel: a `least`
-    none of LEVELS. BadCursor: a cursor this read did not write."""
-    if least is not None and least not in _RANK:
-        raise BadLevel("level: one of " + ", ".join(LEVELS))
+    none of LEVELS (level_asked). BadCursor: a cursor this read did not write."""
+    least = level_asked(least) if least else None
     if cursor:
         ends = {n: b for n, b in _ends(pagecursor.decode(cursor, READ)).items() if n in logs}
     else:

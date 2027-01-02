@@ -32,7 +32,7 @@ from temporalio.worker import UnsandboxedWorkflowRunner, Worker
 
 from factory_runtime.temporal import data_converter
 from engine import api, attributes, history, logsetup, ops
-from engine.factory import endings, install, pagecursor, runlog, servicelog
+from engine.factory import endings, flow, install, pagecursor, runlog, servicelog
 from engine.settings import EngineSettings
 from tests.test_flow_engine import EngineCase
 
@@ -234,9 +234,11 @@ class RunReads(EngineCase, Isolated):
         cases: list[tuple[str, str, dict[str, str], str]] = [
             ("unknown option", "logs", {"bogus": "1"}, "unknown-option"),
             ("level", "logs", {"level": "loud"}, ", ".join(servicelog.LEVELS)),
+            ("level, with a run (refused before the engine is asked)", "logs", {"level": "loud", "run": "any"},
+             ", ".join(servicelog.LEVELS)),
             ("service", "logs", {"service": "nobody"}, "service: one of desk"),
-            ("since", "logs", {"since": "yesterday-ish"}, f"since: 'yesterday-ish' is none of {api.WINDOW_FORMS}"),
-            ("until", "logs", {"until": "yesterday-ish"}, f"until: 'yesterday-ish' is none of {api.WINDOW_FORMS}"),
+            ("since", "logs", {"since": "yesterday-ish"}, f"since: 'yesterday-ish' is none of {flow.window_forms()}"),
+            ("until", "logs", {"until": "yesterday-ish"}, f"until: 'yesterday-ish' is none of {flow.window_forms()}"),
             ("per 0, logs", "logs", {"per": "0"}, "per: a whole number of at least 1"),
             ("per x, logs", "logs", {"per": "x"}, "per: a whole number"),
             ("per 0, history", "run-history", {"id": "r", "per": "0"}, "per: a whole number of at least 1"),
@@ -299,7 +301,10 @@ class RunReads(EngineCase, Isolated):
                                until=None, cursor="", per=10, now=now)
                 self.assertIn(says, got["says"])
                 self.assertEqual((got["lines"], got["next"]), ([], None))
-        with self.subTest("through the read, at the clock's time"):
+        with self.subTest("through the read, at the clock's time"):  # a run ended by the clock the read judges at
+            run = runlog.start("local/demo", str(self.repo), "demo", target="task", subject="T-1", who="cli",
+                               workflow=f"flow/none-carries/{uuid.uuid4().hex[:8]}")
+            runlog.finish(run.id, "ok")
             got = await self.ask("logs", {"run": run.id})
             self.assertIn(held, got["says"])
 

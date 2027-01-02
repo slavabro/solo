@@ -1444,7 +1444,10 @@ page = "/design"
   answers it readably, worded by `servicelog.asked` (`factory engine get /engine/logs service=… level=…`, the read's
   path owned beside its name in `servicelog.READ_PATH`); the deploy's message keeps the file's path.
 - [x] `since` and `until` refused in the CLI's words (`--since: …` for either). Taken in the build: `_since_until`
-  refuses each in its own option's name (`until: 'x' is none of 30m, 24h, 7d, 2w, a date, or all`).
+  refuses each in its own option's name (`until: 'x' is none of 30m, 24h, 7d, 2w, a date as 2026-11-01, or all`).
+  The parser owns the words and the forms (`efficiency.SINCE_FORMS`, `flow.window_forms`) and names no option; each
+  face (the API, `factory sdlc ruler`, the efficiency scan) puts its own option's name in front. A `level` is
+  refused before the engine is asked (`servicelog.level_asked`), so `run=` does not hide it.
 - [x] Test 17 runs `tests.servicefixture` by name in a child process, which no import names, so Pants would leave it
   out of the test's sandbox. Taken in the build: `engine/BUILD` (not in the Files table) declares it for
   `tests/test_run_reads.py`, as it does `engine/desk/__main__.py` for `tests/test_desk.py`.

@@ -3139,12 +3139,14 @@ def _ruler_main(args: argparse.Namespace, cfg: Config) -> int:
     from . import flow, flowstats
     from .ui import fmt
 
-    try:
-        since = flow.since_window(args.since)
-        until = flow.since_window(args.until) if args.until else None
-    except ValueError as e:
-        print(f"factory sdlc ruler: {e}", file=sys.stderr)
-        return 2
+    window: dict[str, Any] = {}
+    for option, value in (("--since", args.since), ("--until", args.until)):  # none: no start, and no end (now)
+        try:
+            window[option] = flow.since_window(value) if value else None
+        except ValueError as e:
+            print(f"factory sdlc ruler: {option}: {e}", file=sys.stderr)
+            return 2
+    since, until = window["--since"], window["--until"]
     try:
         with flow.at_ref(cfg.root, config_mod.revision(cfg.root, cfg.default_branch)) as project:
             if args.process and args.process not in project.processes:

@@ -897,26 +897,23 @@ RUN_ID = Field("id", "the run's id (GET /runs lists them)")
 CURSOR = Field("cursor", "where the page starts: the `next` the page before answered; none: the first page", False)
 
 
-WINDOW_FORMS = "30m, 24h, 7d, 2w, a date, or all"  # what factory_flow.since_window reads
-
-
 def since_field(none: str) -> Field:
     """The window's start, as `ruler` and `logs` take it; `none` says what no start means to that read."""
-    return Field("since", f"where the window starts: {WINDOW_FORMS}; none: {none}", False)
+    return Field("since", f"where the window starts: {factory_flow.window_forms()}; none: {none}", False)
 
 
 UNTIL = Field("until", "where it ends, in the same forms; none: now", False)
 
 
 def _since_until(p: Mapping[str, str]) -> tuple[datetime | None, datetime | None]:
-    """The asked window (`since`, `until`) as factory_flow.since_window reads it; Refused, in the words of the option
-    it names, when either is unreadable."""
+    """The asked window (`since`, `until`) as factory_flow.since_window reads it; Refused, in its words with the option's
+    name in front, when either is unreadable."""
     window: dict[str, datetime | None] = {}
     for name in ("since", "until"):  # none asked for: no start, and no end (now)
         try:
             window[name] = factory_flow.since_window(p[name]) if p.get(name) else None
-        except ValueError:
-            raise Refused(f"{name}: {p[name]!r} is none of {WINDOW_FORMS}") from None
+        except ValueError as e:
+            raise Refused(f"{name}: {e}") from None
     return window["since"], window["until"]
 
 
@@ -1430,7 +1427,10 @@ def _logs(ctx: Ctx, p: Mapping[str, str]) -> Any:
     """The logs a read asks for; only `run` asks the engine (which executions are the run's), so every other ask is
     answered while the engine is off."""
     run_id = (p.get("run") or "").strip()
-    least = (p.get("level") or "").strip().lower() or None  # servicelog.read refuses one it does not know
+    try:  # refused before the engine is asked: a level it does not take is refused whatever the run
+        least = factory_servicelog.level_asked(p.get("level") or "")
+    except factory_servicelog.BadLevel as e:
+        raise Refused(str(e)) from None
     since, until = _since_until(p)
     # the engine-side part is fetched here and handed to the one ops call, as _run does with its workflow's facts
     executions = ctx.on_engine(lambda c: ops.run_executions(c, run_id)) if run_id else None

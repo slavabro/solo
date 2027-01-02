@@ -221,6 +221,12 @@ class RulerTest(unittest.TestCase):
                       printed)
         self.assertIn("landings 2, rollout failed 0 (0%)", printed)
         self.assertIn("Settings changes that landed in the window: 3", printed)
+        for option in ("--since", "--until"):  # an unreadable value is refused in the parser's words, by its name
+            with self.subTest(option), contextlib.redirect_stderr(io.StringIO()) as said:
+                asked = {"--since": BASE.isoformat(), "--until": UNTIL.isoformat(), option: "01/02/2027"}
+                self.assertEqual(sdlc.main(["ruler", *[x for kv in asked.items() for x in kv]], cfg), 2)
+            self.assertEqual(said.getvalue().strip(),
+                             f"factory sdlc ruler: {option}: '01/02/2027' is none of {flow.window_forms()}")
 
 
     def test_the_ruler_reads_where_time_was_lost_from_the_outputs_and_cause_records(self) -> None:

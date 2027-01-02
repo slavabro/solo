@@ -1128,15 +1128,20 @@ def read_runtime(cfg: Config, since: float) -> tuple[list[dict], list[str]]:
 # ---------------------------------------------------------------------------------------------------- scan
 
 
+SINCE_FORMS: tuple[str, ...] = ("30m", "24h", "7d", "2w", "a date as 2026-11-01")  # what parse_since reads, as its
+# refusal and each face's help name them (flow.window_forms adds `all`)
+
+
 def parse_since(value: str) -> float:
-    """`7d`, `24h`, `2w`, `90m` or an ISO date → epoch seconds."""
+    """`7d`, `24h`, `2w`, `90m` or an ISO date → epoch seconds. ValueError, in words that name no option (each face
+    puts its own option's name in front): a value none of SINCE_FORMS."""
     m = re.fullmatch(r"(\d+)([mhdw])", value.strip())
     if m:
         unit = {"m": 60, "h": 3600, "d": 86400, "w": 604800}[m.group(2)]
         return time.time() - int(m.group(1)) * unit
     stamp = _ts(value if "T" in value or "+" in value else value + "T00:00:00+00:00")
     if not stamp:
-        raise ValueError(f"--since: {value!r} is not like 7d, 24h, 2w or 2026-11-01")
+        raise ValueError(f"{value!r} is none of {', '.join(SINCE_FORMS)}")
     return stamp
 
 
@@ -1200,7 +1205,10 @@ def scan(cfg: Config, since: str | None = None, all_repos: bool | None = None, p
          workers: int | None = None, runtime: bool = True) -> Report:
     eff = cfg.efficiency
     window = since or eff.since
-    cutoff = parse_since(window)
+    try:
+        cutoff = parse_since(window)
+    except ValueError as e:  # named by where the window came from: the scan's --since, or the project's setting
+        raise ValueError(f"{'--since' if since else 'efficiency.since'}: {e}") from None
     all_repos = eff.scope == "all" if all_repos is None else all_repos
     pdir = projects_dir or Path(eff.projects_dir).expanduser()
     corrections = ([(f"pattern-{i + 1}", rx) for i, rx in enumerate(eff.corrections)] if eff.corrections else None)

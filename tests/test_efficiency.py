@@ -664,8 +664,10 @@ class ConfigTests(Base):
         self.assertAlmostEqual(efficiency.parse_since("2d"), time.time() - 172800, delta=5)
         self.assertEqual(efficiency.parse_since("2026-11-01"),
                          dt.datetime(2026, 11, 1, tzinfo=dt.timezone.utc).timestamp())
-        with self.assertRaises(ValueError):
+        with self.assertRaises(ValueError) as refused:
             efficiency.parse_since("last week")
+        self.assertEqual(str(refused.exception),  # the date's form by example, and no option named (each face's)
+                         "'last week' is none of 30m, 24h, 7d, 2w, a date as 2026-11-01")
 
     def test_cli_scan_and_show(self):
         t = Transcript(self.repo)

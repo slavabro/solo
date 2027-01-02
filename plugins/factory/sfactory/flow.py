@@ -2959,14 +2959,26 @@ def usd(amount: float) -> str:
     return ui_fmt.usd_exact(amount)
 
 
+def window_forms() -> str:
+    """What since_window reads, as its refusal and each face's help name them: the scout's forms, or `all`."""
+    from .efficiency import SINCE_FORMS
+    from .ui.listview import ALL
+
+    return f"{', '.join(SINCE_FORMS)}, or {ALL}"
+
+
 def since_window(value: str) -> dt.datetime | None:
-    """`30d`, `24h`, `2w` or a date, as the efficiency scout reads it; `all` or nothing: no window (every record)."""
+    """`30d`, `24h`, `2w` or a date, as the efficiency scout reads it; `all` or nothing: no window (every record).
+    ValueError, in words that name no option (each face puts its own option's name in front): none of window_forms."""
     from .efficiency import parse_since
     from .ui.listview import ALL
 
     if value.strip() in ("", ALL):
         return None
-    return dt.datetime.fromtimestamp(parse_since(value), dt.timezone.utc)
+    try:
+        return dt.datetime.fromtimestamp(parse_since(value), dt.timezone.utc)
+    except ValueError:
+        raise ValueError(f"{value!r} is none of {window_forms()}") from None
 
 
 # ---- changing a setting --------------------------------------------------------------------------------------------
