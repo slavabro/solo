@@ -55,9 +55,11 @@ class TheHelpIsTheTable(unittest.TestCase):
         self.assertEqual(answer["missing"], ["zqxjv"])
 
     def test_a_plain_question_finds_what_it_asks_for(self):
-        # the rare word decides: `a`, `of` and `run`, which many entries have, never cut the one that has it
+        # the rarest word decides: `a`, `of` and `run`, which many entries have, never cut the one that has it, however
+        # many of them there are
         for words, names in (("cost of a run", {"costs"}), ("why did a run fail", {"run", "causes"}),
-                             ("outputs of a step", {"kept"})):
+                             ("outputs of a step", {"kept"}), ("where is the addendum for this kind of project",
+                                                               {"practices"})):
             with self.subTest(words=words):
                 found = {f["name"] for f in api.describe(words=words)["found"] if f["kind"] == "read"}
                 self.assertTrue(found & names, f"{sorted(names)} among {sorted(found)}")
@@ -66,17 +68,22 @@ class TheHelpIsTheTable(unittest.TestCase):
                                    api.describe(words="cost of a run"), "")
         self.assertEqual(code, 0)
         self.assertIn(f"  {cliparse.command(clihelp.command_item(cost))}  ", said, "the CLI's cost command too")
-        # a word's forms meet: what `fail` finds, `failed` finds; a word no entry has is said plainly
-        for base, forms in (("fail", ("fails", "failed", "failing", "failure")), ("crash", ("crashes", "crashed"))):
-            meant = api.describe(words=base)["found"]
+        # a word's forms meet: what `fail` finds, `failed` finds, in the table and among the CLI's topics and
+        # commands; a word that nothing has is said plainly by `factory find` itself
+        mine = [*clihelp.topic_items(), *(clihelp.command_item(c) for c in factory_cli.COMMANDS)]
+        for base, forms in (("fail", ("fails", "failed", "failing")), ("crash", ("crashes", "crashed"))):
+            meant, ours = api.describe(words=base)["found"], search.rank([base], mine)[0]
             for word in forms:
                 with self.subTest(word=word):
                     answer = api.describe(words=word)
                     self.assertEqual(answer["found"], meant)
-                    self.assertEqual(answer["missing"], [] if meant else [word])
-                    if not meant:
-                        said, code = clihelp.found([word], (), answer, "")
-                        self.assertEqual(code, 1)
+                    self.assertEqual(search.rank([word], mine)[0], ours, "the CLI's topics and commands too")
+                    said, code = clihelp.found([word], factory_cli.COMMANDS, answer, "")
+                    if meant or ours:
+                        self.assertEqual((code, answer["missing"]), (0, []))
+                        self.assertNotIn("Nothing has the words", said)
+                    else:
+                        self.assertEqual((code, answer["missing"]), (1, [word]))
                         self.assertIn(f"Nothing has the words `{word}`", said)
         self.assertTrue(api.describe(words="fail")["found"], "an entry says fail")
 

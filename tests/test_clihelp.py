@@ -271,27 +271,43 @@ class TheSearch(unittest.TestCase):
         dog1 = search.Item("read", "one", "the dog", "ci")
         dog2 = search.Item("read", "two", "the dog", "ci")
         cat = search.Item("read", "three", "the cat", "ci")
-        # cat or dog: each item has one of them, in its sentence; cat is in one item of three (weight log 3 = 1.10),
-        # dog in two (log 1.5 = 0.41): cat's item lacks 0.41, less than cat weighs; the dogs lack cat itself
+        # cat or dog: each item has one of them, in its sentence; cat is in one item of three (log 3 = 1.10), dog in
+        # two (log 1.5 = 0.41): the heavier cat decides, and only its item has it
         self.assertEqual(search.rank(["cat", "dog"], [dog1, dog2, cat])[0], [cat])
-        # the dog: `the` is in every item and weighs nothing, so the cat (only `the`) lacks all of dog
+        # the dog: `the` is in every item and weighs nothing, so dog decides and the cat (only `the`) has it not
         self.assertEqual(search.rank(["the", "dog"], [dog1, dog2, cat])[0], [dog1, dog2])
         self.assertEqual(search.rank(["the"], [dog1, dog2, cat])[0], [dog1, dog2, cat], "alone, it finds them all")
-        # two words that weigh the same and no item has both: each item lacks one, as little as any item: both show
+        # two words that weigh the same (each in one item of three) are one step: an item with either shows
         bird = search.Item("read", "four", "the bird", "ci")
         self.assertEqual(search.rank(["cat", "bird"], [dog1, cat, bird])[0], [cat, bird])
         # cost of a run: three items have `of`, `a` and `run` (each in 3 of 4: log 4/3 = 0.29), one has the rare
-        # `cost` (log 4 = 1.39) in its name: it lacks 0.86, less than cost weighs, and the three lack cost itself
+        # `cost` (log 4 = 1.39) in its name: cost decides, and the three have it not
         costs = search.Item("read", "costs", "agent spend", "measures", "/costs")
         runs = [search.Item("read", n, f"the {n} of a run", "runs") for n in ("flow", "step", "file")]
         self.assertEqual(search.rank(["cost of a run"], [*runs, costs]), ([costs], []))
-        # one form for a word's plural, past and -ing (and -ure), by one rule of endings, never a list of pairs
-        for same in (["crash", "crashes", "crashed", "crashing"], ["fail", "fails", "failed", "failing", "failure"],
-                     ["use", "uses", "used", "using"], ["stop", "stops", "stopped", "stopping"],
-                     ["entry", "entries"], ["need", "needs", "needed"], ["class", "classes"], ["status", "statuses"], ["api", "apis"]):
+        # the common words weigh more together than the rare one, and still never cut it: of ten items one says spend
+        # (log 10 = 2.30), four say step, run and flow (log 2.5 = 0.92 each, 2.75 together), five none of them
+        spender = search.Item("read", "spender", "agent spend", "measures")
+        steps = [search.Item("read", f"s{n}", "step run flow", "flows") for n in range(4)]
+        rest = [search.Item("read", f"r{n}", "nothing here", "ci") for n in range(5)]
+        self.assertEqual(search.rank(["spend step run flow"], [*steps, *rest, spender])[0], [spender])
+        # the words' weight orders before the name: cost is in two items of five (log 2.5 = 0.92), run in three
+        # (log 5/3 = 0.51); named has cost in its name, said has cost and run in its sentence: said has the next
+        # word too, so it ranks first, though named has cost in its name
+        named_cost = search.Item("read", "cost", "what it took", "measures")
+        said = search.Item("read", "tally", "the cost of a run", "measures")
+        others = [search.Item("read", n, s, "runs") for n, s in (("a", "a run"), ("b", "another run"), ("c", "nothing"))]
+        self.assertEqual(search.rank(["cost run"], [named_cost, *others, said])[0], [said, named_cost])
+        # one form for a word's plural, past and -ing, by the Snowball English stemmer's steps, never a list of pairs
+        for same in (["crash", "crashes", "crashed", "crashing"], ["fail", "fails", "failed", "failing"],
+                     ["use", "uses", "used", "using"], ["stop", "stops", "stopped", "stopping"], ["note", "notes"],
+                     ["entry", "entries"], ["need", "needs", "needed"], ["class", "classes"], ["status", "statuses"],
+                     ["api", "apis"]):
             with self.subTest(same=same):
                 self.assertEqual(len(set(search.words(" ".join(same)))), 1, search.words(" ".join(same)))
-        self.assertEqual(len(set(search.words("red run ring this"))), 4, "a short word keeps its ending")
+        # what stays apart: a word the ending would leave too short to say keeps it, by the word's own syllables
+        self.assertEqual(search.words("red ring our this note not one on here her"),
+                         ["red", "ring", "our", "this", "note", "not", "one", "on", "here", "her"])
         self.assertEqual(search.rank(["crashes"], [dog1]), ([], ["crashes"]), "a missing word as it was asked")
         self.assertEqual(search.rank(["dog", "zebra"], [dog1, dog2, cat]), ([dog1, dog2], ["zebra"]))
         self.assertEqual(search.rank(["zebra"], [dog1]), ([], ["zebra"]))
