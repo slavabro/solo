@@ -51,9 +51,9 @@ on log files or the `temporal` CLI.
 ## Modified Files
 
 - `plugins/factory/sfactory/engine.py`
-  `desk_log()`, `agent_log()` and `service_logs()`: every service log on the machine, by its service's name. `desk_service` and `agent_service` take their log from the first two. `engine_argv()`: the worker's and the Desk's services run their module through `engine.logsetup`, which starts their logging first.
+  `desk_log()`, `agent_log()` and `service_logs()`: every service log on the machine, by its service's name. `desk_service` and `agent_service` take their log from the first two. `engine_argv()`: the worker's and the Desk's services run their module through `engine.logsetup`, which starts their logging first. `factory_argv()`: the fleet agent's service runs `factory fleet agent` through `sfactory.servicelog` the same way (changed in build: the review asked that running as a service be the one way a process gets the format).
 - `plugins/factory/sfactory/agent.py`
-  The fleet agent's loop starts with `servicelog.setup()`, so its lines are records in the format. Its two failure lines log through `logging` at their level (error when it stops, warning when it tries again).
+  Its two failure lines log through `logging` at their level (error when it stops, warning when it tries again).
 - `engine/engine/factory.py`
   Re-exports `pagecursor` and `servicelog` to the engine, as it does every other sfactory module.
 - `engine/engine/ops.py`
@@ -89,8 +89,8 @@ Totals: 7 new, 10 modified, 0 deleted
 
 - Split into two tasks? Recommended: keep it as one. The two reads share the cursor, the one place that knows a
   run's executions, and the one reason given when Temporal lists none.
-- Move the `kept` read onto the same cursor now? Recommended: not here. Its callers read its current paging, and
-  changing that is outside this ask. Until then the table pages three ways.
+- Move the `kept` read onto the same cursor now? Decided in build: no. A kept file never changes, so a line number is
+  a stable position; the table keeps `kept`'s offset/limit. One paging for every read would be its own task.
 - `logs` by run with the engine down? Recommended: answer "engine down". Only Temporal knows all of a run's
   executions, so a fallback would pass off part of a run's lines as all of them. Asking by service and time still
   works with the engine down.
@@ -98,9 +98,9 @@ Totals: 7 new, 10 modified, 0 deleted
   Recommended: accept it here. It is fixed in the flow, as its own task, if it proves to matter.
 - Which level the services write: INFO, as today, or a new setting? Recommended: INFO. No case needs more yet.
 - A Desk page for either read? Recommended: later, as its own design. The Desk already serves both through its API.
-- The efficiency scout still calls direct log reads "a read the CLI lacks". Recommended: its owner, the task that
-  makes the weekly efficiency flow find where agents read the system
-  ([#927](https://github.com/slavabro/solo/issues/927)), updates that sentence.
+- The efficiency scout called direct log reads "a read the CLI lacks". Changed in build: its heading and fix now also
+  say "or one the session was not sent to" (`sfactory/efficiency.py`). Naming the exact read per source is folded into
+  [#930](https://github.com/slavabro/solo/issues/930).
 
 ## Approval
 

@@ -25,7 +25,7 @@ so do the Temporal core's own lines.
 | 1 | `plugins/factory/sfactory/pagecursor.py` | Create | The one opaque cursor of a paged read: `encode(of, position)` and `decode(cursor, of)`. A cursor another read wrote, or one typed by hand, is refused in the caller's words. |
 | 2 | `plugins/factory/sfactory/servicelog.py` | Create | Owns the service log's one line format. The writer: `Formatter`, `handler`, `setup`, and prints turned into records. The reader: `read` pages records newest first across logs, by level, time window and Temporal execution. |
 | 3 | `plugins/factory/sfactory/engine.py` | Modify | `desk_log()`, `agent_log()` and `service_logs()`: every service log on the machine, by its service's name. `desk_service` and `agent_service` take their log from the first two. `engine_argv()`: the worker's and the Desk's services run their module through `engine.logsetup`, which starts their logging first. |
-| 4 | `plugins/factory/sfactory/agent.py` | Modify | The fleet agent's loop starts with `servicelog.setup()`, so its lines are records in the format. Its two failure lines log through `logging` at their level (error when it stops, warning when it tries again). |
+| 4 | `plugins/factory/sfactory/agent.py` | Modify | Its two failure lines log through `logging` at their level (error when it stops, warning when it tries again). |
 | 5 | `engine/engine/factory.py` | Modify | Re-exports `pagecursor` and `servicelog` to the engine, as it does every other sfactory module. |
 | 6 | `engine/engine/logsetup.py` | Create | How an engine service runs (`python -m engine.logsetup MODULE ARG…`): it starts the format, with each record's Temporal work as fields and the Temporal core's lines forwarded into it, then runs MODULE as `python -m MODULE ARG…` would. The worker's and the Desk's own code starts no logging. |
 | 7 | `engine/engine/history.py` | Create | A Temporal execution as a read names it (`Execution`). Also one page of an execution's history, and an event in Temporal's JSON form with its payloads decoded and its text redacted. |
@@ -186,7 +186,7 @@ only when the record has them.
 |---|---|---|
 | Where the log's facts come from | One JSON record per line, written by each service (`servicelog`), with the Temporal context as fields. | Filtering by level, time and run needs those facts on the line. Today only the worker's lines carry a time and a level, and none carry a run. Parsing free text would guess; this fixes the cause. JSON lines can be read backwards line by line and hold a traceback in one line. |
 | How a line is tied to a run | By the Temporal execution the record was written in, matched to the run's executions in Temporal. | Temporal already puts the execution on every activity and workflow record. Activity info has no search attributes, so the run id cannot be stamped without new plumbing through each activity's input. Temporal owns which executions drive a run. |
-| Where a service's logging starts | The worker's and the Desk's argv run their module through `engine.logsetup` (`install.engine_argv`). The fleet agent, which runs from the checkout without Temporal, calls `servicelog.setup()` at its loop's start. | Logging is a property of running as a service, so the service definition is where it is set, once, for the worker and the Desk alike. Neither module starts logging itself, and a module run by hand keeps its terminal output. This is the pattern of `coverage run -m` and `opentelemetry-instrument`. There are two entry points, one per runtime (the engine's venv, the checkout). Test 22 holds them together: it goes over every `hostos.Service` that `sfactory/engine.py` declares and fails for one that reaches neither. |
+| Where a service's logging starts | The worker's and the Desk's argv run their module through `engine.logsetup` (`install.engine_argv`). The fleet agent, which runs from the checkout without Temporal, runs through `sfactory.servicelog` (`install.factory_argv`; changed in build, see the Open Questions). | Logging is a property of running as a service, so the service definition is where it is set, once, for the worker and the Desk alike. Neither module starts logging itself, and a module run by hand keeps its terminal output. This is the pattern of `coverage run -m` and `opentelemetry-instrument`. There are two entry points, one per runtime (the engine's venv, the checkout). Test 22 holds them together: it goes over every `hostos.Service` that `sfactory/engine.py` declares and fails for one that reaches neither. |
 | Prints | Turned into records at the stream, at INFO, under the logger `stdout` or `stderr`. | One writer, with no edit at dozens of print sites. A stream is not a level: routine lines go to stderr, so the level a record has is the one its writer states. The lines that are warnings or errors log at their level. Celery's `worker_redirect_stdouts` is the same redirect. Its one level for both streams (`worker_redirect_stdouts_level`, WARNING by default) is left, for the same reason. |
 | Temporal core lines | Forwarded to Python logging at the SDK's default level. | They arrive today as raw ANSI lines. The SDK's own `LogForwardingConfig` is the mechanism built for this, and no level of ours is chosen. |
 | The level written | INFO, the level `basicConfig` writes today. | Unchanged behaviour. The read's `level` filters what is written. Writing DEBUG would fill the log with the SDK's and urllib's lines that nothing asks for (Open Questions). |
@@ -736,9 +736,8 @@ LOG = logging.getLogger("factory.fleet.agent")  # its failure lines, at their le
 ```
 
 ```python
-# plugins/factory/sfactory/agent.py — in main, the agent's loop (the last branch): its first line starts the format,
-# and its two failure lines log at their level, with the same words
-        servicelog.setup()  # the agent's service: its lines in the service log's format (the `logs` read)
+# plugins/factory/sfactory/agent.py — in main, the agent's loop (the last branch): its two failure lines log at their
+# level, with the same words; the format is started by its service's argv (`install.factory_argv`), not here
         while True:  # the agent: a failed report is said and tried again next beat; a removed machine stops
             try:
                 report_once()
@@ -1095,8 +1094,7 @@ starts with `/runs/{id}/history`.
 - principles.root-cause: The cause is that the services write lines with no structure, so no read could ask them by
   run, level or time. The fix is one format at every writer: logging records, prints, uncaught exceptions and the
   Temporal core. A new service is covered by construction: test 22 goes over every `hostos.Service` that
-  `sfactory/engine.py` declares and fails until its argv runs through `SERVICE_MAIN` (the engine's services) or its
-  entry calls `servicelog.setup` (the fleet agent, checked by running its loop).
+  `sfactory/engine.py` declares and fails until its argv runs through `SERVICE_MAIN` (the engine's services) or `FACTORY_SERVICE_MAIN` (the fleet agent).
 - principles.simple: Each part traces to an ask or a criterion:
   - the format, for filtering by level, time and run;
   - the print redirect and the core forwarding, for one format;
@@ -1294,8 +1292,7 @@ page = "/design"
    - add `desk_log`, `agent_log` and `service_logs`;
    - change `desk_service` and `agent_service` to take their logs from the first two;
    - add `SERVICE_MAIN` and `engine_argv`, and build the argv of `worker_service` and `desk_service` with it.
-4. [x] Modify `plugins/factory/sfactory/agent.py`: import `logging` and `servicelog`, add `LOG`, call
-   `servicelog.setup()` before the agent's `while True` loop, and log its two failure lines through `LOG` at their
+4. [x] Modify `plugins/factory/sfactory/agent.py`: import `logging`, add `LOG`, and log its two failure lines through `LOG` at their
    level, with the same words.
 5. [x] Modify `engine/engine/factory.py`: add `pagecursor` and `servicelog` to the `from sfactory import apidoc, …` line.
 6. [x] Create `engine/engine/logsetup.py` as shown (`temporal_context`, `start`, `main`).
@@ -1324,7 +1321,7 @@ page = "/design"
 15. [x] Create `engine/tests/test_run_reads.py` with tests 11–15, 17, 20, 21 and 23, the fixture workflow and its
     activity.
 16. [x] Modify `docs/designs/engine.md`: replace its list of log paths with a "Service logs" paragraph. It says:
-    - the one format, and that every service writes it (the services run through `engine.logsetup`; the agent calls `servicelog.setup`);
+    - the one format, and that every service writes it (the services run through `engine.logsetup` or `sfactory.servicelog`);
     - where each log is (`install.service_logs`);
     - that `factory engine get /engine/logs` and `factory engine get /runs/ID/history` read them.
 17. [x] Run the tests named in Testing Approach, and those of the code they change, and fix what they report:
