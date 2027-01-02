@@ -114,12 +114,12 @@ class TheHelpIsTheTable(unittest.TestCase):
         def nearest_to(guess: str) -> list[search.Item]:
             return [by_line[line[2:].split("  ", 1)[0]] for line in refused([guess])[1].splitlines()
                     if line.startswith("  ")]
-        says_log = [i for i in search.entries(api.describe()) if "log" in search.words(i.says)]
-        self.assertTrue(says_log, "an entry's own sentence says log: the guess below checks it")
+        # `log` names the `logs` read: those named it, and no more, as for `runs` below. A name only spelled like the
+        # word (backlog) never hiding the entries that say it is cliparse.nearest's own test (tests/test_clihelp.py).
         shown = nearest_to("log")
-        for item in says_log:  # found from the table, whichever entries say it
-            with self.subTest(says_log=item.name):
-                self.assertIn(item, shown, "a name spelled like log (backlog) never hides an entry that says it")
+        self.assertTrue(all(search.words(i.name) == search.words("log") for i in shown),
+                        "an item is named the word: those named it, and no more")
+        self.assertIn(next(i for i in search.entries(api.describe()) if i.kind == "read" and i.name == "logs"), shown)
         shown = nearest_to("runs")
         self.assertTrue(all(search.words(i.name) == search.words("runs") for i in shown),
                         "an item is named the word: those named it, and no more")

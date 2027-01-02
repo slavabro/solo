@@ -23,7 +23,7 @@ history. The factory changes a product only through pull requests; it never talk
 | Temporal UI 2.60 | same project | host port 8243 → container 8080 |
 | Setup (one-shot) | same project, `temporalio/admin-tools` | creates namespace `factory`; the worker then sets its retention (`retention_days`) and the engine's search attributes (`ops.ensure_namespace`) |
 | Worker | host process, launchd (macOS) / systemd user service (Linux) | needs git, `gh`, agent CLIs, Orca on the host |
-| Solo Desk | host process, service `com.solo.engine.desk`, on the current build | 127.0.0.1:8245 ([desk.md](desk.md)); log `~/.local/state/solo/desk.log` |
+| Solo Desk | host process, service `com.solo.engine.desk`, on the current build | 127.0.0.1:8245 ([desk.md](desk.md)); its log: Service logs, below |
 
 Not `temporal server start-dev`: it keeps no history, and a product's dev script may stop every `start-dev` on the
 machine (FamilyOffice's `start_all.sh` does). Only host ports change, never the container's; ports and versions are
@@ -34,6 +34,17 @@ state, `engine.toml`; never a token) and `uninstall` removes every piece of the 
 [machines.md](machines.md). The standard-library `factory` CLI never imports the engine: for
 engine commands it runs the engine's own virtualenv (`<venv>/bin/python -m engine.cli …`), which uses
 `factory_runtime`.
+
+**Service logs.** Every service the engine keeps up writes one format, a JSON record per line
+(`sfactory/servicelog.py`): its time, level, logger, message and traceback, and the Temporal workflow, execution,
+activity and attempt it was written in. A build's worker and the Desk run through `python -m engine.logsetup MODULE`
+(`install.engine_argv`), which starts the format before the module runs, forwards the Temporal core's own lines into
+it and turns prints and uncaught exceptions into records; the fleet agent calls `servicelog.setup()`. The service
+manager appends it to each service's log: the Desk's and the agent's in the state folder, each build's worker's in
+`logs/` (`logs/retired/` once retired), all listed by `install.service_logs`. Read them with
+`factory engine get /engine/logs` (by service, run, level and window, newest first, paged by `cursor`), and a run's
+Temporal history, each failure whole, with `factory engine get /runs/ID/history`; the deployer's log is the `deploy`
+read's.
 
 ## 2. Code layout and house rules
 

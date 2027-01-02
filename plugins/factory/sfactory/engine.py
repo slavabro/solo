@@ -874,6 +874,27 @@ def retired_logs() -> Path:
     return log_dir() / "retired"
 
 
+def desk_log() -> Path:
+    """The Desk's log: in the state folder, appended by its service manager (stores.PLACES says nothing trims it)."""
+    return stores.place(stores.state_dir(), "desk.log")
+
+
+def agent_log() -> Path:
+    """The fleet agent's log, beside the Desk's."""
+    return stores.place(stores.state_dir(), "agent.log")
+
+
+def service_logs() -> dict[str, Path]:
+    """Every service log on this machine, by its service's name, as the files are: the Desk's (`desk`), the fleet
+    agent's (`agent`) and each build's worker's (`worker-<build>`), live in log_dir() or retired in logs/retired/
+    until the run-log retention (`prune_retired_logs`). A service that never ran has none."""
+    found = {name: path for name, path in (("desk", desk_log()), ("agent", agent_log())) if path.is_file()}
+    for folder in (retired_logs(), log_dir()):  # a build's live log, when both are there, is the one it writes
+        if folder.is_dir():
+            found.update((log.stem, log) for log in sorted(folder.glob("worker-*.log")))
+    return found
+
+
 def keep_worker_log(build: str) -> None:
     """A retired build's worker log moves to logs/retired/: the next stall can be read."""
     log = worker_log(build)
@@ -906,12 +927,21 @@ def stop_allowance() -> int:
     return 2 * shared().stop_grace
 
 
+SERVICE_MAIN = "engine.logsetup"  # how an engine service runs: its logging started first (engine/logsetup.py)
+
+
+def engine_argv(python: Path, module: str, *args: str) -> list[str]:
+    """An engine service's command: its module run through SERVICE_MAIN, which starts the service log's format, then
+    runs the module as `python -m module args…` would."""
+    return [str(python), "-m", SERVICE_MAIN, module, *args]
+
+
 def worker_service(build: str, build_dir: Path, python: Path) -> hostos.Service:
     # The stop signal goes to the worker alone, which cancels its sessions and kills their groups itself; only what
     # is left after the allowance is killed.
     return hostos.Service(
         label=service_label(build), description=f"Solo engine worker {build}",
-        argv=[str(python), "-m", "engine.worker", "--build-id", build], cwd=build_dir, log=worker_log(build),
+        argv=engine_argv(python, "engine.worker", "--build-id", build), cwd=build_dir, log=worker_log(build),
         env=service_env(), stop_timeout=stop_allowance(), stop_main_only=True,
     )  # fmt: skip
 
@@ -921,8 +951,8 @@ def desk_service(build_dir: Path, python: Path) -> hostos.Service:
     environment (so `gh` is found), restarted when it stops, its log in the state dir. What it leaves behind is
     stopped with it; the upgrade it starts is not its child (hostos.spawn_detached)."""
     return hostos.Service(
-        label=DESK_LABEL, description="Solo desk", argv=[str(python), "-m", "engine.desk"],
-        cwd=build_dir, log=stores.place(stores.state_dir(), "desk.log"), env=service_env(), stop_main_only=True,
+        label=DESK_LABEL, description="Solo desk", argv=engine_argv(python, "engine.desk"),
+        cwd=build_dir, log=desk_log(), env=service_env(), stop_main_only=True,
     )  # fmt: skip
 
 
@@ -934,8 +964,7 @@ def agent_service() -> hostos.Service:
     return hostos.Service(
         label=AGENT_LABEL, description="Solo agent",
         argv=[str(FACTORY / "home" / "bin" / "factory"), "fleet", "agent"], cwd=FACTORY,
-        log=stores.place(stores.state_dir(), "agent.log"),
-        env=service_env(), restart=hostos.Restart.ON_FAILURE, background=True,
+        log=agent_log(), env=service_env(), restart=hostos.Restart.ON_FAILURE, background=True,
     )  # fmt: skip
 
 

@@ -28,6 +28,8 @@ python_tests(
         "tests/test_isolation.py": {"dependencies": ["tests/test_runlog.py"]},
         # DeskRestartTest runs the desk as its service does (`python -m engine.desk`), a module no import names
         "tests/test_desk.py": {"dependencies": ["engine/engine/desk/__main__.py:../../code"]},
+        # test 17 runs a module as a service (`python -m engine.logsetup tests.servicefixture`), a module no import names
+        "tests/test_run_reads.py": {"dependencies": ["engine/tests/servicefixture.py:../test-helpers"]},
     },
 )
 # The engine's Python as text, for a test of another area that scans it: it brings none of its imports (no Temporal)

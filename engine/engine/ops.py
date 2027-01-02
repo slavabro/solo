@@ -15,7 +15,9 @@ desk (a build is frozen code, not a checkout, so the desk can't deploy in-proces
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
+import dataclasses
 import copy
 import io
 import json
@@ -59,6 +61,7 @@ from temporalio.service import RPCError, RPCStatusCode
 from factory_runtime import fanout
 
 from engine import attributes, discuss, feeds, recorded, registry, rescue, schedules, sleeps
+from engine import history
 from engine import process as machine
 from engine.recorded import confirmed
 from engine import settings as settings_mod
@@ -66,6 +69,7 @@ from engine.activities import flows as flow_acts
 from engine.activities import upkeep as upkeep_acts
 from engine.factory import agentsession as factory_agentsession
 from engine.factory import outputs as factory_outputs
+from engine.factory import pagecursor as factory_pagecursor, servicelog as factory_servicelog
 from engine.factory import endings as factory_endings
 from engine.factory import ui_fmt as factory_ui_fmt
 from engine.factory import endingsources as factory_endingsources
@@ -2479,16 +2483,32 @@ def run_actions(run_id: str, woke: Sequence[dict[str, Any]] = ()) -> list[dict[s
 WOKE = "woke"  # a run's action row: the event a step waited for came (`run_woke`)
 
 
+async def run_executions(client: Client, run_id: str) -> list[history.Execution]:
+    """Every Temporal execution that drives the run, oldest first, one each (a listing can name one twice as it moves
+    on): those whose attributes.RUN names it (workflows/flow.py `_record`: the first, each continued as new, a child, a
+    resume, a take-over). The one owner of which executions a run is: run_woke, run_history and the `logs` read's
+    `run` ask it."""
+    found: dict[tuple[str, str], history.Execution] = {}
+    async for w in client.list_workflows(f"{attributes.RUN.name} = {_quoted(run_id)}"):
+        found.setdefault((w.id, w.run_id), history.Execution(
+            workflow=w.id, execution=w.run_id, type=w.workflow_type,
+            status=w.status.name if w.status is not None else "UNSPECIFIED",
+            started=w.start_time.astimezone(timezone.utc).isoformat(timespec="seconds"),
+            closed=w.close_time.astimezone(timezone.utc).isoformat(timespec="seconds") if w.close_time else None,
+            parent=w.parent_id or None, events=w.history_length))
+    return sorted(found.values(), key=lambda e: (e.started, e.workflow, e.execution))
+
+
 async def run_woke(client: Client, run_id: str) -> list[dict[str, Any]]:
     """The events that woke a run's waits, read from its workflows' history (each `event` signal carries the event, its
-    own time and the step that waited; workflows found by attributes.RUN): one row each, as a run's actions are, its
+    own time and the step that waited; workflows found by run_executions): one row each, as a run's actions are, its
     `ts` when the event happened and its `seconds` how long after the engine heard it, the wait's dead part. The same
     event at the same time sent again is one row."""
     from engine.activities.flows import EVENT_CAME  # ops imports the activities package: imported here
 
     rows: dict[tuple[str, str], dict[str, Any]] = {}
-    async for found in client.list_workflows(f"{attributes.RUN.name} = {_quoted(run_id)}"):
-        async for event in client.get_workflow_handle(found.id, run_id=found.run_id).fetch_history_events():
+    for found in await run_executions(client, run_id):
+        async for event in client.get_workflow_handle(found.workflow, run_id=found.execution).fetch_history_events():
             signal = event.workflow_execution_signaled_event_attributes
             if not event.HasField("workflow_execution_signaled_event_attributes") or signal.signal_name != EVENT_CAME \
                     or not signal.input.payloads:
@@ -2691,6 +2711,123 @@ def kept_text(run_id: str, seq: int, name: str, offset: int = 1, limit: int = 0)
     after = first + len(page)
     return {"name": name, "bytes": path.stat().st_size, "lines": total, "offset": first, "text": "".join(page),
             "next_offset": after if after <= total else 0}
+
+
+RUN_HISTORY = "run-history"  # the read whose cursor run_history writes; api.py's Read takes its name from here
+
+
+def _why_none_held(settings: EngineSettings, run: factory_runlog.Run) -> str:
+    """Why Temporal lists no execution of a run the run log knows, from the run log's own facts (the `says` of
+    run_history and of logs with `run`): it started no workflow; it ended longer ago than Temporal keeps a closed
+    history; or Temporal lists none carrying its FactoryRun (a workflow moments old is listed a little later)."""
+    if not run.workflow:
+        return "it started no workflow"
+    ended = datetime.fromisoformat(run.ended) if run.ended else None
+    if ended is not None and ended.tzinfo is None:  # the run log's times are UTC
+        ended = ended.replace(tzinfo=timezone.utc)
+    if ended is not None and ended < datetime.now(timezone.utc) - timedelta(days=settings.retention_days):
+        return (f"Temporal no longer holds it: it keeps a closed run's history {settings.retention_days} days "
+                "(retention_days, engine.toml)")
+    return (f"Temporal lists no execution carrying this run ({attributes.RUN.name}): a workflow that started moments "
+            "ago is listed a little later, or its workflow never recorded the run")
+
+
+# what run_history answers, each key with its sentence (the `run-history` read's answer)
+RUN_HISTORY_KEYS: tuple[tuple[str, str], ...] = (
+    ("run", "the run's id"),
+    ("executions", "every Temporal execution that drives the run, oldest first: its workflow, execution (Temporal's "
+                   "run id), type, status, started, closed (null: open), parent (null: none) and events (how many "
+                   "its history holds)"),
+    ("execution", "the execution this page's events are from: its workflow and execution (null: no event)"),
+    ("events", "a page of that execution's history in its own order, each event as Temporal's JSON holds it "
+               "(eventId, eventTime, eventType and its attributes; a failure whole: message, source, stackTrace, "
+               "cause, its type and details), its payloads decoded"),
+    ("next", "the cursor of the next page: give it as cursor= (null: every event is answered; an open run's history "
+             "grows, so read it again for more)"),
+    ("says", "why Temporal holds none of it (null: it does)"))
+
+
+async def run_history(client: Client, settings: EngineSettings, run_id: str, cursor: str,
+                      per: int) -> dict[str, Any] | None:
+    """A page of a run's Temporal history, read from Temporal (no copy kept): its executions (run_executions) and
+    `per` events of one of them from where `cursor` says (none: the first's first event), each as event_json answers
+    it; `next` names the rest of that execution, then the next execution's first event. None: no such run (Temporal
+    holds none of it and the run log does not know it). OpError, BadCursor: a cursor this read did not write, or one
+    naming an execution Temporal no longer holds."""
+    found = await run_executions(client, run_id)
+    if not found:
+        run = factory_runlog.get(run_id)
+        if run is None:
+            return None
+        return {"run": run_id, "executions": [], "execution": None, "events": [], "next": None,
+                "says": _why_none_held(settings, run)}
+    index, token = 0, b""
+    if cursor:
+        position = factory_pagecursor.decode(cursor, RUN_HISTORY)
+        named = [n for n, e in enumerate(found)
+                 if (e.workflow, e.execution) == (position.get("workflow"), position.get("execution"))]
+        if not named:
+            raise OpError("cursor: it names an execution Temporal no longer holds (its retention passed): read the "
+                          "history from its start")
+        index, token = named[0], base64.urlsafe_b64decode(str(position.get("token") or ""))
+    at = found[index]
+    events, after = await history.page(client, at, token, per)
+    home = str(Path.home())
+    if after:
+        goes_on: dict[str, str] | None = {"workflow": at.workflow, "execution": at.execution,
+                                          "token": base64.urlsafe_b64encode(after).decode()}
+    elif index + 1 < len(found):
+        goes_on = {"workflow": found[index + 1].workflow, "execution": found[index + 1].execution, "token": ""}
+    else:
+        goes_on = None
+    return {"run": run_id, "executions": found, "execution": {"workflow": at.workflow, "execution": at.execution},
+            "events": [await history.event_json(e, client.data_converter, home) for e in events],
+            "next": factory_pagecursor.encode(RUN_HISTORY, goes_on) if goes_on else None, "says": None}
+
+
+# what logs answers, each key with its sentence (the `logs` read's answer)
+LOGS_KEYS: tuple[tuple[str, str], ...] = (
+    ("lines", "the page's records, newest first: each its " + ", ".join(
+        f"{f.name} ({f.metadata['says']})" for f in dataclasses.fields(factory_servicelog.Line))),
+    ("next", "the cursor of the next, older page: give it as cursor= (null: no older line is left)"),
+    ("services", "every log the engine keeps on this machine: its service's name, its size in bytes and when it was "
+                 "last written"),
+    ("says", "with run=, why Temporal lists none of the run's executions, so no line is answered (null: it does, or "
+             "no run was asked)"))
+
+
+def logs(settings: EngineSettings, *, service: str, run: str, executions: Sequence[history.Execution] | None,
+         least: str | None, since: datetime | None, until: datetime | None, cursor: str,
+         per: int) -> dict[str, Any] | None:
+    """A page of the engine's service logs, newest first (servicelog.read): one service's (`service`, a name
+    install.service_logs gives) or every one's; with `run`, only the lines its executions (run_executions, given as
+    `executions`) wrote, read back no further than the first of them started, and none with `says` when Temporal lists
+    none (_why_none_held, as run_history says it). A line's `message` and `exception` redacted as every face's ending
+    text is (endings.redact). None: no such run (Temporal holds no execution of it and the run log does not know
+    it). OpError: no such service."""
+    kept = install.service_logs()
+    if service and service not in kept:
+        raise OpError("service: one of " + (", ".join(sorted(kept)) or "none: no service has written a log here"))
+    services = [{"name": name, "bytes": path.stat().st_size,
+                 "written": datetime.fromtimestamp(path.stat().st_mtime, timezone.utc).isoformat(timespec="seconds")}
+                for name, path in sorted(kept.items())]
+    ids: frozenset[str] | None = None
+    if run:
+        if not executions:
+            known = factory_runlog.get(run)
+            if known is None:
+                return None
+            return {"lines": [], "next": None, "services": services, "says": _why_none_held(settings, known)}
+        ids = frozenset(e.execution for e in executions)
+        began = min(datetime.fromisoformat(e.started) for e in executions)  # no line of it is written sooner
+        since = max(since, began) if since is not None else began
+    page = factory_servicelog.read({service: kept[service]} if service else kept, per=per, least=least, since=since,
+                                   until=until, executions=ids, cursor=cursor or None)
+    home = str(Path.home())
+    return {"lines": [replace(line, message=factory_endings.redact(line.message, home),
+                              exception=factory_endings.redact(line.exception, home) if line.exception else None)
+                      for line in page.lines],
+            "next": page.next, "services": services, "says": None}
 
 
 # ---- flows run by the engine: by hand, the inbox's answers, events ------------------------------------------------

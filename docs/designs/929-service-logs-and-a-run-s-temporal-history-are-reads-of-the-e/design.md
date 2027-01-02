@@ -1,6 +1,6 @@
 # #929: Service logs and a run's Temporal history are reads of the engine's list: today agents use tail and the temporal CLI for them
 
-**Design:** drafting
+**Design:** approved
 
 ## Description
 
@@ -1287,47 +1287,47 @@ page = "/design"
 
 ## Implementation Checklist
 
-1. Create `plugins/factory/sfactory/pagecursor.py` as the Code Examples show.
-2. Create `plugins/factory/sfactory/servicelog.py` as shown (`Line`, `Page`, `Formatter`, `handler`, `_Printed`,
+1. [x] Create `plugins/factory/sfactory/pagecursor.py` as the Code Examples show.
+2. [x] Create `plugins/factory/sfactory/servicelog.py` as shown (`Line`, `Page`, `Formatter`, `handler`, `_Printed`,
    `setup`, `read` and its helpers).
-3. Modify `plugins/factory/sfactory/engine.py`:
+3. [x] Modify `plugins/factory/sfactory/engine.py`:
    - add `desk_log`, `agent_log` and `service_logs`;
    - change `desk_service` and `agent_service` to take their logs from the first two;
    - add `SERVICE_MAIN` and `engine_argv`, and build the argv of `worker_service` and `desk_service` with it.
-4. Modify `plugins/factory/sfactory/agent.py`: import `logging` and `servicelog`, add `LOG`, call
+4. [x] Modify `plugins/factory/sfactory/agent.py`: import `logging` and `servicelog`, add `LOG`, call
    `servicelog.setup()` before the agent's `while True` loop, and log its two failure lines through `LOG` at their
    level, with the same words.
-5. Modify `engine/engine/factory.py`: add `pagecursor` and `servicelog` to the `from sfactory import apidoc, …` line.
-6. Create `engine/engine/logsetup.py` as shown (`temporal_context`, `start`, `main`).
-7. Modify `engine/engine/desk/__main__.py` and `engine/engine/desk/server.py`: add `LOG =
+5. [x] Modify `engine/engine/factory.py`: add `pagecursor` and `servicelog` to the `from sfactory import apidoc, …` line.
+6. [x] Create `engine/engine/logsetup.py` as shown (`temporal_context`, `start`, `main`).
+7. [x] Modify `engine/engine/desk/__main__.py` and `engine/engine/desk/server.py`: add `LOG =
    logging.getLogger("engine.desk")` and log each failure line the Code Examples list through it at its level, with
    the words it prints today; leave `serving on` and `stopping; waiting` as prints.
-8. Create `engine/engine/history.py` as shown (`Execution`, `page`, `event_json` and its helpers).
-9. Modify `engine/engine/ops.py`:
+8. [x] Create `engine/engine/history.py` as shown (`Execution`, `page`, `event_json` and its helpers).
+9. [x] Modify `engine/engine/ops.py`:
     - add the imports (`base64`, `dataclasses`, `timedelta`, `history`, `factory_pagecursor`, `factory_servicelog`);
     - add `run_executions` and make `run_woke` use it;
     - add `RUN_HISTORY`, `_why_none_held`, `RUN_HISTORY_KEYS`, `run_history`, `LOGS_KEYS` and `logs` after
       `kept_text`.
-10. Modify `engine/engine/api.py`:
+10. [x] Modify `engine/engine/api.py`:
     - import `factory_servicelog` and `factory_pagecursor`;
     - add `CURSOR`, `since_field`, `UNTIL` and `_window`, and make `_ruler` and the `ruler` read's options use them;
     - add `_per` and make `_page` use it;
     - add `_run_history` and `_logs`;
     - add the `logs` read (named `factory_servicelog.READ`) after `deploy` and the `run-history` read (named
       `ops.RUN_HISTORY`) after `kept`.
-11. Modify `engine/tests/test_every_entry.py`: in `World.records`, patch `install.log_dir` and write the Desk record.
-12. Create `tests/test_servicelog.py` with tests 1–9.
-13. Modify `tests/test_engine_install.py` with tests 10, 16 and 22, and change its Desk and worker argv assertions
+11. [x] Modify `engine/tests/test_every_entry.py`: in `World.records`, patch `install.log_dir` and write the Desk record.
+12. [x] Create `tests/test_servicelog.py` with tests 1–9.
+13. [x] Modify `tests/test_engine_install.py` with tests 10, 16 and 22, and change its Desk and worker argv assertions
     (lines 273, 281, 954, 995) to name `engine.logsetup` before the module.
-14. Create `engine/tests/servicefixture.py`: it prints its first argument to stdout and a line to stderr, logs a
+14. [x] Create `engine/tests/servicefixture.py`: it prints its first argument to stdout and a line to stderr, logs a
     warning through `logging.getLogger("fixture")`, then raises `RuntimeError`.
-15. Create `engine/tests/test_run_reads.py` with tests 11–15, 17, 20, 21 and 23, the fixture workflow and its
+15. [x] Create `engine/tests/test_run_reads.py` with tests 11–15, 17, 20, 21 and 23, the fixture workflow and its
     activity.
-16. Modify `docs/designs/engine.md`: replace its list of log paths with a "Service logs" paragraph. It says:
+16. [x] Modify `docs/designs/engine.md`: replace its list of log paths with a "Service logs" paragraph. It says:
     - the one format, and that every service writes it (the services run through `engine.logsetup`; the agent calls `servicelog.setup`);
     - where each log is (`install.service_logs`);
     - that `factory engine get /engine/logs` and `factory engine get /runs/ID/history` read them.
-17. Run the tests named in Testing Approach, and those of the code they change, and fix what they report:
+17. [x] Run the tests named in Testing Approach, and those of the code they change, and fix what they report:
     - `pants test tests/test_servicelog.py tests/test_engine_install.py tests/test_fleet.py`;
     - `(cd engine && python -m unittest tests.test_run_reads tests.test_every_entry tests.test_help tests.test_step_waits tests.test_flow_engine tests.test_desk)`;
     - `(cd engine && python -m mypy engine)`.
@@ -1404,3 +1404,26 @@ page = "/design"
 - [ ] Payloads decoded, or left as Temporal holds them (base64, zlib)? Recommended and taken: decoded by the
   engine's own converter, with an unreadable one left as it is. The Temporal UI does the same through a codec
   server, and an agent cannot read zlib-wrapped base64.
+- [x] The window's helper is named `_window` in the Code Examples, but `api.py` already has a `_window` (the `days`
+  option, used by `flow`, `costs` and the ending measure). Taken in the build: the new helper is `_since_until`, with
+  the body, words and callers (`_ruler`, `_logs`) the design gives; the `days` one is left as it is.
+- [x] A `run-history` page can hold more than `per` events: Temporal's `maximum_page_size` pages by whole event
+  batches (asked 3, the dev server answers 5). Taken in the build: the read follows Temporal's own paging, as the
+  design says, and cuts nothing; `history.page`'s docstring says so instead of "at most `per`", and test 12 asserts
+  that the history came in more pages than executions rather than a page's size.
+- [x] Test 13 says `logs` with `run` answers two records. The SDK writes a third in the run: its own "Completing
+  activity as failed" warning (`temporalio.activity`, with the same execution). Taken in the build: test 13 asserts
+  the two fixture records with their context, that every answered line is the second execution's, and that the line
+  written outside the run is absent; `level=error` still answers exactly the plain logger's error.
+- [x] Test 19 (`engine/tests/test_help.py`, not in the Files table) held that the guess `log` shows every entry whose
+  sentence says "log", on the premise that `log` names nothing. With the `logs` read it names one, and
+  `cliparse.nearest`'s rule (a guess that is a name shows those named it, and no more, as for `runs`) shows `logs`
+  alone, which is what this design says it offers. Taken in the build: that check now asserts the design's line
+  (`log` offers `logs`, and only items named the word); the rule it came from ("backlog never hides what says log")
+  stays proven by `tests/test_clihelp.py` on fixtures.
+- [x] `servicelog.setup` run twice in one process (a test running the agent's loop twice, as
+  `engine/tests/test_fleet.py` does) wrapped stderr twice, so each record was written inside another. Taken in the
+  build: `setup` writes to the real output under its own redirect, never through it.
+- [x] Test 17 runs `tests.servicefixture` by name in a child process, which no import names, so Pants would leave it
+  out of the test's sandbox. Taken in the build: `engine/BUILD` (not in the Files table) declares it for
+  `tests/test_run_reads.py`, as it does `engine/desk/__main__.py` for `tests/test_desk.py`.

@@ -15,6 +15,7 @@ import asyncio
 import contextlib
 import io
 import json
+import logging
 import os
 import re
 import threading
@@ -30,7 +31,7 @@ from factory_runtime.temporal import data_converter
 from engine import api, attributes, cli, feeds, live, ops, registry
 from engine import settings as settings_mod
 from engine.factory import causes, ci as ci_control, configbranch, confighome, enginedeploy, endingsources, install
-from engine.factory import outputs, report_model, runlog, runner, tasks_model, tasks_store
+from engine.factory import outputs, report_model, runlog, runner, servicelog, tasks_model, tasks_store
 from engine.models import RolloutProgress
 from engine.workflows.rollout import rollout_id
 from engine.readings import Readings
@@ -371,6 +372,15 @@ class World:
             (install.BUILDS / build / install.COMMIT).write_text(commit + "\n")
             os.utime(install.BUILDS / build, (made, made))
         install.CURRENT.write_text("b-new")
+        # the service logs: the world's own folder, never this machine's; one Desk record at the deploy's time (the
+        # world's facts, no clock), as servicelog writes it
+        base = self.base
+        self.patch(mock.patch.object(install, "log_dir", lambda: base / "logs"))
+        desk = install.desk_log()
+        desk.parent.mkdir(parents=True, exist_ok=True)
+        desk.write_text(servicelog.Formatter().format(logging.makeLogRecord(
+            {"name": "engine.desk", "levelno": logging.WARNING, "levelname": "WARNING", "msg": "a page failed",
+             "created": deployed})) + "\n")
         install.SOURCE.write_text(str(self.repo))  # where b-new was deployed from: the deploy source is its origin's
         install.deploy_source().refresh()  # its deploy-only clone, fetched as the deploy before left it
         for n, why in ((20, "fewer tasks at once"), (25, "a little more")):  # the config branch's changes

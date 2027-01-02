@@ -30,6 +30,7 @@ import asyncio
 import hashlib
 import json
 import hmac
+import logging
 import http.client
 import re
 import sqlite3
@@ -75,6 +76,8 @@ from engine.factory import install, keptpage, outputs, runlog, runner, stores, u
 from engine.models import FlowRef
 from engine.settings import EngineSettings
 from engine.support import service as support_service
+
+LOG = logging.getLogger("engine.desk")  # its failure lines, at their level (a print is INFO)
 
 T = TypeVar("T")
 
@@ -409,8 +412,8 @@ class Desk:
         try:
             self._stop_notices = live_mod.Notices(self.readings).listen(heard)
         except OSError as e:
-            sys.stderr.write(f"factory desk: can't hear other processes' changes ({_short(e)}): a page shows them "
-                             "after the Desk's own next change or read\n")
+            LOG.warning("factory desk: can't hear other processes' changes (%s): a page shows them after the Desk's "
+                        "own next change or read", _short(e))
 
     def close(self) -> None:
         """End every open live stream (each one's thread returns once its view has left the hub; one opened later ends
@@ -1869,7 +1872,7 @@ class Desk:
                 status, text = 504, api.error_json(api.Refused("the engine took too long to answer; try again", 504,
                                                                "timeout"))
         except Exception as e:  # noqa: BLE001 — a bug: said in words, never a traceback; the log has its kind
-            sys.stderr.write(f"factory desk: api {entry.name} failed: {type(e).__name__}\n")
+            LOG.error("factory desk: api %s failed: %s", entry.name, type(e).__name__)
             status, text = 500, api.error_json(api.Refused("this failed in the Desk; see its log", 500, "failed"))
         if acting and key:
             tokens.settle(settings, who.name, key, status, text)
@@ -2008,7 +2011,7 @@ class Handler(BaseHTTPRequestHandler):
     def log_request(self, code: int | str = "-", size: int | str = "-") -> None:
         """Only failures, and never the query (a first visit carries the token)."""
         if str(code).isdigit() and int(code) >= HTTPStatus.INTERNAL_SERVER_ERROR:
-            sys.stderr.write(f"factory desk: {self.command} {urlsplit(self.path).path} {code}\n")
+            LOG.error("factory desk: %s %s %s", self.command, urlsplit(self.path).path, code)
 
     def log_error(self, format: str, *args: Any) -> None:
         """A kept-open connection whose browser sent nothing more to the bound (`timeout`) is given back: that is
@@ -2018,7 +2021,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def log_message(self, format: str, *args: Any) -> None:
         """Errors (log_error) only; anything that could quote the request line has its token blanked."""
-        sys.stderr.write("factory desk: " + SECRET.sub(r"\1…", format % args) + "\n")
+        LOG.warning("factory desk: %s", SECRET.sub(r"\1…", format % args))
 
 
 def make_server(desk: Desk, port: int, host: str = "127.0.0.1") -> ThreadingHTTPServer:

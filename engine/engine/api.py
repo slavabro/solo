@@ -49,6 +49,7 @@ from engine.readings import Readings
 from engine.factory import identity as factory_identity
 from engine.factory import install
 from engine.factory import limits as factory_limits
+from engine.factory import pagecursor as factory_pagecursor
 from engine.factory import practices as factory_practices
 from engine.factory import targets as factory_targets
 from engine.factory import topics as factory_topics
@@ -56,6 +57,7 @@ from engine.factory import terminals as factory_terminals
 from engine.factory import runlog as factory_runlog
 from engine.factory import sdlc as factory_sdlc
 from engine.factory import search as factory_search
+from engine.factory import servicelog as factory_servicelog
 from engine.factory import ui_list
 from engine.factory import settingskinds as factory_settingskinds
 from engine.factory import templates as factory_templates
@@ -892,6 +894,25 @@ PER = Field("per", f"how many a page holds, a whole number (none: {ui_list.Spec.
 PAGE = Field("page", "which page, from 1 (none: the first)", False)
 PAGED = (PER, PAGE)
 RUN_ID = Field("id", "the run's id (GET /runs lists them)")
+CURSOR = Field("cursor", "where the page starts: the `next` the page before answered; none: the first page", False)
+
+
+def since_field(none: str) -> Field:
+    """The window's start, as `ruler` and `logs` take it; `none` says what no start means to that read."""
+    return Field("since", f"where the window starts: 30m, 24h, 7d, 2w, a date, or all; none: {none}", False)
+
+
+UNTIL = Field("until", "where it ends, in the same forms; none: now", False)
+
+
+def _since_until(p: Mapping[str, str]) -> tuple[datetime | None, datetime | None]:
+    """The asked window (`since`, `until`) as factory_flow.since_window reads it; Refused when either is unreadable."""
+    try:
+        since = factory_flow.since_window(p.get("since") or "")  # none asked for: no start
+        until = factory_flow.since_window(p["until"]) if p.get("until") else None
+    except ValueError as e:
+        raise Refused(str(e)) from None
+    return since, until
 
 
 def _filter_option(f: dataclasses.Field[Any]) -> Field:
@@ -1298,9 +1319,8 @@ def _flow(ctx: Ctx, p: Mapping[str, str]) -> Any:
 
 def _ruler(ctx: Ctx, p: Mapping[str, str]) -> Any:
     project = _project(ctx, p)
+    since, until = _since_until(p)  # none asked for: every run
     try:
-        since = factory_flow.since_window(p.get("since") or "")  # none asked for: every run
-        until = factory_flow.since_window(p["until"]) if p.get("until") else None
         return ops.ruler(ctx.settings, project, since, until, p.get("process", ""))
     except (ops.OpError, ValueError) as e:
         raise Refused(str(e)) from None
@@ -1390,6 +1410,37 @@ def _run(ctx: Ctx, p: Mapping[str, str]) -> Any:
             "outputs": ops.run_outputs(ctx.settings, run.id), "heard": heard, "lost": ops.run_lost(ctx.settings, run)}
 
 
+def _run_history(ctx: Ctx, p: Mapping[str, str]) -> Any:
+    run_id, cursor, per = _need(p, "id")[0], (p.get("cursor") or "").strip(), _per(p)
+    try:
+        got = ctx.on_engine(lambda c: ops.run_history(c, ctx.settings, run_id, cursor, per))
+    except (ops.OpError, factory_pagecursor.BadCursor) as e:
+        raise Refused(str(e)) from None
+    if got is None:
+        raise Refused("no such run", 404, "not-found")
+    return got
+
+
+def _logs(ctx: Ctx, p: Mapping[str, str]) -> Any:
+    """The logs a read asks for; only `run` asks the engine (which executions are the run's), so every other ask is
+    answered while the engine is off."""
+    run_id = (p.get("run") or "").strip()
+    least = (p.get("level") or "").strip().lower() or None
+    if least is not None and least not in factory_servicelog.LEVELS:
+        raise Refused("level: one of " + ", ".join(factory_servicelog.LEVELS))
+    since, until = _since_until(p)
+    # the engine-side part is fetched here and handed to the one ops call, as _run does with its workflow's facts
+    executions = ctx.on_engine(lambda c: ops.run_executions(c, run_id)) if run_id else None
+    try:
+        got = ops.logs(ctx.settings, service=(p.get("service") or "").strip(), run=run_id, executions=executions,
+                       least=least, since=since, until=until, cursor=(p.get("cursor") or "").strip(), per=_per(p))
+    except (ops.OpError, factory_pagecursor.BadCursor) as e:
+        raise Refused(str(e)) from None
+    if got is None:
+        raise Refused("no such run", 404, "not-found")
+    return got
+
+
 
 def _ending_measure(ctx: Ctx, p: Mapping[str, str]) -> Any:
     project = _project(ctx, p) if p.get("project") else ""
@@ -1405,16 +1456,26 @@ def _kept(ctx: Ctx, p: Mapping[str, str]) -> Any:
     return got
 
 
-def _page(p: Mapping[str, str]) -> tuple[int, int]:
-    """Where the asked page starts and how many it holds (`per` items, page `page` from 1). `per` defaults to a list
-    page's own size (listview.Spec.per), as the Desk's lists do."""
+def _per(p: Mapping[str, str]) -> int:
+    """How many a page holds (`per`): a list page's own size (listview.Spec.per) when none is asked for."""
     try:
         per = int(p.get("per") or ui_list.Spec.per)
+    except ValueError:
+        raise Refused("per: a whole number") from None
+    if per < 1:
+        raise Refused("per: a whole number of at least 1")
+    return per
+
+
+def _page(p: Mapping[str, str]) -> tuple[int, int]:
+    """Where the asked page starts and how many it holds (`per` items, page `page` from 1)."""
+    per = _per(p)
+    try:
         page = int(p.get("page") or 1)
     except ValueError:
-        raise Refused("per and page: whole numbers") from None
-    if per < 1 or page < 1:
-        raise Refused("per and page: whole numbers of at least 1")
+        raise Refused("page: a whole number") from None
+    if page < 1:
+        raise Refused("page: a whole number of at least 1")
     return (page - 1) * per, per
 
 
@@ -1545,9 +1606,7 @@ READS: dict[str, Read] = {r.name: r for r in (
     Read("ruler", "/projects/{project}/ruler", "the ruler over a window: per flow, each task's time split into "
          "machine, waiting for a person and in a queue, what failed and the machine time lost; and the settings "
          "changes that landed in the window", _ruler, topic=factory_topics.MEASURES,
-         options=(P, Field("since", "where the window starts: 30m, 24h, 7d, 2w, a date, or all; none: every run",
-                           False),
-                  Field("until", "where it ends, in the same forms; none: now", False),
+         options=(P, since_field("every run"), UNTIL,
                   Field("process", "only this flow, e.g. feature-delivery", False)),
          answer=said(factory_flow.RULER_KEYS),
          example=Example.of({"project": SAMPLE.project, "since": "7d"})),
@@ -1630,6 +1689,12 @@ READS: dict[str, Read] = {r.name: r for r in (
                   Field("limit", "how many lines; none: to the end", False)),
          answer=said(ops.KEPT_KEYS),
          example=Example.of({"id": SAMPLE.run, "seq": SAMPLE.seq, "name": SAMPLE.kept})),
+    Read(ops.RUN_HISTORY, "/runs/{id}/history", "one run's Temporal history as Temporal holds it: each execution that "
+         "drives it and their events (timers, signals, activity attempts, each failure whole), a page at a time",
+         _run_history, settings=("engine.toml:retention_days",), topic=factory_topics.RUNS,
+         options=(RUN_ID, CURSOR, PER),
+         answer=said(ops.RUN_HISTORY_KEYS),
+         example=Example.of({"id": SAMPLE.run, "per": "50"})),
     Read("deploys", "/engine/deploys", "every engine deploy, newest first, a page at a time",
          lambda ctx, p: _paged(ops.deploys_newest(ctx.settings), p), topic=factory_topics.ENGINE, options=PAGED,
          answer=keys_of(factory_enginedeploy.Run), many=True, example=Example.of({"per": "10"})),
@@ -1637,6 +1702,20 @@ READS: dict[str, Read] = {r.name: r for r in (
          options=(Field("id", "the deploy's id (GET /engine/deploys lists them)"),),
          answer=keys_of(factory_enginedeploy.Run),
          example=Example.of({"id": SAMPLE.deploy})),
+    Read(factory_servicelog.READ, "/engine/logs", "the engine's service logs (each build's worker, the Desk, the "
+         "fleet agent), newest first, a page at a time: by service, by run, by time and by level", _logs,
+         settings=("engine.toml:retention_days",), topic=factory_topics.ENGINE,
+         options=(Field("service", "only this service's log: a name `services` lists, e.g. desk or worker-<build>; "
+                                   "none: every one", False),
+                  Field("run", "only the lines the run's Temporal executions wrote (asks the engine), e.g. "
+                               f"{SAMPLE.run}", False),
+                  Field("level", "the least level: " + ", ".join(factory_servicelog.LEVELS) + "; none: every line "
+                                 "(a line written outside the log's format has no level and is answered at every "
+                                 "level)", False),
+                  since_field("the log's first line"), UNTIL,
+                  CURSOR, PER),
+         answer=said(ops.LOGS_KEYS),
+         example=Example.of({"service": "desk", "level": "warning", "per": "50"})),
     Read("templates", "/projects/{project}/templates", "every document template the project's flows can use",
          lambda ctx, p: ops.templates_view(ctx.settings, _project(ctx, p)), topic=factory_topics.PROJECTS, options=(P,),
          answer=keys_of(factory_templates.Template),

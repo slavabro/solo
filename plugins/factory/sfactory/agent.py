@@ -17,6 +17,7 @@ how the URL is reached (a LAN, Tailscale, a VPN, a Cloudflare private network) i
 from __future__ import annotations
 
 import json
+import logging
 import os
 import subprocess
 import sys
@@ -31,7 +32,10 @@ from typing import Any
 from . import cliparse
 from . import engine as install
 from . import hostos
+from . import servicelog
 from . import tls
+
+LOG = logging.getLogger("factory.fleet.agent")  # its failure lines, at their level (a print is INFO)
 
 TOKEN = install.CONFIG_DIR / "machine.token"
 API_TOKEN = install.CONFIG_DIR / "api.token"  # a person's token (factory engine token new … on the control plane)
@@ -222,15 +226,16 @@ def main(argv: list[str]) -> int:
             TOKEN.unlink(missing_ok=True)
             print("this machine's token is forgotten; remove it on the control plane (the Fleet page)")
             return 0
+        servicelog.setup()  # the agent's service: its lines in the service log's format (the `logs` read)
         while True:  # the agent: a failed report is said and tried again next beat; a removed machine stops
             try:
                 report_once()
             except Rejected as e:
-                print(f"factory fleet agent: the control plane no longer takes this machine's token ({e}); "
-                      "stopping. Join again with a new code, or `factory fleet leave`.", file=sys.stderr, flush=True)
+                LOG.error("factory fleet agent: the control plane no longer takes this machine's token (%s); "
+                          "stopping. Join again with a new code, or `factory fleet leave`.", e)
                 return 0  # a clean stop: its service restarts it only after a failure
             except AgentError as e:
-                print(f"factory fleet agent: {e}", file=sys.stderr, flush=True)
+                LOG.warning("factory fleet agent: %s", e)
             time.sleep(every())
     except AgentError as e:
         print(f"factory fleet: {e}", file=sys.stderr)
