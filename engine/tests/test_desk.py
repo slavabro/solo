@@ -891,14 +891,14 @@ class SafetyTest(unittest.TestCase, Isolated, Served):
         self.assertNotIn(token or "?", cli.desk_line(settings))
 
     def test_the_request_log_never_holds_the_token(self):
-        err = io.StringIO()
-        with contextlib.redirect_stderr(err):
+        with self.assertLogs("engine.desk", "WARNING") as said:  # the Desk's failure lines are its logger's records
             with socket.create_connection(("127.0.0.1", self.port), timeout=10) as sock:
                 sock.sendall(b"GET /?token=s3cret extra words HTTP/1.1\r\n\r\n")  # a bad request line is logged
                 answer = sock.recv(4096)
         self.assertIn(b" 400 ", answer)
-        self.assertIn("token=", err.getvalue())
-        self.assertNotIn("s3cret", err.getvalue())
+        logged = "\n".join(said.output)
+        self.assertIn("token=", logged)
+        self.assertNotIn("s3cret", logged)
 
     def test_a_wrong_host_is_refused_before_anything_else(self):
         token = install.desk_token()
