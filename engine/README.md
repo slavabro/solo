@@ -18,7 +18,7 @@ factory engine upgrade                               # deploy a new build; retir
 
 Each build is a frozen copy of the committed code under `~/.local/share/solo/engine/builds/<build>` with
 its own virtualenv and worker service (`sfactory/engine.py`). The Solo Desk is one more service,
-`com.solo.engine.desk`, always on the current build (log `~/.local/state/solo/desk.log`):
+`com.solo.engine.desk`, always on the current build (log `~/.local/state/solo/desk.log`; read every service's log with `factory engine get /engine/logs`, a run's Temporal history with `factory engine get /runs/ID/history`):
 `install` and `upgrade` (re)start it, `start` and `stop` include it. Whatever the engine or the desk starts runs that
 build's code: they set `FACTORY_CODE`, which `plugins/factory/launch`, the one way factory code starts from a shell,
 obeys. For development, a virtualenv with
