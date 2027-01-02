@@ -1334,24 +1334,24 @@ page = "/design"
 
 ## Acceptance Criteria
 
-- [ ] `engine/engine/api.py` declares the read `logs` at `/engine/logs` under the topic `engine`. Its options are
+- [x] `engine/engine/api.py` declares the read `logs` at `/engine/logs` under the topic `engine`. Its options are
   `service`, `run`, `level`, `since`, `until`, `cursor` and `per`, its answer `said(ops.LOGS_KEYS)`, and it has one
   example. `test_every_entry` passes for it.
-- [ ] `engine/engine/api.py` declares the read `run-history` at `/runs/{id}/history` under the topic `runs`. Its
+- [x] `engine/engine/api.py` declares the read `run-history` at `/runs/{id}/history` under the topic `runs`. Its
   options are `id`, `cursor` and `per`, its answer `said(ops.RUN_HISTORY_KEYS)`, and it has one example.
   `test_every_entry` passes for it.
-- [ ] A line a fixture worker writes inside a run's activity is answered by `logs` with `run=` that run, with its
+- [x] A line a fixture worker writes inside a run's activity is answered by `logs` with `run=` that run, with its
   execution, activity and attempt, and no activity info appended to its message. A line written outside the run is
   not (test 13). A record's Temporal context is read from what Temporal's loggers put on it (test 23).
-- [ ] A fixture run's `run-history` lists both its executions, oldest first, and holds its timer (`TIMER_STARTED`,
+- [x] A fixture run's `run-history` lists both its executions, oldest first, and holds its timer (`TIMER_STARTED`,
   `TIMER_FIRED`) and its failed attempt. The failure comes whole: message, stack trace, type, `nonRetryable`, and
   decoded details (test 11).
-- [ ] Both reads are paged by `cursor`/`next` and `per`, and reach every record or event once with none cut, the
+- [x] Both reads are paged by `cursor`/`next` and `per`, and reach every record or event once with none cut, the
   history across a continued-as-new execution too (tests 5, 12). No read keeps a copy of either: `ops.logs` reads
   the files and `ops.run_history` reads Temporal (reading `ops.py`).
-- [ ] `factory engine` lists `logs` and `factory runs` lists `run-history`, each under its own topic only
+- [x] `factory engine` lists `logs` and `factory runs` lists `run-history`, each under its own topic only
   (`test_help`).
-- [ ] The worker, the Desk and the fleet agent write every record, print and uncaught exception as one JSON line
+- [x] The worker, the Desk and the fleet agent write every record, print and uncaught exception as one JSON line
   (`servicelog.Formatter`): prints at INFO under `stdout` or `stderr`, an uncaught exception CRITICAL with its
   traceback (tests 1–3, 17). The worker's and the Desk's services run through `engine.logsetup`
   (`install.engine_argv`), which also forwards the Temporal core's lines into the format (tests 16, 17; the
@@ -1359,13 +1359,13 @@ page = "/design"
   under `engine/engine/desk/` starts logging (reading the diff).
 - [ ] The Desk's design page still draws, with no console error, after its failure lines log through `logging`
   (look:desk-still-draws).
-- [ ] `logs` without `run` answers while the engine is off. `logs` with `run`, and `run-history`, answer 503
+- [x] `logs` without `run` answers while the engine is off. `logs` with `run`, and `run-history`, answer 503
   `engine-down` then (test 14).
-- [ ] Every refused ask answers as the Errors table says, and a run Temporal lists none of gets `says` from the run
+- [x] Every refused ask answers as the Errors table says, and a run Temporal lists none of gets `says` from the run
   log's facts, the same in both reads (test 21).
-- [ ] The `message` and `exception` of each `logs` line, and every string of `run-history`, have passed
+- [x] The `message` and `exception` of each `logs` line, and every string of `run-history`, have passed
   `endings.redact` (tests 15, 20). `logs`'s `services` gives each log's size and last write (test 20).
-- [ ] `ops.run_woke` finds a run's executions through `ops.run_executions`, the one owner (reading `ops.py`;
+- [x] `ops.run_woke` finds a run's executions through `ops.run_executions`, the one owner (reading `ops.py`;
   `test_step_waits` and `test_flow_engine` pass).
 
 ## Open Questions
