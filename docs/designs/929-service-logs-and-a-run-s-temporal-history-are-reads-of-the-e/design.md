@@ -1166,6 +1166,7 @@ starts with `/runs/{id}/history`.
   |---|---|
   | Unknown option | 400 `unknown-option` (the table's own check). |
   | `level` not one of `LEVELS` | 400, listing the levels. |
+| `level` not one of `LEVELS`, with `run` | The same 400, before the engine is asked (`servicelog.level_asked`): `run` never hides it. |
   | `service` not one the machine has | 400, listing the services there, or saying none has written a log. |
   | `since` or `until` unreadable | 400, with `since_window`'s message. |
   | `per` not a whole number of at least 1 | 400. |
