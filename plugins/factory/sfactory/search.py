@@ -104,12 +104,15 @@ def rank(asked: Iterable[str], items: Sequence[Item], deep: bool = True) -> tupl
     word in its name or path, in its own sentence, or (deep) in the words of its options, fields and answer. The
     rarer a word, the more it weighs (the fewer items have it: its idf, log(items / items that have it), in that
     order), and the heaviest word decides first: two items are compared by whether they have the heaviest asked word,
-    then the next, words that weigh the same taken as one step and counted. That is the whole order, taken from the
-    words and the items, with no stop-word list, count or tuned number: an item with a rarer asked word always ranks
-    above one with only lighter words, however many of them, so `a` and `of` never outrank `cost`. What shows is every
-    item with the heaviest word (or one of those that tie for it): an item with a lighter word only is never shown
-    above it, and one with the heaviest is never cut. Ties go to more of the words in the name or path, then in the
-    own sentence, then the items' own order."""
+    then the next, words that weigh the same taken as one step and counted. So an item with a rarer asked word always
+    ranks above one with only lighter words, however many of them, and `a` and `of` never outrank `cost`.
+    No one word decides what shows, since a word rare in the items (`do`, `did`, `today`) is not always the one a
+    question is about. An item is cut only when another beats it on every asked word: that one has each word this one
+    has, in a place as strong (the name or path, then the own sentence, then the options), and also a word this one
+    lacks that is rarer than this one's rarest. So many lighter words never cut a rarer one (`cost of a run` keeps
+    `costs`), and a rare word no other word goes with never cuts the others (`how do I stop a run` keeps
+    `flow-stop`). All of it is taken from the words and the items, with no stop-word list, count or tuned number.
+    Ties go to more of the words in the name or path, then in the own sentence, then the items' own order."""
     wanted = list(dict.fromkeys(w for text in asked for w in words(text)))
     texts = []
     for i in items:
@@ -117,14 +120,30 @@ def rank(asked: Iterable[str], items: Sequence[Item], deep: bool = True) -> tupl
         texts.append((named, own, named | own | (set(words(i.more)) if deep else set())))
     have = {w: sum(w in every for _, _, every in texts) for w in wanted}
     steps = sorted({have[w] for w in wanted if have[w]})  # heaviest first: the fewest items have it
+    held = [tuple(_where(w, places) for w in wanted) for places in texts]
+    matched = [n for n, h in enumerate(held) if any(h)]
+
+    def beaten(n: int) -> bool:
+        rarest = min(have[w] for w, h in zip(wanted, held[n]) if h)
+        return any(all(o >= h for o, h in zip(held[m], held[n]))
+                   and any(o and not h and have[w] < rarest for w, o, h in zip(wanted, held[m], held[n]))
+                   for m in matched)
+
     scored = []
-    for n, (item, (named, own, every)) in enumerate(zip(items, texts)):
-        key = tuple(sum(w in every for w in wanted if have[w] == step) for step in steps)
-        if key and key[0]:
-            scored.append(((key, sum(w in named for w in wanted), sum(w in own for w in wanted), -n), item))
+    for n in matched:
+        if not beaten(n):
+            named, own, every = texts[n]
+            key = tuple(sum(w in every for w in wanted if have[w] == step) for step in steps)
+            scored.append(((key, sum(w in named for w in wanted), sum(w in own for w in wanted), -n), items[n]))
     ranked = sorted(scored, key=lambda s: s[0], reverse=True)
     spelt = dict.fromkeys(t for text in asked for t in _tokens(text))
     return [item for _, item in ranked], [t for t in spelt if not have[_form(t.split("'")[0])]]
+
+
+def _where(word: str, places: Sequence[set[str]]) -> int:
+    """How strongly an item has a word: by the first of its places (its name or path, its own sentence, all its words)
+    that has it, the first the strongest; 0 when none has it."""
+    return next((len(places) - n for n, place in enumerate(places) if word in place), 0)
 
 
 def entries(table: Mapping[str, Any]) -> list[Item]:

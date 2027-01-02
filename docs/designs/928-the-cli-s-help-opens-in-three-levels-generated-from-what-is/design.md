@@ -164,12 +164,20 @@ short syllables, never by a length. So `run's`, `runs` and `run` are one word, a
 `failed`, `failing` and `fail`. `note` never meets `not`, nor `one` `on`. `failure` stays its own word: it is a
 derivation, which the stemmer's steps 2 to 4 would take and these leave.
 
-The rarest asked word decides. A word weighs more the fewer items have it (its idf, `log(items / items that have
+The rarest asked word orders. A word weighs more the fewer items have it (its idf, `log(items / items that have
 it)`; only the order of the weights is used), so `a` and `of`, which nearly every item has, weigh almost nothing.
 Two items are compared word by word, heaviest first: whether each has the heaviest asked word, then the next. Words
-that weigh the same are one step, and an item counts how many of them it has. What shows is every item with the
-heaviest word, or with one of those tied for it. So an item with a rarer word always ranks above one with only lighter
-words, however many of them, and is never cut by them. Ties are ordered by:
+that weigh the same are one step, and an item counts how many of them it has. So an item with a rarer word always
+ranks above one with only lighter words, however many of them.
+
+No one word decides what shows. A word rare in the table is not always the one a question is about: `do` is in 2
+entries and `stop` in 8, `did` in 5 and `fail` in 16, `today` in 1. An item is cut only when another beats it on every
+asked word. That one has each word this one has, in a place as strong (the name or path, then its own sentence, then
+its options), and also a word this one lacks that is rarer than this one's rarest. So many lighter words never cut a
+rarer one (`cost of a run` keeps `costs`: the flow reads lack `cost`). A rare word no other word goes with never cuts
+the others (`how do I stop a run` keeps `flow-stop`: `support` has `do`, but not `stop` or `run`). An item whose
+words another has, as strongly and with a rarer one, is cut (`outputs of a step` answers `kept` and `run` only).
+Ties are ordered by:
 
 1. more words in the name or path;
 2. then more words in its own sentence;
@@ -199,6 +207,9 @@ that each named entry is among the hits, never its place, because the table grow
 - "cost of a run" has the `costs` read, and `factory find` the `cost` command; "why did a run fail" has the `run`
   read; "outputs of a step" has `kept`; "usage time" has `costs`; "crashes" finds nothing, and says no entry has it.
 - "where is the addendum for this kind of project" has `practices`: the seven lighter words never cut `addendum`.
+- "how do I stop a run" has `flow-stop`, "how do i see what a step cost" and "what did the agent spend on each step of
+  the flow" have `costs`, "why did a run fail" and "show me the runs that failed today" have `causes`: a rare word the
+  question is not about (`do`, `did`, `today`) never cuts the entries with the words it is about.
 
 The `costs` read's and the `cost` command's sentences say "what agent usage cost" beside "agent spend": true of both
 (they count the usage records' price), and the plain words a person asks with.
@@ -1526,7 +1537,7 @@ An agent learns the API as the opening paragraph says (`factory find WORDS`), ne
   hundred commands. A topic that outgrows one screen is split as data (a new `Topic`), never by code.
 - principles.a-setting: No value here is one a person would tune, so there is no new setting:
   - nearest shows every name that ties for the best spelling ratio, with no count, at difflib's documented floor;
-  - `find` shows the items with the rarest asked word, ranked word by word from the rarest;
+  - `find` shows every item no other beats on every asked word, ranked word by word from the rarest;
   - the weights are `log(N/df)`, from the items, and only their order is used;
   - a word's forms are the Snowball English stemmer's, cited;
   - widths are the longest command shown;
@@ -1557,8 +1568,8 @@ An agent learns the API as the opening paragraph says (`factory find WORDS`), ne
     `cliparse.SPELLED_LIKE`, is the one chosen value, with its written reason (no state or derivation says when a name
     is spelled like a word: with no floor `xyz` answers `inbox`), cited to difflib's documented cutoff and declared
     once (`reports/layout.py` reads it through `spelled`);
-  - how many results show: the words and the items decide (every item with the rarest asked word, or one tied
-    for it);
+  - how many results show: the words and the items decide (every item no other beats on every asked word: one
+    with each of its words, as strongly placed, and a rarer one);
   - the weights: `log(items / items with the word)`, in their order;
   - when an ending goes: the word's own regions and syllables, as the cited Snowball stemmer says;
   - column widths: the longest command shown;
@@ -1626,14 +1637,14 @@ An agent learns the API as the opening paragraph says (`factory find WORDS`), ne
 | 3 | `test_a_topic_page_lists_the_tables_entries_under_their_topic` | `tests/test_clihelp.py` | tests (unit) | With a sample table (the `/` read's shape): each entry is a row of its own topic's page, with its command (`factory engine get /runs`, `factory engine do flow-stop`) and sentence, and is in no other topic's page. A row's command is the text before its first two-space gap, compared exactly with `cliparse.command(item)`, never by substring. With `table=None`, the page lists the commands and says why the rest is missing. `cli.main(["runs"])`, with `engine.table_of` faked at the module boundary, prints the runs page. |
 | 4 | `test_a_command_that_is_not_there_answers_the_nearest_never_the_usage` | `tests/test_clihelp.py` | tests (unit) | `cli.main(["run"])` returns 2. Its stderr has `no command \`run\``, a row for `factory runs`, and `Search everything: factory find run`, and no `usage:`. `cli.main(["tsak"])` answers with `factory task` (by spelling). |
 | 5 | `test_a_subcommand_that_is_not_there_answers_its_nearest_sibling` | `tests/test_clihelp.py` | tests (unit) | `tasks.cli.parser().parse_args(["list"])` exits 2. Its stderr has the `factory task board` row (its help has "list") and `factory find task list`, and no `usage:`. A sample `cliparse.Parser` nested two deep answers the same at the inner level, with the inner prog. |
-| 6 | `test_find_ranks_by_the_words_and_reports_the_missing` | `tests/test_clihelp.py` | tests (unit) | Over sample items, with the expected order worked out by hand in a comment: a word in an item's name ranks it above one that has the word only in its sentence. One with the word in its sentence ranks above one with it only in `more`. The rarest word decides: an item with it shows and one with only lighter words does not (`cat`, `the`, `cost of a run`), even when the lighter words weigh more together (one item says `spend`, four say `step run flow`). Two words that weigh the same and no item has both show both; a word every item has finds them all. The words' weight orders before the name: an item with the rare word and the next one in its sentence ranks above one with only the rare word in its name. Each word's forms are one word (`crashes`, `failed`, `notes`, `statuses`), and `red ring our this note not one on here her` keep their forms. A word no item has is listed as missing, as it was asked. `spelled` returns every name tied for the best ratio, and none when the best is below `SPELLED_LIKE`. `search.searched` over a sample table answers `found` in rank order and `missing`. `nearest` stops at a name that is the word, and otherwise answers the items with the word in their name, path or sentence, then those spelled like it (`log` over `backlog` and a deploy that says log: both, the deploy first). `found(…, answer, "")` prints the topics and commands, then the answer's entries in its order; `found(…, None, why)` prints the commands and `The engine's reads and actions were not searched: <why>.`, exit 0 with hits. Nothing found gives exit 1 and names `factory`. `words("run's runs class")` is `["run", "run", "class"]`. |
+| 6 | `test_find_ranks_by_the_words_and_reports_the_missing` | `tests/test_clihelp.py` | tests (unit) | Over sample items, with the expected order worked out by hand in a comment: a word in an item's name ranks it above one that has the word only in its sentence. One with the word in its sentence ranks above one with it only in `more`. The rarest word orders: an item with it ranks above one with only lighter words (`cat`, `cost of a run`), even when the lighter words weigh more together (one item says `spend`, four say `step run flow`), and an item lacking it is not cut unless another has each of its words, as strongly placed, and a rarer one (`the dog` cuts the cat). A rare word no other word goes with never cuts the rest: `how do I stop a run` over sample items answers support, flow-stop and trust-stop, and cuts two items that have only `run`. Two words that weigh the same and no item has both show both; a word every item has finds them all. The words' weight orders before the name: an item with the rare word and the next one in its sentence ranks above one with only the rare word in its name. Each word's forms are one word (`crashes`, `failed`, `notes`, `statuses`), and `red ring our this note not one on here her` keep their forms. A word no item has is listed as missing, as it was asked. `spelled` returns every name tied for the best ratio, and none when the best is below `SPELLED_LIKE`. `search.searched` over a sample table answers `found` in rank order and `missing`. `nearest` stops at a name that is the word, and otherwise answers the items with the word in their name, path or sentence, then those spelled like it (`log` over `backlog` and a deploy that says log: both, the deploy first). `found(…, answer, "")` prints the topics and commands, then the answer's entries in its order; `found(…, None, why)` prints the commands and `The engine's reads and actions were not searched: <why>.`, exit 0 with hits. Nothing found gives exit 1 and names `factory`. `words("run's runs class")` is `["run", "run", "class"]`. |
 | 7 | `test_the_pointer_is_among_what_a_session_loads` | `tests/test_clihelp.py` | tests (unit) | For a fixture project (`make_project`), the skills a session loads are the project's own plus the factory plugin's (the folder `agentclients.CLIENTS["claude"].plugin_args` passes), read with skillcheck's `discover`. Among them, one model-invocable skill's description names `` `factory find `` with the words that follow. The word after `factory` is a key of `cli.BY_NAME`. (The listing budget is `skillcheck . --strict`'s to hold, in CI; this test does not repeat it.) |
 | 8 | `test_no_module_builds_another_parser` | `tests/test_one_parser.py` | tests (unit) | By syntax tree over `plugins/factory/sfactory` and `engine/engine` (tests excluded, no other exception): outside `plugins/factory/sfactory/cliparse.py`, no call of `ArgumentParser` by any name it is imported under (`argparse.ArgumentParser`, a bare `from argparse import ArgumentParser`, or an alias), and no class whose bases name `ArgumentParser` either way. Samples of each shape in the test are found. A failure names the file and line. |
 | 9 | `test_factory_run_is_gone_its_capabilities_are_flows` | `tests/test_sfactory.py` | tests (unit) | `cli.main(["run", "efficiency"])` returns 2, and its stderr names `factory find run`. The runner still has no `PROMPTS` or `run`. |
 | 10 | `test_every_entry_names_a_declared_topic_and_every_topic_holds_one` | `engine/tests/test_every_entry.py` | tests (unit) | Every entry's topic is the one object in `topics.TOPICS`. Every topic has a sentence and holds an entry of the table, but those in `NO_ENTRY_YET` (`{"docs": reason}`, its reason naming the read that would empty it). A topic in `NO_ENTRY_YET` that now holds an entry fails too ("delist it"), so the list only shrinks. |
 | 11 | `test_the_api_document_is_the_table` | `engine/tests/test_every_entry.py` | tests (unit) | The document's headings are every topic, in `topics.TOPICS` order. Each entry and its example CLI line is under its topic. A topic of `NO_ENTRY_YET` says it has no read or action yet and names `factory <id>`. |
 | 12 | `test_every_read_and_action_is_listed_under_its_topic` | `engine/tests/test_help.py` | tests (unit) | On `api.describe()`: every item of `search.entries` is a row of its own topic's `topic_page` and of no other topic's. A row's command is the text before its first two-space gap, compared exactly with `cliparse.command(item)` (commands nest across topics, as `/projects` and `/projects/{project}/ci`, so a substring would match wrongly). |
-| 13 | `test_the_table_is_searched_in_an_agents_own_words` and `test_a_plain_question_finds_what_it_asks_for` | `engine/tests/test_help.py` | tests (unit) | `api.describe(words=…)`: "cost" has the `costs` read among `found`, "time lost" has `ruler`, "a run's output file" has `kept`; each is also in the answer's `reads` with its path. Membership only: the order over the real table is test 6's to prove on sample items. A word no entry has is in `missing`. A plain question: "cost of a run" has `costs` and `factory find` the `cost` command, "why did a run fail" has `run` or `causes`, "outputs of a step" has `kept`; `fails`, `failed`, `failing` and `failure` find what `fail` finds, and `crashes` and `crashed` what `crash` finds, or say plainly that no entry has the word. |
+| 13 | `test_the_table_is_searched_in_an_agents_own_words` and `test_a_plain_question_finds_what_it_asks_for` | `engine/tests/test_help.py` | tests (unit) | `api.describe(words=…)`: "cost" has the `costs` read among `found`, "time lost" has `ruler`, "a run's output file" has `kept`; each is also in the answer's `reads` with its path. Membership only: the order over the real table is test 6's to prove on sample items. A word no entry has is in `missing`. A plain question: "cost of a run" has `costs` and `factory find` the `cost` command, "why did a run fail" and "show me the runs that failed today" have `causes`, "outputs of a step" has `kept`, "where is the addendum for this kind of project" has `practices`, "how do I stop a run" has `flow-stop`, "how do i see what a step cost" and "what did the agent spend on each step of the flow" have `costs`; `fails`, `failed` and `failing` find what `fail` finds, and `crashes` and `crashed` what `crash` finds, or say plainly that no entry has the word. The table's `missing` and the CLI's answer are each held to their own contract: `missing` names the word when no entry has it, whatever the CLI's commands say. |
 | 14 | `test_a_guess_at_an_engine_command_answers_the_nearest` | `engine/tests/test_help.py` | tests (unit) | For `log`, `schedules` and `runs`, `engine.cli.parser().parse_args([guess])` exits 2. Its stderr says `no command \`<guess>\``, has `factory find engine <guess>` and no `usage:`; each row maps back to its item (the parser's own commands and `_nearby()`, written with `cliparse.command`), whose name is spelled like the guess or which has the word in its name, path or own sentence. `log` lists the `deploy` read (its sentence has the word); `runs` lists the `runs` read alone. |
 | 15 | `test_one_entry_says_its_options_answer_and_example` | `engine/tests/test_help.py` | tests (unit) | `entry_help("get", "/runs/{id}/kept/{seq}")` has `Options:`, `Answer` and `kept`'s example CLI line. The same read asked by a path with its values gives the same text. `entry_help("do", "flow-stop")` has `Fields:` and its example. An unknown path and an unknown action each refuse with `factory find`. `run(["get", "--help"])` alone prints a help naming `get /` and `factory find WORDS`, exit 0; `run(["get"])` and `run(["do"])` with no target refuse naming `--help`, exit 1. |
 | 16 | `test_every_commands_help_ends_with_its_example_or_keeps_its_refusal` | `tests/test_clihelp.py` | tests (unit) | For every `COMMANDS` entry, in a fixture repo (`make_project`), with `engine.table_of`, `engine.engine_cli` and `subprocess.run` faked at the module boundary: `cli.main([name, "--help"])` either exits 0 with `Example: <its example>` as its last line, or exits non-zero with no `Example:` line (as `factory dispatch --help` does). |
@@ -1835,8 +1846,8 @@ page = "/design"
       answered the flow reads and not `costs`, because the count of asked words decided first and `a` and `of` counted
       like `cost`. `crashes` met nothing, and `fail`/`failed`/`failure` did not meet. Built: (1) `search.rank` lets
       the rarest asked word decide (Technical Design, "Search and the nearest answer"): items are compared word by word
-      from the rarest, words of one weight as one step, and every item with the rarest word shows. There is no
-      stop-word list, no count and no tuned number. The review of that change found the first rule (an item shows
+      from the rarest, words of one weight as one step, and every item with the rarest word shows (what shows is now
+      the last entry's (b)). There is no stop-word list, no count and no tuned number. The review of that change found the first rule (an item shows
       when it lacks less weight than the heaviest word weighs) still let enough common words cut the rare one
       (`where is the addendum for this kind of project` lost `practices`), and the first rule of endings merged words
       (`note` and `not`) with lengths of its own; both were replaced as above. (2) `search.words` gives each word one
@@ -1845,11 +1856,28 @@ page = "/design"
       spend": it is true of both. (4) Test 13 also asks plain questions over the real table, and test 6 proves the
       rule on sample items. The code examples above keep the earlier rule; this entry and the Technical Design
       supersede them. Recommended: keep.
-- [ ] Two answers of the rarest-word rule, found by the build over the real table. (a) `failure` does not find what
-      `fail` finds. It is a derivation, which the Snowball stemmer's steps 1 and 5 leave (its steps 2 to 4 have no
-      `-ure` either), and a rule of its own (the first build's `ur`) also made `secure` into `sec`. The ask names
-      plurals, `-ed` and `-ing`, and `failed`, `failing` and `fails` all meet `fail`. (b) A rare small word decides
-      like any other: in `what did the agent spend on each step of the flow`, `did` is in 5 entries and `spend` in 9,
-      so the entries that say `did` show and `costs` does not. No stop-word list may say that `did` weighs less.
-      `agent spend` finds `costs`. Recommended: keep both. An entry whose sentence lacks a plain word a person asks
-      with gains it where it is true, as `costs` and `cost` did.
+- [ ] Two answers of the search, found by the build over the real table (109 entries). (a) `failure` does not
+      find what `fail` finds. It is a derivation, which the Snowball stemmer's steps 1 and 5 leave (its steps 2 to 4
+      have no `-ure` either), and a rule of its own (the first build's `ur`) also made `secure` into `sec`. The ask
+      names plurals, `-ed` and `-ing`, and `failed`, `failing` and `fails` all meet `fail`. Recommended: keep.
+      (b) What shows. The first fix of the merge showed only the items with the rarest asked word. A word rare in the
+      table is not always the one a question is about, so that rule lost the answer to the commonest shape of a plain
+      question. `how do I stop a run` answered only `tasks-settings` and `support` (`do` is in 2 entries, `stop` in 8).
+      `how do I change a setting` answered the same two. `show me the runs that failed today` answered only `costs`
+      (`today` is in 1). `how do i see what a step cost` lost `costs`, and `why did a run fail` lost `causes`. An entry
+      cannot gain `do` or `today` where they are not true, so that rule could not be fixed by wording. The choice:
+      (1) the strict rule, the rarest word alone; (2) keep also each entry that holds every other asked word some entry
+      has; (3) cut an item only when another beats it on every asked word: it has each word this one has, in a place
+      as strong (name or path, own sentence, options), and a rarer word this one lacks. Built: (3), the review's
+      recommendation. It is taken from the words and the items alone, with no stop-word list, count or tuned number,
+      and the order is unchanged (word by word from the rarest). (2) needs a count of words left out. Over the real
+      table with (3): `how do I stop a run` has `flow-stop`, `flow-pause`, `runs` and `trust-stop`, after
+      `tasks-settings` and `support`. `how do i see what a step cost` and `what did the agent spend on each step of
+      the flow` have `costs`. `why did a run fail` and `... failed today` have `causes` and `stuck-runs`. `cost of a
+      run` keeps `costs`, and `addendum` keeps `practices`. What it costs: answers are longer. `how do I stop a run` has
+      16 entries, `usage time` 18 (`costs` first), and the addendum question 44 (`practice-set` and `practices` first).
+      `how do I change a setting` has `production-settings`, `endings-set`, `tasks-settings` and `flow-change`, not
+      `settings-set`: `production-settings` has each word `settings-set` has and the rarer `how`. The rare filler
+      still ranks first (`support` for `how do I ...`), since the order cannot tell it from a word that matters.
+      Recommended: keep (3). Test 6 holds it on sample items, and test 13 holds the questions above over the real
+      table.

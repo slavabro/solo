@@ -272,28 +272,43 @@ class TheSearch(unittest.TestCase):
         dog2 = search.Item("read", "two", "the dog", "ci")
         cat = search.Item("read", "three", "the cat", "ci")
         # cat or dog: each item has one of them, in its sentence; cat is in one item of three (log 3 = 1.10), dog in
-        # two (log 1.5 = 0.41): the heavier cat decides, and only its item has it
-        self.assertEqual(search.rank(["cat", "dog"], [dog1, dog2, cat])[0], [cat])
-        # the dog: `the` is in every item and weighs nothing, so dog decides and the cat (only `the`) has it not
+        # two (log 1.5 = 0.41): the heavier cat ranks first, and no item has both, so none beats another
+        self.assertEqual(search.rank(["cat", "dog"], [dog1, dog2, cat])[0], [cat, dog1, dog2])
+        # the dog: `the` is in every item and weighs nothing; each dog has `the` as the cat does, and the rarer dog
+        # too, so the cat (only `the`) is beaten and cut
         self.assertEqual(search.rank(["the", "dog"], [dog1, dog2, cat])[0], [dog1, dog2])
         self.assertEqual(search.rank(["the"], [dog1, dog2, cat])[0], [dog1, dog2, cat], "alone, it finds them all")
         # two words that weigh the same (each in one item of three) are one step: an item with either shows
         bird = search.Item("read", "four", "the bird", "ci")
         self.assertEqual(search.rank(["cat", "bird"], [dog1, cat, bird])[0], [cat, bird])
         # cost of a run: three items have `of`, `a` and `run` (each in 3 of 4: log 4/3 = 0.29), one has the rare
-        # `cost` (log 4 = 1.39) in its name: cost decides, and the three have it not
+        # `cost` (log 4 = 1.39) in its name: cost ranks it first, and the three lack cost, so none of them beats it
         costs = search.Item("read", "costs", "agent spend", "measures", "/costs")
         runs = [search.Item("read", n, f"the {n} of a run", "runs") for n in ("flow", "step", "file")]
-        self.assertEqual(search.rank(["cost of a run"], [*runs, costs]), ([costs], []))
-        # the common words weigh more together than the rare one, and still never cut it: of ten items one says spend
-        # (log 10 = 2.30), four say step, run and flow (log 2.5 = 0.92 each, 2.75 together), five none of them
+        self.assertEqual(search.rank(["cost of a run"], [*runs, costs]), ([costs, *runs], []))
+        # the common words weigh more together than the rare one, and still never outrank or cut it: of ten items one
+        # says spend (log 10 = 2.30), four say step, run and flow (log 2.5 = 0.92 each, 2.75 together), five none
         spender = search.Item("read", "spender", "agent spend", "measures")
         steps = [search.Item("read", f"s{n}", "step run flow", "flows") for n in range(4)]
         rest = [search.Item("read", f"r{n}", "nothing here", "ci") for n in range(5)]
-        self.assertEqual(search.rank(["spend step run flow"], [*steps, *rest, spender])[0], [spender])
+        self.assertEqual(search.rank(["spend step run flow"], [*steps, *rest, spender])[0], [spender, *steps])
+        # a rare word no other word goes with never cuts the rest: how, do and i are each in one item of five
+        # (support), stop and a in two (flow-stop, trust-stop), run in three (flow-stop, every, log). The old rule,
+        # the rarest word alone, showed support only. Support ranks first, then flow-stop (stop, a and run), then
+        # trust-stop (stop and a): neither beats the other, as each lacks a word the other has or has nothing rarer.
+        # Every and log have only run, which flow-stop has in a place as strong (its sentence), with the rarer stop:
+        # both are cut
+        support = search.Item("read", "support", "how do I ask for help", "ci")
+        stopper = search.Item("action", "flow-stop", "stop a run", "runs")
+        trust = search.Item("action", "trust-stop", "stop trusting a place", "ci")
+        every = search.Item("read", "every", "each run", "runs")
+        log = search.Item("read", "log", "what the run wrote", "runs")
+        self.assertEqual(search.rank(["how do I stop a run"], [every, log, trust, stopper, support])[0],
+                         [support, stopper, trust])
         # the words' weight orders before the name: cost is in two items of five (log 2.5 = 0.92), run in three
         # (log 5/3 = 0.51); named has cost in its name, said has cost and run in its sentence: said has the next
-        # word too, so it ranks first, though named has cost in its name
+        # word too, so it ranks first, though named has cost in its name. Said does not cut named: said has cost
+        # only in its sentence, a weaker place than named's name. So both show
         named_cost = search.Item("read", "cost", "what it took", "measures")
         said = search.Item("read", "tally", "the cost of a run", "measures")
         others = [search.Item("read", n, s, "runs") for n, s in (("a", "a run"), ("b", "another run"), ("c", "nothing"))]

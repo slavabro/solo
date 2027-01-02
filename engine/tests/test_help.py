@@ -55,13 +55,17 @@ class TheHelpIsTheTable(unittest.TestCase):
         self.assertEqual(answer["missing"], ["zqxjv"])
 
     def test_a_plain_question_finds_what_it_asks_for(self):
-        # the rarest word decides: `a`, `of` and `run`, which many entries have, never cut the one that has it, however
-        # many of them there are
-        for words, names in (("cost of a run", {"costs"}), ("why did a run fail", {"run", "causes"}),
+        # no one word decides what shows: `a`, `of` and `run`, which many entries have, never cut the one with the
+        # rarer word, however many of them there are; and a word rare in the table that the question is not about
+        # (`do`, `did`, `today`) never cuts the entries with the words it is about
+        for words, names in (("cost of a run", {"costs"}), ("why did a run fail", {"causes"}),
                              ("outputs of a step", {"kept"}), ("where is the addendum for this kind of project",
-                                                               {"practices"})):
+                                                               {"practices"}),
+                             ("how do I stop a run", {"flow-stop"}), ("how do i see what a step cost", {"costs"}),
+                             ("what did the agent spend on each step of the flow", {"costs"}),
+                             ("show me the runs that failed today", {"causes"})):
             with self.subTest(words=words):
-                found = {f["name"] for f in api.describe(words=words)["found"] if f["kind"] == "read"}
+                found = {f["name"] for f in api.describe(words=words)["found"]}
                 self.assertTrue(found & names, f"{sorted(names)} among {sorted(found)}")
         cost = next(c for c in factory_cli.COMMANDS if c.name == "cost")
         said, code = clihelp.found(["cost", "of", "a", "run"], factory_cli.COMMANDS,
@@ -78,12 +82,13 @@ class TheHelpIsTheTable(unittest.TestCase):
                     answer = api.describe(words=word)
                     self.assertEqual(answer["found"], meant)
                     self.assertEqual(search.rank([word], mine)[0], ours, "the CLI's topics and commands too")
+                    # the table's half: missing when no entry has it, whatever the CLI's commands say
+                    self.assertEqual(answer["missing"], [] if meant else [word])
                     said, code = clihelp.found([word], factory_cli.COMMANDS, answer, "")
+                    self.assertEqual(code, 0 if meant or ours else 1)
                     if meant or ours:
-                        self.assertEqual((code, answer["missing"]), (0, []))
                         self.assertNotIn("Nothing has the words", said)
                     else:
-                        self.assertEqual((code, answer["missing"]), (1, [word]))
                         self.assertIn(f"Nothing has the words `{word}`", said)
         self.assertTrue(api.describe(words="fail")["found"], "an entry says fail")
 
