@@ -7,11 +7,14 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
+import os
 import re
 import shlex
 import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 from pathlib import Path
 from typing import Any
@@ -275,11 +278,20 @@ class TheSearch(unittest.TestCase):
         self.assertEqual(search.rank(["the", "dog"], [dog1, dog2, cat])[0], [dog1, dog2])
         self.assertEqual(search.rank(["dog", "zebra"], [dog1, dog2, cat]), ([dog1, dog2], ["zebra"]))
         self.assertEqual(search.rank(["zebra"], [dog1]), ([], ["zebra"]))
-        # the nearest: a name spelled like the word, and then no more; else the word in a name, path or sentence only
+        # the nearest: a name that is the word (as words() compares) and no more; else the word in a name, path or
+        # sentence (never options), then the names spelled like it, each once
         tasks = search.Item("command", "tasks", "every task", "tasks")
+        says_task = search.Item("read", "board", "where each task sits", "tasks", "/board")
         self.assertEqual(cliparse.nearest("taks", [named, told, tasks]), [tasks])
+        self.assertEqual(cliparse.nearest("task", [says_task, tasks]), [tasks], "the name is the word: no more")
         self.assertEqual(cliparse.nearest("deploy", [deeper, told]), [told], "not through its options")
         self.assertEqual(cliparse.nearest("zqx", [deeper, told]), [])
+        backlog = search.Item("read", "backlog", "every task where it sits", "tasks", "/backlog")
+        deploys = search.Item("read", "deploys", "a deploy: its log", "ci", "/deploys")
+        self.assertEqual(cliparse.nearest("log", [backlog, deploys]), [deploys, backlog],
+                         "spelled like backlog never hides the sentence that says log")
+        log_named = search.Item("read", "logs", "a deploy: its log", "ci", "/logs")
+        self.assertEqual(cliparse.nearest("logx", [log_named, deploys]), [log_named], "spelled only: it alone")
         self.assertEqual(cliparse.spelled("abcd", ["abce", "abcf", "xyz"]), ["abce", "abcf"], "every name tied best")
         self.assertEqual(cliparse.spelled("tsak", ["task", "test", "tasks"]), ["task"])
         self.assertEqual(cliparse.spelled("xyz", ["inbox"]), [], f"below SPELLED_LIKE ({cliparse.SPELLED_LIKE})")
@@ -374,6 +386,31 @@ class TopicsAndCommands(Fixture):
                     self.assertIn(f"factory {c.name} takes no --repo: {c.no_repo}", err)
                     if not c.hidden:
                         self.assertIn(c.name, overview.split("refuse it:")[1])
+
+
+class TheAction(unittest.TestCase):
+    def test_the_action_runs_a_repo_command_on_its_path_and_a_no_repo_command_as_it_is(self):
+        """The shipped action's own script, run as GitHub runs it (bash, its env, from the workspace): `--repo` before
+        a no_repo command is refused, so the action hands the repo as the folder it runs in, never as a lead."""
+        text = (ROOT / "action.yml").read_text()
+        script = textwrap.dedent(text.split("      run: |\n", 1)[1])
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        repo = make_project(tmp / "project")
+        (tmp / "workspace").mkdir()
+        env = {**os.environ, "DIR": str(ROOT), "ARGS": "",
+               "PYTHONPATH": os.pathsep.join([str(ROOT / "plugins/factory"), os.environ.get("PYTHONPATH", "")]),
+               "REPO": str(repo), "GITHUB_PATH": str(tmp / "path"), "GITHUB_ENV": str(tmp / "env")}
+
+        def action(run: str) -> subprocess.CompletedProcess:
+            return subprocess.run(["bash", "-c", script], env={**env, "RUN": run}, cwd=tmp / "workspace",
+                                  capture_output=True, text=True)
+
+        done = action("rules engineering")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("# Engineering rules", done.stdout)
+        done = action("config")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(Path(json.loads(done.stdout)["root"]).resolve(), repo.resolve())
 
 
 class TheFind(Fixture):

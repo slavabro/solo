@@ -33,11 +33,13 @@ because it is drawn from the same declaration the dispatch uses.
 ## New Files
 
 - `plugins/factory/sfactory/topics.py`
-  The areas of the system, declared once: `Topic` and `TOPICS`. It holds the twelve topics moved from `engine/engine/api.py` and two new ones for what only the CLI has: `checks` (rules, practices, reviewers, lints) and `docs` (documents and pages). Both the engine's table and the CLI's commands name a topic from it.
+  The areas of the system, declared once: `Topic` and `TOPICS`. It holds the twelve topics moved from `engine/engine/api.py` and two new ones: `checks` (rules, practices, reviewers, lints; it also holds the engine's `rules`, `practices` and `lenses` reads and the `practice-set` action) and `docs` (documents and pages, which only the CLI has). Both the engine's table and the CLI's commands name a topic from it.
 - `plugins/factory/sfactory/cliparse.py`
-  The one parser class every `factory` command builds (`Parser`). It also matches asked words to what exists: `Item`, `words`, `rank`, `spelled`, `nearest`, `unknown` and `rows`. A subcommand that does not exist answers with its nearest siblings and the `factory find` line on stderr, exit 2, and never with the whole usage. `spelled` is the factory's one "a name spelled like this one" matcher.
+  The one parser class every `factory` command builds (`Parser`), and the CLI's spelling of what the search finds: `command`, `spelled`, `nearest`, `unknown` and `rows`. The nearest answer is the name that is the word when there is one; otherwise the entries with the word in their name, path or sentence, then the names spelled like it. A subcommand that does not exist answers with its nearest siblings and the `factory find` line on stderr, exit 2, and never with the whole usage. `spelled` is the factory's one "a name spelled like this one" matcher.
 - `plugins/factory/sfactory/clihelp.py`
-  The help and the search, drawn from the declarations. `Command` is the shape of one entry of the table. `overview` is level 1, `topic_page` level 2, `entries` turns the engine's table into items, `searched` is the `/` read's `words` answer (the engine calls it), and `found` is `factory find`: the CLI's topics and commands ranked here, then the entries the read found.
+  The help and the search, drawn from the declarations. `Command` is the shape of one entry of the table. `overview` is level 1, `topic_page` level 2, and `found` is `factory find`: the CLI's topics and commands ranked here, then the entries the read found.
+- `plugins/factory/sfactory/search.py`
+  The one search, of no face: `Item`, `words`, `rank`, `entries` (the engine's table as items) and `searched` (the `/` read's `words` answer, which the engine calls). The API, the Desk, `factory find` and the nearest answer all rank by it.
 - `plugins/factory/skills/find/SKILL.md`
   The pointer every session loads: a model-invocable skill whose description says to start at `factory find WORDS` for any fact about the system. Its description sits in every session's skill listing, in every project that loads the plugin.
 - `engine/tests/test_help.py`
@@ -54,11 +56,13 @@ because it is drawn from the same declaration the dispatch uses.
 - `plugins/factory/sfactory/cli.py`
   The dispatch becomes one table, `COMMANDS`, plus `BY_NAME`, in place of the `if` chain, the hand-written usage docstring and the placeholder subparsers. `main` answers `factory` alone (level 1) and `factory TOPIC` (level 2). It adds the example after `--help`, and answers an unknown command with the nearest ones. Three further changes: the new `find` command; `rules`, `notify` and `flows` parsed by `cliparse.Parser`; and the commands this module parses itself move into `local`.
 - `plugins/factory/sfactory/apidoc.py`
-  `entry(item, kind)`: one read, action or stream as the document says it. `render` builds the whole document from it, and `factory engine get PATH --help` prints it. Every topic is in the document; one with no entry of the table yet (`checks`, `docs`) says so and names `factory TOPIC` for its commands.
+  `entry(item, kind)`: one read, action or stream as the document says it. `render` builds the whole document from it, and `factory engine get PATH --help` prints it. Every topic is in the document; one with no entry of the table yet (`docs`) says so and names `factory TOPIC` for its commands.
 - `plugins/factory/sfactory/engine.py`
   `HOST_COMMANDS` now declares each host command's sentence and options (`Host`), and `_options` reads them from there. `usage()` and `own_help()` generate `factory engine --help`: the host commands, then the engine CLI's own parser help. The hand-written usage block leaves the docstring. New `table_of(*values)` asks the `/` read (whole, or with `words=…` for `find`) and returns its answer, or why it is not there, without stopping the command.
+- `action.yml`
+  A `run:` that is a factory command line runs in the repo at `path`, without a leading `--repo`, so the commands that act on no one repo (`rules`, `page`, `find`) keep working in a project's CI.
 - `engine/engine/api.py`
-  `Topic`, the topic constants and `TOPICS` leave this file. Every entry names `factory_topics.<TOPIC>` from `sfactory/topics.py`, the one list. `describe` and the routes read list its topics. The routes read (`/`) gains the option `words`: the entries that have the most of the words, best first (`clihelp.searched`), with the answer keys `found` and `missing`. So `GET /api/v1/?words=…`, the Desk and `factory find` search the table by one code.
+  `Topic`, the topic constants and `TOPICS` leave this file. Every entry names `factory_topics.<TOPIC>` from `sfactory/topics.py`, the one list. `describe` and the routes read list its topics. The routes read (`/`) gains the option `words`: the entries that have the most of the words, best first (`search.searched`, in `sfactory/search.py`), with the answer keys `found` and `missing`. So `GET /api/v1/?words=…`, the Desk and `factory find` search the table by one code.
 - `engine/engine/factory.py`
   Loads `apidoc`, `clihelp`, `cliparse` and `topics` from `sfactory` for the engine's modules.
 - `engine/engine/cli.py`
@@ -108,7 +112,7 @@ because it is drawn from the same declaration the dispatch uses.
 - `CLAUDE.md`
   Solo's pointer: one line after the opening paragraph saying that any fact about the system starts at `factory find WORDS`, before its files or stores. The "Adding" sentence on how an agent learns the API points at that line instead of naming its own entry points, so the file says it once.
 - `engine/tests/test_every_entry.py`
-  Topics come from `sfactory/topics.py`. Every topic holds an entry of the table, but those of the closed list `NO_ENTRY_YET` (`checks`, `docs`), each with its reason; the list may only shrink. The API document lists every topic, and says of each in that list that it has no entry yet.
+  Topics come from `sfactory/topics.py`. Every topic holds an entry of the table, but those of the closed list `NO_ENTRY_YET` (only `docs`), each with its reason; the list may only shrink. The API document lists every topic, and says of each in that list that it has no entry yet.
 - `tests/test_sfactory.py`
   `factory run` is gone: it now answers with the nearest (the `runs` topic) and the `find` line, exit 2, where it used to exit through argparse's usage.
 - `engine/engine/desk/preview.py`
@@ -127,10 +131,10 @@ Totals: 8 new, 34 modified, 0 deleted
 - Why make search a read of the engine's table instead of code in the CLI? If only the CLI could search, the API and
   the Desk would lack a capability, and the project's rules forbid that. The CLI ranks only what it alone declares
   (its topics and commands) and shows the table's own answer for the rest.
-- Why two topics, `checks` and `docs`, that have no engine reads yet? Ten commands (rules, practices, reviewers,
-  documents, pages) fit no engine topic, and putting them under unrelated topics would hide them. They are a named
-  gap that may only shrink: the test lists them with their reason, and the API document shows them rather than hiding
-  them.
+- Why two new topics, `checks` and `docs`? Ten commands (rules, practices, reviewers, documents, pages) fit no
+  engine topic, and putting them under unrelated topics would hide them. `checks` also holds the engine's `rules`,
+  `practices` and `lenses` reads and the `practice-set` action. `docs` has no engine read yet: it is a named gap that
+  may only shrink (`NO_ENTRY_YET`, with its reason), and the API document shows it rather than hiding it.
 - Why a skill for the pointer, not a session-start hook? A hook that always prints would break the rule that hooks
   stay silent when healthy. The skill listing is always loaded. To keep it under its 8000-character budget, the
   method sentence of two long skill descriptions (efficiency, upgrade) is shortened.

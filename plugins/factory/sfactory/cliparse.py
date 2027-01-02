@@ -5,7 +5,7 @@ exist answers with the nearest that do and the search line, never the whole usag
     Parser                                  argparse's, answering a subcommand that is not there `unknown`'s way
     command(item, prog) -> str              the command line that runs or shows an item: the CLI's spelling of it
     spelled(word, names) -> [str]           the names spelled most like the word (the factory's one such matcher)
-    nearest(word, items) -> [Item]          spelled like the word; else having it in its name, path or sentence
+    nearest(word, items) -> [Item]          named the word; else having it (name, path, sentence), then spelled like it
     unknown(prog, word, items) -> str       the answer to a command line that names nothing
     rows(items, labelled, prog) -> [str]    one line an item, the commands lined up
 """
@@ -17,7 +17,7 @@ import difflib
 from collections.abc import Callable, Iterable, Sequence
 
 from . import topics
-from .search import Item, rank
+from .search import Item, rank, words
 
 # argparse's exit status for a command line it refuses: a command that is not there exits the same
 # source: ArgumentParser.error, "exits with status code 2" (https://docs.python.org/3/library/argparse.html#exiting-methods)
@@ -53,13 +53,16 @@ def command(item: Item, prog: str = "factory") -> str:
 
 
 def nearest(word: str, items: Sequence[Item]) -> list[Item]:
-    """The items nearest a word that names nothing: those whose name is spelled like it (`spelled`); when none is, those
-    that have it in their name, path or own sentence (`rank`, not through their options' words). The rest is the
-    search's: `unknown` ends with its line."""
+    """The items nearest a word that names nothing: when a name spelled like it (`spelled`) is the word itself as
+    search compares words (`runs` names the `runs` read), those and no more; else, each once, those that have the word
+    in their name, path or own sentence (`rank`, not through their options' words), then those whose name is spelled
+    like it (so `log` spelled like `backlog` never hides the reads that say log). The rest is the search's: `unknown`
+    ends with its line."""
     close = spelled(word, (i.name for i in items))
-    if close:
-        return list(dict.fromkeys(i for name in close for i in items if i.name == name))
-    return rank([word], items, deep=False)[0]
+    alike = [i for name in close for i in items if i.name == name]
+    if any(words(name) == words(word) for name in close):
+        return list(dict.fromkeys(alike))
+    return list(dict.fromkeys([*rank([word], items, deep=False)[0], *alike]))
 
 
 def rows(items: Sequence[Item], labelled: bool = False, prog: str = "factory") -> list[str]:

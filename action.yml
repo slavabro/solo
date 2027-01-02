@@ -10,7 +10,8 @@ inputs:
   run:
     description: >-
       "skillcheck" (default) lints the repo's skills; "setup" puts `factory` and `skillcheck` on PATH and exports
-      FACTORY_DIR (this copy) for later steps; anything else is a factory command line, e.g. "task check".
+      FACTORY_DIR (this copy) for later steps; anything else is a factory command line, e.g. "task check", run in
+      the repo at path (so a command that acts on no one repo, e.g. "rules engineering", runs as it is).
     default: "skillcheck"
 runs:
   using: composite
@@ -29,5 +30,5 @@ runs:
         case "$RUN" in
           skillcheck) python3 -m skillcheck "$REPO" --format github $ARGS ;;
           setup) echo "$DIR/home/bin" >> "$GITHUB_PATH"; echo "FACTORY_DIR=$DIR" >> "$GITHUB_ENV" ;;
-          *) python3 -m sfactory --repo "$REPO" $RUN ;;
+          *) cd "$REPO" && python3 -m sfactory $RUN ;;  # no --repo: the repo is where it runs, and no_repo commands refuse one
         esac

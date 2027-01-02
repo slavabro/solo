@@ -5,6 +5,7 @@ grows (tests/test_clihelp.py proves the order on sample items)."""
 
 from __future__ import annotations
 
+import argparse
 import asyncio
 import contextlib
 import io
@@ -54,18 +55,29 @@ class TheHelpIsTheTable(unittest.TestCase):
         self.assertEqual(answer["missing"], ["zqxjv"])
 
     def test_a_guess_at_an_engine_command_answers_the_nearest(self):
+        p = cli.parser()
+        own = next(a for a in p._actions if isinstance(a, argparse._SubParsersAction))  # the parser's own commands,
+        said = {a.dest: a.help or "" for a in own._choices_actions}  # as cliparse.Parser offers them
+        items = [*(search.Item("command", n, said.get(n, ""), "") for n in own.choices), *cli._nearby()]
+        by_line = {cliparse.command(i, "factory engine"): i for i in items}
         for guess in ("log", "schedules", "runs"):
             with self.subTest(guess=guess):
                 code, err = refused([guess])
                 self.assertEqual(code, cliparse.EXIT_USAGE)
                 self.assertIn(f"no command `{guess}`", err)
-                rows = [line for line in err.splitlines() if line.startswith("  ")]
-                self.assertTrue(rows, "at least one nearest")
+                shown = [by_line[line[2:].split("  ", 1)[0]] for line in err.splitlines() if line.startswith("  ")]
+                self.assertTrue(shown, "at least one nearest")
                 word = search.words(guess)[0]
-                for row in rows:  # a name spelled like it, or the word in its name, path or sentence: never its options'
-                    self.assertTrue(word in search.words(row) or cliparse.spelled(guess, search.words(row)), row)
+                for item in shown:  # its name spelled like the guess, or the word in its name, path or own sentence
+                    self.assertTrue(cliparse.spelled(guess, [item.name])  # never only in its options'
+                                    or word in search.words(f"{item.name} {item.path} {item.says}"), item)
                 self.assertIn(f"factory find engine {guess}", err)
                 self.assertNotIn("usage:", err)
+        shown = refused(["log"])[1]
+        self.assertIn(f"  factory engine get {api.READS['deploy'].path}  ", shown,
+                      "the deploy read says log: a name spelled like it (backlog) never hides it")
+        runs = [line[2:].split("  ", 1)[0] for line in refused(["runs"])[1].splitlines() if line.startswith("  ")]
+        self.assertEqual(runs, [f"factory engine get {api.READS['runs'].path}"], "the runs read is the word: it alone")
 
     def test_one_entry_says_its_options_answer_and_example(self):
         kept = cli.entry_help("get", "/runs/{id}/kept/{seq}")
